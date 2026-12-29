@@ -533,3 +533,38 @@ test("restoration between history and draft reads keeps the receipt line connect
     .toMatchObject({ drafts: [{ id: "saved", revision: 3, text: "returned" }] });
   line.close();
 });
+
+test("only unresolved Steers occupy the wait area and a sending Steer explains the missing choice", async () => {
+  const messages: Json[] = [];
+  const line = new Matrix(new Service(async (_, init) => {
+    if (parse(init.body)["tag"] === "list") return Response.json({tag:"listing",sessions:[summary]});
+    return Response.json({...history,summary:{...summary,activity:"busy"},items:[{
+      prompt:"running",text:"start",state:{tag:"running"},steers:[
+        {operation:"a",state:"taken",text:"past"},
+        {operation:"b",state:"unclear",text:"check this"},
+        {operation:"c",state:"sending",text:"wait for this"},
+      ],
+    }]});
+  }));
+  await line.connect(m=>messages.push(m));
+  await line.changed(session);
+  const wait = object(messages.findLast(m=>m["type"]==="session_updated")?.["session"])["resource_wait"];
+  expect(wait).not.toContain("past");
+  expect(wait).toContain("check this");
+  expect(wait).toContain("Wait for this Steer");
+  line.close();
+});
+
+test("capacity wait uses titles from the same list even for later rows", async () => {
+  const reason = "Waiting for a free start place. Occupied by n-later, n-unlisted";
+  const line = new Matrix(new Service(async () => Response.json({tag:"listing",sessions:[
+    {...summary,start:{tag:"waiting",reason}},{...summary,session:"n-later",title:"Review changes"},
+  ]})));
+  const messages: Json[] = [];
+  await line.connect(m=>messages.push(m));
+  expect(messages.find(m=>m["type"]==="sessions")?.["sessions"]).toMatchObject([
+    {resource_wait:"Waiting for a free start place. Occupied by Review changes, n-unlisted"},
+    {id:"n-later"},
+  ]);
+  line.close();
+});

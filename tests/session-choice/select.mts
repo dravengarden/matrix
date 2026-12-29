@@ -328,7 +328,12 @@ function page(id: string): Json {
     return { tag:"record", summary:{...summary(id),queued:1}, items, queue:{prompts:["q-two"]} };
   }
   if (id === running)
-    items.push({ prompt: "p-running", text: "Work", state: { tag: "running" } });
+    items.push({ prompt: "p-running", text: "Work", state: { tag: "running" },
+      ...(offers.has("steeringNow") ? {steers: [
+        {operation:"apple",state:"taken",text:"old hint"},
+        {operation:"banana",state:"sending",text:"current hint"},
+      ]} : {}),
+    });
   if ((id === running && offers.has("pending")) || (id === "n-second" && offers.has("manualPause"))) {
     items.push({ prompt: "q-one", text: "Queued original", state: { tag: "waiting", reason: { tag: "queued" } } });
     const mark = offers.has("newPause") ? "b" : "a";
@@ -3367,6 +3372,22 @@ const cases: Readonly<
     assert.deepEqual(commands.filter(q => q["tag"] === "prompt" || q["tag"] === "steer"), []);
     assert.equal(await read(page, phone), text);
     await page.getByText(/Not delivered to the selected turn/i).first().waitFor({ timeout: 3000 });
+  },
+  async steerWait(context, url, phone) {
+    start(["steeringNow"]);
+    running = "n-first";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(/Wait for this Steer/).filter({visible:true}).first().waitFor({timeout:10000});
+    assert.doesNotMatch(await page.locator("body").innerText(), /Steer · taken/);
+  },
+  async holderTitle(context, url, phone) {
+    start([]);
+    titles.set("n-second","Build index");
+    failedStart = {id:"n-first",start:{tag:"waiting",reason:"Waiting for a free start place. Occupied by n-second"}};
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(/Occupied by Build index/).filter({visible:true}).first().waitFor({timeout:10000});
   },
   async attachmentSteer(context, url, phone) {
     start(["liveTurn", "uploads"]);

@@ -269,6 +269,7 @@ export class Matrix {
   #machineRows: unknown;
   #machineOffer: Json | undefined;
   refreshMachines: (() => void) | undefined;
+  readonly #titles = new Map<string,string>();
   readonly #locations = new Map<string, Json>();
   #places: ReadonlyMap<string, string> = new Map();
   #homes: ReadonlyMap<string, string> = new Map();
@@ -390,6 +391,12 @@ export class Matrix {
     }
   }
 
+  #wait(reason: string): string {
+    const prefix = "Waiting for a free start place. Occupied by ";
+    if (!reason.startsWith(prefix)) return reason;
+    return prefix + reason.slice(prefix.length).split(", ").map(id => this.#titles.get(id) || id).join(", ");
+  }
+
   async #history(session: string): Promise<T_RecordPage> {
     let after: T_PageCursor | undefined;
     const items: T_Entry[] = [];
@@ -439,6 +446,7 @@ export class Matrix {
       }
     }
     if (this.#send) this.#review(summary, this.#send);
+    this.#titles.set(summary.session, summary.title);
     const { approvals, questions, context, start } = summary;
     const read = this.#sessions.get(summary.session)?.context;
     const usage = read?.usage ?? context;
@@ -478,7 +486,12 @@ export class Matrix {
       if (call.notice === "dropped") reasons.add("Call notice was not sent.");
     }
     for (const item of this.#sessions.get(summary.session)?.record?.items ?? [])
-      for (const steer of item.steers ?? [])
+      for (const steer of item.steers ?? []) {
+        if (steer.state === "taken") continue;
+        if (steer.state === "waiting" || steer.state === "sending") {
+          reasons.add("Wait for this Steer to finish before steering again.");
+          continue;
+        }
         reasons.add(
           "Steer · " +
             (steer.state === "unclear" ? "unknown" : steer.state.replaceAll("_", " ")) +
@@ -486,6 +499,7 @@ export class Matrix {
             " · " +
             steer.text,
         );
+      }
     if (summary.issue !== undefined) {
       const last = this.#sessions
         .get(summary.session)
@@ -550,7 +564,7 @@ export class Matrix {
           : { attention: { approvals, questions } }),
       ...(queuedEnd(summary) || summary.issue?.input_id?.startsWith("worker:check:") ? { next_delivery_check: true }
         : (reload || deliveryAttempt(summary)) && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
-      ...(reasons.size === 0 ? {} : { resource_wait: [...reasons].join(deliveryAttempt(summary) ? " · " : "\n") }),
+      ...(reasons.size === 0 ? {} : { resource_wait: [...new Set([...reasons].map(reason => this.#wait(reason)))].join(deliveryAttempt(summary) ? " · " : "\n") }),
       ...(usage === undefined
         ? {}
         : {
@@ -710,6 +724,8 @@ export class Matrix {
     if (generation !== this.#generation) return;
     // First, so that the list does not count them as a failed read.
     for (const { session } of lost) send({ type: "session_removed", session_id: session });
+    this.#titles.clear();
+    for (const row of rows) this.#titles.set(row.session,row.title);
     this.#trash.learn(rows);
     send({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
     this.#contexts(rows, send);
@@ -736,6 +752,7 @@ export class Matrix {
   #removed(items: readonly T_GoneItem[]): void {
     if (items.length) this.refreshMachines?.();
     for (const item of items) {
+      this.#titles.delete(item.session);
       this.#activity.delete(item.session);
       clearTimeout(this.#taskTimers.get(item.session));
       this.#taskTimers.delete(item.session);
@@ -935,6 +952,8 @@ export class Matrix {
     if (signal.aborted) return;
     this.#removed(await this.#lost(this.#actions.rows.map((row) => row.session), rows));
     if (signal.aborted) return;
+    this.#titles.clear();
+    for (const row of rows) this.#titles.set(row.session,row.title);
     this.#trash.learn(rows);
     this.#send?.({ type: "sessions", sessions: rows.map(row => {
       // List omits Steer. Keep the open turn's binding until changed() reads
