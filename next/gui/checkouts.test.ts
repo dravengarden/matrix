@@ -14,5 +14,8 @@ test("Trash distinguishes session deletion from pending and failed checkout remo
   }
   expect(pending(undefined)).toContain("unconfirmed");
   expect(pending([{session:"n-one",reason:"2 files, a and b"}])).toContain("2 files, a and b");
+  expect(pending([{session:"n-one",reason:"1 commits outside the project HEAD: abc"}])).toContain("1 commit outside");
+  expect(pending([{session:"n-one",reason:"1 changed, untracked or ignored paths: local-note"}])).toContain("path: local-note");
+  expect(pending([{session:"n-one",absent:true}])).toContain("confirmed the checkout is gone");
   expect(pending([])).toBe("");
 });

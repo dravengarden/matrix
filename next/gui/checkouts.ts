@@ -19,7 +19,9 @@ export function pending(raw: unknown): string {
     if (!record(row) || typeof row["session"] !== "string") return "Checkout removal unconfirmed.";
     if (row["absent"] === true) return row["session"] + " — session removed. The Machine confirmed the checkout is gone.";
     return row["session"] + " — session removed. Checkout removal unconfirmed. " +
-      (typeof row["reason"] === "string" ? row["reason"] : "");
+      (typeof row["reason"] === "string" ? row["reason"]
+        .replace(/^1 commits outside /u, "1 commit outside ")
+        .replace(/^1 changed, untracked or ignored paths:/u, "1 changed, untracked or ignored path:") : "");
   }).join(" ");
 
 }
