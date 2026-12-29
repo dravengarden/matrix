@@ -6650,6 +6650,17 @@ async function rowMenu(page: Page, phone: boolean, id: string) {
     await page.keyboard.press("s");
   }
   await menu.waitFor();
+  // The menu of this very row. A moved focus opens that of a neighbour.
+  const label = `${titles.get(id) ?? "Title " + id} actions`;
+  const own = async () => await menu.getAttribute("aria-label") === label;
+  if (!phone && !(await until(label, own, 2000).then(() => true, () => false))) {
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+    await rowOf(page, id).focus();
+    await page.keyboard.press("s");
+    await menu.waitFor();
+  }
+  await until(label, own);
   return menu;
 }
 /** Types a title into the open field and waits until the service has it. */

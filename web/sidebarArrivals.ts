@@ -126,7 +126,8 @@ export const useDeferredSidebarOrder: typeof original = (incoming, rows, listRef
   if (same(order, result.order)) order = result.order;
   else if (same(order, last.current)) order = last.current;
 
-  const added = order.filter((key) => !result.order.includes(key) && !last.current.includes(key));
+  const there = order === result.order ? undefined : new Set([...result.order, ...last.current]);
+  const added = there ? order.filter((key) => !there.has(key)) : [];
   // The page still shows the previous order here.
   const at = added.length > 0 ? pointer.current : null;
   const row = at && (at.finger ?? document.elementFromPoint(at.x, at.y))?.closest<HTMLElement>(item);
