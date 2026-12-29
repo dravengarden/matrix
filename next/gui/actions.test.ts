@@ -533,3 +533,93 @@ test("restoration between history and draft reads keeps the receipt line connect
     .toMatchObject({ drafts: [{ id: "saved", revision: 3, text: "returned" }] });
   line.close();
 });
+
+test("only unresolved Steers occupy the wait area and a sending Steer explains the missing choice", async () => {
+  const messages: Json[] = [];
+  const line = new Matrix(new Service(async (_, init) => {
+    if (parse(init.body)["tag"] === "list") return Response.json({tag:"listing",sessions:[summary]});
+    return Response.json({...history,summary:{...summary,activity:"busy"},items:[{
+      prompt:"running",text:"start",state:{tag:"running"},steers:[
+        {operation:"a",state:"taken",text:"past"},
+        {operation:"b",state:"unclear",text:"check this"},
+        {operation:"c",state:"sending",text:"wait for this"},
+      ],
+    }]});
+  }));
+  await line.connect(m=>messages.push(m));
+  await line.changed(session);
+  const wait = object(messages.findLast(m=>m["type"]==="session_updated")?.["session"])["resource_wait"];
+  expect(wait).not.toContain("past");
+  expect(wait).toContain("check this");
+  expect(wait).toContain("Wait for this Steer");
+  line.close();
+});
+
+test("capacity wait uses titles from the same list even for later rows", async () => {
+  const reason = "Waiting for a free start place. Occupied by n-later, n-unlisted";
+  const line = new Matrix(new Service(async () => Response.json({tag:"listing",sessions:[
+    {...summary,start:{tag:"waiting",reason}},{...summary,session:"n-later",title:"Review changes"},
+  ]})));
+  const messages: Json[] = [];
+  await line.connect(m=>messages.push(m));
+  expect(messages.find(m=>m["type"]==="sessions")?.["sessions"]).toMatchObject([
+    {resource_wait:"Waiting for a free start place. Occupied by Review changes, n-unlisted"},
+    {id:"n-later"},
+  ]);
+  line.close();
+});
+
+for (const [provider, stale] of [["codex",false],["antigravity",false],["antigravity",true]] as const)
+test("an opened busy picker only offers Steer on its own turn "+provider+" stale="+String(stale), async () => {
+  const target = {worker_epoch:"w",turn_id:"live"};
+  const busy = {...summary,provider,activity:"busy",...(provider==="antigravity"?{wrap:stale?{...target,turn_id:"other"}:target}:{})};
+  let available = false;
+  const gate = Promise.withResolvers<void>();
+  const line = new Matrix(new Service(async (path,init)=>{
+    if (path==="/v1/transcript") return Response.json({events:[],first:0,last:0});
+    const q = parse(init.body);
+    if (q["tag"]==="list") return Response.json({tag:"listing",sessions:[busy]});
+    if (q["tag"]!=="history") throw Error("unexpected write");
+    if (available) await gate.promise;
+    return Response.json({...history,summary:available?{...busy,steer:{prompt:"p",target}}:busy});
+  }));
+  const events:Json[]=[];
+  await line.connect(m=>events.push(m));
+  await line.bootstrap(session);
+  available=true;
+  const read = line.delivery(session,"delivery-options",undefined,new Request("https://fixture.invalid"));
+  gate.resolve();
+  if (stale) {
+    expect(await (await read).json()).toMatchObject({steer:false,target:busy.wrap,wrap_up_steering:true});
+    expect(events.some(m=>m["type"]==="session_updated" && record(m["session"]) && m["session"]["supports_current_turn"]===true)).toBe(false);
+    line.close();
+    return;
+  }
+  expect(await (await read).json()).toMatchObject({steer:true,target});
+  expect(events.findLast(m=>m["type"]==="session_updated")?.["session"]).toMatchObject({supports_current_turn:true});
+  line.close();
+});
+
+test("a recovery draft uses only its own Steer refusal, including after reload", async () => {
+  const messages: Json[] = [];
+  const row = {...summary,drafts:4};
+  const line = new Matrix(new Service(async (_, init) => {
+    const q = parse(init.body);
+    if (q["tag"] === "list") return Response.json({tag:"listing",sessions:[row]});
+    if (q["tag"] === "drafts") return Response.json({tag:"drafts",session,
+      items:["a","b","c","d"].map(op=>({id:"recovery-"+op,revision:1,text:"same"}))});
+    return Response.json({...history,summary:row,items:[{
+      prompt:"earlier",text:"start",state:{tag:"ended",reason:"done"},steers:[
+        {operation:"a",state:"not_delivered",text:"same"},
+        {operation:"b",state:"unclear",text:"same"},
+        {operation:"c",state:"not_delivered",text:"different"},
+      ],
+    }]});
+  }));
+  await line.connect(m=>messages.push(m),{drafts:true});
+  await line.changed(session);
+  const drafts=object(messages.findLast(m=>m["type"]==="sync_patch")?.["value"])["drafts"];
+  if (!Array.isArray(drafts)) throw Error("missing drafts");
+  expect(drafts.map(d=>object(d)["refusedSteer"])).toEqual(["a",undefined,undefined,undefined]);
+  line.close();
+});

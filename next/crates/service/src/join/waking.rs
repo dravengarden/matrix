@@ -157,34 +157,40 @@ impl Joined {
             };
             body["start"] = start;
         }
-        self.run_wake(s, reg, &body, epoch, prior.expected_rev)
+        self.run_wake(s, reg, &body, epoch, prior.expected_rev, "")
             .await
     }
 
-    /// The same wake for a caller whose last start surely did not happen.
-    pub(super) async fn wake_again(&self, s: &str, reg: &mut Registration) -> Result<()> {
-        let prior = self.db.read(&key(s), None)?.context("missing queue")?;
-        let state: Value = serde_json::from_str(&prior.proposal.state)?;
-        let c = &state["cursor"];
-        let epoch = c["epoch"].as_u64().context("missing epoch")?;
-        let Some(start) = self.next_start(s, reg)? else {
-            return Ok(());
-        };
-        if start["admission"]["held"] == true {
-            return Ok(());
+    /// Only pass a notice, never another queued message. The same projection
+    /// supplies the wake command and the state the Pack commits with its start.
+    pub(super) fn notice_head(&self, s: &str, state: &mut Value) -> Result<String> {
+        let queue = state["cursor"]["queue"]
+            .as_array_mut()
+            .context("missing queue")?;
+        if queue
+            .first()
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with("notice:"))
+            && let Some(next) = queue.get(1).and_then(Value::as_str)
+            && self.command_sender(s, &command(next), None)?.signed_in()
+        {
+            queue.swap(0, 1);
         }
-        let body = json!({"tag":"idle_wake","epoch":epoch,"head":c["queue"][0],"start":start});
-        self.run_wake(s, reg.clone(), &body, epoch, prior.expected_rev)
-            .await
+        Ok(queue
+            .first()
+            .and_then(Value::as_str)
+            .context("missing head")?
+            .to_owned())
     }
 
-    async fn run_wake(
+    pub(super) async fn run_wake(
         &self,
         s: &str,
         reg: Registration,
         body: &Value,
         epoch: u64,
         revision: u64,
+        kind: &str,
     ) -> Result<()> {
         // Slash is outside the user operation alphabet. The actor revision
         // and epoch check make a stale wake harmless after an edit or restart.
@@ -214,7 +220,7 @@ impl Joined {
             }),
             caller: reg.owner.clone(),
             registration: reg,
-            id: command(&format!("idle-wake/{epoch}/{revision}")),
+            id: command(&format!("idle-wake/{epoch}/{revision}{kind}")),
         };
         self.run_input(s, (self.now)(), None, Some(i)).await?;
         Ok(())
