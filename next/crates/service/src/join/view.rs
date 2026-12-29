@@ -703,7 +703,7 @@ impl Joined {
             .map(|(_, session, reg)| {
                 let service = self.reader(&reg);
                 let mut summary = service.summary(&session, &reg)?;
-                if !owner.signed_in() || (reg.owner.signed_in() && owner != &reg.owner) {
+                if !reg.owner.managed_by(owner) {
                     summary.worktree = None;
                     if let Some(call) = &mut summary.call {
                         call.selection = None;
@@ -849,7 +849,7 @@ impl Joined {
                 worker.state = WorkerState::Ending;
             }
         }
-        if !owner.signed_in() || (reg.owner.signed_in() && owner != &reg.owner) {
+        if !reg.owner.managed_by(owner) {
             page.summary.worktree = None;
             if let Some(call) = &mut page.summary.call {
                 call.selection = None;

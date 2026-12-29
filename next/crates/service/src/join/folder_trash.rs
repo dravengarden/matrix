@@ -117,7 +117,7 @@ fn members(tx: &Transaction<'_>, folders: &[String]) -> Result<Members> {
 fn owns(tx: &Transaction<'_>, s: &str, subject: &str) -> Result<()> {
     let reg = Joined::registration_in(tx, s)?.context(CHANGED)?;
     ensure!(
-        !reg.owner.signed_in() || reg.owner == Principal::Person(subject.into()),
+        reg.owner.managed_by(&Principal::Person(subject.into())),
         "not accepted: person required"
     );
     Ok(())

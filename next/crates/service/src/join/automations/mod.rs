@@ -21,18 +21,25 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 // authority even with scheduling switched off. Never replay an old person input.
 pub(super) fn isolate_previous(tx: &Transaction<'_>) -> Result<()> {
     let mut query = tx.prepare(
-        "SELECT r.session,s.registration FROM automation_runs r
+        "SELECT r.session,s.registration,r.owner FROM automation_runs r
         JOIN service_sessions s USING(session)
-        WHERE json_type(CAST(s.registration AS TEXT),'$.owner.Person') IS NOT NULL",
+        WHERE CASE WHEN json_valid(CAST(s.registration AS TEXT)) THEN json_type(CAST(s.registration AS TEXT),'$.owner.Person') END IS NOT NULL",
     )?;
     let previous = query
         .query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, String>(2)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (session, raw) in previous {
+    for (session, raw, approver) in previous {
         let mut reg: Registration = serde_json::from_slice(&raw)?;
-        reg.owner = Principal::Automation(session.clone());
+        reg.owner = Principal::Automation {
+            run: session.clone(),
+            approver,
+        };
         reg.idle_restart = false;
         tx.execute(
             "UPDATE service_sessions SET registration=? WHERE session=?",
@@ -413,7 +420,7 @@ pub(super) fn claim(
             && matches!(request.action, Action::Start | Action::Prompt(_))
             && binding.launch.extensions.is_none()
             && binding.launch.provider == "codex"
-            && reg.owner == Principal::Automation(s.clone())
+            && matches!(&reg.owner, Principal::Automation {run,..} if run == s)
             && request.attempt.epoch == 1,
         "unapproved automation claim"
     );
@@ -422,10 +429,11 @@ pub(super) fn claim(
         tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM automation_runs r JOIN service_modes m USING(session)
         JOIN service_ops o USING(session)
-        WHERE r.session=? AND r.account=? AND r.state IN ('starting','running')
+        WHERE r.session=? AND r.owner=? AND r.account=? AND r.state IN ('starting','running')
         AND m.desired=? AND o.id=? AND o.principal=? AND (NOT ? OR o.attempt=?))",
             (
                 s,
+                reg.owner.manager(),
                 &binding.account,
                 json!("read-only").to_string(),
                 command(&reg.creation),

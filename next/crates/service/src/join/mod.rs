@@ -189,13 +189,26 @@ enum Principal {
     Person(String),
     Agent(String),
     // Private to the scheduler. The identity is one run, never its approver.
-    Automation(String),
+    Automation { run: String, approver: String },
 }
 
 impl Principal {
     fn automated(&self) -> bool {
-        matches!(self, Self::Automation(_))
+        matches!(self, Self::Automation { .. })
     }
+    // A person may inspect and manage their runs. The run cannot act as that person.
+    fn manager(&self) -> Option<&str> {
+        match self {
+            Self::Automation { approver, .. } | Self::Person(approver) => Some(approver),
+            Self::Agent(_) => None,
+        }
+    }
+
+    fn managed_by(&self, caller: &Self) -> bool {
+        matches!(caller, Self::Person(subject) if caller.signed_in() &&
+            self.manager().is_none_or(|owner| owner == subject))
+    }
+
     fn signed_in(&self) -> bool {
         matches!(self, Self::Person(subject) if !subject.trim().is_empty() && subject.len() <= 512)
     }
@@ -203,13 +216,13 @@ impl Principal {
     fn sender(&self) -> &'static str {
         match self {
             Self::Person(_) => "person",
-            Self::Agent(_) | Self::Automation(_) => "agent",
+            Self::Agent(_) | Self::Automation { .. } => "agent",
         }
     }
     pub(super) fn by(&self) -> account_authority::By {
         match self {
             Self::Person(_) => account_authority::By::Person,
-            Self::Agent(_) | Self::Automation(_) => account_authority::By::Program,
+            Self::Agent(_) | Self::Automation { .. } => account_authority::By::Program,
         }
     }
 }
@@ -515,14 +528,14 @@ impl Joined {
                     && self.idle_plugins.contains(provider.digest()),
             });
         }
-        if registration.as_ref().is_some_and(|r| r.owner.automated()) {
+        if let Some(run) = registration.as_ref().filter(|r| r.owner.automated()) {
             ensure!(
-                (matches!(&caller, Principal::Automation(run) if run == session)
+                (matches!(&caller, Principal::Automation {run,..} if run == session)
                     && create
                     && call.is_none()
                     && notice.is_none()
                     && fork.is_none())
-                    || (caller.signed_in() && matches!(request, Request::Stop(_))),
+                    || (run.owner.managed_by(&caller) && matches!(request, Request::Stop(_))),
                 "not accepted: an automation has only its approved prompt"
             );
         }

@@ -75,7 +75,7 @@ impl Joined {
         let plan: AutomationPlan = serde_json::from_slice(&bytes)?;
         ensure!(
             self.offers.automations
-                && reg.owner == Principal::Automation(session.into())
+                && matches!(&reg.owner, Principal::Automation {run,..} if run == session)
                 && reg.provider == "codex"
                 && reg.project() == Some(plan.project.as_str())
                 && reg.account() == Some(plan.account.as_str())
@@ -151,9 +151,15 @@ impl Joined {
             });
             let state = if request.validate().is_err() {
                 "blocked"
-            } else if Box::pin(self.execute_here(Principal::Automation(s.clone()), request))
-                .await
-                .is_ok()
+            } else if Box::pin(self.execute_here(
+                Principal::Automation {
+                    run: s.clone(),
+                    approver: owner,
+                },
+                request,
+            ))
+            .await
+            .is_ok()
             {
                 "starting"
             } else {

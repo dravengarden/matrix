@@ -203,10 +203,7 @@ impl Joined {
     /// Also a session created by another one: it has no person of its own.
     pub(super) fn check_person(&self, caller: &Principal, session: &str) -> Result<()> {
         let reg = self.registration(session)?;
-        ensure!(
-            caller.signed_in() && (caller == &reg.owner || !reg.owner.signed_in()),
-            "person required"
-        );
+        ensure!(reg.owner.managed_by(caller), "person required");
         Ok(())
     }
 
@@ -233,7 +230,7 @@ impl Joined {
             while let Some(row)=rows.next()? {
                 let id:String=row.get(0)?;
                 let Some(reg)=Self::registration_in(tx,&id)? else { continue; };
-                if reg.owner.signed_in() && reg.owner!=owner { continue; }
+                if !reg.owner.managed_by(&owner) { continue; }
                 let path:String=row.get(1)?;
                 bytes+=serde_json::to_vec(&path)?.len()+1;
                 ensure!(bytes<12000 && paths.len()<500,"too many worktrees");

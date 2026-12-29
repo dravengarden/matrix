@@ -35,7 +35,7 @@ impl Joined {
         );
         let legacy = matches!(reg.owner, Principal::Person(_));
         ensure!(
-            !legacy || reg.owner == Principal::Person(subject.to_owned()),
+            reg.owner.managed_by(&Principal::Person(subject.to_owned())),
             "wrong person"
         );
         Ok(Scope {

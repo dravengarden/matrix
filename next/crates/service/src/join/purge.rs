@@ -515,9 +515,9 @@ fn person_of(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
     while let Some(one) = found.get(next).cloned() {
         next += 1;
         if let Some(reg) = Joined::registration_in(tx, &one)?
-            && let Principal::Person(subject) = reg.owner
+            && let Some(subject) = reg.owner.manager()
         {
-            return Ok(Some(subject));
+            return Ok(Some(subject.to_owned()));
         }
         add(
             tx,
@@ -1600,12 +1600,8 @@ fn record(
 impl Joined {
     /// Whether what this person reads can come from this session.
     pub(crate) fn may_read(tx: &Transaction<'_>, person: &str, session: &str) -> Result<bool> {
-        Ok(
-            Self::registration_in(tx, session)?.is_some_and(|reg| match &reg.owner {
-                Principal::Person(subject) => subject == person,
-                _ => !reg.owner.signed_in(),
-            }),
-        )
+        Ok(Self::registration_in(tx, session)?
+            .is_some_and(|reg| reg.owner.manager().is_none_or(|subject| subject == person)))
     }
 
     /// A frame of a deleted session is not kept as a loose end.
