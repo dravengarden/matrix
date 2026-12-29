@@ -590,10 +590,10 @@ test("a queued End leaves task controls available and does not claim a turn is r
 test("Reload of a lost start needs separate, current End, End anyway and Resume decisions", async () => {
   const attempt = "a".repeat(64);
   const end = "end:" + SESSION + ":1";
-  const previous = globalThis.matrixAsk;
+  const previous = globalThis.matrixLaunchAsk;
   const labels: string[] = [];
   let yes = false;
-  globalThis.matrixAsk = async q => { labels.push(q.confirm); return yes; };
+  globalThis.matrixLaunchAsk = async q => { labels.push(q.confirm); return yes; };
   try {
     for (const provider of ["codex", "antigravity"]) {
       const lost = { ...summary, provider, queued:1, start:{tag:"unknown",attempt_id:attempt,link:"/"},
@@ -632,6 +632,6 @@ test("Reload of a lost start needs separate, current End, End anyway and Resume 
       line.close();
     }
   } finally {
-    globalThis.matrixAsk=previous;
+    globalThis.matrixLaunchAsk=previous;
   }
 });

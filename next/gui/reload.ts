@@ -72,6 +72,10 @@ export async function endDelivery(
   return new Response("End unconfirmed. Check the worker before continuing.", { status: 503 });
 }
 
+declare global {
+  var matrixLaunchAsk: typeof globalThis.matrixAsk;
+}
+
 type Summary = T_RecordPage["summary"];
 const FORCE = "worker:force:";
 const RETURNED = "worker:returned:";
@@ -107,7 +111,7 @@ export async function recoverLaunch(
     : action === "Resume"
     ? "Start a new worker and continue the saved queue. Do not send the message again."
     : "Ask this worker to end. Your saved message will wait for a separate Resume.";
-  if (!await globalThis.matrixAsk?.({
+  if (!await globalThis.matrixLaunchAsk?.({
     title: action + " · " + (row.title || session), text, confirm: action, cancel: "Cancel", signal,
   })) return conflict("Cancelled. Nothing changed.");
   const { summary: now } = await history();
