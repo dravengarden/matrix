@@ -345,7 +345,9 @@ fn a_second_host_never_serves_anthropic() {
         let now = Instant::now();
         let mut line = Core::new(Policy::parse(file, &key.key(), &digest)?, "line")?;
         line.issue(now, Ok(ONE))?;
-        assert!(line.consume(&signer.reply(exit, &digest, "line", ONE), now, WALL));
+        // An honest host names the file it really has.
+        let own = format!("{:x}", Sha256::digest(file));
+        assert!(line.consume(&signer.reply(exit, &own, "line", ONE), now, WALL));
         line.check(Vendor::Anthropic, now)
     };
     assert_eq!(ask(&floor, &first, &first, EXIT), Ok(()));
