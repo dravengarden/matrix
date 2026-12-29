@@ -29,14 +29,18 @@ export const qAdd: typeof save = (...args) => {
   const saved = save(...args);
   const id = args[4]?.cmid;
   if (newServiceOnly() && id) {
-    // The composer can still be settling the first press before the service
-    // has published any receipt. Never queue or release another send here.
-    setTimeout(() => {
+    // A slow local write can outlast the notice delay. Dispatch registers the
+    // receipt promise only after that write. Observe it without delaying Send.
+    const session = args[1];
+    void saved.then(() => {
       const pending = currentTurnRequests.get(id);
       if (!pending) return;
-      const clear = notifySessionMachineWait(args[1], "Sending Steer. Wait for it to finish before steering again.");
-      void pending.then(clear, clear);
-    }, 600);
+      setTimeout(() => {
+        if (currentTurnRequests.get(id) !== pending) return;
+        const clear = notifySessionMachineWait(session, "Sending Steer. Wait for it to finish before steering again.");
+        void pending.then(clear, clear);
+      }, 500);
+    }, () => undefined);
   }
   return saved;
 };
