@@ -601,6 +601,15 @@ fn choices(
     }
     if cfg.compact && cfg.slash_commands {
         list["compact"] = json!(true);
+        if cfg.settings_usage
+            && cfg.settings_quota
+            && let Some(display) = routes
+                .values()
+                .filter_map(Route::login)
+                .find_map(login::Login::context_display)
+        {
+            list["context_display"] = display;
+        }
     }
     let options = cfg.session_options;
     axum::Router::new().route(

@@ -148,6 +148,17 @@ let devices: Json[] = [];
 let at = Date.now() - 60_000;
 const history = (id: string): string => "History of " + id;
 
+function contextDisplay() {
+  const digest = "sha256:" + "1".repeat(64);
+  return {
+    version:"1.0.0", publisher:"fixture", package_digest:digest, contract_fingerprint:digest, sdk_version:"3.11.0", schema:2,
+    display:{name:"Codex",vendor:"Fixture",summary:"Fixture worker",accent:"#445566",secondary_accent:"#667788",logo_asset:"logo",icon_asset:"icon"},
+    assets:["logo","icon","loading"].map(role=>({role,id:role,media_type:"image/svg+xml",digest,accessible_label:role,
+      content:{kind:"vector_path",view_box:"0 0 1 1",path:"M0 0"}})),
+    compatibility:{min_controller_contract:2,max_controller_contract:2,min_machine_contract:4,max_machine_contract:4,
+      ui_component_fingerprint:digest,auth_contract_fingerprint:digest},
+  };
+}
 function summary(id: string): Json {
   const prompts = sessions.get(id) ?? [];
   return {
@@ -599,7 +610,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("liveTurn") ? { send_first: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
-      ...(offers.has("quota") ? { settings_quota:true, compact:true, slash_commands:true } : {}),
+      ...(offers.has("quota") ? { settings_quota:true, context_display:contextDisplay(), compact:true, slash_commands:true } : {}),
       ...(offers.has("settings") ? { settings_security:true, settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
       ...(offers.has("rename") ? { rename: true } : {}),
