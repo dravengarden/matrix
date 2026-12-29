@@ -98,6 +98,8 @@ impl<'de> serde::Deserialize<'de> for AccountHold {
 pub struct AccountReading {
     pub label: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub quota: Option<Quota>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<TurnReading>,
@@ -110,6 +112,8 @@ impl<'de> serde::Deserialize<'de> for AccountReading {
         #[serde(deny_unknown_fields)]
         struct Wire {
             label: Id,
+            #[serde(default, deserialize_with = "present")]
+            since_ms: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             quota: Option<Quota>,
             #[serde(default, deserialize_with = "present")]
@@ -131,9 +135,18 @@ impl<'de> serde::Deserialize<'de> for AccountReading {
                 wire.label
             )));
         }
+        for value in wire.since_ms.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "AccountReading.since_ms: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
 
         Ok(Self {
             label: wire.label,
+            since_ms: wire.since_ms,
             quota: wire.quota,
             turn: wire.turn,
             observed: wire.observed,

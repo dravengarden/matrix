@@ -510,22 +510,24 @@ export function decodeObservedWindows(raw: unknown): T_ObservedWindows | Refusal
   return { at: v_at, today: v_today, day: v_day, week: v_week, month: v_month };
 }
 
-export type T_AccountReading = { readonly label: T_Id; readonly quota?: T_Quota; readonly turn?: T_TurnReading; readonly observed?: T_ObservedWindows };
+export type T_AccountReading = { readonly label: T_Id; readonly since_ms?: T_Count; readonly quota?: T_Quota; readonly turn?: T_TurnReading; readonly observed?: T_ObservedWindows };
 
 export function decodeAccountReading(raw: unknown): T_AccountReading | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["label", "quota", "turn", "observed"];
+  const keys: readonly string[] = ["label", "since_ms", "quota", "turn", "observed"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "label")) return new Refusal("label", "required");
   const v_label = decodeId(raw["label"]);
   if (v_label instanceof Refusal) return v_label.at("label");
+  const v_since_ms = Object.hasOwn(raw, "since_ms") ? decodeCount(raw["since_ms"]) : undefined;
+  if (v_since_ms instanceof Refusal) return v_since_ms.at("since_ms");
   const v_quota = Object.hasOwn(raw, "quota") ? decodeQuota(raw["quota"]) : undefined;
   if (v_quota instanceof Refusal) return v_quota.at("quota");
   const v_turn = Object.hasOwn(raw, "turn") ? decodeTurnReading(raw["turn"]) : undefined;
   if (v_turn instanceof Refusal) return v_turn.at("turn");
   const v_observed = Object.hasOwn(raw, "observed") ? decodeObservedWindows(raw["observed"]) : undefined;
   if (v_observed instanceof Refusal) return v_observed.at("observed");
-  return { label: v_label, ...(v_quota === undefined ? {} : { quota: v_quota }), ...(v_turn === undefined ? {} : { turn: v_turn }), ...(v_observed === undefined ? {} : { observed: v_observed }) };
+  return { label: v_label, ...(v_since_ms === undefined ? {} : { since_ms: v_since_ms }), ...(v_quota === undefined ? {} : { quota: v_quota }), ...(v_turn === undefined ? {} : { turn: v_turn }), ...(v_observed === undefined ? {} : { observed: v_observed }) };
 }
 
 export type T_LoginView = { readonly request_id: T_Id; readonly generation: T_Count; readonly state: T_Id; readonly detail?: T_Detail; readonly verification_url?: T_Body; readonly user_code?: T_Detail; readonly input_required?: T_Flag; readonly expires_at_ms: T_Count };

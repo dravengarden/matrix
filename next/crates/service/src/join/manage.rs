@@ -201,12 +201,13 @@ impl Joined {
     }
 
     /// Also a session created by another one: it has no person of its own.
+    pub(super) fn person_matches(caller: &Principal, reg: &Registration) -> bool {
+        caller.signed_in() && (caller == &reg.owner || !reg.owner.signed_in())
+    }
+
     pub(super) fn check_person(&self, caller: &Principal, session: &str) -> Result<()> {
         let reg = self.registration(session)?;
-        ensure!(
-            caller.signed_in() && (caller == &reg.owner || !reg.owner.signed_in()),
-            "person required"
-        );
+        ensure!(Self::person_matches(caller, &reg), "person required");
         Ok(())
     }
 

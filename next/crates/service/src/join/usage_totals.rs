@@ -45,6 +45,19 @@ pub(super) fn add(
     Ok(())
 }
 
+pub(crate) fn first(
+    tx: &Transaction<'_>,
+    scope: &str,
+    generation: u64,
+    now: u64,
+) -> Result<Option<u64>> {
+    Ok(tx.query_row(
+        "SELECT min(at) FROM settings_observed WHERE scope=? AND generation=? AND at BETWEEN ? AND ?",
+        (scope, generation, now.saturating_sub(30 * DAY), now),
+        |row| row.get(0),
+    )?)
+}
+
 pub(crate) fn windows(
     tx: &Transaction<'_>,
     scope: &str,
@@ -103,6 +116,9 @@ fn observations_are_scoped_and_unknown_cache_is_not_zero() -> Result<()> {
     u.cached_input_tokens = None;
     add(&tx, "a", 1, now - 100, Some(&u))?;
     add(&tx, "a", 1, now - 8 * DAY, None)?;
+    assert_eq!(first(&tx, "a", 1, now)?, Some(now - 8 * DAY));
+    assert_eq!(first(&tx, "a", 2, now)?, Some(now));
+    assert_eq!(first(&tx, "a", 3, now)?, None);
     let w = windows(&tx, "a", 1, now)?;
     assert_eq!(
         (w.today.turns, w.day.turns, w.week.turns, w.month.turns),

@@ -25,7 +25,10 @@ export async function snapshot<K extends keyof T_SettingsSnapshot>(
   const response = await call("/v1/settings/" + key, {
     cache: "no-store",
     redirect: "error",
-    ...(windows ? { headers: { "matrix-reads": "windows" } } : observed ? { headers: { "matrix-reads": "observed:" + observed } } : {}),
+    ...(key === "usage" ? { headers: {
+      "matrix-coverage": "since",
+      ...(windows ? { "matrix-reads": "windows" } : observed ? { "matrix-reads": "observed:" + observed } : {}),
+    } } : {}),
     signal,
   });
   if (!response.ok) throw new Error("Unavailable");
@@ -307,6 +310,10 @@ export async function dashboard(
         const provider = row?.provider ?? "codex";
         const report = provider === "codex" ? usage.find((r) => r.label === label) : undefined;
         const t = report?.turn;
+        const since = report?.since_ms;
+        const coverage = since !== undefined && Number.isFinite(new Date(since).getTime())
+          ? "Counting since " + new Date(since).toISOString() + " · Today uses UTC · No earlier history"
+          : "Only turns recorded since accounting began for this sign-in · Today uses UTC";
         const machine = placed.find((a) => a.scope === label && a.provider === provider)?.machine;
         return {
           account_id: id(label),
@@ -320,7 +327,7 @@ export async function dashboard(
             : row && !row.signed_in && !row.uncertain
               ? "native_login_required"
               : undefined,
-          message: [row && hold(row), t && reading(t)].filter(Boolean).join(" · ") || undefined,
+          message: [row && hold(row), t && reading(t), report && coverage].filter(Boolean).join(" · ") || undefined,
         };
       }),
     });
@@ -338,7 +345,7 @@ export async function dashboard(
     const rows = (await snapshot("usage", call, req.signal, label)).filter(r => r.label === label);
     const data = rows.length === 1 ? rows[0]?.observed : undefined;
     if (!data) return new Response("No worker history for this sign-in.", { status: 404 });
-    return answer(match[2] === "identity-usage" ? identityUsage(id(label), data) : cacheMetrics(label, data, window));
+    return answer(match[2] === "identity-usage" ? identityUsage(id(label), data) : cacheMetrics(label, data, window, rows[0]?.since_ms));
   }
   if (quota && req.method === "POST" && (path === "/api/usage" || path.endsWith("/usage")))
     return refreshWindows(path, placed, dataset["user_id"], req.signal, call);

@@ -31,7 +31,7 @@ export function identityUsage(account: string, data: Windows): Record<string, un
   return { all, agents: {}, unattributed: all, credentials: { [account]: {} } };
 }
 
-export function cacheMetrics(label: string, data: Windows, window: string): Record<string, unknown> {
+export function cacheMetrics(label: string, data: Windows, window: string, since?: number): Record<string, unknown> {
   const days = window === "24h" ? 1 : window === "7d" ? 7 : 30;
   const t = days === 1 ? data.day : days === 7 ? data.week : data.month;
   const ratio = share(t);
@@ -40,7 +40,7 @@ export function cacheMetrics(label: string, data: Windows, window: string): Reco
   return {
     account_id: "bound-" + label, account_label: label, provider: "codex",
     provider_account_id: "bound-" + label, window,
-    from_ms: data.at - days * 86400000, to_ms: data.at,
+    from_ms: Math.max(data.at - days * 86400000, since ?? 0), to_ms: data.at,
     totals: {
       total_turns: t.turns, eligible_turns: t.turns,
       observed_usage_turns: t.measured, observed_cache_turns: t.hits_known,
@@ -54,8 +54,8 @@ export function cacheMetrics(label: string, data: Windows, window: string): Reco
     },
     by_model: [],
     coverage: {
-      accounting_source: "worker", granularity: "turn", backfill_complete: true,
-      oldest_fact_ms: null, newest_fact_ms: null,
+      accounting_source: "worker", granularity: "turn", backfill_complete: false,
+      oldest_fact_ms: since ?? null, newest_fact_ms: null,
       usage_coverage_ratio: t.turns ? t.measured / t.turns : null,
       cache_coverage_ratio: t.turns ? t.hits_known / t.turns : null,
     },
@@ -63,7 +63,7 @@ export function cacheMetrics(label: string, data: Windows, window: string): Reco
       telemetry_level: "turn", observed_cache_read: t.hits_known > 0, observed_cache_write: false,
       supports_idle_rollover: false, supports_gateway_keepalive: null,
       keepalive_capability_status: "unknown",
-      rollover_restriction: "Includes only turns recorded for the current sign-in since accounting began.",
+      rollover_restriction: "Includes only turns recorded for the current sign-in since accounting began. Earlier history will not be imported.",
     },
   };
 }
