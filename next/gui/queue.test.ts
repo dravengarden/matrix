@@ -689,3 +689,26 @@ test("only a definite busy refusal can retry Resume on the same stopped queue", 
     line.close();
   }
 });
+
+test("completed queue withdrawals leave no live wait but preserve drafts and other warnings",async()=>{
+  const removed = "Removed from the queue by a person.";
+  const moved = "Moved to drafts by a person.";
+  const items = [
+    {...kept("a"),state:{tag:"kept",reason:removed}},
+    {...kept("b",{moved:true}),state:{tag:"kept",reason:moved}},
+  ];
+  const cases: Json[][] = [[],[kept("other")],[{...waiting("unknown"),state:{tag:"unknown",attempt_id:"attempt",link:"offline"}}]];
+  for(const extra of cases) {
+    const {messages,ready}=open([...items,...extra],{prompts:[]},accept);
+    await ready;
+    const latest=messages.findLast(m=>m["type"]==="session_updated")?.["session"];
+    if(!record(latest)) throw new Error("missing update");
+    const wait=latest["resource_wait"];
+    if(!extra.length) expect(wait).toBeUndefined();
+    else expect(wait).toBe(extra[0]?.["prompt"]==="other" ? "Removed." :
+      "Delivery unconfirmed. Check before sending again. text unknown");
+    expect(messages.findLast(m=>m["type"]==="sync_patch")?.["value"]).toMatchObject({
+      drafts:expect.arrayContaining([expect.objectContaining({id:"a",kept_reason:removed})])
+    });
+  }
+});

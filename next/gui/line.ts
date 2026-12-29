@@ -182,8 +182,12 @@ function waitingReason({ state, text, origin }: T_Entry): string[] {
   switch (evidence.tag) {
     case "unknown":
       return ["Delivery unconfirmed. Check before sending again. " + text];
-    case "held":
     case "kept":
+      // A completed withdrawal is history, not a resource wait. The retained
+      // text and its reason still belong in Drafts. Preserve all other holds.
+      return evidence.reason === "Removed from the queue by a person." ||
+        evidence.reason === "Moved to drafts by a person." ? [] : [evidence.reason];
+    case "held":
     case "unavailable":
       return [evidence.reason];
     case "queued":
