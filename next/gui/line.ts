@@ -87,6 +87,7 @@ interface Known {
   memoryNotice?: string;
   missedDrafts?: string;
   record: T_RecordPage | undefined;
+  readonly awaiting: Map<string, string>;
   drafts: Drafts;
   readonly saving: Map<string, DraftSave>;
   /** The last report of the worker, and when a compaction made it history. */
@@ -319,6 +320,7 @@ export class Matrix {
       savedEdits: new Set(),
       notices: new Map(),
       record: undefined,
+      awaiting: new Map(),
       drafts: NO_DRAFTS,
       saving: new Map(),
       context: {},
@@ -342,6 +344,34 @@ export class Matrix {
     return result;
   }
 
+  // A completed socket write is recorded as unknown pending the worker
+  // report. Give only a dispatch we actually saw a bounded sending label.
+  // Never change the record, the queue, or what an operator can retry.
+  #observeDispatch(known: Known, page: T_RecordPage): void {
+    const { session } = page.summary;
+    const previous = new Set(known.record?.items.filter(item =>
+      queued(item) || item.state.tag === "sending").map(item => item.prompt));
+    for (const { prompt, state } of page.items) {
+      if (state.tag !== "unknown" || state.link !== "/sessions/" + session) {
+        known.awaiting.delete(prompt);
+        continue;
+      }
+      if (known.awaiting.get(prompt) === state.attempt_id) continue;
+      if (!previous.has(prompt) && known.awaiting.get(prompt) !== "") {
+        known.awaiting.delete(prompt);
+        continue;
+      }
+      known.awaiting.set(prompt, state.attempt_id);
+      const generation = this.#generation;
+      setTimeout(() => {
+        if (known.awaiting.get(prompt) !== state.attempt_id) return;
+        known.awaiting.delete(prompt);
+        if (generation === this.#generation && this.#sessions.get(session) === known && known.record)
+          this.#send?.({ type: "session_updated", session: this.#meta(this.#actions.row(session) ?? known.record.summary) });
+      }, this.settleMs);
+    }
+  }
+
   async #history(session: string): Promise<T_RecordPage> {
     let after: T_PageCursor | undefined;
     const items: T_Entry[] = [];
@@ -362,6 +392,7 @@ export class Matrix {
       if (page.next === undefined) {
         const complete = { ...page, items };
         const known = this.#known(session);
+        this.#observeDispatch(known, complete);
         known.record = complete;
         for (const item of items)
           if (item.origin !== undefined) known.notices.set(item.prompt, item);
@@ -398,8 +429,13 @@ export class Matrix {
     const needsPerson = call?.state === "unclear" || call?.state === "needs_person";
     let title: string = summary.title.length > 0 ? summary.title : summary.session;
     let named: string | undefined;
+    const known = this.#sessions.get(summary.session);
     const reasons = new Set(
-      this.#sessions.get(summary.session)?.record?.items.flatMap(waitingReason),
+      known?.record?.items.flatMap(item => item.state.tag === "unknown" &&
+        known.awaiting.get(item.prompt) === item.state.attempt_id &&
+        !summary.issue && !summary.holds?.length && summary.start.tag === "ready" &&
+        !summary.worker?.reason && !summary.again
+          ? [] : waitingReason(item)),
     );
     if (call !== undefined) {
       const state = call.state === "needs_person" ? "needs a person" : call.state;
@@ -805,6 +841,7 @@ export class Matrix {
     this.#activity.clear();
     this.refreshMachines = undefined;
     this.#submissions.clear();
+    for (const known of this.#sessions.values()) known.awaiting.clear();
     this.#generation++;
     this.#send = undefined;
   }
@@ -2062,6 +2099,7 @@ export class Matrix {
       return;
     }
     this.#progress.delete(key);
+    if (!already) this.#known(session).awaiting.set(operation, "");
     confirmedReview?.();
     return confirmPrompt;
   }

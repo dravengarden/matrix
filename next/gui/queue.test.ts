@@ -25,7 +25,7 @@ const waiting = (prompt: string, extra: Json = {}): Json => ({
   ...extra,
 });
 type Reply = (body: Json) => Response;
-function open(items: readonly Json[], queue: Json | undefined, change: Reply, offers: Json = {}, busyMs = 300) {
+function open(items: readonly Json[], queue: Json | undefined, change: Reply, offers: Json = {}, busyMs = 300, settleMs = 10000) {
   const sent: Json[] = [];
   const messages: Json[] = [];
   const history = { tag: "record", summary, items, ...(queue === undefined ? {} : { queue }) };
@@ -38,7 +38,7 @@ function open(items: readonly Json[], queue: Json | undefined, change: Reply, of
       if (body["tag"] === "history") return Response.json(history);
       sent.push(body);
       return change(body);
-    }), undefined, 10000, busyMs,
+    }), undefined, settleMs, busyMs,
   );
   const ready = line.connect((m) => messages.push(m), offers).then(() => line.changed(session));
   return { line, sent, messages, ready, history };
@@ -821,6 +821,26 @@ test("Resume from the initial list distinguishes a Stop before bootstrap", async
   await line.receive({ type: "set_paused", session_id: session, paused: false });
   expect(tags).toEqual(["list", "history", "resume", "history"]);
   line.close();
+});
+
+test("only a freshly dispatched prompt waits for worker evidence, for a bounded time", async () => {
+  const items = [waiting("a")];
+  const { line, ready, messages, sent } = open(items, undefined, accept, {}, 300, 120);
+  const latest = () => {
+    const row = messages.findLast(m => m["type"] === "session_updated")?.["session"];
+    if (!record(row)) throw new Error("missing update");
+    return row["resource_wait"];
+  };
+  await ready;
+  items[0] = waiting("a", { state: { tag: "unknown", attempt_id: "new", link: "/sessions/" + session } });
+  await line.changed(session);
+  expect(latest()).toBeUndefined(); // the original outgoing row then shows Sending…
+  await line.changed(session);
+  await Bun.sleep(200);
+  expect(latest()).toBe("Delivery unconfirmed. Check before sending again. text a");
+  await line.changed(session);
+  expect(latest()).toBe("Delivery unconfirmed. Check before sending again. text a");
+  expect(sent).toEqual([]);
 });
 
 test("a local refusal identifies the actual problem and never posts", async () => {

@@ -275,6 +275,11 @@ function page(id: string): Json {
   }
   if (called.has(id)) items.push({ prompt: "p-" + id, text: "Look", state: { tag: "delivered", reply: "Reply of " + id } });
   if (id === asking) return { tag: "record", summary: summary(id), items: [asks.item()], queue: { prompts: [] } };
+  if (offers.has("duringDispatch") && id === "n-first") {
+    items.push({prompt:"q-one", text:"Queued original", state:{tag:"unknown", attempt_id:"attempt", link:"/sessions/" + id}});
+    items.push({prompt:"q-two", text:"Waiting next", state:{tag:"waiting", reason:{tag:"queued"}}});
+    return { tag:"record", summary:{...summary(id),queued:1}, items, queue:{prompts:["q-two"]} };
+  }
   if (id === running)
     items.push({ prompt: "p-running", text: "Work", state: { tag: "running" } });
   if ((id === running && offers.has("pending")) || (id === "n-second" && offers.has("manualPause"))) {
@@ -1504,6 +1509,34 @@ const cases: Readonly<
     await send(page, phone, 4000);
     await until("edited prompt", () => prompts().length > 0);
     assert.deepEqual(prompts().map(r => r["text"]), ["shortened"]);
+  },
+  async sendingLabel(context, url, phone) {
+    start(["pending"]);
+    running = "n-first";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, running);
+    const snapshot = () => page.evaluate(async () => {
+      const { messages } = await (await fetch("/api/sessions/n-first/bootstrap")).json();
+      return {
+        texts: messages.find((r: Json) => r["type"] === "sync_patch").value.queue.map((r: Json) => r["text"]),
+        wait: messages.find((r: Json) => r["type"] === "session_updated").session.resource_wait,
+      };
+    });
+    assert.deepEqual((await snapshot()).texts, ["Queued original"]);
+    running = undefined;
+    offers.add("duringDispatch");
+    const update = () => { for (const watcher of pages) watcher.write(JSON.stringify({session:"n-first"}) + "\n"); };
+    update();
+    await pause(1100);
+    const dispatch = await snapshot();
+    assert.deepEqual(dispatch.texts, ["Waiting next"]);
+    assert.equal(dispatch.wait, undefined); // outgoingWait defaults to Sending…
+    assert.doesNotMatch(await page.locator("body").innerText(), /Delivery unconfirmed/);
+    offers.delete("duringDispatch");
+    update();
+    assert.deepEqual((await snapshot()).texts, []);
+    assert.equal(prompts().length, 0);
   },
   async phoneQueuedEdit(context, url, phone) {
     if (!phone) return;
