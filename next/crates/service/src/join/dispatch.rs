@@ -332,14 +332,19 @@ impl Joined {
             };
             ensure!(person, "person required");
         }
-        let by = if matches!(action, Action::Start | Action::Prompt(_))
-            && reg.creation.starts_with("auto-")
-            && self.automation_input(session, item.as_deref().unwrap_or(&turn.input_id))?
-        {
-            account_authority::By::Program
-        } else {
-            by
-        };
+        if reg.owner.automated() && !matches!(action, Action::Cancel) {
+            ensure!(
+                by == account_authority::By::Program
+                    && matches!(action, Action::Start | Action::Prompt(_)),
+                "unapproved automation action"
+            );
+            self.automation_input(
+                session,
+                reg,
+                item.as_deref().unwrap_or(&turn.input_id),
+                &action,
+            )?;
+        }
         Ok(Checked {
             by,
             reference: AttemptRef {

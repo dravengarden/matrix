@@ -17,12 +17,44 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(include_str!("schema.sql"))?;
     Ok(())
 }
+// The earlier opt-in build recorded the approver as the sender. Remove that
+// authority even with scheduling switched off. Never replay an old person input.
+pub(super) fn isolate_previous(tx: &Transaction<'_>) -> Result<()> {
+    let mut query = tx.prepare(
+        "SELECT r.session,s.registration FROM automation_runs r
+        JOIN service_sessions s USING(session)
+        WHERE json_type(CAST(s.registration AS TEXT),'$.owner.Person') IS NOT NULL",
+    )?;
+    let previous = query
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (session, raw) in previous {
+        let mut reg: Registration = serde_json::from_slice(&raw)?;
+        reg.owner = Principal::Automation(session.clone());
+        reg.idle_restart = false;
+        tx.execute(
+            "UPDATE service_sessions SET registration=? WHERE session=?",
+            (serde_json::to_vec(&reg)?, &session),
+        )?;
+        let item = command(&reg.creation);
+        tx.execute(
+            "UPDATE service_ops SET principal=? WHERE session=? AND id=?",
+            (serde_json::to_vec(&reg.owner)?, &session, &item),
+        )?;
+        tx.execute("UPDATE automation_runs SET state='blocked' WHERE session=?1 AND state IN ('starting','running')
+            AND NOT EXISTS(SELECT 1 FROM service_ops WHERE session=?1 AND id=?2 AND attempt IS NOT NULL)", (&session,&item))?;
+    }
+    Ok(())
+}
+
 // Explicit folder placement (including the workspace root) is Take Over.
 // This changes only the list. The original receipt still governs dispatch.
 pub(super) fn listed(tx: &Transaction<'_>, session: &str) -> Result<Option<(String, String)>> {
     Ok(tx
         .query_row(
-            "SELECT title,state FROM automation_runs WHERE session=?1 AND NOT EXISTS(SELECT 1 FROM service_places WHERE session=?1)",
+            "SELECT title,CASE state WHEN 'launch_unknown' THEN 'unknown' ELSE state END FROM automation_runs WHERE session=?1 AND NOT EXISTS(SELECT 1 FROM service_places WHERE session=?1)",
             [session],
             |r| Ok((r.get(0)?,r.get(1)?)),
         )
@@ -234,7 +266,7 @@ fn read(
         )?;
         result.digest = Some(digest(&bytes));
         result.plan = Some(serde_json::from_slice(&bytes)?);
-        let mut runs=tx.prepare("SELECT session,title,revision,created,due,state,seen,rowid FROM automation_runs WHERE owner=?1 AND id=?2 AND (?3 IS NULL OR session=?3) AND rowid<?4 ORDER BY rowid DESC LIMIT 32")?;
+        let mut runs=tx.prepare("SELECT session,title,revision,created,due,CASE state WHEN 'launch_unknown' THEN 'unknown' ELSE state END,seen,rowid FROM automation_runs WHERE owner=?1 AND id=?2 AND (?3 IS NULL OR session=?3) AND rowid<?4 ORDER BY rowid DESC LIMIT 32")?;
         result.runs = runs
             .query_map(
                 (owner, id, &q.run, q.before.unwrap_or(i64::MAX as u64)),
@@ -358,36 +390,52 @@ fn change(
     Ok(None)
 }
 
-// A person can change a session mode while the worker is starting. The
-// automation's first turn must still use its approved read-only policy.
+// Fence the final Machine claim independently of the route that proposed it.
 pub(super) fn claim(
     tx: &Transaction<'_>,
     request: &machine_link::Request,
     by: account_authority::By,
+    reg: &Registration,
+    binding: &machine_link::Session,
 ) -> Result<()> {
-    let s = &request.attempt.session;
-    if by != account_authority::By::Program
-        || !s.starts_with("n-auto-")
-        || !tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM automation_runs WHERE session=?)",
-            [s],
-            |r| r.get::<_, bool>(0),
-        )?
+    use machine_link::Action;
+    if !reg.owner.automated()
+        || matches!(
+            request.action,
+            Action::Cancel | Action::Hibernate | Action::StopSession
+        )
     {
         return Ok(());
     }
-    if matches!(
-        request.action,
-        machine_link::Action::Start | machine_link::Action::Prompt(_)
-    ) {
-        ensure!(
-            tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM service_modes WHERE session=? AND desired=?)",
-                (s, json!("read-only").to_string()),
-                |r| r.get::<_, bool>(0)
-            )?,
-            "automation mode changed"
-        );
-    }
+    let s = &request.attempt.session;
+    ensure!(
+        by == account_authority::By::Program
+            && matches!(request.action, Action::Start | Action::Prompt(_))
+            && binding.launch.extensions.is_none()
+            && binding.launch.provider == "codex"
+            && reg.owner == Principal::Automation(s.clone())
+            && request.attempt.epoch == 1,
+        "unapproved automation claim"
+    );
+    let prompt = matches!(request.action, Action::Prompt(_));
+    ensure!(
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM automation_runs r JOIN service_modes m USING(session)
+        JOIN service_ops o USING(session)
+        WHERE r.session=? AND r.account=? AND r.state IN ('starting','running')
+        AND m.desired=? AND o.id=? AND o.principal=? AND (NOT ? OR o.attempt=?))",
+            (
+                s,
+                &binding.account,
+                json!("read-only").to_string(),
+                command(&reg.creation),
+                serde_json::to_vec(&reg.owner)?,
+                prompt,
+                &request.attempt.attempt_id
+            ),
+            |r| r.get::<_, bool>(0)
+        )?,
+        "automation no longer admitted"
+    );
     Ok(())
 }

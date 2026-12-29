@@ -136,7 +136,8 @@ impl Joined {
     }
 
     pub(super) fn steer_allowed(&self, s: &str, reg: &Registration) -> Result<bool> {
-        Ok(self.steering
+        Ok(!reg.owner.automated()
+            && self.steering
             && !self.db.needs_review()
             && self.check_provider(reg).is_ok()
             && self.db.read(&key(s), None)?.is_some_and(|turn| {

@@ -32,6 +32,9 @@ trait Ask: DeserializeOwned + Send + 'static {
     fn valid(&self) -> bool {
         true
     }
+    fn extension() -> bool {
+        false
+    }
     fn siblings(&self) -> bool {
         false
     }
@@ -123,6 +126,9 @@ impl Ask for DiffAsk {
 }
 
 impl Ask for crate::generated::ExtensionAsk {
+    fn extension() -> bool {
+        true
+    }
     type Shown = machine_wire::extensions::Response;
     fn session(&self) -> String {
         self.session.clone()
@@ -154,6 +160,9 @@ impl Ask for crate::generated::ExtensionAsk {
 }
 
 impl Ask for crate::generated::PullAsk {
+    fn extension() -> bool {
+        true
+    }
     type Shown = machine_wire::extensions::Response;
     fn session(&self) -> String {
         self.session.clone()
@@ -372,6 +381,9 @@ async fn show<A: Ask>(
         let Some(place) = service.place(caller.clone(), &name, A::offered)? else {
             return Ok(None);
         };
+        if A::extension() && service.automation_session(&name)? {
+            return Ok(None);
+        }
         let paths = if siblings {
             service.worktrees(&caller, &name, &place)?
         } else {

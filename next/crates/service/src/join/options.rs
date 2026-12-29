@@ -144,7 +144,18 @@ impl Joined {
             if let Some(s) = value {
                 let value = json!(s);
                 ensure!(valid(&value), "not accepted: invalid option value");
-                let name = self.option_name(caller, reg, name)?;
+                let name = if caller.automated() {
+                    ensure!(
+                        self.access_modes
+                            && caller == &reg.owner
+                            && name == modes::OPTION
+                            && s == "read-only",
+                        "invalid automation option"
+                    );
+                    name.to_owned()
+                } else {
+                    self.option_name(caller, reg, name)?
+                };
                 if name == modes::OPTION {
                     self.db
                         .read_with(|tx| modes::check(tx, &c.session, &reg.provider, &value))?;

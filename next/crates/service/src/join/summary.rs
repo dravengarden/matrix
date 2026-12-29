@@ -140,14 +140,16 @@ impl Joined {
                 row.folder = place.folder(&row.session);
             }
             row.changes = Self::place_in(tx, &row.session, changes)?.map(|_| true);
-            row.pulls = Self::place_in(tx, &row.session, &self.offers.pulls)?.map(|_| true);
-            row.extensions =
-                Self::place_in(tx, &row.session, &self.offers.extensions)?.map(|_| true);
+            if !reg.owner.automated() {
+                row.pulls = Self::place_in(tx, &row.session, &self.offers.pulls)?.map(|_| true);
+                row.extensions =
+                    Self::place_in(tx, &row.session, &self.offers.extensions)?.map(|_| true);
+                row.calls = self.offers.calls.then_some(true);
+            }
             row.repository =
                 Self::place_in(tx, &row.session, &self.offers.repository)?.map(|_| true);
             row.worktree =
                 Self::place_in(tx, &row.session, &self.offers.worktrees)?.map(|p| p.root);
-            row.calls = self.offers.calls.then_some(true);
             self.describe_commands(tx, row, reg)?;
             self.describe_mode(tx, row, reg)
         })?;

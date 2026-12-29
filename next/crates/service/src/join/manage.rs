@@ -258,6 +258,10 @@ impl Joined {
             .read_with(|tx| Self::place_in(tx, session, offered(&self.offers)))
     }
 
+    pub(crate) fn automation_session(&self, session: &str) -> Result<bool> {
+        Ok(self.registration(session)?.owner.automated())
+    }
+
     pub(super) fn place_in(
         tx: &Transaction<'_>,
         session: &str,

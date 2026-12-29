@@ -62,29 +62,36 @@ pub(super) fn tick(tx: &Transaction<'_>, account: &str, now: u64) -> Result<()> 
 }
 
 impl Joined {
-    pub(in crate::join) fn automation_input(&self, session: &str, item: &str) -> Result<bool> {
-        if item != command(session.strip_prefix("n-").unwrap_or("")) {
-            return Ok(false);
-        }
-        let stored = self.db.read_with(|tx| {
-            Ok(tx
-                .query_row(
-                    "SELECT plan,binding FROM automation_runs WHERE session=?",
-                    [session],
-                    |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?)),
-                )
-                .optional()?)
-        })?;
-        let Some((plan, pin)) = stored else {
-            return Ok(false);
-        };
+    pub(in crate::join) fn automation_input(
+        &self,
+        session: &str,
+        reg: &Registration,
+        item: &str,
+        action: &machine_link::Action,
+    ) -> Result<()> {
+        let (bytes, pin) = self.db.read_with(|tx| Ok(tx.query_row(
+            "SELECT plan,binding FROM automation_runs WHERE session=? AND state IN ('starting','running')",
+            [session], |r| Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,String>(1)?)))?))?;
+        let plan: AutomationPlan = serde_json::from_slice(&bytes)?;
         ensure!(
             self.offers.automations
+                && reg.owner == Principal::Automation(session.into())
+                && reg.provider == "codex"
+                && reg.project() == Some(plan.project.as_str())
+                && reg.account() == Some(plan.account.as_str())
+                && session.strip_prefix("n-") == Some(reg.creation.as_str())
+                && item == command(&reg.creation)
                 && matches!((self.gate)(session), StartGate::Open)
-                && self.binding(&serde_json::from_slice(&plan)?)? == pin,
+                && self.binding(&plan)? == pin,
             "automation unavailable"
         );
-        Ok(true)
+        if let machine_link::Action::Prompt(prompt) = action {
+            ensure!(
+                prompt == &machine_link::Prompt::Text(plan.text),
+                "automation input changed"
+            );
+        }
+        Ok(())
     }
 
     // The bounded account dispatcher is the only consumer. A crash between
@@ -101,7 +108,7 @@ impl Joined {
             Ok(stmt.query_map([&self.scope],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         for (session, state) in rows {
-            let next = self.run_status(&session).unwrap_or("unknown");
+            let next = self.run_status(&session)?;
             if next != state {
                 self.set_run(&session, &state, next)?
             }
@@ -144,13 +151,13 @@ impl Joined {
             });
             let state = if request.validate().is_err() {
                 "blocked"
-            } else if Box::pin(self.execute_here(Principal::Person(owner), request))
+            } else if Box::pin(self.execute_here(Principal::Automation(s.clone()), request))
                 .await
                 .is_ok()
             {
-                "running"
+                "starting"
             } else {
-                "unknown"
+                self.run_status(&s)?
             };
             self.set_run(&s, "starting", state)?;
         }
@@ -168,7 +175,10 @@ impl Joined {
         Ok(())
     }
     fn run_status(&self, s: &str) -> Result<&'static str> {
-        let reg = self.registration(s)?;
+        // A crash before intake has no registration and must never recreate it.
+        let Some(reg) = self.find_registration(s)? else {
+            return Ok("launch_unknown");
+        };
         use a::Outcome;
         use ledger::Status;
         Ok(match self.prompt_status(s, &command(&reg.creation))? {
@@ -191,7 +201,52 @@ impl Joined {
                     "ended"
                 }
             }
+            Status::Waiting => self.launch_status(s)?,
             _ => "running",
         })
+    }
+
+    // The prompt gets its own attempt only after the worker is ready.
+    // A lost start is terminal for this slot. A lost prompt might be running
+    // and keeps the existing single-run fence until its outcome is known.
+    fn launch_status(&self, s: &str) -> Result<&'static str> {
+        if matches!(self.checkout(s)?, project::Checkout::Failed(_)) {
+            return Ok("failed");
+        }
+        let Some(first) = self.db.read(&key(s), Some(1))? else {
+            return Ok("launch_unknown");
+        };
+        let Some(start) = first.proposal.effects.first() else {
+            return Ok("blocked");
+        };
+        ensure!(start.kind == "start_worker", "unexpected automation effect");
+        let id = &start.effect_id;
+        if let Some((scope, attempt, outcome)) = self.db.attempt(id)? {
+            ensure!(scope == self.scope && attempt.session == s, "foreign start");
+            match outcome {
+                Some(a::Outcome::NotWritten(_)) => return Ok("failed"),
+                Some(a::Outcome::Unknown(_)) if !self.live_start(s, id) => {
+                    return Ok("launch_unknown");
+                }
+                _ => {}
+            }
+        }
+        if self
+            .db
+            .read_with(|tx| Ok(machine::view(tx, s)?.is_some_and(|v| v.exited)))?
+        {
+            // A prompt could have been linked while reading the worker.
+            return Ok(
+                if matches!(
+                    self.prompt_status(s, &command(&self.registration(s)?.creation))?,
+                    ledger::Status::Waiting
+                ) {
+                    "failed"
+                } else {
+                    "running"
+                },
+            );
+        }
+        Ok("starting")
     }
 }

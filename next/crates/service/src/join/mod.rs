@@ -188,9 +188,14 @@ struct Registration {
 enum Principal {
     Person(String),
     Agent(String),
+    // Private to the scheduler. The identity is one run, never its approver.
+    Automation(String),
 }
 
 impl Principal {
+    fn automated(&self) -> bool {
+        matches!(self, Self::Automation(_))
+    }
     fn signed_in(&self) -> bool {
         matches!(self, Self::Person(subject) if !subject.trim().is_empty() && subject.len() <= 512)
     }
@@ -198,13 +203,13 @@ impl Principal {
     fn sender(&self) -> &'static str {
         match self {
             Self::Person(_) => "person",
-            Self::Agent(_) => "agent",
+            Self::Agent(_) | Self::Automation(_) => "agent",
         }
     }
     pub(super) fn by(&self) -> account_authority::By {
         match self {
             Self::Person(_) => account_authority::By::Person,
-            Self::Agent(_) => account_authority::By::Program,
+            Self::Agent(_) | Self::Automation(_) => account_authority::By::Program,
         }
     }
 }
@@ -505,9 +510,21 @@ impl Joined {
                 provider: c.provider.clone(),
                 digest: provider.digest().into(),
                 creation: op.into(),
-                idle_restart: idle::permits_idle(&c.provider)
+                idle_restart: !caller.automated()
+                    && idle::permits_idle(&c.provider)
                     && self.idle_plugins.contains(provider.digest()),
             });
+        }
+        if registration.as_ref().is_some_and(|r| r.owner.automated()) {
+            ensure!(
+                (matches!(&caller, Principal::Automation(run) if run == session)
+                    && create
+                    && call.is_none()
+                    && notice.is_none()
+                    && fork.is_none())
+                    || (caller.signed_in() && matches!(request, Request::Stop(_))),
+                "not accepted: an automation has only its approved prompt"
+            );
         }
         let editing = matches!(
             request,
@@ -961,7 +978,10 @@ impl Backend for Joined {
 impl Joined {
     async fn execute_here(&self, owner: Principal, request: Request) -> Result<Response, Problem> {
         if let Principal::Agent(session) = &owner
-            && Self::is_deleted(&self.db, session).unwrap_or(true)
+            && (Self::is_deleted(&self.db, session).unwrap_or(true)
+                || self
+                    .find_registration(session)
+                    .map_or(true, |r| r.is_some_and(|r| r.owner.automated())))
         {
             return Err(problem("operation", "not accepted: unknown session", ""));
         }

@@ -306,7 +306,10 @@ impl Joined {
         ensure!(matches!(owner, Principal::Person(_)), "person required");
         let session = &q.session;
         let actor = key(session);
-        self.registration(session)?;
+        ensure!(
+            !self.registration(session)?.owner.automated(),
+            "automation cannot be retried"
+        );
         let principal = serde_json::to_vec(owner)?;
         let receipt = Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
