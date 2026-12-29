@@ -289,16 +289,30 @@ pub async fn serve(cfg: Config) -> Result<()> {
                 _ = request.recv() => {},
                 _ = hourly.tick() => {},
             }
-            if !room.copies() {
+            let Some(needed) = room.for_a_copy() else {
+                eprintln!("local ledger backup failed");
+                continue;
+            };
+            // The upload may not read the store. It gives up old copies for this.
+            let note = directory.join("room");
+            if std::fs::read_to_string(&note).ok() != Some(needed.to_string())
+                && std::fs::write(&note, needed.to_string()).is_err()
+            {
+                eprintln!("local ledger backup cannot say how much room it needs");
+            }
+            if !room.has(needed) {
                 eprintln!("local ledger backup skipped, storage is almost full");
             } else if !db.needs_review() {
                 let journal = db.clone();
                 let path = directory.clone();
-                if !matches!(
-                    tokio::task::spawn_blocking(move || journal.backup(&path)).await,
-                    Ok(Ok(_))
-                ) {
-                    eprintln!("local ledger backup failed");
+                let during = room.clone();
+                let copy = move || journal.backup_while(&path, || during.copy_goes_on());
+                match tokio::task::spawn_blocking(copy).await {
+                    Ok(Ok(_)) => {}
+                    _ if !room.copy_goes_on() => {
+                        eprintln!("local ledger backup stopped, storage is almost full");
+                    }
+                    _ => eprintln!("local ledger backup failed"),
                 }
             }
         }

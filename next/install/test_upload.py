@@ -62,11 +62,21 @@ class OnlyProvenCopiesGo(unittest.TestCase):
             shutil.copyfile(first, path)
             self.rows.append(path)
 
-        def age(args, stdin, stdout, **_):
-            stdout.write(stdin.read())
-            return SimpleNamespace(returncode=0)
+        class Age:
+            def __init__(self, _args, stdin, **_):
+                self.stdout, self.returncode = stdin, 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def kill(self):
+                self.returncode = -9
 
         def transfer(_cipher, url, _region, _auth, _digest, _newest, daily=False):
+            upload.check_timestamp(_newest)
             if any(f"-{path.name.split('-')[3]}-" in url for path in self.broken):
                 raise RuntimeError("conditional upload failed")
             self.sent.append(url)
@@ -75,7 +85,7 @@ class OnlyProvenCopiesGo(unittest.TestCase):
             mock.patch.object(upload, "BACKUPS", self.dirs["copies"]),
             mock.patch.object(upload, "settings", lambda: ([], "b", "hourly/", "daily/", "r", b"")),
             mock.patch.object(upload, "transfer", transfer),
-            mock.patch.object(upload.subprocess, "run", age),
+            mock.patch.object(upload.subprocess, "Popen", Age),
             mock.patch.dict(os.environ, STATE_DIRECTORY=str(self.dirs["state"]),
                             CACHE_DIRECTORY=str(self.dirs["cache"])),
         ):
@@ -116,10 +126,10 @@ class OnlyProvenCopiesGo(unittest.TestCase):
         self.assertEqual(self.here(), {p.name for p in (*self.rows[:12], self.rows[13])})
 
     def test_without_space_nothing_unproven_goes(self):
-        full = SimpleNamespace(free=self.rows[0].stat().st_size + (17 << 20))
+        full = SimpleNamespace(free=self.rows[0].stat().st_size + (17 << 20) + upload.RESERVE)
         def usage(_):
             # Room for the newest one only.
-            return full if not self.sent else SimpleNamespace(free=0)
+            return full if not self.sent else SimpleNamespace(free=upload.RESERVE)
         with mock.patch.object(upload.shutil, "disk_usage", usage):
             said = self.run_unit()
         self.assertIn("insufficient space for encrypted backup", said)
@@ -135,6 +145,111 @@ class OnlyProvenCopiesGo(unittest.TestCase):
         old.write_bytes(data)
         self.run_unit()
         self.assertTrue(old.exists())
+
+    def disk(self, total, needed=0):
+        """A disk that holds nothing but the copies, and how much the next one needs."""
+        if needed:
+            (self.dirs["copies"] / "room").write_text(str(needed))
+
+        def usage(_):
+            used = sum(p.stat().st_size for p in self.dirs["copies"].iterdir() if p.name != "room")
+            return SimpleNamespace(free=total - used)
+        patch = mock.patch.object(upload.shutil, "disk_usage", usage)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def age_all(self, hours):
+        """The clock goes on, no new copy is made."""
+        now = time.time_ns() + hours * 3_600_000_000_000
+        patch = mock.patch.object(upload.time, "time_ns", lambda: now)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_encryption_stops_before_the_space_of_running_turns(self):
+        with self.rows[0].open("ab") as file:
+            file.truncate(8 << 20)
+        with contextlib.closing(sqlite3.connect(self.rows[0])) as db:
+            db.execute("PRAGMA user_version=1")
+        size = self.rows[0].stat().st_size
+        # Not even begun: what was enough before left 16 MiB.
+        for free in (size + (17 << 20), size + (16 << 20) + upload.RESERVE - 1):
+            with mock.patch.object(upload.shutil, "disk_usage", lambda _: SimpleNamespace(free=free)):
+                self.assertIn("insufficient space", self.run_unit())
+        # Another writer takes the space meanwhile.
+        left = [size + (17 << 20) + upload.RESERVE] * 3 + [upload.RESERVE + (3 << 20), upload.RESERVE]
+        written = []
+        real = tempfile.TemporaryFile
+
+        def staged(**kwargs):
+            written.append(real(**kwargs))
+            return contextlib.nullcontext(written[0])
+        with (mock.patch.object(upload.shutil, "disk_usage",
+                                lambda _: SimpleNamespace(free=left.pop(0) if len(left) > 1 else left[0])),
+              mock.patch.object(upload.tempfile, "TemporaryFile", staged)):
+            self.assertIn("insufficient space", self.run_unit())
+        with written[0] as file:
+            self.assertEqual(os.fstat(file.fileno()).st_size, 1 << 20)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.here(), {path.name for path in self.rows})
+
+    def test_an_outage_leaves_room_and_the_backup_goes_on_by_itself(self):
+        size = self.rows[0].stat().st_size
+        self.broken = set(self.rows)
+        # The service skips its copies, so the newest one is too old to be sent.
+        self.disk(upload.RESERVE + 17 * size, needed=upload.RESERVE + 10 * size)
+        self.age_all(4)
+        marker = self.dirs["state"] / self.rows[14].name
+        marker.touch()
+        said = self.run_unit()
+        gone = self.rows[7:]
+        self.assertEqual(self.here() - {"room"}, {p.name for p in self.rows[:7]})
+        for path in gone:
+            self.assertIn(f"Given up {path.name} - it never fully reached remote storage", said)
+        self.assertIn("8 local copies were given up before they were sent", said)
+        self.assertIn("over three hours old", said)
+        self.assertFalse(marker.exists())
+        # There is room again: the service makes the next copy and the store answers.
+        now = upload.time.time_ns() // 1_000_000
+        fresh = self.rows[0].with_name(f"ledger-without-witness-{now}-.tmpB0.sqlite")
+        shutil.copyfile(self.rows[0], fresh)
+        self.broken = set()
+        (self.dirs["copies"] / "room").write_text("0")
+        with mock.patch.object(upload.shutil, "disk_usage", lambda _: SimpleNamespace(free=1 << 40)):
+            self.assertEqual(self.run_unit(), "")
+        self.assertTrue(self.remote(fresh))
+
+    def test_the_two_newest_good_copies_never_go(self):
+        self.rows[0].write_bytes(b"truncated")
+        self.disk(100 << 20, needed=1 << 40)
+        said = self.run_unit()
+        self.assertEqual(self.here() - {"room"}, {p.name for p in self.rows[1:3]})
+        self.assertIn("no room for the next local copy", said)
+        for path in self.rows:
+            path.write_bytes(b"truncated")
+        self.assertIn("no room for the next local copy", self.run_unit())
+        self.assertEqual(self.here() - {"room"}, {p.name for p in self.rows})
+
+    def test_a_copy_in_remote_storage_goes_first(self):
+        size = self.rows[0].stat().st_size
+        upload.proof(self.rows[5]).write_text(upload.identity(self.rows[5].lstat()))
+        upload.proof(self.rows[6]).write_text(upload.identity(self.rows[6].lstat()))
+        # Its daily copy is still missing.
+        (self.dirs["state"] / self.rows[6].name).touch()
+        self.broken = set(self.rows)
+        self.disk(upload.RESERVE + 17 * size, needed=upload.RESERVE + 4 * size)
+        said = self.run_unit()
+        self.assertIn(f"Removed {self.rows[5].name} - it is in remote storage", said)
+        self.assertIn("1 local copies were given up", said)
+        self.assertEqual(self.here() - {"room"},
+                         {p.name for p in self.rows if p not in (self.rows[5], self.rows[14])})
+
+    def test_a_long_outage_is_bounded_on_a_large_disk(self):
+        self.broken = set(self.rows)
+        with mock.patch.object(upload, "KEEP", 5):
+            said = self.run_unit()
+        self.assertEqual(self.here(), {p.name for p in self.rows[:10]})
+        self.assertIn("5 local copies were given up", said)
+        self.assertIn("conditional upload failed", said)
 
 
 if __name__ == "__main__":

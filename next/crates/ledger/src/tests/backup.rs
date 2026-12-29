@@ -111,12 +111,13 @@ fn a_commit_between_pages_is_copied_whole() {
     let mut writer = db.clone();
     let mut committed = false;
     let file = db
-        .backup_with(&output, || {
+        .backup_while(&output, || {
             if !committed {
                 assert!(db.backup(&output).is_err());
                 assert_eq!(writer.commit(turn()).unwrap(), Commit::Committed);
                 committed = true;
             }
+            true
         })
         .unwrap();
     assert!(committed);
@@ -148,7 +149,7 @@ fn commits_during_a_copy_never_start_it_again() {
     .unwrap();
     let mut steps = 0;
     let file = db
-        .backup_with(&output, || {
+        .backup_while(&output, || {
             steps += 1;
             assert!(steps < 100, "the copy started again");
             db.write_with(|tx| {
@@ -167,6 +168,7 @@ fn commits_during_a_copy_never_start_it_again() {
                 anyhow::bail!("refused")
             });
             assert!(refused.is_err());
+            true
         })
         .unwrap();
     assert!(steps > 9, "{steps}");
@@ -257,4 +259,28 @@ fn restore_never_repairs_a_live_copy_or_replaces_external_files() {
     fs::remove_file(&stamp).unwrap();
     assert!(Journal::restore(&path, &stamp).is_err());
     assert_eq!(fs::read(&counter).unwrap(), b"kept");
+}
+
+#[test]
+fn a_copy_that_may_not_go_on_leaves_nothing() {
+    let (dir, _, db) = fixture();
+    let output = dir.path().join("copies");
+    fs::create_dir(&output).unwrap();
+    db.write_with(|tx| {
+        tx.execute_batch(
+            "CREATE TABLE large(data BLOB); INSERT INTO large VALUES(zeroblob(8388608));",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let mut steps = 0;
+    let stopped = db.backup_while(&output, || {
+        steps += 1;
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
+        steps < 3
+    });
+    assert_eq!(stopped.unwrap_err().to_string(), "backup stopped");
+    assert_eq!((steps, fs::read_dir(&output).unwrap().count()), (3, 0));
+    assert_eq!(db.last_backup_ms().unwrap(), None);
+    db.backup(&output).unwrap();
 }

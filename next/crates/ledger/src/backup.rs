@@ -43,10 +43,11 @@ impl Journal {
     /// Invoke from a blocking thread of the running owner. Give only the
     /// returned file to the external archive process.
     pub fn backup(&self, directory: &Path) -> Result<PathBuf> {
-        self.backup_with(directory, || {})
+        self.backup_while(directory, || true)
     }
 
-    pub(crate) fn backup_with(&self, directory: &Path, progress: impl FnMut()) -> Result<PathBuf> {
+    /// Asks after every MiB whether to go on. A copy that stops leaves no file.
+    pub fn backup_while(&self, directory: &Path, go_on: impl FnMut() -> bool) -> Result<PathBuf> {
         let directory = directory.canonicalize()?;
         let (copying, path) = {
             let db = self.lock()?;
@@ -73,7 +74,7 @@ impl Journal {
         let mut target = Connection::open(file.path())?;
         // A cut copy keeps its temporary name. Only the whole one is synced and named.
         target.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF")?;
-        self.copy_pages(&source, &mut target, file.as_file(), progress)?;
+        self.copy_pages(&source, &mut target, file.as_file(), go_on)?;
         // Even the newest copy may replace the original before its next write.
         ensure!(
             target.execute(
@@ -116,7 +117,7 @@ impl Journal {
         source: &Connection,
         target: &mut Connection,
         file: &File,
-        mut progress: impl FnMut(),
+        mut go_on: impl FnMut() -> bool,
     ) -> Result<()> {
         let copy = Backup::new(source, target)?;
         let start = Instant::now();
@@ -128,7 +129,7 @@ impl Journal {
             match step {
                 StepResult::Done => return Ok(()),
                 StepResult::More => {
-                    progress();
+                    ensure!(go_on(), "backup stopped");
                     file.sync_data()?;
                     std::thread::sleep(PAUSE);
                 }

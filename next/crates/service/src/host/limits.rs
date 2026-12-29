@@ -18,6 +18,8 @@ const MACHINES: usize = 32;
 const SIGNED_IN: usize = 64;
 /// Free space that new work leaves to running turns and to the neighbours.
 const FREE: u64 = 1 << 30;
+/// What a copy may still write after it was told that there is room.
+const STEP: u64 = 4 << 20;
 /// Three local copies and one encrypted copy of it have to fit beside it.
 const LEDGER: u64 = 2 << 30;
 
@@ -132,11 +134,21 @@ impl Room {
             || self.used().is_none_or(|n| n >= self.most)
     }
 
-    /// A copy may not take the space that the next prompts need.
-    pub(super) fn copies(&self) -> bool {
-        let size = std::fs::metadata(&self.ledger).map_or(u64::MAX, |m| m.len());
-        self.free_bytes()
-            .is_some_and(|n| n >= size.saturating_add(self.free))
+    /// Free space for one copy and for its encryption, neither of which may
+    /// use what running turns need. upload.py makes room for this number.
+    pub(super) fn for_a_copy(&self) -> Option<u64> {
+        let size = std::fs::metadata(&self.ledger).ok()?.len();
+        let both = size.checked_mul(2)?.checked_add(size / 50)?;
+        both.checked_add(self.free)?.checked_add(8 * STEP)
+    }
+
+    pub(super) fn has(&self, bytes: u64) -> bool {
+        self.free_bytes().is_some_and(|n| n >= bytes)
+    }
+
+    /// Asked all the time during a copy, because others write as well.
+    pub(super) fn copy_goes_on(&self) -> bool {
+        self.has(self.free.saturating_add(STEP))
     }
 
     fn free_bytes(&self) -> Option<u64> {
@@ -184,11 +196,13 @@ mod tests {
     fn a_low_disk_and_a_large_ledger_are_full() {
         for (free, most, full) in [(0, 101, false), (0, 100, true), (u64::MAX, 101, true)] {
             let (_dir, room) = room(free, most);
-            assert_eq!((room.low(), room.copies()), (full, free == 0));
+            assert_eq!((room.low(), room.copy_goes_on()), (full, free == 0));
+            let copy = room.for_a_copy();
+            assert_eq!(copy, (free == 0).then_some(202 + 8 * STEP));
         }
         let (dir, room) = room(0, 1000);
         drop(dir);
-        assert!(room.low() && !room.copies());
+        assert!(room.low() && !room.copy_goes_on() && room.for_a_copy().is_none());
     }
 
     #[test]

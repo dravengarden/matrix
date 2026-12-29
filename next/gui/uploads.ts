@@ -114,8 +114,7 @@ export async function put(
         body: bytes,
       });
       if (!reply.ok) {
-        // 507 is definite. A copy that arrived before gets its receipt instead.
-        if (reply.status !== 507 && (reply.status === 408 || reply.status >= 500)) continue;
+        if (reply.status === 408 || reply.status >= 500) continue;
         if (reply.status >= 400) refused?.(reply.status);
         return false;
       }

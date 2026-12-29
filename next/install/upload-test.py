@@ -331,6 +331,34 @@ def exercise():
         if problem == "future":
             future.unlink()
 
+    # The store stays away and the copies take the room of the next one. The
+    # newest is too old by now, so nothing but this unit can end that.
+    piled = sorted(backups.glob("ledger-without-witness-*.sqlite"), key=lambda p: int(p.name.split("-")[3]))
+    size = old.stat().st_size
+    needed = shutil.disk_usage(backups).free + 5 * size
+    (backups / "room").write_text(str(needed))
+    assert subprocess.call(["systemctl", "start", unit], stderr=subprocess.DEVNULL) != 0
+    left = set(backups.glob("ledger-without-witness-*.sqlite"))
+    assert shutil.disk_usage(backups).free >= needed and set(piled[-2:]) <= left < set(piled)
+    assert left == set(piled[-len(left):])
+    run("journalctl", "--sync")
+    said = run("journalctl", "-u", unit, "-n", "40")
+    assert "local copies were given up before they were sent" in said, said
+    assert f"Removed {piled[0].name}" in said or f"Given up {piled[0].name}" in said, said
+    # There is never enough: the two newest stay, and the unit says why.
+    (backups / "room").write_text(str(1 << 50))
+    assert subprocess.call(["systemctl", "start", unit], stderr=subprocess.DEVNULL) != 0
+    assert set(backups.glob("ledger-without-witness-*.sqlite")) == set(piled[-2:])
+    run("journalctl", "--sync")
+    assert "no room for the next local copy" in run("journalctl", "-u", unit, "-n", "12")
+    # The next copy of the service goes out by itself.
+    (backups / "room").write_text(str(needed))
+    renewed = backups / f"ledger-without-witness-{time.time_ns() // 1000000}-.tmpNext.sqlite"
+    shutil.copyfile(old, renewed)
+    run("systemctl", "start", unit)
+    assert any(f"-{renewed.name.split('-')[3]}-" in path for path in objects)
+    print("outage: old copies gave up their room, two stayed, the next one was sent", flush=True)
+
 
 if __name__ == "__main__":
     exercise()

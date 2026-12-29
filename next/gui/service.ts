@@ -86,8 +86,6 @@ export class Service {
   #link: Link | undefined;
   readonly #cache: Attachments;
   progress?: () => void;
-  /** The last upload was refused for lack of space. */
-  storageFull = false;
 
   configure(offers: unknown): void {
     this.#link = policy(offers);
@@ -96,9 +94,7 @@ export class Service {
   get adaptive(): boolean {
     return this.#link !== undefined;
   }
-  upload(session: string, item: Parameters<typeof put>[1], notify?: (status: number) => void): ReturnType<typeof put> {
-    this.storageFull = false;
-    const refused = (status: number): void => { this.storageFull = status === 507; notify?.(status); };
+  upload(session: string, item: Parameters<typeof put>[1], refused?: (status: number) => void): ReturnType<typeof put> {
     if (!this.#link) return put(this.#call, item, undefined, undefined, refused);
     return this.#cache.run(async () => {
       const accepted = await put(this.#call, item, session, this.#cache, refused);
@@ -267,7 +263,7 @@ export class Service {
           return { tag: "refused", reason: "never accepted" };
         if (body.rule === "operation closed") return { tag:"refused", reason:body.rule };
       }
-      return request.tag !== "lookup" && (reply.status === 409 || reply.status === 422) &&
+      return request.tag !== "lookup" && [409, 422, 507].includes(reply.status) &&
         (body.rule.startsWith("not accepted: ") || body.rule === "operation closed")
         ? { tag: "refused", reason: clear(body.rule) }
         : { tag: "unknown" };

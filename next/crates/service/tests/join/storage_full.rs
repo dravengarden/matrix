@@ -70,11 +70,16 @@ async fn sf_a_copy_under_way_is_never_told_not_accepted() -> Result<()> {
     let mut changed = prompt("two");
     changed["text"] = json!("other");
     assert_eq!(rule(&s, changed).await?, (409, "operation conflict".into()));
-    for (tag, op, more) in [
-        ("create", "c", json!({"session":"n-b","provider":"fixture"})),
-        ("prompt", "p", json!({"text":"new"})),
-        ("fork", "f", json!({"session":"n-c","source":"n-a"})),
-        ("steer", "s", json!({"text":"new","prompt":"two"})),
+    for (tag, op, status, more) in [
+        (
+            "create",
+            "c",
+            409,
+            json!({"session":"n-b","provider":"fixture"}),
+        ),
+        ("prompt", "p", 507, json!({"text":"new"})),
+        ("fork", "f", 409, json!({"session":"n-c","source":"n-a"})),
+        ("steer", "s", 409, json!({"text":"new","prompt":"two"})),
     ] {
         let mut body = json!({"tag":tag,"operation":op,"session":"n-a"});
         for (name, value) in more.as_object().unwrap() {
@@ -82,7 +87,7 @@ async fn sf_a_copy_under_way_is_never_told_not_accepted() -> Result<()> {
         }
         let answer = rule(&s, body).await?;
         assert!(
-            answer.0 == 409 && answer.1.starts_with(FULL),
+            answer.0 == status && answer.1.starts_with(FULL),
             "{tag} {answer:?}"
         );
     }

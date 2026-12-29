@@ -354,6 +354,16 @@ fn reply(
         {
             (StatusCode::CONFLICT, Json(Response::Problem(error)))
         }
+        // The page repeats this one by itself, with the same operation.
+        Err(error)
+            if matches!(request, Request::Prompt(_))
+                && error.rule == crate::join::shelved::FULL =>
+        {
+            (
+                StatusCode::INSUFFICIENT_STORAGE,
+                Json(Response::Problem(error)),
+            )
+        }
         Err(error) if request.key().is_some() && !error.rule.starts_with("not accepted: ") => {
             // Other backends can return a public Problem directly. Only known
             // rules may refine the fallback. Never print an arbitrary rule.

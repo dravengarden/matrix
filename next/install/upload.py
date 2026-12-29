@@ -20,7 +20,11 @@ FINAL = re.compile(r"ledger-without-witness-([0-9]+)-\.tmp[A-Za-z0-9]+\.sqlite")
 TEMP = re.compile(r"\.tmp[A-Za-z0-9]*")
 KEEP = 48
 RECENT = 12
+ABANDONED = 7200 * 1_000_000_000
 SPACE = 2 << 30
+# Never written into: the running service ends its turns with it.
+RESERVE = 1 << 30
+CHUNK = 1 << 20
 
 
 def inventory():
@@ -38,8 +42,6 @@ def inventory():
                 copies.append((int(match[1]), path, info))
             else:
                 partial.append((path, info))
-    if not copies:
-        raise RuntimeError("no completed ledger backup")
     copies.sort(key=lambda row: (row[0], row[2].st_mtime_ns, row[1]), reverse=True)
     return copies, partial
 
@@ -61,6 +63,68 @@ def surplus(copies):
         else:
             rest.append(copy)
     return rest
+
+
+def valid(path):
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        return (db.execute("SELECT blocked FROM home WHERE singleton=1").fetchone() == (1,)
+                and db.execute("PRAGMA quick_check(1)").fetchone() == ("ok",))
+
+
+def make_room():
+    """While the store does not answer, unsent copies pile up. Before they take the
+    room of the next copy the oldest go, never the two newest good ones.
+
+    Runs before the transfer: one that hangs until the unit is ended comes after it."""
+    copies, partial = inventory()
+    try:
+        needed = int((BACKUPS / "room").read_text())
+    except (FileNotFoundError, ValueError):  # An older service, or one that is writing it.
+        needed = 0
+
+    def short():
+        return shutil.disk_usage(BACKUPS).free < needed
+
+    def many():
+        return len(copies) > 2 * KEEP or sum(row[2].st_size for row in copies) > 2 * SPACE
+
+    if short():
+        for path, info in partial:
+            if info.st_mtime_ns < time.time_ns() - ABANDONED:
+                remove(path, info)
+    if not short() and not many():
+        return []
+    good = []
+    for row in copies:
+        try:
+            if len(good) < 2 and valid(row[1]):
+                good.append(row)
+        except (OSError, sqlite3.Error):
+            pass
+    state = Path(os.environ["STATE_DIRECTORY"])
+
+    def sent(row):
+        return proven(row[1], row[2]) and not (state / row[1].name).exists()
+
+    given_up = 0
+    for row in sorted((r for r in reversed(copies) if good and r not in good),
+                      key=lambda r: not sent(r)):
+        if not short() and not many():
+            break
+        _, path, info = row
+        if sent(row):
+            print("Removed", path.name, "- it is in remote storage")
+        else:
+            print("Given up", path.name, "- it never fully reached remote storage")
+            given_up += 1
+        remove(path, info)
+        copies.remove(row)
+        proof(path).unlink(missing_ok=True)
+        (state / path.name).unlink(missing_ok=True)
+    problems = [f"{given_up} local copies were given up before they were sent"] if given_up else []
+    if short():
+        problems.append("no room for the next local copy")
+    return problems
 
 
 def settings():
@@ -204,14 +268,15 @@ def identity(info):
 def upload(stamp, path, info, *, newest, extra=False):
     recipients, bucket, prefix, daily, region, auth = settings()
     cache = os.environ["CACHE_DIRECTORY"]
-    # Leave headroom for the ledger even when staging on the same filesystem.
-    if shutil.disk_usage(cache).free < info.st_size + info.st_size // 100 + (16 << 20):
-        raise RuntimeError("insufficient space for encrypted backup")
+
+    def space(size):
+        if shutil.disk_usage(cache).free < size + RESERVE:
+            raise RuntimeError("insufficient space for encrypted backup")
+
+    space(info.st_size + info.st_size // 100 + (16 << 20))
     # A damaged newest copy must never authorize removal of older good ones.
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
-        if (db.execute("SELECT blocked FROM home WHERE singleton=1").fetchone() != (1,)
-                or db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",)):
-            raise RuntimeError("invalid ledger copy")
+    if not valid(path):
+        raise RuntimeError("invalid ledger copy")
     with tempfile.TemporaryFile(dir=cache) as cipher:
         args = ["age", "--encrypt"]
         for recipient in recipients:
@@ -219,8 +284,18 @@ def upload(stamp, path, info, *, newest, extra=False):
         with path.open("rb") as source:
             if not unchanged(info, os.fstat(source.fileno())):
                 raise RuntimeError("backup changed before encryption")
-            result = subprocess.run(args, stdin=source, stdout=cipher, stderr=subprocess.DEVNULL)
-        if result.returncode:
+            with subprocess.Popen(args, stdin=source, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL) as age:
+                try:
+                    # Others write as well, so ask again before every piece.
+                    while piece := age.stdout.read(CHUNK):
+                        space(2 * CHUNK)
+                        cipher.write(piece)
+                        cipher.flush()
+                except BaseException:
+                    age.kill()
+                    raise
+        if age.returncode:
             raise RuntimeError("backup encryption failed")
         os.fsync(cipher.fileno())
         cipher.seek(0)
@@ -262,7 +337,19 @@ def finish_pending(copies, newest):
 
 
 def main():
+    problems = make_room()
+    try:
+        send()
+    except RuntimeError as error:
+        problems.append(str(error))
+    if problems:
+        raise RuntimeError("; ".join(problems))
+
+
+def send():
     copies, partial = inventory()
+    if not copies:
+        raise RuntimeError("no completed ledger backup")
     stamp, latest, info = copies[0]
     check_timestamp(stamp)
     upload(stamp, latest, info, newest=stamp)
@@ -270,7 +357,7 @@ def main():
     check_timestamp(stamp)
     if not unchanged(info, latest.lstat()):
         raise RuntimeError("backup changed during upload")
-    cutoff = min(stamp * 1_000_000, time.time_ns() - 7200 * 1_000_000_000)
+    cutoff = min(stamp * 1_000_000, time.time_ns() - ABANDONED)
     kept = 0
     for old, path, info in reversed(surplus(copies)):
         if old >= stamp:
