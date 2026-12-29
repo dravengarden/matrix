@@ -98,6 +98,9 @@ impl Joined {
             return Ok(None);
         }
         self.db.write_with(|tx| {
+            if super::manage::trashed(tx, s)?.is_some() {
+                return Ok(None);
+            }
             if !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM settings_quota_worker WHERE session=? AND epoch=?)",
                 (s, &b.worker),
