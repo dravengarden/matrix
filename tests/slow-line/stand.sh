@@ -36,11 +36,13 @@ unshare -Urnm --kill-child bash -c '
     ip link add name s$n type veth peer name c$n
     ip link set dev c$n netns "$far"
     ip addr add 10.9.$n.1/24 dev s$n; ip link set dev s$n mtu 1280 up
-  there ip addr add 10.9.$n.2/24 dev c$n; there ip link set dev c$n mtu 1280 up
+    there ip addr add 10.9.$n.2/24 dev c$n; there ip link set dev c$n mtu 1280 up
     # Segments of the size the line carries, or a loss would take 64 KB at once.
     for k in tso gso gro; do ethtool -K s$n $k off 2>/dev/null || true; there ethtool -K c$n $k off 2>/dev/null || true; done
   done
   there ip route add default via 10.9.1.1
+  # How long the edge waits at most before it sends a lost segment again.
+  test -z "${EDGE_RTO_MAX_MS:-}" || echo "$EDGE_RTO_MAX_MS" >/proc/sys/net/ipv4/tcp_rto_max_ms
   export SLOW_ROOT=$STAND/root SLOW_SERVICE=$SERVICE SLOW_PAGE=$PAGE
   "$HOST_TEST" --ignored --exact websocket::slow_guest::serve --nocapture >"$OUT/service.log" 2>&1 & guest=$!
   XDG_DATA_HOME=$STAND XDG_CONFIG_HOME=$STAND "$CADDY" run --adapter caddyfile --config "${EDGE_CONFIG:-$HERE/Caddyfile}" >"$OUT/edge.log" 2>&1 & edge=$!
