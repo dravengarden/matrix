@@ -171,6 +171,41 @@ pub(super) fn validate(
 mod tests {
     use super::*;
     #[test]
+    fn explicit_tasks_recheck_owner_and_session_choices_together() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        agent_defaults::install(&tx)?;
+        let pick = |name: &str| requested(&tx, "n-a", "owner", "codex", "codex", Some(name));
+        let medium = "astra-6-3-medium";
+        let low = "astra-6-3-low";
+        assert!(pick(low).is_err());
+        let mut row = agent_defaults::read(&tx, "owner", "codex")?;
+        row.settings = Some(crate::preferences::CallDefaults {
+            codex_preset: Some(low.into()),
+            antigravity_preset: None,
+            enabled: true,
+            targets: vec!["codex".into()],
+            preferred: "auto".into(),
+            concurrent: 1,
+            per_turn: 4,
+        });
+        assert!(agent_defaults::change(&tx, "owner", row, 2, &["codex"], true)?.is_some());
+        assert!(matches!(pick(low)?, Some(Preset::AstraLow)));
+        assert!(pick(medium).is_err());
+        // A conflicting session choice arriving before commit invalidates
+        // the selection. Neither policy can widen the other.
+        let rules = json!({"targets":["codex"],"codex_preset":medium});
+        let policy = json!({"session":"n-a","provider":"codex","revision":1,"base":1,"rules":rules});
+        tx.execute(
+            "INSERT INTO service_session_tools VALUES('n-a',?)",
+            [policy.to_string()],
+        )?;
+        assert!(pick(low).is_err());
+        assert!(pick(medium).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn only_person_selected_provider_presets_and_fresh_resets() -> Result<()> {
         let before: SessionPolicy = serde_json::from_value(
             json!({"session":"n-x","provider":"codex","revision":0,"base":0}),
