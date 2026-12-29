@@ -231,7 +231,7 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
       event: "update",
       update: {
         sessionUpdate: "available_commands_update",
-        availableCommands: ["logout", "status", "$mine"].map((name) => ({ name, description: "About " + name })),
+        availableCommands: [...(offers.has("quota") ? ["compact"] : []), "logout", "status", "$mine"].map((name) => ({ name, description: "About " + name })),
       },
     });
   if (offers.has("links"))
@@ -599,7 +599,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("liveTurn") ? { send_first: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
-      ...(offers.has("quota") ? { settings_quota:true } : {}),
+      ...(offers.has("quota") ? { settings_quota:true, compact:true, slash_commands:true } : {}),
       ...(offers.has("settings") ? { settings_security:true, settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
       ...(offers.has("rename") ? { rename: true } : {}),
@@ -1804,7 +1804,7 @@ const cases: Readonly<
     assert.equal(await toggle.isChecked(), false);
   },
   async liveQuota(context, url, phone) {
-    const page = await openWorkSession(context, url, ["settings", "quota"]);
+    const page = await openWorkSession(context, url, ["settings", "quota", "commands"]);
     await page.locator('[title*="30K / 258K"],[aria-label*="30K / 258K"]').first().waitFor({state:"attached",timeout:5000});
     if (phone) {
       await page.getByRole("button", {name:"Open sessions",exact:true}).first().tap();
@@ -4999,6 +4999,7 @@ function start(offered: readonly string[]): void {
   forkReceipts.clear();
   loseFork = false;
   named.clear();
+  if (offers.has("quota")) named.add("n-second");
   searches = [];
   looks = [];
   machine = "here";
