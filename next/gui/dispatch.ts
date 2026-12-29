@@ -78,7 +78,9 @@ function group({ path, method, body, headers }: Write, legacy=false): string | u
   const tag = q["tag"];
   const session = typeof q["session"] === "string" ? q["session"] : path;
   if (method === "PUT" && /^\/v1\/uploads\/[a-f0-9]{64}$/u.test(path))
-    return (legacy ? "" : "upload:") + (new Headers(headers).get("matrix-session") ?? path);
+    // Two files of a message are on their way at once, the same file only once.
+    return legacy ? new Headers(headers).get("matrix-session") ?? path
+      : "upload:" + (new Headers(headers).get("matrix-session") ?? "") + path;
   if (method !== "POST" && method !== "PUT") return;
   if (command(path)) {
     if (tag === "close") return "close:" + session;
@@ -662,5 +664,7 @@ function valid(value: unknown): value is Entry {
   if (value["check"]) return value["fromRestore"] === true && typeof value["check"] === "string" &&
     lane === JSON.stringify([owner,mark,"check:"+id]);
   return !!name && (lane === JSON.stringify([owner,mark,name]) ||
-    lane === JSON.stringify([owner,mark,group(write,true)]));
+    lane === JSON.stringify([owner,mark,group(write,true)]) ||
+    // Written by an earlier page, which sent one file after the other.
+    (method === "PUT" && lane === JSON.stringify([owner,mark,"upload:"+String(group(write,true))])));
 }

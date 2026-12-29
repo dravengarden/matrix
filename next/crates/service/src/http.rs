@@ -91,6 +91,10 @@ pub trait Backend: Send + Sync + 'static {
     fn hold_mark(&self, _request: &Request) -> Option<String> {
         None
     }
+    /// Every state with a higher number has what was done before this call.
+    fn order(&self) -> Option<u64> {
+        None
+    }
     fn ledger_mark(&self) -> Option<String> {
         None
     }
@@ -287,6 +291,11 @@ async fn command<B: Backend>(
             } else {
                 None
             };
+            // Any later state holds what this command did.
+            let order =
+                (kind != "read" && kind != "lookup" && outcome.is_ok() && reads(&headers, "order"))
+                    .then(|| backend.order())
+                    .flatten();
             let reply = reply(request, headers, outcome);
             let reason = if reply.0 == StatusCode::INTERNAL_SERVER_ERROR {
                 REASON.with(std::cell::Cell::get)
@@ -303,6 +312,9 @@ async fn command<B: Backend>(
                 && let Some(mark) = pause_mark.and_then(|m| m.parse().ok())
             {
                 response.headers_mut().insert("matrix-pause-mark", mark);
+            }
+            if let Some(order) = order {
+                response.headers_mut().insert("matrix-order", order.into());
             }
             (response, reason)
         }),
@@ -454,6 +466,9 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
         _ => return,
     };
     for row in rows {
+        if !reads("order") {
+            row.order = None;
+        }
         if !reads("context_time")
             && let Some(c) = row.context.as_mut()
         {

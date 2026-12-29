@@ -94,6 +94,14 @@ interface Known {
   memoryNotice?: string;
   missedDrafts?: string;
   record: T_RecordPage | undefined;
+  /** The state the page shows of the session, from the list or a record. */
+  shown?: T_Summary;
+  /** Changes that a read still owes, and how many of them reads have brought. */
+  owed: number;
+  paid: number;
+  settling: boolean;
+  /** Where the conversation was cleared. Nothing before it is shown again. */
+  cleared: number;
   readonly awaiting: Map<string, string>;
   /** Prompts the conversation has shown, the newest last. */
   readonly echoed: Set<string>;
@@ -110,6 +118,23 @@ interface Known {
   finished?: { readonly after: T_PageCursor; readonly items: readonly T_Entry[] };
   /** The options last handed to the GUI, as text. */
   told: string | undefined;
+}
+
+/** Whether the service knew less when it wrote this state than for the other. */
+const older = (row: T_Summary, than: T_Summary | undefined): boolean =>
+  row.order !== undefined && than?.order !== undefined && row.order < than.order;
+const unnumbered = (row: T_Summary | undefined): string => JSON.stringify({ ...row, order: undefined });
+
+/** The stream of the conversation that is seen. */
+interface Growing {
+  readonly session: string;
+  readonly end: AbortController;
+  /** All changes up to this number have come. */
+  covered: number;
+  /** The state of the messages it told last. */
+  record?: T_RecordPage;
+  /** Runs while a notice waits for its line. */
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 const waitingApproval = (item: T_Entry): T_Approval | undefined => {
@@ -380,6 +405,10 @@ export class Matrix {
       refusedSteers: new Set(),
       notices: new Map(),
       record: undefined,
+      owed: 0,
+      paid: 0,
+      settling: false,
+      cleared: 0,
       awaiting: new Map(),
       echoed: new Set(),
       unseen: new Set(),
@@ -443,17 +472,37 @@ export class Matrix {
   /** The messages of a session and what became of them. The answers stay out
    *  unless `replies` asks: the conversation has them. A delivered message never
    *  changes again, so a page of these is read once. */
-  async #history(session: string, replies = false): Promise<T_RecordPage> {
+  async #history(session: string, replies = false, fresh = false): Promise<T_RecordPage> {
+    for (;;) {
+      const known = this.#known(session);
+      const floor = Math.max(known.shown?.order ?? 0, known.record?.summary.order ?? 0);
+      const read = await this.#messages(session, replies, fresh);
+      const order = read.summary.order ?? Infinity;
+      // Asked for after all that is known here, and still older: the service
+      // counts anew, and what was known does not compare with it.
+      if (fresh && order < floor) {
+        delete known.shown;
+        known.record = undefined;
+      }
+      if (replies) return older(read.summary, known.record?.summary) ? read : this.#recorded(session, read);
+      const newest = this.#recorded(session, read);
+      if (!older(newest.summary, known.shown)) return newest;
+      // The list has shown a newer state meanwhile.
+      fresh = true;
+    }
+  }
+  async #messages(session: string, replies: boolean, fresh: boolean): Promise<T_RecordPage> {
     const before = replies ? undefined : this.#known(session).finished;
     let after = before?.after;
     const items: T_Entry[] = [...before?.items ?? []];
     let finished = true;
+    let order: T_Summary["order"];
     for (;;) {
       const answer = await this.#service.command({
         tag: "history",
         session,
         ...(after === undefined ? {} : { after }),
-      }, undefined, !replies);
+      }, undefined, !replies, fresh);
       if (
         answer.tag !== "ok" ||
         answer.response.tag !== "record" ||
@@ -462,7 +511,11 @@ export class Matrix {
         throw new Error("Session history is unavailable.");
       const page = answer.response;
       items.push(...page.items);
-      if (page.next === undefined) return this.#recorded(session, { ...page, items });
+      // The whole is only as new as its oldest page.
+      const { order: at } = page.summary;
+      order = at === undefined || order === undefined || at < order ? at : order;
+      if (page.next === undefined)
+        return { ...page, items, summary: order === undefined ? page.summary : { ...page.summary, order } };
       if (page.next.position <= (after?.position ?? 0)) throw new Error("Invalid history cursor.");
       after = page.next;
       finished &&= page.items.every((item) => item.state.tag === "delivered");
@@ -470,8 +523,10 @@ export class Matrix {
     }
   }
 
+  /** The newest record of all. Answers overtake each other on a slow line. */
   #recorded(session: string, complete: T_RecordPage): T_RecordPage {
     const known = this.#known(session);
+    if (known.record && older(complete.summary, known.record.summary)) return known.record;
     this.#observeDispatch(known, complete);
     known.record = complete;
     for (const item of complete.items)
@@ -493,6 +548,9 @@ export class Matrix {
   #here(): string | undefined { return (this.origin ?? this.ledger)?.(); }
   /** A row read together with the holds. The page says when it shows them. */
   #read(history: T_RecordPage): Json {
+    const known = this.#known(history.summary.session);
+    if (known.shown && older(history.summary, known.shown)) return this.#meta(known.shown);
+    known.shown = history.summary;
     return { ...this.#meta(history.summary), ...(history.pause_mark ? { matrix_hold: history.pause_mark } : {}) };
   }
   /** What a read found is not yet what the person sees. */
@@ -656,6 +714,13 @@ export class Matrix {
             },
           }),
     };
+  }
+
+  /** The row of a list, or what is known of a later time. */
+  #newest(row: T_Summary): T_Summary {
+    const known = this.#known(row.session);
+    if (known.shown && older(row, known.shown)) return known.shown;
+    return known.shown = row;
   }
 
   // Missing rows cause the GUI to prune drafts. Publish only a complete listing.
@@ -823,8 +888,10 @@ export class Matrix {
   /** `shelf` are the sessions this device knew before. */
   async connect(send: Send, offers?: unknown, shelf: readonly string[] = []): Promise<void> {
     const generation = ++this.#generation;
-    const [rows, offered] = await Promise.all([this.#listing(), offers]);
+    this.#closed = false;
+    const [listed, offered] = await Promise.all([this.#listing(), offers]);
     if (generation !== this.#generation) return;
+    const rows = listed.map((row) => this.#newest(row));
     this.#service.configure(offered);
     this.#leases?.close();
     this.#leases = record(offered) && offered["queue_lease"] === true ? new QueueLeases(this.#service) : undefined;
@@ -869,6 +936,14 @@ export class Matrix {
     // An answer from before the watch may miss a change that no notice names.
     this.behind = this.#early;
     this.#early = false;
+    // What the line before this one could not read. The page mostly asks for
+    // the conversation anew by itself, which brings the same.
+    const here = new Set<string>(rows.map((row) => row.session));
+    for (const [session, known] of this.#sessions) {
+      if (!here.has(session)) known.paid = known.owed;
+      else if (!this.behind && this.#opened.has(session) && (known.shown?.last ?? 0) > known.position) known.owed++;
+      this.#settle(session, 1500);
+    }
   }
   /** Whether the list has to be read once more behind a line that is up. */
   behind = false;
@@ -892,6 +967,7 @@ export class Matrix {
       this.#actions.forget(item.session);
       this.#trash.forget(item.session);
       this.#sessions.delete(item.session);
+      if (this.#back?.session === item.session) this.#back = undefined;
       this.#opened.delete(item.session);
       this.#send?.({ type: "session_removed", session_id: item.session });
     }
@@ -1045,8 +1121,8 @@ export class Matrix {
   }
 
   close(): void {
-    this.#growing?.end.abort();
-    this.#growing = undefined;
+    this.#closed = true;
+    this.#cut();
     this.#service.forget();
     this.#leases?.close();
     this.#leases = undefined;
@@ -1080,60 +1156,147 @@ export class Matrix {
   /** What a notice of the watch asks for: one session, or the list. */
   async follow(notice: string | null, signal: AbortSignal): Promise<void> {
     if (notice === null) await this.refresh(signal);
-    // What the stream brings needs no question.
-    else if (newSession(notice) && this.#growing?.session !== notice) {
-      await this.changed(notice);
+    else if (newSession(notice)) {
+      const growing = this.#growing;
+      // What the stream brings needs no question, as long as it does.
+      if (growing?.session === notice) {
+        if (this.#missing(growing) && growing.timer === undefined) this.#expect(growing);
+        return;
+      }
+      this.#known(notice).owed++;
+      try {
+        await this.changed(notice);
+      } catch (error) {
+        // The line begins anew after this. If not, the debt is still paid.
+        this.#settle(notice, this.pauseMs);
+        throw error;
+      }
       this.#grow(notice);
     }
+  }
+  #closed = false;
+  /** The first of the growing pauses after a failed read, how long a stream may
+   *  be silent after a notice, and how long none is opened after its end. */
+  pauseMs = 500;
+  quietMs = 4000;
+  restMs = 5000;
+  /** Called when reads fail again and again: the line may be a bad one. */
+  broken: (() => void) | undefined;
+
+  /** Reads until nothing is owed. A notice comes once, so what it is about must
+   *  not depend on the luck of one answer. */
+  #settle(session: string, first = 0): void {
+    const known = this.#known(session);
+    if (known.settling || known.paid >= known.owed) return;
+    known.settling = true;
+    void (async () => {
+      for (let tries = 0, pause = first; ; pause = Math.min(8000, this.pauseMs * 2 ** tries++)) {
+        if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
+        if (this.#closed || this.#sessions.get(session) !== known || known.paid >= known.owed) return;
+        await this.changed(session).catch(() => { if (tries === 4) this.broken?.(); });
+        if (known.paid >= known.owed) return this.#grow(session);
+      }
+    })().finally(() => {
+      known.settling = false;
+      // Something new may be owed since the last look.
+      if (!this.#closed && this.#sessions.get(session) === known) this.#settle(session);
+    });
+  }
+
+  /** Whether a notice is about something the stream has not brought yet. */
+  #missing(growing: Growing): boolean {
+    return growing.covered <= (this.#service.noticed.get(growing.session) ?? Infinity);
+  }
+  /** Gives the stream some time for its next bytes. */
+  #expect(growing: Growing): void {
+    clearTimeout(growing.timer);
+    growing.timer = setTimeout(() => {
+      if (this.#growing !== growing) return;
+      this.#grewUntil = performance.now() + 6 * this.restMs;
+      this.#cut();
+    }, this.quietMs);
+  }
+  /** Ends the stream. What a notice still waits for is read instead. */
+  #cut(owed = this.#growing?.timer !== undefined): void {
+    const growing = this.#growing;
+    if (growing === undefined) return;
+    this.#growing = undefined;
+    growing.end.abort();
+    clearTimeout(growing.timer);
+    if (!owed) return;
+    this.#known(growing.session).owed++;
+    this.#settle(growing.session);
   }
 
   /** The conversation a person looks at, and whether the service sends it. */
   looking: () => string | undefined = () => undefined;
   grows = false;
-  #growing: { readonly session: string; readonly end: AbortController } | undefined;
+  #growing: Growing | undefined;
   #grewUntil = 0;
 
   /** One conversation at a time comes as a stream, the one that is seen. A
    *  stream that ended by itself is not opened again at once. */
   #grow(session: string): void {
-    if (!this.grows || !this.#opened.has(session) || this.#growing?.session === session ||
+    if (this.#closed || !this.grows || !this.#opened.has(session) || this.#growing?.session === session ||
         this.looking() !== session || performance.now() < this.#grewUntil) return;
-    this.#growing?.end.abort();
+    this.#cut();
     const end = new AbortController();
-    const mine = { session, end };
+    const mine: Growing = { session, end, covered: 0 };
     this.#growing = mine;
     const generation = this.#generation;
     const here = () => this.#growing === mine && generation === this.#generation;
     const known = this.#known(session);
     const finished = known.finished;
     void (async () => {
-      for await (const line of this.#service.follow(session, known.position, finished?.after.position, end.signal))
+      const heard = () => { if (mine.timer !== undefined && here()) this.#expect(mine); };
+      for await (const line of this.#service.follow(session, known.position, finished?.after.position, end.signal, heard))
         await this.#serial(session, async () => {
-          if (here()) await this.#grown(session, line, finished?.items ?? []);
+          if (here()) await this.#grown(mine, line, finished?.items ?? []);
         });
     })().catch(() => undefined).then(() => {
       if (!here()) return;
-      this.#growing = undefined;
-      this.#grewUntil = performance.now() + 5000;
-      // A notice may have been left to the stream.
-      this.changed(session).catch(() => undefined);
+      this.#grewUntil = performance.now() + this.restMs;
+      // A notice may have been left to the stream, or be on its way.
+      this.#cut(true);
     });
   }
-  async #grown(session: string, line: T_Followed, before: readonly T_Entry[]): Promise<void> {
+  async #grown(mine: Growing, line: T_Followed, before: readonly T_Entry[]): Promise<void> {
+    const { session } = mine;
     const known = this.#known(session);
     const events = line.page.events.filter((event) => event.position > known.position);
     if (events.length > 0 && events[0]?.position !== known.position + 1) throw new Error("Frames are missing.");
-    const history = line.record === undefined ? undefined
-      : line.record.next === undefined
-        ? this.#recorded(session, { ...line.record, items: [...before, ...line.record.items] })
-        : await this.#history(session);
+    let history: T_RecordPage | undefined;
+    if (line.record?.next === undefined && line.record !== undefined) {
+      const record = { ...line.record, items: [...before, ...line.record.items] };
+      history = this.#recorded(session, record);
+      mine.record = record;
+    } else if (line.record !== undefined || (line.order !== undefined && known.record !== mine.record))
+      // Too long for a line. Or nothing is new for the stream, and the page
+      // shows a state from elsewhere, which may be over by now.
+      history = mine.record = await this.#history(session, false, true);
     const page = { ...line.page, events };
     await this.#noticeHistory(session, [page]);
     if (events.length > 0) this.#take(session, page, true);
-    if (known.record && known.record.summary.last < line.page.last)
-      known.record = { ...known.record, summary: { ...known.record.summary, last: line.page.last } };
-    if (history === undefined) return;
-    await this.#tellChange(session, history);
+    if (known.record) {
+      const { summary } = known.record;
+      const last = summary.last < line.page.last ? line.page.last : summary.last;
+      // Without a record in the line this state is still the one of now.
+      const same = known.record === mine.record;
+      const order = same && line.order !== undefined && line.order > (summary.order ?? 0) ? line.order : summary.order;
+      if (last !== summary.last || order !== summary.order) {
+        known.record = { ...known.record, summary: { ...summary, last, ...(order === undefined ? {} : { order }) } };
+        if (same) mine.record = known.record;
+        if (history !== undefined) history = known.record;
+      }
+    }
+    if (history !== undefined) await this.#tellChange(session, history);
+    if (line.order !== undefined) {
+      mine.covered = line.order;
+      if (this.#growing === mine && !this.#missing(mine)) {
+        clearTimeout(mine.timer);
+        delete mine.timer;
+      }
+    }
     this.#arrived(session);
   }
   /** Who waits for the stream to bring a state. */
@@ -1172,8 +1335,9 @@ export class Matrix {
    *  `listed` runs once the page has the list. The conversations can take
    *  much longer, and whether the service answers is known without them. */
   async refresh(signal: AbortSignal, listed?: () => void): Promise<void> {
-    const [rows] = await Promise.all([this.#listing(), this.#folders.read()]);
+    const [listing] = await Promise.all([this.#listing(), this.#folders.read()]);
     if (signal.aborted) return;
+    const rows = listing.map((row) => this.#newest(row));
     this.#listed = Date.now();
     this.#removed(await this.#lost(this.#actions.rows.map((row) => row.session), rows));
     if (signal.aborted) return;
@@ -1202,9 +1366,11 @@ export class Matrix {
       const known = this.#known(row.session);
       if (
         row.last > known.position ||
-        JSON.stringify(row) !== JSON.stringify(known.record?.summary)
-      )
+        unnumbered(row) !== unnumbered(known.record?.summary)
+      ) {
+        known.owed++;
         await this.changed(row.session);
+      }
     }
   }
 
@@ -1402,6 +1568,7 @@ export class Matrix {
     signal?.addEventListener("abort", ended, { once: true });
     const early = this.#service.expects(session);
     return this.#serial(session, async () => {
+      const debt = this.#known(session).owed;
       const asked = this.#history(session);
       asked.catch(() => undefined);
       this.#earlier(session);
@@ -1416,8 +1583,11 @@ export class Matrix {
       const known = this.#known(session);
       if ("options" in history.summary && history.summary.last >= known.position)
         known.options = history.summary.options;
-      const row = this.#read(history);
       const options = this.#told(session);
+      const queue = await this.#queue(history, [], true);
+      // The list can have shown more while the texts were read.
+      const late = older(history.summary, known.shown);
+      const row = this.#read(history);
       const result = {
         // The window can omit children. Ask for any still active in the
         // browser cache and leave stream reconciliation to the live line.
@@ -1432,7 +1602,7 @@ export class Matrix {
           ...(options === undefined
             ? []
             : [{ type: "config_options", session_id: session, options }]),
-          await this.#queue(history, [], true),
+          queue,
           { type: "session_updated", session: row },
           ...this.#memoryNotice(known, history.summary),
           ...this.#draftNotice(known),
@@ -1445,7 +1615,9 @@ export class Matrix {
       }
       queueMicrotask(() => this.#grow(session));
       // What was asked for before the watch may miss a change nobody names.
-      if (early) queueMicrotask(() => void this.changed(session).catch(() => undefined));
+      if (early || late) known.owed++;
+      else known.paid = Math.max(known.paid, debt);
+      queueMicrotask(() => this.#settle(session));
       return result;
     }).finally(() => signal?.removeEventListener("abort", ended));
   }
@@ -1574,7 +1746,10 @@ export class Matrix {
   #backwards: { session: string; before: number; pages: number } | undefined;
 
   older(session: string, before: number): Promise<Json> {
-    const answer = this.#olderOnce(session, before);
+    const known = this.#known(session);
+    const answer = this.#olderOnce(session, before).then((page) =>
+      // Asked for, or even kept here, before the conversation was cleared.
+      before <= known.cleared ? { events: [], next_before_seq: null, reached_start: true } : page);
     const goal = this.#goal;
     if (goal?.session === session)
       answer.then((page) => {
@@ -1680,7 +1855,10 @@ export class Matrix {
       const result = this.#shown(session, event);
       switch (result.tag) {
         case "envelope":
-          if (updateOf(result.envelope) === "context_cleared") known.context = {};
+          if (updateOf(result.envelope) === "context_cleared") {
+            known.context = {};
+            known.cleared = Math.max(known.cleared, event.position);
+          }
           // A report since the compaction began is about the shorter context.
           if (updateOf(result.envelope) === "compaction_update") {
             const update = result.envelope.kind === "update" ? result.envelope.update : {};
@@ -1785,7 +1963,8 @@ export class Matrix {
   /** The new frames of an open conversation and the state of its messages, asked
    *  for together. A change after either answer has a notice of its own. */
   async #catchUp(session: string, generation: number): Promise<T_RecordPage | undefined> {
-    const asked = this.#history(session);
+    this.#service.fresh(session);
+    const asked = this.#history(session, false, true);
     asked.catch(() => undefined);
     if (this.#opened.has(session)) {
       const known = this.#known(session);
@@ -1826,12 +2005,17 @@ export class Matrix {
   async #changed(session: string): Promise<void> {
     const generation = this.#generation;
     return this.#serial(session, async () => {
+      const known = this.#known(session);
+      const debt = known.owed;
       const history = await this.#catchUp(session, generation);
-      if (history !== undefined) await this.#tellChange(session, history);
+      if (history === undefined) return;
+      await this.#tellChange(session, history);
+      known.paid = Math.max(known.paid, debt);
     });
   }
   async #tellChange(session: string, history: T_RecordPage): Promise<void> {
     const known = this.#known(session);
+    while (older(history.summary, known.shown)) history = await this.#history(session, false, true);
     const summary = history.summary;
     const row = this.#read(history);
     // A hold on a disconnected device may arrive even after a successful
@@ -2763,13 +2947,13 @@ export class Matrix {
   }
 
   async #act(session: string, request: Json): Promise<void> {
-    const before = this.#known(session).record;
     const answer = await this.#service.command(request);
     if (answer.tag === "refused") return this.#error(session, answer.reason);
     if (!acknowledged(answer, "accepted", session, request["operation"]))
       return this.#error(session, "Unconfirmed. Check the conversation first.");
-    // A newer state than at the press came by the stream, and so will the next.
-    if (await this.#brought(session, (record) => record !== before)) return;
+    // The stream brings the state after it, and only such a one counts.
+    const order = answer.tag === "ok" ? answer.order : undefined;
+    if (order !== undefined && await this.#brought(session, ({ summary }) => (summary.order ?? 0) > order)) return;
     await this.changed(session);
   }
 

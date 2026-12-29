@@ -175,7 +175,7 @@ pub(super) fn person(identity: Option<Extension<Caller>>) -> bool {
 
 impl Joined {
     pub(super) fn changed(&self, session: &str) {
-        let _ = self.notices.send(session.to_owned());
+        self.notices.send(session.to_owned());
     }
 
     async fn transcript(
@@ -280,19 +280,24 @@ impl Joined {
         let mut ticks = time::interval(Duration::from_secs(10));
         ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         let beats = crate::http::reads(headers, "beat");
+        let orders = crate::http::reads(headers, "order");
         let lines = stream::unfold((rx, ticks), move |(mut rx, mut ticks)| async move {
             // A heartbeat never means "reload". End on lag so reconnect
             // forces a full list read instead of hiding missed updates.
             // A page that knows the word can tell it from a change of the list.
-            let (session, beat) = tokio::select! {
+            let (session, order, beat) = tokio::select! {
                 biased;
-                _ = ticks.tick() => (None, beats.then_some(true)),
+                _ = ticks.tick() => (None, None, beats.then_some(true)),
                 // Without a name something beside the sessions changed.
-                change = rx.recv() => (Some(change.ok()?).filter(|s| !s.is_empty()), None),
+                change = rx.recv() => {
+                    let (session, order) = change.ok()?;
+                    (Some(session).filter(|s| !s.is_empty()), Some(order), None)
+                }
             };
             let library = (session.as_deref() == Some("library")).then_some(true);
             let session = session.filter(|_| library.is_none());
             let line = serde_json::to_string(&Notice {
+                order: order.filter(|_| orders && session.is_some()),
                 session,
                 library,
                 beat,

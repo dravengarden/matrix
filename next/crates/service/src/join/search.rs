@@ -98,12 +98,61 @@ fn part(frame: &str) -> Part {
 /// A message while it is read backwards.
 #[derive(Default)]
 struct Message {
+    /// The part of the text that is not searched yet, the newest piece first.
     pieces: Vec<String>,
     size: usize,
+    /// The first match so far.
+    hit: Option<String>,
     /// Its first frame so far. The page names a message by it.
     position: u64,
     person: bool,
     message: Option<String>,
+}
+
+impl Message {
+    /// Takes the text before what is there. Never more than one part is held.
+    fn take(&mut self, mut text: &str, wanted: &str) {
+        while !text.is_empty() {
+            if self.size >= LONG {
+                self.search(wanted);
+            }
+            let mut from = text.len().saturating_sub(LONG - self.size.min(LONG - 4));
+            while !text.is_char_boundary(from) {
+                from += 1;
+            }
+            let piece = &text[from..];
+            text = &text[..from];
+            self.size += piece.len();
+            self.pieces.push(piece.to_owned());
+            if from > 0 {
+                self.search(wanted);
+            }
+        }
+    }
+    /// Searches the part and keeps of it only what a match across its beginning
+    /// can need.
+    fn search(&mut self, wanted: &str) {
+        self.pieces.reverse();
+        let text = std::mem::take(&mut self.pieces).concat();
+        self.hit = excerpt(&text, wanted).or(self.hit.take());
+        let mut edge = String::new();
+        let mut signs = 0;
+        for sign in text.chars() {
+            if signs == wanted.chars().count() {
+                break;
+            }
+            if !sign.is_whitespace() {
+                edge.push(sign);
+            } else if !edge.ends_with(' ') {
+                edge.push(' ');
+            } else {
+                continue;
+            }
+            signs += 1;
+        }
+        self.size = edge.len();
+        self.pieces.push(edge);
+    }
 }
 
 /// Capitals and the kind of space make no difference, as in the page.
@@ -114,17 +163,18 @@ fn plain(text: &str) -> String {
 /// The words around the first match, at most 200 signs.
 fn excerpt(text: &str, wanted: &str) -> Option<String> {
     let text = plain(text);
-    let mut lower = String::with_capacity(text.len());
+    let small = |sign: char| sign.to_lowercase();
+    let at = text
+        .chars()
+        .flat_map(small)
+        .collect::<String>()
+        .find(wanted)?;
     // Lower case can be longer than the sign itself.
-    let mut starts = Vec::new();
-    for (n, sign) in text.chars().enumerate() {
-        for small in sign.to_lowercase() {
-            starts.push((lower.len(), n));
-            lower.push(small);
-        }
-    }
-    let at = lower.find(wanted)?;
-    let sign = starts[starts.partition_point(|(byte, _)| *byte <= at) - 1].1;
+    let mut end = 0;
+    let sign = text.chars().position(|sign| {
+        end += small(sign).map(char::len_utf8).sum::<usize>();
+        end > at
+    })?;
     let first = sign.saturating_sub(60);
     let mut out: String = text.chars().skip(first).take(200).collect();
     if first > 0 {
@@ -136,19 +186,21 @@ fn excerpt(text: &str, wanted: &str) -> Option<String> {
     Some(out)
 }
 
-struct Search {
+pub(super) struct Search {
     wanted: String,
     open: Option<Message>,
-    found: Vec<FoundMessage>,
+    pub(super) found: Vec<FoundMessage>,
     /// Everything from here on has been searched.
     before: u64,
     /// Where the next read begins. An open message lies between the two.
     next: u64,
-    end: bool,
+    pub(super) end: bool,
+    /// Where the conversation was last cleared. Nothing before it is told.
+    floor: u64,
 }
 
 impl Search {
-    fn new(q: &TranscriptSearch) -> Self {
+    pub(super) fn new(q: &TranscriptSearch) -> Self {
         let before = q.before.unwrap_or(crate::MAX_COUNT);
         Self {
             wanted: plain(&q.text).to_lowercase(),
@@ -157,12 +209,13 @@ impl Search {
             before,
             next: before,
             end: false,
+            floor: 0,
         }
     }
     fn close(&mut self) {
         if let Some(mut m) = self.open.take() {
-            m.pieces.reverse();
-            if let Some(text) = excerpt(&m.pieces.concat(), &self.wanted) {
+            m.search(&self.wanted);
+            if let Some(text) = m.hit {
                 self.found.push(FoundMessage {
                     position: m.position,
                     person: m.person,
@@ -175,13 +228,30 @@ impl Search {
     fn full(&self) -> bool {
         self.found.len() == FOUND
     }
-    fn read(&mut self, tx: &Transaction<'_>, session: &str) -> Result<()> {
+    /// The questions of one search and the reads of one question are apart. In
+    /// between the conversation can be cleared or deleted for good.
+    pub(super) fn read(&mut self, tx: &Transaction<'_>, session: &str) -> Result<()> {
+        // What a copy still shows of a deleted source is no conversation.
+        Joined::registration_in(tx, session)?.context("unknown session")?;
+        let floor = tx.query_row(
+            "SELECT coalesce(max(position),0) FROM service_frames
+ WHERE session=? AND epoch>='cleared:' AND epoch<'cleared;'",
+            [session],
+            |r| r.get(0),
+        )?;
+        if floor > self.floor {
+            self.floor = floor;
+            self.found.retain(|hit| hit.position > floor);
+            if self.open.as_ref().is_some_and(|m| m.position < floor) {
+                self.open = None;
+            }
+        }
         let mut stmt = tx.prepare_cached(
             "SELECT f.position,e.frame FROM service_frames f
  JOIN transcript_events e USING(session,epoch,seq)
- WHERE f.session=? AND f.position<? ORDER BY f.position DESC LIMIT ?",
+ WHERE f.session=? AND f.position>=? AND f.position<? ORDER BY f.position DESC LIMIT ?",
         )?;
-        let mut rows = stmt.query((session, self.next, PART))?;
+        let mut rows = stmt.query((session, self.floor, self.next, PART))?;
         let mut count = 0;
         while let Some(r) = rows.next()? {
             count += 1;
@@ -192,9 +262,10 @@ impl Search {
                     message,
                     text,
                 } => {
-                    let same = self.open.as_ref().is_some_and(|m| {
-                        m.person == person && !person && m.message == message && m.size < LONG
-                    });
+                    let same = self
+                        .open
+                        .as_ref()
+                        .is_some_and(|m| m.person == person && !person && m.message == message);
                     if !same {
                         self.close();
                         if self.full() {
@@ -206,8 +277,7 @@ impl Search {
                         message,
                         ..Message::default()
                     });
-                    open.size += text.len();
-                    open.pieces.push(text);
+                    open.take(&text, &self.wanted);
                     open.position = position;
                 }
                 kind @ (Part::Between | Part::Cleared) => {
@@ -218,6 +288,7 @@ impl Search {
                         return Ok(());
                     }
                 }
+                Part::Unseen if self.open.is_none() => self.before = position,
                 Part::Unseen => {}
             }
             self.next = position;
@@ -256,12 +327,9 @@ impl Joined {
                 if search.end || search.full() {
                     break;
                 }
-                if start.elapsed() > TIME {
-                    // A message that is only half read is read again next time,
-                    // unless it is all that this time was enough for.
-                    if search.before == q.before.unwrap_or(crate::MAX_COUNT) {
-                        search.close();
-                    }
+                // A message that is only half read is read again next time. One
+                // that is longer than this time is read to its beginning.
+                if start.elapsed() > TIME && search.before != q.before.unwrap_or(crate::MAX_COUNT) {
                     break;
                 }
             }
@@ -301,6 +369,48 @@ mod tests {
         assert!(out.contains("İ needle x") && out.starts_with('…') && out.ends_with('…'));
         assert_eq!(out.chars().count(), 202);
         assert!(out.len() <= 512);
+    }
+
+    #[test]
+    fn a_long_message_is_searched_in_parts_without_a_seam() {
+        let whole = format!(
+            "{}Pelican  Island{}",
+            "é ".repeat(LONG),
+            "x".repeat(LONG + 7)
+        );
+        let at = whole.find("Pelican").unwrap();
+        for cut in [
+            at - 1,
+            at,
+            at + 3,
+            at + 7,
+            at + 8,
+            at + 9,
+            at + 12,
+            whole.len(),
+        ] {
+            // Backwards, once in two halves and once in small chunks.
+            for step in [LONG * 4, 65_536] {
+                let mut m = Message::default();
+                let mut largest = 0;
+                for half in [&whole[cut..], &whole[..cut]] {
+                    let mut end = half.len();
+                    while end > 0 {
+                        let mut from = end.saturating_sub(step);
+                        while !half.is_char_boundary(from) {
+                            from += 1;
+                        }
+                        m.take(&half[from..end], "pelican island");
+                        m.take("", "pelican island");
+                        largest = largest.max(m.pieces.iter().map(String::len).sum());
+                        end = from;
+                    }
+                }
+                m.search("pelican island");
+                assert!(m.hit.unwrap().contains("Pelican Island"), "{cut} {step}");
+                assert!(largest <= LONG + 64, "{largest}");
+            }
+        }
     }
 
     #[test]

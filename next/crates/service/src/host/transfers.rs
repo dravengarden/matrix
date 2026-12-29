@@ -89,6 +89,8 @@ pub(super) fn limit(
     let objects = Arc::new(Semaphore::new(4));
     let pages = Arc::new(Semaphore::new(4));
     let watches = Arc::new(Semaphore::new(32));
+    // A page asks for one of these at a time, and reads by itself without it.
+    let follows = Arc::new(Semaphore::new(16));
     let searches = Arc::new(Semaphore::new(2));
     let commands = Arc::new(Semaphore::new(16));
     let receipts = Arc::new(Semaphore::new(2));
@@ -98,7 +100,9 @@ pub(super) fn limit(
         let mut signed_in = false;
         let pool = match req.uri().path() {
             "/v1/transcript" => Some(&pages),
-            "/v1/watch" | "/v1/transcript/follow" => Some(&watches),
+            // A page without a watch knows nothing. Streams never take its place.
+            "/v1/watch" => Some(&watches),
+            "/v1/transcript/follow" => Some(&follows),
             "/v1/transcript/search" => Some(&searches),
             crate::PATH | "/v1/commands/retry" => Some(&commands),
             _ if upload => Some(&uploads),
@@ -202,6 +206,7 @@ mod tests {
             ("/v1/uploads/a", 4),
             ("/v1/transcript", 4),
             ("/v1/watch", 32),
+            ("/v1/transcript/follow", 16),
             ("/v1/transcript/search", 2),
             (crate::PATH, 16),
         ] {
@@ -216,6 +221,10 @@ mod tests {
                 held.push(response);
             }
             assert_eq!(call(path).await.unwrap().status(), 429);
+            // Streams of conversations never take the place of a watch.
+            if path != "/v1/watch" {
+                assert_eq!(call("/v1/watch").await.unwrap().status(), 200);
+            }
             if path != crate::PATH {
                 assert_eq!(call(crate::PATH).await.unwrap().status(), 200);
             }

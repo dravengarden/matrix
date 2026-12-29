@@ -909,7 +909,10 @@ All four settings default to false. The page discovers each from the project lis
   and says where the next one goes on.
 * `transcript_follow` sends the open conversation as it grows
   (`/v1/transcript/follow`), so that the page need not ask after every notice.
-  The page reads as before whenever the stream ends.
+  Every notice is followed by a line, also when nothing in it is new. Its
+  number says up to which change the page has everything. If the line does not
+  come within a few seconds, or the stream ends, the page reads as before. A
+  person has 16 of these streams, apart from the 32 watches.
 * `pack_reads` packs the answers of the transcript and of the commands for a
   signed-in person who accepts gzip. It needs `link`. The text of a conversation
   and text from outside then share one packed stream, so its length says a

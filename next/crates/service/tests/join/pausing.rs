@@ -1021,7 +1021,7 @@ async fn assert_reply_mark(l: &Lab, command: &Value, expected: &Value) -> Result
     let mut stream = TcpStream::connect(l.host.addr).await?;
     let body = command.to_string();
     let request = format!(
-        "POST {} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nMatrix-Reads: pause_mark\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST {} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nMatrix-Reads: pause_mark,order\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         service::PATH,
         body.len()
     );
@@ -1035,6 +1035,8 @@ async fn assert_reply_mark(l: &Lab, command: &Value, expected: &Value) -> Result
             .any(|h| h == format!("matrix-pause-mark: {}", expected.as_str().unwrap())),
         "{headers}"
     );
+    // A page knows by this number which later state has the command in it.
+    ensure!(headers.contains("\r\nmatrix-order: "), "{headers}");
     Ok(())
 }
 
