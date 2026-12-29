@@ -52,7 +52,12 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
     if cfg.settings_usage {
         let db = db.clone();
         let accounts = all.clone();
-        api = api.merge(read("/v1/settings/usage", move || {
+        api = api.merge(read_with("/v1/settings/usage", move |headers| {
+            let label_requested = headers
+                .get(crate::http::READS)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.strip_prefix("observed:"));
+            let at = now();
             let mut usage = Vec::new();
             for (label, route) in &accounts {
                 let Some(a) = route.account.as_ref().filter(|a| a.provider == "codex") else {
@@ -70,6 +75,12 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
                 })?;
                 usage.push(AccountReading {
                     label: label.clone(),
+                    observed: generation
+                        .filter(|_| label_requested == Some(label.as_str()))
+                        .map(|g| {
+                            db.read_with(|tx| crate::join::usage_totals::windows(tx, label, g, at))
+                        })
+                        .transpose()?,
                     turn: text.map(|s| serde_json::from_str(&s)).transpose()?,
                 });
             }

@@ -99,6 +99,8 @@ pub struct AccountReading {
     pub label: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<TurnReading>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed: Option<ObservedWindows>,
 }
 impl<'de> serde::Deserialize<'de> for AccountReading {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -108,6 +110,8 @@ impl<'de> serde::Deserialize<'de> for AccountReading {
             label: Id,
             #[serde(default, deserialize_with = "present")]
             turn: Option<TurnReading>,
+            #[serde(default, deserialize_with = "present")]
+            observed: Option<ObservedWindows>,
         }
         let wire: Wire = object(d)?;
         if wire.label.len() > 128
@@ -123,9 +127,11 @@ impl<'de> serde::Deserialize<'de> for AccountReading {
                 wire.label
             )));
         }
+
         Ok(Self {
             label: wire.label,
             turn: wire.turn,
+            observed: wire.observed,
         })
     }
 }
@@ -1073,6 +1079,137 @@ impl<'de> serde::Deserialize<'de> for MachineRow {
 }
 
 pub type MachineRows = Vec<MachineRow>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ObservedTotals {
+    pub turns: Count,
+    pub measured: Count,
+    pub hits_known: Count,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub covered_input: Option<Count>,
+}
+impl<'de> serde::Deserialize<'de> for ObservedTotals {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            turns: Count,
+            measured: Count,
+            hits_known: Count,
+            #[serde(default, deserialize_with = "present")]
+            input: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            output: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            cached: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            covered_input: Option<Count>,
+        }
+        let wire: Wire = object(d)?;
+        if !(0..=9007199254740991).contains(&wire.turns) {
+            return Err(serde::de::Error::custom(format!(
+                "ObservedTotals.turns: expected 0..=9007199254740991, got {:?}",
+                wire.turns
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.measured) {
+            return Err(serde::de::Error::custom(format!(
+                "ObservedTotals.measured: expected 0..=9007199254740991, got {:?}",
+                wire.measured
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.hits_known) {
+            return Err(serde::de::Error::custom(format!(
+                "ObservedTotals.hits_known: expected 0..=9007199254740991, got {:?}",
+                wire.hits_known
+            )));
+        }
+        for value in wire.input.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "ObservedTotals.input: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.output.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "ObservedTotals.output: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.cached.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "ObservedTotals.cached: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.covered_input.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "ObservedTotals.covered_input: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            turns: wire.turns,
+            measured: wire.measured,
+            hits_known: wire.hits_known,
+            input: wire.input,
+            output: wire.output,
+            cached: wire.cached,
+            covered_input: wire.covered_input,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ObservedWindows {
+    pub at: Count,
+    pub today: ObservedTotals,
+    pub day: ObservedTotals,
+    pub week: ObservedTotals,
+    pub month: ObservedTotals,
+}
+impl<'de> serde::Deserialize<'de> for ObservedWindows {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            at: Count,
+            today: ObservedTotals,
+            day: ObservedTotals,
+            week: ObservedTotals,
+            month: ObservedTotals,
+        }
+        let wire: Wire = object(d)?;
+        if !(0..=9007199254740991).contains(&wire.at) {
+            return Err(serde::de::Error::custom(format!(
+                "ObservedWindows.at: expected 0..=9007199254740991, got {:?}",
+                wire.at
+            )));
+        }
+
+        Ok(Self {
+            at: wire.at,
+            today: wire.today,
+            day: wire.day,
+            week: wire.week,
+            month: wire.month,
+        })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct OpenAccount {

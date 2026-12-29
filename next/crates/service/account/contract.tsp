@@ -35,7 +35,9 @@ model LoginView { request_id: Id; generation: Count; state: Id; detail?: Detail;
 model AccountView { login?: LoginView; owner: Id; login_confirmed: Flag; brake_unseen: Flag; holds: Holds; }
 model Contract { command: AccountCommand; state: AccountView; }
 model TurnReading { read_ms: Count; total: Count; context_size?: Count; input?: Count; output?: Count; cached?: Count; reasoning?: Count; }
-model AccountReading { label: Id; turn?: TurnReading; }
+model ObservedTotals { turns: Count; measured: Count; hits_known: Count; input?: Count; output?: Count; cached?: Count; covered_input?: Count; }
+model ObservedWindows { at: Count; today: ObservedTotals; day: ObservedTotals; week: ObservedTotals; month: ObservedTotals; }
+model AccountReading { label: Id; turn?: TurnReading; observed?: ObservedWindows; }
 alias Readings = List<AccountReading, 1024>;
 model SettingsSnapshot { about?: Detail; capacity?: CapacityRows; machines?: MachineRows; providers?: ProviderRows; usage?: Readings; }
 alias Reasons = List<Detail, 1024>;

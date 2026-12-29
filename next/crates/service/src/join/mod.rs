@@ -42,6 +42,7 @@ pub(crate) mod manage;
 pub(crate) mod models;
 pub(crate) mod modes;
 mod usage;
+pub(crate) mod usage_totals;
 pub use machine::{MachineJournal, MachineRoute};
 mod content;
 mod end;

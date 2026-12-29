@@ -7,7 +7,7 @@ use rusqlite::Transaction;
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS settings_turn(scope TEXT PRIMARY KEY, generation INTEGER NOT NULL, reading TEXT NOT NULL) STRICT;")?;
-    Ok(())
+    super::usage_totals::install(tx)
 }
 
 pub(super) fn record(
@@ -22,6 +22,9 @@ pub(super) fn record(
     };
     if binding.launch.provider != "codex" || binding.worker.as_deref() != Some(source.epoch) {
         return Ok(());
+    }
+    if let Some(RuntimeEvent::TurnEnded { usage, .. }) = source.event {
+        super::usage_totals::add(tx, &binding.account, generation, now, usage.as_ref())?;
     }
     let reading = match source.event {
         Some(RuntimeEvent::TurnEnded { usage: Some(u), .. }) => TurnReading {
