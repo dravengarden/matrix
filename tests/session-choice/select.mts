@@ -2144,6 +2144,63 @@ const cases: Readonly<
     assert.match(String(prompts()[2]?.["text"]), /^Use Matrix MCP skill "perf".*\n\ncheck this$/);
     assert.match(JSON.stringify(prompts()[3]?.["content"]), /sample\.txt/);
   },
+  async interruptedSteer(context, url, phone) {
+    start(["liveTurn"]);
+    const id = "n-first";
+    running = id;
+    const page = context.pages()[0] ?? await context.newPage();
+    // Hold the actual adapter socket for commands that bypass the composer.
+    // The service fixture has no Provider manifest to offer Compact.
+    await page.addInitScript(() => {
+      let socket = window.WebSocket;
+      Object.defineProperty(window, "WebSocket", {
+        get: () => socket,
+        set: (line: typeof WebSocket) => {
+          socket = new Proxy(line, { construct(target, args) {
+            const ws = Reflect.construct(target, args) as WebSocket;
+            Reflect.set(window, "sessionLine", ws);
+            return ws;
+          } });
+        },
+      });
+    });
+    await page.goto(url + "?session=" + id);
+    await destination(page, phone, id);
+    await type(page, phone, "steer text");
+    await sendControl(page, phone).click();
+    const choice = page.locator('[data-delivery-picker][aria-busy=false] [data-delivery-command=steer]');
+    await settledControl(choice);
+    // The gesture reaches the destination guard, but the page stops before
+    // invoking its delivery request. No POST can clear the guard.
+    await choice.evaluate(item => item.addEventListener("click", event => {
+      event.preventDefault();
+      event.stopPropagation();
+    }, {once:true}));
+    await choice.click();
+    await page.keyboard.press("Escape");
+    running = undefined;
+    for (const watcher of pages) watcher.write(JSON.stringify({session:id}) + "\n");
+    await pause(800);
+    assert.deepEqual(commands.filter(row => row["tag"] === "steer" || row["tag"] === "prompt"), []);
+    const submit = (text: string) => page.evaluate(({session_id, text}) => {
+      const socket = Reflect.get(window, "sessionLine") as WebSocket;
+      socket.send(JSON.stringify({type:"submit", session_id, text,
+        content:[], cmid:"c-" + crypto.randomUUID()}));
+    }, {session_id:id, text});
+    const actions = ["/compact", "/status",
+      "The previous response was cut off by a transport error, not by me. " +
+      "Pick up where it stopped: do not redo work that already completed, and " +
+      "before re-running any command with side effects, check whether it already took effect."];
+    for (const [index, text] of actions.entries()) {
+      await submit(text);
+      await until("session action after canceled Steer", () => prompts().length > index, 4500);
+    }
+    // A late ordinary fallback from the very same choice must still fail.
+    await submit("steer text");
+    await page.getByText(/Not delivered to the selected turn/i).first().waitFor({timeout:4500});
+    assert.deepEqual(prompts().map(p => [p["session"],p["text"]]), actions.map(text => [id,text]));
+    assert.equal(commands.filter(row => row["tag"] === "steer").length, 0);
+  },
   async staleSteer(context, url, phone) {
     start(["liveTurn"]);
     const id = "n-first";

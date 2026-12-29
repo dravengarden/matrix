@@ -784,7 +784,7 @@ class Line extends EventTarget {
     if (!migrating) this.#matrix.navigation = () => leaving;
     if (targetScreen) {
       this.#matrix.waitForSelection = (id, op) => targetScreen.waitForSelection(id, op);
-      this.#matrix.steerOnly = (id, op) => targetScreen.steerOnly(id, op);
+      this.#matrix.steerOnly = (id, op, text) => targetScreen.steerOnly(id, op, text);
       this.#matrix.canSubmit = (id, op) => active === this && targetScreen.permits(id, op);
     }
     this.url = url;

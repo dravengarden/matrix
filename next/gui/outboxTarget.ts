@@ -76,6 +76,8 @@ export function watchOutbox(): void {
 // the selected skill and the complete argument, including internal lines.
 export function matchesPrompt(text: string, stored: string): boolean {
   if (stored === text) return true;
+  // The composer protects a typed literal slash from command dispatch.
+  if (/^\s*\//u.test(text) && stored === text.replace(/^(\s*)\//u, "$1\u2060/")) return true;
   const skill = /^\s*\/(?:matrix|cowboy):([\w-]+)(?=\s|$)/u.exec(text);
   if (!skill) return false;
   const id = skill[1];
