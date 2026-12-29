@@ -12,35 +12,54 @@ import {
 import type { Call } from "./service.ts";
 
 function metadata(m: T_PinMeta, ranges?: ReplyRanges) {
+  const file = m.presentation;
   return {
     id: m.id,
     session_id: m.session,
     owner_user_id: "",
-    presented_by: "human",
+    presented_by: file ? "agent" : "human",
     status: m.unpinned ? "unpinned" : "active",
-    source_kind: "session_message",
+    source_kind: file ? "workspace_file" : "session_message",
     title: m.title,
-    title_source: "controller",
-    summary: null,
+    title_source: file?.agent_title ? "agent" : "controller",
+    summary: file?.summary ?? null,
     change_id: null,
-    workspace_path: null,
-    message_id: ranges?.message(m) ?? `reply-${m.first}-${m.last}`,
+    workspace_path: file?.path ?? null,
+    message_id: file ? null : ranges?.message(m) ?? `reply-${m.first}-${m.last}`,
     draft_id: null,
     machine_id: null,
     branch: null,
     worktree_head_sha: null,
     closed_commit_sha: null,
-    revision_label: "Reply",
+    revision_label: file?.revision ?? "Reply",
     spec_digest: null,
     snapshot_sha: m.digest,
     previous_snapshot_sha: null,
     promoted_to_sidebar: false,
     sidebar_folder_id: "",
     trashed_at_ms: null,
-    card_id: null,
-    card_event_seq: null,
+    card_id: file ? m.id : null,
+    card_event_seq: file ? m.first : null,
+    ...(file ? { request_feedback: file.feedback } : {}),
     created_at_ms: m.created,
     updated_at_ms: m.created,
+  };
+}
+
+export function documentCard(pin: T_PinMeta): Record<string, unknown> {
+  const doc = metadata(pin);
+  return {
+    kind: "_cowboy.doc_card",
+    doc_id: doc.id,
+    session_id: doc.session_id,
+    presented_by: doc.presented_by,
+    source_kind: doc.source_kind,
+    workspace_path: doc.workspace_path,
+    title: doc.title,
+    title_source: doc.title_source,
+    revision_label: doc.revision_label,
+    summary: doc.summary,
+    request_feedback: doc.request_feedback,
   };
 }
 

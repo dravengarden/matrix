@@ -1,3 +1,4 @@
+import { documentCard } from "./documents.ts";
 import { decisionId, questionFields, QuestionReceipts } from "./questions.ts";
 // The part of the present GUI's own message format that this adapter speaks.
 // It stays inside the page. No server ever sends or receives it.
@@ -116,6 +117,18 @@ export function shown(session: string, stored: Frame, notice?: Notice): Shown {
   const event = raw["frame"]["event"];
   const base = { session_id: session, seq: stored.position };
   switch (event["event"]) {
+    case "presentation": {
+      const pin = stored.card;
+      if (!pin?.presentation || pin.session !== session || pin.first !== stored.position ||
+          pin.last !== pin.first || !/^n-pin-[a-z0-9]+$/u.test(pin.id)) return nothing;
+      const update = {
+        sessionUpdate: "notice",
+        title: pin.title,
+        severity: "info",
+        _cowboy: { doc_card: documentCard(pin) },
+      };
+      return { tag: "envelope", envelope: { ...base, kind: "update", update } };
+    }
     // src/remote_runtime.rs applies Ready and Draining as Running, and
     // TurnStarted as Busy. Status details belong to the lifecycle envelope.
     case "ready":
@@ -176,10 +189,15 @@ export function shown(session: string, stored: Frame, notice?: Notice): Shown {
       if (update["sessionUpdate"] === "cowboy_subagent") update["observedSeq"] = stored.position;
       // Store transcript/projection.rs strips Controller-only document
       // cards and stamps user echoes from the dispatch, never the worker.
+      // The old reader accepts several spellings of a document notice.
+      if (update["sessionUpdate"] === "_cowboy.doc_card") return nothing;
+      delete update["_cowboy.doc_card"];
+      if (update["kind"] === "_cowboy.doc_card") delete update["kind"];
       const own = update["_cowboy"];
       if (record(own)) {
         const cleaned = { ...own };
         delete cleaned["doc_card"];
+        if (cleaned["kind"] === "_cowboy.doc_card") delete cleaned["kind"];
         update["_cowboy"] = cleaned;
       }
       const origin = update["promptOrigin"];

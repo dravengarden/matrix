@@ -4468,6 +4468,8 @@ impl TryFrom<String> for ErrorTag {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Event {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card: Option<PinMeta>,
     pub position: Count,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Id>,
@@ -4480,6 +4482,8 @@ impl<'de> serde::Deserialize<'de> for Event {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            card: Option<PinMeta>,
             position: Count,
             #[serde(default, deserialize_with = "present")]
             prompt: Option<Id>,
@@ -4488,6 +4492,7 @@ impl<'de> serde::Deserialize<'de> for Event {
             frame: FrameText,
         }
         let wire: Wire = object(d)?;
+
         if !(0..=9007199254740991).contains(&wire.position) {
             return Err(serde::de::Error::custom(format!(
                 "Event.position: expected 0..=9007199254740991, got {:?}",
@@ -4524,6 +4529,7 @@ impl<'de> serde::Deserialize<'de> for Event {
             )));
         }
         Ok(Self {
+            card: wire.card,
             position: wire.position,
             prompt: wire.prompt,
             answer: wire.answer,
@@ -8956,6 +8962,8 @@ impl<'de> serde::Deserialize<'de> for PinMessage {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PinMeta {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<Presentation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub unpinned: Option<CallFlag>,
     pub id: Id,
     pub session: Id,
@@ -8970,6 +8978,8 @@ impl<'de> serde::Deserialize<'de> for PinMeta {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            presentation: Option<Presentation>,
             #[serde(default, deserialize_with = "present")]
             unpinned: Option<CallFlag>,
             id: Id,
@@ -9048,6 +9058,7 @@ impl<'de> serde::Deserialize<'de> for PinMeta {
             )));
         }
         Ok(Self {
+            presentation: wire.presentation,
             unpinned: wire.unpinned,
             id: wire.id,
             session: wire.session,
@@ -9125,6 +9136,65 @@ impl<'de> serde::Deserialize<'de> for PolicyRequest {
         Ok(Self {
             session: wire.session,
             policy: wire.policy,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Presentation {
+    pub path: FileName,
+    pub revision: Detail,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<Body>,
+    pub agent_title: CallFlag,
+    pub feedback: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for Presentation {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            path: FileName,
+            revision: Detail,
+            #[serde(default, deserialize_with = "present")]
+            summary: Option<Body>,
+            agent_title: CallFlag,
+            feedback: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.path.chars().count() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "Presentation.path: expected length <= 1024, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        if wire.path.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "Presentation.path: expected nonblank text, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        if wire.revision.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "Presentation.revision: expected length <= 512, got {:?}",
+                wire.revision.chars().count()
+            )));
+        }
+        for value in wire.summary.as_slice() {
+            if value.chars().count() > 8192 {
+                return Err(serde::de::Error::custom(format!(
+                    "Presentation.summary: expected length <= 8192, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+
+        Ok(Self {
+            path: wire.path,
+            revision: wire.revision,
+            summary: wire.summary,
+            agent_title: wire.agent_title,
+            feedback: wire.feedback,
         })
     }
 }

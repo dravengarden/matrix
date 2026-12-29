@@ -1,7 +1,38 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part6.generated.ts";
-import { Refusal, array, type T_LiftedDraft, decodeLiftedDraft, record, refusal, newer, type T_PlacedSessions, decodePlacedSessions, type T_Count, decodeCount, type T_FolderList, decodeFolderList, type T_FolderPlaces, decodeFolderPlaces, type T_RowKeys, decodeRowKeys, type T_Id, decodeId, type T_Events, decodeEvents, type T_RecordPage, decodeRecordPage, type T_CallFlag, decodeCallFlag, type T_Detail, decodeDetail, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, brand, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_DraftMark, decodeDraftMark, type T_PinMeta, decodePinMeta, type T_PinRows, decodePinRows, type T_DeliveryPolicy, decodeDeliveryPolicy, type T_ResourceNumber, decodeResourceNumber, type T_ResourceName, decodeResourceName } from "./contract.part6.generated.ts";
+import { Refusal, brand, record, refusal, newer, type T_Count, decodeCount, array, type T_PlacedSessions, decodePlacedSessions, type T_FolderList, decodeFolderList, type T_FolderPlaces, decodeFolderPlaces, type T_RowKeys, decodeRowKeys, type T_Id, decodeId, type T_Events, decodeEvents, type T_RecordPage, decodeRecordPage, type T_CallFlag, decodeCallFlag, type T_Detail, decodeDetail, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_DraftMark, decodeDraftMark, type T_PinMeta, decodePinMeta, type T_PinRows, decodePinRows, type T_DeliveryPolicy, decodeDeliveryPolicy } from "./contract.part6.generated.ts";
 
+
+export type T_LibraryDraftId = string & { readonly [brand]: "Service.LibraryDraftId" };
+
+export function isLibraryDraftId(raw: unknown): raw is T_LibraryDraftId {
+  return typeof raw === "string" && raw.length > 0 && raw.length <= 128 && "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".includes(raw.charAt(0)) && Array.from(raw.slice(1)).every(c => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".includes(c));
+}
+export function makeLibraryDraftId(raw: unknown): T_LibraryDraftId | Refusal {
+  return isLibraryDraftId(raw) ? raw : new Refusal("", "LibraryDraftId", raw);
+}
+
+export function decodeLibraryDraftId(raw: unknown): T_LibraryDraftId | Refusal {
+  return makeLibraryDraftId(raw);
+}
+
+export type T_LiftedDraft = { readonly id: T_LibraryDraftId; readonly revision: T_Count; readonly metadata_revision: T_Count };
+
+export function decodeLiftedDraft(raw: unknown): T_LiftedDraft | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["id", "revision", "metadata_revision"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
+  const v_id = decodeLibraryDraftId(raw["id"]);
+  if (v_id instanceof Refusal) return v_id.at("id");
+  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
+  const v_revision = decodeCount(raw["revision"]);
+  if (v_revision instanceof Refusal) return v_revision.at("revision");
+  if (!Object.hasOwn(raw, "metadata_revision")) return new Refusal("metadata_revision", "required");
+  const v_metadata_revision = decodeCount(raw["metadata_revision"]);
+  if (v_metadata_revision instanceof Refusal) return v_metadata_revision.at("metadata_revision");
+  return { id: v_id, revision: v_revision, metadata_revision: v_metadata_revision };
+}
 
 export type T_LiftedDrafts = readonly T_LiftedDraft[];
 
@@ -757,32 +788,4 @@ export function decodePullQuery(raw: unknown): T_PullQuery | Refusal {
   const v_account = Object.hasOwn(raw, "account") ? decodePullAccount(raw["account"]) : undefined;
   if (v_account instanceof Refusal) return v_account.at("account");
   return { relation: v_relation, state: v_state, current: v_current, ...(v_account === undefined ? {} : { account: v_account }) };
-}
-
-export type T_PullName = string & { readonly [brand]: "Service.PullName" };
-
-export function isPullName(raw: unknown): raw is T_PullName {
-  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 201;
-}
-export function makePullName(raw: unknown): T_PullName | Refusal {
-  return isPullName(raw) ? raw : new Refusal("", "PullName", raw);
-}
-
-export function decodePullName(raw: unknown): T_PullName | Refusal {
-  return makePullName(raw);
-}
-
-export type T_PullRead = { readonly repository_id?: T_ResourceNumber; readonly revision?: T_ResourceName; readonly repository?: T_PullName };
-
-export function decodePullRead(raw: unknown): T_PullRead | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["repository_id", "revision", "repository"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  const v_repository_id = Object.hasOwn(raw, "repository_id") ? decodeResourceNumber(raw["repository_id"]) : undefined;
-  if (v_repository_id instanceof Refusal) return v_repository_id.at("repository_id");
-  const v_revision = Object.hasOwn(raw, "revision") ? decodeResourceName(raw["revision"]) : undefined;
-  if (v_revision instanceof Refusal) return v_revision.at("revision");
-  const v_repository = Object.hasOwn(raw, "repository") ? decodePullName(raw["repository"]) : undefined;
-  if (v_repository instanceof Refusal) return v_repository.at("repository");
-  return { ...(v_repository_id === undefined ? {} : { repository_id: v_repository_id }), ...(v_revision === undefined ? {} : { revision: v_revision }), ...(v_repository === undefined ? {} : { repository: v_repository }) };
 }

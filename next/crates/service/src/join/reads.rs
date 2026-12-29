@@ -114,8 +114,8 @@ pub(super) fn transcript_page(
     let backwards = q.after.is_none();
     let order = if backwards { "DESC" } else { "ASC" };
     let mut stmt = tx.prepare(&format!(
-        "SELECT f.position,f.epoch,f.seq,e.frame FROM service_frames f
- JOIN transcript_events e USING(session,epoch,seq)
+        "SELECT f.position,f.epoch,f.seq,e.frame,f.kind='presentation' FROM service_frames f
+ LEFT JOIN transcript_events e USING(session,epoch,seq)
  WHERE f.session=? AND f.position>? AND f.position<? ORDER BY f.position {order} LIMIT ?"
     ))?;
     let mut rows = stmt.query((
@@ -127,10 +127,30 @@ pub(super) fn transcript_page(
     let mut events = Vec::new();
     let mut bytes = 128;
     while let Some(r) = rows.next()? {
-        let frame: String = r.get(3)?;
+        // Service cards have their own GUI position but no worker event.
+        // Never infer card authority from the bytes of a worker frame.
+        let position: u64 = r.get(0)?;
+        let (frame, card) = if r.get::<_, Option<bool>>(4)? == Some(true) {
+            let meta: Option<String> = tx
+                .query_row(
+                    "SELECT metadata FROM presented_files f JOIN message_pins USING(session,id)
+                 WHERE f.session=? AND f.position=?",
+                    (&q.session, position),
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let card = meta
+                .map(|m| serde_json::from_str::<PinMeta>(&m))
+                .transpose()?;
+            let frame=json!({"type":"runtime","frame":{"type":"worker_event","session_id":q.session,"event":{"event":"presentation"}}}).to_string();
+            (frame, card)
+        } else {
+            (r.get::<_, String>(3)?, None)
+        };
         let prompt = prompt(tx, &q.session, r.get_ref(1)?.as_str()?, r.get(2)?, &frame)?;
         let event = Event {
-            position: r.get(0)?,
+            position,
+            card,
             answer: if answers {
                 form::confirmed(tx, &q.session, r.get_ref(1)?.as_str()?, &frame)?
             } else {

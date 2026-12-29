@@ -392,12 +392,37 @@ export function decodeDiffAsk(raw: unknown): T_DiffAsk | Refusal {
   return { session: v_session, path: v_path, ...(v_old === undefined ? {} : { old: v_old }), base: v_base, context: v_context, whitespace: v_whitespace };
 }
 
-export type T_PinMeta = { readonly unpinned?: T_CallFlag; readonly id: T_Id; readonly session: T_Id; readonly first: T_Count; readonly last: T_Count; readonly digest: T_UploadDigest; readonly title: T_Detail; readonly created: T_Count };
+export type T_Presentation = { readonly path: T_FileName; readonly revision: T_Detail; readonly summary?: T_Body; readonly agent_title: T_CallFlag; readonly feedback: T_CallFlag };
+
+export function decodePresentation(raw: unknown): T_Presentation | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["path", "revision", "summary", "agent_title", "feedback"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "path")) return new Refusal("path", "required");
+  const v_path = decodeFileName(raw["path"]);
+  if (v_path instanceof Refusal) return v_path.at("path");
+  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
+  const v_revision = decodeDetail(raw["revision"]);
+  if (v_revision instanceof Refusal) return v_revision.at("revision");
+  const v_summary = Object.hasOwn(raw, "summary") ? decodeBody(raw["summary"]) : undefined;
+  if (v_summary instanceof Refusal) return v_summary.at("summary");
+  if (!Object.hasOwn(raw, "agent_title")) return new Refusal("agent_title", "required");
+  const v_agent_title = decodeCallFlag(raw["agent_title"]);
+  if (v_agent_title instanceof Refusal) return v_agent_title.at("agent_title");
+  if (!Object.hasOwn(raw, "feedback")) return new Refusal("feedback", "required");
+  const v_feedback = decodeCallFlag(raw["feedback"]);
+  if (v_feedback instanceof Refusal) return v_feedback.at("feedback");
+  return { path: v_path, revision: v_revision, ...(v_summary === undefined ? {} : { summary: v_summary }), agent_title: v_agent_title, feedback: v_feedback };
+}
+
+export type T_PinMeta = { readonly presentation?: T_Presentation; readonly unpinned?: T_CallFlag; readonly id: T_Id; readonly session: T_Id; readonly first: T_Count; readonly last: T_Count; readonly digest: T_UploadDigest; readonly title: T_Detail; readonly created: T_Count };
 
 export function decodePinMeta(raw: unknown): T_PinMeta | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["unpinned", "id", "session", "first", "last", "digest", "title", "created"];
+  const keys: readonly string[] = ["presentation", "unpinned", "id", "session", "first", "last", "digest", "title", "created"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_presentation = Object.hasOwn(raw, "presentation") ? decodePresentation(raw["presentation"]) : undefined;
+  if (v_presentation instanceof Refusal) return v_presentation.at("presentation");
   const v_unpinned = Object.hasOwn(raw, "unpinned") ? decodeCallFlag(raw["unpinned"]) : undefined;
   if (v_unpinned instanceof Refusal) return v_unpinned.at("unpinned");
   if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
@@ -421,7 +446,7 @@ export function decodePinMeta(raw: unknown): T_PinMeta | Refusal {
   if (!Object.hasOwn(raw, "created")) return new Refusal("created", "required");
   const v_created = decodeCount(raw["created"]);
   if (v_created instanceof Refusal) return v_created.at("created");
-  return { ...(v_unpinned === undefined ? {} : { unpinned: v_unpinned }), id: v_id, session: v_session, first: v_first, last: v_last, digest: v_digest, title: v_title, created: v_created };
+  return { ...(v_presentation === undefined ? {} : { presentation: v_presentation }), ...(v_unpinned === undefined ? {} : { unpinned: v_unpinned }), id: v_id, session: v_session, first: v_first, last: v_last, digest: v_digest, title: v_title, created: v_created };
 }
 
 export type T_PinRows = readonly T_PinMeta[];
@@ -687,12 +712,14 @@ export function decodeErased(raw: unknown): T_Erased | Refusal {
   return { tag: v_tag, operation: v_operation };
 }
 
-export type T_Event = { readonly position: T_Count; readonly prompt?: T_Id; readonly answer?: T_AnswerInput; readonly frame: T_FrameText };
+export type T_Event = { readonly card?: T_PinMeta; readonly position: T_Count; readonly prompt?: T_Id; readonly answer?: T_AnswerInput; readonly frame: T_FrameText };
 
 export function decodeEvent(raw: unknown): T_Event | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["position", "prompt", "answer", "frame"];
+  const keys: readonly string[] = ["card", "position", "prompt", "answer", "frame"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_card = Object.hasOwn(raw, "card") ? decodePinMeta(raw["card"]) : undefined;
+  if (v_card instanceof Refusal) return v_card.at("card");
   if (!Object.hasOwn(raw, "position")) return new Refusal("position", "required");
   const v_position = decodeCount(raw["position"]);
   if (v_position instanceof Refusal) return v_position.at("position");
@@ -703,7 +730,7 @@ export function decodeEvent(raw: unknown): T_Event | Refusal {
   if (!Object.hasOwn(raw, "frame")) return new Refusal("frame", "required");
   const v_frame = decodeFrameText(raw["frame"]);
   if (v_frame instanceof Refusal) return v_frame.at("frame");
-  return { position: v_position, ...(v_prompt === undefined ? {} : { prompt: v_prompt }), ...(v_answer === undefined ? {} : { answer: v_answer }), frame: v_frame };
+  return { ...(v_card === undefined ? {} : { card: v_card }), position: v_position, ...(v_prompt === undefined ? {} : { prompt: v_prompt }), ...(v_answer === undefined ? {} : { answer: v_answer }), frame: v_frame };
 }
 
 export type T_Events = readonly T_Event[];
@@ -758,30 +785,4 @@ export function makeResourceName(raw: unknown): T_ResourceName | Refusal {
 
 export function decodeResourceName(raw: unknown): T_ResourceName | Refusal {
   return makeResourceName(raw);
-}
-
-export type T_ResourceNumber = string & { readonly [brand]: "Service.ResourceNumber" };
-
-export function isResourceNumber(raw: unknown): raw is T_ResourceNumber {
-  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 24;
-}
-export function makeResourceNumber(raw: unknown): T_ResourceNumber | Refusal {
-  return isResourceNumber(raw) ? raw : new Refusal("", "ResourceNumber", raw);
-}
-
-export function decodeResourceNumber(raw: unknown): T_ResourceNumber | Refusal {
-  return makeResourceNumber(raw);
-}
-
-export type T_ResourceFilter = string & { readonly [brand]: "Service.ResourceFilter" };
-
-export function isResourceFilter(raw: unknown): raw is T_ResourceFilter {
-  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 64;
-}
-export function makeResourceFilter(raw: unknown): T_ResourceFilter | Refusal {
-  return isResourceFilter(raw) ? raw : new Refusal("", "ResourceFilter", raw);
-}
-
-export function decodeResourceFilter(raw: unknown): T_ResourceFilter | Refusal {
-  return makeResourceFilter(raw);
 }

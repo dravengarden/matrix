@@ -192,7 +192,7 @@ function summary(id: string): Json {
       issue:{input_id:"end:n-second:8",state:"held",reason:queuedReason},
     } : recovering === "ended" ? { again: "offered", worker: {state:"ended",attempt_id:lostAttempt} } : {}),
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
-    last: id === failedStart?.id || copies.has(id) || offers.has("emptied:" + id) ? 3 * prompts.length : 1 + (offers.has("addresses") ? 6 : 0) + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
+    last: id === failedStart?.id || copies.has(id) || offers.has("emptied:" + id) ? 3 * prompts.length : 1 + (offers.has("presented") && id === presentation.session ? 1 : 0) + (offers.has("addresses") ? 6 : 0) + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
     ...(offers.has("drafts") || drafted.has(id) ? { drafts: draftTexts(id).length } : {}),
     ...(offers.has("files") ? { files: true } : {}),
@@ -229,6 +229,11 @@ function summary(id: string): Json {
     ...later(),
   };
 }
+const presentation = {
+  id:"n-pin-example",session:"n-second",first:2,last:2,created:1,title:"Workspace plan",digest:"a".repeat(64),
+  presentation:{path:"notes/plan.md",agent_title:true,feedback:true,revision:"Snapshot",summary:"Please review"},
+};
+const snapshotText = "# Reading plan\n\nFirst paragraph";
 function transcript(id: string, after = 0, limit = 128, before = Infinity): Json {
   const events: Json[] = [];
   function put(event: unknown, prompt?: string): void {
@@ -252,6 +257,10 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
   });
   if (id === failedStart?.id) return { events, first: 0, last: 0 };
   if (!copies.has(id) && !offers.has("emptied:" + id)) put(say("agent_message_chunk", offers.has("replaced:" + id) ? "Another history" : history(id)));
+  if (!copies.has(id) && !offers.has("emptied:" + id) && offers.has("presented") && id === presentation.session) {
+    put({event:"presentation"});
+    events[events.length-1]={...events.at(-1),card:presentation};
+  }
   for (const turn of offers.has("fork") && !copies.has(id) ? ["1", "2"] : []) {
     put({ event: "turn_started", turn_id: turn, command_id: turn });
     put(say("user_message_chunk", "Question " + turn), turn);
@@ -368,6 +377,10 @@ function translation(path: string, body: string, reply: ServerResponse, stopped:
     const asked: unknown = JSON.parse(body);
     assert(record(asked));
     const source = String(asked["source"]);
+    if (offers.has("presented")) {
+      assert.equal(asked["library"],"doc:"+presentation.id);
+      assert.equal(source,snapshotText);
+    }
     const units = [...source.matchAll(/^(?:#+ )?([^#\s<].*)$/gm)].map((found, index) => {
       const from = found.index + found[0].length - String(found[1]).length;
       return { index, kind: from > found.index ? "heading" : "prose", from, to: found.index + found[0].length, linePrefix: "", key: "k" + String(index) };
@@ -808,6 +821,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (offers.has("message_pins") && path.startsWith("/v1/pins/")) {
     if (path === "/v1/pins/unpin") unpinned = true;
     if (path === "/v1/pins/repin") unpinned = false;
+    if (offers.has("presented")) {
+      const asked:unknown=JSON.parse(body); assert(record(asked));
+      if (path==="/v1/pins/list") return json({docs:asked["session"]===presentation.session?[presentation]:[]});
+      if (path==="/v1/pins/read" && asked["id"]===presentation.id) return json({doc:presentation,text:snapshotText});
+      return json({},409);
+    }
     const doc = { ...(unpinned ? {unpinned:true}:{}), id: "n-pin-example", session: "n-first", first: 1, last: 1, created: 1, title: "Cold document", digest: "a".repeat(64) };
     if (path === "/v1/pins/list") return json({ docs: [doc] });
     if (["/v1/pins/read","/v1/pins/unpin","/v1/pins/repin"].includes(path)) return json({ doc, text: "Pinned evidence" });
@@ -1433,6 +1452,35 @@ const comesBack = (page: Page): Promise<boolean> =>
 
 // The original page opens an explicit session from the URL. These cases
 // start on its rendered transcript, independent of offline cache timing.
+async function readPresented(context:BrowserContext,url:string,phone:boolean,bilingual:boolean) {
+  translator="works";
+  translated.length=0;
+  const page=await openWorkSession(context,url,["message_pins","translation"]);
+  const card=page.locator('[data-pinned-doc-card="n-pin-example"]').filter({visible:true}).first();
+  await until("watching the session",async()=>pages.size>0);
+  assert.equal(await card.count(),0);
+  offers.add("presented");
+  for(const watcher of pages) watcher.write(JSON.stringify({session:presentation.session})+"\n");
+  await card.getByText("Workspace plan",{exact:true}).waitFor({timeout:6000});
+  await page.reload();
+  await card.getByText("notes/plan.md",{exact:true}).waitFor({timeout:6000});
+  assert.equal(translated.length,0);
+  await card.getByText(bilingual?"Bilingual":"Open Review",{exact:true}).click({timeout:5000});
+  const reader=phone?page.locator('[data-mobile-pinned-doc="n-pin-example"]'):page.locator("body");
+  const visible=(text:string)=>reader.getByText(text,{exact:true}).filter({visible:true}).first();
+  await visible("First paragraph").waitFor({timeout:8000});
+  if(bilingual){
+    await visible("译文0").waitFor({timeout:8000});
+    await visible("译文1").waitFor({timeout:8000});
+    assert(await visible("First paragraph").isVisible());
+    assert(translated.includes("open/"));
+  } else {
+    await pause(500);
+    assert.deepEqual(translated,[]);
+  }
+  await shot(page,bilingual?"presented-bilingual":"presented-english",phone);
+}
+
 async function openWorkSession(context: BrowserContext, url: string, offered: readonly string[]): Promise<Page> {
   start(offered);
   const page = context.pages()[0] ?? await context.newPage();
@@ -5457,12 +5505,13 @@ const cases: Readonly<
   },
   // A file read in two languages. Whatever the translator does, the original
   // stays, and only a quiet line says that something is missing.
+  presentedEnglish: (context,url,phone) => readPresented(context,url,phone,false),
+  presentedBilingual: (context,url,phone) => readPresented(context,url,phone,true),
   async bilingual(context, url, phone) {
     translator = "works";
     translated.length = 0;
     if (phone) {
-      // The phone opens a second language only from a document card, which this
-      // service never sends. Its reader's requests still have to pass here.
+      // The separate presentedBilingual case also drives the phone control.
       const page = await openWorkSession(context, url, ["tree", "translation", "message_pins"]);
       const seen = await page.evaluate(async () => {
         const base = "/api/doc-translation/documents";

@@ -143,7 +143,7 @@ model WorkerView { attempt_id: Id; state: WorkerState; reason?: Detail; }
 alias TranscriptLimit = Int<1, 128>;
 model TranscriptAsk { session: Id; before?: Count; after?: Count; limit?: TranscriptLimit; }
 alias FrameText = Text<33554432>;
-model Event { position: Count; prompt?: Id; answer?: AnswerInput; frame: FrameText; }
+model Event { card?: PinMeta; position: Count; prompt?: Id; answer?: AnswerInput; frame: FrameText; }
 alias Events = List<Event, 128>;
 model Transcript { events: Events; first: Count; last: Count; }
 // What is said in a conversation, newest first. "before" goes on where a
@@ -391,7 +391,8 @@ union Response { SessionInfo, DraftPage, Stored, ReplyPage, Accepted, LookupResu
 model Contract { command: Request; state: Response; }
 model PinMessage { session: Id; first: Count; last: Count; }
 model PinRead { id: Id; }
-model PinMeta { unpinned?: CallFlag; id: Id; session: Id; first: Count; last: Count; digest: UploadDigest; title: Detail; created: Count; }
+model Presentation { path: FileName; revision: Detail; summary?: Body; agent_title: CallFlag; feedback: CallFlag; }
+model PinMeta { presentation?: Presentation; unpinned?: CallFlag; id: Id; session: Id; first: Count; last: Count; digest: UploadDigest; title: Detail; created: Count; }
 model PinDetail { doc: PinMeta; text: PromptText; }
 alias PinRows = List<PinMeta, 128>;
 model PinList { docs: PinRows; }

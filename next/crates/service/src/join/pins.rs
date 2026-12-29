@@ -9,7 +9,11 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS message_pins(
       id TEXT PRIMARY KEY,session TEXT,first INTEGER,last INTEGER,metadata TEXT,
-      UNIQUE(session,first,last)) STRICT;",
+      UNIQUE(session,first,last)) STRICT;
+    CREATE TABLE IF NOT EXISTS presented_files(
+      session TEXT NOT NULL, operation TEXT NOT NULL, request TEXT NOT NULL,
+      id TEXT NOT NULL UNIQUE, position INTEGER NOT NULL, content TEXT,
+      PRIMARY KEY(session,operation), UNIQUE(session,position)) STRICT;",
     )?;
     Ok(())
 }
@@ -113,6 +117,7 @@ impl Joined {
             let mut bytes = [0; 16];
             getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("pin unavailable"))?;
             let doc = PinMeta {
+                presentation: None,
                 unpinned: None,
                 id: format!("n-pin-{:032x}", u128::from_le_bytes(bytes)),
                 session: s.clone(),
@@ -174,8 +179,27 @@ impl Joined {
             ensure!(!self.db.needs_review(), "unavailable");
             self.db.write_with(|tx| {
                 tx.execute("DELETE FROM message_pins WHERE id=?", [&q.id])?;
+                // Preserve the operation receipt, never recreate a deleted snapshot.
+                tx.execute(
+                    "UPDATE presented_files SET content=NULL WHERE id=?",
+                    [&q.id],
+                )?;
                 crate::host::forget_pin(tx, &q.id)?;
                 Ok(String::new())
+            })?
+        } else if doc.presentation.is_some() {
+            self.db.read_with(|tx| {
+                let text: String = tx.query_row(
+                    "SELECT content FROM presented_files WHERE session=? AND id=? AND position=?",
+                    (&doc.session, &q.id, doc.first),
+                    |r| r.get(0),
+                )?;
+                ensure!(
+                    doc.id == q.id
+                        && doc.digest == format!("{:x}", Sha256::digest(text.as_bytes())),
+                    "invalid snapshot"
+                );
+                Ok(text)
             })?
         } else {
             self.db

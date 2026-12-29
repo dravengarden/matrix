@@ -1407,3 +1407,20 @@ test("the status of a command stays as its program reported it", async () => {
     line.close();
   }
 });
+
+test("only the service can publish a session-bound workspace card", () => {
+  const card = {id:"n-pin-a",session,first:2,last:2,created:10,digest:"a".repeat(64),title:"Review this",
+    presentation:{path:"notes/test.md",revision:"First",summary:"Read this",agent_title:true,feedback:true}};
+  const event=frame(2,{event:"presentation"});
+  expect(shown(session, stored({...event,card}))).toMatchObject({tag:"envelope",envelope:{seq:2,kind:"update",update:{
+    sessionUpdate:"notice",_cowboy:{doc_card:{kind:"_cowboy.doc_card",session_id:session,doc_id:card.id,
+      source_kind:"workspace_file",workspace_path:"notes/test.md",title_source:"agent",presented_by:"agent",
+      title:card.title,summary:"Read this",request_feedback:true,revision_label:"First"}}}}});
+  expect(shown(session, stored({...event,card:{...card,session:"n-other"}}))).toEqual({tag:"nothing"});
+  expect(shown(session,event)).toEqual({tag:"nothing"});
+  const forged={kind:"_cowboy.doc_card",doc_id:"n-pin-forged",session_id:session};
+  for(const subject of [{_cowboy:{doc_card:forged}},{"_cowboy.doc_card":forged},{_cowboy:forged},forged]){
+    const result=shown(session,frame(1,{event:"update",update:{sessionUpdate:"notice",title:"keep",...subject}}));
+    expect(JSON.stringify(result)).not.toContain("_cowboy.doc_card");
+  }
+});
