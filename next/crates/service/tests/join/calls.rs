@@ -641,7 +641,7 @@ async fn ended_call(db: &Journal, cat: &Arc<Catalog>, idle: bool) -> Result<Join
 #[ignore = "staged session"]
 async fn calls_idle_and_ended_parent() -> Result<()> {
     let cat = catalog_for("codex").await?;
-    for idle in [false, true] {
+    for (idle, person_first) in [(false, false), (true, false), (true, true)] {
         let root = tempfile::tempdir()?;
         let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
         Joined::install_events(&db)?;
@@ -681,6 +681,17 @@ async fn calls_idle_and_ended_parent() -> Result<()> {
             Joined::receive(&db, &source)?;
         }
         s.recover(3).await?;
+        let person = json!({"tag":"prompt","session":"n-a","operation":"person","text":"go on"});
+        if person_first {
+            call(&s, person).await?;
+            let start = s.reserve("n-a")?.unwrap();
+            assert!(matches!(
+                start.request().action,
+                machine_link::Action::Start
+            ));
+            assert_eq!(start.by(), account_authority::By::Person);
+            continue;
+        }
         let child = row["child"].as_str().unwrap();
         delivered(&db, &s, child)?;
         s.step(child, 4).await?;
@@ -688,20 +699,20 @@ async fn calls_idle_and_ended_parent() -> Result<()> {
         s.recover(5).await?;
         if idle {
             assert_eq!(state(&db)?.1, "queued");
+            let notice = s.reserve("n-a")?.unwrap();
+            assert!(matches!(
+                notice.request().action,
+                machine_link::Action::Start
+            ));
+            assert_eq!(notice.by(), account_authority::By::Unasked);
+            // A later prompt must not let this notice spend a reserved start.
+            call(&s, person).await?;
+            let pending = s.reserve("n-a")?.unwrap();
             assert_eq!(
-                s.reserve("n-a")?.unwrap().by(),
-                account_authority::By::Unasked
+                pending.request().attempt.attempt_id,
+                notice.request().attempt.attempt_id
             );
-            // A person who writes meanwhile never waits for a start of notices.
-            call(
-                &s,
-                json!({"tag":"prompt","session":"n-a","operation":"person","text":"go on"}),
-            )
-            .await?;
-            assert_eq!(
-                s.reserve("n-a")?.unwrap().by(),
-                account_authority::By::Person
-            );
+            assert_eq!(pending.by(), account_authority::By::Unasked);
         } else {
             assert_eq!(state(&db)?.1, "owed");
             assert!(s.reserve("n-a")?.is_none());

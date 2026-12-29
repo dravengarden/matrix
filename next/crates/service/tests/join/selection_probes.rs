@@ -299,16 +299,36 @@ async fn rv_selection_gate() -> Result<()> {
         }
     }
     ensure!(child_start["session"]["session_id"] == child);
+    // Launch preferences are applied by the worker, not part of snapshot identity.
+    let preferences = child_start["session"]
+        .as_object_mut()
+        .unwrap()
+        .remove("initial_config_preferences")
+        .context("missing review preferences")?;
+    assert_eq!(
+        preferences,
+        json!({"model":"gpt-6.3-astra","reasoning_effort":"medium"})
+    );
     let mut snap = snapshot(&child_start);
     snap["worker_epoch"] = json!("wc");
     send(&mut r.ws, json!({"type":"snapshot","worker":snap})).await?;
-    r.ev(&child, "wc", 1, mode("agent")).await?;
+    let review_options = |access| {
+        let mut report = mode(access);
+        for (id, value) in preferences.as_object().unwrap() {
+            report["options"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":id,"currentValue":value}));
+        }
+        report
+    };
+    r.ev(&child, "wc", 1, review_options("agent")).await?;
     r.ev(&child, "wc", 2, json!({"event":"status","state":"running"}))
         .await?;
     let set = r.command("set_config_option").await?;
     println!("RV child mode {} {}", set["session_id"], set["value"]);
     ensure!(set["session_id"] == child && set["value"] == "read-only");
-    r.ev(&child, "wc", 3, mode("read-only")).await?;
+    r.ev(&child, "wc", 3, review_options("read-only")).await?;
     let p = r.command("prompt").await?;
     let text = p["content"][0]["text"].as_str().unwrap().to_owned();
     ensure!(
