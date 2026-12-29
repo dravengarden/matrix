@@ -470,6 +470,7 @@ let libraryRevision = 1;
 
 const activityTimes: number[] = [];
 async function serve(path: string, body: string, reply: ServerResponse): Promise<void> {
+  if (offers.has("priorPause") && path.startsWith("/v1/")) reply.setHeader("matrix-ledger","c".repeat(24));
   const json = (value: unknown, status = 200): void => {
     const body = record(value) && status === 200 ? { ...value, ...later() } : value;
     reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -722,6 +723,14 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity)));
   if (path === "/v1/trash") {
     commands.push(asked);
+    if (offers.has("priorPause") && asked["tag"] === "pause") {
+      if (asked["paused"]) {
+        offers.add("newPause");
+        reply.setHeader("matrix-pause-mark","b".repeat(64));
+      } else offers.delete("manualPause");
+      changed();
+      return json({tag:"stored",session:asked["session"],operation:asked["operation"]});
+    }
     if (createArrival && asked["tag"] === "create") await createArrival.promise;
     if (createArrival && asked["tag"] === "lookup" && !sessions.has(String(asked["session"])))
       return json({tag:"error",field:"operation",rule:"never accepted",value:""},409);
@@ -2732,6 +2741,41 @@ const cases: Readonly<
     commands = [];
     await page.goto(url + "?session=" + id);
     await settle(page, phone, id);
+  },
+  async priorPause(context, url, phone) {
+    const page = await openWorkSession(context,url,["pending","manualPause","pauseMark","priorPause"]);
+    const resume = page.getByRole("button",{name:/^Resume( drain)?$/}).filter({visible:true}).first();
+    if (!phone && !await resume.isVisible()) {
+      const queue=page.getByRole("button",{name:/^Queue · automatic drain paused/}).first();
+      await queue.waitFor({timeout:5000});
+      if (await queue.getAttribute("aria-expanded")!=="true") await queue.click();
+    }
+    await resume.waitFor({timeout:5000});
+    // A tab closed after recording Pause but before reaching the service.
+    const hex=createHash("sha256").update("matrix.gui.off:fixture").digest("hex");
+    await page.evaluate(async owner=>{
+      const db=await new Promise<IDBDatabase>((resolve,reject)=>{
+        const open=indexedDB.open("matrix-delivery");
+        open.onsuccess=()=>resolve(open.result);
+        open.onerror=()=>reject(open.error);
+      });
+      const session="n-second",mark="c".repeat(24);
+      await new Promise<void>((resolve,reject)=>{
+        const tx=db.transaction("waiting","readwrite");
+        tx.oncomplete=()=>resolve();
+        tx.onabort=()=>reject(tx.error);
+        tx.objectStore("waiting").add({id:crypto.randomUUID(),method:"POST",path:"/v1/commands",
+          headers:[["content-type","application/json"],["matrix-reads","pause_mark"]],owner,mark,
+          lane:JSON.stringify([owner,mark,"pause:"+session]),
+          body:JSON.stringify({session,operation:"earlier",tag:"pause",paused:true})});
+      });
+      db.close();
+    }, JSON.stringify(["local-"+hex,"dataset-"+hex]));
+    await resume.click({timeout:5000});
+    await resume.waitFor({state:"hidden",timeout:6000});
+    const writes=commands.filter(q=>q["tag"]==="pause");
+    assert.deepEqual(writes.map(q=>q["paused"]),[true,false]);
+    assert.equal(writes[1]?.["pause_mark"],"b".repeat(64));
   },
   async pauseMark(context, url, phone) {
     const page = await openWorkSession(context, url, ["pending", "manualPause", "pauseMark"]);

@@ -96,3 +96,46 @@ for (const stop of [false,true]) for (const action of ["Pause","full Stop","seco
     expect(journal.rows).toHaveLength(0);
   });
 }
+
+for (const stop of [false,true]) for (const secondTab of [false,true]) {
+  test(`Resume waits for a cut ${stop?"full Stop":"Pause"} on ${secondTab?"another tab":"this page"} and uses its receipt`,async()=>{
+    const journal=new Memory(), lock=locks();
+    const cut=Promise.withResolvers<void>(), retry=Promise.withResolvers<void>();
+    const warnings:string[]=[], releases:Json[]=[];
+    let first=true;
+    const {call}=fixture(false,true,async q=>{
+      const key={session,operation:q["operation"]};
+      if(q["tag"]==="stop" || q["paused"]===true) {
+        expect(q["pause_mark"]).toBeUndefined();
+        if(first){first=false; cut.resolve(); throw Error("cut");}
+        const result=reply({...key,tag:stop?"accepted":"stored"});
+        result.headers.set("matrix-pause-mark",newer);
+        return result;
+      }
+      releases.push(q);
+      return reply({...key,tag:stop?"accepted":"stored"});
+    });
+    const tab=async()=>{
+      const delivery=new Delivery("person",ledger,journal,call,()=>true,t=>warnings.push(t),lock,()=>retry.promise);
+      const line=new Matrix(new Service((p,i)=>delivery.call(p,i)));
+      line.ledger=()=>ledger;
+      await line.connect(m=>{if(m["type"]==="error") warnings.push(String(m["message"]));},{queue_control:true,session_reload:true});
+      await line.changed(session);
+      return line;
+    };
+    const a=await tab(), b=secondTab?await tab():a;
+    const hold=stop?a.reload(session,"POST",true):press(a,true);
+    await cut.promise;
+    const release=press(b,false);
+    await Bun.sleep(15);
+    expect(releases).toEqual([]);
+    retry.resolve();
+    await Promise.all([hold,release]);
+    a.close();
+    if(secondTab)b.close();
+    expect(releases).toHaveLength(1);
+    expect(releases[0]).toMatchObject({tag:stop?"resume":"pause",pause_mark:newer});
+    expect(warnings).toEqual([]);
+    expect(journal.rows).toEqual([]);
+  });
+}

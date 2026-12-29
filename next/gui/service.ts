@@ -1,3 +1,4 @@
+import { type Hold, type Observed, validMark, receipt } from "./holds.ts";
 
 import { SideQuestions } from "./side.ts";
 import { Children } from "./children.ts";
@@ -205,15 +206,29 @@ export class Service {
       answer.response.operation === operation && answer.response.record.summary.session === session;
   }
 
-  async command(raw: unknown): Promise<Answer> {
+  readonly #holds = new Map<string, Promise<Hold | undefined>>();
+  held(session: string): Promise<Hold | undefined> | undefined { return this.#holds.get(session); }
+
+  async command(raw: unknown, seen?:string): Promise<Answer> {
     const request = decodeRequest(raw);
     if (request instanceof Refusal)
       return { tag: "refused", reason: `${request.field}: ${request.rule}` };
     try {
       const measured = this.#link && (request.tag === "history" || request.tag === "list" || request.tag === "drafts" || request.tag === "lookup")
         ? await this.#readBody("/v1/commands", request) : undefined;
-      const init = post(request);
-      const reply = measured?.reply ?? await this.#call("/v1/commands", init);
+      const init:Observed = post(request);
+      const hold = (request.tag==="pause" && request.paused) || (request.tag==="stop" && !request.turn_only);
+      if (hold && seen) init.observedHold = seen;
+      const sending = measured?.reply ?? this.#call("/v1/commands", init);
+      if (hold && seen) {
+        const previous = this.#holds.get(request.session);
+        this.#holds.set(request.session, Promise.resolve(sending).then(async response=>{
+          const mark=response.headers.get("matrix-pause-mark");
+          const last=await previous;
+          return response.ok && validMark(mark) ? receipt(mark,seen,request.tag==="stop",last) : last;
+        },()=>previous));
+      }
+      const reply = await sending;
       if (reply.status === 401) return { tag: "signed_out" };
       const rawReply = strictJson(measured?.text ?? await reply.text(), 8_388_608, 64);
       const body = fromService(() => decodeResponse(rawReply));
