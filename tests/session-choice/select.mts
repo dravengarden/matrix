@@ -417,6 +417,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (unreachable) return void reply.destroy();
   if (hanging && path.startsWith("/v1/")) return;
   requests.push(path);
+  if (path === "/v1/delivery-policy" && offers.has("lostPolicy")) return json({}, 503);
   if (path.startsWith("/v1/")) await pause(slow?.() ?? 0);
   if (path === "/auth/sign-in") {
     // The issuer has its own address, like the real one.
@@ -585,6 +586,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("activity") ? { activity: true } : {}),
       ...(offers.has("message_pins") ? { message_pins: true } : {}),
       ...(offers.has("pending") ? { queue_control: true } : {}),
+      ...(offers.has("lostPolicy") ? { delivery_policy: true } : {}),
       ...(offers.has("liveTurn") ? { send_first: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
@@ -1232,6 +1234,61 @@ async function commandOutcome(
   if (results) await page.screenshot({path: join(results, fault + (phone ? "-phone" : "-desktop") + ".png")});
 }
 
+async function refusedSteer(context: BrowserContext, url: string, phone: boolean, how: "click" | "key" | "silent") {
+  const silent = how === "silent";
+  start(silent ? ["liveTurn", "lostPolicy"] : ["liveTurn"]);
+  const id = "n-first";
+  const text = "only for this turn";
+  running = id;
+  const page = context.pages()[0] ?? await context.newPage();
+  await page.goto(url + "?session=" + id);
+  await destination(page, phone, id);
+  await type(page, phone, text);
+  await sendControl(page, phone).click();
+  const choice = page.locator('[data-delivery-picker] [data-delivery-command=steer]');
+  await choice.waitFor();
+  if (silent) {
+    await until("failed options read", () => requests.includes("/v1/delivery-policy"));
+    assert(await page.evaluate(() => navigator.onLine));
+    await choice.click();
+  } else {
+    await page.locator('[data-delivery-picker][aria-busy=false]').waitFor();
+  }
+  unreachable = true;
+  let notice = false;
+  let beforeReload = "";
+  try {
+    for (const line of lines) line.destroy();
+    if (!silent) {
+      await context.setOffline(true);
+      await pause(1200);
+      if (how === "key") {
+        await choice.focus();
+        await choice.dispatchEvent("keydown", { key: phone ? "Enter" : "д", code: phone ? "NumpadEnter" : "KeyL", bubbles: true, cancelable: true });
+      } else await choice.click();
+    }
+    await pause(2400);
+    notice = await page.getByText(/Not delivered to the selected turn|Check the open conversation/i).first().isVisible();
+    beforeReload = await read(page, phone);
+    if (silent) {
+      assert(await page.evaluate(() => navigator.onLine));
+      await context.setOffline(true);
+    }
+    titles.set(id, "Second turn");
+    await page.reload();
+    await pause(1500);
+  } finally {
+    unreachable = false;
+    await context.setOffline(false);
+  }
+  await destination(page, phone, id, "Second turn");
+  await pause(2500);
+  assert.deepEqual(commands.filter(q => q["tag"] === "prompt" || q["tag"] === "steer"), []);
+  assert.equal(await read(page, phone), text);
+  assert.equal(beforeReload, text);
+  assert(notice, "missing Steer refusal");
+}
+
 async function lateCreate(context: BrowserContext, url: string, phone: boolean, reload: boolean) {
   const first = await opened(context, url, phone, ["rename"]);
   const form = await creation(first, phone);
@@ -1255,10 +1312,10 @@ async function lateCreate(context: BrowserContext, url: string, phone: boolean, 
     assert(request);
     const { session, operation } = request;
     const reads = () => commands.filter(row => row["tag"] === "lookup" && row["operation"] === operation);
-    await until("lookup ahead of Create", () => reads().length === 1);
+    await until("lookup ahead of Create", () => reads().length >= 1);
     const firstRead = performance.now();
     if (!reload) {
-      await until("still checking after ten seconds", () => reads().length === 2);
+      await until("still checking after ten seconds", () => reads().length >= 2 && performance.now() - firstRead >= 9500);
       assert(performance.now() - firstRead >= 9500);
     }
     await pause(800);
@@ -1268,7 +1325,9 @@ async function lateCreate(context: BrowserContext, url: string, phone: boolean, 
     await dialog.getByText("Creation completed. Open " + String(session) + " in Sessions.", { exact: true }).waitFor({ timeout: 25000 });
     assert.equal(titles.get(String(session)), title);
     assert(performance.now() - firstRead >= (reload ? 9500 : 19500));
-    assert.equal(reads().length, reload ? 2 : 3);
+    // The other tab can also look up the operation. Only Create must be unique.
+    if (reload) assert.equal(reads().length, 2);
+    else assert(reads().length >= 3);
     assert(reads().every(row => row["session"] === session));
     assert.equal(creates().length, 1);
   } finally {
@@ -2310,36 +2369,28 @@ const cases: Readonly<
     await until("corrected title", () => commands.some(row => row["tag"] === "create"));
     assert.deepEqual(commands.filter(row => row["tag"] === "create").map(row => row["title"]), ["x".repeat(160)]);
   },
-  async offlineSteerReload(context, url, phone) {
+  offlineSteerReload: (context, url, phone) => refusedSteer(context, url, phone, "click"),
+  offlineSteerKey: (context, url, phone) => refusedSteer(context, url, phone, "key"),
+  silentSteer: (context, url, phone) => refusedSteer(context, url, phone, "silent"),
+  async offlineSteerOpenWatch(context, url, phone) {
     start(["liveTurn"]);
     const id = "n-first";
-    const text = "only for this turn";
     running = id;
     const page = context.pages()[0] ?? await context.newPage();
     await page.goto(url + "?session=" + id);
     await destination(page, phone, id);
+    const text = "keep this steer";
     await type(page, phone, text);
     await sendControl(page, phone).click();
     const choice = page.locator('[data-delivery-picker][aria-busy=false] [data-delivery-command=steer]');
     await choice.waitFor();
-    unreachable = true;
-    try {
-      for (const line of lines) line.destroy();
-      await context.setOffline(true);
-      await pause(1200);
-      await choice.click();
-      await pause(1500);
-      titles.set(id, "Second turn");
-      await page.reload();
-      await pause(1500);
-    } finally {
-      unreachable = false;
-      await context.setOffline(false);
-    }
-    await destination(page, phone, id, "Second turn");
-    await pause(2500);
+    // The browser knows it is offline before the open watch reports a cut.
+    await page.evaluate(() => Object.defineProperty(navigator, "onLine", { value: false }));
+    await choice.click();
+    await pause(2300);
     assert.deepEqual(commands.filter(q => q["tag"] === "prompt" || q["tag"] === "steer"), []);
     assert.equal(await read(page, phone), text);
+    await page.getByText(/Not delivered to the selected turn/i).first().waitFor({ timeout: 3000 });
   },
   async staleSteer(context, url, phone) {
     start(["liveTurn"]);

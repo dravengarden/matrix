@@ -2039,6 +2039,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn stale_restore_leaves_due_draft_active() -> Result<()> {
+        let shelf = Shelf::new()?;
+        shelf.add("a", &json!([]), &json!([]))?;
+        let who = Principal::Person("owner".into());
+        let button = |op: &str| {
+            let q = json!({"tag":"restore_shown","operation":op,"session":"a"});
+            shelf
+                .joined
+                .restore_shown(&who, &serde_json::from_value(q)?)
+        };
+        let prior = shelf.joined.db.read_with(|tx| version(tx, "a"))?.unwrap();
+        button("elsewhere")?;
+        // Between the due time and the dispatcher's next poll.
+        shelf.run(
+            "INSERT INTO service_drafts VALUES('a','d',1,x'01');
+            INSERT INTO draft_timers VALUES('a','d',1,1,x'01','schedule','demo')",
+        )?;
+        button("stale-button")?;
+        let q = json!({"tag":"restore","operation":"undo","session":"a","version":prior});
+        shelf.joined.restore(&who, &serde_json::from_value(q)?)?;
+        shelf.joined.db.read_with(|tx| {
+            let current: (i64, i64, i64) = tx.query_row(
+                "SELECT d.revision,t.revision,t.due FROM service_drafts d
+                 JOIN draft_timers t USING(session,id) WHERE d.session='a' AND d.id='d'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(current, (1, 1, 1));
+            Ok(())
+        })
+    }
+
+    #[test]
     fn an_undo_never_takes_back_a_newer_move() -> Result<()> {
         let shelf = Shelf::new()?;
         shelf.add("a", &json!([]), &json!([]))?;
