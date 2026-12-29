@@ -72,6 +72,7 @@ for (const stop of [false,true]) for (const action of ["Pause","full Stop","seco
     const tab=async()=>{
       const delivery=new Delivery("person",ledger,journal,call,()=>true,()=>{},lock,()=>Bun.sleep(1));
       const line=new Matrix(new Service((p,i)=>delivery.call(p,i)));
+      delivery.resends.session = id => line.sessionProvider(id);
       line.ledger=()=>ledger;
       await line.connect(()=>{},{queue_control:true,session_reload:true});
       await line.changed(session);
@@ -118,6 +119,7 @@ for (const stop of [false,true]) for (const secondTab of [false,true]) {
     const tab=async()=>{
       const delivery=new Delivery("person",ledger,journal,call,()=>true,t=>warnings.push(t),lock,()=>retry.promise);
       const line=new Matrix(new Service((p,i)=>delivery.call(p,i)));
+      delivery.resends.session = id => line.sessionProvider(id);
       line.ledger=()=>ledger;
       await line.connect(m=>{if(m["type"]==="error") warnings.push(String(m["message"]));},{queue_control:true,session_reload:true});
       await line.changed(session);

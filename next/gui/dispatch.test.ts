@@ -288,6 +288,7 @@ test("busy update pauses twice without blocking a prompt, then closes once", asy
     if(q.tag==="prompt") return reply(ok);
     return q.tag==="close"?reply({tag:"closed",session,operation:q.operation}):fail(busy);
   },()=>true,()=>undefined,locks(),async ms=>{delays.push(ms);paused.resolve();await gate.promise;});
+  delivery.resends.session=()=>"codex";
   const update=delivery.call(path,post({tag:"hibernate",session,operation:"update",reload:true}));
   await paused.promise;
   expect((await delivery.call(path,post(prompt))).ok).toBe(true);

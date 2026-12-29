@@ -134,6 +134,7 @@ async function run(
             () => Bun.sleep(3 + rnd() * 6),
           );
     line = new Matrix(new Service((p, i) => (d ? d.call(p, i) : c(p, i))), undefined, 10000, 6);
+    if (d) d.resends.session = id => line.sessionProvider(id);
     if (d) line.ledger = () => ledger;
     await line.connect(
       (m) => {
