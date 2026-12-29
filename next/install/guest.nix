@@ -97,7 +97,7 @@ pkgs.testers.runNixOSTest {
     guest.fail("journalctl -b | grep -F -f /etc/matrix-next/torres-token")
     guest.succeed("cp -p /run/without.json /etc/matrix-next/service.json && systemctl restart matrix-next.service")
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
-    rollback = f"{share}/rollback /run/saved.json"
+    rollback = f"{share}/rollback /run/saved.json ${installation}"
     guest.succeed("cp /etc/matrix-next/service.json /run/saved.json && echo >> /run/saved.json")
     guest.fail(rollback)
     guest.succeed("systemctl stop matrix-next-backup.timer matrix-next.service")
@@ -133,6 +133,17 @@ pkgs.testers.runNixOSTest {
     guest.succeed(f"""{store} "INSERT INTO service_dropped VALUES('n-edit','one','withdraw');" """)
     guest.fail(rollback)
     guest.succeed(f"""{store} "UPDATE service_runs SET exited=1 WHERE session='n-project';" """)
+    # The synthetic operation and registration above are deliberately undecodable.
+    guest.fail(rollback)
+    guest.succeed(f"""{store} "
+      DELETE FROM service_dropped WHERE session='n-edit';
+      DELETE FROM service_replacements WHERE session='n-edit';
+      DELETE FROM service_ops WHERE session='n-edit';
+      DELETE FROM service_runs WHERE session='n-project';
+      DELETE FROM service_projects WHERE session='n-project';
+      DELETE FROM service_sessions WHERE session='n-project';" """)
+    # This account-free fixture never ran the lazy native login installer.
+    guest.succeed(f"{store} <${../crates/service/src/host/login/schema.sql}")
     guest.succeed(rollback)
     guest.succeed("cmp /run/saved.json /etc/matrix-next/service.json")
     guest.succeed("systemd-analyze verify matrix-next-upload.service matrix-next-upload.timer")
