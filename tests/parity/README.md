@@ -13,6 +13,17 @@ The legacy fixture supplies the browser device stub, WebSocket inventory,
 sync patches and bootstrap envelopes. The candidate receives service records
 and worker frames. Both read the same recorded worker conversation and form
 requests, extended with synthetic history, queue, call and checkout data.
+The session list holds every state, three providers, two Machines, three
+accounts, a session without a project and unfolded children. The new service
+gets internal IDs (`host-one`, `codex-main`) with display names beside them,
+the original page gets only the names. `catalog.mjs` builds the provider
+catalog of the original from `plugins/`, never from the adapter. It holds what
+a page draws, without the sign-in methods of a provider. A capture fails when
+a session row lacks the mark of its own provider or when a person can read an
+internal ID, also in a hint, so a gap in both pages cannot pass as equal. A
+child on a phone has no mark in the original either and is not covered.
+`page.test.ts`, `web/readingParts.test.ts` and `web/signIn.test.ts` hold tests
+of web/src which the original does not have.
 Only local fixture data is used. The test clicks the actual controls. If a
 settings destination is held, its capture shows the disabled entry point.
 The file case opens the source in the Code navigator. Opening the separate
@@ -23,7 +34,7 @@ height after typing. It does not run a physical IME. The slow case delays
 requests by 150 ms. The offline case cuts the connection with a session open.
 The update case starts a fresh context one shell generation behind with the
 same assets and checks promotion on reload. Capture both the arrival frame
-and the restored conversation. All 144 pairs use fresh browser contexts with
+and the restored conversation. All 148 pairs use fresh browser contexts with
 service workers. The pixel counter includes disabled controls and every other
 visible difference. Identical dimensions are required.
 

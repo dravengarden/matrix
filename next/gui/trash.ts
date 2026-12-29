@@ -375,7 +375,7 @@ export function draftConfirmed(body: unknown, question: Question = asked): boole
 export interface Rows {
   readonly title: (session: string) => string;
   readonly removed: (items: readonly T_GoneItem[]) => void;
-  readonly refreshFolders: () => Promise<void>;
+  readonly refreshFolders: (plan: T_FolderPlan) => Promise<void>;
   /** What stayed is shown again as it is now. */
   readonly again: (sessions: readonly string[]) => void;
   /** Whether the drafts are here at all. */
@@ -474,7 +474,7 @@ export async function purge(service: Service, body: unknown, rows: Rows): Promis
   const { done, gone, kept } = answer.state;
   if (done === true) {
     rows.removed(gone);
-    if (tree) await rows.refreshFolders().catch(() => undefined);
+    if (tree) await rows.refreshFolders(tree).catch(() => undefined);
     return Response.json({
       purged_drafts: (answer.state.drafts ?? []).map((it) => ({ ...it, purged: true })),
     });

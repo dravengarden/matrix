@@ -1,14 +1,18 @@
 // The host fixture supplies the synthetic person and a loopback service.
 import { Matrix } from "../line.ts";
 import { Service } from "../service.ts";
-import assert from "node:assert/strict";
+import { strict as assert } from "node:assert";
+import { record } from "../../crates/service/contract.generated.ts";
 
-async function send(path:string, init:RequestInit):Promise<Response> {
+const addr = process.argv[2];
+assert(addr && /^127\.0\.0\.1:\d+$/u.test(addr));
+
+async function send(path: string, init: RequestInit): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set("host", "service.invalid");
   headers.set("origin", "https://service.invalid");
   headers.set("cookie", "__Host-session=synthetic");
-  return fetch("http://" + process.argv[2] + path, {...init, headers});
+  return fetch("http://" + addr + path, { ...init, headers, redirect: "error" });
 }
 
 const session = "n-a";
@@ -16,9 +20,11 @@ const busy = Promise.withResolvers<void>();
 let injected = false;
 let pauses = 0;
 const page = new Matrix(new Service(async (path, init) => {
-  const q = JSON.parse(String(init.body));
-  if (q.tag === "pause" && q.paused) pauses++;
-  if (q.tag === "pause" && !q.paused && !injected) {
+  assert(typeof init.body === "string");
+  const q: unknown = JSON.parse(init.body);
+  assert(record(q));
+  if (q["tag"] === "pause" && q["paused"]) pauses++;
+  if (q["tag"] === "pause" && !q["paused"] && !injected) {
     injected = true;
     busy.resolve();
     return Response.json({tag:"error", field:"session", value:session,
@@ -47,13 +53,14 @@ const notices: unknown[] = [];
 let refused = false;
 const tab = async () => {
   const line = new Matrix(new Service(async (path, init) => {
-    const q = JSON.parse(String(init.body));
-    if (q.tag === "pause" && !q.paused) {
+    const q: unknown = JSON.parse(String(init.body));
+    assert(record(q));
+    if (q["tag"] === "pause" && !q["paused"]) {
       arrived.resolve();
       await late.promise;
     }
     const response = await send(path, init);
-    if (q.tag === "pause" && !q.paused)
+    if (q["tag"] === "pause" && !q["paused"])
       refused = response.status === 409 && (await response.clone().text()).includes("paused again");
     return response;
   }));

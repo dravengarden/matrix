@@ -157,6 +157,35 @@ impl Joined {
             };
             body["start"] = start;
         }
+        self.run_wake(s, reg, &body, epoch, prior.expected_rev)
+            .await
+    }
+
+    /// The same wake for a caller whose last start surely did not happen.
+    pub(super) async fn wake_again(&self, s: &str, reg: &mut Registration) -> Result<()> {
+        let prior = self.db.read(&key(s), None)?.context("missing queue")?;
+        let state: Value = serde_json::from_str(&prior.proposal.state)?;
+        let c = &state["cursor"];
+        let epoch = c["epoch"].as_u64().context("missing epoch")?;
+        let Some(start) = self.next_start(s, reg)? else {
+            return Ok(());
+        };
+        if start["admission"]["held"] == true {
+            return Ok(());
+        }
+        let body = json!({"tag":"idle_wake","epoch":epoch,"head":c["queue"][0],"start":start});
+        self.run_wake(s, reg.clone(), &body, epoch, prior.expected_rev)
+            .await
+    }
+
+    async fn run_wake(
+        &self,
+        s: &str,
+        reg: Registration,
+        body: &Value,
+        epoch: u64,
+        revision: u64,
+    ) -> Result<()> {
         // Slash is outside the user operation alphabet. The actor revision
         // and epoch check make a stale wake harmless after an edit or restart.
         let i = Intake {
@@ -185,7 +214,7 @@ impl Joined {
             }),
             caller: reg.owner.clone(),
             registration: reg,
-            id: command(&format!("idle-wake/{epoch}/{}", prior.expected_rev)),
+            id: command(&format!("idle-wake/{epoch}/{revision}")),
         };
         self.run_input(s, (self.now)(), None, Some(i)).await?;
         Ok(())

@@ -120,6 +120,31 @@ export default defineConfig({
       },
     },
     {
+      name: "matrix-trash-copy",
+      enforce: "pre",
+      transform(code, id) {
+        // Keep the page's components and deletion controls. Supply copy only.
+        if (id === resolve(webRoot, "src/SessionTrashSheets.tsx")) {
+          const item = "{trashDeleteConfirmationCopy(row, descendants)}";
+          const all = /[{](`[^\n]+ folders are deleted now[.] This cannot be undone[.]`)[}]/;
+          if (!code.includes(item) || !all.test(code)) this.error("Trash confirmation changed");
+          return 'import { checkoutCopy } from "../checkoutText";\n' +
+            code.replace(item, "{checkoutCopy(trashDeleteConfirmationCopy(row, descendants))}")
+              .replace(all, "{checkoutCopy($1)}");
+        }
+        if (id === resolve(webRoot, "src/SessionTrash.tsx")) {
+          const open = "const open = expanded.has(TRASH_ROOT_KEY);";
+          const root = code.indexOf("data-session-trash-root");
+          const text = code.indexOf("<ListItemText", root);
+          if (!code.includes(open) || root < 0 || text < 0) this.error("Trash root changed");
+          return 'import { useCheckoutStatus } from "../checkoutText";\n' +
+            (code.slice(0, text) + code.slice(text).replace("<ListItemText", "<ListItemText secondary={checkoutStatus || undefined}"))
+              .replace(open, open + " const checkoutStatus = useCheckoutStatus(open);");
+        }
+        return null;
+      },
+    },
+    {
       name: "matrix-steer-queue",
       enforce: "pre",
       resolveId(source, importer) {

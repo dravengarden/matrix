@@ -97,6 +97,8 @@ test("first account read can label the bound account but grants no controls or d
   expect(await initialInventory(offered, dataset)?.json()).toEqual({
     dataset,
     session_admission: "enabled",
+    // No card for a service account, which this service does not have.
+    retired_default_providers: expect.arrayContaining(["codex", "antigravity", "claude-code"]),
     registry: { revision: 0, defaults: {}, accounts: [
       { id: "bound-chosen", label: "chosen", provider_id: "codex", enabled: true },
     ] },

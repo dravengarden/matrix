@@ -210,17 +210,25 @@ pub(super) struct Target {
     pub(super) expected_trashed_at_ms: i64,
 }
 
-/// Also part of a deletion of sessions, in the same commit. With `filed` also a
+pub(super) const PURGE_LIMIT: usize = 500;
+
+/// Also part of a deletion of sessions, in the same commit. Includes a
 /// draft that is in Trash only because its folder is, named by the time of that
 /// move. Any edit, a restored folder and another move refuse it.
 pub(super) fn purge(
     tx: &Transaction<'_>,
     owner: &str,
     p: Purge,
-    filed: bool,
+    enabled: bool,
 ) -> Result<(Code, Value)> {
+    if !enabled {
+        return Ok((
+            Code::CONFLICT,
+            json!({"error":"Deleting permanently is switched off here. Nothing was deleted."}),
+        ));
+    }
     ensure!(
-        !p.targets.is_empty() && p.targets.len() <= 500,
+        !p.targets.is_empty() && p.targets.len() <= PURGE_LIMIT,
         "invalid batch"
     );
     let mut rows = vec![];
@@ -233,7 +241,7 @@ pub(super) fn purge(
             Some(DraftDocument {
                 parent_id: Some(folder),
                 ..
-            }) if filed => trash_waits::since(tx, folder)?,
+            }) => trash_waits::since(tx, folder)?,
             _ => None,
         };
         if since != Some(t.expected_trashed_at_ms)

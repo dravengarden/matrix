@@ -28,22 +28,58 @@ pub(super) fn offered(cfg: &Config) -> bool {
     cfg.trash && (cfg.delete_permanently || cfg.empty_trash)
 }
 
-pub(super) fn routes(service: Joined, offered: bool) -> Router {
+pub(super) fn routes(service: Joined, peers: Arc<Machines>, offered: bool) -> Router {
     if !offered {
         return Router::new();
     }
     let reads = service.clone();
-    Router::new().route(
-        PATH,
-        get(move |caller: Extension<Caller>| answer(reads, caller, None)).post(
-            move |caller: Extension<Caller>, body: Bytes| async move {
-                match serde_json::from_slice(&body) {
-                    Ok(ask) => answer(service, caller, Some(ask)).await,
-                    Err(_) => refused(StatusCode::UNPROCESSABLE_ENTITY, "invalid Trash change"),
+    let status = service.clone();
+    let clocks = service.clone();
+    Router::new()
+        .route(
+            "/v1/trash/clocks",
+            get(move |Extension(caller): Extension<Caller>| async move {
+                let Caller::Person { subject } = caller else {
+                    return refused(StatusCode::FORBIDDEN, "person required");
+                };
+                match tokio::task::spawn_blocking(move || clocks.trash_clocks(&subject)).await {
+                    Ok(Ok(rows)) => {
+                        ([(header::CACHE_CONTROL, "no-store")], Json(rows)).into_response()
+                    }
+                    _ => refused(StatusCode::SERVICE_UNAVAILABLE, "Trash times unavailable"),
                 }
-            },
-        ),
-    )
+            }),
+        )
+        .route(
+            "/v1/trash/checkouts",
+            get(move |Extension(caller): Extension<Caller>| async move {
+                let Caller::Person { subject } = caller else {
+                    return refused(StatusCode::FORBIDDEN, "person required");
+                };
+                match tokio::task::spawn_blocking(move || peers.checkout_status(&status, &subject))
+                    .await
+                {
+                    Ok(Ok(rows)) => {
+                        ([(header::CACHE_CONTROL, "no-store")], Json(rows)).into_response()
+                    }
+                    _ => refused(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Checkout status unavailable",
+                    ),
+                }
+            }),
+        )
+        .route(
+            PATH,
+            get(move |caller: Extension<Caller>| answer(reads, caller, None)).post(
+                move |caller: Extension<Caller>, body: Bytes| async move {
+                    match serde_json::from_slice(&body) {
+                        Ok(ask) => answer(service, caller, Some(ask)).await,
+                        Err(_) => refused(StatusCode::UNPROCESSABLE_ENTITY, "invalid Trash change"),
+                    }
+                },
+            ),
+        )
 }
 
 fn refused(status: StatusCode, reason: &str) -> Response {
@@ -78,13 +114,12 @@ async fn answer(
 /// Nothing here is needed for a deletion to be complete in this service. It
 /// begins again after a restart with the records that are left.
 pub(super) fn run(
-    cfg: &Config,
+    _cfg: &Config,
     service: Joined,
     peers: Arc<Machines>,
     auth: SignIn,
     mut stop: watch::Receiver<bool>,
 ) {
-    let id = cfg.service_id.clone();
     let start = Instant::now();
     tokio::spawn(async move {
         let mut next = start + FIRST;
@@ -105,8 +140,7 @@ pub(super) fn run(
             if sweep {
                 next = Instant::now() + SWEEP;
             }
-            let (service, peers, auth, id) =
-                (service.clone(), peers.clone(), auth.clone(), id.clone());
+            let (service, peers, auth) = (service.clone(), peers.clone(), auth.clone());
             let done = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
                 let fresh = service.fresh_deletions(sweep);
                 for session in &fresh {
@@ -116,7 +150,7 @@ pub(super) fn run(
                 if sweep {
                     service.erase_late(&fresh)?;
                 }
-                peers.reclaim(&service, &id)?;
+                peers.reclaim(&service)?;
                 if sweep {
                     // Stands still while the system sleeps, and never jumps.
                     service.expire_trash(|| {
