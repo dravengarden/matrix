@@ -1450,3 +1450,26 @@ for (const status of [403, 503, 200]) {
     line.close();
   });
 }
+
+test("the page hears that the service answers before the open conversations are read", async () => {
+  let row: Json = summary;
+  let cut = false;
+  const line = new Matrix(new Service(async (path, init) => {
+    if (path === "/v1/transcript") {
+      if (cut) return new Promise<Response>(() => {});
+      return Response.json({ events: [], first: 0, last: 0 });
+    }
+    return Response.json(parse(init.body)["tag"] === "list" ? { ...listing, sessions: [row] } : { ...history, summary: row });
+  }));
+  const seen: unknown[] = [];
+  await line.connect((message) => { seen.push(message["type"]); });
+  await line.bootstrap(session);
+  row = { ...summary, last: 4, changed_ms: 9 };
+  cut = true;
+  seen.length = 0;
+  const answered = Promise.withResolvers<void>();
+  line.refresh(new AbortController().signal, answered.resolve).catch(() => undefined);
+  await answered.promise;
+  expect(seen).toContain("sessions");
+  line.close();
+});

@@ -860,8 +860,10 @@ export class Matrix {
     }
   }
 
-  /** The list of now, and what is new in the conversations that are open. */
-  async refresh(signal: AbortSignal): Promise<void> {
+  /** The list of now, and what is new in the conversations that are open.
+   *  `listed` runs once the page has the list. The conversations can take
+   *  much longer, and whether the service answers is known without them. */
+  async refresh(signal: AbortSignal, listed?: () => void): Promise<void> {
     const [rows] = await Promise.all([this.#listing(), this.#folders.read()]);
     if (signal.aborted) return;
     this.#removed(await this.#lost(this.#actions.rows.map((row) => row.session), rows));
@@ -877,6 +879,7 @@ export class Matrix {
       return this.#meta({ ...row, ...(worker ? { worker } : {}), ...(steer && !row.steer ? { steer } : {}) });
     }) });
     this.#contexts(rows, this.#send);
+    listed?.();
     for (const row of rows) {
       if (signal.aborted) return;
       if (!this.#opened.has(row.session)) continue;

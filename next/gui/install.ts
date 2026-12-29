@@ -899,14 +899,14 @@ class Line extends EventTarget {
 
   /** The GUI asks when it comes back from the background or the network has
    *  changed. A stream cut by the phone still looks open, so only the service
-   *  can answer, and its answer is the list of now. */
+   *  can answer, and its answer is the list of now. The page waits 8 seconds
+   *  and opens a new line after that, so the open conversations are read later. */
   #probe(message: Json): void {
     if (migrating || !this.#both.up.has("new")) return this.#emit(message);
     if (Date.now() > this.#heard + QUIET_MS) return this.#finish(1012, false);
-    this.#matrix.refresh(this.#end.signal).then(
-      () => this.#emit(message),
-      () => this.#finish(1012, false),
-    );
+    this.#matrix
+      .refresh(this.#end.signal, () => this.#emit(message))
+      .catch(() => this.#finish(1012, false));
   }
 
   #emit(message: Json): void {
