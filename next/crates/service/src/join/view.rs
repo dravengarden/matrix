@@ -526,7 +526,8 @@ impl Joined {
                     }))
                 }
                 (Start::Unknown(_), Status::Waiting)
-                    if matches!(summary.provider.as_str(), "codex" | "antigravity") => {
+                    if matches!(summary.provider.as_str(), "codex" | "antigravity") =>
+                {
                     Visible::Held(Held {
                         tag: HeldTag::Held,
                         reason: "Worker start unconfirmed. The message is saved. Do not resend."
@@ -735,8 +736,13 @@ impl Joined {
                 // Resume means something else for a dead worker which still
                 // holds its place than for one that has stopped.
                 if matches!(owner, Principal::Person(_))
-                    && (summary.again.is_some() || matches!(summary.start, Start::Unknown(_))
-                        || summary.issue.as_ref().is_some_and(|i| i.input_id.starts_with("worker:returned:"))) {
+                    && (summary.again.is_some()
+                        || matches!(summary.start, Start::Unknown(_))
+                        || summary
+                            .issue
+                            .as_ref()
+                            .is_some_and(|i| i.input_id.starts_with("worker:returned:")))
+                {
                     summary.worker = service.shown_worker(&session)?;
                 }
                 service.describe_handoff(owner, &reg, &mut summary)?;
@@ -941,11 +947,13 @@ impl Joined {
                 return Ok(None);
             }
             let Some(w) = &v.binding.worker else {
-                return Ok(target.filter(|_| v.unreachable && !v.exited).map(|attempt_id| WorkerView {
-                    attempt_id,
-                    state: WorkerState::Unknown,
-                    reason: None,
-                }));
+                return Ok(target
+                    .filter(|_| v.unreachable && !v.exited)
+                    .map(|attempt_id| WorkerView {
+                        attempt_id,
+                        state: WorkerState::Unknown,
+                        reason: None,
+                    }));
             };
             let end: Option<String> = tx
                 .query_row(

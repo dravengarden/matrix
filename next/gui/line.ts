@@ -1740,7 +1740,12 @@ export class Matrix {
     if (!row) return new Response(LATER, { status: 409 });
     if (method === "POST" && row.issue && (queuedEnd(row) || row.issue.input_id.startsWith("worker:check:")) && (!req || !new URL(req.url).search))
       return new Response(row.issue.reason, { status: 409 });
-    if (method === "POST" && !confirm && (!req || !new URL(req.url).search)) {
+    // A returned worker can already be marked busy. The old page
+    // confirms an active Reload then, but no turn may be stopped here.
+    const returned = launchAction(row) === "End again";
+    if (method === "POST" && ((!confirm && (!req || !new URL(req.url).search)) ||
+        (returned && confirm && (!req || new URL(req.url).search === "?confirm_active_turn=true")))) {
+      if (returned && !this.#reload) return new Response(LATER, { status: 409 });
       const resume = async () => {
         const result = await this.manage(session, { kind: "resume" });
         return result.state === "done" ? new Response(null, { status: 202 })

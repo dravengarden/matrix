@@ -326,27 +326,48 @@ async fn lost_start_is_visible_until_the_original_worker_returns() -> Result<()>
 async fn lost_start_returns_after_end() -> Result<()> {
     let root = tempfile::tempdir()?;
     let host = Process::start(&prepare(root.path())?).await?;
-    let (key,enc) = enroll(&host,root.path()).await?;
-    let mut ws = online(&host,&key,&enc).await?;
-    api(&host,&create("n-a")).await?;
-    let start = workers::next(&mut ws,"ensure_session").await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
     drop(ws);
-    let lost = wait_start(&host,"n-a","unknown").await?;
+    let lost = wait_start(&host, "n-a", "unknown").await?;
     let id = &lost["summary"]["start"]["attempt_id"];
-    let mut ws = online(&host,&key,&enc).await?;
+    let mut ws = online(&host, &key, &enc).await?;
     tokio::time::sleep(Duration::from_millis(250)).await;
-    api(&host,&json!({"tag":"end_worker","operation":"end","session":"n-a","attempt_id":id})).await?;
-    let end = workers::next(&mut ws,"hibernate_session").await?;
+    api(
+        &host,
+        &json!({"tag":"end_worker","operation":"end","session":"n-a","attempt_id":id}),
+    )
+    .await?;
+    let end = workers::next(&mut ws, "hibernate_session").await?;
     send(&mut ws,json!({"type":"command_ack","command_id":end["command_id"],"session_id":"n-a","accepted":false,"reason":"session has no live worker"})).await?;
     tokio::time::sleep(Duration::from_millis(250)).await;
-    let page = history(&host,"n-a").await?;
-    assert_eq!(page["summary"]["issue"]["input_id"],format!("worker:force:{}",end["command_id"].as_str().unwrap()),"{page}");
-    assert!(timeout(Duration::from_secs(1),workers::ready(&mut ws,&start,"w")).await.is_err());
-    let page = history(&host,"n-a").await?;
-    assert!(page["summary"]["issue"]["reason"].as_str().is_some_and(|r|r.contains("End again")),"{page}");
-    assert_eq!(page["items"][0]["text"],"hello");
-    api(&host,&json!({"tag":"end_worker","operation":"again","session":"n-a","attempt_id":id})).await?;
-    let second = workers::next(&mut ws,"hibernate_session").await?;
-    assert_ne!(end["command_id"],second["command_id"]);
+    let page = history(&host, "n-a").await?;
+    assert_eq!(
+        page["summary"]["issue"]["input_id"],
+        format!("worker:force:{}", end["command_id"].as_str().unwrap()),
+        "{page}"
+    );
+    assert!(
+        timeout(Duration::from_secs(1), workers::ready(&mut ws, &start, "w"))
+            .await
+            .is_err()
+    );
+    let page = history(&host, "n-a").await?;
+    assert!(
+        page["summary"]["issue"]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("End again")),
+        "{page}"
+    );
+    assert_eq!(page["items"][0]["text"], "hello");
+    api(
+        &host,
+        &json!({"tag":"end_worker","operation":"again","session":"n-a","attempt_id":id}),
+    )
+    .await?;
+    let second = workers::next(&mut ws, "hibernate_session").await?;
+    assert_ne!(end["command_id"], second["command_id"]);
     host.stop().await
 }

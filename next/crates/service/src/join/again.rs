@@ -350,7 +350,9 @@ impl Joined {
             && matches!(row.start, Start::Unknown(_))
             && !v.missing_conversation()
             && cursor["epoch"] == v.binding.epoch
-            && self.db.read_with(|tx| anyway::closed(tx, s, &v.end_epoch()))?;
+            && self
+                .db
+                .read_with(|tx| anyway::closed(tx, s, &v.end_epoch()))?;
         let asks = stopped || sealed || (dead(&v) && !ends);
         let gate = (asks || row.queued > 0 || !v.exited).then(|| (self.gate)(s));
         // A prompt queued before the idle exit has no new start effect yet.
