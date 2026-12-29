@@ -1417,6 +1417,25 @@ const cases: Readonly<
     });
     assert.deepEqual(drafts,["Recoverable"]);
   },
+  async restoredPin(context, url, phone) {
+    const page = await opened(context, url, phone, ["message_pins"]);
+    projectsGate = Promise.withResolvers<void>();
+    try {
+      await page.reload();
+      await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+      const pending = page.evaluate(async () => {
+        const res = await fetch("/api/pinned-docs/n-pin-example");
+        return [res.status, (await res.json()).text];
+      });
+      await pause(250);
+      projectsGate.resolve();
+      assert.deepEqual(await pending, [200, "Pinned evidence"]);
+    } finally {
+      projectsGate.resolve();
+      projectsGate = undefined;
+    }
+    assert(!requests.includes("/v1/pins/remove"));
+  },
   async repinReply(context,url,phone) {
     unpinned=false;
     const page=await opened(context,url,phone,["message_pins"]);
