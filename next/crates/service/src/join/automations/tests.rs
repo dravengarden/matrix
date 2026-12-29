@@ -270,17 +270,31 @@ fn prior_run_is_not_a_person_after_reopening() -> Result<()> {
         assert!(schedule::enqueue(tx, "owner", "prior", 1, None)?);
         let s: String = tx.query_row("SELECT session FROM automation_runs", [], |r| r.get(0))?;
         let reg = Registration {
-            owner:Principal::Person("owner".into()), scope:Some("project/one/demo".into()),
-            provider:"codex".into(), digest:"digest".into(), creation:s[2..].into(), idle_restart:true
+            owner: Principal::Person("owner".into()),
+            scope: Some("project/one/demo".into()),
+            provider: "codex".into(),
+            digest: "digest".into(),
+            creation: s[2..].into(),
+            idle_restart: true,
         };
-        tx.execute("INSERT INTO service_sessions VALUES(?,?)", (&s,serde_json::to_vec(&reg)?))?;
-        tx.execute("INSERT INTO service_ops VALUES(?,?,?,NULL)",(&s,command(&reg.creation),serde_json::to_vec(&reg.owner)?))?;
+        tx.execute(
+            "INSERT INTO service_sessions VALUES(?,?)",
+            (&s, serde_json::to_vec(&reg)?),
+        )?;
+        tx.execute(
+            "INSERT INTO service_ops VALUES(?,?,?,NULL)",
+            (&s, super::super::command(&reg.creation), serde_json::to_vec(&reg.owner)?),
+        )?;
         Ok(s)
     })?;
     Joined::install_events(&db)?;
     let service = Joined::new(db, Arc::default(), "one".into());
     let reg = service.registration(&session)?;
     assert!(!reg.owner.signed_in());
-    assert!(!service.command_sender(&session, &command(&reg.creation), None)?.signed_in());
+    assert!(
+        !service
+            .command_sender(&session, &super::super::command(&reg.creation), None)?
+            .signed_in()
+    );
     Ok(())
 }
