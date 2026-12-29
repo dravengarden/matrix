@@ -798,7 +798,10 @@ async fn calls_never_try_a_claude_parent_again() -> Result<()> {
         let waits = if start || claude { "queued" } else { "owed" };
         assert_eq!(state(&db)?.1, waits, "start {start}");
         assert!(s.reserve("n-a")?.is_none());
+        // Notice spacing reads the service clock independently of the sweep time.
+        let mut s = s;
         for now in [6_000, 700_000] {
+            s = s.with_clock(move || now);
             s.recover(now).await?;
         }
         assert_eq!(state(&db)?.1, "queued");
