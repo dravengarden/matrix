@@ -5,6 +5,7 @@ import forms from "./fixture/forms.json";
 import { Matrix, questionKey } from "./line.ts";
 import { claim, fingerprint } from "./resubmit.ts";
 import { submitKey } from "./reviewSubmit.ts";
+import { SideQuestions } from "./side.ts";
 import { Service } from "./service.ts";
 import { shown, type Json } from "./wire.ts";
 
@@ -315,8 +316,8 @@ test("only a recent ordinary press in an unchanged composer may spend one retry"
   for(const [age,tag,provider,changed,allowed] of [
     [0,"prompt","codex",false,true],[0,"prompt","antigravity",false,true],
     [601000,"prompt","codex",false,false],[-60000,"prompt","codex",false,false],
-    [0,"steer","codex",false,false],[0,"prompt","claude",false,false],
-    [0,"prompt","matrix-pi-anthropic",false,false],[0,"prompt","codex",true,false],
+    [0,"steer","codex",false,false],[0,"prompt","claude",false,true],
+    [0,"prompt","matrix-pi-anthropic",false,true],[0,"prompt","unlisted",false,false],[0,"prompt","codex",true,false],
   ] as const){
     const {storage,prompt,key}=await proof("p","body",age,tag,{content:["file"]});
     storage.setItem(key,"1");
@@ -1246,8 +1247,26 @@ test("a reload during the busy pause may post the same operation, never an unkno
   expect(calls).toEqual(["prompt busy", "prompt busy", "lookup busy"]);
 });
 
-test("short watches share one retry across reload and never give Claude a retry", async () => {
-  for(const provider of ["codex","claude","matrix-pi-anthropic"]){
+test("claude_safety_tests: losing a side answer permits only a receipt read", async () => {
+  const paths: string[] = [];
+  const side = new SideQuestions(async (path) => {
+    paths.push(path);
+    if (path === "/v1/side") throw new Error("lost answer");
+    return Response.json(paths.length === 1 ? { state: "ready", worker: "w" } :
+      { state: "unclear", operation: "side", question: "Why?" });
+  });
+  // Even when the test endpoint offers side questions, it gets just one ask.
+  side.reset(true, () => true);
+  await side.probe(session, () => {});
+  const events: Json[] = [];
+  await side.ask(session, { request_id: "side", conversation_id: "c", question: "Why?" }, m => events.push(m));
+  side.reset(false);
+  expect(paths).toEqual(["/v1/side/read", "/v1/side", "/v1/side/read"]);
+  expect(events[0]?.["event"]).toMatchObject({ kind: "error", message: expect.stringContaining("unknown") });
+});
+
+test("short watches share one ordinary retry across reload including Claude", async () => {
+  for(const provider of ["codex","claude","claude-code","claude-deepseek","matrix-pi-anthropic"]){
   const {storage,retry}=await proof("lost","hello");
   const checks = new Map<string, { never: number; due: number }>();
   const rejected: unknown[] = [];
@@ -1265,8 +1284,8 @@ test("short watches share one retry across reload and never give Claude a retry"
     await Bun.sleep(22);
     line.close();
   }
-  expect(posts).toBe(provider==="codex"?2:1);
-  expect(rejected).toEqual(provider==="codex"?[]:["lost"]);
+  expect(posts).toBe(2);
+  expect(rejected).toEqual([]);
   }
 });
 
