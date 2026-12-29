@@ -889,6 +889,40 @@ async fn editor_off_preserves_saved_refusal_across_restart() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "staged Pack"]
+async fn disabled_session_tiers_refuse_an_inherited_task_before_submission() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    v["settings_agents"] = json!(true);
+    v["session_tiers"] = json!(false);
+    v["agent_calls"] = json!({"mode":"tasks"});
+    fs::write(&cfg, v.to_string())?;
+    let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;
+    db.write_with(|tx|{
+        tx.execute_batch("CREATE TABLE service_agent_defaults(owner TEXT NOT NULL,provider TEXT NOT NULL,policy BLOB NOT NULL,PRIMARY KEY(owner,provider)) STRICT;")?;
+        let global = json!({"provider":"codex","revision":1,"settings":{"targets":["codex"],"enabled":true,"preferred":"auto","per_turn":4,"concurrent":1,"codex_preset":"luna-6-low"}});
+        tx.execute("INSERT INTO service_agent_defaults VALUES('person','codex',?)",[serde_json::to_vec(&global)?])?;
+        Ok(())
+    })?;
+    drop(db);
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let id = request(&mut ws, "n-a").await?;
+    reply(&mut ws, id, "/worktrees/n-a", true).await?;
+    let g = grant(&mut ws).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    workers::ready(&mut ws, &start, "w").await?;
+    let denied = ask(&mut ws, &g, invoke("calls.start", task())).await?;
+    assert_eq!(denied["error"]["admission"], "not_submitted", "{denied}");
+    assert_eq!(denied["error"]["code"], "preset_refused");
+    drop(ws);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
 async fn session_tier_is_owner_selected_and_saved_with_child() -> Result<()> {
     tier(false, "astra-6-3-medium", "gpt-6.3-astra", "medium").await?;
     tier(true, "astra-6-3-medium", "gpt-6.3-astra", "medium").await?;

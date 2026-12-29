@@ -135,23 +135,66 @@ const risks = (tool: Record<string, unknown>): unknown => {
   return tool["risk"] ?? of(tool["_cowboy"]) ?? of(tool["_meta"]);
 };
 
+// The adapter is bundled separately from the page. Match the desktop
+// classifier in desktop/attention/approvalRisk.ts on the original command.
+type ApprovalRisk = "read" | "write" | "production";
+
+const PRODUCTION =
+  /\b(?:prod|production|deploy|migrat\w*|sys-activate)\b|--remote\b|\bterraform\s+apply\b|\bkubectl\s+(?:apply|delete)\b/i;
+const READ =
+  /^(?:cat|ls|rg|grep|head|tail|wc|find|journalctl|git\s+(?:status|diff|log|show))(?:\s|$)/;
+const MUTATING_FLAGS =
+  /(?:^|\s)(?:-delete|-exec(?:dir)?|-ok(?:dir)?|-fprint\w*|-fls|-i|--in-place|-o|--output|--pre(?:-glob)?|--ext-diff|--textconv|--vacuum\S*|--rotate|--flush|--sync|--update-catalog|--setup-keys|--relinquish-var|--smart-relinquish-var)(?:\s|=|$)/;
+
+/** Presentation only, not a permission policy. A short allowlist is safe to
+ * compact: ambiguous shell syntax, wrappers and unknown tools stay expanded.
+ * Never classify a command from an allow-looking substring or truncated prefix. */
+function classifyApprovalRisk(subject: string): ApprovalRisk {
+  if (PRODUCTION.test(subject)) return "production";
+  const command = subject.trim();
+  if (!command || /[<>`$\\\r]/.test(command)) return "write";
+  if (/^delegate\s.+--tools read-only(?:\s|$)/.test(command) && !/[;&|\n]/.test(command))
+    return "read";
+  const segments = command.split(/&&|\|\||[;&|\n]/);
+  return segments.every((part) => READ.test(part.trim()) && !MUTATING_FLAGS.test(part))
+    ? "read"
+    : "write";
+}
+
 /** Only the words of the card. The request, its options and what needs an
  * approval stay as the worker sent them, and so does a risk it declares. */
 export function describe(tool: unknown, known?: unknown): unknown {
   if (!record(tool)) return tool;
   const own = tool["rawInput"];
-  const missing = own === undefined || own === null || (record(own) && Object.keys(own).length === 0);
-  const input = missing ? known : own;
+  const missing = own === undefined;
+  const label = String(tool["title"] ?? "");
+  const shell = /^run command[?]?$/iu.test(label.trim());
+  const mcp = /\bMCP tool\b/iu.test(label);
+  const fallback = mcpLike(known) ? mcp : shell;
+  const input = missing && fallback ? known : own;
+  const source = missing ? ["⟦Input from the tool announcement.⟧"] : [];
   const declared = risks(tool);
   if (!mcpLike(input)) {
-    if (record(input) && has(input, COMMAND).length > 0) {
+    const keys = record(input) ? has(input, COMMAND) : [];
+    const value = record(input) && keys.length === 1 ? input[keys[0]!] : undefined;
+    const line = typeof value === "string" ? value : Array.isArray(value) && value.length &&
+      value.every(v=>typeof v === "string") ? JSON.stringify(value) : undefined;
+    if (record(input) && line?.trim()) {
       const { command, cmd, ...rest } = input;
-      if (typeof command === "string" && tool["title"] === command &&
+      if (!missing && typeof command === "string" && tool["title"] === command &&
           command.length <= WIDTH && readable(command) === command && Object.keys(input).length === 1) return tool;
       // The phone uses the title. The desktop prefers command/cmd, even
       // when this would omit the working directory or the rest of argv.
-      const title = [readable(String(tool["title"] ?? "Run command?")), ...fields(input, "")].join("\n");
-      return { ...tool, title, ...(missing ? {} : { rawInput: rest }) };
+      const title = [readable(String(tool["title"] ?? "Run command?")), ...source, ...fields(input, "")].join("\n");
+      const inferred = classifyApprovalRisk(line);
+      const risk = inferred === "production" ? inferred : declared ?? inferred;
+      return { ...tool, title, risk, ...(missing ? {} : { rawInput: rest }) };
+    }
+    if (shell || keys.length) {
+      const {command,cmd,...rest} = record(own) ? own : {};
+      const title = [readable(label), "⟦The command is not known here.⟧",
+        ...(record(own) ? fields(own,"") : [])].join("\n");
+      return {...tool,title,...(record(own) ? {rawInput:rest} : {})};
     }
     // Without its arguments nobody can tell this call from another one.
     return missing && typeof tool["title"] === "string" && /\bMCP tool\b/iu.test(tool["title"])
@@ -169,7 +212,7 @@ export function describe(tool: unknown, known?: unknown): unknown {
   // names it already, with everything else.
   const { command, cmd, ...others } = input;
   const alone = missing || (command === undefined && cmd === undefined) ? {} : { rawInput: others };
-  return { ...tool, ...alone, title, risk: declared ?? (call !== undefined && reads(call) ? "read" : "write") };
+  return { ...tool, ...alone, title: [...source,title].join("\n"), risk: declared ?? (call !== undefined && reads(call) ? "read" : "write") };
 }
 
 /** Whether an update announces a call that `describe` can explain. */

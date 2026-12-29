@@ -685,10 +685,14 @@ async fn invoke_as(
     } else {
         None
     };
-    ensure!(
-        preset.is_none() || root.session_tiers,
-        "session tier unavailable"
-    );
+    if purpose == "task" {
+        ensure!(preset.is_none() || root.session_tiers, PresetDenied);
+    } else {
+        ensure!(
+            preset.is_none() || root.session_tiers,
+            "session tier unavailable"
+        );
+    }
     let target = account
         .as_ref()
         .map_or_else(|| root.clone(), |scope| root.selected(scope))

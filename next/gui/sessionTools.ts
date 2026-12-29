@@ -45,23 +45,23 @@ function view(row:T_SessionPolicy, raw:unknown):Response {
   const memory=record(defaults["memory"])?defaults["memory"]:{};
   const overrideMemory=rule?.memory_tools!==undefined || rule?.memory_recall!==undefined ? {tools:rule.memory_tools,recall:rule.memory_recall} : undefined;
   const target=(agent:unknown)=>({agent,preset:agent==="codex"?rule?.codex_preset:agent==="antigravity"?rule?.antigravity_preset:undefined});
-  const inherited = new Map(calls["targets"].filter(record).map(t=>[t["agent"],t["preset"]]));
+  // The page saves the entire targets array when even one switch changes.
+  // Compare local choices against "Agent default" on both sides, so an
+  // inherited model is never serialized as a session choice.
+  const available = calls["targets"].filter(record).map(t=>({agent:t["agent"]}));
+  const sessionDefaults = {...defaults,calls:{...calls,targets:available}};
   let catalog=list["catalog"];
   if(raw["session_tiers"]===true && record(catalog) && array(catalog["call_targets"])){
-    catalog={...catalog,call_targets:catalog["call_targets"].filter(record).map(t=>({...t,presets:presets(t["agent"]).filter(p=>!inherited.get(t["agent"]) || p.id===inherited.get(t["agent"]))}))};
+    catalog={...catalog,call_targets:catalog["call_targets"].filter(record).map(t=>({...t,presets:presets(t["agent"])}))};
   }
-  const targets=calls["targets"].filter(record).filter(t=>typeof t["agent"]==="string" &&
-    (rule?.targets===undefined || rule.targets.some(a=>a===t["agent"])) && (rule?.self_calls!==false || t["agent"]!==row.provider)).flatMap(t=>{
-      const local=target(t["agent"]);
-      if(t["preset"] && local.preset && local.preset!==t["preset"]) return [];
-      return [local.preset ? local : t];
-    });
+  const targets=available.filter(t=>typeof t.agent==="string" &&
+    (rule?.targets===undefined || rule.targets.some(a=>a===t.agent)) && (rule?.self_calls!==false || t.agent!==row.provider)).map(t=>target(t.agent));
   const preferred=rule?.preferred ?? calls["default"];
   const effective={...calls,enabled:calls["enabled"]===true && rule?.enabled!==false,
     default:targets.some(t=>t["agent"]===preferred)?preferred:"auto", targets,
     self_calls:targets.some(t=>t["agent"]===row.provider),
     max_per_turn:Math.min(calls["max_per_turn"],rule?.per_turn??Infinity)};
-  return Response.json({session_id:row.session,agent:row.provider,defaults,defaults_customized:base["customized"],
+  return Response.json({session_id:row.session,agent:row.provider,defaults:sessionDefaults,defaults_customized:base["customized"],
     catalog,effective:{...defaults,memory:{tools:rule?.memory_tools??memory["tools"],recall:rule?.memory_recall??memory["recall"]},calls:effective},override:{schema:1,memory:overrideMemory,...(rule?{calls:{
       enabled:rule.enabled,targets:rule.targets?.map(target),default:rule.preferred,
       self_calls:rule.self_calls,max_per_turn:rule.per_turn}}:{})}});

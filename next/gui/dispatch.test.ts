@@ -1,5 +1,5 @@
 import {expect,test} from "bun:test";
-import {Delivery, restored, type Entry, type Decision} from "./dispatch.ts";
+import {confirmedTakeBack, Delivery, restored, type Entry, type Decision} from "./dispatch.ts";
 import {Memory,locks} from "./fixture/journal.ts";
 import type {Call} from "./service.ts";
 import {Service} from "./service.ts";
@@ -488,7 +488,12 @@ test("only a matched Take back close lets the page return the composer text",asy
     return q.tag==="close" ? reply({...key,tag:"closed"}) : reply({},507);
   },()=>true,()=>{},locks(),wait,5);
   page.onSlow=(_,item)=>{ if(item) requested.resolve(item.stop); };
-  const sending=new Service((path,init)=>page.call(path,init)).command(prompt);
+  const sending=new Service(async(path,init)=>{
+    const response=await page.call(path,init);
+    expect(confirmedTakeBack(response,session,operation)).toBe(true);
+    expect(confirmedTakeBack(response,session,"different")).toBe(false);
+    return response;
+  }).command(prompt);
   await (await requested.promise)();
   expect(await sending).toMatchObject({tag:"refused",takenBack:true});
   const lookalike=new Service(async()=>fail("not accepted: Taken back. It can never run."));
