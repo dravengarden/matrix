@@ -587,6 +587,51 @@ async fn calls_kill_fixture() -> Result<()> {
     Ok(())
 }
 
+/// A finished call of a Codex caller, whose worker sleeps or still runs.
+async fn ended_call(db: &Journal, cat: &Arc<Catalog>, idle: bool) -> Result<Joined> {
+    Joined::install_events(db)?;
+    let s = fixture_service(db.clone(), cat.clone(), "fixture".into())
+        .with_idle_plugins([cat.pin("codex")?.digest().to_owned()]);
+    call(
+        &s,
+        json!({"tag":"create","provider":"codex","session":"n-a","operation":"parent"}),
+    )
+    .await?;
+    delivered(db, &s, "n-a")?;
+    s.step("n-a", 1).await?;
+    receive(
+        db,
+        "n-a",
+        1,
+        event(0, json!({"event":"status","state":"running"})),
+    )?;
+    s.follow("n-a", "w", 2).await?;
+    let mut args = task("private");
+    args["provider"] = json!("codex");
+    let row = ask(&s, "n-a", "calls.start", args, "a", Limits::default()).await?;
+    if idle {
+        let raw = event(
+            1,
+            json!({"event":"status","state":"exited","detail":"idle"}),
+        );
+        let source = machine_link::Source {
+            session: "n-a",
+            epoch: "w",
+            position: 2,
+            raw: &raw,
+            event: None,
+        };
+        Joined::receive_idle_exit(db, &source, 1)?;
+        s.recover(3).await?;
+    }
+    let child = row["child"].as_str().unwrap();
+    delivered(db, &s, child)?;
+    s.step(child, 4).await?;
+    end_event(db, &s, child).await?;
+    s.follow(child, "w", 5).await?;
+    Ok(s)
+}
+
 #[tokio::test]
 #[ignore = "staged session"]
 async fn calls_idle_and_ended_parent() -> Result<()> {
@@ -646,6 +691,48 @@ async fn calls_idle_and_ended_parent() -> Result<()> {
             assert_eq!(state(&db)?.1, "owed");
             assert!(s.reserve("n-a")?.is_none());
         }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_never_start_or_wake_a_claude_parent() -> Result<()> {
+    use service::join::ProviderKind;
+    let cat = catalog_for("codex").await?;
+    let digest = cat.pin("codex")?.digest().to_owned();
+    // A sleeping caller and one whose worker still runs.
+    for idle in [true, false] {
+        let root = tempfile::tempdir()?;
+        let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
+        let s = ended_call(&db, &cat, idle).await?;
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let full = |s: &Joined| {
+            let asked = asked.clone();
+            s.clone()
+                .with_notice_gate(|_| false)
+                .with_notice_places(move |parent| {
+                    asked.lock().unwrap().push(parent.to_owned());
+                    vec!["n-other".into()]
+                })
+        };
+        let claude = |s: Joined| s.with_provider_kinds([(digest.clone(), ProviderKind::Claude)]);
+        for places in [claude(full(&s)), claude(s.clone())] {
+            places.recover(5).await?;
+            places.recover(6).await?;
+            assert_eq!(state(&db)?, ("finished".into(), "owed".into()));
+            assert!(places.reserve("n-a")?.is_none());
+        }
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "a Claude session asked for a place"
+        );
+        // The same caller of another provider does ask, and is told.
+        full(&s).recover(7).await?;
+        assert_eq!(asked.lock().unwrap().len(), usize::from(idle));
+        assert_eq!(state(&db)?.1, "owed");
+        s.recover(8).await?;
+        assert_eq!(state(&db)?.1, "queued");
     }
     Ok(())
 }

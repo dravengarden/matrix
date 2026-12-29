@@ -550,6 +550,35 @@ fn what_nobody_asked_for_is_always_apart_and_lets_others_go_first() {
 }
 
 #[test]
+fn a_notice_names_who_holds_the_places_only_if_a_place_is_all_it_lacks() {
+    let world = World::new();
+    let notice = by(By::Unasked, turn("s", 9, 9));
+    let look = || {
+        let (state, now) = (world.state(), account_authority::Clock::now(&world.time));
+        (
+            state.notice_fits(&world.policy, &now, &notice),
+            state.notice_waits_for(&world.policy, &now, &notice),
+        )
+    };
+    for (number, session) in ["a", "b", "c"].into_iter().enumerate() {
+        world.worker(session, number as u64 + 1);
+        world.time.pass(2 * MINUTE);
+    }
+    assert_eq!(look(), (true, vec![]));
+    world.worker("d", 4);
+    // Too soon after the last start: a free place would not help yet.
+    assert_eq!(look(), (false, vec![]));
+    world.time.pass(2 * MINUTE);
+    let all = ["a", "b", "c", "d"].map(str::to_owned).to_vec();
+    assert_eq!(look(), (false, all));
+    // Nor would it if the starts of this hour are used up.
+    let mut few = world.policy.clone();
+    few.limits.starts_per_hour = 4;
+    let (state, now) = (world.state(), account_authority::Clock::now(&world.time));
+    assert!(state.notice_waits_for(&few, &now, &notice).is_empty());
+}
+
+#[test]
 fn a_chain_that_nobody_asked_for_ends_at_its_limit() {
     let mut world = World::new();
     world.worker("a", 1);

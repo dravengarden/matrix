@@ -14,6 +14,10 @@ struct Rig {
     epoch: BTreeMap<String, u64>,
     log: BTreeMap<String, Vec<(u64, Value)>>,
     lag: u64, // ms between a prompt and turn_started
+    starts: Vec<Value>,
+    slept: Vec<String>,
+    cfg: PathBuf,
+    line: (PathBuf, String),
 }
 fn worker_of(start: &Value, seq: u64) -> Value {
     let mut w = snapshot(start);
@@ -49,6 +53,10 @@ impl Rig {
             epoch: Default::default(),
             log: Default::default(),
             lag: 0,
+            starts: vec![],
+            slept: vec![],
+            cfg,
+            line: (key, enc),
         })
     }
     fn ep(&self, s: &str) -> String {
@@ -123,6 +131,7 @@ impl Rig {
                         let s = c["session"]["session_id"].as_str().unwrap().to_owned();
                         *self.epoch.entry(s.clone()).or_default() += 1;
                         self.log.remove(&s);
+                        self.starts.push(c.clone());
                         let mut w = worker_of(&c, 1);
                         w["worker_epoch"] = json!(self.ep(&s));
                         send(&mut self.ws, json!({"type":"snapshot","worker":w})).await?;
@@ -148,10 +157,35 @@ impl Rig {
                         )
                         .await?;
                     }
+                    "hibernate_session" => {
+                        let s = c["session_id"].as_str().unwrap().to_owned();
+                        let mut w = self.worker(&s)?;
+                        w["state"] = json!("exited");
+                        w["exit_detail"] = json!("hibernated");
+                        self.slept.push(s);
+                        send(&mut self.ws, json!({"type":"snapshot","worker":w})).await?;
+                    }
                     k => self.other.push(format!("{k} {c}")),
                 }
             }
         }
+    }
+    /// The newest worker of this session as the Machine reports it.
+    fn worker(&self, s: &str) -> Result<Value> {
+        let start = self
+            .starts
+            .iter()
+            .rfind(|c| c["session"]["session_id"] == s)
+            .context("no worker")?;
+        let mut w = worker_of(start, self.seq[s]);
+        w["worker_epoch"] = json!(self.ep(s));
+        Ok(w)
+    }
+    fn launched(&self) -> Vec<&str> {
+        self.starts
+            .iter()
+            .filter_map(|c| c["session"]["session_id"].as_str())
+            .collect()
     }
     async fn finish(&mut self, s: &str, reason: &str) -> Result<()> {
         let id = self
@@ -285,6 +319,9 @@ async fn person_passes_consecutive_notice_limit() -> Result<()> {
     .await?;
     person_after(r, last, true).await
 }
+
+#[path = "notice_wakes.rs"]
+mod wakes;
 
 // When does the notice of a normally running child leave?
 #[tokio::test]

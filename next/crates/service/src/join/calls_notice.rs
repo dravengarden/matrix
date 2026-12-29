@@ -9,7 +9,9 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
         "needs_person" => "a person must look",
         other => other,
     };
-    let text = format!("Call {id} ended: {result}. Read it with calls.result.");
+    let text = format!(
+        "Call {id} ended: {result}. Read it with matrix_execute, action calls.result and arguments {{\"call\":\"{id}\"}}."
+    );
     let changed = tx.execute(
         "UPDATE agent_calls SET state=?,ended_ms=?,notice_text=?,notice='owed'
         WHERE call=? AND state='open'",
@@ -156,17 +158,21 @@ impl Joined {
     }
 
     async fn queue_notice(&self, parent: &str, n: Notice) -> Result<()> {
-        let reg = self.registration(parent)?;
+        let mut reg = self.registration(parent)?;
         self.check_provider(&reg)?;
         ensure!(
             reg.owner.signed_in()
+                && !self.person_only(&reg.provider, Some(&reg.digest))
                 && self.execution.is_none()
                 && matches!((self.gate)(parent), StartGate::Open)
-                && (self.notice_gate)(parent)
                 && !self.blocked(parent)?
                 && self.db.read_with(|tx| available(tx, parent))?,
             "caller held"
         );
+        if !(self.notice_gate)(parent) {
+            self.want_place(parent, &mut reg)?;
+            bail!("caller held");
+        }
         let req = Request::Prompt(Prompt {
             wrap: None,
             content: None,
@@ -183,6 +189,38 @@ impl Joined {
             .entering(&by, &req)
             .map_err(|_| anyhow::anyhow!("busy"))?;
         self.accept_with(by, &req, None, Some(n), None).await?;
+        Ok(())
+    }
+
+    /// A caller that sleeps, often to make room for its own child, needs a
+    /// place again. The notice stays owed and asks anew in every sweep, so
+    /// nothing is started, charged or lost before there is one.
+    fn want_place(&self, parent: &str, reg: &mut Registration) -> Result<()> {
+        if self.login_block(parent, reg)?.is_some()
+            || self.workspace_reason(parent, reg)?.is_some()
+            || !self.db.read_with(|tx| {
+                Ok(Self::confirmed_idle(tx, parent)? && !clearing::waits(tx, parent)?)
+            })?
+        {
+            return Ok(());
+        }
+        let state = self.latest(parent)?.1;
+        let c = &state["cursor"];
+        // Its own waiting prompts wake it, and the notice follows them.
+        if state["normal_idle"] != true
+            || !c["current"].is_null()
+            || c["queue"] != json!([])
+            || c["stop_id"].is_string()
+            || self
+                .restart_gate(parent, reg)?
+                .is_none_or(|start| start["admission"]["held"] == true)
+        {
+            return Ok(());
+        }
+        let mut rt = self.runtime.lock().unwrap();
+        if rt.notice.is_empty() {
+            rt.notice = (self.notice_places)(parent);
+        }
         Ok(())
     }
 
@@ -337,6 +375,7 @@ impl Joined {
                 }
             }
         }
+        self.runtime.lock().unwrap().notice.clear();
         let mut after = 0u64;
         loop {
             let rows=self.db.read_with(|tx|{
