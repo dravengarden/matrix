@@ -10,7 +10,13 @@ export interface Press {
   readonly pause_mark: string;
   readonly own_holds?: readonly string[];
 }
-interface Waiting { readonly session: string; readonly send?: string; readonly draft?: string; readonly press: Press }
+interface Waiting {
+  readonly session: string;
+  readonly send?: string;
+  readonly draft?: string;
+  readonly press: Press;
+  taken?: boolean;
+}
 const waiting = new Set<Waiting>();
 /** The text that follows a confirmed pause in the same step of the page. */
 let paused: { readonly session: string; readonly press: Press } | undefined;
@@ -42,10 +48,13 @@ async function during<T>(session: string, what: { send?: string; draft?: string 
 /** The press behind one durable row. A send that no wrapper saw is pressed now. */
 export function pressOf(session: string, id: string, draft?: string): Press | undefined {
   const rows = [...waiting].filter(row => row.session === session);
+  // A draft with a built-in skill is saved again and can get another ID.
   const row = rows.find(it => it.send === id) ??
     (draft === undefined ? undefined
-      : rows.find(it => it.draft === draft) ?? rows.find(it => it.send === undefined));
-  return row?.press ?? now(session);
+      : rows.find(it => it.draft === draft) ?? rows.find(it => it.send === undefined && !it.taken));
+  if (!row) return now(session);
+  if (row.draft !== undefined) row.taken = true;
+  return row.press;
 }
 
 export const submitPrompt: typeof queue.submitPrompt = (session, text, attachments, cmid = newCmid()) =>
