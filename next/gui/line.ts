@@ -1563,9 +1563,16 @@ export class Matrix {
     }
     if (parts.length && !this.#actions.uploads)
       return { reason: "Attachment uploads are off. The draft and files stay on this device. Retry when uploads are available." };
-    for (const part of parts)
-      if (!(await this.#service.upload(session, part)))
-        return { reason: this.#lies(session) ?? "Attachment upload not confirmed. The draft was not saved." };
+    for (const part of parts) {
+      let status: number | undefined;
+      if (!(await this.#service.upload(session, part, code => { status = code; }))) {
+        const why = status === 403 ? "Attachment upload denied." :
+          status === 413 ? "Attachment too large." :
+          status === 429 ? "Too many uploads. Try again later." :
+          status === undefined ? "Attachment upload not confirmed." : "Attachment upload refused (HTTP " + status + ").";
+        return { reason: this.#lies(session) ?? why + " The draft was not saved." };
+      }
+    }
     const answer = await this.#service.command({
       tag: "save_draft",
       ...(source ? { draft: { id: source.id, revision: source.revision } } : {}),

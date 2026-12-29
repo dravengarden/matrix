@@ -403,7 +403,9 @@ test("a refused lookup is not proof that the queue operation failed", async () =
 test("edit_draft stores the visible revision only after every attachment has a receipt", async () => {
   const sent: Json[] = [];
   const row = { ...summary, drafts: 1 };
+  let blocked = 0;
   const line = new Matrix(new Service(async (path, init) => {
+    if (path.startsWith("/v1/uploads/") && blocked) return new Response("private", { status: blocked });
     if (path.startsWith("/v1/uploads/")) return Response.json({
       digest: path.split("/").at(-1), media: "text/plain", bytes: 3,
     });
@@ -421,6 +423,17 @@ test("edit_draft stores the visible revision only after every attachment has a r
   }));
   const message = { type: "edit_draft", id: "d", cmid: "edit", text: "new", session_id: session,
     content: [{ type: "resource", resource: { uri: "attachment:///one.txt", mimeType: "text/plain", text: "one" } }] };
+  const messages: Json[] = [];
+  await line.connect(m => messages.push(m), { drafts: true, uploads: true });
+  await line.changed(session);
+  for (const [code, why] of [[403, "Attachment upload denied."], [413, "Attachment too large."],
+    [429, "Too many uploads. Try again later."], [503, "Attachment upload not confirmed."]] as const) {
+    blocked = code;
+    await line.receive(message);
+    expect(messages.at(-1)).toEqual({ type: "error", session_id: session, message: why + " The draft was not saved." });
+    expect(sent).toEqual([]);
+  }
+  blocked = 0;
   for (const uploads of [false, true]) {
     await line.connect(() => {}, { drafts: true, uploads });
     await line.changed(session);
