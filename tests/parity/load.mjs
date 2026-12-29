@@ -22,6 +22,13 @@ for (const [engine, phone] of [[chromium, false], [webkit, true]]) {
       });
       await context.addInitScript(() => {
         performance.setResourceTimingBufferSize(3000);
+        // On phones the list drawer starts closed. The selected row title
+        // in the conversation header comes from the same session listing.
+        const visible = () => {
+          if (!document.body?.innerText.includes("Fix addition")) return requestAnimationFrame(visible);
+          performance.mark("selected-title");
+        };
+        requestAnimationFrame(visible);
         const active = Object.assign(new EventTarget(), { state: "activated" });
         const workers = Object.assign(new EventTarget(), {
           controller: location.search.includes("hard") ? null : active,
@@ -37,13 +44,14 @@ for (const [engine, phone] of [[chromium, false], [webkit, true]]) {
       for (const mode of ["hard", "warm"]) {
         await page.goto(origin + "?session=n-recorded&" + mode, { waitUntil: "commit" });
         await page.getByText("I read the file first.").first().waitFor();
+        await page.waitForFunction(() => performance.getEntriesByName("selected-title").length > 0);
         const times = await page.evaluate(() => {
           const entries = performance.getEntriesByType("resource");
           const adapter = entries.find(r => r.name.includes("/assets/adapter-"));
           const list = entries.find(r => r.name.endsWith("/v1/commands"));
-          return [adapter?.startTime, list?.responseEnd, performance.now()].map(Math.round);
+          return [adapter?.startTime, list?.responseEnd, performance.getEntriesByName("selected-title")[0].startTime, performance.now()].map(Math.round);
         });
-        console.log(engine.name(), colorScheme, mode, "adapter/list/conversation ms", ...times);
+        console.log(engine.name(), colorScheme, mode, "adapter/list/title/conversation ms", ...times);
         if (!times.every(Number.isFinite) || times[0] > 3500 || unwanted.length) process.exitCode = 1;
       }
       await context.close();
