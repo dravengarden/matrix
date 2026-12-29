@@ -1,7 +1,8 @@
 // Random presses of one person on two devices and two tabs against the real
 // service. Requests reach it one after the other, so the fixture knows the
-// true order and says what each text must do. It never looks at a mark: what
-// a tab knew comes from the answers it got and the buttons pressed there.
+// true order and says what each text must do. What a tab knew comes from the
+// rows it was handed to show and the buttons pressed there, never from an
+// answer that was read and then dropped.
 //
 // | Pressed, then                        | The text at the service             |
 // | ------------------------------------ | ----------------------------------- |
@@ -61,6 +62,8 @@ const log: string[] = [];
 interface Truth { held: boolean; knows: ReadonlySet<string>; before: readonly string[]; ended?: string }
 const texts = new Map<string, Truth>();
 const settled = new Set<string>();
+/** The Stops behind each mark of the service. */
+const behind = new Map<string, readonly string[]>();
 
 async function real() {
   let { body } = await ask({ tag: "history", session });
@@ -158,6 +161,7 @@ class Tab {
   service!: Service;
   presses!: Presses;
   seenMark: string | undefined;
+  broken = false;
   readonly name: string;
   readonly browser: Browser;
   constructor(name: string, browser: Browser) {
@@ -173,14 +177,15 @@ class Tab {
       try {
         await Bun.sleep(rnd() * 2);
         if (!this.browser.online || life !== this.life) throw Error("offline");
-        if (!q || q.tag === "list" || q.tag === "lookup") return await raw(path, init);
+        if (q?.tag === "info" && this.broken) return new Response(null, { status: 404 });
+        if (!q || q.tag === "info" || q.tag === "list" || q.tag === "lookup") return await raw(path, init);
         if (q.tag === "history") {
-          const [known, reply] = await alone(async () => [[...stops], await raw(path, init)] as const);
-          if (life === this.life) {
-            for (const stop of known) this.knows.add(stop);
-            this.seenMark = (await reply.clone().json() as { pause_mark?: string }).pause_mark;
-          }
-          return reply;
+          return await alone(async () => {
+            const reply = await raw(path, init);
+            const { pause_mark: hold } = await reply.clone().json() as { pause_mark?: string };
+            if (hold) behind.set(hold, [...stops]);
+            return reply;
+          });
         }
         return await alone(async () => {
           const what = `${this.name} ${q.tag}${q.paused ?? ""} ${q.operation}`;
@@ -235,11 +240,33 @@ class Tab {
     this.line.ledger = () => mark!;
     await delivery.resume();
     await this.line.connect(message => {
+      this.show(message);
       const cmid = message["cmid"];
       if (message["type"] === "command_result" && typeof cmid === "string") browser.outbox.delete(cmid);
     }, { queue_control: true }).catch(() => undefined);
     await this.line.changed(session).catch(() => undefined);
     this.resend();
+  }
+  /** The page puts a row into its state. */
+  show(message: Record<string, unknown>) {
+    const hold = message["type"] === "session_updated" &&
+      (message["session"] as { matrix_hold?: string }).matrix_hold;
+    if (!hold) return;
+    this.presses.see(session, hold);
+    this.seenMark = hold;
+    for (const stop of behind.get(hold) ?? []) this.knows.add(stop);
+  }
+  /** Opens the details. Most of them fail beside a history that was read. */
+  async info() {
+    this.broken = chance(0.7);
+    await this.line.info(session).catch(() => undefined);
+    this.broken = false;
+  }
+  /** Reads the conversation. The page can leave before it takes the answer. */
+  async read() {
+    const taken = chance(0.4), life = this.life;
+    const answer = await this.line.bootstrap(session).catch(() => undefined);
+    if (taken && life === this.life && answer) for (const message of answer["messages"] as Record<string, unknown>[]) this.show(message);
   }
   /** The page sends its whole outbox again whenever a line opens. */
   resend() {
@@ -291,6 +318,15 @@ async function run() {
   const home = new Browser(), other = new Browser();
   const tabs = [new Tab("a", home), new Tab("b", home), new Tab("c", other)];
   await Promise.all(tabs.map(tab => tab.open()));
+  // The queue is still free: a Stop that a failed read found, and a text.
+  if (chance(0.4)) {
+    const [first, , last] = tabs as [Tab, Tab, Tab];
+    log.push("a STOP, c READ");
+    await first.stop();
+    await Bun.sleep(rnd() * 40);
+    await (chance(0.6) ? last.info() : last.read());
+    await last.send("p-" + ++number, false);
+  }
   let stopper: Tab | undefined;
   for (let i = 0; i < 14; i++) {
     // Often the text comes from the hand that just stopped the turn.
@@ -312,6 +348,10 @@ async function run() {
       tab.line.close();
       if (chance(0.3)) { tab.kept.clear(); tab.knows = new Set(); }
       void tab.open();
+    } else if (what < 0.95) {
+      log.push(`${tab.name} READ`);
+      await (chance(0.6) ? tab.info() : tab.read());
+      stopper = tab;
     } else { log.push("END"); await end(); }
     if (chance(0.5)) await Bun.sleep(rnd() * 25);
   }

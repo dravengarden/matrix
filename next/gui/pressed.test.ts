@@ -31,6 +31,7 @@ function device(answer: (q: Asked) => Response | undefined) {
     const q = JSON.parse(String(init.body)) as Asked;
     await Bun.sleep(1);
     if (q.tag === "list") return reply({ tag: "listing", sessions: [summary()] });
+    if (q.tag === "info") return reply({}, 404);
     if (q.tag === "history") return reply({ tag: "record", summary: summary(), items: [], queue: { prompts: [] }, pause_mark: now });
     asked.push(q);
     const own = answer(q);
@@ -46,7 +47,11 @@ function device(answer: (q: Asked) => Response | undefined) {
     const service = new Service((path, init) => delivery.call(path, init));
     const line = new Matrix(service, receipts, 10_000, 5, undefined, 10_000, presses);
     line.ledger = () => ledger;
-    await line.connect(() => undefined, { queue_control: true });
+    // The page takes a row over and says so.
+    await line.connect(message => {
+      const row = message["session"] as { matrix_hold?: string } | undefined;
+      if (message["type"] === "session_updated" && row?.matrix_hold) presses.see(session, row.matrix_hold);
+    }, { queue_control: true });
     await line.changed(session);
     return { line, presses, service, delivery, close: () => { live = false; line.close(); } };
   };
@@ -113,6 +118,19 @@ test("the own Stop settles before a text pressed after it", async () => {
   await settle(() => it.prompts().length > 0);
   expect(it.asked.map(q => q.tag).filter(tag => tag !== "close")).toEqual(["stop", "stop", "stop", "stop", "prompt"]);
   expect(it.prompts()[0]?.own_holds).toEqual(["halt"]);
+  page.close();
+});
+
+test("a read that shows nothing is not knowledge", async () => {
+  const it = device(() => undefined);
+  const page = await it.open();
+  it.hold(2);
+  expect(await page.line.info(session)).toBeUndefined();
+  await page.line.bootstrap(session).catch(() => undefined);
+  expect(page.presses.press(session).pause_mark).toBe(mark(1));
+  // Resume releases only the hold on the screen, too.
+  await page.line.receive({ type: "set_paused", session_id: session, paused: false });
+  expect(it.asked.find(q => q.tag === "pause")).toMatchObject({ paused: false, pause_mark: mark(1) });
   page.close();
 });
 

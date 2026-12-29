@@ -99,7 +99,14 @@ if (!migrating) Object.assign(globalThis, {
 // The page asks at each press and stores the answer with the text.
 const presses = new Presses();
 if (!migrating && main !== undefined)
-  Object.assign(globalThis, { matrixPress: (session: string) => newSession(session) ? presses.press(session) : undefined });
+  Object.assign(globalThis, {
+    matrixPress: (session: string) => {
+      if (!newSession(session)) return;
+      return presses.press(session);
+    },
+    // Called once a row stands in the state of the page.
+    matrixShown: (session: string, hold: unknown) => presses.see(session, hold),
+  });
 const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"], () => outgoing?.mark);
 if (targetScreen) targetScreen.kept = () => {
   // Only the person this device can still open without a network.

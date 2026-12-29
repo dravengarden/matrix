@@ -489,6 +489,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       changed();
       return [200, { tag: "stored", session: id, operation }];
     case "info":
+      if (offers.has("infoGone")) return [404, { tag: "error", field: "session", rule: "not found", value: "" }];
       return [200, { tag: "info", session: id, account: "fixture", machine: "fixture", source: "/src/demo", directory: "/tree/" + id }];
     case "mute":
       if (asked["muted"] === true) muted.add(id);
@@ -1619,6 +1620,14 @@ async function commandOutcome(
   if (results) await page.screenshot({path: join(results, fault + (phone ? "-phone" : "-desktop") + ".png")});
 }
 
+/** The phone names the button after the queue and can ask how to deliver. */
+async function sendNext(page: Page, phone: boolean): Promise<void> {
+  if (!phone) return send(page, phone, 5000);
+  await page.getByRole("button", { name: /^(send|choose delivery|enqueue message)$/i }).first().click();
+  await pause(900);
+  const next = page.locator("[data-delivery-command=next]").filter({ visible: true }).first();
+  if (await next.isVisible()) await next.click();
+}
 async function lateOffline(context: BrowserContext, url: string, phone: boolean, how: "open" | "reload" | "turn", stop = false): Promise<void> {
   const page = await opened(context, url, phone, ["holdMarks", ...(how === "turn" ? ["liveTurn"] : [])]);
   const id = "n-second";
@@ -1644,13 +1653,7 @@ async function lateOffline(context: BrowserContext, url: string, phone: boolean,
       await shortcut(page, "Enter");
       await settledControl(page.locator("[role=menuitem][data-delivery-command=next]"));
       await page.keyboard.press("Enter");
-    } else if (phone) await page.getByRole("button", { name: /^(send|choose delivery|enqueue message)$/i }).first().click();
-    else await send(page, phone, 5000);
-    if (phone) {
-      await pause(900);
-      const next = page.locator("[data-delivery-command=next]").filter({ visible: true }).first();
-      if (await next.isVisible()) await next.click();
-    }
+    } else await sendNext(page, phone);
     await until("composer cleared", async () => !(await read(page, phone))?.includes(text), 5000);
     texts.push(text);
     // Beside a running turn the desktop counts it in its status line.
@@ -4072,6 +4075,43 @@ const cases: Readonly<
   offlineLateReload: (context, url, phone) => lateOffline(context, url, phone, "reload"),
   offlineLateStop: (context, url, phone) => lateOffline(context, url, phone, "open", true),
   offlineLateStopReload: (context, url, phone) => lateOffline(context, url, phone, "reload", true),
+  // The details of a session fail after they read a Stop. The person saw
+  // nothing of it, so the text carries what the page showed before. One Send
+  // asks once what that was.
+  async unseenStop(context, url, phone) {
+    const page = await opened(context, url, phone, ["info", "holdMarks"]);
+    const id = "n-second";
+    await page.goto(url + "?session=" + id);
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    await pause(1500);
+    offers.add("laterStop");
+    offers.add("infoGone");
+    commands = [];
+    const status = await page.evaluate(async (session) => (await fetch(`/api/sessions/${session}/info`)).status, id);
+    assert(status >= 400, String(status));
+    assert(commands.some(row => row["tag"] === "info"));
+    await page.evaluate(() => {
+      const ask = Reflect.get(globalThis, "matrixPress") as (session: string) => unknown;
+      Object.assign(globalThis, { pressReads: 0, matrixPress: (session: string) => {
+        Reflect.set(globalThis, "pressReads", Reflect.get(globalThis, "pressReads") + 1);
+        return ask(session);
+      } });
+    });
+    await type(page, phone, "before the stop");
+    await send(page, phone, 5000);
+    await until("sent", () => prompts().length === 1);
+    assert.equal(prompts()[0]?.["pause_mark"], "a".repeat(64));
+    assert.equal(await page.evaluate(() => Reflect.get(globalThis, "pressReads")), 1);
+    // The next read shows it. A text after that knows it.
+    offers.delete("infoGone");
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    await pause(2500);
+    await type(page, phone, "after the stop");
+    await sendNext(page, phone);
+    await until("sent", () => prompts().length === 2);
+    assert.equal(prompts()[1]?.["pause_mark"], "b".repeat(64));
+  },
   offlineLateTurn: (context, url, phone) => lateOffline(context, url, phone, "turn"),
   async offlineRefusal(context, url, phone) {
     const page = await opened(context, url, phone);

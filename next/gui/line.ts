@@ -417,7 +417,6 @@ export class Matrix {
         const known = this.#known(session);
         this.#observeDispatch(known, complete);
         known.record = complete;
-        this.#presses?.see(session, complete.pause_mark);
         for (const item of items)
           if (item.origin !== undefined) known.notices.set(item.prompt, item);
         return complete;
@@ -436,6 +435,15 @@ export class Matrix {
   }
 
   loginOwner: () => unknown = () => undefined;
+  /** A row read together with the holds. The page says when it shows them. */
+  #read(history: T_RecordPage): Json {
+    return { ...this.#meta(history.summary), ...(history.pause_mark ? { matrix_hold: history.pause_mark } : {}) };
+  }
+  /** What a read found is not yet what the person sees. */
+  #seen(session: string, record: T_RecordPage): T_RecordPage {
+    const seen = this.#presses?.seen(session);
+    return seen && record.pause_mark ? { ...record, pause_mark: seen as typeof record.pause_mark } : record;
+  }
   #meta(summary: T_Summary): Json {
     const prior = this.#actions.row(summary.session)?.worker;
     if (prior?.state !== summary.worker?.state || prior?.attempt_id !== summary.worker?.attempt_id) {
@@ -1170,7 +1178,7 @@ export class Matrix {
       const known = this.#known(session);
       if ("options" in history.summary && history.summary.last >= known.position)
         known.options = history.summary.options;
-      const row = this.#meta(history.summary);
+      const row = this.#read(history);
       const options = this.#told(session);
       const result = {
         // The window can omit children. Ask for any still active in the
@@ -1217,7 +1225,7 @@ export class Matrix {
       ...(directory === undefined ? {} : { cwd: directory }),
     });
     const meta = this.#meta(history.summary);
-    this.#send?.({ type: "session_updated", session: meta });
+    this.#send?.({ type: "session_updated", session: this.#read(history) });
     return {
       ...meta,
       agent_id: agentId(history.summary.provider, account),
@@ -1463,7 +1471,7 @@ export class Matrix {
       const history = await this.#history(session);
       if (this.#generation !== generation) return;
       const summary = history.summary;
-      const row = this.#meta(summary);
+      const row = this.#read(history);
       // A hold on a disconnected device may arrive even after a successful
       // Resume. Explain the changed queue when the service reports it.
       if (known.resumed && history.pause_mark !== known.resumed.mark && (summary.paused || this.#stopHold(session))) {
@@ -1679,7 +1687,7 @@ export class Matrix {
     if ((edit.kind === "send_draft" || edit.kind === "send_now") && this.canSubmit?.(session) === false)
       return { state: "refused", reason: WRONG_TARGET };
     const before = known.record?.pause_mark;
-    const run = () => editQueue(this.#service, session, known.record, edit, known.drafts.items);
+    const run = () => editQueue(this.#service, session, known.record && this.#seen(session, known.record), edit, known.drafts.items);
     const result = await (edit.kind === "pause" && !known.record?.pause_mark ? this.#control(known, run) : run());
     // "Send & pause" waits ten seconds for this mark, then keeps the text.
     // The answer proves the pause at that time. A slow read of the session
@@ -1738,7 +1746,8 @@ export class Matrix {
     if (method === "GET") return Response.json({ automatic_updates, current_version: "", upgrade_available: false });
     const running = this.#known(session).record?.items.filter(active);
     const prompt = running?.length === 1 ? running[0]?.prompt : undefined;
-    const run = () => reload(this.#service, session, confirm, prompt, () => this.#history(session),known.record?.pause_mark);
+    const run = () => reload(this.#service, session, confirm, prompt, () => this.#history(session),
+      known.record && this.#seen(session, known.record).pause_mark);
     const known = this.#known(session);
     if (confirm) known.hold++;
     return (confirm && !known.record?.pause_mark ? this.#control(known, run) : run())
@@ -1771,8 +1780,9 @@ export class Matrix {
     const hold = known.hold;
     const superseded = () => generation !== this.#generation || hold !== known.hold;
     // The list can show a hold before history identifies which command releases it.
-    const original = known.record ?? await this.#history(session).catch(() => undefined);
-    if (!original || generation !== this.#generation) return { state: "refused", reason: LATER };
+    const found = known.record ?? await this.#history(session).catch(() => undefined);
+    if (!found || generation !== this.#generation) return { state: "refused", reason: LATER };
+    const original = this.#seen(session, found);
     const local = !this.ledger?.() && original.pause_mark ? await this.#service.held(session) : undefined;
     const own = original.pause_mark && follows(local,original.pause_mark) ? local : undefined;
     const stopped = this.#stopHold(session) || !!own?.stop;
@@ -1820,8 +1830,9 @@ export class Matrix {
     if (typeof move === "string") return { state: "refused", reason: move };
     const known = wish.kind === "trash" ? this.#trash.before(session) : undefined;
     if (move.kind === "resume") {
-      const page = this.#known(session).record ?? await this.#history(session).catch(() => undefined);
-      if (!page) return {state:"refused", reason:LATER};
+      const found = this.#known(session).record ?? await this.#history(session).catch(() => undefined);
+      if (!found) return {state:"refused", reason:LATER};
+      const page = this.#seen(session, found);
       if (page.pause_mark) {
         const local = this.ledger?.() ? undefined : await this.#service.held(session);
         move = { ...move, pause_mark: local && follows(local,page.pause_mark) ? local.mark : page.pause_mark };

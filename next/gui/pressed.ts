@@ -32,7 +32,10 @@ export class Presses {
     this.#browser = browser;
   }
 
-  /** This tab read the session. */
+  seen(session: string): string | undefined {
+    return this.#read(this.#tab, SEEN).get(session)?.[0];
+  }
+  /** The page took over a row with this hold. An answer alone is not enough. */
   see(session: string, mark: unknown): void {
     if (validMark(mark)) this.#put(this.#tab, SEEN, session, [mark]);
   }
@@ -43,7 +46,7 @@ export class Presses {
   press(session: string): Press {
     const own = this.#read(this.#browser, OWN).get(session);
     return {
-      pause_mark: this.#read(this.#tab, SEEN).get(session)?.[0] ?? NEVER,
+      pause_mark: this.seen(session) ?? NEVER,
       ...(own ? { own_holds: own } : {}),
     };
   }
