@@ -236,7 +236,9 @@ export async function dashboard(
       raw["settings_providers"] === true ? await snapshot("providers", call, req.signal) : [];
     if (new Set(rows.map((r) => r.label)).size !== rows.length)
       throw new Error("Ambiguous account");
-    return rows.filter((r) => r.provider === "codex" || r.provider === "antigravity");
+    return rows.filter((r) => r.provider === "codex" || r.provider === "antigravity" ||
+      (["grok", "codex-deepseek", "deepseek-harness", "matrix-pi-openai"].includes(r.provider) &&
+        placed.some(a => a.scope === r.label && a.provider === r.provider)));
   };
   if (req.method === "POST" && path.endsWith("/controls")) {
     const body: unknown = await req.json();
@@ -343,7 +345,7 @@ export async function dashboard(
   }
   if (path === "/api/supply/overview" && req.method === "GET" && raw["settings_providers"] === true) {
     const filter = new URL(req.url).searchParams.get("provider_id");
-    return answer(supply((await providers()).filter(r => !filter || r.provider === filter), (scope) => accountName(raw, scope)));
+    return answer(supply((await providers()).filter(r => (r.provider === "codex" || r.provider === "antigravity") && (!filter || r.provider === filter)), (scope) => accountName(raw, scope)));
   }
   if (raw["settings_usage"] !== true) return undefined;
   const match = /^\/api\/provider-accounts\/bound-([\w-]{1,48})\/(cache-metrics|identity-usage)$/.exec(path);

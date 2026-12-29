@@ -52,9 +52,9 @@ impl Joined {
                 && match self.provider_kinds.get(&reg.digest) {
                     Some(
                         ProviderKind::PiOpenAi
-                            | ProviderKind::Codex
-                            | ProviderKind::Antigravity
-                            | ProviderKind::Claude
+                        | ProviderKind::Codex
+                        | ProviderKind::Antigravity
+                        | ProviderKind::Claude,
                     ) => true,
                     Some(ProviderKind::DeepSeek | ProviderKind::Grok) => {
                         !v.unreachable && v.binding.worker.is_some()

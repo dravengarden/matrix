@@ -316,7 +316,8 @@ impl Joined {
                     if self.paid_api(reg) {
                         ensure!(
                             by == account_authority::By::Person
-                                && (original == turn.input_id || original == command(&reg.creation)),
+                                && (original == turn.input_id
+                                    || original == command(&reg.creation)),
                             "not accepted: a queue cannot start a paid API prompt"
                         );
                     }
