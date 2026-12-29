@@ -899,6 +899,67 @@ async fn a_later_stop_or_pause_holds_a_late_text() -> Result<()> {
     l.host.stop().await
 }
 
+/// Random presses of one person on two devices, through the real page
+/// adapter and its journal. The fixture holds the table of what must happen.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn the_order_of_presses_holds_for_every_text() -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    let mut page = tokio::process::Command::new("bun")
+        .arg("../../gui/fixture/press-order.ts")
+        .arg(l.host.addr.to_string())
+        .arg(std::env::var("PRESS_SEEDS").unwrap_or("1-8".into()))
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut lines = BufReader::new(page.stdout.take().context("stdout")?).lines();
+    let mut seq = 4;
+    let mut current = Some(json!({"command_id":l.start["turn"]}));
+    let mut beat = tokio::time::interval(Duration::from_secs(5));
+    loop {
+        tokio::select! {
+            // A queue that stays paused for long is no silent machine.
+            _ = beat.tick() => {
+                let msg = json!({"type":"heartbeat","sent_at_ms":Time.now().day_ms});
+                l.ws.send(Message::Text(msg.to_string().into())).await?;
+            }
+            line = lines.next_line() => match line?.as_deref() {
+                Some("end") => {
+                    let prompt = current.take().context("nothing runs")?;
+                    ends(&mut l.ws, "w", seq, &prompt).await?;
+                    seq += 1;
+                }
+                Some(line) => println!("{line}"),
+                None => break,
+            },
+            frame = l.ws.next() => {
+                let frame: Value = serde_json::from_str(frame.context("closed")??.to_text()?)?;
+                if frame["frame"]["type"] != "core_command" {
+                    continue;
+                }
+                let command = frame["frame"]["command"].clone();
+                match command["command"].as_str() {
+                    Some("prompt") => {
+                        assert!(current.is_none(), "two turns at once");
+                        begins(&mut l.ws, "w", seq, &command).await?;
+                        current = Some(command);
+                    }
+                    Some("cancel_turn") => {
+                        let prompt = current.take().context("nothing runs")?;
+                        ends(&mut l.ws, "w", seq, &prompt).await?;
+                    }
+                    other => anyhow::bail!("{other:?}"),
+                }
+                seq += 1;
+            }
+        }
+    }
+    ensure!(page.wait().await?.success(), "see the table in press-order.ts");
+    l.host.stop().await
+}
+
 
 // Exercise each installed predecessor against exactly the same stopped fixture.
 async fn check_previous(mut l: Lab) -> Result<()> {
