@@ -692,6 +692,22 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .map_err(storage)?;
         self.service.steer_offline().map_err(storage)
     }
+    fn worker_activity(&self, v: &View, working: bool) -> Result<(), Error> {
+        let s = &v.binding.launch.session_id;
+        let mut rt = self.service.runtime.lock().unwrap();
+        let now = std::time::Instant::now();
+        let rt = &mut *rt;
+        for f in [rt.prompts.get_mut(s), rt.ending.get_mut(s)]
+            .into_iter()
+            .flatten()
+        {
+            f.snapshot(working, now);
+            if f.changed(now) {
+                self.service.changed(s);
+            }
+        }
+        Ok(())
+    }
     fn inventory(&self, workers: &[machine_wire::WorkerSnapshot]) -> Result<(), Error> {
         if self
             .execution()
@@ -704,7 +720,13 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         // Its native turn ID need not be the service attempt ID. Use it
         // only to suppress a warning for this worker on this connection.
         let mut active = std::collections::BTreeMap::new();
-        for w in workers.iter().filter(|w| w.current_turn_id.is_some()) {
+        for w in workers.iter().filter(|w| {
+            w.current_turn_id.is_some()
+                || w.pending_prompt_count > 0
+                || w.state == machine_wire::WorkerState::Busy
+                || w.native_cycle_active
+                || w.native_cycle_id.is_some()
+        }) {
             let s = &w.session_id;
             if let Some(id) = self
                 .db()
@@ -726,8 +748,13 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             }
         }
         let mut rt = self.service.runtime.lock().unwrap();
-        rt.prompts = active;
-        rt.ending.clear();
+        rt.ending.retain(|s, _| active.contains_key(s));
+        rt.prompts.retain(|s, f| active.get(s) == Some(&f.id));
+        for (s, id) in active {
+            rt.prompts
+                .entry(s)
+                .or_insert_with(|| super::wait::Flight::new(id));
+        }
         Ok(())
     }
     fn rejoined(&self, w: &machine_wire::WorkerSnapshot) -> Result<(), Error> {
@@ -1092,7 +1119,10 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             } else {
                 &mut rt.prompts
             };
-            sent.insert(a.session.clone(), a.attempt_id.clone());
+            sent.insert(
+                a.session.clone(),
+                super::wait::Flight::new(a.attempt_id.clone()),
+            );
         }
         if request.action == Action::Start && self.service.recovered.is_some() {
             self.service.runtime.lock().unwrap().sent.insert(
@@ -1200,11 +1230,19 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         }) = machine_wire::decode_from(machine_wire::FromPeer::Machine, raw)
         {
             let mut rt = self.service.runtime.lock().unwrap();
-            if rt.ending.get(&session_id) == Some(&command_id) {
+            if rt
+                .ending
+                .get(&session_id)
+                .is_some_and(|f| f.id == command_id)
+            {
                 rt.ending.remove(&session_id);
                 self.service.changed(&session_id);
             }
-            if rt.prompts.get(&session_id) == Some(&command_id) {
+            if rt
+                .prompts
+                .get(&session_id)
+                .is_some_and(|f| f.id == command_id)
+            {
                 rt.prompts.remove(&session_id);
                 self.service.changed(&session_id);
             }

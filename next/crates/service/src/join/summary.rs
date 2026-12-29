@@ -217,23 +217,17 @@ impl Joined {
         if row.trashed_ms.is_none() || !self.erases() {
             row.trash_content = None;
         }
-        // Time alone says nothing about delivery. Keep a healthy handoff
-        // quiet, including a worker that reports its queue on reconnect.
+        // An End offer never decides what happened to the prompt.
         if row.issue.is_none()
             && cursor["phase"] == "uncertain"
             && cursor["current"].is_string()
             && let Some(id) = cursor["attempt_id"].as_str()
-            && !self
-                .runtime
-                .lock()
-                .unwrap()
-                .prompts
-                .get(session)
-                .is_some_and(|sent| sent == id)
+            && !self.delivery_wait(session, id)
             && !self.db.read_with(|tx| {
-                Ok(machine::view(tx, session)?
-                    .as_ref()
-                    .is_some_and(anyway::reporting_work))
+                let Some(v) = machine::view(tx, session)? else {
+                    return Ok(false);
+                };
+                Ok(v.turn.is_some() || (v.end_refusal.is_some() && !self.defer_end(tx, &v, id)?))
             })?
             && matches!(
                 self.db.attempt(id)?,
@@ -243,7 +237,7 @@ impl Joined {
             row.issue = Some(InputIssue {
                 input_id: format!("worker:delivery:{id}"),
                 state: IssueState::Held,
-                reason: "Prompt delivery unknown. Check the conversation and workspace. Do not resend. Use Reload to end this worker. After it exits, Reload again to resume waiting messages.".into(),
+                reason: "Prompt delivery unknown. Check the conversation and workspace. Do not resend. Reload requests End when the worker is idle. After it exits, Reload again to resume waiting messages.".into(),
             });
         }
         row.queued = cursor["queue"].as_array().map_or(0, |q| q.len() as u64);
