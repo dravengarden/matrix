@@ -272,30 +272,47 @@ test("Stop is one way while the stream shows what came of it", async () => {
   line.close();
 });
 
-test("an answer read ahead is a Stop nobody saw until the page takes it", async () => {
+test("an answer read ahead and the stream only hand on a Stop, with its ledger", async () => {
   const far = new Far();
   far.length = 10;
   far.mark = "a".repeat(64);
   const presses = new Presses(() => undefined, () => undefined);
   const line = new Matrix(new Service(far.call), undefined, undefined, undefined, undefined, undefined, presses);
+  const ledger = "c".repeat(24);
+  line.origin = () => ledger;
   line.looking = () => session;
   line.grows = true;
-  const known = () => presses.press(session).pause_mark;
-  const nothing = known();
+  const messages: Json[] = [];
+  const holds = () => messages.flatMap(({ type, session: row }) => type === "session_updated" && record(row) ? [row["matrix_hold"]] : []);
+  const nothing = presses.press(session).pause_mark;
   line.earlyConversation(session);
   await far.until(() => kinds(far).length >= 2);
-  expect(kinds(far)).toContain("commands history");
-  expect(known()).toBe(nothing);
-  await far.trips(line.connect(() => undefined));
-  expect(known()).toBe(nothing);
-  await far.trips(line.bootstrap(session));
-  expect(known()).toBe("a".repeat(64));
-  // The stream hands over the state of the messages, and with it the Stop.
+  await far.trips(line.connect((message) => messages.push(message)));
+  const opened = line.bootstrap(session);
+  await far.trips(opened);
+  const shown = (await opened)?.["messages"];
+  expect(shown).toContainEqual(expect.objectContaining({ type: "snapshot", matrix_ledger: ledger }));
+  expect(JSON.stringify(shown)).toContain(`"matrix_hold":"${far.mark}"`);
   far.mark = "b".repeat(64);
   far.grow({ page: far.page(1, 0), record: far.history() });
-  await far.until(() => known() !== "a".repeat(64));
-  expect(known()).toBe("b".repeat(64));
+  await far.until(() => holds().includes("b".repeat(64)));
+  expect(holds()).toContain("b".repeat(64));
+  // The page says what it shows. Nothing here did.
+  expect(presses.press(session).pause_mark).toBe(nothing);
   line.close();
+});
+
+test("an answer of another ledger that was asked for early is not taken", async () => {
+  const far = new Far();
+  far.length = 10;
+  const service = new Service(far.call, undefined, () => { throw new Error("The service was restored."); });
+  service.early("/v1/transcript", { session, limit: 128 });
+  await far.until(() => kinds(far).length >= 1);
+  const taken = service.transcript(session, {});
+  taken.catch(() => undefined);
+  await far.until(() => false);
+  expect(taken).rejects.toThrow("restored");
+  expect(kinds(far)).toEqual(["transcript"]);
 });
 
 test("reading back 2500 frames needs few answers, none of them twice", async () => {

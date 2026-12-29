@@ -26,6 +26,10 @@ const presses = [
   [queueActions, "./queueCore", resolve(webRoot, "pressedCore.ts")],
   [queueRecovery, "./queueCore", resolve(webRoot, "pressedCore.ts")],
   [queueCore, "../queueMutationCommand", resolve(webRoot, "pressedCommand.ts")],
+  // What a press may count as seen: only what the page took over.
+  [storeEntry, "./store/inbound", resolve(webRoot, "shown.ts")],
+  [resolve(webRoot, "src/store/connection.ts"), "./inbound", resolve(webRoot, "shown.ts")],
+  [resolve(webRoot, "src/store/state.ts"), "../replica", resolve(webRoot, "shownReplica.ts")],
 ] as const;
 const listOrdering = resolve(webRoot, "src/sessions/useSessionListOrdering.ts");
 const sidebarArrivals = resolve(webRoot, "sidebarArrivals.ts");

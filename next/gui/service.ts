@@ -118,7 +118,8 @@ export class Service {
       : restore(this.#call, item, session);
   }
   readonly #call: Call;
-  constructor(call: Call, cache: Attachments = new Attachments()) {
+  constructor(call: Call, cache: Attachments = new Attachments(), belongs?: (reply: Response) => void) {
+    this.#belongs = belongs;
     this.#cache = cache;
     this.children = new Children(call);
     this.questions = new SideQuestions(call);
@@ -205,10 +206,14 @@ export class Service {
     this.#early.clear();
     this.#walked.clear();
   }
+  /** Throws if an answer is not of the ledger of the line that takes it. */
+  readonly #belongs: ((reply: Response) => void) | undefined;
   async #take(key: string): Promise<{ reply: Response; text: string } | undefined> {
     const answer = this.#early.get(key);
     this.#early.delete(key);
     const found = await answer?.catch(() => undefined);
+    // It may have been asked before there was a line, of another ledger even.
+    if (found) this.#belongs?.(found.reply);
     return found?.reply.ok ? found : undefined;
   }
 

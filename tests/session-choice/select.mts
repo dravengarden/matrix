@@ -180,7 +180,7 @@ function summary(id: string): Json {
     title: titles.get(id) ?? "Title " + id,
     provider: unsent.has(id) ? "claude-code" : offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : gapProvider(),
     ...(offers.has("unplaced") ? {} : { project: "demo" }),
-    created_ms: at + [...sessions.keys()].indexOf(id),
+    created_ms: at + (offers.has("replaced:" + id) ? 1000 : 0) + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
     ...(id !== "n-second" ? {} : offers.has("workerCheck") ? {
       issue:{input_id:"worker:check:"+lostAttempt,state:"held",reason:"Prompt delivery unknown. Check for an open question."},
@@ -251,7 +251,7 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
     update: { sessionUpdate, content: { type: "text", text } },
   });
   if (id === failedStart?.id) return { events, first: 0, last: 0 };
-  if (!copies.has(id)) put(say("agent_message_chunk", history(id)));
+  if (!copies.has(id)) put(say("agent_message_chunk", offers.has("replaced:" + id) ? "Another history" : history(id)));
   for (const turn of offers.has("fork") && !copies.has(id) ? ["1", "2"] : []) {
     put({ event: "turn_started", turn_id: turn, command_id: turn });
     put(say("user_message_chunk", "Question " + turn), turn);
@@ -489,6 +489,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       changed();
       return [200, { tag: "stored", session: id, operation }];
     case "info":
+      if (offers.has("infoGone")) return [404, { tag: "error", field: "session", rule: "not found", value: "" }];
       return [200, { tag: "info", session: id, account: "fixture", machine: "fixture", source: "/src/demo", directory: "/tree/" + id }];
     case "mute":
       if (asked["muted"] === true) muted.add(id);
@@ -608,8 +609,10 @@ const noteTime = (id: unknown): number | undefined =>
   arranged.folders.find((f) => f.id === notes.get(String(id))?.parent)?.trashed_ms;
 
 const activityTimes: number[] = [];
+/** A restore gives the service another one. */
+let ledgerMark = "a".repeat(24);
 async function serve(path: string, body: string, reply: ServerResponse): Promise<void> {
-  if (["slowReceipt", "claudeJournal", "holdMarks"].some((name) => offers.has(name)) && path.startsWith("/v1/")) reply.setHeader("matrix-ledger","a".repeat(24));
+  if (["slowReceipt", "claudeJournal", "holdMarks"].some((name) => offers.has(name)) && path.startsWith("/v1/")) reply.setHeader("matrix-ledger",ledgerMark);
   if (offers.has("priorPause") && path.startsWith("/v1/")) reply.setHeader("matrix-ledger","c".repeat(24));
   const json = (value: unknown, status = 200): void => {
     const body = record(value) && status === 200 ? { ...value, ...later() } : value;
@@ -1619,7 +1622,47 @@ async function commandOutcome(
   if (results) await page.screenshot({path: join(results, fault + (phone ? "-phone" : "-desktop") + ".png")});
 }
 
-async function lateOffline(context: BrowserContext, url: string, phone: boolean, how: "open" | "reload" | "turn", stop = false): Promise<void> {
+/** The phone names the button after the queue and can ask how to deliver. */
+async function sendNext(page: Page, phone: boolean): Promise<void> {
+  if (!phone) return send(page, phone, 5000);
+  await page.getByRole("button", { name: /^(send|choose delivery|enqueue message)$/i }).first().click();
+  await pause(900);
+  const next = page.locator("[data-delivery-command=next]").filter({ visible: true }).first();
+  if (await next.isVisible()) await next.click();
+}
+/** After a restore no text leaves by itself. The person sends one of them. */
+async function decided(page: Page, phone: boolean, id: string, texts: readonly string[]): Promise<void> {
+  const open = (): Promise<string | undefined> => page.evaluate(() => {
+    const item: unknown = Reflect.get(globalThis, "matrixWaitingDecision");
+    return item === undefined ? undefined : (item as { text: string }).text;
+  });
+  const left = new Set(texts);
+  let sent: string | undefined;
+  while (left.size > 0) {
+    await until("a decision", async () => { const text = await open(); return text !== undefined && left.has(text); }, 45_000);
+    await pause(1500);
+    assert.deepEqual(prompts().map(row => row["text"]), sent === undefined ? [] : [sent]);
+    const text = await open();
+    assert(text !== undefined && left.delete(text), text);
+    const sheet = page.getByRole("dialog").filter({ hasText: "The service was restored" });
+    await sheet.getByText(text, { exact: true }).waitFor();
+    // The last one was written after the page was opened again.
+    const again = text === texts.at(-1);
+    if (again) sent = text;
+    await sheet.getByRole("button", { name: again ? "Send again as new" : "Discard" }).click();
+    if (again) await until("sent", () => prompts().length === 1);
+  }
+  await pause(3000);
+  assert.equal(await open(), undefined);
+  assert.deepEqual(prompts().map(row => [row["session"], row["text"]]), [[id, sent]]);
+  // The page shows the restored conversation now. The next text needs nobody.
+  await type(page, phone, "after the restore");
+  await sendNext(page, phone);
+  await until("sent", () => prompts().length === 2);
+  assert.equal(prompts()[1]?.["text"], "after the restore");
+  assert.equal(await open(), undefined);
+}
+async function lateOffline(context: BrowserContext, url: string, phone: boolean, how: "open" | "reload" | "turn", stop = false, restored?: "same" | "other"): Promise<void> {
   const page = await opened(context, url, phone, ["holdMarks", ...(how === "turn" ? ["liveTurn"] : [])]);
   const id = "n-second";
   if (how === "turn") running = id;
@@ -1644,13 +1687,7 @@ async function lateOffline(context: BrowserContext, url: string, phone: boolean,
       await shortcut(page, "Enter");
       await settledControl(page.locator("[role=menuitem][data-delivery-command=next]"));
       await page.keyboard.press("Enter");
-    } else if (phone) await page.getByRole("button", { name: /^(send|choose delivery|enqueue message)$/i }).first().click();
-    else await send(page, phone, 5000);
-    if (phone) {
-      await pause(900);
-      const next = page.locator("[data-delivery-command=next]").filter({ visible: true }).first();
-      if (await next.isVisible()) await next.click();
-    }
+    } else await sendNext(page, phone);
     await until("composer cleared", async () => !(await read(page, phone))?.includes(text), 5000);
     texts.push(text);
     // Beside a running turn the desktop counts it in its status line.
@@ -1669,9 +1706,15 @@ async function lateOffline(context: BrowserContext, url: string, phone: boolean,
   assert.deepEqual(prompts(), []);
   // Meanwhile another device stops this session.
   if (stop) offers.add("laterStop");
+  if (restored) ledgerMark = "b".repeat(24);
+  if (restored === "other") {
+    offers.add("replaced:" + id);
+    titles.set(id, "Another conversation");
+  }
   unreachable = false;
   await context.setOffline(false);
   await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
+  if (restored) return decided(page, phone, id, texts);
   await until("all delivered", () => prompts().length >= texts.length, 45_000);
   await pause(2000);
   assert.deepEqual(prompts().map(row => [row["session"], row["text"]]), texts.map(text => [id, text]));
@@ -4072,6 +4115,46 @@ const cases: Readonly<
   offlineLateReload: (context, url, phone) => lateOffline(context, url, phone, "reload"),
   offlineLateStop: (context, url, phone) => lateOffline(context, url, phone, "open", true),
   offlineLateStopReload: (context, url, phone) => lateOffline(context, url, phone, "reload", true),
+  offlineLateRestored: (context, url, phone) => lateOffline(context, url, phone, "open", false, "same"),
+  offlineLateRestoredReload: (context, url, phone) => lateOffline(context, url, phone, "reload", false, "same"),
+  offlineLateReplacedReload: (context, url, phone) => lateOffline(context, url, phone, "reload", false, "other"),
+  // The details of a session fail after they read a Stop. The person saw
+  // nothing of it, so the text carries what the page showed before. One Send
+  // asks once what that was.
+  async unseenStop(context, url, phone) {
+    const page = await opened(context, url, phone, ["info", "holdMarks"]);
+    const id = "n-second";
+    await page.goto(url + "?session=" + id);
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    await pause(1500);
+    offers.add("laterStop");
+    offers.add("infoGone");
+    commands = [];
+    const status = await page.evaluate(async (session) => (await fetch(`/api/sessions/${session}/info`)).status, id);
+    assert(status >= 400, String(status));
+    assert(commands.some(row => row["tag"] === "info"));
+    await page.evaluate(() => {
+      const ask = Reflect.get(globalThis, "matrixPress") as (session: string) => unknown;
+      Object.assign(globalThis, { pressReads: 0, matrixPress: (session: string) => {
+        Reflect.set(globalThis, "pressReads", Reflect.get(globalThis, "pressReads") + 1);
+        return ask(session);
+      } });
+    });
+    await type(page, phone, "before the stop");
+    await send(page, phone, 5000);
+    await until("sent", () => prompts().length === 1);
+    assert.equal(prompts()[0]?.["pause_mark"], "a".repeat(64));
+    assert.equal(await page.evaluate(() => Reflect.get(globalThis, "pressReads")), 1);
+    // The next read shows it. A text after that knows it.
+    offers.delete("infoGone");
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    await pause(2500);
+    await type(page, phone, "after the stop");
+    await sendNext(page, phone);
+    await until("sent", () => prompts().length === 2);
+    assert.equal(prompts()[1]?.["pause_mark"], "b".repeat(64));
+  },
   offlineLateTurn: (context, url, phone) => lateOffline(context, url, phone, "turn"),
   async offlineRefusal(context, url, phone) {
     const page = await opened(context, url, phone);
@@ -6635,21 +6718,32 @@ async function settledControl(control: Locator): Promise<void> {
 }
 
 async function rowMenu(page: Page, phone: boolean, id: string) {
+  const menu = page.getByRole("menu");
+  const press = async () => {
+    if (phone) return page.getByRole("button", { name: `row actions ${id}`, exact: true }).click();
+    await rowOf(page, id).focus();
+    await page.keyboard.press("s");
+  };
   if (phone) {
     const drawer = page.getByRole("button", { name: /^Open sessions$/ });
     if (await drawer.isVisible()) await drawer.click();
-    await page.getByRole("button", { name: `row actions ${id}`, exact: true }).click();
-  } else {
-    await rowOf(page, id).focus();
-    await page.keyboard.press("s");
   }
-  const menu = page.getByRole("menu");
+  await press();
   // A page that has just opened can still move the focus once.
-  if (!phone && !(await menu.waitFor({ timeout: 2000 }).then(() => true, () => false))) {
-    await rowOf(page, id).focus();
-    await page.keyboard.press("s");
-  }
+  if (!phone && !(await menu.waitFor({ timeout: 2000 }).then(() => true, () => false))) await press();
   await menu.waitFor();
+  // Only the desktop menu names its row.
+  if (phone) return menu;
+  // A list that still settles opens the menu of a neighbour.
+  const label = `${titles.get(id) ?? "Title " + id} actions`;
+  const own = async () => await menu.getAttribute("aria-label") === label;
+  if (!(await until(label, own, 2000).then(() => true, () => false))) {
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+    await press();
+    await menu.waitFor();
+  }
+  await until(label, own);
   return menu;
 }
 /** Types a title into the open field and waits until the service has it. */
@@ -6749,6 +6843,7 @@ async function opened(
 /** What the service holds when a case begins. */
 function start(offered: readonly string[]): void {
   unsent.clear();
+  ledgerMark = "a".repeat(24);
   keptBack.clear();
   pauseAnswer = pauseRead = undefined;
   moved.clear();

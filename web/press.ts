@@ -1,7 +1,9 @@
 // Fixes what the person knew when they pressed Send, before the store waits
 // for anything. pressedCore writes it into the same durable row as the text.
 import * as queue from "./src/store/queueActions";
+import { rt } from "./src/store/state";
 import { newCmid } from "./src/store/types";
+import { shownLedger } from "./shownLedger";
 
 export * from "./src/store/queueActions";
 
@@ -9,8 +11,17 @@ export interface Press {
   readonly held?: true;
   readonly pause_mark: string;
   readonly own_holds?: readonly string[];
+  /** The service state the conversation on the screen came from. A text for a
+   *  conversation that nobody can place waits for a decision. */
+  readonly ledger?: string;
 }
-interface Waiting { readonly session: string; readonly send?: string; readonly draft?: string; readonly press: Press }
+interface Waiting {
+  readonly session: string;
+  readonly send?: string;
+  readonly draft?: string;
+  readonly press: Press;
+  taken?: boolean;
+}
 const waiting = new Set<Waiting>();
 /** The text that follows a confirmed pause in the same step of the page. */
 let paused: { readonly session: string; readonly press: Press } | undefined;
@@ -18,7 +29,14 @@ let paused: { readonly session: string; readonly press: Press } | undefined;
 /** The adapter answers for its own sessions only. */
 function now(session: string): Press | undefined {
   const ask: unknown = Reflect.get(globalThis, "matrixPress");
-  return typeof ask === "function" ? ask(session) as Press | undefined : undefined;
+  const press = typeof ask === "function" ? ask(session) as Press | undefined : undefined;
+  if (!press) return;
+  const { ledger: line, ...rest } = press;
+  // A row without a mark came with the answer to an action on this line.
+  const row = rt.rawSessions.find(it => it.id === session) as { matrix_ledger?: string } | undefined;
+  const ledger = shownLedger(session, row?.matrix_ledger ?? line, rt.state.transcriptSources.get(session)?.source,
+    (rt.state.timelines.get(session)?.length ?? 0) > 0);
+  return { ...rest, ...(ledger ? { ledger } : {}) };
 }
 function take(session: string): Press | undefined {
   if (paused?.session !== session) return now(session);
@@ -42,10 +60,13 @@ async function during<T>(session: string, what: { send?: string; draft?: string 
 /** The press behind one durable row. A send that no wrapper saw is pressed now. */
 export function pressOf(session: string, id: string, draft?: string): Press | undefined {
   const rows = [...waiting].filter(row => row.session === session);
+  // A draft with a built-in skill is saved again and can get another ID.
   const row = rows.find(it => it.send === id) ??
     (draft === undefined ? undefined
-      : rows.find(it => it.draft === draft) ?? rows.find(it => it.send === undefined));
-  return row?.press ?? now(session);
+      : rows.find(it => it.draft === draft) ?? rows.find(it => it.send === undefined && !it.taken));
+  if (!row) return now(session);
+  if (row.draft !== undefined) row.taken = true;
+  return row.press;
 }
 
 export const submitPrompt: typeof queue.submitPrompt = (session, text, attachments, cmid = newCmid()) =>

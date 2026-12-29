@@ -9,6 +9,8 @@ import type { Json } from "./wire.ts";
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 const SEEN = "matrix:seen-holds";
 const OWN = "matrix:own-holds";
+/** Stands for the ledger of a conversation when nobody can name it. */
+export const NEVER_READ: string = "0".repeat(24);
 /** Names no hold at all: whichever still stands is a later one. */
 export const NEVER: string = "0".repeat(64);
 
@@ -17,6 +19,8 @@ export interface Press {
   readonly held?: true;
   /** The last hold this tab had read. */
   readonly pause_mark: string;
+  /** The ledger of the conversation on the screen. It stays in the browser. */
+  readonly ledger?: string;
   /** The last ones pressed in this browser, answered or not. */
   readonly own_holds?: readonly string[];
 }
@@ -32,7 +36,10 @@ export class Presses {
     this.#browser = browser;
   }
 
-  /** This tab read the session. */
+  seen(session: string): string | undefined {
+    return this.#read(this.#tab, SEEN).get(session)?.[0];
+  }
+  /** The page took over a row with this hold. An answer alone is not enough. */
   see(session: string, mark: unknown): void {
     if (validMark(mark)) this.#put(this.#tab, SEEN, session, [mark]);
   }
@@ -43,7 +50,7 @@ export class Presses {
   press(session: string): Press {
     const own = this.#read(this.#browser, OWN).get(session);
     return {
-      pause_mark: this.#read(this.#tab, SEEN).get(session)?.[0] ?? NEVER,
+      pause_mark: this.seen(session) ?? NEVER,
       ...(own ? { own_holds: own } : {}),
     };
   }
@@ -78,6 +85,15 @@ export class Presses {
     this.#memory.set(name, rows);
     try { store()?.setItem(name, JSON.stringify([...rows])); } catch { /* This page still knows. */ }
   }
+}
+
+/** Where a stored text belongs. An older page kept only the receipt. */
+export function pressedAt(value: unknown, receipt?: string | null): string | undefined {
+  const kept = receipt?.startsWith("waiting:") ? receipt.slice(8) : undefined;
+  if (!record(value)) return kept;
+  const ledger = value["ledger"];
+  if (typeof ledger === "string" && /^[a-f0-9]{24}$/u.test(ledger)) return ledger;
+  return (value["pause_mark"] === undefined ? kept : undefined) ?? NEVER_READ;
 }
 
 /** The stored press as fields of the prompt, unchanged. */

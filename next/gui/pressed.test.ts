@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { Delivery } from "./dispatch.ts";
 import { Memory, locks } from "./fixture/journal.ts";
 import { Matrix } from "./line.ts";
-import { NEVER, pressed, Presses } from "./pressed.ts";
+import { NEVER, NEVER_READ, pressed, Presses } from "./pressed.ts";
+import { submitKey } from "./reviewSubmit.ts";
 import { Service, type Call } from "./service.ts";
 
 const session = "n-1", ledger = "a".repeat(24);
@@ -31,6 +32,7 @@ function device(answer: (q: Asked) => Response | undefined) {
     const q = JSON.parse(String(init.body)) as Asked;
     await Bun.sleep(1);
     if (q.tag === "list") return reply({ tag: "listing", sessions: [summary()] });
+    if (q.tag === "info") return reply({}, 404);
     if (q.tag === "history") return reply({ tag: "record", summary: summary(), items: [], queue: { prompts: [] }, pause_mark: now });
     asked.push(q);
     const own = answer(q);
@@ -46,18 +48,22 @@ function device(answer: (q: Asked) => Response | undefined) {
     const service = new Service((path, init) => delivery.call(path, init));
     const line = new Matrix(service, receipts, 10_000, 5, undefined, 10_000, presses);
     line.ledger = () => ledger;
-    await line.connect(() => undefined, { queue_control: true });
+    // The page takes a row over and says so.
+    await line.connect(message => {
+      const row = message["session"] as { matrix_hold?: string } | undefined;
+      if (message["type"] === "session_updated" && row?.matrix_hold) presses.see(session, row.matrix_hold);
+    }, { queue_control: true });
     await line.changed(session);
     return { line, presses, service, delivery, close: () => { live = false; line.close(); } };
   };
-  const submit = (cmid: string, press: unknown) => ({ type: "submit", session_id: session, cmid, text: cmid, press });
-  return { asked, open, submit, reply, prompts: () => asked.filter(q => q.tag === "prompt"), hold: (n: number) => { now = mark(n); } };
+  const submit = (cmid: string, press: object) => ({ type: "submit", session_id: session, cmid, text: cmid, press });
+  return { asked, receipts, open, submit, reply, prompts: () => asked.filter(q => q.tag === "prompt"), hold: (n: number) => { now = mark(n); } };
 }
 
 test("a text of Send & pause that never left stays one on the next line", async () => {
   const it = device(() => undefined);
   const first = await it.open();
-  const row = it.submit("text", { ...first.presses.press(session), held: true });
+  const row = it.submit("text", { ...first.presses.press(session), ledger, held: true });
   // It waits behind the selection when the line breaks.
   first.line.waitForSelection = () => new Promise(() => undefined);
   void first.line.receive(row).catch(() => undefined);
@@ -81,7 +87,9 @@ test("a repeat after a busy refusal carries what the first copy did", async () =
     return it.reply({ tag: "error", field: "operation", value: "", rule: BUSY }, 409);
   });
   const page = await it.open();
-  const sent = page.line.receive(it.submit("text", page.presses.press(session)));
+  const sent = page.line.receive(it.submit("text", { ...page.presses.press(session), ledger }));
+  // The notice of that Stop follows it.
+  await settle(() => busy < 2);
   await page.line.changed(session);
   await sent;
   expect(it.prompts().map(q => q.pause_mark)).toEqual([mark(1), mark(1), mark(1)]);
@@ -93,7 +101,7 @@ test("an ordinary text never belongs to a pause before it", async () => {
   const it = device(() => undefined);
   const page = await it.open();
   await page.line.receive({ type: "set_paused", session_id: session, paused: true });
-  await page.line.receive(it.submit("free", page.presses.press(session)));
+  await page.line.receive(it.submit("free", { ...page.presses.press(session), ledger }));
   const pause = it.asked.find(q => q.tag === "pause");
   expect(it.prompts()).toHaveLength(1);
   expect(it.prompts()[0]?.held).toBeUndefined();
@@ -109,11 +117,48 @@ test("the own Stop settles before a text pressed after it", async () => {
   });
   const page = await it.open();
   void page.service.command({ tag: "stop", session, operation: "halt", prompt: "a" });
-  void page.line.receive(it.submit("later", page.presses.press(session)));
+  void page.line.receive(it.submit("later", { ...page.presses.press(session), ledger }));
   await settle(() => it.prompts().length > 0);
   expect(it.asked.map(q => q.tag).filter(tag => tag !== "close")).toEqual(["stop", "stop", "stop", "stop", "prompt"]);
   expect(it.prompts()[0]?.own_holds).toEqual(["halt"]);
   page.close();
+});
+
+test("a read that shows nothing is not knowledge", async () => {
+  const it = device(() => undefined);
+  const page = await it.open();
+  it.hold(2);
+  expect(await page.line.info(session)).toBeUndefined();
+  await page.line.bootstrap(session).catch(() => undefined);
+  expect(page.presses.press(session).pause_mark).toBe(mark(1));
+  // Resume releases only the hold on the screen, too.
+  await page.line.receive({ type: "set_paused", session_id: session, paused: false });
+  expect(it.asked.find(q => q.tag === "pause")).toMatchObject({ paused: false, pause_mark: mark(1) });
+  page.close();
+});
+
+test("a text leaves by itself only for the ledger it was written to", async () => {
+  const other = "b".repeat(24), press = { pause_mark: mark(1) };
+  const cases = [
+    { press: { ...press, ledger }, kept: undefined },
+    { press: { ...press, ledger: other }, kept: other },
+    { press, kept: NEVER_READ },
+    // Even if the line had marked it with its own.
+    { press, receipt: "waiting:" + ledger, kept: NEVER_READ },
+    // Written by an older page.
+    { press: {}, kept: NEVER_READ },
+    { press: {}, receipt: "waiting:" + ledger, kept: undefined },
+    { press: {}, receipt: "waiting:" + other, kept: other },
+  ];
+  for (const [n, one] of cases.entries()) {
+    const it = device(() => undefined), page = await it.open(), kept: [string, unknown][] = [];
+    page.line.keepPrevious = async (from, prompt) => void kept.push([from, prompt["operation"]]);
+    if (one.receipt) it.receipts.setItem(submitKey(session, "t" + n), one.receipt);
+    await page.line.receive(it.submit("t" + n, one.press));
+    expect(kept).toEqual(one.kept === undefined ? [] : [[one.kept, "t" + n]]);
+    expect(it.prompts()).toHaveLength(one.kept === undefined ? 1 : 0);
+    page.close();
+  }
 });
 
 test("a turn-only Stop is no hold", async () => {
