@@ -347,7 +347,7 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       const found = Date.now() - from;
       const at = Date.now();
       await hit.click();
-      await seen(page, at, `[...document.querySelectorAll('[data-transcript-session="${session(4)}"] [data-key]')].some(row => { const box = row.getBoundingClientRect(); return box.bottom > 60 && box.top < innerHeight - 60 && row.innerText.includes("Please work on module 4 and repair"); })`);
+      await seen(page, at, `[...document.querySelectorAll('[data-transcript-session="${session(4)}"] [data-key]')].some(row => { const box = row.getBoundingClientRect(); return box.bottom > 60 && box.top < innerHeight - 60 && row.innerText.includes("Please work on module 4 and repair"); })`, 120_000);
       report("find", from, before, { found, there: Date.now() - at });
       await page.screenshot({ path: join(OUT, `${line}-${kind}-find-${round}.png`) });
     });

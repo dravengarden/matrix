@@ -59,7 +59,7 @@ function go(scroller: HTMLElement, action: string, request?: object): void {
 }
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-async function bring(finder: Finder, scroller: HTMLElement, hit: Hit, signal: AbortSignal): Promise<void> {
+export async function bring(finder: Finder, scroller: HTMLElement, hit: Hit, signal: AbortSignal): Promise<void> {
   const session = scroller.dataset["transcriptSession"] ?? "";
   const key = String(hit.position);
   const jump = async (): Promise<boolean> => {
@@ -77,10 +77,14 @@ async function bring(finder: Finder, scroller: HTMLElement, hit: Hit, signal: Ab
   try {
     // The page asks once its upper end is seen, gives up after some seconds and
     // asks the same again. It then lays the messages out before it can go to one.
-    for (let tries = 0; tries < 25; tries += Number(there)) {
+    for (let tries = 0, n = 1; tries < 25; tries += Number(there), n++) {
       signal.throwIfAborted();
       if (there && await jump()) return;
       go(scroller, "oldest");
+      // It drops a question that comes while the one before is being laid out,
+      // and asks no more until a new gesture. Not each time: a gesture holds
+      // the layout back.
+      if (!there && n % 8 === 0) for (const type of ["touchstart", "touchend"]) scroller.dispatchEvent(new Event(type));
       await Promise.race([wait(250), ...(there ? [] : [read])]);
     }
   } finally {

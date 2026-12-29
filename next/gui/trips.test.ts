@@ -3,7 +3,7 @@
 // seconds: tests/slow-line.
 import { expect, test } from "bun:test";
 import { record } from "../crates/service/contract.generated.ts";
-import { searchAll, wanted } from "../install/find-guard.ts";
+import { bring, searchAll, wanted } from "../install/find-guard.ts";
 import { Following } from "./following.ts";
 import { Matrix, Pages } from "./line.ts";
 import { Presses } from "./pressed.ts";
@@ -464,4 +464,26 @@ test("four pictures take two ways, and the message waits for each of them", asyn
   expect(prompt()).toBe(-1);
   expect(messages.at(-1)).toMatchObject({ outcome: "rejected" });
   line.close();
+});
+
+test("a page that dropped its question for older messages is asked again", async () => {
+  const before = globalThis.CSS;
+  Object.assign(globalThis, { CSS: { escape: (text: string) => text } });
+  try {
+    let answered = (): void => undefined;
+    const read = new Promise<void>((resolve) => { answered = resolve; });
+    // Like the page: "oldest" asks nothing any more, a new gesture does.
+    let shows = false;
+    const scroller = Object.assign(new EventTarget(), { dataset: { transcriptSession: session }, querySelector: () => shows ? {} : null });
+    scroller.addEventListener("touchstart", () => { shows = true; answered(); });
+    scroller.addEventListener("cowboy:desktop-transcript-nav", (event) => {
+      const { request } = (event as CustomEvent<{ request?: { onSettled(): void } }>).detail;
+      request?.onSettled();
+    });
+    const finder = { search: () => Promise.reject(new Error("not asked")), reach: () => read };
+    await bring(finder, scroller as unknown as HTMLElement, { position: 7, person: true, text: "x" }, AbortSignal.timeout(4000));
+    expect(shows).toBe(true);
+  } finally {
+    Object.assign(globalThis, { CSS: before });
+  }
 });
