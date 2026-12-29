@@ -11,12 +11,21 @@ pub(super) struct Writes {
 }
 
 impl Writes {
-    pub(super) fn sent(&mut self, request: &crate::Request) {
+    pub(super) fn sent(
+        &mut self,
+        request: &crate::Request,
+        workers: &BTreeMap<String, machine_wire::WorkerSnapshot>,
+    ) {
         let slot = match request.action {
             Action::Prompt(_) => &mut self.prompts,
             Action::Steer { .. } => &mut self.steers,
             _ => return,
         };
+        // Bound lost replies across churn. Keep a just-exited worker's
+        // in-flight refusal until space is needed for a new worker.
+        if slot.len() >= super::MAX_WORKERS {
+            slot.retain(|session, _| workers.contains_key(session));
+        }
         let a = &request.attempt;
         slot.insert(a.session.clone(), a.attempt_id.clone());
     }
@@ -43,7 +52,8 @@ fn uncertain(reason: &str) -> bool {
         return false;
     };
     !method.is_empty()
-        && !method.chars().any(char::is_control)
+        && method.len() <= 64
+        && method.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
         && number
             .parse::<u64>()
             .is_ok_and(|n| n > 0 && n.to_string() == number)

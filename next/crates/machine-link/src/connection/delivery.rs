@@ -105,7 +105,8 @@ impl<L: Ledger> Stream for Writer<'_, L> {
         {
             self.started = true;
             if n == bytes.len() {
-                i.writes.sent(self.request);
+                let inner = &mut *i;
+                inner.writes.sent(self.request, &inner.workers);
             }
             if n == bytes.len() && self.request.action == Action::Start {
                 let a = &self.request.attempt;

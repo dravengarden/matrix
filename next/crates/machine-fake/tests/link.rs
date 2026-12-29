@@ -2678,6 +2678,40 @@ fn prompt_refusal_requires_the_exact_pre_admission_reason() {
             "Target process/start outcome is uncertain (sequence 0); review and acknowledge before continuing",
             false,
         ),
+        ("unhanded: Machine is busy; retry shortly", true),
+        ("unhanded: worker disconnected before prompt handoff", true),
+        (
+            "unhanded: worker disconnected before queued prompt handoff",
+            true,
+        ),
+        (
+            "unhanded: worker epoch changed before prompt admission",
+            true,
+        ),
+        (
+            "unhanded: crashed worker is draining; retry on replacement",
+            true,
+        ),
+        (
+            "unhanded: crashed worker is draining for rollout; retry on replacement",
+            true,
+        ),
+        (
+            "unhanded: crashed worker drained; retry on replacement",
+            true,
+        ),
+        (
+            "unhanded: broker prompt replay history at capacity; retry",
+            true,
+        ),
+        (
+            "unhanded: Target process/start outcome is uncertain (sequence 2); review and acknowledge before continuing",
+            true,
+        ),
+        (
+            "delivery_ambiguous: worker disconnected before queued prompt handoff",
+            false,
+        ),
         ("unhanded: new reason", false),
         ("worker is shutting down ", false),
         ("current turn is unavailable", false),
