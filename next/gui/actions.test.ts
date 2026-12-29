@@ -569,9 +569,10 @@ test("capacity wait uses titles from the same list even for later rows", async (
   line.close();
 });
 
-for (const provider of ["codex","antigravity"]) test("an opened busy picker sees a newly available Steer before a slow watch on "+provider, async () => {
+for (const [provider, stale] of [["codex",false],["antigravity",false],["antigravity",true]] as const)
+test("an opened busy picker only offers Steer on its own turn "+provider+" stale="+String(stale), async () => {
   const target = {worker_epoch:"w",turn_id:"live"};
-  const busy = {...summary,provider,activity:"busy",...(provider==="antigravity"?{wrap:target}:{})};
+  const busy = {...summary,provider,activity:"busy",...(provider==="antigravity"?{wrap:stale?{...target,turn_id:"other"}:target}:{})};
   let available = false;
   const gate = Promise.withResolvers<void>();
   const line = new Matrix(new Service(async (path,init)=>{
@@ -588,6 +589,12 @@ for (const provider of ["codex","antigravity"]) test("an opened busy picker sees
   available=true;
   const read = line.delivery(session,"delivery-options",undefined,new Request("https://fixture.invalid"));
   gate.resolve();
+  if (stale) {
+    expect(await (await read).json()).toMatchObject({steer:false,target:busy.wrap,wrap_up_steering:true});
+    expect(events.some(m=>m["type"]==="session_updated" && record(m["session"]) && m["session"]["supports_current_turn"]===true)).toBe(false);
+    line.close();
+    return;
+  }
   expect(await (await read).json()).toMatchObject({steer:true,target});
   expect(events.findLast(m=>m["type"]==="session_updated")?.["session"]).toMatchObject({supports_current_turn:true});
   line.close();
