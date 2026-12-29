@@ -8,7 +8,11 @@
     const claimed = new Promise((done) => {
       workers.addEventListener("controllerchange", done, { once: true });
     });
-    await workers.register("/sw.js");
+    const registration = await workers.register("/sw.js");
+    // Hard reload bypasses an already active worker for this document.
+    // Registration does not activate it again or repeat clients.claim().
+    // Use the same integrity-bound local entry as the deadline fallback.
+    if (registration.active?.state === "activated") return;
     if (!workers.controller) await claimed;
   }
   // Local registration includes the worker and its imported script on the

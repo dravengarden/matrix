@@ -52,6 +52,11 @@ impl Ledger for Placed {
         self.target(session)
             .is_ok_and(|lane| lane.observe_subagents(session))
     }
+    fn windows(&self, b: &Session, id: &str, report: &str) {
+        if let Some(r) = self.routes.get(&b.account) {
+            let _ = r.service.record_windows(b, id, report, now());
+        }
+    }
     fn side_result(
         &self,
         session: &str,

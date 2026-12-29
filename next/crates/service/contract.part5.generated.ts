@@ -212,12 +212,14 @@ export function decodeDiffAsk(raw: unknown): T_DiffAsk | Refusal {
   return { session: v_session, path: v_path, ...(v_old === undefined ? {} : { old: v_old }), base: v_base, context: v_context, whitespace: v_whitespace };
 }
 
-export type T_PinMeta = { readonly id: T_Id; readonly session: T_Id; readonly first: T_Count; readonly last: T_Count; readonly digest: T_UploadDigest; readonly title: T_Detail; readonly created: T_Count };
+export type T_PinMeta = { readonly unpinned?: T_CallFlag; readonly id: T_Id; readonly session: T_Id; readonly first: T_Count; readonly last: T_Count; readonly digest: T_UploadDigest; readonly title: T_Detail; readonly created: T_Count };
 
 export function decodePinMeta(raw: unknown): T_PinMeta | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["id", "session", "first", "last", "digest", "title", "created"];
+  const keys: readonly string[] = ["unpinned", "id", "session", "first", "last", "digest", "title", "created"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_unpinned = Object.hasOwn(raw, "unpinned") ? decodeCallFlag(raw["unpinned"]) : undefined;
+  if (v_unpinned instanceof Refusal) return v_unpinned.at("unpinned");
   if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
   const v_id = decodeId(raw["id"]);
   if (v_id instanceof Refusal) return v_id.at("id");
@@ -239,7 +241,7 @@ export function decodePinMeta(raw: unknown): T_PinMeta | Refusal {
   if (!Object.hasOwn(raw, "created")) return new Refusal("created", "required");
   const v_created = decodeCount(raw["created"]);
   if (v_created instanceof Refusal) return v_created.at("created");
-  return { id: v_id, session: v_session, first: v_first, last: v_last, digest: v_digest, title: v_title, created: v_created };
+  return { ...(v_unpinned === undefined ? {} : { unpinned: v_unpinned }), id: v_id, session: v_session, first: v_first, last: v_last, digest: v_digest, title: v_title, created: v_created };
 }
 
 export type T_PinRows = readonly T_PinMeta[];

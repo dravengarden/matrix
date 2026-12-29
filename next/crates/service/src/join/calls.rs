@@ -71,6 +71,7 @@ impl Fence {
 #[derive(Clone)]
 pub(super) struct Record {
     pub(super) review: Option<route_review::Selection>,
+    requested_preset: Option<String>,
     pub(super) preset: Option<call_presets::Preset>,
     defaults: Option<(String, String, String)>,
     caller: String,
@@ -161,7 +162,15 @@ impl Record {
             agent_defaults::admit(tx, owner, provider, caller, target, l.open)?;
             if create {
                 ensure!(
-                    self.preset == call_presets::read(tx, caller, target)?,
+                    self.preset
+                        == call_presets::requested(
+                            tx,
+                            caller,
+                            owner,
+                            provider,
+                            target,
+                            self.requested_preset.as_deref()
+                        )?,
                     "call preset changed"
                 );
             }
@@ -532,6 +541,7 @@ async fn invoke_as(
         ensure!(row.digest == input_digest, "operation conflict");
         return row.view(root);
     }
+    let mut requested_preset = None;
     let mut review = None;
     let (request, account, title, purpose, text, cancel) = match action {
         "calls.cancel" => {
@@ -550,6 +560,15 @@ async fn invoke_as(
         }
         "calls.start" => {
             let mut q: CallStart = serde_json::from_value(args)?;
+            if q.purpose == CallPurpose::Task && q.preset.is_some() {
+                ensure!(
+                    root.settings_agents
+                        && root.session_tiers
+                        && !root.person_only_account(&q.provider),
+                    "task preset unavailable"
+                );
+                requested_preset = q.preset.take();
+            }
             review = route_review::select(root, &reg, &mut q)?;
             let (purpose, mut text) = instruction(&q, reg.project())?;
             if let Some(plan) = &selected {
@@ -640,8 +659,21 @@ async fn invoke_as(
         false
     };
     let preset = if let Request::Create(c) = &request {
-        root.db
-            .read_with(|tx| call_presets::read(tx, &parent, &c.provider))?
+        root.db.read_with(|tx| {
+            if let Principal::Person(owner) = &reg.owner {
+                call_presets::requested(
+                    tx,
+                    &parent,
+                    owner,
+                    &reg.provider,
+                    &c.provider,
+                    requested_preset.as_deref(),
+                )
+            } else {
+                ensure!(requested_preset.is_none(), "person required");
+                call_presets::read(tx, &parent, &c.provider)
+            }
+        })?
     } else {
         None
     };
@@ -659,6 +691,7 @@ async fn invoke_as(
         allowed(route(root, &reg)?, &parent)?;
     }
     let record = Record {
+        requested_preset,
         review,
         preset,
         defaults: if (root.settings_agents || saved_limits) && cancel.is_none() {

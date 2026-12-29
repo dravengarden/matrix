@@ -159,8 +159,40 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
         ask(&mut ws, &g, json!({"kind":"agent_status"})).await?["state"],
         "ok"
     );
-    let help=ask(&mut ws,&g,json!({"kind":"agent_read","language":"js","code":"return await cowboy.api.help(\"calls\");"})).await?;
-    assert!(help["value"].as_str().unwrap().contains("calls.start"));
+    for topic in [
+        "actions",
+        "index",
+        "skills",
+        "read",
+        "docs",
+        "calls",
+        "calls,review",
+        "review.start",
+        "calls.start",
+        "receipts.get",
+    ] {
+        let help=ask(&mut ws,&g,json!({"kind":"agent_read","language":"js","code":format!(r#"return await cowboy.api.help("{topic}");"#)})).await?;
+        assert!(
+            help["value"]
+                .as_str()
+                .is_some_and(|s| s.contains("calls.start") && s.contains("preset")),
+            "{topic} {help}"
+        );
+    }
+    for topic in [
+        "calls,calls",
+        "calls,unknown",
+        "actions,index,skills,read,docs",
+        r#"calls"); return evil("calls"#,
+    ] {
+        let bad=ask(&mut ws,&g,json!({"kind":"agent_read","language":"js","code":format!(r#"return await cowboy.api.help("{topic}");"#)})).await?;
+        assert_eq!(bad["state"], "error");
+        assert!(
+            bad["error"]["message"]
+                .as_str()
+                .is_some_and(|s| s.contains("matrix_read"))
+        );
+    }
     let receipt = json!({"kind":"agent_invoke","action":"receipts.get","arguments":{"domain":"calls","operation":"op"}});
     let missing = ask(&mut ws, &g, receipt).await?;
     assert_eq!(missing["state"], "ok");
@@ -840,6 +872,12 @@ async fn editor_off_preserves_saved_refusal_across_restart() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn session_tier_is_owner_selected_and_saved_with_child() -> Result<()> {
+    tier(false, "astra-6-3-medium", "gpt-6.3-astra", "medium").await?;
+    tier(true, "astra-6-3-medium", "gpt-6.3-astra", "medium").await?;
+    tier(true, "luna-6-low", "gpt-6-luna", "low").await?;
+    Ok(())
+}
+async fn tier(explicit: bool, preset: &str, model: &str, effort: &str) -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = config(root.path())?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
@@ -856,7 +894,7 @@ async fn session_tier_is_owner_selected_and_saved_with_child() -> Result<()> {
     let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;
     db.write_with(|tx|{
         tx.execute_batch("CREATE TABLE IF NOT EXISTS service_session_tools(session TEXT PRIMARY KEY, policy TEXT NOT NULL) STRICT;")?;
-        tx.execute("INSERT INTO service_session_tools VALUES('n-a',?)",[json!({"session":"n-a","provider":"codex","revision":1,"base":0,"rules":{"targets":["codex"],"codex_preset":"astra-6-3-medium"}}).to_string()])?;
+        tx.execute("INSERT INTO service_session_tools VALUES('n-a',?)",[json!({"session":"n-a","provider":"codex","revision":1,"base":0,"rules":{"targets":["codex"],"codex_preset":preset}}).to_string()])?;
         Ok(())
     })?;
     drop(db);
@@ -877,13 +915,30 @@ async fn session_tier_is_owner_selected_and_saved_with_child() -> Result<()> {
             .0,
         409
     );
+    let help=ask(&mut ws,&g,json!({"kind":"agent_read","language":"js","code":r#"return await cowboy.api.help("calls.start");"#})).await?;
+    assert!(
+        help["value"].as_str().is_some_and(|v| v.contains(preset)),
+        "{help}"
+    );
     let mut forged = task();
     forged["preset"] = json!("astra-6-3-max");
     assert_eq!(
         ask(&mut ws, &g, invoke("calls.start", forged)).await?["state"],
         "error"
     );
-    let result = ask(&mut ws, &g, invoke("calls.start", task())).await?;
+    for wrong in ["astra-6-3-low", "gemini-neon-high", "opus-high", "unknown"] {
+        let mut denied = task();
+        denied["preset"] = json!(wrong);
+        assert_eq!(
+            ask(&mut ws, &g, invoke("calls.start", denied)).await?["state"],
+            "error"
+        );
+    }
+    let mut args = task();
+    if explicit {
+        args["preset"] = json!(preset);
+    }
+    let result = ask(&mut ws, &g, invoke("calls.start", args)).await?;
     assert_eq!(result["state"], "ok", "{result}");
     let child = result["value"]["child"].as_str().context("child")?;
     drop(ws);
@@ -893,8 +948,8 @@ async fn session_tier_is_owner_selected_and_saved_with_child() -> Result<()> {
         let policy:String=tx.query_row("SELECT policy FROM service_session_tools WHERE session=?",[child],|r|r.get(0))?;
         let row:Value=serde_json::from_str(&policy)?;
         assert_eq!(row["session"],child);
-        assert_eq!(row["rules"],json!({"targets":["codex"],"codex_preset":"astra-6-3-medium"}));
-        for (k,v) in [("model","gpt-6.3-astra"),("reasoning_effort","medium")]{
+        assert_eq!(row["rules"],json!({"targets":["codex"],"codex_preset":preset}));
+        for (k,v) in [("model",model),("reasoning_effort",effort)]{
             let value:String=tx.query_row("SELECT desired FROM service_options WHERE session=? AND name=? AND desired=initial",(child,k),|r|r.get(0))?;
             assert_eq!(value,json!(v).to_string());
         }
@@ -906,7 +961,7 @@ fn tool_refusal(answer: &Value) {
     assert_eq!(answer["state"], "error", "{answer}");
     assert_eq!(
         answer["error"],
-        json!({"admission":"not_submitted","code":"tool_limit"}),
+        json!({"admission":"not_submitted","code":"tool_limit","message":r#"Check matrix_read({help:"actions"}) for the available operations and arguments."#}),
         "{answer}"
     );
 }
