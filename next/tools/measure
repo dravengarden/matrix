@@ -36,6 +36,7 @@ def pack_checks():
     run(".", "just", "setup")
     run(".", "just", "bindings", "--check")
     run(".", "python3", "-B", "tools/isolation_test.py")
+    run(".", "python3", "-B", "install/test_upload.py")
     run(".", "just", "typescript")
     run(".", "bash", "crates/session-core/check.sh", "--wasm-only")
 

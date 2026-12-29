@@ -355,7 +355,9 @@ async fn send(
             .send()
             .await?;
         let status = response.status();
-        if status != reqwest::StatusCode::OK && !status.is_client_error() {
+        let refused =
+            status.is_client_error() || status == reqwest::StatusCode::INSUFFICIENT_STORAGE;
+        if status != reqwest::StatusCode::OK && !refused {
             return Err(format!("unexpected HTTP status {status}").into());
         }
         let mut bytes = Vec::new();
@@ -368,7 +370,7 @@ async fn send(
         let reply: Response = serde_json::from_slice(&bytes)?;
         if destination.reflected(&serde_json::to_vec(&reply)?)
             || !reply.matches_request(request)
-            || status.is_client_error() != matches!(reply, Response::Problem(_))
+            || refused != matches!(reply, Response::Problem(_))
         {
             return Err("response does not match request".into());
         }

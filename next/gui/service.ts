@@ -263,7 +263,7 @@ export class Service {
           return { tag: "refused", reason: "never accepted" };
         if (body.rule === "operation closed") return { tag:"refused", reason:body.rule };
       }
-      return request.tag !== "lookup" && (reply.status === 409 || reply.status === 422) &&
+      return request.tag !== "lookup" && [409, 422, 507].includes(reply.status) &&
         (body.rule.startsWith("not accepted: ") || body.rule === "operation closed")
         ? { tag: "refused", reason: clear(body.rule) }
         : { tag: "unknown" };

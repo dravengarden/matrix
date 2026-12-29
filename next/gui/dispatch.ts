@@ -444,7 +444,14 @@ export class Delivery {
   async #run(row: Entry, pressed=false): Promise<Response> {
     const {tag,session,operation,text,content}=message(row.body);
     if (!command(row.path) || tag!=="prompt" || typeof session!=="string" ||
-        typeof operation!=="string" || typeof text!=="string") return this.#repeat(row,this.#call,pressed);
+        typeof operation!=="string" || typeof text!=="string") {
+      let told=false;
+      return this.#repeat(row,async(path,init)=>{
+        const reply=await this.#call(path,init);
+        if (reply.status===507 && !told) { told=true; this.#tell(delayReason(reply)); }
+        return reply;
+      },pressed);
+    }
     let visible=false, finished=false;
     let reason="Waiting for a reply from the service.";
     const cancel=JSON.stringify({tag:"error",field:"operation",rule:takenBack,value:""});

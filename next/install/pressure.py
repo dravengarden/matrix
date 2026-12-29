@@ -9,9 +9,9 @@ if marker.exists():
 
 # Touch every page and keep it resident. A hard limit must end this process.
 blocks = []
-for n in range(160):
+for n in range(110):
     blocks.append(b"x" * (10 * 1024 * 1024))
-    if n == 139:
-        marker.write_text("1400 MiB")
-        print("Pressure test reached 1400 MiB", flush=True)
-sys.exit("The 1536 MiB hard limit was not enforced")
+    if n == 89:
+        marker.write_text("900 MiB")
+        print("Pressure test reached 900 MiB", flush=True)
+sys.exit("The 1024 MiB hard limit was not enforced")

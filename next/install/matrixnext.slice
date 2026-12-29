@@ -1,0 +1,15 @@
+[Unit]
+Description=Everything of the new Matrix service on this host
+
+# Beside system.slice, so Stormbird and ssh keep their own share and their own
+# reclaim protection. Half the weight of system.slice and of the user slices.
+[Slice]
+CPUWeight=50
+CPUQuota=200%
+IOWeight=50
+# IOWeight does nothing with the disk scheduler "none". This limit does.
+IOWriteBandwidthMax=/ 80M
+MemoryLow=192M
+MemoryMax=1536M
+MemorySwapMax=384M
+TasksMax=768

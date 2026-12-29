@@ -116,6 +116,7 @@ pub(super) fn mutate(
     owner: &str,
     m: DraftMutation,
     now: i64,
+    full: bool,
 ) -> Result<(Code, Value)> {
     let id = &m.document_id;
     let key = (owner, id);
@@ -180,6 +181,12 @@ pub(super) fn mutate(
         DraftResult::Invalid(message) => return Ok(invalid(&message)),
         DraftResult::Purged { .. } => bail!("unexpected state"),
     };
+    if full && !doc.deleted {
+        return Ok((
+            Code::INSUFFICIENT_STORAGE,
+            json!({"error":"Storage is almost full. This draft was not saved. Keep the text and save it again when there is room."}),
+        ));
+    }
     if let Some(previous) = old
         && previous.body_revision != doc.body_revision
     {
@@ -342,11 +349,12 @@ async fn run(
         if matches!(q, Action::Change(_) | Action::Purge(_)) {
             ensure!(!service.db.needs_review(), "review required");
         }
+        let full = matches!(q, Action::Change(_)) && (service.full)();
         // Edits and history eviction can free pages long before a purge.
         let reply = match q {
             Action::Change(m) => service
                 .db
-                .secure_write_with(|tx| mutate(tx, &subject, m, now))?,
+                .secure_write_with(|tx| mutate(tx, &subject, m, now, full))?,
             Action::Purge(p) => service
                 .db
                 .secure_write_with(|tx| purge(tx, &subject, p, service.erases()))?,
