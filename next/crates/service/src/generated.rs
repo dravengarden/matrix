@@ -1860,6 +1860,148 @@ impl TryFrom<String> for ClearTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Close {
+    pub tag: CloseTag,
+    pub session: Id,
+    pub operation: Id,
+}
+impl<'de> serde::Deserialize<'de> for Close {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: CloseTag,
+            session: Id,
+            operation: Id,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Close.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Close.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            session: wire.session,
+            operation: wire.operation,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum CloseResult {
+    Closed(Closed),
+    Accepted(Accepted),
+    Problem(Problem),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum CloseTag {
+    #[serde(rename = "close")]
+    Close,
+}
+impl TryFrom<String> for CloseTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "close" => Ok(Self::Close),
+            _ => Err(format!("expected CloseTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Closed {
+    pub tag: ClosedTag,
+    pub session: Id,
+    pub operation: Id,
+}
+impl<'de> serde::Deserialize<'de> for Closed {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: ClosedTag,
+            session: Id,
+            operation: Id,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Closed.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Closed.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            session: wire.session,
+            operation: wire.operation,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum ClosedTag {
+    #[serde(rename = "closed")]
+    Closed,
+}
+impl TryFrom<String> for ClosedTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "closed" => Ok(Self::Closed),
+            _ => Err(format!("expected ClosedTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CommitAsk {
     pub session: Id,
     pub oid: UploadDigest,
@@ -2782,6 +2924,8 @@ pub struct Draft {
     pub content: Option<Attachments>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schedule: Option<DraftSchedule>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missed_in_trash: Option<CallFlag>,
 }
 impl<'de> serde::Deserialize<'de> for Draft {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -2795,6 +2939,8 @@ impl<'de> serde::Deserialize<'de> for Draft {
             content: Option<Attachments>,
             #[serde(default, deserialize_with = "present")]
             schedule: Option<DraftSchedule>,
+            #[serde(default, deserialize_with = "present")]
+            missed_in_trash: Option<CallFlag>,
         }
         let wire: Wire = object(d)?;
         if wire.id.len() > 128
@@ -2830,12 +2976,14 @@ impl<'de> serde::Deserialize<'de> for Draft {
                 )));
             }
         }
+
         Ok(Self {
             id: wire.id,
             revision: wire.revision,
             text: wire.text,
             content: wire.content,
             schedule: wire.schedule,
+            missed_in_trash: wire.missed_in_trash,
         })
     }
 }
@@ -11474,6 +11622,8 @@ pub struct Stop {
     pub operation: Id,
     pub session: Id,
     pub prompt: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_only: Option<CallFlag>,
 }
 impl<'de> serde::Deserialize<'de> for Stop {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -11484,6 +11634,8 @@ impl<'de> serde::Deserialize<'de> for Stop {
             operation: Id,
             session: Id,
             prompt: Id,
+            #[serde(default, deserialize_with = "present")]
+            turn_only: Option<CallFlag>,
         }
         let wire: Wire = object(d)?;
 
@@ -11531,6 +11683,7 @@ impl<'de> serde::Deserialize<'de> for Stop {
             operation: wire.operation,
             session: wire.session,
             prompt: wire.prompt,
+            turn_only: wire.turn_only,
         })
     }
 }

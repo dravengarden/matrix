@@ -3,6 +3,7 @@ mod calls;
 mod delivery;
 mod evidence;
 mod floor;
+mod refusal;
 pub use floor::vendor;
 pub mod execution;
 mod silence;
@@ -74,6 +75,7 @@ pub(super) struct Inner<L> {
     calls: calls::Calls,
     tested_build: bool,
     starts: BTreeMap<String, SentStart>,
+    writes: refusal::Writes,
     starting: BTreeSet<String>,
     workers: BTreeMap<String, WorkerSnapshot>,
     pending: Option<String>,
@@ -133,6 +135,7 @@ impl<L: Ledger> Link<L> {
                 calls: Default::default(),
                 tested_build: false,
                 starts: BTreeMap::new(),
+                writes: refusal::Writes::default(),
                 starting: BTreeSet::new(),
                 workers: BTreeMap::new(),
                 pending: None,
@@ -276,6 +279,7 @@ impl<L: Ledger> Inner<L> {
         self.phase = Phase::Closed;
         self.socket = None;
         self.starts.clear();
+        self.writes = refusal::Writes::default();
         self.starting.clear();
         self.workers.clear();
         if authenticated {
@@ -784,6 +788,7 @@ impl<L: Ledger> Inner<L> {
                     }
                     return Ok(());
                 }
+                let first = self.writes.answered(&session_id, &command_id);
                 if accepted {
                     return self.control_reply(&session_id, &command_id, false, text);
                 }
@@ -837,13 +842,8 @@ impl<L: Ledger> Inner<L> {
                 if reason.as_deref() == Some("session has no live worker") {
                     return self.control_reply(&session_id, &command_id, true, text);
                 }
-                if !reason
-                    .as_deref()
-                    .is_some_and(|r| r.starts_with("unhanded:"))
-                {
-                    return Ok(());
-                }
-                self.unhanded(&session_id, &command_id, text)
+                let Some(reason) = reason else { return Ok(()) };
+                self.unhanded(&session_id, &command_id, text, &reason, first)
             }
             Frame::WorkerEvent {
                 agent_no,

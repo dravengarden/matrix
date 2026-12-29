@@ -425,6 +425,7 @@ impl Ledger for Host {
                     "INSERT INTO service_ops(session,id,principal) VALUES(?,?,?)",
                     (session, &i.id, serde_json::to_vec(&i.caller)?),
                 )?;
+                if let Some(hash)=&i.fingerprint {delivery::bind(tx,session,i.id.strip_prefix("command:").context("invalid command")?,hash,&i.caller)?;}
 if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 if let Some(answer) = &i.answer {
                     form::save(tx, session, &i.id, answer)?;

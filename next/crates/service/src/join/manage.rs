@@ -496,16 +496,35 @@ impl Joined {
             version: None,
         };
         self.store_once(caller, ("restore", operation, session), &plain, |tx| {
+            let intent = if let Some(version) = wanted {
+                Request::Restore(Restore {
+                    version: Some(version),
+                    ..plain.clone()
+                })
+            } else {
+                Request::RestoreShown(RestoreShown {
+                    tag: RestoreShownTag::RestoreShown,
+                    operation: operation.clone(),
+                    session: session.clone(),
+                })
+            };
+            delivery::bind(tx, session, operation, &delivery::digest(&intent)?, caller)?;
+            // Remember this operation so its replay cannot restore a later
+            // move. Only a session actually in Trash has anything to undo.
+            if trashed(tx, session)?.is_none() {
+                return Ok(());
+            }
             if let (Some(wanted), Some(now)) = (wanted, purge::version(tx, session)?) {
                 ensure!(
                     wanted == now,
                     "not accepted: it was moved to Trash again since then, restore it from there"
                 );
             }
-            trash_family::restore(tx, caller, session)?;
+            let now = (self.now)();
+            trash_family::restore(tx, caller, session, now)?;
             folder_trash::restore_one(tx, session)?;
             tx.execute("DELETE FROM service_trash WHERE session=?", [session])?;
-            purge::back(tx, session)
+            purge::back(tx, session, now)
         })
         .inspect(|_| self.changed(""))
     }

@@ -239,7 +239,7 @@ impl Journal {
             "low floor"
         );
         tx.execute(
-            "INSERT INTO reviews SELECT generation,?1,?2 FROM home",
+            "INSERT INTO reviews VALUES(randomblob(32),?1,?2)",
             rusqlite::params![reviewer, floor],
         )?;
         crate::snapshots::restrict(&tx)?;

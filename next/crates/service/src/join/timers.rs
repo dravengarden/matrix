@@ -41,6 +41,29 @@ impl Joined {
         );
         let reg = self.registration(s)?;
         let digest = Sha256::digest(serde_json::to_vec(&q)?);
+        let receipt = || Stored {
+            trash_version: None,
+            tag: StoredTag::Stored,
+            session: s.clone(),
+            operation: q.operation.clone(),
+        };
+        let known = |tx: &rusqlite::Transaction<'_>| -> Result<bool> {
+            if let Some(old) = tx
+                .query_row(
+                    "SELECT digest FROM draft_timer_ops WHERE session=? AND operation=?",
+                    (s, &q.operation),
+                    |r| r.get::<_, Vec<u8>>(0),
+                )
+                .optional()?
+            {
+                ensure!(old[..] == digest[..], "operation conflict");
+                return Ok(true);
+            }
+            Ok(false)
+        };
+        if self.db.read_with(known)? {
+            return Ok(receipt());
+        }
         let id = q.draft.as_ref().map_or(&q.operation, |m| &m.id);
         let account = reg.account().unwrap_or(&self.original);
         let more = if let Some(plan) = &q.schedule {
@@ -77,15 +100,7 @@ impl Joined {
             None
         };
         self.db.write_with(|tx| {
-            if let Some(old) = tx
-                .query_row(
-                    "SELECT digest FROM draft_timer_ops WHERE session=? AND operation=?",
-                    (s, &q.operation),
-                    |r| r.get::<_, Vec<u8>>(0),
-                )
-                .optional()?
-            {
-                ensure!(old[..] == digest[..], "operation conflict");
+            if known(tx)? {
                 return Ok(());
             }
             shelved::open(tx, s)?;
@@ -125,12 +140,7 @@ impl Joined {
         })?;
         self.changed(s);
         self.wake_dispatch();
-        Ok(Stored {
-            trash_version: None,
-            tag: StoredTag::Stored,
-            session: s.clone(),
-            operation: q.operation,
-        })
+        Ok(receipt())
     }
 
     pub(crate) fn timer_routes(&self, enabled: bool) -> Router {
@@ -156,6 +166,7 @@ impl Joined {
         let due=self.db.read_with(|tx|{
             let mut stmt=tx.prepare("SELECT session,id,revision,operation,schedule,body FROM draft_timers
                 JOIN service_drafts USING(session,id,revision) WHERE account=? AND due<=? AND body IS NOT NULL
+                AND NOT EXISTS(SELECT 1 FROM service_trash WHERE session=draft_timers.session)
                 ORDER BY due,draft_timers.rowid LIMIT 4")?;
             Ok(stmt.query_map((&self.scope,(self.now)()),|r|Ok((r.get::<_,String>(0)?,
                 DraftMark{id:r.get(1)?,revision:r.get(2)?},r.get::<_,String>(3)?,r.get::<_,Vec<u8>>(4)?,r.get::<_,Vec<u8>>(5)?)))?
@@ -180,7 +191,8 @@ impl Joined {
                 && self.owns(&session)?
                 && matches!((self.gate)(&session), StartGate::Open)
                 && request.validate().is_ok()
-                && Box::pin(self.execute_here(reg.owner, request))
+                && let Ok(_submission) = self.entering(&reg.owner, &request)
+                && Box::pin(self.execute_here(reg.owner, &request))
                     .await
                     .is_ok()
             {
@@ -188,7 +200,7 @@ impl Joined {
             }
             // No repeat after a refusal. Only park the exact revision we read.
             self.db.write_with(|tx| {
-                if timed(tx, &session, &mark)? {
+                if manage::trashed(tx, &session)?.is_none() && timed(tx, &session, &mark)? {
                     cancel(tx, &session, &mark)?;
                 }
                 Ok(())
@@ -197,6 +209,24 @@ impl Joined {
         }
         Ok(())
     }
+}
+
+/// An elapsed appointment stays on the draft, including its original time
+/// and delivery choice. Restore is never permission to send it late. Park
+/// the dispatch index even for a restart that slept through the deadline.
+pub(super) fn restored(tx: &Transaction<'_>, session: &str, now: u64) -> Result<()> {
+    // Invalidate a due revision already read before the Trash move.
+    let missed = tx.execute(
+        "UPDATE service_drafts SET revision=revision+1 WHERE session=? AND
+         (id,revision) IN (SELECT id,revision FROM draft_timers WHERE session=? AND due<=?)",
+        (session, session, now),
+    )?;
+    let parked = tx.execute(
+        "UPDATE draft_timers SET due=?,revision=revision+1 WHERE session=? AND due<=?",
+        (i64::MAX, session, now),
+    )?;
+    ensure!(missed == parked, "scheduled draft changed");
+    Ok(())
 }
 
 pub(super) fn timed(tx: &Transaction<'_>, s: &str, m: &DraftMark) -> Result<bool> {

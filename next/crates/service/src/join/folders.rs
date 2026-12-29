@@ -142,7 +142,7 @@ fn apply(tx: &Transaction<'_>, ask: &FolderAsk, service: &Joined, caller: &Calle
         }
         FolderChange::FolderRestore(q) => {
             folder_trash::check(tx, offers, q.revision)?;
-            folder_trash::back(tx, caller, q)?;
+            folder_trash::back(tx, caller, q, (service.now)())?;
         }
         FolderChange::SidebarDetach(q) => {
             ensure!(offers.sidebar_detach, "not accepted: detach unavailable");
@@ -347,10 +347,7 @@ impl Joined {
                 )
                 .optional()?;
             if let Some(prior) = prior {
-                ensure!(
-                    prior == intent,
-                    "not accepted: this operation was another change"
-                );
+                ensure!(prior == intent, "operation conflict");
             } else {
                 apply(tx, q, self, caller)?;
                 tx.execute(

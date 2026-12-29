@@ -9,10 +9,9 @@ const row = { label:"chosen",provider:"codex",primary:false,signed_in:false,gene
   pending:false,uncertain:false,can_login:true,can_logout:false };
 const start = {operation:"request",machine_id:"one",provider_version:"1",generation_digest:"release",method:"chatgpt-subscription"};
 const path = "/api/provider-accounts/bound-chosen/login";
-function make(call:Call) {
-  const map = new Map<string,string>();
+function make(call:Call, map = new Map<string,string>()) {
   return (url:string, data?:unknown, source:unknown=projects) => sessionLogin(new Request("https://fixture.invalid"+url,
-    data === undefined ? {} : { method:"POST",body:JSON.stringify(data) }),source,dataset,call,
+    data === undefined ? {} : data === null ? {method:"DELETE"} : { method:"POST",body:JSON.stringify(data) }),source,dataset,call,
     { getItem:k=>map.get(k)??null,setItem:(k,v)=>{map.set(k,v);} });
 }
 
@@ -37,4 +36,55 @@ test("an uncertain login checks only the named receipt and never repeats begin",
   expect(commands.map(s=>JSON.parse(s))).toEqual([{tag:"begin_login",operation:"request"},...Array.from({length:2},()=>({tag:"login_status",request_id:"request"}))]);
   expect((await read("/api/providers/antigravity/auth/request",{code:"test"}))?.ok).toBe(false);
   expect(commands).toHaveLength(3);
+});
+
+for (const provider of ["antigravity","codex"] as const) {
+  test(provider + " shows only the current owner's live challenge after reload",async()=>{
+    const google = provider === "antigravity";
+    const address = google ? "https://accounts.google.com/o/oauth2/auth?state=synthetic" :
+      "https://auth.openai.com/codex/device";
+    const source = {session_login:true,accounts:[{...placement,provider}]};
+    const map = new Map<string,string>();
+    const login = {request_id:"request",generation:1,state:"sent",expires_at_ms:Date.now()+60000,
+      verification_url:address,input_required:google,...(google ? {} : {user_code:"DEMO-ONLY"})};
+    let allowed = true;
+    const call:Call = async (_,init)=>{
+      expect(new Headers(init.headers).get("x-matrix-login-snapshot")).toBe("1");
+      return allowed ? Response.json({owner:"new",brake_unseen:false,holds:[],login_confirmed:false,login}) :
+        new Response(null,{status:403});
+    };
+    const read = (url:string)=>make(call,map)(url,undefined,source);
+    const events = "/api/providers/"+provider+"/auth/request";
+    expect((await read(events))?.ok).toBe(false);
+    expect((await (await read(path+"s"))?.text())?.includes(address)).toBe(false);
+    const reply = await read(events);
+    expect(reply?.headers.get("cache-control")).toBe("no-store");
+    const data = await reply?.json();
+    expect(data.events[0].user_code.split("\n")[0] === address).toBe(true);
+    expect(data.events[0].input_required).toBe(google);
+    if (!google) expect(data.events[0].user_code.endsWith("\nDevice code DEMO-ONLY")).toBe(true);
+    expect([...map.values()]).toEqual(["bound-chosen"]);
+    allowed=false;
+    expect((await read(events))?.ok).toBe(false);
+    allowed=true;
+    login.expires_at_ms=1;
+    expect(await (await read(events))?.json()).toEqual({request_id:"request",events:[]});
+    login.request_id="different";
+    expect((await read(events))?.ok).toBe(false);
+  });
+}
+
+test("Start again releases failed and cancelled receipts only, never an unresolved cancellation",async()=>{
+  for (const state of ["failed","cancelled","sending","sent","unknown","completed"]) {
+    const commands:string[]=[];
+    const read=make(async (_,init)=>{
+      commands.push(JSON.parse(String(init.body)).tag);
+      return Response.json({owner:"new",brake_unseen:false,holds:[],login_confirmed:false,
+        login:{request_id:"request",state,generation:1,expires_at_ms:0}});
+    });
+    const receipt=path+"s/request";
+    expect(await (await read(receipt))?.json()).toMatchObject({cancel_requested:state==="cancelled"});
+    expect(await (await read(receipt,null))?.json()).toMatchObject({cancel_requested:state==="cancelled" || state==="failed"});
+    expect(commands).toEqual(["login_status","cancel_login"]);
+  }
 });

@@ -68,6 +68,7 @@ mod waking;
 pub use provider::ProviderKind;
 mod automatic;
 mod clearing;
+mod delivery;
 mod draft_move;
 mod draft_order;
 mod drafts;
@@ -164,6 +165,7 @@ pub struct Joined {
     pub(crate) notices: tokio::sync::broadcast::Sender<String>,
     dispatch: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
+    full: Arc<dyn Fn() -> bool + Send + Sync>,
     erased: purge::Fresh,
     observed: purge::Observed,
     pub(crate) execution: Option<Arc<crate::execution::Network>>,
@@ -219,6 +221,7 @@ fn command(id: &str) -> String {
 
 #[derive(Clone)]
 struct Intake {
+    fingerprint: Option<String>,
     creation_title: Option<Title>,
     sources: LinkedSources,
     profile: Option<AgentRef>,
@@ -264,6 +267,7 @@ impl Joined {
             dispatch: Arc::default(),
             recovered: None,
             active: Arc::default(),
+            full: Arc::new(|| false),
             erased: Default::default(),
             observed: Default::default(),
             execution: None,
@@ -715,7 +719,14 @@ impl Joined {
                 body
             }
             Request::Clear(c) => json!({"tag":"clear","by":by,"expected":c.expected}),
-            Request::Stop(c) => json!({"tag":"stop","prompt":c.prompt}),
+            Request::Stop(c) => {
+                let mut body = json!({"tag":"stop","prompt":c.prompt});
+                if c.turn_only == Some(true) {
+                    ensure!(caller.signed_in(), "person required");
+                    body["turn_only"] = json!(true);
+                }
+                body
+            }
             _ => bail!("not a command"),
         };
         let mut initial = if let Request::Create(c) = request {
@@ -750,6 +761,10 @@ impl Joined {
         let limited =
             notice.is_none() && matches!(request, Request::Create(_) | Request::Prompt(_));
         let intake = Intake {
+            fingerprint: Some(match &fork {
+                Some(order) => delivery::digest(&order.q)?,
+                None => delivery::digest(request)?,
+            }),
             creation_title: match request {
                 Request::Create(c) => {
                     if let Some(title) = &c.title {
@@ -932,7 +947,35 @@ impl Joined {
     }
 }
 
+impl Joined {
+    /// Whether new texts and files are refused for lack of space. Everything
+    /// that ends, answers or takes back work stays possible.
+    pub(crate) fn with_storage(
+        mut self,
+        full: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.full = Arc::new(full);
+        self
+    }
+}
+
 impl Backend for Joined {
+    fn ledger_mark(&self) -> Option<String> {
+        self.restore_mark().ok()
+    }
+
+    fn close(&self, caller: Caller, q: Close) -> Result<CloseResult, Problem> {
+        let Caller::Person { subject } = caller else {
+            return Err(problem("operation", "not accepted: person required", ""));
+        };
+        self.close_number(&Principal::Person(subject), &q)
+            .map_err(|err| match err.to_string().as_str() {
+                "person required" | "unknown session" => {
+                    problem("operation", "not accepted: person required", "")
+                }
+                _ => problem("operation", "closure unknown, check the operation", ""),
+            })
+    }
     async fn execute(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
         request.validate()?;
         let owner = match caller {
@@ -945,104 +988,128 @@ impl Backend for Joined {
         {
             return Err(problem("operation", "not accepted: person required", ""));
         }
-        let service = self.select_account(&request).map_err(|_| {
-            problem(
-                "account",
-                "not accepted: account unavailable or ambiguous",
-                "",
-            )
-        })?;
-        service.execute_here(owner, request).await
-    }
-}
-impl Joined {
-    async fn execute_here(&self, owner: Principal, request: Request) -> Result<Response, Problem> {
         if let Principal::Agent(session) = &owner
             && Self::is_deleted(&self.db, session).unwrap_or(true)
         {
             return Err(problem("operation", "not accepted: unknown session", ""));
         }
         let _submission = self.entering(&owner, &request)?;
-        let result = if let Request::Withdraw(q) = &request
+        let outcome = async {
+            if let Some(receipt) = self.prior(&owner, &request)? {
+                return Ok(receipt);
+            }
+            // No receipt, and no other copy under way: this refusal is final.
+            // A blocked ledger cannot say that, so it answers for itself.
+            if matches!(
+                request,
+                Request::Prompt(_) | Request::Create(_) | Request::Fork(_) | Request::Steer(_)
+            ) && (self.full)()
+                && !self.db.needs_review()
+            {
+                bail!(shelved::FULL);
+            }
+            let service = self
+                .select_account(&request)
+                .context("not accepted: account unavailable or ambiguous")?;
+            let result = service.execute_here(owner.clone(), &request).await;
+            // An internal writer or a simultaneous close can win during admission.
+            if result.is_err()
+                && request.key().is_some()
+                && let Some(receipt) = self.prior(&owner, &request)?
+            {
+                return Ok(receipt);
+            }
+            result
+        }
+        .await;
+        outcome.map_err(|err| Self::command_problem(&request, err))
+    }
+}
+impl Joined {
+    async fn execute_here(&self, owner: Principal, request: &Request) -> Result<Response> {
+        if let Request::Withdraw(q) = request
             && let Some(id) = q.prompt.strip_prefix("notice:")
         {
             match self.withdraw_owed(&owner, q, id) {
                 Ok(Some(receipt)) => Ok(receipt),
-                Ok(None) => self.accept(owner, &request).await,
+                Ok(None) => self.accept(owner, request).await,
                 Err(e) => Err(e),
             }
-        } else if let Request::ClearConversation(q) = &request {
+        } else if let Request::ClearConversation(q) = request {
             self.clear_conversation(&owner, q)
-        } else if let Request::SaveDraft(q) = &request {
-            self.save_draft(&owner, q, &request)
-        } else if let Request::DropDraft(q) = &request {
+        } else if let Request::SaveDraft(q) = request {
+            self.save_draft(&owner, q, request)
+        } else if let Request::DropDraft(q) = request {
             self.drop_draft(&owner, q)
-        } else if let Request::Pause(q) = &request {
+        } else if let Request::Pause(q) = request {
             self.pause(&owner, q).await
-        } else if let Request::Trash(q) = &request {
+        } else if let Request::Trash(q) = request {
             self.trash(&owner, q)
-        } else if let Request::Restore(q) = &request {
+        } else if let Request::Restore(q) = request {
             self.restore(&owner, q)
-        } else if let Request::RestoreShown(q) = &request {
+        } else if let Request::RestoreShown(q) = request {
             self.restore_shown(&owner, q)
-        } else if let Request::Mute(q) = &request {
+        } else if let Request::Mute(q) = request {
             self.mute(&owner, q)
-        } else if let Request::Fork(q) = &request {
+        } else if let Request::Fork(q) = request {
             self.fork(owner, q).await
-        } else if let Request::Hibernate(q) = &request {
+        } else if let Request::Hibernate(q) = request {
             self.hibernate(&owner, q)
-        } else if let Request::Info(q) = &request {
+        } else if let Request::Info(q) = request {
             self.info(&owner, q)
-        } else if let Request::Rename(q) = &request {
+        } else if let Request::Rename(q) = request {
             self.rename(&owner, q)
-        } else if let Request::SetOption(q) = &request {
+        } else if let Request::SetOption(q) = request {
             self.store_option(&owner, q)
-        } else if let Request::Steer(q) = &request {
+        } else if let Request::Steer(q) = request {
             self.steer(&owner, q)
-        } else if let Request::EndAnyway(q) = &request {
+        } else if let Request::EndAnyway(q) = request {
             self.end_anyway(&owner, q).await
-        } else if let Request::EndWorker(q) = &request {
+        } else if let Request::EndWorker(q) = request {
             self.end_worker(&owner, q)
-        } else if let Request::Dismiss(q) = &request {
+        } else if let Request::Dismiss(q) = request {
             self.dismiss(&owner, q)
-        } else if let Request::Reevaluate(q) = &request {
+        } else if let Request::Reevaluate(q) = request {
             self.reevaluate(&owner, q).await
         } else if request.key().is_some() {
-            self.accept(owner, &request).await
+            self.accept(owner, request).await
         } else {
-            self.read(&owner, &request)
+            self.read(&owner, request)
+        }
+    }
+    fn command_problem(request: &Request, err: anyhow::Error) -> Problem {
+        let reason = err.to_string();
+        let reason = reason
+            .strip_prefix("not accepted: ")
+            .unwrap_or(match reason.as_str() {
+                "person required"
+                | "worker not resolved"
+                | "no matching worker"
+                | "session held"
+                | "wrong held input"
+                | "unknown session"
+                | "operation closed"
+                | "operation conflict"
+                | "stale approval"
+                | "not running"
+                | "never accepted"
+                | "unknown attempt"
+                | "session already exists"
+                | "invalid session"
+                | "unavailable provider" => &reason,
+                _ => "unavailable, inspect history before acting",
+            });
+        let rule = if matches!(reason, "operation conflict" | "operation closed")
+            || request.key().is_none()
+        {
+            reason.to_owned()
+        } else if reason.starts_with("unavailable,") {
+            crate::http::note_failure(&err);
+            "outcome unknown, look up the same operation ID before acting".into()
+        } else {
+            format!("not accepted: {reason}")
         };
-        result.map_err(|err| {
-            let reason = err.to_string();
-            let reason = reason
-                .strip_prefix("not accepted: ")
-                .unwrap_or(match reason.as_str() {
-                    "person required"
-                    | "worker not resolved"
-                    | "no matching worker"
-                    | "session held"
-                    | "wrong held input"
-                    | "unknown session"
-                    | "operation conflict"
-                    | "stale approval"
-                    | "not running"
-                    | "never accepted"
-                    | "unknown attempt"
-                    | "session already exists"
-                    | "invalid session"
-                    | "unavailable provider" => &reason,
-                    _ => "unavailable, inspect history before acting",
-                });
-            let rule = if request.key().is_none() {
-                reason.to_owned()
-            } else if reason.starts_with("unavailable,") {
-                crate::http::note_failure(&err);
-                "outcome unknown, look up the same operation ID before acting".into()
-            } else {
-                format!("not accepted: {reason}")
-            };
-            problem("operation", &rule.chars().take(256).collect::<String>(), "")
-        })
+        problem("operation", &rule.chars().take(256).collect::<String>(), "")
     }
 }
 

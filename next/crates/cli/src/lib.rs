@@ -169,6 +169,7 @@ impl From<Action> for Request {
                 prompt,
             } => Self::Stop(Stop {
                 tag: StopTag::Stop,
+                turn_only: None,
                 operation,
                 session,
                 prompt,

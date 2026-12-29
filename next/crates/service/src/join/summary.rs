@@ -217,6 +217,25 @@ impl Joined {
         if row.trashed_ms.is_none() || !self.erases() {
             row.trash_content = None;
         }
+        // A lost prompt can leave a connected worker without a turn.
+        // This is presentation only. A late worker event remains authoritative.
+        if row.issue.is_none()
+            && cursor["phase"] == "uncertain"
+            && cursor["current"].is_string()
+            && let Some(id) = cursor["attempt_id"].as_str()
+            && matches!(
+                self.db.attempt(id)?,
+                Some((_, _, Some(a::Outcome::Unknown(_))))
+            )
+        {
+            row.issue = Some(InputIssue {
+                input_id: id.into(),
+                state: IssueState::Held,
+                reason: format!(
+                    "Prompt delivery unknown. Check the conversation and workspace. Do not resend. If no answer arrives, use the CLI end-worker for attempt {id}, wait for exit, then Resume."
+                ),
+            });
+        }
         row.queued = cursor["queue"].as_array().map_or(0, |q| q.len() as u64);
         row.activity = if cursor["stop_id"].is_string() || self.pending_end(session)?.is_some() {
             Activity::Stopping

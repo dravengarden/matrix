@@ -571,3 +571,40 @@ test("a stopped queue needs the person's exact choice", () => {
     expect<unknown>(s.cursor.queue).toEqual(action === "drop" ? [] : ["fresh"]);
   }
 });
+
+test("turn-only Stop waits for the exact end, then drains once in order", () => {
+  for (const held of [false, true]) {
+    const s = new Run();
+    s.running();
+    s.event(question, 1);
+    s.cmd(submit("q"));
+    s.cmd(submit("r"));
+    if (held) {
+      s.cmd(stop);
+      s.result(s.cursor.stop_id);
+    }
+    const halt = s.cmd({ ...stop, turn_only: true });
+    expect<unknown>(halt.effects.map(e => e.kind)).toEqual(["stop"]);
+    expect<unknown>(s.result(s.cursor.stop_id).effects).toHaveLength(0);
+    const old = { attempt_id: s.cursor.attempt_id };
+    expect<unknown>(s.event({ tag: "finished" }, 2, { attempt_id: "wrong" }).effects).toHaveLength(0);
+    expect<unknown>(s.cursor.current).toBe("p");
+    s.event({ tag: "finished" }, 2);
+    expect<unknown>(s.cursor.current).toBe(held ? undefined : "q");
+    expect<unknown>(s.cursor.queue).toEqual(held ? ["q", "r"] : ["r"]);
+    expect<unknown>(s.event({ tag: "finished" }, 2, old).effects).toHaveLength(0);
+  }
+});
+
+test("an uncertain turn cancellation and a worker exit never start the next prompt", () => {
+  const s = new Run();
+  s.running();
+  s.cmd(submit("later"));
+  s.cmd({ ...stop, turn_only: true });
+  const id = s.cursor.stop_id;
+  expect<unknown>(s.result(id, { tag: "unknown" }).effects).toHaveLength(0);
+  expect<unknown>(s.event({ tag: "exit" }, 1).effects).toHaveLength(0);
+  expect<unknown>(s.result(id).effects).toHaveLength(0);
+  expect<unknown>(s.cursor.queue).toEqual(["later"]);
+  expect(s.cursor.stopped).toBe(true);
+});

@@ -61,6 +61,7 @@ pub async fn initialize(cfg: &Config) -> Result<()> {
 }
 
 async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> Result<Router> {
+    let room = limits::Room::new(&cfg.ledger);
     let auth =
         signin::SignIn::open(cfg.signin.clone())?.with_origins(cfg.additional_origins.clone())?;
     let catalog = Arc::new(cfg.catalog().await?);
@@ -90,6 +91,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let pins = extension::Catalog::prepare(cfg, &db);
     let (service, peers, account) =
         storage::connect(push.clone(), cfg, db.clone(), catalog, stop.clone(), &pins)?;
+    let full = room.clone();
+    let service = service.with_storage(move || full.low());
     let notifications = if let Some(sender) = push {
         let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone());
         tokio::spawn(sender.run(stop.clone()));
@@ -124,8 +127,6 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         );
     }
     let extensions = extension::routes(cfg, peers.clone(), auth.clone(), db.clone(), pins)?;
-    let room = limits::Room::new(&cfg.ledger);
-    let watched = room.clone();
     let health = move || async move {
         let blocked = db.needs_review();
         let backup = db.last_backup_ms();
@@ -139,7 +140,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
             "machine_away_since_ms": peers.away(),
             "last_backup_ms": backup.ok().flatten()
         });
-        if watched.low() {
+        if room.low() {
             body["storage_low"] = true.into();
         }
         (status, Json(body))
@@ -150,7 +151,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     } else {
         Router::new()
     };
-    let api = http::router(limits::Roomy(service.clone(), room.clone()))
+    let mark = service.restore_mark()?;
+    let api = http::commands(service.clone())
         .merge(browsers)
         .merge(extensions)
         .merge(service.upload_routes())
@@ -183,23 +185,22 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(account.layer(axum::Extension(auth.clone())))
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
-    let router = access::protect(auth.clone(), api)
+    let router = access::protect(auth.clone(), http::marked(api, mark))
         .merge(browser_end)
         .merge(routes)
         .route("/healthz", get(health));
-    let router = room.guard(router);
     let app = requests(
         updates::mount(router, cfg, selection, stop)?,
         cfg_uploads,
         move |headers| hosts.accepts_host(headers),
     );
-    Ok(if cfg.link.is_some() {
-        transfers::limit(app, move |req| {
-            auth.identify(req.method(), req.headers()).ok()
-        })
+    let identify = move |req: &Request| auth.identify(req.method(), req.headers()).ok();
+    let app = if cfg.link.is_some() {
+        transfers::limit(app, identify.clone())
     } else {
         app
-    })
+    };
+    Ok(limits::Places::new().guard(app, move |req| identify(req).is_some()))
 }
 
 fn requests(
@@ -216,7 +217,7 @@ fn requests(
             let path = req.uri().path();
             let max = if uploads && path.starts_with("/v1/uploads/") {
                 crate::join::uploads::LIMIT
-            } else if uploads && (path.ends_with(crate::PATH) || path == "/v1/drafts/time") {
+            } else if path.ends_with(crate::PATH) || path == "/v1/drafts/time" {
                 crate::http::COMMAND_LIMIT
             } else if path == "/v1/drafts/library/mutations" {
                 16 * 1024 * 1024
@@ -259,8 +260,7 @@ pub async fn serve(cfg: Config) -> Result<()> {
     ensure!(cfg.witness.is_file(), "missing witness");
     let db = Journal::open(&cfg.ledger, &cfg.witness)?;
     let (shutdown, stop) = watch::channel(false);
-    let places = limits::Places::new();
-    let app = places.guard(application(&cfg, db.clone(), stop.clone()).await?);
+    let app = application(&cfg, db.clone(), stop.clone()).await?;
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut listener = tokio::net::TcpListener::bind(cfg.listen).await?;
     let mut request =
@@ -292,28 +292,14 @@ pub async fn serve(cfg: Config) -> Result<()> {
         }
     });
     println!("{}", listener.local_addr()?);
-    let away = Arc::new(tokio::sync::Semaphore::new(128));
+    let mut newest = limits::Newest::default();
     loop {
         let (tcp, _) = tokio::select! {
             biased;
             _=term.recv()=>break,
             accepted=axum::serve::Listener::accept(&mut listener)=>accepted,
         };
-        let Some(place) = places.take() else {
-            // Beyond that a connection only gets closed.
-            if let Ok(place) = away.clone().try_acquire_owned() {
-                tokio::spawn(async move {
-                    limits::turn_away(tcp).await;
-                    drop(place);
-                });
-            }
-            continue;
-        };
-        let serving = connection(tcp, app.clone(), shutdown.subscribe());
-        tokio::spawn(async move {
-            serving.await;
-            drop(place);
-        });
+        tokio::spawn(newest.serve(connection(tcp, app.clone(), shutdown.subscribe())));
     }
     drop(listener);
     drop(app);

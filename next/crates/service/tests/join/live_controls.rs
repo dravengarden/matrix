@@ -62,7 +62,10 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
         cmd["target"],
         json!({"owner":"owner","terminal_id":"t","worker_epoch":"w","assignment_generation":42})
     );
-    assert_eq!(post(&host, path, req.clone()).await?.0, 409);
+    assert_eq!(post(&host, path, req.clone()).await?.0, 202);
+    let mut changed = req.clone();
+    changed["position"] = json!(3);
+    assert_eq!(post(&host, path, changed).await?.0, 409);
     event(&mut ws, 3, report(json!([]))).await?;
     timeout(Duration::from_secs(3), async {
         while !post(&host, read, list.clone())
@@ -75,6 +78,15 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
         }
     })
     .await?;
+    assert_eq!(post(&host, path, req.clone()).await?.0, 202);
+    assert!(
+        timeout(
+            Duration::from_millis(300),
+            workers::next(&mut ws, "cancel_acp_terminal")
+        )
+        .await
+        .is_err()
+    );
     let mut stale = req;
     stale["operation"] = json!("stop-2");
     assert_eq!(post(&host, path, stale).await?.0, 409);
@@ -91,6 +103,15 @@ async fn side_question_only_on_advertised_worker() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn side_question_disconnect_is_unknown_after_restart() -> Result<()> {
     question(true).await
+}
+
+// Claude is refused by side_lane. Even the admitted Codex path must never
+// issue a second question for a repeated page operation.
+async fn no_second_question(ws: &mut Socket) -> Result<()> {
+    for frame in crate::websocket::waits::frames(ws, 350).await? {
+        assert_ne!(frame["command"], "btw_ask");
+    }
+    Ok(())
 }
 
 async fn question(disconnect: bool) -> Result<()> {
@@ -129,7 +150,8 @@ async fn question(disconnect: bool) -> Result<()> {
     assert!(status.1.contains("pending"), "{status:?}");
     let cmd = workers::next(&mut ws, "btw_ask").await?;
     assert_eq!(cmd["question"], "why?");
-    assert_ne!(post(&host, "/v1/side", q).await?.0, 202);
+    assert_ne!(post(&host, "/v1/side", q.clone()).await?.0, 202);
+    no_second_question(&mut ws).await?;
     if disconnect {
         drop(ws);
         host.stop().await?;
@@ -142,6 +164,8 @@ async fn question(disconnect: bool) -> Result<()> {
     workers::next(&mut ws, "btw_discard").await?;
     let status = post(&host, "/v1/side/read", query).await?;
     assert!(status.1.contains("because"), "{status:?}");
+    assert_ne!(post(&host, "/v1/side", q).await?.0, 202);
+    no_second_question(&mut ws).await?;
     let another = json!({"session":"n-a","operation":"side2","worker":"w","question":"again?"});
     assert_eq!(post(&host, "/v1/side", another).await?.0, 409);
     host.stop().await

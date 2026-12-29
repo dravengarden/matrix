@@ -18,6 +18,8 @@ alias CreateTag = "create";
 alias PromptTag = "prompt";
 alias StopTag = "stop";
 alias ApproveTag = "approve";
+alias CloseTag = "close";
+alias ClosedTag = "closed";
 alias LookupTag = "lookup";
 alias ListTag = "list";
 alias HistoryTag = "history";
@@ -62,11 +64,14 @@ alias DropDraftTag = "drop_draft";
 model DropDraft { tag: DropDraftTag; operation: Id; session: Id; draft: DraftMark; }
 alias DraftsTag = "drafts";
 model Drafts { tag: DraftsTag; session: Id; after?: PageCursor; expected?: Count; }
-model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; schedule?: DraftSchedule; }
+model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; schedule?: DraftSchedule; missed_in_trash?: CallFlag; }
 alias DraftRows = List<Draft, 32>;
 model DraftPage { tag: DraftsTag; session: Id; items: DraftRows; next?: PageCursor; }
-model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; }
+model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; turn_only?: CallFlag; }
 model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; answer?: AnswerInput; }
+model Close { tag: CloseTag; session: Id; operation: Id; }
+model Closed { tag: ClosedTag; session: Id; operation: Id; }
+union CloseResult { Closed, Accepted, Problem }
 model Lookup { tag: LookupTag; session: Id; operation: Id; }
 model ListSessions { tag: ListTag; after?: PageCursor; }
 model History { tag: HistoryTag; session: Id; after?: PageCursor; }

@@ -81,6 +81,7 @@ interface Known {
   savedEdits: Set<string>;
   notices: Map<string, T_Entry>;
   memoryNotice?: string;
+  missedDrafts?: string;
   record: T_RecordPage | undefined;
   drafts: Drafts;
   readonly saving: Map<string, DraftSave>;
@@ -231,6 +232,7 @@ export class Matrix {
   }>();
   readonly #posted = new Set<string>();
   /** Prompts whose fate is asked a second time, see `#settle`. */
+  readonly #progress: Map<string, { never: number; due: number }>;
   readonly #settling = new Set<string>();
   // Joined sessions keep tabs on the page. Seed the old capability flag
   // once, never replay an empty workspace on reconnect or refresh.
@@ -257,7 +259,9 @@ export class Matrix {
     settleMs = 10_000,
     busyMs = 300,
     review: ReviewState = new ReviewState(),
+    progress: Map<string, { never: number; due: number }> = new Map(),
   ) {
+    this.#progress = progress;
     this.settleMs = settleMs;
     this.busyMs = busyMs;
     this.review = review;
@@ -352,6 +356,14 @@ export class Matrix {
     }
   }
 
+  // Older Stop commands held the queue independently of Pause drain.
+  // Opening a session must never release that hold.
+  #stopHold(session: string): boolean {
+    const record = this.#sessions.get(session)?.record;
+    return this.#actions.queueControl && record?.summary.activity === "idle" &&
+      Boolean(record.stopped_queue?.prompts.length);
+  }
+
   loginOwner: () => unknown = () => undefined;
   #meta(summary: T_Summary): Json {
     if (this.#send) this.#review(summary, this.#send);
@@ -432,7 +444,7 @@ export class Matrix {
           }),
       created_at_ms: summary.created_ms,
       ...(summary.muted === true ? { next_muted: true } : {}),
-      ...(summary.paused === true ? { paused: true } : {}),
+      ...(summary.paused === true || this.#stopHold(summary.session) ? { paused: true } : {}),
       ...this.#trash.show(summary, title),
       status: status(summary),
       origin: "web",
@@ -645,9 +657,11 @@ export class Matrix {
     });
   }
   trashWaits(dataset: unknown): Promise<Response | undefined> {
+    if (!this.#deletes) return Promise.resolve(undefined);
     return waits(this.#service, dataset);
   }
   trashKeepFor(body: Json, dataset: unknown): Promise<Response | undefined> {
+    if (!this.#deletes) return Promise.resolve(undefined);
     return keepFor(this.#service, body, dataset);
   }
 
@@ -921,6 +935,17 @@ export class Matrix {
     return [{ type: "error", message: summary.memory_notice }];
   }
 
+  #draftNotice(known: Known): Json[] {
+    const missed = known.drafts.items.filter(item => item.missed_in_trash);
+    const ids = JSON.stringify(missed.map(item => item.id).sort());
+    if (known.missedDrafts === ids) return [];
+    known.missedDrafts = ids;
+    if (!missed.length) return [];
+    return [{ type: "error", message: missed.length === 1
+      ? "Scheduled draft not sent. Its time passed in Trash. Check Drafts."
+      : "Scheduled drafts not sent. Their times passed in Trash. Check Drafts." }];
+  }
+
   async bootstrap(session: string, signal?: AbortSignal): Promise<Json | undefined> {
     const generation = this.#generation;
     const start = performance.now();
@@ -957,6 +982,7 @@ export class Matrix {
           await this.#queue(history, [], true),
           { type: "session_updated", session: row },
           ...this.#memoryNotice(known, history.summary),
+          ...this.#draftNotice(known),
         ],
       };
       // The original page discards the HTTP result after 30 s. Deliver
@@ -1194,6 +1220,7 @@ export class Matrix {
       this.#send?.(await this.#queue(history, []));
       if (this.#opened.has(session)) {
         for (const message of this.#memoryNotice(known, summary)) this.#send?.(message);
+        for (const message of this.#draftNotice(known)) this.#send?.(message);
       }
     });
   }
@@ -1332,6 +1359,7 @@ export class Matrix {
         if (item === undefined) return this.#error(session, "Nothing is running.");
         await this.#act(session, {
           tag: "stop",
+          turn_only: true,
           operation: `c-${crypto.randomUUID()}`,
           session,
           prompt: item.prompt,
@@ -1342,7 +1370,9 @@ export class Matrix {
         const paused = message["paused"];
         if (!this.#actions.queueControl || typeof paused !== "boolean")
           return this.#error(session, "Queue control is unavailable.");
-        const { reason } = await this.edit(session, { kind: "pause", paused });
+        const { reason } = !paused && this.#stopHold(session)
+          ? await this.#resumeQueue(session)
+          : await this.edit(session, { kind: "pause", paused });
         if (reason !== undefined) this.#error(session, reason);
         return;
       }
@@ -1429,6 +1459,27 @@ export class Matrix {
     const response = await this.#folders.detach(session, body);
     if (response.ok) await this.changed(session).catch(() => undefined);
     return response;
+  }
+
+  // A final worker report may still be ahead of Resume. Only a definite
+  // pre-admission refusal permits another attempt, under the original ID.
+  async #resumeQueue(session: string): Promise<Changed> {
+    const generation = this.#generation;
+    const original = this.#known(session).record;
+    const operation = "c-" + crypto.randomUUID();
+    const resume = () => this.manage(session, { kind: "resume" }, operation);
+    let result = await resume();
+    for (let i = 0; i < 10 && result.state === "refused" && result.reason === BUSY; i++) {
+      await new Promise(resolve => setTimeout(resolve, this.busyMs));
+      if (generation !== this.#generation) break;
+      const current = await this.#history(session).catch(() => undefined);
+      if (!original || !current || generation !== this.#generation || !this.#stopHold(session) ||
+          current.summary.last !== original.summary.last ||
+          current.summary.worker?.attempt_id !== original.summary.worker?.attempt_id ||
+          JSON.stringify(current.stopped_queue) !== JSON.stringify(original.stopped_queue)) break;
+      result = await resume();
+    }
+    return result;
   }
 
   async manage(session: string, wish: Change, operation?: string): Promise<Changed> {
@@ -1636,7 +1687,7 @@ export class Matrix {
 
   waitForSelection?: (session: string, operation: string) => Promise<void> | undefined;
   navigation?: () => Promise<void> | undefined;
-  steerOnly?: (session: string, operation: string) => boolean;
+  steerOnly?: (session: string, operation: string, text: unknown) => boolean;
   canSubmit?: (session: string, operation?: string) => boolean;
 
   // The page replays a durable outbox in a burst. Keep prompt order separate
@@ -1706,7 +1757,7 @@ export class Matrix {
       return reject(WRONG_TARGET);
     // The original page can fall back to an ordinary prompt before even
     // posting a Steer, e.g. when the desktop rechecks a changed target.
-    if (!sent() && this.steerOnly?.(session, operation)) {
+    if (!sent() && this.steerOnly?.(session, operation, message["text"])) {
       const reason = "Not delivered to the selected turn. Choose Next turn to queue this message.";
       reject(reason);
       return this.#error(session, reason);
@@ -1767,11 +1818,20 @@ export class Matrix {
     const already = posted || sent();
     // The conversation may have changed while preparing attachments.
     if (!already && this.canSubmit?.(session, operation) === false) return reject(WRONG_TARGET);
-    if (!already) {
+    // What the service never accepted may be sent under the same ID, by a person.
+    const release = (): void => {
+      this.#posted.delete(key);
+      if (refs.length) return markPending(JSON.stringify(refs));
+      if (storage?.removeItem !== undefined) storage.removeItem(key);
+      else storage?.setItem(key, "");
+    };
+    const markPosted = (): void => {
+      this.#progress.delete(key);
       storage?.setItem(key, "1");
       this.#posted.add(key);
       this.#pending.delete(key);
-    }
+    };
+    if (!already) markPosted();
     const request = already
       ? { tag: "lookup", operation, session }
       : {
@@ -1787,17 +1847,15 @@ export class Matrix {
     // The service stored nothing and names the way: the same operation again.
     // A worker that just started reports for a moment.
     for (let i = 0; current() && !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
+      // A reload in this pause owns a definitely unposted operation.
+      // Never clear a newer tab's marker when the old timer wakes.
+      release();
       await new Promise((resolve) => setTimeout(resolve, this.busyMs));
-      if (!current() || this.canSubmit?.(session, operation) === false) break;
+      if (!current() || sent()) return;
+      if (this.canSubmit?.(session, operation) === false) return reject(WRONG_TARGET);
+      markPosted();
       answer = await this.#service.command(request);
     }
-    // What the service never accepted may be sent under the same ID, by a person.
-    const release = (): void => {
-      this.#posted.delete(key);
-      if (refs.length) return markPending(JSON.stringify(refs));
-      if (storage?.removeItem !== undefined) storage.removeItem(key);
-      else storage?.setItem(key, "");
-    };
     if (!already && answer.tag === "signed_out") {
       release();
       return reject("Sign in again. Your prompt was not sent.");
@@ -1817,6 +1875,8 @@ export class Matrix {
     const confirmed = already ? matches(response) :
       response?.tag === "accepted" && response.operation === operation && response.session === session;
     if (!confirmed) {
+      if (already && !(answer.tag === "refused" && answer.reason === "never accepted"))
+        this.#progress.delete(key);
       this.#error(session, "Delivery unconfirmed. Check the conversation first.");
       // The fork outbox owns its lookup across connections under a browser lock.
       if (confirmedReview) return;
@@ -1827,6 +1887,7 @@ export class Matrix {
       this.#settle(session, operation, key, back, matches, confirmPrompt).catch(() => undefined);
       return;
     }
+    this.#progress.delete(key);
     confirmedReview?.();
     return confirmPrompt;
   }
@@ -1840,10 +1901,21 @@ export class Matrix {
     return confirmed;
   }
 
+  async deletedFork(session: string): Promise<boolean> {
+    if (this.#deleted.has(session)) return true;
+    // Absence from a list or a failed read is not evidence of deletion.
+    return this.#deletes && (await gone(this.#service, [session])).some(row => row.session === session);
+  }
+
   reviewOutcome(
-    session: string, operation: string, text: string, checks: { never: number },
-  ): Promise<"confirmed" | "never" | "unknown"> {
-    return this.#lookupPrompt(session, operation, receipt => promptMatches(receipt, session, operation, text, []), checks);
+    session: string, operation: string, checks: { never: number },
+  ): Promise<"confirmed" | "never" | "unknown" | "deleted"> {
+    // A queued question can be edited. Its identity remains the original
+    // prompt operation in the same fork, even when the visible text changes.
+    return this.#lookupPrompt(session, operation, receipt =>
+      receipt.tag === "lookup_result" && receipt.operation === operation &&
+      receipt.record.summary.session === session &&
+      receipt.record.items.some(item => item.prompt === operation), checks);
   }
 
   /** A prompt that never reached the service goes back to its person. Only the
@@ -1860,7 +1932,12 @@ export class Matrix {
     if (this.#settling.has(key)) return;
     this.#settling.add(key);
     try {
-      const outcome = await this.#lookupPrompt(session, operation, matches);
+      // Retain both the deadline and the evidence across replacement
+      // watches in this document. A reload starts with no evidence.
+      const checks = this.#progress.get(key) ?? { never: 0, due: performance.now() + this.settleMs };
+      this.#progress.set(key, checks);
+      const outcome = await this.#lookupPrompt(session, operation, matches, undefined, checks);
+      if (outcome !== "unknown") this.#progress.delete(key);
       if (outcome === "confirmed") await confirmPrompt();
       if (outcome === "never") reject("Your message did not arrive. Nothing was sent.");
     } finally {
@@ -1870,20 +1947,26 @@ export class Matrix {
 
   async #lookupPrompt(
     session: string, operation: string, matches: (response: T_Response) => boolean, review?: { never: number },
-  ): Promise<"confirmed" | "never" | "unknown"> {
+    progress?: { never: number; due: number },
+  ): Promise<"confirmed" | "never" | "unknown" | "deleted"> {
     const generation = this.#generation;
-    const checks = review ?? { never: 0 };
+    const checks = review ?? progress ?? { never: 0 };
     while (checks.never < 2) {
-      await new Promise((resolve) => setTimeout(resolve, this.settleMs));
+      const wait = progress ? Math.max(0, progress.due - performance.now()) : this.settleMs;
+      await new Promise((resolve) => setTimeout(resolve, wait));
       if (generation !== this.#generation) return "unknown";
       const previous = checks.never;
       checks.never = 0; // A cut during lookup breaks consecutive evidence.
       const answer = await this.#service.command({ tag: "lookup", operation, session });
       if (generation !== this.#generation) return "unknown";
+      if (progress) progress.due = performance.now() + this.settleMs;
       if (answer.tag === "ok") {
         if (matches(answer.response)) return "confirmed";
         if (!review) return "unknown";
       }
+      // A fork can disappear while this watch stays open.
+      if (review && answer.tag !== "ok" && await this.deletedFork(session)) return "deleted";
+      if (generation !== this.#generation) return "unknown";
       if (answer.tag === "refused" && answer.reason === "never accepted") checks.never = previous + 1;
     }
     return "never";

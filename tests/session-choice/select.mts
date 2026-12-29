@@ -41,6 +41,7 @@ const checks: Json[] = [];
 let requests: string[] = [];
 let held = 0;
 // Release the list only after the attempted press, even on a slow browser.
+let createArrival: PromiseWithResolvers<void> | undefined;
 let createAnswer: PromiseWithResolvers<void> | undefined;
 let listGate: PromiseWithResolvers<void> | undefined;
 let projectsGate: PromiseWithResolvers<void> | undefined;
@@ -416,6 +417,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (unreachable) return void reply.destroy();
   if (hanging && path.startsWith("/v1/")) return;
   requests.push(path);
+  if (path === "/v1/delivery-policy" && offers.has("lostPolicy")) return json({}, 503);
   if (path.startsWith("/v1/")) await pause(slow?.() ?? 0);
   if (path === "/auth/sign-in") {
     // The issuer has its own address, like the real one.
@@ -584,6 +586,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("activity") ? { activity: true } : {}),
       ...(offers.has("message_pins") ? { message_pins: true } : {}),
       ...(offers.has("pending") ? { queue_control: true } : {}),
+      ...(offers.has("lostPolicy") ? { delivery_policy: true } : {}),
       ...(offers.has("liveTurn") ? { send_first: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
@@ -596,6 +599,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("uploads") ? { uploads: true } : {}),
       ...(offers.has("drafts") ? { drafts: true } : {}),
     });
+  if (path.startsWith("/v1/uploads/") && offers.has("uploads")) {
+    assert.equal(body, "sample text");
+    return json({ digest: path.split("/").at(-1), bytes: Buffer.byteLength(body), media: "text/plain" });
+  }
   if (path === "/v1/watch") {
     reply.writeHead(200, { "content-type": "application/x-ndjson" }).write(JSON.stringify(later()) + "\n");
     pages.add(reply);
@@ -633,6 +640,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity)));
   if (path === "/v1/trash") {
     commands.push(asked);
+    if (createArrival && asked["tag"] === "create") await createArrival.promise;
+    if (createArrival && asked["tag"] === "lookup" && !sessions.has(String(asked["session"])))
+      return json({tag:"error",field:"operation",rule:"never accepted",value:""},409);
     if (!offers.has("delete_permanently") && !offers.has("empty_trash")) return json({}, 404);
     const gone: string[] = [];
     const stays: Json[] = [];
@@ -808,6 +818,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       return void reply.destroy();
     }
     commands.push(asked);
+    if (createArrival && asked["tag"] === "create") await createArrival.promise;
+    if (createArrival && asked["tag"] === "lookup" && !sessions.has(String(asked["session"])))
+      return json({tag:"error",field:"operation",rule:"never accepted",value:""},409);
     if (forkCut && asked["tag"] === "prompt") {
       if (forkCut === "after") await command(asked);
       if (forkCut === "unknown") return json({tag:"error",field:"operation",
@@ -1021,8 +1034,9 @@ async function openWorkSession(context: BrowserContext, url: string, offered: re
   return page;
 }
 
-async function selection(context: BrowserContext, url: string, phone: boolean) {
-  const page = await openWorkSession(context, url, ["reviews", "repository", "tree", "changes", "fork", "drafts"]);
+async function selection(context: BrowserContext, url: string, phone: boolean, deletion = false) {
+  const page = await openWorkSession(context, url, ["reviews", "repository", "tree", "changes", "fork", "drafts",
+    ...(deletion ? ["trash", "delete_permanently"] : [])]);
   const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
   await button(phone ? "Open code" : /^New work tab/).click();
   if (phone) await button("Git changes").click();
@@ -1037,8 +1051,8 @@ async function selection(context: BrowserContext, url: string, phone: boolean) {
 }
 
 async function reviewPost(context: BrowserContext, url: string, phone: boolean,
-  cut: NonNullable<typeof forkCut>, reload: boolean) {
-  const page = await selection(context, url, phone);
+  cut: NonNullable<typeof forkCut>, reload: boolean, changed?: "edited" | "deleted") {
+  const page = await selection(context, url, phone, changed === "deleted");
   forkCut = cut;
   // Keep the replacement watch healthy through both spaced lookups,
   // as for ordinary Send. Only the POST connection is cut.
@@ -1056,9 +1070,23 @@ async function reviewPost(context: BrowserContext, url: string, phone: boolean,
     const kept = () => page.evaluate(text => Object.keys(localStorage).some(key =>
       key.startsWith("matrix.fork-question.") && JSON.parse(localStorage.getItem(key) ?? "null")?.text === text
     ), question["text"]);
+    if (changed === "deleted") {
+      sessions.delete(id);
+      erased.add(id);
+    } else if (changed === "edited") {
+      sessions.set(id, [{ operation: String(question["operation"]), text: "edited after acceptance" }]);
+    }
     await until("line back", () => !unreachable);
     if (reload) await page.reload();
     await pause(1200);
+    if (changed) {
+      await until("retired fork question", async () => !await kept(), 25000);
+      if (changed === "edited") assert(checks().length > 0);
+      else assert(commands.some(q => q["tag"] === "gone" && Array.isArray(q["sessions"]) && q["sessions"].includes(id)));
+      assert.equal(prompts().length, 1);
+      assert(!commands.some(q => q["tag"] === "save_draft"));
+      return;
+    }
     assert.equal(await kept(), true, "the POST mark is not a receipt");
     assert.deepEqual(draftTexts(id), []);
     if (cut !== "after") {
@@ -1204,6 +1232,110 @@ async function commandOutcome(
   for (const r of reads) assert.equal(r["operation"],writes[0]?.["operation"]);
   assert.equal(sessions.get("n-second")?.length,fault === "after" ? 1 : 0);
   if (results) await page.screenshot({path: join(results, fault + (phone ? "-phone" : "-desktop") + ".png")});
+}
+
+async function refusedSteer(context: BrowserContext, url: string, phone: boolean, how: "click" | "key" | "silent") {
+  const silent = how === "silent";
+  start(silent ? ["liveTurn", "lostPolicy"] : ["liveTurn"]);
+  const id = "n-first";
+  const text = "only for this turn";
+  running = id;
+  const page = context.pages()[0] ?? await context.newPage();
+  await page.goto(url + "?session=" + id);
+  await destination(page, phone, id);
+  await type(page, phone, text);
+  await sendControl(page, phone).click();
+  const choice = page.locator('[data-delivery-picker] [data-delivery-command=steer]');
+  await choice.waitFor();
+  if (silent) {
+    await until("failed options read", () => requests.includes("/v1/delivery-policy"));
+    assert(await page.evaluate(() => navigator.onLine));
+    await choice.click();
+  } else {
+    await page.locator('[data-delivery-picker][aria-busy=false]').waitFor();
+  }
+  unreachable = true;
+  let notice = false;
+  let beforeReload = "";
+  try {
+    for (const line of lines) line.destroy();
+    if (!silent) {
+      await context.setOffline(true);
+      await pause(1200);
+      if (how === "key") {
+        await choice.focus();
+        await choice.dispatchEvent("keydown", { key: phone ? "Enter" : "д", code: phone ? "NumpadEnter" : "KeyL", bubbles: true, cancelable: true });
+      } else await choice.click();
+    }
+    await pause(2400);
+    notice = await page.getByText(/Not delivered to the selected turn|Check the open conversation/i).first().isVisible();
+    beforeReload = await read(page, phone);
+    if (silent) {
+      assert(await page.evaluate(() => navigator.onLine));
+      await context.setOffline(true);
+    }
+    titles.set(id, "Second turn");
+    await page.reload();
+    await pause(1500);
+  } finally {
+    unreachable = false;
+    await context.setOffline(false);
+  }
+  await destination(page, phone, id, "Second turn");
+  await pause(2500);
+  assert.deepEqual(commands.filter(q => q["tag"] === "prompt" || q["tag"] === "steer"), []);
+  assert.equal(await read(page, phone), text);
+  assert.equal(beforeReload, text);
+  assert(notice, "missing Steer refusal");
+}
+
+async function lateCreate(context: BrowserContext, url: string, phone: boolean, reload: boolean) {
+  const first = await opened(context, url, phone, ["rename"]);
+  const form = await creation(first, phone);
+  const title = "Slow creation";
+  await form.getByRole("textbox", { name: "Title", exact: true }).fill(title);
+  const creates = () => commands.filter(row => row["tag"] === "create");
+  createArrival = Promise.withResolvers<void>();
+  createAnswer = Promise.withResolvers<void>();
+  try {
+    await form.getByRole("button", { name: START }).click();
+    if (reload) await first.reload();
+    await until("in flight", () => creates().length === 1);
+    const page = reload ? first : await context.newPage();
+    if (!reload) await page.goto(url);
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await page.getByRole("button", { name: /new session|create/i }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Create" });
+    await dialog.getByRole("button", { name: "Check creation" }).click();
+    const request = creates()[0];
+    assert(request);
+    const { session, operation } = request;
+    const reads = () => commands.filter(row => row["tag"] === "lookup" && row["operation"] === operation);
+    await until("lookup ahead of Create", () => reads().length >= 1);
+    const firstRead = performance.now();
+    if (!reload) {
+      await until("still checking after ten seconds", () => reads().length >= 2 && performance.now() - firstRead >= 9500);
+      assert(performance.now() - firstRead >= 9500);
+    }
+    await pause(800);
+    assert(!sessions.has(String(session)));
+    assert(!(await dialog.innerText()).includes("No creation was found"), "premature final refusal");
+    createArrival.resolve();
+    await dialog.getByText("Creation completed. Open " + String(session) + " in Sessions.", { exact: true }).waitFor({ timeout: 25000 });
+    assert.equal(titles.get(String(session)), title);
+    assert(performance.now() - firstRead >= (reload ? 9500 : 19500));
+    // The other tab can also look up the operation. Only Create must be unique.
+    if (reload) assert.equal(reads().length, 2);
+    else assert(reads().length >= 3);
+    assert(reads().every(row => row["session"] === session));
+    assert.equal(creates().length, 1);
+  } finally {
+    createArrival.resolve();
+    createArrival = undefined;
+    createAnswer.resolve();
+    createAnswer = undefined;
+  }
 }
 
 async function reloadCreate(context: BrowserContext, url: string, phone: boolean, immediate: boolean) {
@@ -1442,7 +1574,7 @@ const cases: Readonly<
     await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
     const item = async (name: RegExp) =>
       (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name });
-    await (await item(/^Rename/)).click();
+    await clickRename(await item(/^Rename/));
     await renamed(page, "Title n-second", "Second session");
     await (await item(/^Hibernate/)).click();
     await until("hibernate", () => asleep.has("n-second"));
@@ -1915,6 +2047,31 @@ const cases: Readonly<
     const ids = created[0]?.["sources"];
     assert(Array.isArray(ids) && ids.length === 1 && sessions.has(ids[0]));
   },
+  async createAlreadyOpen(context, url, phone) {
+    const first = await opened(context, url, phone, ["rename"]);
+    const form = await creation(first, phone);
+    const second = await context.newPage();
+    await second.goto(url);
+    await second.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    const other = await creation(second, phone);
+    createArrival = Promise.withResolvers<void>();
+    try {
+      await form.getByRole("button", { name: START }).click();
+      const creates = () => commands.filter(row => row["tag"] === "create");
+      await until("first on wire", () => creates().length === 1);
+      await other.getByRole("button", { name: START }).click();
+      await until("second submission or refusal", async () =>
+        creates().length > 1 || await other.getByText(/Another creation is unconfirmed/).isVisible());
+      assert.equal(creates().length, 1);
+      createArrival.resolve();
+      await until("created once", () => sessions.has(String(creates()[0]?.["session"])));
+    } finally {
+      createArrival.resolve();
+      createArrival = undefined;
+    }
+  },
+  createLateReload: (context, url, phone) => lateCreate(context, url, phone, true),
+  createLateTab: (context, url, phone) => lateCreate(context, url, phone, false),
   createImmediate: (context, url, phone) => reloadCreate(context, url, phone, true),
   createReload: (context, url, phone) => reloadCreate(context, url, phone, false),
   async create(context, url, phone) {
@@ -2057,6 +2214,183 @@ const cases: Readonly<
     assert.equal(await read(page, phone), text);
     await said(page, phone, text);
     assert.deepEqual(prompts().map(row => row["session"]), [id]);
+  },
+  async forkReconnect(context, url, phone) {
+    const page = await selection(context, url, phone);
+    // Hold the page's read of the successful fork answer across a line replacement.
+    await page.evaluate(() => {
+      const original = window.fetch;
+      window.fetch = async (...args) => {
+        const response = await original(...args);
+        const request = args[0];
+        if (response.ok && String(request instanceof Request ? request.url : request).endsWith("/fork")) {
+          const text = response.text.bind(response);
+          response.text = async () => {
+            const answer = await text();
+            await new Promise<void>(resolve => window.addEventListener("release-answer", () => resolve(), {once:true}));
+            return answer;
+          };
+          Reflect.set(window, "forkAnswered", true);
+        }
+        return response;
+      };
+    });
+    await page.locator(phone ? "[data-review-explain]" : "[data-review-delegate]").filter({visible:true}).first().click();
+    await page.waitForFunction(() => "forkAnswered" in window, undefined, {timeout:6000});
+    assert.equal(copies.size, 1);
+    const id = String([...copies.keys()][0]);
+    commands = [];
+    for (const watcher of pages) watcher.end();
+    await until("replacement line", () => pages.size > 0 && commands.some(c => c["tag"] === "list"));
+    await page.waitForFunction(() => Reflect.get(window, "matrixNewAccess") === "ready");
+    await page.evaluate(() => window.dispatchEvent(new Event("release-answer")));
+    await until("question in the fork's drafts", () => draftTexts(id).length === 1, 9000);
+    await page.getByText(/saved to .*drafts/i).filter({visible:true}).first().waitFor({timeout:10000});
+    assert.deepEqual(prompts(), []);
+    assert.deepEqual(draftTexts("n-second"), []);
+    assert.equal(draftTexts(id).length, 1);
+    assert.match(draftTexts(id)[0]!, phone ? /Explain this code/ : /review\.start/);
+    assert.match(draftTexts(id)[0]!, /src\/main\.rs/);
+  },
+  async offlineForms(context, url, phone) {
+    const page = await opened(context, url, phone, ["uploads"]);
+    const other = await open(page);
+    const id = other === "n-first" ? "n-second" : "n-first";
+    await page.goto(url + "?session=" + id);
+    await destination(page, phone, id);
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    await context.setOffline(true);
+    await page.waitForFunction(() => !navigator.onLine);
+    await pause(1200);
+    const texts = ["hello ", "first line\nsecond line", "/matrix:perf check this", ""];
+    for (const text of texts) {
+      if (text) await type(page, phone, text);
+      else {
+        const [picker] = await Promise.all([page.waitForEvent("filechooser"),
+          page.getByRole("button", {name:/attach image or file/i}).first().click()]);
+        await picker.setFiles({name:"sample.txt",mimeType:"text/plain",buffer:Buffer.from("sample text")});
+        await pause(900);
+      }
+      if (phone) {
+        await page.getByRole("button", { name: /^(send|choose delivery|enqueue message)$/i }).first().click();
+        await pause(900);
+        const next = page.locator("[data-delivery-command=next]").filter({visible:true}).first();
+        if (await next.isVisible()) await next.click();
+      } else await send(page, phone, 5000);
+      if (text) await until("composer clear", async () => !(await read(page, phone))?.includes(text.split(" ")[0]!));
+      await pause(500);
+    }
+    if (phone) {
+      await page.getByRole("button", {name:/^Open sessions$/}).click();
+      await page.getByText("Title " + other, {exact:true}).filter({visible:true}).first().click();
+    } else await rowOf(page, other).click();
+    await page.getByText(history(other)).filter({visible:true}).first().waitFor();
+    unreachable = false;
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await until("all forms delivered", () => prompts().length >= 4);
+    await pause(700);
+    assert.deepEqual(prompts().map(p => p["session"]), Array(4).fill(id));
+    assert.equal(new Set(prompts().map(p => p["operation"])).size, 4);
+    assert.deepEqual(prompts().slice(0,2).map(p => p["text"]), ["hello",texts[1]]);
+    assert.match(String(prompts()[2]?.["text"]), /^Use Matrix MCP skill "perf".*\n\ncheck this$/);
+    assert.match(JSON.stringify(prompts()[3]?.["content"]), /sample\.txt/);
+  },
+  async interruptedSteer(context, url, phone) {
+    start(["liveTurn"]);
+    const id = "n-first";
+    running = id;
+    const page = context.pages()[0] ?? await context.newPage();
+    // Hold the actual adapter socket for commands that bypass the composer.
+    // The service fixture has no Provider manifest to offer Compact.
+    await page.addInitScript(() => {
+      let socket = window.WebSocket;
+      Object.defineProperty(window, "WebSocket", {
+        get: () => socket,
+        set: (line: typeof WebSocket) => {
+          socket = new Proxy(line, { construct(target, args) {
+            const ws = Reflect.construct(target, args) as WebSocket;
+            Reflect.set(window, "sessionLine", ws);
+            return ws;
+          } });
+        },
+      });
+    });
+    await page.goto(url + "?session=" + id);
+    await destination(page, phone, id);
+    await type(page, phone, "steer text");
+    await sendControl(page, phone).click();
+    const choice = page.locator('[data-delivery-picker][aria-busy=false] [data-delivery-command=steer]');
+    await settledControl(choice);
+    // The gesture reaches the destination guard, but the page stops before
+    // invoking its delivery request. No POST can clear the guard.
+    await choice.evaluate(item => item.addEventListener("click", event => {
+      event.preventDefault();
+      event.stopPropagation();
+    }, {once:true}));
+    await choice.click();
+    await page.keyboard.press("Escape");
+    running = undefined;
+    for (const watcher of pages) watcher.write(JSON.stringify({session:id}) + "\n");
+    await pause(800);
+    assert.deepEqual(commands.filter(row => row["tag"] === "steer" || row["tag"] === "prompt"), []);
+    const submit = (text: string) => page.evaluate(({session_id, text}) => {
+      const socket = Reflect.get(window, "sessionLine") as WebSocket;
+      socket.send(JSON.stringify({type:"submit", session_id, text,
+        content:[], cmid:"c-" + crypto.randomUUID()}));
+    }, {session_id:id, text});
+    const actions = ["/compact", "/status",
+      "The previous response was cut off by a transport error, not by me. " +
+      "Pick up where it stopped: do not redo work that already completed, and " +
+      "before re-running any command with side effects, check whether it already took effect."];
+    for (const [index, text] of actions.entries()) {
+      await submit(text);
+      await until("session action after canceled Steer", () => prompts().length > index, 4500);
+    }
+    // A late ordinary fallback from the very same choice must still fail.
+    await submit("steer text");
+    await page.getByText(/Not delivered to the selected turn/i).first().waitFor({timeout:4500});
+    assert.deepEqual(prompts().map(p => [p["session"],p["text"]]), actions.map(text => [id,text]));
+    assert.equal(commands.filter(row => row["tag"] === "steer").length, 0);
+  },
+  async longCreateTitle(context, url, phone) {
+    const page = await opened(context, url, phone, ["rename"]);
+    const form = await creation(page, phone);
+    const title = form.getByRole("textbox", { name: "Title", exact: true });
+    await title.fill("x".repeat(161));
+    commands = [];
+    await form.getByRole("button", { name: START }).click();
+    await form.getByText(/session title of at most 160/i).waitFor();
+    assert.equal(await title.inputValue(), "x".repeat(161));
+    assert(!commands.some(row => row["tag"] === "create"));
+    await title.fill("x".repeat(160));
+    await form.getByRole("button", { name: START }).click();
+    await until("corrected title", () => commands.some(row => row["tag"] === "create"));
+    assert.deepEqual(commands.filter(row => row["tag"] === "create").map(row => row["title"]), ["x".repeat(160)]);
+  },
+  offlineSteerReload: (context, url, phone) => refusedSteer(context, url, phone, "click"),
+  offlineSteerKey: (context, url, phone) => refusedSteer(context, url, phone, "key"),
+  silentSteer: (context, url, phone) => refusedSteer(context, url, phone, "silent"),
+  async offlineSteerOpenWatch(context, url, phone) {
+    start(["liveTurn"]);
+    const id = "n-first";
+    running = id;
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=" + id);
+    await destination(page, phone, id);
+    const text = "keep this steer";
+    await type(page, phone, text);
+    await sendControl(page, phone).click();
+    const choice = page.locator('[data-delivery-picker][aria-busy=false] [data-delivery-command=steer]');
+    await choice.waitFor();
+    // The browser knows it is offline before the open watch reports a cut.
+    await page.evaluate(() => Object.defineProperty(navigator, "onLine", { value: false }));
+    await choice.click();
+    await pause(2300);
+    assert.deepEqual(commands.filter(q => q["tag"] === "prompt" || q["tag"] === "steer"), []);
+    assert.equal(await read(page, phone), text);
+    await page.getByText(/Not delivered to the selected turn/i).first().waitFor({ timeout: 3000 });
   },
   async staleSteer(context, url, phone) {
     start(["liveTurn"]);
@@ -3086,8 +3420,9 @@ const cases: Readonly<
     assert(!commands.some(q => q["tag"] === "rename"));
     page = await opened(context, url, phone, ["rename"]);
     menu = await rowMenu(page, phone, "n-second");
+    if (!phone) assert.equal(await menu.getAttribute("aria-label"), "Title n-second actions");
     commands = [];
-    await menu.getByRole("menuitem", { name: /^Rename/ }).click();
+    await clickRename(menu.getByRole("menuitem", { name: /^Rename/ }));
     await renamed(page, "Title n-second", "From the menu");
     if (phone) return;
     const row = rowOf(page, "n-second");
@@ -3098,7 +3433,7 @@ const cases: Readonly<
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     // The tab of the open session.
     await page.getByRole("tab").filter({ hasText: "From a key" }).click({ button: "right" });
-    await page.getByRole("menuitem", { name: /^Rename/ }).click();
+    await clickRename(page.getByRole("menuitem", { name: /^Rename/ }));
     await renamed(page, "From a key", "From its tab");
   },
   // A file of the session by name. Whatever the Machine does, a prompt goes out.
@@ -3279,6 +3614,8 @@ const cases: Readonly<
     if (!phone) await clear().waitFor();
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
   },
+  reviewPostEdited: (c, u, p) => reviewPost(c, u, p, "after", true, "edited"),
+  reviewPostDeleted: (c, u, p) => reviewPost(c, u, p, "after", true, "deleted"),
   reviewPostBefore: (c, u, p) => reviewPost(c, u, p, "before", false),
   reviewPostBeforeReload: (c, u, p) => reviewPost(c, u, p, "before", true),
   reviewPostAfter: (c, u, p) => reviewPost(c, u, p, "after", false),
@@ -4504,6 +4841,11 @@ async function heldMenu(item: Locator): Promise<void> {
   assert(await item.isVisible());
 }
 
+async function clickRename(item: Locator): Promise<void> {
+  await settledControl(item);
+  await item.click();
+}
+
 async function renamed(page: Page, before: string, after: string): Promise<void> {
   const field = page.locator("[data-rename-input], input[aria-label*=ename]").filter({ visible: true }).first();
   await field.waitFor();
@@ -4514,6 +4856,10 @@ async function renamed(page: Page, before: string, after: string): Promise<void>
   await until("rename", () => commands.slice(count).some((row) => row["tag"] === "rename" && row["title"] === after));
   await field.waitFor({ state: "detached" });
   await page.getByText(after).filter({ visible: true }).first().waitFor();
+  // The optimistic title precedes acknowledgement. Until then the page
+  // refuses a second edit of this session, including the R shortcut.
+  await page.locator("[data-rename-pending]").waitFor({ state: "detached" });
+  assert.equal(titles.get("n-second"), after);
   assert.equal(commands.filter((row) => row["title"] === after).length, 1);
 }
 /** The conversation that is open now. */

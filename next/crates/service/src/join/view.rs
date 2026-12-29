@@ -289,9 +289,9 @@ impl Joined {
             Status::Recorded(attempt, Outcome::Unknown(_)) => {
                 Visible::Unknown(unknown(session, &attempt.attempt_id))
             }
-            Status::Recorded(_, Outcome::NotWritten(n)) => Visible::Kept(Kept {
+            Status::Recorded(attempt, Outcome::NotWritten(n)) => Visible::Kept(Kept {
                 tag: KeptTag::Kept,
-                reason: if n.proof == machine::UNDELIVERED {
+                reason: if n.proof == machine::UNDELIVERED || n.proof == attempt.attempt_id {
                     "The worker did not send this prompt. You can decide whether to send it again."
                         .into()
                 } else {
@@ -721,19 +721,6 @@ impl Joined {
             next,
         }))
     }
-    /// Whether this operation left a receipt here. Its outcome can still be open.
-    pub(crate) fn taken(&self, session: &str, operation: &str) -> Result<bool> {
-        let Some(reg) = self.find_registration(session)? else {
-            return Ok(false);
-        };
-        Ok(operation == reg.creation
-            || self.review_exists(session, operation)?
-            || self.db.item(&key(session), &command(operation))?.is_some()
-            || self
-                .db
-                .attempt(operation)?
-                .is_some_and(|(_, a, _)| a.session == session))
-    }
 
     pub(super) fn read(&self, owner: &Principal, r: &Request) -> Result<Response> {
         let session = match r {
@@ -782,7 +769,14 @@ impl Joined {
                 if let Some(prompt) = self.steer_prompt(session, &q.operation)? {
                     target = command(&prompt);
                 }
-                if !self.taken(session, &q.operation)? {
+                let known = q.operation == reg.creation
+                    || self.review_exists(session, &q.operation)?
+                    || receipt.is_some()
+                    || self
+                        .db
+                        .attempt(&q.operation)?
+                        .is_some_and(|(_, a, _)| a.session == *session);
+                if !known {
                     ensure!(!self.db.needs_review(), "review required");
                     bail!("never accepted");
                 }

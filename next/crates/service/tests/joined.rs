@@ -729,3 +729,5 @@ mod replacement;
 
 #[path = "join/command_outcomes.rs"]
 mod command_outcomes;
+#[path = "join/delivery_probe.rs"]
+mod delivery_probe;

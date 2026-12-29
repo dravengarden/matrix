@@ -34,9 +34,14 @@ export class ReviewSubmit {
         if (!record(raw)) return;
         const { session, operation, text } = raw;
         if (typeof session !== "string" || typeof operation !== "string" || typeof text !== "string") return;
+        const finish = () => {
+          this.#checks.delete(key);
+          localStorage.removeItem(key);
+          localStorage.removeItem(submitKey(session, operation));
+        };
         const posted = () => localStorage.getItem(submitKey(session, operation)) === "1";
         if (!posted() && current() && await submit?.()) {
-          localStorage.removeItem(key);
+          finish();
           return;
         }
         const matrix = current();
@@ -46,15 +51,17 @@ export class ReviewSubmit {
         if (posted()) {
           const checks = this.#checks.get(key) ?? { never: 0 };
           this.#checks.set(key, checks);
-          const outcome = await matrix.reviewOutcome(session, operation, text, checks);
+          const outcome = await matrix.reviewOutcome(session, operation, checks);
           if (outcome === "unknown") return;
           this.#checks.delete(key);
-          if (outcome === "confirmed") {
-            localStorage.removeItem(key);
+          if (outcome === "confirmed" || outcome === "deleted") {
+            finish();
             return;
           }
           if (current() !== matrix) return;
         }
+        if (await matrix.deletedFork(session)) return finish();
+        if (current() !== matrix) return;
         const saved = await matrix.keepReview(session, "draft-" + operation, text);
         // The original page has one global toast. Its startup messages
         // can replace a recovery notice before the first visible paint.
@@ -64,7 +71,7 @@ export class ReviewSubmit {
         if (current() !== matrix) return;
         if (saved) {
           this.#page.tell("Not sent. Saved to the fork’s Drafts.");
-          localStorage.removeItem(key);
+          finish();
         } else {
           this.#page.tell("Not sent. The fork question stays on this device until Drafts is available.");
         }

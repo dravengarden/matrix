@@ -512,3 +512,114 @@ async fn editing_lease_release_never_releases_stop() -> Result<()> {
     );
     l.host.stop().await
 }
+
+/// The installed client sends headerless commands. The next client also
+/// fences its requests across restores, even with the same valid cookie.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn dp_socket_cuts_close_and_restart() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let stale = format!("{headers}Matrix-Ledger: previous\r\n");
+    let (status, body) = l
+        .host
+        .request(service::PATH, Some(&more("before").to_string()), &stale)
+        .await?;
+    ensure!(
+        status == 409 && body.contains("restored, check first"),
+        "{status} {body}"
+    );
+    let mut seed = 14851_u64;
+    let mut draw = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        seed >> 32
+    };
+    let mut expected = std::collections::BTreeSet::new();
+    for round in 0..3 {
+        let mut requests = tokio::task::JoinSet::new();
+        for n in 0..5 {
+            let op = format!("cut{round}-{n}");
+            for copy in 0..4 {
+                let body = if copy == 0 && n != 0 || n == 1 {
+                    json!({"tag":"close","session":"n-a","operation":op})
+                } else {
+                    more(&op)
+                }
+                .to_string();
+                let delay = draw() % 30;
+                let cut = draw() % 3;
+                let packet = format!(
+                    "POST {} HTTP/1.1\r\nHost: {NAME}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    service::PATH,
+                    body.len()
+                );
+                let addr = l.host.addr;
+                requests.spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    let mut stream = TcpStream::connect(addr).await?;
+                    if cut == 0 && copy > 1 {
+                        stream
+                            .write_all(&packet.as_bytes()[..packet.len() - 1])
+                            .await?;
+                    } else {
+                        stream.write_all(packet.as_bytes()).await?;
+                        // Keep both controls connected through commit. A competing
+                        // 409 alone cannot prove the disconnected writer committed.
+                        if n < 2 || cut == 1 || copy == 0 {
+                            let mut response = String::new();
+                            timeout(Duration::from_secs(5), stream.read_to_string(&mut response))
+                                .await??;
+                            ensure!(
+                                response.starts_with("HTTP/1.1 200")
+                                    || response.starts_with("HTTP/1.1 409"),
+                                "{response}"
+                            );
+                            ensure!(response.to_ascii_lowercase().contains("matrix-ledger:"));
+                            if response.starts_with("HTTP/1.1 200") {
+                                let (_, payload) =
+                                    response.split_once("\r\n\r\n").context("body")?;
+                                let receipt: Value = serde_json::from_str(payload)?;
+                                ensure!(receipt["operation"] == format!("cut{round}-{n}"));
+                                return anyhow::Ok(Some((n, receipt)));
+                            }
+                        }
+                    }
+                    anyhow::Ok(None)
+                });
+            }
+        }
+        let mut confirmed = Vec::new();
+        while let Some(result) = requests.join_next().await {
+            confirmed.extend(result??);
+        }
+        for control in 0..2 {
+            ensure!(confirmed.iter().any(|(n, _)| *n == control));
+        }
+        kill_host(&mut l, true, 3).await?;
+        for n in 0..5 {
+            let op = format!("cut{round}-{n}");
+            let seal = json!({"tag":"close","session":"n-a","operation":op});
+            let outcome = api(&l.host, &seal).await?;
+            ensure!(api(&l.host, &seal).await? == outcome);
+            for (_, receipt) in confirmed.iter().filter(|(key, _)| *key == n) {
+                ensure!(receipt["tag"] == outcome["tag"], "{receipt} -> {outcome}");
+            }
+            if outcome["tag"] == "closed" {
+                ensure!(n != 0);
+                refused(&l.host, &more(&op), "operation closed").await?;
+            } else {
+                ensure!(n != 1 && outcome["tag"] == "accepted");
+                ensure!(api(&l.host, &more(&op)).await?["tag"] == "accepted");
+                expected.insert(op);
+            }
+        }
+        let order = queue(&l).await?;
+        let rows = order.as_array().context("queue")?;
+        ensure!(
+            rows.len() == expected.len()
+                && expected.iter().all(|id| rows.iter().any(|row| row == id)),
+            "{order} {expected:?}"
+        );
+    }
+    Ok(())
+}
