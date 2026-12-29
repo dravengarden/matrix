@@ -4,6 +4,7 @@ import { array, record } from "../crates/service/contract.generated.ts";
 import { decodeAccountCommand, decodeAccountView, decodeSettingsSnapshot, Refusal, type T_LoginView } from "../crates/service/account/contract.generated.ts";
 import { challenge } from "./accounts.ts";
 import { accountName } from "./names.ts";
+import { NO_SERVICE_ACCOUNT } from "./providerMarks.ts";
 import type { Call } from "./service.ts";
 import type { Json } from "./wire.ts";
 
@@ -70,6 +71,7 @@ export function initialInventory(raw: unknown, dataset: Json): Response | undefi
   return json({
     dataset,
     session_admission: "enabled",
+    retired_default_providers: NO_SERVICE_ACCOUNT,
     registry: {
       revision: 0,
       defaults: {},
@@ -86,7 +88,7 @@ export async function sessionLogin(req: Request, raw: unknown, dataset: Json, ca
   const rows = placements(raw);
   if (!rows.length) return undefined;
   if (path === "/api/provider-accounts" && req.method === "GET")
-    return json({ dataset, session_admission:"named", registry:{ revision:0, defaults:{},
+    return json({ dataset, session_admission:"named", retired_default_providers:NO_SERVICE_ACCOUNT, registry:{ revision:0, defaults:{},
       accounts:rows.map(p => ({ id:account(p), label:accountName(raw, p.scope), provider_id:p.provider, enabled:true })) } });
   const route = /^\/api\/provider-accounts\/(bound-[\w-]+)\/(login|logins)(?:\/([\w-]+))?$/.exec(path);
   const operation = /^\/api\/provider-accounts\/login-operations\/([\w-]+)$/.exec(path);

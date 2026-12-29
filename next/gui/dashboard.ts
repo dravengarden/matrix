@@ -13,6 +13,7 @@ import { accountActionForPerson } from "./settings.ts";
 import { limits, refreshWindows, emptyUsage } from "./quota.ts";
 import { accounts } from "./accounts.ts";
 import { accountName } from "./names.ts";
+import { NO_SERVICE_ACCOUNT } from "./providerMarks.ts";
 import type { Call } from "./service.ts";
 import type { Json } from "./wire.ts";
 
@@ -95,6 +96,10 @@ function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
   return answer({
     dataset,
     session_admission: "enabled",
+    // Only then does each session name its account.
+    ...(record(raw) && raw["session_login"] === true
+      ? { retired_default_providers: NO_SERVICE_ACCOUNT }
+      : {}),
     registry: {
       revision: 0,
       defaults,

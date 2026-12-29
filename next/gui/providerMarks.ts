@@ -80,6 +80,10 @@ function entry(p: Mark): unknown {
   };
 }
 
+/** The service signs in named accounts only. Without this list the page shows a
+ *  service account for each drawn provider, which does not exist. */
+export const NO_SERVICE_ACCOUNT: readonly string[] = MARKS.map((p) => p.id);
+
 /** What the page draws for the accounts of this service and its sessions. */
 export function catalog(choice: unknown, sessions: readonly string[] = []): readonly unknown[] {
   const checked = contextProviders(choice);
