@@ -721,6 +721,21 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
 }
 
 #[test]
+fn the_page_draws_context_from_the_package_of_its_own_provider() {
+    let mut package = json!({"payload":{"contract":{"package_schema":2,"contract_fingerprint":"f","manifest":{
+        "id":"antigravity","version":"1","publisher":"p","sdk_version":"2","display":{"name":"Antigravity"},
+        "ui":{"assets":[],"schema_version":1},"compatibility":{},
+        "host":{"conversation_compaction":{"aliases":["compact"],"fallback_command":"compact"}}}}}});
+    let read = |id: &str, package: &Value| super::shown(id, "1", "p", "digest", package);
+    let display = read("antigravity", &package).unwrap();
+    assert_eq!(display["display"]["name"], "Antigravity");
+    assert_eq!(display["package_digest"], "digest");
+    assert!(read("codex", &package).is_none());
+    package["payload"]["contract"]["manifest"]["host"] = json!({});
+    assert!(read("antigravity", &package).is_none());
+}
+
+#[test]
 fn only_a_google_profile_reaches_the_reader_on_the_link() {
     let profile = |provider: &str, method: &str| -> machine_wire::NativeProfileReceipt {
         serde_json::from_value(json!({"provider_id":provider,"account_id":UUID,"generation":1,

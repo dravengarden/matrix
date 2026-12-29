@@ -788,32 +788,47 @@ mod tests;
 // presentation. Project only public drawing data from the checked package.
 // No runtime, credential methods, settings, reducers or effects cross over.
 impl Login {
-    pub(super) fn context_display(&self) -> Option<serde_json::Value> {
+    /// What the page needs to draw the context meter and Compact for one provider.
+    pub(super) fn context_display(&self, provider: &str) -> Option<serde_json::Value> {
         use base64::{Engine, engine::general_purpose::STANDARD};
-        use serde_json::{Value, json};
         let desired = self.package.desired();
         let r = &desired.release;
-        if r.plugin_id != "codex" {
+        if r.plugin_id != provider {
             return None;
         }
         let bytes = STANDARD.decode(&desired.package_base64).ok()?;
-        let package: Value = serde_json::from_slice(&bytes).ok()?;
-        let provider = &package["payload"]["contract"];
-        let m = &provider["manifest"];
-        if provider["package_schema"] != 2
-            || m["id"] != "codex"
-            || m["version"] != r.plugin_version
-            || m["publisher"] != r.publisher
-            || m["host"]["conversation_compaction"]["fallback_command"] != "compact"
-        {
-            return None;
-        }
-        let display = json!({
-            "version":r.plugin_version,"publisher":r.publisher,"package_digest":r.package_digest,
-            "contract_fingerprint":provider["contract_fingerprint"],"sdk_version":m["sdk_version"],
-            "display":m["display"],"assets":m["ui"]["assets"],"schema":m["ui"]["schema_version"],
-            "compatibility":m["compatibility"]
-        });
-        (serde_json::to_vec(&display).ok()?.len() <= 32768).then_some(display)
+        shown(
+            provider,
+            &r.plugin_version,
+            &r.publisher,
+            &r.package_digest,
+            &serde_json::from_slice(&bytes).ok()?,
+        )
     }
+}
+
+fn shown(
+    id: &str,
+    version: &str,
+    publisher: &str,
+    digest: &str,
+    package: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let provider = &package["payload"]["contract"];
+    let m = &provider["manifest"];
+    if provider["package_schema"] != 2
+        || m["id"] != id
+        || m["version"] != version
+        || m["publisher"] != publisher
+        || m["host"]["conversation_compaction"]["fallback_command"] != "compact"
+    {
+        return None;
+    }
+    let display = serde_json::json!({
+        "version":version,"publisher":publisher,"package_digest":digest,
+        "contract_fingerprint":provider["contract_fingerprint"],"sdk_version":m["sdk_version"],
+        "display":m["display"],"assets":m["ui"]["assets"],"schema":m["ui"]["schema_version"],
+        "compatibility":m["compatibility"]
+    });
+    (serde_json::to_vec(&display).ok()?.len() <= 32768).then_some(display)
 }

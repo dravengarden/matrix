@@ -604,12 +604,20 @@ fn choices(
         list["compact"] = json!(true);
         if cfg.settings_usage
             && cfg.settings_quota
-            && let Some(display) = routes
-                .values()
-                .filter_map(Route::login)
-                .find_map(login::Login::context_display)
         {
-            list["context_display"] = display;
+            // An older page reads the first field only, which names Codex.
+            for (field, provider) in [
+                ("context_display", "codex"),
+                ("context_display_antigravity", "antigravity"),
+            ] {
+                if let Some(display) = routes
+                    .values()
+                    .filter_map(Route::login)
+                    .find_map(|login| login.context_display(provider))
+                {
+                    list[field] = display;
+                }
+            }
         }
     }
     let options = cfg.session_options;
