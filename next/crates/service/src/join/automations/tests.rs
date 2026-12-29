@@ -308,3 +308,27 @@ fn prior_run_is_not_a_person_after_reopening() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn expired_queue_entry_is_skipped_before_intake() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx| {
+        stage(tx, "old", 0)?;
+        assert!(schedule::enqueue(tx, "owner", "old", 1, Some(1))?);
+        Ok(())
+    })?;
+    let mut service = Joined::new(db.clone(), Arc::default(), "one".into()).with_clock(|| 60002);
+    service.offers.automations = true;
+    service.automation_tick().await?;
+    let q = command(json!({"action":"show","id":"old"}));
+    let result = service.automation("owner", q, &|| false)?;
+    assert_eq!(result.runs[0].state, "skipped");
+    assert!(
+        service
+            .find_registration(&result.runs[0].session)?
+            .is_none()
+    );
+    Ok(())
+}

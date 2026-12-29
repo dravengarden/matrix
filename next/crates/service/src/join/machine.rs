@@ -989,6 +989,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     super::side::claim(tx, request)?;
                     super::linked::claim(tx, request, candidate.by)?;
                     super::automations::claim(
+                        &self.service,
                         tx,
                         request,
                         candidate.by,

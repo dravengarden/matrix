@@ -61,7 +61,48 @@ pub(super) fn tick(tx: &Transaction<'_>, account: &str, now: u64) -> Result<()> 
     Ok(())
 }
 
+// The definition can change while a worker or checkout is pending. The
+// prompt claim is the point of no return. After that, only delivery evidence
+// may close this run, even if the person has changed the next revision.
+pub(super) struct Approval {
+    pub(super) plan: AutomationPlan,
+    pub(super) refusal: Option<&'static str>,
+}
+
 impl Joined {
+    pub(super) fn automation_approval(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+    ) -> Result<Approval> {
+        let (bytes, pin, due, current) = tx.query_row(
+            "SELECT r.plan,r.binding,r.due,a.state='active' AND a.revision=r.revision
+             FROM automation_runs r JOIN automations a USING(owner,id)
+             WHERE r.session=? AND r.account=? AND r.state IN ('starting','running')",
+            (session, &self.scope),
+            |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<u64>>(2)?,
+                    r.get::<_, bool>(3)?,
+                ))
+            },
+        )?;
+        let plan: AutomationPlan = serde_json::from_slice(&bytes)?;
+        let now = (self.now)();
+        let refusal = if !current {
+            Some("cancelled")
+        } else if due.is_some_and(|at| now.saturating_sub(at) > plan.window_ms.max(60_000)) {
+            Some("skipped")
+        } else if self.binding(&plan).ok().as_ref() != Some(&pin) {
+            Some("blocked")
+        } else {
+            None
+        };
+        Ok(Approval { plan, refusal })
+    }
+
     pub(in crate::join) fn automation_input(
         &self,
         session: &str,
@@ -69,10 +110,9 @@ impl Joined {
         item: &str,
         action: &machine_link::Action,
     ) -> Result<()> {
-        let (bytes, pin) = self.db.read_with(|tx| Ok(tx.query_row(
-            "SELECT plan,binding FROM automation_runs WHERE session=? AND state IN ('starting','running')",
-            [session], |r| Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,String>(1)?)))?))?;
-        let plan: AutomationPlan = serde_json::from_slice(&bytes)?;
+        let Approval { plan, refusal } = self
+            .db
+            .read_with(|tx| self.automation_approval(tx, session))?;
         ensure!(
             self.offers.automations
                 && matches!(&reg.owner, Principal::Automation {run,..} if run == session)
@@ -82,7 +122,7 @@ impl Joined {
                 && session.strip_prefix("n-") == Some(reg.creation.as_str())
                 && item == command(&reg.creation)
                 && matches!((self.gate)(session), StartGate::Open)
-                && self.binding(&plan)? == pin,
+                && refusal.is_none(),
             "automation unavailable"
         );
         if let machine_link::Action::Prompt(prompt) = action {
@@ -113,23 +153,39 @@ impl Joined {
                 self.set_run(&session, &state, next)?
             }
         }
-        let job=self.db.write_with(|tx|{
-            tick(tx,&self.scope,now)?;
-            let row=tx.query_row("SELECT r.owner,r.session,r.plan,r.binding,a.revision=r.revision AND a.state='active'
-                FROM automation_runs r JOIN automations a USING(owner,id)
-                WHERE r.account=? AND r.state='queued' ORDER BY r.rowid LIMIT 1",[&self.scope],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Vec<u8>>(2)?,r.get::<_,String>(3)?,r.get::<_,bool>(4)?))).optional()?;
-            if let Some((_,s,_,_,current))=&row{
-                ensure!(tx.execute("UPDATE automation_runs SET state=? WHERE session=? AND state='queued'",(if *current{"starting"}else{"cancelled"},s))?==1,"already taken");
+        let job = self.db.write_with(|tx| {
+            tick(tx, &self.scope, now)?;
+            let row = tx
+                .query_row(
+                    "SELECT owner,session FROM automation_runs
+                 WHERE account=? AND state='queued' ORDER BY rowid LIMIT 1",
+                    [&self.scope],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?;
+            let Some((owner, s)) = row else {
+                return Ok(None);
+            };
+            let taken = tx.execute(
+                "UPDATE automation_runs SET state='starting' WHERE session=? AND state='queued'",
+                [&s],
+            )?;
+            ensure!(taken == 1, "already taken");
+            let approval = self.automation_approval(tx, &s)?;
+            if let Some(reason) = approval.refusal {
+                tx.execute(
+                    "UPDATE automation_runs SET state=? WHERE session=?",
+                    (reason, &s),
+                )?;
+                return Ok(None);
             }
-            Ok(row)
+            Ok(Some((owner, s, approval.plan)))
         })?;
-        if let Some((owner, s, bytes, pin, true)) = job {
-            let plan: AutomationPlan = serde_json::from_slice(&bytes)?;
+        if let Some((owner, s, plan)) = job {
             if self
                 .automation_account
                 .as_ref()
                 .is_none_or(|(who, _)| who != &owner)
-                || self.binding(&plan).ok().as_ref() != Some(&pin)
                 || !matches!((self.gate)(&s), StartGate::Open)
             {
                 self.set_run(&s, "starting", "blocked")?;
@@ -189,7 +245,15 @@ impl Joined {
         use ledger::Status;
         Ok(match self.prompt_status(s, &command(&reg.creation))? {
             Status::Recorded(_, Outcome::NotWritten(_)) => "failed",
-            Status::Recorded(_, Outcome::Unknown(_)) => "unknown",
+            Status::Recorded(attempt, Outcome::Unknown(_)) => {
+                // Exiting releases capacity. It proves nothing about delivery:
+                // retain the original unknown prompt receipt indefinitely.
+                let gone = self.db.read_with(|tx| {
+                    Ok(machine::view(tx, s)?
+                        .is_some_and(|v| v.binding.epoch == attempt.epoch && v.exited))
+                })?;
+                if gone { "ended" } else { "unknown" }
+            }
             Status::Recorded(attempt, Outcome::Written(_)) => {
                 let id = &attempt.attempt_id;
                 let ended = self.db.read_with(|tx| {
@@ -252,6 +316,17 @@ impl Joined {
                     "running"
                 },
             );
+        }
+        if let Some(reason) = self
+            .db
+            .read_with(|tx| Ok(self.automation_approval(tx, s)?.refusal))?
+        {
+            return Ok(reason);
+        }
+        // A refused worker event remains parked even if the hold is lifted
+        // before this dispatcher wakes up. Re-evaluation is never automatic.
+        if self.blocked(s)? || !matches!((self.gate)(s), StartGate::Open) {
+            return Ok("blocked");
         }
         Ok("starting")
     }

@@ -399,6 +399,7 @@ fn change(
 
 // Fence the final Machine claim independently of the route that proposed it.
 pub(super) fn claim(
+    service: &Joined,
     tx: &Transaction<'_>,
     request: &machine_link::Request,
     by: account_authority::By,
@@ -424,6 +425,10 @@ pub(super) fn claim(
             && request.attempt.epoch == 1,
         "unapproved automation claim"
     );
+    // The definition and receipt are read in the same transaction which
+    // assigns the attempt, closing the gap after reservation and checkout.
+    let approval = service.automation_approval(tx, s)?;
+    ensure!(approval.refusal.is_none(), "automation no longer admitted");
     let prompt = matches!(request.action, Action::Prompt(_));
     ensure!(
         tx.query_row(
