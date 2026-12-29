@@ -141,7 +141,7 @@ export class Service {
    *  for each other. `call` may be the plain network before the sign-in is
    *  known here: the service checks it for every request, and nobody takes the
    *  answer before the page knows it too. */
-  early(path: "/v1/commands" | "/v1/transcript", raw: unknown, brief = false, call = this.#call): Promise<{ reply: Response; text: string }> | undefined {
+  early(path: "/v1/commands" | "/v1/transcript", raw: unknown, brief = false, call: Call = this.#call): Promise<{ reply: Response; text: string }> | undefined {
     const request = path === "/v1/transcript" ? decodeTranscriptAsk(raw) : decodeRequest(raw);
     if (request instanceof Refusal) return undefined;
     const key = path + JSON.stringify(request);
@@ -173,7 +173,7 @@ export class Service {
   }
   #walked = new Set<number>();
   /** The list beginning at `position`, page after page, before anyone asks. */
-  earlyList(position: number, call = this.#call): void {
+  earlyList(position: number, call: Call = this.#call): void {
     if (this.#walked.has(position)) return;
     this.#walked.add(position);
     void this.early("/v1/commands", listPage(position), false, call)?.then(({ reply, text }) => {
@@ -187,7 +187,7 @@ export class Service {
     this.#early = other.#early;
     this.#walked = other.#walked;
   }
-  earlyFolders(call = this.#call): void {
+  earlyFolders(call: Call = this.#call): void {
     if (this.#early.has("folders")) return;
     const { method: _, body: __, ...init } = post({});
     const answer = call("/v1/folders", init).then(async (reply) => ({ reply, text: await reply.text() }));
