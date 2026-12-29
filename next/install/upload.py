@@ -87,26 +87,26 @@ PUBLICATION = re.compile(r"P([0-9]{20})\.sqlite$")
 
 def publication_order(copies):
     """Require independent agreement before giving up any unsent file."""
-    if copies and copies[0][0] > time.time_ns() // 1_000_000:
-        raise RuntimeError("newest ledger backup is dated in the future")
-    if len({stamp for stamp, _, _ in copies}) != len(copies):
-        raise RuntimeError("equal backup timestamps")
-    ordered = []
+    ordered, legacy = [], []
     for row in copies:
         match = PUBLICATION.search(row[1].name)
         if match:
             ordered.append((int(match[1]), row))
+        else:
+            legacy.append(row)
     ordered.sort(key=lambda item: item[0], reverse=True)
+    if ordered:
+        check_timestamp(max(row[0] for _, row in ordered))
     for (number, newer), (previous, older) in zip(ordered, ordered[1:]):
         if number == previous:
             raise RuntimeError("duplicate backup publication number")
+        if newer[0] == older[0]:
+            raise RuntimeError("equal backup timestamps")
         if newer[0] < older[0]:
             raise RuntimeError("backup clock went back")
-    # Old files can still be uploaded by timestamp. Never guess their
-    # publication order when making room without remote proof.
-    if len(ordered) != len(copies):
-        return copies
-    return [row for _, row in ordered]
+    # A legacy clock cannot outrank a publication number. Within the
+    # legacy set timestamps are only a best-effort upload order.
+    return [row for _, row in ordered] + legacy
 
 
 def intact(row):
@@ -143,11 +143,6 @@ def make_room():
                 remove(path, info)
     if not short() and not many():
         return []
-    for _, path, _ in copies:
-        if not PUBLICATION.search(path.name):
-            reason = f"unknown publication order for {path.name}"
-            print("No emergency removal:", reason, flush=True)
-            return [reason]
     good = []
     for row in copies:
         if intact(row):
@@ -165,9 +160,12 @@ def make_room():
         if not short() and not many():
             break
         _, path, info = row
+        verified = sent(row)
+        if not verified and not PUBLICATION.search(path.name):
+            continue
         # An unreadable file is never a disposal candidate, even if older.
         intact(row)
-        if sent(row):
+        if verified:
             print("Removed", path.name, "- it is in remote storage")
         else:
             print("Given up", path.name, "- it never fully reached remote storage", flush=True)
@@ -293,13 +291,9 @@ def unchanged(before, after):
 
 
 def check_timestamp(stamp):
-    # The writer names copies in Unix milliseconds. Never skip a bad newest
-    # timestamp and let an older upload authorize cleanup.
-    age_ms = time.time_ns() // 1_000_000 - stamp
-    if age_ms < 0:
+    # Never create a future key that would mask later backups on restore.
+    if stamp > time.time_ns() // 1_000_000:
         raise RuntimeError("newest ledger backup is dated in the future")
-    if age_ms > 3 * 60 * 60 * 1000:
-        raise RuntimeError("newest ledger backup is over three hours old")
 
 
 def utc_day(stamp):
@@ -384,6 +378,8 @@ def finish_pending(copies, newest):
         match = FINAL.fullmatch(marker.name)
         if not match:
             continue
+        if int(match[1]) > time.time_ns() // 1_000_000:
+            continue  # Keep a future legacy marker with its source.
         day = utc_day(int(match[1]))
         if day not in verified:
             if marker.name not in sources:
@@ -407,8 +403,18 @@ def send():
     copies, partial = inventory()
     if not copies:
         raise RuntimeError("no completed ledger backup")
+    now = time.time_ns() // 1_000_000
+    # A future legacy name stays local without obstructing other copies.
+    eligible = [row for row in copies if row[0] <= now]
+    if len(eligible) != len(copies):
+        print("Kept future-dated legacy backups for clock review", flush=True)
+        if not eligible:
+            raise RuntimeError("all ledger backups are dated in the future")
+    copies = eligible
     stamp, latest, info = copies[0]
-    check_timestamp(stamp)
+    stale = "newest ledger backup is over three hours old"
+    if now - stamp > 3 * 60 * 60 * 1000:
+        print(stale, flush=True)
     upload(stamp, latest, info, newest=stamp)
     finish_pending(copies, stamp)
     check_timestamp(stamp)
@@ -416,9 +422,8 @@ def send():
         raise RuntimeError("backup changed during upload")
     cutoff = min(stamp * 1_000_000, time.time_ns() - ABANDONED)
     kept = 0
-    for old, path, info in reversed(surplus(copies)):
-        if old >= stamp:
-            continue
+    retire = {path for _, path, _ in surplus(copies)}
+    for old, path, info in copies[1:]:
         try:
             if not proven(path, info):
                 upload(old, path, info, newest=stamp, extra=True)
@@ -427,13 +432,16 @@ def send():
             print("Kept", path.name, "-", reason)
             kept += 1
             continue
-        remove(path, info)
-        proof(path).unlink(missing_ok=True)
+        if path in retire:
+            remove(path, info)
+            proof(path).unlink(missing_ok=True)
     if kept:
-        raise RuntimeError(f"{kept} surplus local copies are not in remote storage and were kept")
+        raise RuntimeError(f"{kept} local copies are not in remote storage and were kept")
     for path, info in partial:
         if info.st_mtime_ns < cutoff:
             remove(path, info)
+    if time.time_ns() // 1_000_000 - stamp > 3 * 60 * 60 * 1000:
+        raise RuntimeError(stale)
 
 
 def remove(path, old):

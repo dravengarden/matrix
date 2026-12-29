@@ -115,7 +115,8 @@ class OnlyProvenCopiesGo(unittest.TestCase):
         self.assertEqual(self.here(), {path.name for path in self.rows[:12]})
         for path in self.rows[12:]:
             self.assertTrue(self.remote(path), path.name)
-        self.assertEqual([p.name for p in self.dirs["state"].iterdir()], [upload.proof(self.rows[0]).name])
+        self.assertEqual(set(self.dirs["state"].iterdir()),
+                         {upload.proof(path) for path in self.rows[:12]})
         # The next run has nothing to repeat for them.
         before = len(self.sent)
         self.assertEqual(self.run_unit(), "")
@@ -125,7 +126,7 @@ class OnlyProvenCopiesGo(unittest.TestCase):
         self.broken = {self.rows[13]}
         said = self.run_unit()
         self.assertIn(f"Kept {self.rows[13].name} - conditional upload failed", said)
-        self.assertIn("1 surplus local copies are not in remote storage and were kept", said)
+        self.assertIn("1 local copies are not in remote storage and were kept", said)
         self.assertEqual(self.here(), {p.name for p in (*self.rows[:12], self.rows[13])})
 
     def test_without_space_nothing_unproven_goes(self):
@@ -198,7 +199,7 @@ class OnlyProvenCopiesGo(unittest.TestCase):
     def test_an_outage_leaves_room_and_the_backup_goes_on_by_itself(self):
         size = self.rows[0].stat().st_size
         self.broken = set(self.rows)
-        # The service skips its copies, so the newest one is too old to be sent.
+        # The service skips its copies and the newest becomes stale.
         self.disk(upload.RESERVE + 17 * size, needed=upload.RESERVE + 10 * size)
         self.age_all(4)
         marker = self.dirs["state"] / self.rows[14].name
@@ -213,7 +214,7 @@ class OnlyProvenCopiesGo(unittest.TestCase):
         self.assertFalse(marker.exists())
         # There is room again: the service makes the next copy and the store answers.
         now = upload.time.time_ns() // 1_000_000
-        fresh = self.rows[0].with_name(f"ledger-without-witness-{now}-.tmpB0.sqlite")
+        fresh = self.rows[0].with_name(f"ledger-without-witness-{now}-.tmpB0P00000000000000000016.sqlite")
         shutil.copyfile(self.rows[0], fresh)
         self.broken = set()
         (self.dirs["copies"] / "room").write_text("0")
@@ -323,7 +324,7 @@ class OnlyProvenCopiesGo(unittest.TestCase):
         self.pressure()
         old = self.rows[-1]
         legacy = old.rename(old.with_name(old.name.split("P")[0] + ".sqlite"))
-        self.check_held("publication order")
+        self.check_held("no room for the next local copy")
         self.broken.clear()
         (upload.BACKUPS / "room").write_text("0")
         for path in self.rows[:2]:
@@ -331,6 +332,135 @@ class OnlyProvenCopiesGo(unittest.TestCase):
         with mock.patch.object(upload.shutil, "disk_usage", return_value=SimpleNamespace(free=1 << 40)):
             self.assertEqual(self.run_unit(), "")
         self.assertTrue(self.remote(legacy))
+
+    def test_legacy_clock_faults_do_not_displace_numbered_copies(self):
+        self.pressure(6)
+        future = time.time_ns() // 1_000_000 + HOUR
+        legacy = [p.rename(p.with_name(f"ledger-without-witness-{future}-.tmpOld{n}.sqlite"))
+                  for n, p in enumerate(self.rows[4:])]
+        (upload.BACKUPS / "room").write_text(str(1 << 40))
+        said = self.run_unit()
+        self.assertIn("Given up", said)
+        self.assertEqual(self.here() - {"room"}, {p.name for p in self.rows[:2] + legacy})
+        self.broken.clear()
+        (upload.BACKUPS / "room").write_text("0")
+        self.disk(1 << 40)
+        self.assertEqual(self.run_unit(), "")
+        self.assertTrue(self.remote(self.rows[0]))
+        self.assertFalse(self.remote(legacy[0]))
+
+    def test_legacy_with_equal_times_needs_individual_proof_and_finished_daily(self):
+        self.pressure(7)
+        stamp = self.rows[0].name.split("-")[3]
+        verified, pending, unknown = [
+            p.rename(p.with_name(f"ledger-without-witness-{stamp}-.tmpOld{n}.sqlite"))
+            for n, p in enumerate(self.rows[4:])
+        ]
+        for path in (verified, pending):
+            upload.proof(path).write_text(upload.identity(path.stat()))
+        (self.dirs["state"] / pending.name).touch()
+        upload.proof(unknown).write_text(upload.identity(verified.stat()))
+        (upload.BACKUPS / "room").write_text(str(1 << 40))
+        said = self.run_unit()
+        self.assertIn("Removed " + verified.name, said)
+        self.assertEqual(self.here() - {"room"},
+                         {p.name for p in self.rows[:2] + [pending, unknown]})
+
+    def test_stale_backlog_is_uploaded_newest_first_even_inside_retention(self):
+        self.age_all(5)
+        self.assertIn("over three hours old", self.run_unit())
+        self.assertEqual([u.split("-")[3] for u in self.sent if "hourly/" in u],
+                         [p.name.split("-")[3] for p in self.rows])
+        self.assertEqual(self.here(), {p.name for p in self.rows[:12]})
+
+    def large_outage(self, legacy_count, with_proof=False, stalled=False):
+        # Real sparse SQLite files. Charge logical size to the model disk.
+        mib = 1 << 20
+        size = 600 * mib
+        needed = upload.RESERVE + 2 * size + size // 50 + 32 * mib
+        (upload.BACKUPS / "room").write_text(str(needed))
+        data = self.rows[0].read_bytes()
+        for path in self.rows:
+            path.unlink()
+        start = time.time_ns() // 1_000_000
+        clock = mock.patch.object(upload.time, "time_ns", lambda: (start + hour * HOUR) * 1_000_000)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+        def publish(n, at=None):
+            stamp = start + (n if at is None else at) * HOUR
+            suffix = f"P{n:020}" if n > 0 else ""
+            path = upload.BACKUPS / f"ledger-without-witness-{stamp}-.tmpCopy01{suffix}.sqlite"
+            with path.open("wb") as f:
+                f.write(data)
+                f.truncate(size)
+            return path
+
+        legacy = [publish(-n) for n in range(legacy_count)]
+        if with_proof:
+            for path in legacy:
+                upload.proof(path).write_text(upload.identity(path.stat()))
+        self.disk((22 << 30) + legacy_count * size)
+        def free():
+            return upload.shutil.disk_usage(upload.BACKUPS).free
+
+        # Keep actual staging checks and SQLite validation. Fake encryption
+        # produces only a few bytes, regardless of the logical input size.
+        age = upload.subprocess.Popen
+
+        def small(*args, **kwargs):
+            proc = age(*args, **kwargs)
+            proc.stdout = io.BytesIO(b"cipher")
+            return proc
+
+        numbered = []
+        with mock.patch.object(upload.subprocess, "Popen", small):
+            for hour in range(1, 61):
+                if free() >= needed:
+                    numbered.append(publish(hour))
+                self.broken = set(legacy + numbered)
+                if not stalled:
+                    self.assertTrue(self.run_unit())
+                    self.assertTrue(all(p.exists() for p in numbered[-2:]))
+                    if not with_proof:
+                        self.assertTrue(all(p.exists() for p in legacy))
+            self.assertFalse(self.sent)
+            if stalled:
+                # A machine upgraded after the old uploader had already wedged.
+                self.assertEqual((len(numbered), free() // mib), (34, 2128))
+            else:
+                self.assertEqual(len(numbered), 60)
+                self.assertEqual(len(self.here() - {"room"}), 6)
+                if with_proof:
+                    self.assertFalse(any(p.exists() for p in legacy))
+            self.broken.clear()
+            hour = 61
+            said = self.run_unit()
+            self.assertTrue(self.remote(numbered[-1]), said)
+            if stalled:
+                self.assertIn("over three hours old", said)
+            else:
+                self.assertEqual(said, "")
+            for p in legacy:
+                self.assertTrue(with_proof or self.remote(p))
+            self.assertGreaterEqual(free(), needed)
+            hour += 1
+            fresh = publish(len(numbered) + 1, at=hour)
+            self.assertEqual(self.run_unit(), "")
+            self.assertTrue(self.remote(fresh))
+            self.assertEqual(len(self.here() - {"room"}), 3)
+
+    def test_sixty_hour_outage_after_upgrade(self):
+        self.large_outage(3)
+
+    def test_sixty_hour_outage_one_legacy_copy(self):
+        self.large_outage(1)
+
+    def test_sixty_hour_outage_with_legacy_proofs(self):
+        self.large_outage(3, with_proof=True)
+
+    def test_recovers_from_already_stalled_upgrade(self):
+        self.large_outage(3, stalled=True)
 
     def test_operational_error_on_newest(self):
         self.last_message(self.rows[0])

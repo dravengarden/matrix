@@ -277,9 +277,9 @@ each chunk. Concurrent writes or the last step can take free space below 1 GiB
 between checks. No disk space is reserved.
 
 The uploader checks that the ledger copy is intact and marked for review.
-It uploads the newest
-published copy under a name containing the original Unix millisecond timestamp
-and the ciphertext SHA-256. One PUT must fit the bucket's single-object limit.
+It uploads the newest published copy first. Each hourly object name contains
+the original Unix millisecond timestamp and the ciphertext SHA-256. One PUT
+must fit the bucket's single-object limit.
 A fresh encryption can produce a different hourly name for the same source.
 
 The first successful run for each UTC backup date also stores the same
@@ -292,12 +292,20 @@ fails across UTC midnight, the next run also repairs that day from its
 own local copy before pruning. A corrupt object fails the
 unit and remains untouched. Investigate it before retrying.
 
-The newest copy must have a filename timestamp between three hours ago
-and now, inclusive. A stale newest copy fails the upload but still allows emergency cleanup.
-A future name, equal timestamps, duplicate publication numbers or a clock
-reversal in publication order fail the unit before transfer or cleanup.
-Check the clock and local backup schedule. Restarting does not clear the
-evidence in the filenames.
+When the store returns, the uploader sends the newest copy, repairs pending
+daily transfers and works through every other unverified hourly copy, newest
+first. This includes copies that will stay on disk. If the newest copy is over
+three hours old, the unit reports failure even after successful uploads and
+pruning. The next fresh publication and successful run clear the failure
+without a manual reset.
+
+The service adds a P and a 20-digit publication number to each random suffix.
+Gaps are fine. Among numbered copies, a future timestamp, equal timestamps,
+duplicate numbers or a clock reversal fail the unit before transfer or cleanup.
+Older releases wrote no numbers. Those legacy files follow numbered copies in
+the upload queue, ordered by timestamp as a best estimate. A future legacy
+name waits locally so it cannot mask newer work in remote listings. Check
+the clock and the backup schedule if a warning persists.
 
 To recover after a clock error, follow these steps in order.
 
@@ -314,23 +322,21 @@ To recover after a clock error, follow these steps in order.
 Normal pruning requires full read-back of both remote copies. Keep the
 newest dozen completed copies and before them the last one of each hour, at most
 48 and at most 2 GiB, but never fewer than three. An older copy goes only after
-that very file passed its own read-back. One that is surplus and was never sent is
-sent first. If that fails, for example for lack of staging space, it stays, the
-journal names it and the unit fails. `/var/lib/matrix-next-upload/remote-*` holds
+that very file passed its own read-back. If staging or upload fails, the copy
+stays, the journal names it and the unit fails. `/var/lib/matrix-next-upload/remote-*` holds
 the proofs.
 
 If the store does not answer for long, unsent copies pile up. The service writes how
 much free space its next copy and the encryption of it need into `backups/room`.
 Before sending, the unit tries to free that much space and stay within 96 copies
 and 4 GiB. It gives priority to copies with their own remote proof. This emergency
-pass keeps the two newest intact copies in publication order. The service adds
-a P and a 20-digit sequence to the random suffix when it publishes each copy.
-Gaps are fine. Older names remain valid for upload and verified pruning.
-If any lack a sequence the emergency pass skips removal, names the uncertainty
-and fails the unit even if the upload succeeds. An inspection error also stops
-emergency removal. Only a SQLite corruption or invalid database result proves
-damage. Free space elsewhere if necessary. While space is short the service
-skips new copies.
+pass protects the two newest intact **numbered** copies by publication number.
+Legacy copies never count towards those two and can only go with their own
+remote proof and no pending daily transfer. Their presence alone does not stop
+emergency pruning of numbered copies. An inspection error stops emergency
+removal. Only a SQLite corruption or invalid database result proves damage.
+While space is short the service skips new copies. If even staging one
+encryption cannot fit, free space elsewhere.
 
 For each unsent copy it must abandon, the uploader flushes the name to the
 journal as "Given up" before unlinking it. The unit fails even if the transfer
