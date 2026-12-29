@@ -523,7 +523,13 @@ with one selected option. A form also takes `answer`, one JSON object of at
 most 8,192 characters, together with the option `accept`. The ledger keeps it
 like a prompt, the worker receives `accept:` and the object. A form with a
 field the agent marked as secret is refused. Stop names a prompt. A stopped or denied item stays
-in history with its reason. Reasons omits delivered items. Stop holds the remaining queue, including later prompts, until a person resumes it.
+in history with its reason. Reasons omits delivered items. By default Stop holds the
+remaining queue, including later prompts, until a person resumes it. The
+page's Stop button sends `turn_only: true` for the displayed prompt. Only
+a signed-in person can request this. Normal draining continues after the
+matching turn ends. A cancel acknowledgement alone cannot start the next
+prompt. An existing pause or earlier full Stop still holds the queue.
+For a queue left waiting by an older page, Resume drain sends Resume.
 Resume never sends the stopped item again. A held item needs attention. Running
 and ended items have already been sent. A bad row stays visible as held while
 other rows remain readable. Replies longer than 8,192 characters carry a

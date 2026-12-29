@@ -595,3 +595,16 @@ test("turn-only Stop waits for the exact end, then drains once in order", () => 
     expect<unknown>(s.event({ tag: "finished" }, 2, old).effects).toHaveLength(0);
   }
 });
+
+test("an uncertain turn cancellation and a worker exit never start the next prompt", () => {
+  const s = new Run();
+  s.running();
+  s.cmd(submit("later"));
+  s.cmd({ ...stop, turn_only: true });
+  const id = s.cursor.stop_id;
+  expect<unknown>(s.result(id, { tag: "unknown" }).effects).toHaveLength(0);
+  expect<unknown>(s.event({ tag: "exit" }, 1).effects).toHaveLength(0);
+  expect<unknown>(s.result(id).effects).toHaveLength(0);
+  expect<unknown>(s.cursor.queue).toEqual(["later"]);
+  expect(s.cursor.stopped).toBe(true);
+});
