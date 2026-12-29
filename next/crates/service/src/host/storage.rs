@@ -365,6 +365,9 @@ fn choices(
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if !cfg.display_names.is_empty() {
+        list["display_names"] = json!(cfg.display_names);
+    }
     if let Some(bounds) = &cfg.link {
         list["link_v2"] = json!(super::link::table(bounds));
     }

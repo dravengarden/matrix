@@ -240,11 +240,52 @@ pub struct Config {
     #[serde(default)]
     pub(super) accounts: BTreeMap<String, super::storage::Account>,
     pub machines: BTreeMap<String, String>,
+    /// What a person reads instead of a Machine ID or an account scope.
+    #[serde(default)]
+    pub(super) display_names: DisplayNames,
     pub(super) account: Option<super::storage::Account>,
     pub(super) component_updates: Option<PathBuf>,
     plugins: Vec<Plugin>,
     #[serde(default)]
     provider_kinds: BTreeMap<String, ConfiguredKind>,
+}
+
+#[derive(Clone, Default, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DisplayNames {
+    #[serde(default)]
+    machines: BTreeMap<String, String>,
+    #[serde(default)]
+    accounts: BTreeMap<String, String>,
+}
+
+impl DisplayNames {
+    pub(super) fn is_empty(&self) -> bool {
+        self.machines.is_empty() && self.accounts.is_empty()
+    }
+
+    /// The page uses a Machine name in place of the ID and sends it back as
+    /// the ID, so a name must stand for exactly one Machine.
+    fn check(&self, machines: &BTreeMap<String, String>, scopes: &BTreeSet<&str>) -> Result<()> {
+        ensure!(
+            self.machines.iter().all(|(id, name)| {
+                machines.contains_key(id)
+                    && crate::id("machine", name).is_ok()
+                    && (name == id || !machines.contains_key(name))
+            }) && self.machines.values().collect::<BTreeSet<_>>().len() == self.machines.len(),
+            "a Machine display name needs its own ID-like name and a configured Machine"
+        );
+        ensure!(
+            self.accounts.iter().all(|(scope, name)| {
+                scopes.contains(scope.as_str())
+                    && !name.trim().is_empty()
+                    && name.len() <= 64
+                    && !name.chars().any(char::is_control)
+            }),
+            "an account display name needs a configured account and at most 64 bytes"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -448,6 +489,12 @@ impl Config {
                 "invalid Machine or repeated token digest"
             );
         }
+        cfg.display_names.check(
+            &cfg.machines,
+            &std::iter::once(cfg.scope.as_str())
+                .chain(cfg.accounts.keys().map(String::as_str))
+                .collect(),
+        )?;
         ensure!(
             (cfg.file_search.iter())
                 .chain(&cfg.file_view)

@@ -22,6 +22,20 @@ FILE is a private JSON object with these required fields.
 | machines | Object mapping Machine IDs to distinct lowercase SHA-256 hex digests of random single-use tokens |
 | plugins | Array of approved directories, including the session actor and a Machine program manifest |
 
+The optional `display_names` object holds what the page shows a person:
+`machines` maps a Machine ID to a short name, `accounts` maps an account scope
+to a label. Without an entry the page shows the ID or the scope. A Machine name
+has the form of an ID and belongs to one Machine only. Commands, records and
+the ledger keep the IDs. A service from before this setting refuses to start
+with it, so remove it before a rollback to such a version.
+
+```json
+"display_names": {
+  "machines": { "host-one": "studio" },
+  "accounts": { "codex-one": "Personal" }
+}
+```
+
 The operator also classifies each approved provider version in the
 top-level `provider_kinds` object. This example shows the relevant fields
 of `service.json` with illustrative digests.
