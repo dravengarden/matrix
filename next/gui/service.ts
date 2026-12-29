@@ -47,11 +47,17 @@ export const listPage = (position: number): object =>
 
 export type Call = (path: string, init: RequestInit) => Promise<Response>;
 export type Answer =
-  | { readonly tag: "ok"; readonly response: T_Response }
+  /** Every state with a higher number than `order` has what this command did. */
+  | { readonly tag: "ok"; readonly response: T_Response; readonly order?: number }
   | { readonly tag: "refused"; readonly reason: string; readonly takenBack?: true }
   | { readonly tag: "signed_out" }
   /** No evidence either way. The caller keeps the text and shows it as unconfirmed. */
   | { readonly tag: "unknown"; readonly canStopChecking?: boolean };
+
+function orderOf(reply: Response): { order?: number } {
+  const order = Number(reply.headers.get("matrix-order") ?? NaN);
+  return Number.isSafeInteger(order) ? { order } : {};
+}
 
 export function acknowledged(answer: Answer, tag: "accepted" | "stored", session: string, operation: unknown): boolean {
   return answer.tag === "ok" && answer.response.tag === tag &&
@@ -77,7 +83,7 @@ export const TRASHED = "This session is in Trash. Restore it to continue.";
 const clear = (reason: string): string => (reason === IN_TRASH ? TRASHED : reason);
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes";
+const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes,order";
 const post = (body: unknown, patience: number | AbortSignal = 15000, reads = READS): RequestInit => ({
   method: "POST",
   signal: typeof patience === "number" ? AbortSignal.timeout(patience) : patience,
@@ -207,11 +213,21 @@ export class Service {
     this.#early.clear();
     this.#walked.clear();
   }
+  /** Pages after a position say how far the conversation went when they were
+   *  asked for. One that a failed read left behind may say too little by now. */
+  fresh(session: string): void {
+    for (const key of this.#early.keys())
+      if (key.startsWith("/v1/transcript") && key.includes(`"session":${JSON.stringify(session)}`) && key.includes('"after"'))
+        this.#early.delete(key);
+  }
+  /** The number of the newest notice of each session. */
+  readonly noticed = new Map<string, number>();
   /** Throws if an answer is not of the ledger of the line that takes it. */
   readonly #belongs: ((reply: Response) => void) | undefined;
-  async #take(key: string): Promise<{ reply: Response; text: string } | undefined> {
+  async #take(key: string, fresh = false): Promise<{ reply: Response; text: string } | undefined> {
     const answer = this.#early.get(key);
     this.#early.delete(key);
+    if (fresh) return undefined;
     const found = await answer?.catch(() => undefined);
     // It may have been asked before there was a line, of another ledger even.
     if (found) this.#belongs?.(found.reply);
@@ -309,14 +325,14 @@ export class Service {
   held(session: string): Promise<Hold | undefined> | undefined { return this.#holds.get(session); }
 
   /** `brief` leaves out the answers of a history. The conversation has them. */
-  async command(raw: unknown, seen?:string, brief = false): Promise<Answer> {
+  async command(raw: unknown, seen?:string, brief = false, fresh = false): Promise<Answer> {
     const request = decodeRequest(raw);
     if (request instanceof Refusal)
       return { tag: "refused", reason: `${request.field}: ${request.rule}` };
     try {
       const reading = request.tag === "history" || request.tag === "list" || request.tag === "drafts" || request.tag === "lookup";
       const measured = !reading ? undefined :
-        await this.#take("/v1/commands" + JSON.stringify(request)) ??
+        await this.#take("/v1/commands" + JSON.stringify(request), fresh) ??
         (this.#link || brief ? await this.#readBody("/v1/commands", request, brief) : undefined);
       const init:Observed = post(request);
       const hold = (request.tag==="pause" && request.paused) || (request.tag==="stop" && !request.turn_only);
@@ -349,7 +365,7 @@ export class Service {
         return { tag: "unknown" };
       }
       if (body.tag !== "error")
-        return reply.ok ? { tag: "ok", response: body } : { tag: "unknown" };
+        return reply.ok ? { tag: "ok", response: body, ...orderOf(reply) } : { tag: "unknown" };
       if (request.tag === "drafts" && request.expected !== undefined && reply.status === 409 &&
           body.field === "operation" && body.rule === "this draft was changed, sent or deleted on another device")
         return { tag: "refused", reason: body.rule };
@@ -517,7 +533,7 @@ export class Service {
 
   /** A conversation as it grows, beginning behind `after`. It ends without a word when
    *  the service cannot vouch for the next line: the caller then reads. */
-  async *follow(session: string, after: number, finished: number | undefined, signal: AbortSignal): AsyncGenerator<T_Followed> {
+  async *follow(session: string, after: number, finished: number | undefined, signal: AbortSignal, heard?: () => void): AsyncGenerator<T_Followed> {
     const ask = decodeFollowAsk({ session, after, ...(finished === undefined ? {} : { finished }) });
     if (ask instanceof Refusal) throw new Error("Invalid request.");
     const reply = await this.#call("/v1/transcript/follow", post(ask, signal, READS + ",brief"));
@@ -529,6 +545,7 @@ export class Service {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) return;
+        heard?.();
         const [first = "", ...lines] = decoder.decode(value, { stream: true }).split("\n");
         parts.push(first);
         for (const next of lines) {
@@ -571,6 +588,8 @@ export class Service {
           const row = fromService(() => decodeNotice(strictJson(line, 4096, 3)));
           if (row instanceof Refusal || (row.session !== undefined && !newSession(row.session)))
             throw new Error("Invalid notice.");
+          if (row.session !== undefined && row.order !== undefined)
+            this.noticed.set(row.session, Math.max(row.order, this.noticed.get(row.session) ?? 0));
           if (this.#link && previous !== undefined && previous === row.session) continue;
           previous = row.session;
           if (row.beat === true) {

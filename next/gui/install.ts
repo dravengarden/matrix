@@ -1260,6 +1260,7 @@ class Line extends EventTarget {
         offers.finally(() => this.#answered()),
         ((migrating ? saved() : page.shelf).read("new") ?? []).map((row) => String(row["id"])),
       );
+      this.#matrix.broken = () => this.#lost("new");
       this.#matrix.looking = screen;
       this.#matrix.grows = !migrating && record(choice) && choice["transcript_follow"] === true;
       this.#connected();
