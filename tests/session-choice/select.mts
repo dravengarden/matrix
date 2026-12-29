@@ -657,6 +657,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     });
   if (path.startsWith("/v1/uploads/") && offers.has("uploads")) {
     assert.equal(body, "sample text");
+    if (offers.has("failUpload")) {
+      await pause(1600);
+      reply.writeHead(413).end();
+      return;
+    }
     return json({ digest: path.split("/").at(-1), bytes: Buffer.byteLength(body), media: "text/plain" });
   }
   if (path === "/v1/watch") {
@@ -1427,9 +1432,79 @@ async function reloadCreate(context: BrowserContext, url: string, phone: boolean
   assert.equal(titles.get(id), title);
 }
 
+async function originalText(page: Page, phone: boolean): Promise<string> {
+  const editor = phone ? page.locator("[data-mobile-primary-composer] :is(textarea[data-mobile-native-textarea], [contenteditable=true])").filter({visible:true}).first() : editorOf(page, false);
+  return editor.evaluate(el => el instanceof HTMLTextAreaElement ? el.value :
+    Reflect.get(el, "cmTile").root.view.state.doc.toString());
+}
+async function addFile(page: Page): Promise<void> {
+  const [picker] = await Promise.all([page.waitForEvent("filechooser"),
+    page.getByRole("button", {name:/attach image or file/i}).first().click()]);
+  await picker.setFiles({ name:"sample.txt", mimeType:"text/plain", buffer:Buffer.from("sample text") });
+  await pause(600);
+}
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async removedCard(context, url, phone) {
+    const page = await opened(context, url, phone, ["uploads"]);
+    await type(page, phone, "keep this");
+    await addFile(page);
+    await page.getByRole("button", { name: "remove sample.txt" }).first().click();
+    await pause(250);
+    await send(page, phone, 4000);
+    await until("send after removing file", () => prompts().length > 0, 5000);
+    assert.equal(prompts().length, 1);
+    assert.equal(String(prompts()[0]?.["text"]).trim(), "keep this");
+    assert.equal(prompts()[0]?.["content"], undefined);
+  },
+  async newerDraft(context, url, phone) {
+    const page = await opened(context, url, phone, ["uploads", "failUpload"]);
+    await type(page, phone, "previous");
+    await addFile(page);
+    await send(page, phone, 4000);
+    await until("clear", async () => (await originalText(page, phone)) === "");
+    await type(page, phone, "newer");
+    await page.getByText(/Attachment upload not confirmed/).first().waitFor({timeout:8000});
+    await pause(600);
+    assert.equal(await originalText(page, phone), "newer");
+    assert.equal(prompts().length, 0);
+    assert.match(await page.locator("body").innerText(), /previous/);
+    assert.doesNotMatch(await page.locator("body").innerText(), /HOLD UNCONFIRMED/i);
+  },
+  async uploadRefusal(context, url, phone) {
+    const page = await opened(context, url, phone, ["uploads", "failUpload"]);
+    await type(page, phone, "keep text");
+    await addFile(page);
+    const before = await originalText(page, phone);
+    await send(page, phone, 4000);
+    await page.getByText(/Attachment upload not confirmed/).first().waitFor({timeout:8000});
+    await pause(600);
+    assert.equal(await originalText(page, phone), before);
+    assert(await page.getByRole("button", {name:"remove sample.txt"}).first().isVisible());
+    assert.doesNotMatch(await page.locator("body").innerText(), /HOLD UNCONFIRMED/i);
+    assert.equal(prompts().length, 0);
+    offers.delete("failUpload");
+    await send(page, phone, 4000);
+    await until("restored file", () => prompts().length > 0);
+    assert.equal(prompts()[0]?.["text"], before.trimEnd());
+    assert.match(JSON.stringify(prompts()[0]?.["content"]), /sample\.txt/);
+  },
+  async largeRefusal(context, url, phone) {
+    const page = await opened(context, url, phone, ["uploads"]);
+    const text = "x".repeat(300000);
+    await type(page, phone, text);
+    await send(page, phone, 5000);
+    await page.getByText(/300000 bytes/).first().waitFor({ timeout: 6500 });
+    await pause(450);
+    assert.equal((await originalText(page, phone)) === text, true);
+    assert.doesNotMatch(await page.locator("body").innerText(), /HOLD UNCONFIRMED/i);
+    assert.equal(prompts().length, 0);
+    await fresh(page, phone, "shortened");
+    await send(page, phone, 4000);
+    await until("edited prompt", () => prompts().length > 0);
+    assert.deepEqual(prompts().map(r => r["text"]), ["shortened"]);
+  },
   async phoneQueuedEdit(context, url, phone) {
     if (!phone) return;
     start(["pending"]);

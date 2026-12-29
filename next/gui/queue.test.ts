@@ -822,3 +822,20 @@ test("Resume from the initial list distinguishes a Stop before bootstrap", async
   expect(tags).toEqual(["list", "history", "resume", "history"]);
   line.close();
 });
+
+test("a local refusal identifies the actual problem and never posts", async () => {
+  const { line, ready, messages, sent } = open([], undefined, accept, { uploads: true });
+  await ready;
+  const replies: string[] = [];
+  line.recover = (_session, _id, detail, valid) => { if (valid()) replies.push(detail); };
+  for (const [cmid, text] of [["lost", "![lost](matrix-att:gone)"], ["large", "界".repeat(100000)]]) {
+    await line.receive({ type: "submit", session_id: session, cmid, text, content: [] });
+  }
+  expect(replies).toHaveLength(2);
+  expect(replies[0]).toContain("attachment is missing");
+  expect(replies[0]).not.toContain("256 KiB");
+  expect(replies[1]).toContain("300000 bytes");
+  expect(replies[1]).toContain("256 KiB");
+  expect(messages.filter(m => m["type"] === "command_result")).toHaveLength(2);
+  expect(sent).toEqual([]);
+});

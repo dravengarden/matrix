@@ -49,6 +49,7 @@ import { agents, duplicateOptions, options, placement, supported } from "./place
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
+import { screen } from "../install/prompt-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
 import { Waiting } from "./waiting.ts";
 import { ReviewSubmit } from "./reviewSubmit.ts";
@@ -80,6 +81,13 @@ if (!migrating) watchMute((id, muted) => {
   }).catch(() => line?.tell("Mute unconfirmed. Check the session."));
 });
 const notices = new Subscription((path, init) => network(path, init));
+let recover: Matrix["recover"];
+if (!migrating) Object.assign(globalThis, {
+  matrixPromptRecovery(connect: (read: typeof screen) => Matrix["recover"]) {
+    recover = connect(screen);
+    Reflect.deleteProperty(globalThis, "matrixPromptRecovery");
+  },
+});
 const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"]);
 const waiting = new Waiting();
 const reviewSubmit = new ReviewSubmit({
@@ -825,6 +833,7 @@ class Line extends EventTarget {
     activate(this);
     if (!migrating) this.#matrix.navigation = () => leaving;
     if (targetScreen) {
+      this.#matrix.recover = (...args) => recover?.(...args);
       this.#matrix.waitForSelection = (id, op) => targetScreen.waitForSelection(id, op);
       this.#matrix.steerOnly = (id, op, text) => targetScreen.steerOnly(id, op, text);
       this.#matrix.canSubmit = (id, op) => active === this && targetScreen.permits(id, op);
