@@ -24,7 +24,7 @@ BREAKS = [
     ("a send stays open for ever", JOIN + "person_send.rs",
      "sent.at.elapsed() < self.person_window\n                    && ", "", OPEN, LAB, "an_old_send_expires"),
     ("a start needs no fresh send", JOIN + "person_send.rs",
-     "        self.fresh(session, source)\n    }\n\n    /// One send", "        true\n    }\n\n    /// One send",
+     "let fresh = self.fresh(session, source);", "let fresh = self.fresh(session, source) || true;",
      OPEN, LAB, "a_restart_before_the_start_sends_nothing"),
     ("a send survives the lost line", JOIN + "wait.rs",
      "        let ended = std::mem::take(&mut *self.runtime.lock().unwrap());",

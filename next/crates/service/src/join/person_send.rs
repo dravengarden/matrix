@@ -179,10 +179,6 @@ impl Joined {
         }
     }
 
-    fn line_changes(&self) -> u64 {
-        self.execution.as_ref().map_or(0, |r| r.lines().0)
-    }
-
     fn mark(&self, session: &str, source: Option<String>) {
         let lines = self.line_changes();
         self.runtime.lock().unwrap().person.insert(
@@ -197,6 +193,10 @@ impl Joined {
 
     pub(super) fn forget_send(&self, session: &str) {
         self.runtime.lock().unwrap().person.remove(session);
+    }
+
+    fn line_changes(&self) -> u64 {
+        self.execution.as_ref().map_or(0, |r| r.lines().0)
     }
 
     /// The person signed out. What still waits here is not sent for them.

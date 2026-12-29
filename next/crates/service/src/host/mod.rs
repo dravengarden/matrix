@@ -96,15 +96,17 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         });
         (status, Json(body))
     };
+    let person = service.clone();
+    let left = move || person.person_left();
     // Put the fallback behind the same guard as commands, including unknown paths.
     let api = http::router(service.clone())
         .merge(service.upload_routes())
-        .merge(service.clone().read_routes().layer(axum::Extension(stop)))
+        .merge(service.read_routes().layer(axum::Extension(stop)))
         .merge(files)
         .merge(account)
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
-    let router = access::protect(auth, api, move || service.person_left())
+    let router = access::protect(auth, api, left)
         .merge(routes)
         .route("/healthz", get(health));
     Ok(requests(

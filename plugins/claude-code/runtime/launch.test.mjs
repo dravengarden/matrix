@@ -85,7 +85,10 @@ test("with background work off, no project hook can ask a model by itself", () =
   const plain = { type: "command", command: "guard.sh" };
   for (const event of ["SessionStart", "UserPromptSubmit", "Stop", "Notification", "PreToolUse"]) {
     for (const hook of asking) {
-      const hooks = { [event]: [{ hooks: [hook, plain] }, { hooks: [hook] }], Other: [{ hooks: [hook] }] };
+      const hooks = {
+        [event]: [{ hooks: [hook, plain] }, { hooks: [hook] }],
+        Other: [{ hooks: [hook] }],
+      };
       assert.equal(projectHookSettings(hooks, false).notice, undefined);
       assert.equal(projectHookSettings(hooks, false).settings.hooks[event][0].hooks.length, 2);
       const result = projectHookSettings(hooks, true);
@@ -129,7 +132,10 @@ test("with background work off, the person sees which hooks were left out, once"
   const running = bridge(
     child,
     { state: { agents: {} } },
-    { skills: { prefix: "t:", entries: [], omitted: [], bundled: [], unavailable: {} }, hookNotice: notice },
+    {
+      skills: { prefix: "t:", entries: [], omitted: [], bundled: [], unavailable: {} },
+      hookNotice: notice,
+    },
     null,
     {},
     null,
@@ -144,7 +150,10 @@ test("with background work off, the person sees which hooks were left out, once"
     request: { subtype: "initialize" },
   });
   await until(() => native.length);
-  write(child.stdout, { type: "control_response", response: { subtype: "success", request_id: "init", response: {} } });
+  write(child.stdout, {
+    type: "control_response",
+    response: { subtype: "success", request_id: "init", response: {} },
+  });
   await until(() => client.length);
   assert.ok(!client.some((frame) => frame.type === "system"), "nothing before the first turn");
   for (let turn = 1; turn < 3; turn++) {

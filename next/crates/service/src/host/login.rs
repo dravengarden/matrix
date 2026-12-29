@@ -168,18 +168,18 @@ impl Login {
             .state(&route.scope)
             .map_err(|_| anyhow::anyhow!("account unavailable"))?;
         ensure!(state.owner == ac::Owner::New, "account not open");
-        let mut floor = state.lost.max(
+        // The Machine confirms the same sign-in anew. The receipt of the
+        // handover before does not count for this one.
+        let again = adopt.filter(|n| self.returned(&state, *n));
+        if let Some(generation) = again {
+            self.records.forget_returned(id, generation)?;
+        }
+        let floor = state.lost.max(
             state
                 .logins
                 .get(&self.binding.machine)
-                .map_or(0, |l| l.generation),
+                .map_or(0, |l| l.generation - u64::from(again.is_some())),
         );
-        if adopt.is_some_and(|n| self.returned(&state, n)) {
-            // The Machine confirms the same sign-in anew. The receipt of the
-            // handover before does not count for this one.
-            floor -= 1;
-            self.records.forget_returned(id, floor + 1)?;
-        }
         let row = self.records.reserve(id, who, &self.binding, floor, adopt)?;
         *live = Live {
             installed: true,
