@@ -99,6 +99,8 @@ async function capture(browser, phone, theme, i, screen) {
   const visible = (text) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
   const wait = (ms) => page.waitForTimeout(ms);
   const shot = async (name = screen) => {
+    // A row under the pointer shows its actions, but not at the same moment.
+    if (!phone && ["sessions", "children"].includes(name)) await page.mouse.move(1439, 899);
     await wait(450);
     if (name !== "update-arrival")
       await page.locator("[data-transcript-viewport-restore]").waitFor({ state: "hidden" });
