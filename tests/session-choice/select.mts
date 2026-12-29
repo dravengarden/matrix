@@ -5827,12 +5827,14 @@ const cases: Readonly<
   // prompt whose answer was lost with the old service is not sent again.
   async updateTyped(context, url, phone) {
     const page = await old(context, url, phone);
+    const prompt = "cowboy managed by cowboy COWBOY SECURITY";
+    const draft = "columbus/cowboy Cowboy _cowboy";
     lost = true;
-    await type(page, phone, "answer lost");
+    await type(page, phone, prompt);
     await send(page, phone, 5000);
     await until("prompt", () => prompts().length === 1);
-    await type(page, phone, "still typing");
-    assert.equal(await read(page, phone), "still typing");
+    await type(page, phone, draft);
+    assert.equal(await read(page, phone), draft);
     let loads = 0;
     page.on("domcontentloaded", () => loads++);
     renew();
@@ -5845,15 +5847,22 @@ const cases: Readonly<
     await editorOf(page, phone).waitFor();
     await pause(4000);
     assert.equal(loads, 1, "one reload");
-    assert.equal(await read(page, phone), "still typing");
-    assert.deepEqual(prompts().map((row) => row["text"]), ["answer lost"]);
+    assert.equal(await read(page, phone), draft);
+    assert.deepEqual(prompts().map((row) => row["text"]), [prompt]);
     // The first start of the new release without a network has the text as well.
     unreachable = true;
     for (const line of lines) line.destroy();
     await page.reload({ waitUntil: "commit" });
-    await editorOf(page, phone).waitFor();
-    await until("the typed text", async () => (await read(page, phone)) === "still typing");
+    // Desktop can show a read-only composer until the identity check finishes.
+    const savedDraft = phone ? editorOf(page, true) :
+      page.locator("[data-desktop-region='prompt.composer'] .cm-content").filter({ visible: true }).first();
+    await savedDraft.waitFor();
+    await until("the offline draft", async () =>
+      (await savedDraft.evaluate(el => el instanceof HTMLTextAreaElement ? el.value : el.textContent)) === draft);
     unreachable = false;
+    await editorOf(page, phone).waitFor();
+    assert.equal(await read(page, phone), draft);
+    assert.deepEqual(prompts().map(row => row["text"]), [prompt]);
   },
   // A device without room for a copy. The text of the earlier release stays, then
   // becomes a draft, and never takes the place of what was typed since.
@@ -6649,13 +6658,13 @@ try {
       for (const [name, run] of Object.entries(cases)) {
         if (bundle && phone !== (engine === "webkit")) continue;
         if ((name === "updateInstalled") !== Boolean(transition)) continue;
-        scenario("");
         const label = `${engine}-${phone ? "phone" : "desktop"} ${name}`;
         if (name.startsWith("update") && before === undefined) continue;
         dist = newest;
         if (name.startsWith("gap-") && !chosen.some(part => part.includes("gap-"))) continue;
         if (chosen.length > 0 && !chosen.some((part) => label.includes(part))) continue;
         for (let round = 1; round <= rounds; round++) {
+          scenario("");
           const context = await browser.launchPersistentContext(join(dir, label + String(round)), {
             args: engine === "chromium" ? ["--ignore-certificate-errors"] : [],
             ignoreHTTPSErrors: true,
@@ -6698,6 +6707,13 @@ try {
             listGate?.resolve();
             listGate = undefined;
             await context.close();
+            // Include late requests and drain evidence even if the case itself failed.
+            try {
+              assertPrivate();
+            } catch (error) {
+              failed++;
+              console.error("Asset privacy failure", label, round, String(error));
+            }
           }
         }
       }

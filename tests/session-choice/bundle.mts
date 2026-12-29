@@ -18,7 +18,8 @@ export function scenario(name: string) {
   edgeRequests.length = 0;
 }
 export function assertPrivate() {
-  assert.deepEqual(violations, []);
+  // Consume this round's evidence even when the assertion throws.
+  assert.deepEqual(violations.splice(0), []);
 }
 
 export async function secondServer(key: Buffer, cert: Buffer, site: string, root: string,
@@ -39,10 +40,15 @@ export async function secondServer(key: Buffer, cert: Buffer, site: string, root
   const server = createSecureServer({ allowHTTP1: true, key, cert }, (ask, answer) => {
     if (offline()) return void answer.destroy();
     const path = ask.url ?? "";
-    if (ask.headers.cookie || ask.headers.authorization || ask.headers.referer ||
-        ask.headers["x-session-token"] || path.includes("n-second") ||
-        ask.headers.origin !== site || !/^\/assets\/[\w.@-]+$/.test(path)) {
-      violations.push(path);
+    const problems = [
+      ...["cookie", "authorization", "referer", "x-session-token"].filter(key => ask.headers[key] !== undefined),
+      ...(path.includes("n-second") ? ["session"] : []),
+      ...(ask.headers.origin !== site ? ["origin"] : []),
+      ...(!/^\/assets\/[\w.@-]+$/.test(path) ? ["path"] : []),
+    ];
+    if (problems.length) {
+      // Never print a credential or an unexpected request URL.
+      violations.push(problems.join(", "));
       return void answer.destroy();
     }
     edgeRequests.push(path);
