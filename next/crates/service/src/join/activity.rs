@@ -5,25 +5,29 @@ use machine_wire::{TerminalTarget, WorkerSnapshot};
 use rusqlite::Transaction;
 use std::collections::BTreeSet;
 
+/// Begins at the few live runs and at the place of the last scan. Left to
+/// itself, SQLite can choose to read the whole history first.
+const TAILS: &str = "INSERT OR IGNORE INTO work_events
+        SELECT f.session,f.epoch,f.seq FROM service_runs r
+        LEFT JOIN work_scan w ON w.session=r.session AND w.epoch=r.worker
+        CROSS JOIN service_frames f ON f.session=r.session AND f.epoch=r.worker AND f.seq>coalesce(w.seq,0)
+        CROSS JOIN transcript_events e ON e.session=f.session AND e.epoch=f.epoch AND e.seq=f.seq
+        WHERE r.exited=0
+          AND (instr(frame,'tool_call') OR instr(frame,'cowboy_worker_task_report')
+            OR instr(frame,'cowboy_subagent') OR instr(frame,'turn_ended') OR instr(frame,'turn_started'))";
+
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS work_events(session TEXT,epoch TEXT,seq INTEGER,PRIMARY KEY(session,epoch,seq)) STRICT, WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS work_stops(session TEXT,operation TEXT,epoch TEXT,seq INTEGER,slot INTEGER,PRIMARY KEY(session,operation)) STRICT;")?;
     // The previous service can advance the transcript while this index
     // stands still. Reconcile live streams before accepting a stop, so an
     // old report cannot outlive a newer empty membership on rollback.
-    tx.execute_batch("CREATE TABLE IF NOT EXISTS work_scan(session TEXT,epoch TEXT,seq INTEGER,PRIMARY KEY(session,epoch)) STRICT;
-        INSERT OR IGNORE INTO work_events
-        SELECT f.session,f.epoch,f.seq FROM service_runs r
-        JOIN service_frames f ON f.session=r.session AND f.epoch=r.worker
-        JOIN transcript_events e ON e.session=f.session AND e.epoch=f.epoch AND e.seq=f.seq
-        LEFT JOIN work_scan w ON w.session=f.session AND w.epoch=f.epoch
-        WHERE r.exited=0 AND f.seq>coalesce(w.seq,0)
-          AND (instr(frame,'tool_call') OR instr(frame,'cowboy_worker_task_report')
-            OR instr(frame,'cowboy_subagent') OR instr(frame,'turn_ended') OR instr(frame,'turn_started'));
-        INSERT OR REPLACE INTO work_scan
-        SELECT f.session,f.epoch,max(f.seq) FROM service_runs r
-        JOIN service_frames f ON f.session=r.session AND f.epoch=r.worker
-        WHERE r.exited=0 GROUP BY f.session,f.epoch;")?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS work_scan(session TEXT,epoch TEXT,seq INTEGER,PRIMARY KEY(session,epoch)) STRICT;")?;
+    tx.execute(TAILS, [])?;
+    tx.execute_batch("INSERT OR REPLACE INTO work_scan
+        SELECT session,worker,seq FROM (SELECT r.session,r.worker,
+          (SELECT max(seq) FROM service_frames f WHERE f.session=r.session AND f.epoch=r.worker) AS seq
+          FROM service_runs r WHERE r.exited=0) WHERE seq IS NOT NULL;")?;
     Ok(())
 }
 
@@ -301,4 +305,24 @@ fn only_the_reported_terminal_alias_shares_a_tool_identity() {
     );
     assert_ne!(tool_id(&meta, "acp-terminal:two"), "two");
     assert_ne!(tool_id(&Value::Null, "acp-terminal:one"), "one");
+}
+
+#[test]
+fn a_start_reads_only_what_live_runs_added() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = ledger::Journal::create(&tmp.path().join("ledger"), &tmp.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    // The journal's own connection explains nothing.
+    let plain = rusqlite::Connection::open(tmp.path().join("ledger/ledger.sqlite"))?;
+    let plan = plain
+        .prepare(&format!("EXPLAIN QUERY PLAN {TAILS}"))?
+        .query_map([], |r| r.get::<_, String>(3))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert!(plan[0].starts_with("SCAN r"), "{plan:?}");
+    assert!(
+        plan[1..].iter().all(|step| step.starts_with("SEARCH")),
+        "{plan:?}"
+    );
+    assert!(plan.iter().any(|step| step.contains("seq>?")), "{plan:?}");
+    Ok(())
 }

@@ -46,8 +46,8 @@ impl Joined {
                 attempt TEXT PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, position INTEGER NOT NULL
             ) STRICT;")?;
 tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY KEY,media TEXT NOT NULL,data BLOB NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS service_prompt_more(session TEXT NOT NULL,id TEXT NOT NULL,body BLOB NOT NULL,PRIMARY KEY(session,id)) STRICT;")?;
-            options::install(tx)?; modes::install(tx)?; manage::install(tx)?; folders::install(tx)?; fork::install(tx)?; pausing::install(tx)?; drafts::install(tx)?; clearing::install(tx)?; reads::install(tx)?; commands::install(tx)?; form::install(tx)?;
-            activity::install(tx)?;
+            options::install(tx)?; modes::install(tx)?; manage::install(tx)?; folders::install(tx)?; fork::install(tx)?; pausing::install(tx)?; drafts::install(tx)?; clearing::install(tx)?; reads::install(tx)?; form::install(tx)?;
+            activity::install(tx)?; commands::install(tx)?;
             call_visibility::install(tx)?;
             observations::install(tx)?;
             reload::install(tx)?;

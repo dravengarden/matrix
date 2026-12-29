@@ -34,7 +34,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
  SELECT t.session,t.epoch,e.seq,
  CASE WHEN json_valid(e.frame) THEN json_extract(e.frame,'$.frame.event.event') END AS kind,
  row_number() OVER(PARTITION BY t.session ORDER BY t.ordinal,e.seq) AS n
- FROM tails t JOIN transcript_events e ON e.session=t.session AND e.epoch=t.epoch AND e.seq>t.previous AND e.seq<=t.applied),
+ FROM tails t CROSS JOIN transcript_events e ON e.session=t.session AND e.epoch=t.epoch AND e.seq>t.previous AND e.seq<=t.applied WHERE t.previous<t.applied),
  bases AS MATERIALIZED (SELECT DISTINCT session,coalesce((SELECT max(position) FROM service_frames f WHERE f.session=m.session),0) AS base FROM missing m)
  INSERT INTO service_frames SELECT session,base+n,epoch,seq,0,
  CASE WHEN kind IN ('context_usage','config_options','error') THEN kind END FROM missing JOIN bases USING(session);")?;
