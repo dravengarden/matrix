@@ -20,7 +20,8 @@ const end = "end:" + session + ":1";
 for (const engine of [chromium, webkit]) {
   const browser = await engine.launch();
   try {
-    for (const phone of [false, true]) {
+    for (const phone of [false, true]) for (const returned of [false, true]) {
+      const actions = returned ? ["End", "End again"] : ["End", "End anyway", "Resume"];
       const context = await browser.newContext({
         viewport: phone ? { width: 402, height: 874 } : { width: 1440, height: 900 },
         isMobile: phone, hasTouch: phone, reducedMotion: "reduce", serviceWorkers: "block",
@@ -48,12 +49,18 @@ for (const engine of [chromium, webkit]) {
           return route.continue();
         const data = await (await route.fetch()).json();
         const row = data.summary ?? data.sessions.find(s => s.session === session);
-        if (commands.length < 3) {
+        if (commands.length < actions.length) {
           row.provider = provider;
           row.login_scope = phone ? "google-main" : "codex-main";
           row.start = { tag:"unknown", attempt_id:attempt, link:"/sessions/" + session };
           row.queued = 1;
-          if (commands.length === 2) row.again = "offered";
+          if (returned && commands.length === 1) {
+            // End was answered. The same worker returned and disappeared again.
+            row.start = { tag:"ready" };
+            row.worker = { state:"unknown", attempt_id:attempt };
+            row.issue = { state:"held", input_id:"worker:returned:" + end,
+              reason:"The worker returned after End. Check the worker, then choose End again through Reload." };
+          } else if (commands.length === 2) row.again = "offered";
           else {
             row.worker = { state:"unknown", attempt_id:attempt };
             row.issue = { state:"held", input_id:commands.length ? "worker:force:" + end : attempt,
@@ -66,16 +73,19 @@ for (const engine of [chromium, webkit]) {
       try {
         await page.goto(process.argv[2] + "?session=" + session);
         const button = name => page.getByRole("button", { name }).filter({visible:true}).first();
-        for (const action of ["End", "End anyway", "Resume"]) {
+        for (const action of actions) {
           await button("Reload session runtime").click();
           await page.getByRole("dialog").filter({hasText:"Reload this session?"}).getByRole("button", { name:/^Reload$/i }).click();
           await button(new RegExp("^" + action + "$")).click();
           await page.getByText("Reload this session?", {exact:true}).waitFor({state:"hidden"});
         }
-        assert.deepEqual(commands.map(c => c.tag), ["end_worker","end_anyway","resume"]);
+        assert.deepEqual(commands.map(c => c.tag), returned ? ["end_worker","end_worker"] : ["end_worker","end_anyway","resume"]);
         assert.equal(commands[0].attempt_id, attempt);
-        assert.equal(commands[1].end_id, end);
-        console.log(engine.name(), phone ? "phone" : "desktop", provider, "ok");
+        if (returned) {
+          assert.equal(commands[1].attempt_id, attempt);
+          assert.notEqual(commands[1].operation, commands[0].operation);
+        } else assert.equal(commands[1].end_id, end);
+        console.log(engine.name(), phone ? "phone" : "desktop", provider, actions.join(", "), "ok");
       } catch (e) {
         console.error((await page.locator("body").innerText()).slice(-800));
         throw e;
