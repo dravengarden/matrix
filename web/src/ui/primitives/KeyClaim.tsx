@@ -24,7 +24,7 @@ import {
  * about which `Esc` will fire.
  *
  * Claims live in the nearest `KeyClaimRoot` (one per app shell; one per card
- * on a Storybook board, so cards never dim each other). Without a root they
+ * on a story board, so cards never dim each other). Without a root they
  * share one page-wide store. The root also keeps the stack of open modal
  * layers (`ModalLayer`), so "topmost modal" is per root too.
  *

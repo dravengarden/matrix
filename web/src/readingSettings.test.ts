@@ -189,7 +189,7 @@ test("the UI scale reader follows the selected font scale even when the root is 
       assertAlmostEquals(readScale(), (16 * scale) / UI_DEFAULT_ROOT_PX);
     }
 
-    // Storybook's Dynamic Type multiplier can be inherited from a stylesheet.
+    // A Dynamic Type multiplier can be inherited from a stylesheet.
     inline.set("--cowboy-font-scale", "0.65");
     computed.set("--apple-dynamic-type-scale", "1.25");
     assertAlmostEquals(readScale(), 1.25);

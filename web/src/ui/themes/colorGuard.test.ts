@@ -17,7 +17,7 @@ const tokenProperties = new Set<string>(TOKEN_KEYS.map(cssPropertyName));
 // - app icon catalogs: icon artwork is independent of the active UI theme;
 // - these two browser fixtures embed sample USER image bytes;
 // - test fixtures/specs/conformance/generated sources: not production paint;
-// - Storybook Drafts: separate migration (not scanned by this product guard);
+// - Story drafts: separate migration (not scanned by this product guard);
 // - site/**: separate marketing site;
 // - web/index.html and web/passkey.html: static boot/splash paints, which
 //   match the Matrix default canvas before the runtime is loaded.
@@ -96,8 +96,8 @@ function offThemePaint(file: string, source: string): string[] {
   const bridge = file === "web/src/ui/themes/muiPalette.ts" || file === "web/src/ui/themes/types.ts";
   const clean = source.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/[^\n]*/gm, (s) => s.replace(/[^\n]/g, " "));
   for (const [i, line] of clean.split("\n").entries()) {
-    if (/\b(?:from|import)\s*\(?\s*["'][^"']*storybook/i.test(line))
-      issues.push(`${file}:${i + 1} imports Storybook-only code`);
+    if (/\b(?:from|import)\s*\(?\s*["'][^"']*\/stories\//i.test(line))
+      issues.push(`${file}:${i + 1} imports story-only code`);
     if (file !== "web/src/theme.ts" && /\bcreateTheme\s*\(/.test(line))
       issues.push(`${file}:${i + 1} creates an unbridged MUI theme`);
     if (
@@ -153,7 +153,7 @@ test("semantic colour guard rejects literal paint, ad-hoc JS colour maths and mi
     'const badge = { tone: "info" };',
     'const theme = createTheme({});',
     'const accent = providerVisual(provider, mode).primary;',
-    'import { demoTheme } from "../../storybook/src/demo";',
+    'import { demoTheme } from "../../stories/src/demo";',
     'const sx = { bgcolor: "rgba(4, 3, 2, 0.5)" };',
     "const sx = { borderColor: alpha(theme.palette.primary.main, 0.2) };",
     'const sx = { color: "rebeccapurple" };',

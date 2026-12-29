@@ -513,7 +513,7 @@ test("delegated reviews project into palette Delegated group and transcript scan
       {
         session_id: "sess-child",
         title: "Construct executor",
-        workspace_name: "storybook-canvas",
+        workspace_name: "review-canvas",
         delegation_task_id: "t-rename",
         status: "running",
         approval_target_session_id: origin.id,
@@ -526,7 +526,7 @@ test("delegated reviews project into palette Delegated group and transcript scan
   const delegatedItem = items.find((item) => item.id === `delegated-review:sess-child:${childDoc.id}`);
   assert.ok(delegatedItem);
   assert.equal(delegatedItem.category, "Delegated");
-  assert.match(delegatedItem.subtitle ?? "", /storybook-canvas/);
+  assert.match(delegatedItem.subtitle ?? "", /review-canvas/);
   assert.match(delegatedItem.subtitle ?? "", /Needs review/);
 
   const digest = "sha256:" + "c".repeat(64);

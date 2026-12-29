@@ -36,6 +36,6 @@ export function MatrixThemeProvider({
   );
 }
 
-/** @deprecated Use MatrixThemeProvider. Retained for Storybook preview compatibility. */
+/** @deprecated Use MatrixThemeProvider. Retained for story preview compatibility. */
 export const CowboyThemeProvider = MatrixThemeProvider;
 export type CowboyThemeProviderProps = MatrixThemeProviderProps;

@@ -273,7 +273,7 @@ more than its bytes.
 ## 4-Layer UI & Business Logic Separation (mechanically enforced)
 
 Keep Matrix's frontend cleanly separated across four layers so views can be
-redesigned, unit-tested, and rendered directly in Storybook 11 without live
+redesigned, unit-tested, and rendered directly in stories without live
 backend sockets or global store singletons:
 
 1. **Layer 0 — Pure TypeScript Engine, HTTP API & Store (`src/api/*`, `src/store/*`, domain models)**
@@ -291,7 +291,7 @@ backend sockets or global store singletons:
      `ServicesProvider` / `useServices()`.
    - **Never put React hooks inside Context** and never import runtime `store`
      or `api/*` inside `src/services/`. Use `createNoopServices()` in tests and
-     Storybook scenes.
+     story scenes.
 3. **Layer 2 — Thin Controller Hooks (`use*Controller.ts`) & Headless Primitives**
    - Controller hooks bridge `store`, `api/*`, and `useServices()` into plain
      props and callbacks for Layer 3 views (see `src/pending/usePendingPanelController.ts`
@@ -318,14 +318,14 @@ backend sockets or global store singletons:
   function limit, and 40-hook component limit (`web/` currently sits at **0**
   file-size offenders and **0** hook-count offenders).
 - `bun tools/check-module-layers.ts` prevents new circular dependencies.
-- **Lazy module-boundary seams & Storybook 11 Live Full App (`storybook/`)**:
+- **Lazy module-boundary seams & the live full-app stories (`stories/`)**:
   - Never capture late-bound tables or replaceable globals eagerly at module
     load (e.g. use `() => rt.ops.commitSessions()` in `store/replica.ts` and
     dynamic `globalThis.CowboyDeviceProof` lookup in `browserDevice.ts`).
   - Keep pure TypeScript hooks without JSX in `.ts` files (never `.tsx`).
-  - `storybook/src/stories/App/MatrixLiveApp.stories.tsx` mounts the **real**
+  - `stories/src/stories/App/MatrixLiveApp.stories.tsx` mounts the **real**
     `<DesktopApp />` and `<MobileApp />` against the stateful in-browser
-    `MockMatrixServer` (`storybook/src/runtime/mockMatrixServer.ts`) with
+    `MockMatrixServer` (`stories/src/runtime/mockMatrixServer.ts`) with
     per-boot isolated IndexedDB datasets so reviewers can exercise CM6
     composer, streaming turns, approvals, Code Review, Trash, and Settings
     freely without a live daemon.

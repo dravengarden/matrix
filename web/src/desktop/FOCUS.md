@@ -607,7 +607,7 @@ needed. All other browser/OS chords retain their owner.
 
 The generic workbench must not import the product command router. A live
 Desktop embedding of `FuzzyPicker` supplies the `desktopInputPickerKeymap`
-port from `inputPickerNavigation.ts`; isolated Storybook scenes use the
+port from `inputPickerNavigation.ts`; isolated story scenes use the
 same Control motion table with their local native composition lifecycle.
 
 ### Global IME-Safe Shortcut Architecture

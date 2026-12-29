@@ -1,4 +1,4 @@
-/** Temporary compatibility facade for the existing Storybook Foundation and
+/** Temporary compatibility facade for the existing story Foundation and
  * Draft specimens. Production no longer builds a palette from an app icon. */
 import { contrastRatio } from "./ui/themes/color";
 import { muiPalette } from "./ui/themes/muiPalette";

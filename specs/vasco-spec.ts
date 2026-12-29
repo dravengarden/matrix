@@ -256,7 +256,7 @@ export default defineSpecConfig({
       paths: [
         "web/**",
         "components/app-shell/**",
-        "storybook/**",
+        "stories/**",
         "site/**",
       ],
       specs: [

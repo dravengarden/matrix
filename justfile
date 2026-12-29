@@ -1945,8 +1945,8 @@ v4-scale-audit OUT="":
     server=""
     trap 'if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi; rm -rf "$dir"' EXIT
     curl -fsS http://127.0.0.1:9222/json/version >/dev/null || /home/draven/.codex/skills/chrome-debug-bridge/helpers/bridge.sh up hawk
-    (cd storybook && npm run build-storybook -- -o "$dir")
-    bun -e 'const root=process.argv[1]; const server=Bun.serve({hostname:"127.0.0.1",port:0,fetch(req){const path=new URL(req.url).pathname;return new Response(Bun.file(root+path));}});console.log(server.port)' "$dir" >"$dir/port" &
+    (cd stories && bun install --frozen-lockfile && node_modules/.bin/construct-build --stories src/stories --public ../web/public:/ --out "$dir/site")
+    bun -e 'const root=process.argv[1]; const server=Bun.serve({hostname:"127.0.0.1",port:0,fetch(req){const path=new URL(req.url).pathname;return new Response(Bun.file(root+path));}});console.log(server.port)' "$dir/site" >"$dir/port" &
     server=$!
     for _ in {1..100}; do [[ -s "$dir/port" ]] && break; sleep .1; done
     bun tools/cdp-v4-scale-audit.ts http://127.0.0.1:9222 "http://127.0.0.1:$(cat "$dir/port")" "$out"
@@ -1954,7 +1954,7 @@ v4-scale-audit OUT="":
 # Keyboard-ownership conformance of the Desktop Cockpit v4 drafts (L70–L82) in
 # isolated Chrome: real keys through scripted states at the default 100% and
 # largest supported 125% display scale (0.65 and 0.8125 physical). Targets the
-# dev Storybook unless `--url <origin>` (e.g. a static snapshot) is given; see
+# stories of this checkout unless `--url <origin>` of a built site is given; see
 # `--help`. Reports and failing-state screenshots land in
 # $TMPDIR/v4-key-audit/<timestamp>; exits 1 on any I1–I5 failure.
 v4-key-audit *ARGS:

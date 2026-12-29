@@ -31,7 +31,7 @@ function balanced(source: string, start: number): string {
 }
 function area(file: string): string {
   if (file.startsWith("site/")) return "marketing CSS";
-  if (file.startsWith("storybook/")) return "drafts";
+  if (file.startsWith("stories/")) return "drafts";
   if (/ProviderIcon|brand/i.test(file)) return "provider marks";
   if (/sparkline|chart/i.test(file)) return "charts";
   if (/markdown|mdlive/i.test(file)) return "markdown";
@@ -71,7 +71,7 @@ export function scanColorUsage(file: string, source: string) {
 
 /** The audit and the source guard share lexical scanning and exclusions. */
 export function isColorSourceFile(file: string): boolean {
-  return (/^(web\/src\/|storybook\/src\/stories\/Drafts\/)/.test(file) || /^web\/[^/]+\.html$/.test(file) || file.endsWith(".css")) &&
+  return (/^(web\/src\/|stories\/src\/stories\/Drafts\/)/.test(file) || /^web\/[^/]+\.html$/.test(file) || file.endsWith(".css")) &&
     /\.(tsx?|jsx?|css|svg|html|json)$/.test(file) &&
     !/(?:^|\/)(?:vendor|vendored|third_party|node_modules|dist|target|generated|__tests__)(?:\/|$)|\.(?:test|spec|fixture|generated)\.|BrowserConformance\.|\/fixtures\//i.test(file);
 }

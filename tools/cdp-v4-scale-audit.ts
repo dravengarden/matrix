@@ -294,13 +294,11 @@ function checkOverlaps(controls: Control[]) {
 
 const [endpoint, origin, output, ...diagnostic] = process.argv.slice(2);
 if (!endpoint?.startsWith("http://127.0.0.1:") || !origin || !output?.startsWith("/"))
-  throw new Error("usage: <loopback CDP endpoint> <storybook origin> <absolute out-dir>");
+  throw new Error("usage: <loopback CDP endpoint> <story site origin> <absolute out-dir>");
 await mkdir(output, { recursive: true });
-const index = await (await fetch(origin + "/index.json")).json();
-const stories = Object.values(
-  index.entries as Record<string, { id: string; title: string; type: string }>,
-)
-  .filter((s) => s.type === "story" && s.title === "App/Matrix Live App")
+const index = await (await fetch(origin + "/construct.json")).json();
+const stories = (index.stories as { id: string; title: string }[])
+  .filter((s) => s.title === "App/Matrix Live App")
   .sort((a, b) => a.id.localeCompare(b.id));
 if (!stories.length) throw new Error("No v4 stories");
 const c = await CdpSession.connect(endpoint);
@@ -370,7 +368,7 @@ const STRESS_SCALE = 1.5;
 
 async function load(story: string, width: number, height: number, scale: number) {
   await c.open(
-    `${origin}/iframe.html?id=${story}&viewMode=story&sbr=1~desktop-1512~p~browser~d`,
+    `${origin}/iframe.html?id=${story}&theme=dark&kind=desktop`,
     {
       width,
       height,

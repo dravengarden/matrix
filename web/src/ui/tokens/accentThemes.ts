@@ -1,4 +1,4 @@
-/** Temporary Storybook picker adapter, backed entirely by the complete theme
+/** Temporary story picker adapter, backed entirely by the complete theme
  * registry. Remove these old names when the Drafts/Foundation picker migrates. */
 import { DEFAULT_DARK_THEME_ID, THEMES } from "../themes/registry";
 

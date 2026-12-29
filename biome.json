@@ -8,7 +8,7 @@
       "!!**/node_modules",
       "!!**/dist",
       "!!**/target",
-      "!!storybook/storybook-static"
+      "!!stories/site"
     ]
   },
   "formatter": {

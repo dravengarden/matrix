@@ -375,7 +375,7 @@ token table, layouts, notice rules and what `just visual-test` covers. Run
 
 For design tokens, Matrix-level vs Provider-level component boundaries, and
 interactive UI prototypes, see [`docs/design-primitives.md`](docs/design-primitives.md)
-and the standalone Storybook 11 workbench in `storybook/` (`cd storybook && npm run storybook` / `npm run verify`).
+and the Construct stories in `stories/` (`cd stories && bun run dev` / `bun run verify`).
 
 Composer (mdlive / CM6), optimistic-send, transcript (column-reverse scroll),
 the Tauri native shell — see `web/AGENTS.md` and the

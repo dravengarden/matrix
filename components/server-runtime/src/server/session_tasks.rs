@@ -518,9 +518,9 @@ mod tests {
             "source": "direct_native_observed",
             "owner": "native",
             "tasks": [{
-                "entity_type": "tool", "task_id": "storybook", "status": "running",
+                "entity_type": "tool", "task_id": "preview", "status": "running",
                 "task_kind": "daemon",
-                "title": "Temporary Storybook", "assignment_generation": null, "outcome": null
+                "title": "Temporary preview", "assignment_generation": null, "outcome": null
             }],
             "observed_at_ms": 100,
             "fresh": true

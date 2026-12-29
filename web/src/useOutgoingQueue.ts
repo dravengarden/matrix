@@ -202,7 +202,7 @@ export function useVisibleQueueRows(
   detachedRows?: readonly QueuedMessage[],
 ): readonly QueuedMessage[] {
   return useQueueProjection(sessionId, (projection) =>
-    // Standalone workbenches (Storybook / browser fixtures) can supply their
+    // Standalone workbenches (stories / browser fixtures) can supply their
     // own rows before there is a store session. With no session the transcript
     // claims nothing; the whole supplied queue belongs to this view.
     !projection.hasSession && detachedRows !== undefined ? detachedRows : projection.visible,
