@@ -13,7 +13,7 @@ const ID: &str = "account-windows-v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonRpcNotification)]
 #[notification(method = "quota/status_update")]
-pub(super) struct Update {
+pub(in crate::acp) struct Update {
     pub(in crate::acp) pools: Vec<Value>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonRpcRequest)]
@@ -42,11 +42,11 @@ fn meter(pool: &Value, window: &str) -> Option<Value> {
     Some(value)
 }
 
-pub(super) fn report(state: &ClientState, pools: Option<&[Value]>, request: &str) {
+pub(in crate::acp) fn report(state: &ClientState, pools: Option<&[Value]>, request: &str) {
     if state.provider_id != "codex" {
         return;
     }
-    let mut value = json!({"read_ms":super::observed_at_ms()});
+    let mut value = json!({"read_ms":super::super::observed_at_ms()});
     if let Some(pool) = pools.and_then(|ps| ps.iter().find(|p| p["poolId"] == "codex")) {
         for (name, duration) in [("short", "PT5H"), ("week", "P7D")] {
             if let Some(m) = meter(pool, duration) {
