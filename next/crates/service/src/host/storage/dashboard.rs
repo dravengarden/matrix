@@ -50,6 +50,10 @@ fn database_bytes(root: &std::path::Path) -> Result<u64> {
 pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Machines>) -> Router {
     let mut api = Router::new();
     if cfg.settings_usage {
+        let quota = cfg.settings_quota;
+        if quota {
+            api = api.merge(refresh(all.clone(), machines.clone()));
+        }
         let db = db.clone();
         let accounts = all.clone();
         api = api.merge(read_with("/v1/settings/usage", move |headers| {
@@ -74,6 +78,18 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
                         .optional()?)
                 })?;
                 usage.push(AccountReading {
+                    quota: if quota
+                        && headers
+                            .get(crate::http::READS)
+                            .is_some_and(|v| v == "windows")
+                    {
+                        generation
+                            .map(|g| db.read_with(|tx| crate::join::quota::latest(tx, label, g)))
+                            .transpose()?
+                            .flatten()
+                    } else {
+                        None
+                    },
                     label: label.clone(),
                     observed: generation
                         .filter(|_| label_requested == Some(label.as_str()))
@@ -336,4 +352,69 @@ mod tests {
             }
         }
     }
+}
+
+fn refresh(routes: Routes, machines: Arc<Machines>) -> Router {
+    use axum::{extract::Path, routing::post};
+    Router::new().route(
+        "/v1/settings/usage/{label}",
+        post(
+            move |Extension(caller): Extension<Caller>, Path(label): Path<String>| async move {
+                if !matches!(caller, Caller::Person { .. }) {
+                    return StatusCode::FORBIDDEN;
+                }
+                let Some(route) = routes
+                    .get(&label)
+                    .filter(|r| r.account.as_ref().is_some_and(|a| a.provider == "codex"))
+                    .cloned()
+                else {
+                    return StatusCode::NOT_FOUND;
+                };
+                let at = now();
+                let db = route.service.journal().clone();
+                let send = tokio::task::spawn_blocking(move || {
+                    let row = provider(&route, "", false).map_err(|_| Error::Account)?;
+                    if !row.signed_in || row.pending || row.uncertain || !row.holds.is_empty() {
+                        return Err(Error::Account);
+                    }
+                    machines
+                        .link(&route.machine)
+                        .read_windows(&route.scope, row.generation, |b| {
+                            match route
+                                .service
+                                .claim_windows(b, at)
+                                .map_err(|_| Error::Storage)?
+                            {
+                                Some(true) => Ok(Some(format!("windows:{at}"))),
+                                Some(false) => Err(Error::Limit),
+                                None => Ok(None),
+                            }
+                        })
+                })
+                .await;
+                match send {
+                    Ok(Ok(true)) => {}
+                    Ok(Err(Error::Limit)) => return StatusCode::TOO_MANY_REQUESTS,
+                    Ok(Ok(false)) => return StatusCode::CONFLICT,
+                    _ => return StatusCode::SERVICE_UNAVAILABLE,
+                }
+                // Wait only for the answer to this click. Never resubmit on timeout.
+                for _ in 0..110 {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    match db.read_with(|tx| {
+                        Ok(tx.query_row(
+                            "SELECT reply FROM settings_quota WHERE scope=? AND attempted=?",
+                            (&label, at),
+                            |r| r.get::<_, Option<bool>>(0),
+                        )?)
+                    }) {
+                        Ok(Some(true)) => return StatusCode::NO_CONTENT,
+                        Ok(None) => {}
+                        _ => return StatusCode::BAD_GATEWAY,
+                    }
+                }
+                StatusCode::GATEWAY_TIMEOUT
+            },
+        ),
+    )
 }

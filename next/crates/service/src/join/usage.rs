@@ -7,6 +7,7 @@ use rusqlite::Transaction;
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS settings_turn(scope TEXT PRIMARY KEY, generation INTEGER NOT NULL, reading TEXT NOT NULL) STRICT;")?;
+    super::quota::install(tx)?;
     super::usage_totals::install(tx)
 }
 

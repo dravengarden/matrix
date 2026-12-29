@@ -392,6 +392,49 @@ export function decodeAccountHold(raw: unknown): T_AccountHold | Refusal {
   return { id: v_id, reason: v_reason, releasable: v_releasable, ...(v_group === undefined ? {} : { group: v_group }) };
 }
 
+export type T_Percentage = number & { readonly [brand]: "Account.Percentage" };
+
+export function isPercentage(raw: unknown): raw is T_Percentage {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 && raw <= 100;
+}
+export function makePercentage(raw: unknown): T_Percentage | Refusal {
+  return isPercentage(raw) ? raw : new Refusal("", "Percentage", raw);
+}
+
+export function decodePercentage(raw: unknown): T_Percentage | Refusal {
+  return makePercentage(raw);
+}
+
+export type T_Meter = { readonly used: T_Percentage; readonly reset?: T_Count };
+
+export function decodeMeter(raw: unknown): T_Meter | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["used", "reset"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "used")) return new Refusal("used", "required");
+  const v_used = decodePercentage(raw["used"]);
+  if (v_used instanceof Refusal) return v_used.at("used");
+  const v_reset = Object.hasOwn(raw, "reset") ? decodeCount(raw["reset"]) : undefined;
+  if (v_reset instanceof Refusal) return v_reset.at("reset");
+  return { used: v_used, ...(v_reset === undefined ? {} : { reset: v_reset }) };
+}
+
+export type T_Quota = { readonly read_ms: T_Count; readonly short?: T_Meter; readonly week?: T_Meter };
+
+export function decodeQuota(raw: unknown): T_Quota | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["read_ms", "short", "week"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "read_ms")) return new Refusal("read_ms", "required");
+  const v_read_ms = decodeCount(raw["read_ms"]);
+  if (v_read_ms instanceof Refusal) return v_read_ms.at("read_ms");
+  const v_short = Object.hasOwn(raw, "short") ? decodeMeter(raw["short"]) : undefined;
+  if (v_short instanceof Refusal) return v_short.at("short");
+  const v_week = Object.hasOwn(raw, "week") ? decodeMeter(raw["week"]) : undefined;
+  if (v_week instanceof Refusal) return v_week.at("week");
+  return { read_ms: v_read_ms, ...(v_short === undefined ? {} : { short: v_short }), ...(v_week === undefined ? {} : { week: v_week }) };
+}
+
 export type T_TurnReading = { readonly read_ms: T_Count; readonly total: T_Count; readonly context_size?: T_Count; readonly input?: T_Count; readonly output?: T_Count; readonly cached?: T_Count; readonly reasoning?: T_Count };
 
 export function decodeTurnReading(raw: unknown): T_TurnReading | Refusal {
@@ -467,20 +510,22 @@ export function decodeObservedWindows(raw: unknown): T_ObservedWindows | Refusal
   return { at: v_at, today: v_today, day: v_day, week: v_week, month: v_month };
 }
 
-export type T_AccountReading = { readonly label: T_Id; readonly turn?: T_TurnReading; readonly observed?: T_ObservedWindows };
+export type T_AccountReading = { readonly label: T_Id; readonly quota?: T_Quota; readonly turn?: T_TurnReading; readonly observed?: T_ObservedWindows };
 
 export function decodeAccountReading(raw: unknown): T_AccountReading | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["label", "turn", "observed"];
+  const keys: readonly string[] = ["label", "quota", "turn", "observed"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "label")) return new Refusal("label", "required");
   const v_label = decodeId(raw["label"]);
   if (v_label instanceof Refusal) return v_label.at("label");
+  const v_quota = Object.hasOwn(raw, "quota") ? decodeQuota(raw["quota"]) : undefined;
+  if (v_quota instanceof Refusal) return v_quota.at("quota");
   const v_turn = Object.hasOwn(raw, "turn") ? decodeTurnReading(raw["turn"]) : undefined;
   if (v_turn instanceof Refusal) return v_turn.at("turn");
   const v_observed = Object.hasOwn(raw, "observed") ? decodeObservedWindows(raw["observed"]) : undefined;
   if (v_observed instanceof Refusal) return v_observed.at("observed");
-  return { label: v_label, ...(v_turn === undefined ? {} : { turn: v_turn }), ...(v_observed === undefined ? {} : { observed: v_observed }) };
+  return { label: v_label, ...(v_quota === undefined ? {} : { quota: v_quota }), ...(v_turn === undefined ? {} : { turn: v_turn }), ...(v_observed === undefined ? {} : { observed: v_observed }) };
 }
 
 export type T_LoginView = { readonly request_id: T_Id; readonly generation: T_Count; readonly state: T_Id; readonly detail?: T_Detail; readonly verification_url?: T_Body; readonly user_code?: T_Detail; readonly input_required?: T_Flag; readonly expires_at_ms: T_Count };
@@ -726,61 +771,6 @@ export function decodeReasons(raw: unknown): T_Reasons | Refusal {
   const values = new Array<T_Detail>();
   for (const item of raw) {
     const value = decodeDetail(item);
-    if (value instanceof Refusal) return value.at(String(values.length));
-    values.push(value);
-  }
-  return values;
-}
-
-export type T_ProviderRow = { readonly label: T_Id; readonly provider: T_Id; readonly primary: T_Flag; readonly signed_in: T_Flag; readonly generation: T_Count; readonly holds: T_Reasons; readonly release?: T_Holds; readonly pending: T_Flag; readonly can_login: T_Flag; readonly can_logout: T_Flag; readonly uncertain: T_Flag };
-
-export function decodeProviderRow(raw: unknown): T_ProviderRow | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["label", "provider", "primary", "signed_in", "generation", "holds", "release", "pending", "can_login", "can_logout", "uncertain"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "label")) return new Refusal("label", "required");
-  const v_label = decodeId(raw["label"]);
-  if (v_label instanceof Refusal) return v_label.at("label");
-  if (!Object.hasOwn(raw, "provider")) return new Refusal("provider", "required");
-  const v_provider = decodeId(raw["provider"]);
-  if (v_provider instanceof Refusal) return v_provider.at("provider");
-  if (!Object.hasOwn(raw, "primary")) return new Refusal("primary", "required");
-  const v_primary = decodeFlag(raw["primary"]);
-  if (v_primary instanceof Refusal) return v_primary.at("primary");
-  if (!Object.hasOwn(raw, "signed_in")) return new Refusal("signed_in", "required");
-  const v_signed_in = decodeFlag(raw["signed_in"]);
-  if (v_signed_in instanceof Refusal) return v_signed_in.at("signed_in");
-  if (!Object.hasOwn(raw, "generation")) return new Refusal("generation", "required");
-  const v_generation = decodeCount(raw["generation"]);
-  if (v_generation instanceof Refusal) return v_generation.at("generation");
-  if (!Object.hasOwn(raw, "holds")) return new Refusal("holds", "required");
-  const v_holds = decodeReasons(raw["holds"]);
-  if (v_holds instanceof Refusal) return v_holds.at("holds");
-  const v_release = Object.hasOwn(raw, "release") ? decodeHolds(raw["release"]) : undefined;
-  if (v_release instanceof Refusal) return v_release.at("release");
-  if (!Object.hasOwn(raw, "pending")) return new Refusal("pending", "required");
-  const v_pending = decodeFlag(raw["pending"]);
-  if (v_pending instanceof Refusal) return v_pending.at("pending");
-  if (!Object.hasOwn(raw, "can_login")) return new Refusal("can_login", "required");
-  const v_can_login = decodeFlag(raw["can_login"]);
-  if (v_can_login instanceof Refusal) return v_can_login.at("can_login");
-  if (!Object.hasOwn(raw, "can_logout")) return new Refusal("can_logout", "required");
-  const v_can_logout = decodeFlag(raw["can_logout"]);
-  if (v_can_logout instanceof Refusal) return v_can_logout.at("can_logout");
-  if (!Object.hasOwn(raw, "uncertain")) return new Refusal("uncertain", "required");
-  const v_uncertain = decodeFlag(raw["uncertain"]);
-  if (v_uncertain instanceof Refusal) return v_uncertain.at("uncertain");
-  return { label: v_label, provider: v_provider, primary: v_primary, signed_in: v_signed_in, generation: v_generation, holds: v_holds, ...(v_release === undefined ? {} : { release: v_release }), pending: v_pending, can_login: v_can_login, can_logout: v_can_logout, uncertain: v_uncertain };
-}
-
-export type T_ProviderRows = readonly T_ProviderRow[];
-
-export function decodeProviderRows(raw: unknown): T_ProviderRows | Refusal {
-  if (!array(raw)) return new Refusal("", "array", raw);
-  if (raw.length > 1024) return new Refusal("", "length <= 1024", raw.length);
-  const values = new Array<T_ProviderRow>();
-  for (const item of raw) {
-    const value = decodeProviderRow(item);
     if (value instanceof Refusal) return value.at(String(values.length));
     values.push(value);
   }

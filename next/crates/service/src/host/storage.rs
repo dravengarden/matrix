@@ -432,6 +432,9 @@ fn choices(
     }
     if cfg.settings_usage {
         list["settings_usage"] = json!(true);
+        if cfg.settings_quota {
+            list["settings_quota"] = json!(true);
+        }
     }
     if cfg.message_document {
         list["message_document"] = json!(true);

@@ -270,6 +270,8 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_workspace_upgrade", Not),
     ("settings_logout", Not),
     ("settings_observed", Not),
+    ("settings_quota", Not),
+    ("settings_quota_worker", SESSION),
     ("settings_turn", Not),
 ];
 

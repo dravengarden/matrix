@@ -98,6 +98,8 @@ impl<'de> serde::Deserialize<'de> for AccountHold {
 pub struct AccountReading {
     pub label: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota: Option<Quota>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<TurnReading>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed: Option<ObservedWindows>,
@@ -108,6 +110,8 @@ impl<'de> serde::Deserialize<'de> for AccountReading {
         #[serde(deny_unknown_fields)]
         struct Wire {
             label: Id,
+            #[serde(default, deserialize_with = "present")]
+            quota: Option<Quota>,
             #[serde(default, deserialize_with = "present")]
             turn: Option<TurnReading>,
             #[serde(default, deserialize_with = "present")]
@@ -130,6 +134,7 @@ impl<'de> serde::Deserialize<'de> for AccountReading {
 
         Ok(Self {
             label: wire.label,
+            quota: wire.quota,
             turn: wire.turn,
             observed: wire.observed,
         })
@@ -1081,6 +1086,43 @@ impl<'de> serde::Deserialize<'de> for MachineRow {
 pub type MachineRows = Vec<MachineRow>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Meter {
+    pub used: Percentage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset: Option<Count>,
+}
+impl<'de> serde::Deserialize<'de> for Meter {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            used: Percentage,
+            #[serde(default, deserialize_with = "present")]
+            reset: Option<Count>,
+        }
+        let wire: Wire = object(d)?;
+        if !(0..=100).contains(&wire.used) {
+            return Err(serde::de::Error::custom(format!(
+                "Meter.used: expected 0..=100, got {:?}",
+                wire.used
+            )));
+        }
+        for value in wire.reset.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Meter.reset: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            used: wire.used,
+            reset: wire.reset,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ObservedTotals {
     pub turns: Count,
     pub measured: Count,
@@ -1264,6 +1306,8 @@ impl TryFrom<String> for OpenTag {
     }
 }
 
+pub type Percentage = u64;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ProviderRow {
     pub label: Id,
@@ -1385,6 +1429,41 @@ impl TryFrom<String> for QueryTag {
             "login_status" => Ok(Self::LoginStatus),
             _ => Err(format!("expected QueryTag, got {:?}", value)),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Quota {
+    pub read_ms: Count,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub short: Option<Meter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub week: Option<Meter>,
+}
+impl<'de> serde::Deserialize<'de> for Quota {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            read_ms: Count,
+            #[serde(default, deserialize_with = "present")]
+            short: Option<Meter>,
+            #[serde(default, deserialize_with = "present")]
+            week: Option<Meter>,
+        }
+        let wire: Wire = object(d)?;
+        if !(0..=9007199254740991).contains(&wire.read_ms) {
+            return Err(serde::de::Error::custom(format!(
+                "Quota.read_ms: expected 0..=9007199254740991, got {:?}",
+                wire.read_ms
+            )));
+        }
+
+        Ok(Self {
+            read_ms: wire.read_ms,
+            short: wire.short,
+            week: wire.week,
+        })
     }
 }
 
