@@ -265,11 +265,6 @@ test("Agents reads renewal as off with no eligible providers and cannot enable i
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
 
-// The original page's reader; loaded by name, as it has its own compiler rules.
-const reader = "../../web/src/usageLimits.ts";
-const { usageLimits }: { usageLimits: (usage: unknown) =>
-  { label: string; remaining: number; resetsAt?: number }[] } = await import(reader);
-
 test("catalog and project refreshes preserve the last capacity report until the offer closes", async () => {
   const matrix = new Matrix(new Service(async () => Response.json({ tag: "listing", sessions: [] })));
   let latest: unknown;
@@ -366,11 +361,12 @@ test("Google limits show as named windows and are read only when a person asks",
     (await (await read(api + "/usage", "GET", offers))?.json()).accounts[1];
   const shown = await usage();
   expect(shown).toMatchObject({ provider_id: "antigravity", available: true });
-  // Read by the original page: the same names and numbers as the old service.
-  expect(usageLimits(shown.usage).map((l) => [l.label, l.remaining, l.resetsAt === undefined])).toEqual([
-    ["Gemini models · 5h", 97, false],
-    ["Gemini models · Weekly", 59, true],
-  ]);
+  // The buckets of the old service, which the page names and counts down.
+  expect(shown.usage).toEqual({ provider: "antigravity", status: "available", source: "machine", observed_at_ms: 12,
+    rate_limits: { rateLimitsByLimitId: {
+      "0000-gemini-models": { limitName: "Gemini models", primary: { usedPercent: 3, resetsAt: 1798550000, windowDurationMins: 300 } },
+      "0001-gemini-models": { limitName: "Gemini models", primary: { usedPercent: 41, windowDurationMins: 10080 } },
+    } } });
   limits = undefined;
   expect((await usage()).usage).toBeUndefined();
   expect(posts).toEqual([]);
