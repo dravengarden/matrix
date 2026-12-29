@@ -168,14 +168,14 @@ async fn silent_sockets_keep_nobody_out() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = prepare(root.path())?;
     limits(&cfg, 15_000, 1)?;
-    let mut host = Process::start(&cfg).await?;
+    let host = Process::start(&cfg).await?;
     let mut silent = Vec::new();
     for _ in 0..600 {
         silent.push(TcpStream::connect(host.addr).await?);
     }
     assert_eq!(host.health().await?["blocked"], false);
     let (key, enc) = enroll(&host, root.path()).await?;
-    let mut ws = online(&mut host, &key, &enc).await?;
+    let mut ws = online(&host, &key, &enc).await?;
     let create = json!({"tag":"create","session":"n-a","operation":"one","provider":"codex"});
     ask(&host, &create).await?;
     workers::next(&mut ws, "ensure_session").await?;
