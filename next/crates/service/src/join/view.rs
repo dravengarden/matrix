@@ -504,6 +504,9 @@ impl Joined {
             {
                 status = Status::Held(reason.clone());
             }
+            let paid_return = self.paid_api(reg)
+                && origin.is_none()
+                && matches!(status, Status::Recorded(_, Outcome::NotWritten(_)));
             let mut visible = match (&summary.start, &status) {
                 (_, Status::Waiting) if summary.paused.is_some() => {
                     waiting(Wait::Unavailable(Unavailable {
@@ -554,8 +557,26 @@ impl Joined {
                     reason: reason.clone(),
                 });
             }
+            // Both buttons share one receipt across tabs and reloads.
+            let mut moved = None;
+            if paid_return {
+                let decision = format!("paid-{}", delivery::digest(&(session, op))?);
+                let done = self
+                    .db
+                    .read_with(|tx| delivery::received(tx, session, &decision))?;
+                moved = done.then_some(true);
+                visible = Visible::Kept(Kept {
+                    tag: KeptTag::Kept,
+                    reason: if done {
+                        "Paid prompt handled by a person."
+                    } else {
+                        "Paid prompt not sent."
+                    }
+                    .into(),
+                });
+            }
             items.push(Entry {
-                moved: None,
+                moved,
                 content,
                 origin,
                 steers,

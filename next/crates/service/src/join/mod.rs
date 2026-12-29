@@ -923,6 +923,13 @@ impl Joined {
                     };
                     anyhow::bail!("not accepted: command not sent because {reason}");
                 }
+                if matches!(request, Request::Create(c) if c.first.is_some()) {
+                    let ready = self.paid_ready.lock().unwrap().clone();
+                    ensure!(
+                        ready.is_some_and(|check| check(None)),
+                        "not accepted: Machine unavailable. Paid first prompt not sent."
+                    );
+                }
             }
             if !create {
                 self.db.read_with(|tx| shelved::open(tx, session))?;

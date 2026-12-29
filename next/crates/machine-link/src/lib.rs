@@ -89,7 +89,8 @@ pub type CheckGone =
     Arc<dyn Fn(&str, &str, bool, &mut dyn FnMut(bool) -> bool) -> InventoryCheck + Send + Sync>;
 
 /// Intake check only. Dispatch still validates the worker under the line lock.
-pub type CheckReady = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+/// None asks only about the authenticated line for a new session.
+pub type CheckReady = Arc<dyn Fn(Option<&str>) -> bool + Send + Sync>;
 
 /// Native adapter over the one attempts table and the transcript. Each
 /// mutation must compare the supplied binding and position in its transaction.

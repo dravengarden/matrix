@@ -29,6 +29,7 @@ async fn post(service: &Joined, body: Value) -> Result<(axum::http::StatusCode, 
         subject: "reader".into(),
     }));
     let http = axum::http::Request::post(service::PATH)
+        .header("matrix-reads", "drafts")
         .header("content-type", "application/json")
         .body(axum::body::Body::from(body.to_string()))?;
     let response = app.oneshot(http).await?;
@@ -180,6 +181,7 @@ async fn provider_story(
     let full = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let low = full.clone();
     let service = fixture_service(db.clone(), plugins.clone(), "fixture".into())
+        .with_steer_source(false, true)
         .with_storage(move || low.load(std::sync::atomic::Ordering::SeqCst))
         .with_provider_kinds([(digest.clone(), kind)]);
     let binding = |worker| {
@@ -198,9 +200,14 @@ async fn provider_story(
         assert_eq!(post(&held, create.clone()).await?.0, 409);
         assert!(db.item("session:n-a", "command:one")?.is_none());
     }
-    call(&service, create.clone()).await?;
-    assert_eq!(history(&service).await?["items"][0]["text"], "first text");
-
+    if paid_exit.is_some() {
+        assert_eq!(
+            post(&service, create.clone()).await?.0,
+            409,
+            "paid first while away"
+        );
+        assert!(db.item("session:n-a", "command:one")?.is_none());
+    }
     let store = Store::default();
     store.route(&binding(None).launch);
     let account = account::adapter(db.clone(), service.clone(), store.clone());
@@ -212,6 +219,9 @@ async fn provider_story(
     let feed = |text: String| link.receive(c, &text, 1).unwrap();
     feed(hello("first").to_string());
     feed(inventory(vec![]));
+    call(&service, create.clone()).await?;
+    assert_eq!(history(&service).await?["items"][0]["text"], "first text");
+
     let send = || async {
         let claim = service.reserve("n-a")?.expect("expected committed effect");
         let attempt = claim.request().attempt.clone();
@@ -309,7 +319,18 @@ async fn provider_story(
         let h = history(&service).await?;
         assert_eq!(h["items"][1]["state"]["tag"], "kept", "{h}");
         assert_eq!(h["items"][1]["text"], "queued");
+        assert_eq!(h["items"][1]["state"]["reason"], "Paid prompt not sent.");
         assert!(service.reserve("n-a")?.is_none());
+        let choice = "paid-1fd00d2dbe8125da986655a8907b17b0abfdf61f9b413f213c3c3dcb30da9281";
+        let take = json!({"tag":"save_draft","operation":choice,"session":"n-a","text":"queued"});
+        let again = json!({"tag":"prompt","operation":choice,"session":"n-a","text":"queued"});
+        let back = provider == "deepseek-harness";
+        if back {
+            call(&service, take.clone()).await?;
+            call(&service, take.clone()).await?;
+            assert_eq!(history(&service).await?["items"][1]["moved"], true);
+            assert_eq!(post(&service, again.clone()).await?.0, 409);
+        }
         call(&service, second).await?;
         call(
             &service,
@@ -318,6 +339,38 @@ async fn provider_story(
         .await?;
         assert!(service.reserve("n-a")?.unwrap().request().action == machine_link::Action::Start);
         assert_eq!(peer.commands().len(), 2);
+        let next = |worker| Session {
+            epoch: 2,
+            ..binding(worker)
+        };
+        link.bind(next(None)).unwrap();
+        let resumed = send().await?;
+        link.bind(next(Some("w2"))).unwrap();
+        let mut snapshot = worker(0);
+        snapshot["launch"]["provider"] = json!(provider);
+        snapshot["launch"]["agent_session_id"] = json!("native");
+        snapshot["worker_epoch"] = json!("w2");
+        feed(frame(json!({"type":"snapshot","worker":snapshot})));
+        feed(frame(
+            json!({"type":"worker_event","session_id":"n-a","worker_epoch":"w2","runtime_seq":1,
+            "event":{"event":"status","state":"running"}}),
+        ));
+        service.record_result(
+            &resumed,
+            &Outcome::Written(a::Written {
+                tag: a::WrittenTag::Written,
+            }),
+        )?;
+        service.recover(20).await?;
+        assert!(service.reserve("n-a")?.is_none());
+        assert_eq!(peer.commands().len(), 3);
+        if !back {
+            call(&service, again.clone()).await?;
+            call(&service, again).await?;
+            assert_eq!(post(&service, take).await?.0, 409);
+            send().await?;
+            assert_eq!(peer.commands().len(), 4);
+        }
         return Ok(());
     }
     feed(event(

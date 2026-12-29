@@ -77,6 +77,7 @@ impl<L: Ledger + 'static> Link<L> {
                     if inner.phase != Phase::Online || inner.silent((inner.clock)()) {
                         return Ok(false);
                     }
+                    let Some(s) = s else { return Ok(true) };
                     let Some(w) = inner.workers.get(s) else {
                         return Ok(false);
                     };

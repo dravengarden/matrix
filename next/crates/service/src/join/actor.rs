@@ -294,7 +294,7 @@ impl Host {
             );
             let ready = self.service.paid_ready.lock().unwrap().clone();
             ensure!(
-                ready.is_some_and(|check| check(&self.session)),
+                ready.is_some_and(|check| check(Some(&self.session))),
                 "not accepted: Machine or worker unavailable. Paid prompt not sent. Send when ready."
             );
         }
