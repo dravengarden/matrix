@@ -99,8 +99,7 @@ impl Joined {
                     if let Some(v) = machine::view(tx, &s)?
                         && !workers.iter().any(|w| w.session_id == s && !v.outruns(w))
                         && v.binding.account == self.scope
-                        && (v.binding.worker.is_some()
-                            || missing_start(tx, &v)?)
+                        && (v.binding.worker.is_some() || missing_start(tx, &v)?)
                         && !v.exited
                         && !v.unreachable
                     {

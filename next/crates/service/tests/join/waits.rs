@@ -284,25 +284,39 @@ async fn lost_start_is_visible_until_the_original_worker_returns() -> Result<()>
     let page = timeout(Duration::from_secs(3), async {
         loop {
             let page = history(&host, "n-a").await?;
-            if page["summary"]["issue"]["reason"].as_str().is_some_and(|r| r.contains("unconfirmed")) {
+            if page["summary"]["issue"]["reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("unconfirmed"))
+            {
                 return Ok::<_, anyhow::Error>(page);
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }).await??;
+    })
+    .await??;
     assert_eq!(page["summary"]["start"]["tag"], "unknown");
-    assert_eq!(page["summary"]["start"]["attempt_id"],lost["summary"]["start"]["attempt_id"]);
+    assert_eq!(
+        page["summary"]["start"]["attempt_id"],
+        lost["summary"]["start"]["attempt_id"]
+    );
     assert_eq!(page["items"][0]["text"], "hello");
     assert_eq!(page["items"][0]["state"]["tag"], "held", "{page}");
     assert_eq!(lost["items"][0]["state"]["tag"], "held");
     let prompt = workers::ready(&mut ws, &start, "w").await?;
-    assert_eq!(prompt["content"][0]["text"],"hello");
+    assert_eq!(prompt["content"][0]["text"], "hello");
     drop(ws);
     host.child.kill().await?;
     let host = Process::start(&cfg).await?;
     let mut w = snapshot(&start);
     w["generation"] = start["session"]["generation"].clone();
-    let mut ws = workers::inventory(&host,&key,&enc,w).await?;
-    assert!(timeout(Duration::from_millis(1500), workers::next(&mut ws,"prompt")).await.is_err());
+    let mut ws = workers::inventory(&host, &key, &enc, w).await?;
+    assert!(
+        timeout(
+            Duration::from_millis(1500),
+            workers::next(&mut ws, "prompt")
+        )
+        .await
+        .is_err()
+    );
     host.stop().await
 }
