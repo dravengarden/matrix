@@ -535,6 +535,27 @@ fn remove(tx: &Transaction<'_>, tables: &[ledger::Table], session: &str) -> Resu
     Ok(())
 }
 
+/// The person of a session, or of the one that started it.
+fn person_of(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    let mut found = vec![session.to_owned()];
+    let mut next = 0;
+    while let Some(one) = found.get(next).cloned() {
+        next += 1;
+        if let Some(reg) = Joined::registration_in(tx, &one)?
+            && let Some(subject) = reg.owner.manager()
+        {
+            return Ok(Some(subject.to_owned()));
+        }
+        add(
+            tx,
+            "SELECT caller FROM agent_calls WHERE child=? ORDER BY caller",
+            &one,
+            &mut found,
+        )?;
+    }
+    Ok(None)
+}
+
 /// Keep only what is before this position. Zero keeps nothing.
 fn trim(tx: &Transaction<'_>, session: &str, before: u64) -> Result<()> {
     tx.execute(
