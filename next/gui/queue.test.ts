@@ -815,3 +815,12 @@ test("Resume from the initial list distinguishes a Stop before bootstrap", async
   expect(tags).toEqual(["list", "history", "resume", "history"]);
   line.close();
 });
+
+test("a waiting owner's message can surface delivery recovery, a call stays a call",async()=>{
+  const {messages,ready}=open([waiting("own"),waiting("notice",{origin:{call:"o-1",child:"n-child"}})],
+    {prompts:["own","notice"]},accept);
+  await ready;
+  expect(messages.findLast(m=>m["type"]==="sync_patch")?.["value"]).toMatchObject({
+    queue:[{id:"own",cmid:"own",origin:{kind:"owner"}},{id:"notice",origin:{kind:"cowboy",source:"call"}}],
+  });
+});

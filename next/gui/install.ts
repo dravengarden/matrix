@@ -1,6 +1,6 @@
 import {guardPending} from "../install/prompt-guard.ts";
 import {submitKey} from "./reviewSubmit.ts";
-import { BrowserJournal, Delivery, ledger, type Decision } from "./dispatch.ts";
+import { BrowserJournal, Delivery, ledger, type Decision, type SlowMessage } from "./dispatch.ts";
 import { contextProviders } from "./contextDisplay.ts";
 import { guardLoginBrowser } from "../install/login-guard.ts";
 import { phoneEdit, phonePin } from "../install/phone-guard.ts";
@@ -154,6 +154,7 @@ function publish(next: Access, finishReply = false): void {
     offerRead(undefined);
     outgoing = undefined;
     present();
+    showSlow();
     reviewState = new ReviewState();
     origins = new Origins();
     extensionManager.clear();
@@ -447,6 +448,14 @@ async function check(signal: AbortSignal): Promise<boolean> {
 }
 
 let outgoing: Delivery | undefined;
+const delayed = new Map<string, SlowMessage>();
+function showSlow(id?: string, item?: SlowMessage): void {
+  if (id === undefined) delayed.clear();
+  else if (item) delayed.set(id,item);
+  else delayed.delete(id);
+  Object.assign(globalThis,{matrixSlowMessages:[...delayed.values()]});
+  globalThis.dispatchEvent(new Event("matrix-waiting-decision"));
+}
 function present(decision?: Decision): void {
   Object.assign(globalThis,{matrixWaitingDecision:decision});
   globalThis.dispatchEvent(new Event("matrix-waiting-decision"));
@@ -463,9 +472,11 @@ function enableDelivery(reply: Response): void {
   if (!mark || !navigator.locks) return;
   if (!outgoing || outgoing.owner !== identity || outgoing.mark !== mark) {
     present();
+    showSlow();
     const sender: Delivery = new Delivery(identity,mark,new BrowserJournal(), direct,
       () => outgoing === sender && state === "ready" && identity === sender.owner,
       text => active?.tell(text));
+    sender.onSlow = (id,item) => { if (outgoing===sender) showSlow(id,item); };
     sender.onDecision = decision => { if (outgoing === sender) present(decision); };
     sender.onRestore = () => {
       void direct("/v1/projects",{cache:"no-store",signal:AbortSignal.timeout(15000)}).then(fresh=>{

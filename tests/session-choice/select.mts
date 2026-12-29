@@ -275,6 +275,11 @@ function page(id: string): Json {
     text,
     state: id === failedStart?.id ? { tag: "kept", reason: "Machine full" } : { tag: "ended", reason: "done" },
   }));
+  if (id==="n-second" && recovering==="lost" && offers.has("lostRow")) {
+    items.push({prompt:"lost",text:"lose me",state:{tag:"unknown",attempt_id:lostAttempt,link:"offline"}});
+    items.push({prompt:"later",text:"third",state:{tag:"waiting",reason:{tag:"queued"}}});
+    return {tag:"record",summary:{...summary(id),queued:1},items,queue:{prompts:["later"]}};
+  }
   if (offers.has("withdrawnFixture")) {
     items.push({ prompt:"gone", moved:false, text:"Removed", state:{tag:"kept",reason:"Removed from the queue by a person."} });
     items.push({ prompt:"saved", text:"Recoverable", state:{tag:"kept",reason:"Machine full"} });
@@ -463,6 +468,7 @@ let libraryRevision = 1;
 
 const activityTimes: number[] = [];
 async function serve(path: string, body: string, reply: ServerResponse): Promise<void> {
+  if (offers.has("slowReceipt") && path.startsWith("/v1/")) reply.setHeader("matrix-ledger","a".repeat(24));
   const json = (value: unknown, status = 200): void => {
     const body = record(value) && status === 200 ? { ...value, ...later() } : value;
     reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -893,6 +899,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       return void reply.destroy();
     }
     commands.push(asked);
+    if (offers.has("spaceShort") && asked["tag"]==="prompt")
+      return json({error:"not accepted: storage is almost full"},507);
+    if (offers.has("slowReceipt") && asked["tag"]==="close")
+      return json({tag:"closed",session:asked["session"],operation:asked["operation"]});
     if (createArrival && asked["tag"] === "create") await createArrival.promise;
     if (createArrival && asked["tag"] === "lookup" && !sessions.has(String(asked["session"])))
       return json({tag:"error",field:"operation",rule:"never accepted",value:""},409);
@@ -2192,6 +2202,53 @@ const cases: Readonly<
       }));
     },
   ])),
+  async lostRow(context,url) {
+    recovering="lost";
+    try {
+      const page=await openWorkSession(context,url,["session_reload","pending","lostRow"]);
+      await page.getByText("third",{exact:true}).filter({visible:true}).first().waitFor({timeout:5000});
+      await page.getByText(/Prompt delivery unknown/).filter({visible:true}).first().waitFor({timeout:5000});
+      await page.getByRole("button",{name:"Reload session runtime",exact:true}).filter({visible:true}).last().click({timeout:5000});
+      await page.getByRole("dialog").filter({hasText:"Reload this session?"}).last().waitFor({timeout:5000});
+    } finally { recovering=undefined; }
+  },
+  async slowTakeBack(context,url,phone) {
+    const page=await openWorkSession(context,url,["slowReceipt","spaceShort"]);
+    await page.evaluate(()=>{
+      Object.defineProperty(navigator,"clipboard",{value:{writeText:async (value:string)=>{sessionStorage.setItem("copied",value);}}});
+    });
+    await type(page,phone,"keep this message");
+    await send(page,phone,5000);
+    await page.getByRole("button",{name:"Check message",exact:true}).click({timeout:15000});
+    const dialog=page.getByRole("dialog").filter({hasText:"keep this message"});
+    await dialog.getByRole("button",{name:"Copy text"}).click({timeout:4000});
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem("copied")),"keep this message");
+    await dialog.getByRole("button",{name:"Take back"}).click({timeout:4000});
+    await until("close",()=>commands.some(q=>q["tag"]==="close"),8000);
+    await dialog.waitFor({state:"hidden",timeout:4000});
+    const close=commands.find(q=>q["tag"]==="close")!;
+    assert.equal(close["operation"],prompts()[0]?.["operation"]);
+    assert.equal(close["session"],"n-second");
+    assert.equal(sessions.get("n-second")?.length,0);
+  },
+  async slowReceipt(context,url,phone) {
+    const page=await openWorkSession(context,url,["slowReceipt","spaceShort"]);
+    await type(page,phone,"room later");
+    await send(page,phone,5000);
+    await until("first attempt",()=>prompts().length>0,5000);
+    const start=Date.now();
+    await page.getByText(/Storage is full/).filter({visible:true}).first().waitFor({timeout:14000});
+    assert(Date.now()-start>=8000);
+    await page.getByRole("button",{name:"Check message",exact:true}).click({timeout:4000});
+    const dialog=page.getByRole("dialog").filter({hasText:"room later"});
+    await dialog.getByRole("button",{name:"Copy text"}).waitFor({timeout:4000});
+    await dialog.getByRole("button",{name:"Take back"}).waitFor({timeout:4000});
+    offers.delete("spaceShort");
+    await until("message accepted",()=>sessions.get("n-second")?.length===1,8000);
+    await dialog.waitFor({state:"hidden",timeout:4000});
+    assert(prompts().length>2);
+    for (const q of prompts()) assert.deepEqual(q,prompts()[0]);
+  },
   async deliveryRecovery(context, url, phone) {
     recovering = "lost";
     try {
@@ -2209,7 +2266,7 @@ const cases: Readonly<
         await page.getByRole("dialog").filter({hasText:"Reload this session?"}).last()
           .getByRole("button", {name:/^Reload/}).click();
       };
-      await warning("Prompt delivery unknown").waitFor();
+      await page.getByText(/Prompt delivery unknown/).filter({visible:true}).first().waitFor({timeout:5000});
       await click();
       await until("worker ended", () => recovering === "ended");
       await page.reload();

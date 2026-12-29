@@ -163,7 +163,27 @@ export interface Decision {
   decide(send: boolean): Promise<void>;
 }
 
+export interface SlowMessage {
+  session: string;
+  operation: string;
+  text: string;
+  files: number;
+  reason: string;
+  stopping: boolean;
+  stop(): Promise<void>;
+}
+
+const takenBack = "not accepted: Taken back. It can never run.";
+
+function delayReason(response: Response): string {
+  if (response.status === 507) return "Storage is full. Sending will continue when there is room.";
+  if (response.status >= 500) return `The service has not confirmed delivery (HTTP ${response.status}).`;
+  if (!ledger(response)) return `The reply could not be verified (HTTP ${response.status}).`;
+  return "The service has not confirmed delivery.";
+}
+
 export class Delivery {
+  onSlow?: (id:string, message?:SlowMessage) => void;
   onRestore?: () => void;
   onDecision?: (decision?: Decision) => void;
 
@@ -246,11 +266,13 @@ export class Delivery {
   readonly #tell: (text: string) => void;
   readonly #lock: LockManager;
   readonly #wait: typeof sleep;
+  readonly #noticeMs: number;
   readonly owner: string;
   readonly mark: string;
 
   constructor(owner: string, mark: string, journal: Journal, call: Call, active: () => boolean,
-    tell: (text: string) => void, lock: LockManager = navigator.locks, wait: typeof sleep = sleep) {
+    tell: (text: string) => void, lock: LockManager = navigator.locks, wait: typeof sleep = sleep, noticeMs = 10_000) {
+    this.#noticeMs = noticeMs;
     this.owner = owner; this.mark = mark;
     this.#journal = journal; this.#call = call; this.#active = active;
     this.#tell = tell; this.#lock = lock; this.#wait = wait;
@@ -331,13 +353,67 @@ export class Delivery {
   }
 
   async #run(row: Entry): Promise<Response> {
+    const {tag,session,operation,text,content}=message(row.body);
+    if (!command(row.path) || tag!=="prompt" || typeof session!=="string" ||
+        typeof operation!=="string" || typeof text!=="string") return this.#repeat(row,this.#call);
+    let visible=false, finished=false;
+    let reason="Waiting for a reply from the service.";
+    const cancel=JSON.stringify({tag:"error",field:"operation",rule:takenBack,value:""});
+    let stopping=row.refusal?.text===cancel;
+    const show=()=>{
+      if (finished || this.#changed || !this.#active()) return;
+      visible=true;
+      this.onSlow?.(row.id,{session,operation,text,files:Array.isArray(content)?content.length:0,
+        reason,stopping:stopping || !!row.refusal,stop});
+    };
+    const stop=async()=>{
+      if (finished || this.#changed || !this.#active() || row.refusal) return;
+      // From here on, even after reload, finish close before deciding
+      // whether this message was taken back or had already been accepted.
+      stopping=true;
+      row.refusal={status:409,text:cancel};
+      await this.#journal.update(row);
+      show();
+    };
+    const timer=setTimeout(show,stopping?0:this.#noticeMs);
+    const update=(why:string)=>{
+      if (reason===why) return;
+      reason=why;
+      if (visible) show();
+    };
+    try {
+      const result=await this.#repeat(row,async(path,init)=>{
+        try {
+          const reply=await this.#call(path,init);
+          update(delayReason(reply));
+          return reply;
+        } catch(error) {
+          update("The connection was interrupted.");
+          throw error;
+        }
+      });
+      if (stopping && this.#active() && !this.#changed) {
+        if (result.ok) this.#tell("It was already accepted.");
+        else if (result.status===409 && (await result.clone().json().catch(()=>undefined))?.rule===takenBack)
+          this.#tell("Taken back. It can never run.");
+        else this.#tell("Could not confirm Take back. Check the conversation before sending again.");
+      }
+      return result;
+    } finally {
+      finished=true;
+      clearTimeout(timer);
+      if (visible) this.onSlow?.(row.id);
+    }
+  }
+
+  async #repeat(row:Entry, call:Call):Promise<Response> {
     const tag = message(row.body)["tag"];
     const limit = tag === "stop" || tag === "close" || row.path.endsWith("/stop") ? 4 : 3;
     for (let delay = 125; !this.#changed && this.#active(); delay = Math.min(delay * 2, 5000)) {
       let result: Response | undefined;
       if (this.#sending < limit) {
         this.#sending++;
-        try { result = await settleRefusal(this.#call,row,this.#journal); } catch { /* Lost answer. */ }
+        try { result = await settleRefusal(call,row,this.#journal); } catch { /* Lost answer. */ }
         finally { this.#sending--; }
       }
       if (result) {

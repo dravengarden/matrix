@@ -532,3 +532,23 @@ test("missing worker and an End in progress cannot become another Reload or Resu
     expect(asked).toHaveLength(0);
   }
 });
+
+test("End acceptance refreshes the full wait reason without assuming exit or resuming",async()=>{
+  const attempt="f".repeat(64);
+  const pending="End is queued. Background work is still running. Check the session before continuing.";
+  let row:Json={...summary,worker:{state:"available",attempt_id:attempt},
+    issue:{state:"held",input_id:"worker:delivery:"+attempt,reason:"Prompt delivery unknown. Check before reloading."}};
+  const {it,asked}=service([q=>{
+    row={...summary,worker:{state:"ending",attempt_id:attempt},
+      issue:{state:"held",input_id:"worker:end:"+attempt+":1",reason:pending}};
+    return Response.json({tag:"accepted",session:SESSION,operation:q["operation"]});
+  }],()=>row);
+  const messages:Json[]=[];
+  const line=new Matrix(it);
+  await line.connect(m=>messages.push(m),{session_reload:true});
+  const answer=await line.reload(SESSION,"POST",false);
+  expect(answer.status).toBe(202);
+  expect(asked.map(q=>q["tag"])).toEqual(["end_worker"]);
+  expect(messages.findLast(m=>m["type"]==="session_updated")?.["session"]).toMatchObject({resource_wait:pending});
+  line.close();
+});

@@ -394,3 +394,77 @@ test("a cut before the request journal commit also has a restore decision",async
     else Reflect.deleteProperty(globalThis,"localStorage");
   }
 });
+
+for (const status of [507,502,413]) test("slow prompt explains "+status+" and continues in order",async()=>{
+  const journal=new Memory(), delays:number[]=[], sent:string[]=[];
+  const blocked=Promise.withResolvers<void>(), resume=Promise.withResolvers<void>();
+  const notices:string[]=[];
+  let live=true, count=0;
+  const delivery=new Delivery("me",mark,journal,async(_,init)=>{
+    sent.push(String(init.body));
+    const q=JSON.parse(String(init.body));
+    if(q.session===session && ++count<=7) return reply({},status,status===413?"":mark);
+    return reply({...ok,operation:q.operation,session:q.session});
+  },()=>live,()=>{},locks(),async ms=>{
+    delays.push(ms);
+    if(delays.length===7){blocked.resolve();await resume.promise;}
+  },5);
+  delivery.onSlow=(_id,item)=>notices.push(item?.reason??"clear");
+  const first=delivery.call(path,post(prompt));
+  await blocked.promise;
+  const later=delivery.call(path,post({...prompt,operation:"second"}));
+  expect((await delivery.call(path,post({...prompt,session:"n-other"}))).ok).toBe(true);
+  await Bun.sleep(20);
+  resume.resolve();
+  await Promise.all([first,later]);
+  live=false;
+  expect(notices[0]).toContain(status===507?"Storage is full":String(status));
+  expect(notices.at(-1)).toBe("clear");
+  expect(delays.slice(0,7)).toEqual([125,250,500,1000,2000,4000,5000]);
+  expect(sent.slice(0,7)).toEqual(Array(7).fill(JSON.stringify(prompt)));
+  expect(sent.slice(7).map(body=>JSON.parse(body).operation)).toEqual(["op","op","second"]);
+  expect(journal.rows).toEqual([]);
+});
+
+test("take back persists close before reload and never retries the cancelled text",async()=>{
+  const journal=new Memory(), lock=locks(), resumed=Promise.withResolvers<void>();
+  const paused=Promise.withResolvers<void>();
+  const arrived=Promise.withResolvers<()=>Promise<void>>();
+  const posts:string[]=[];
+  let active=true;
+  const page=new Delivery("me",mark,journal,async(_,init)=>{
+    posts.push(JSON.parse(String(init.body)).tag);
+    return reply({},507);
+  },()=>active,()=>{},lock,()=>paused.promise,5);
+  page.onSlow=(_,item)=>{ if(item) arrived.resolve(item.stop); };
+  const sending=page.call(path,post(prompt));
+  await (await arrived.promise)();
+  active=false;
+  paused.resolve();
+  await sending;
+  expect(journal.rows[0]?.body).toBe(JSON.stringify(prompt));
+  const second=new Delivery("me",mark,journal,async(_,init)=>{
+    const q=JSON.parse(String(init.body));
+    expect(q.operation).toBe(operation);
+    posts.push(q.tag);
+    if(posts.length===2) throw Error("lost close");
+    return reply({tag:"closed",...key});
+  },()=>true,t=>{ if(t.startsWith("Taken back")) resumed.resolve(); },lock,wait,5);
+  await second.resume();
+  await resumed.promise;
+  expect(posts).toEqual(["prompt","close","close"]);
+  expect(journal.rows).toEqual([]);
+});
+
+test("taking back a hung write never claims success when acceptance won",async()=>{
+  const notices:string[]=[];
+  const entered=Promise.withResolvers<()=>Promise<void>>();
+  const late=Promise.withResolvers<Response>();
+  const page=new Delivery("me",mark,new Memory(),()=>late.promise,()=>true,t=>notices.push(t),locks(),wait,5);
+  page.onSlow=(_,item)=>{ if(item) entered.resolve(item.stop); };
+  const sending=page.call(path,post(prompt));
+  await (await entered.promise)();
+  late.resolve(reply(ok));
+  expect((await sending).ok).toBe(true);
+  expect(notices).toEqual(["It was already accepted."]);
+});

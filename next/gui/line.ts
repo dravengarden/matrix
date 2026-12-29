@@ -173,7 +173,7 @@ const row = async (item: T_Entry, service: Service, session: string): Promise<Js
     content,
     ...(detail === undefined ? {} : kept ? { kept_reason: detail } : { wait_reason: detail }),
     ...(item.origin === undefined
-      ? { cmid: item.prompt }
+      ? { cmid: item.prompt, origin: {kind:"owner"} }
       : { origin: { kind: "cowboy", source: "call" } }),
   };
 };
@@ -471,7 +471,7 @@ export class Matrix {
           ? {}
           : { attention: { approvals, questions } }),
       ...((summary.again === "offered" || deliveryAttempt(summary)) && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
-      ...(reasons.size === 0 ? {} : { resource_wait: [...reasons].join("\n") }),
+      ...(reasons.size === 0 ? {} : { resource_wait: [...reasons].join(deliveryAttempt(summary) ? " · " : "\n") }),
       ...(usage === undefined
         ? {}
         : {
@@ -1522,8 +1522,14 @@ export class Matrix {
           row.again === "going" || row.start.tag === "unknown")
         return new Response("Check the session and account before retrying.", { status: 409 });
       const attempt = deliveryAttempt(row);
-      if (attempt) return endDelivery(this.#service, session, attempt, () => this.#history(session))
-        .catch(() => new Response("Cannot confirm worker state.", { status: 503 }));
+      if (attempt) {
+        const answer = await endDelivery(this.#service, session, attempt, () => this.#history(session))
+          .catch(() => new Response("Cannot confirm worker state.", { status: 503 }));
+        // End may still be queued behind background work. Show the service's
+        // current reason even if the change notification was lost.
+        if (answer.ok) await this.changed(session).catch(() => undefined);
+        return answer;
+      }
       if (row.issue?.input_id?.startsWith("worker:missing:") || row.worker?.state === "ending" ||
           row.worker?.state === "unknown")
         return new Response("Worker exit is unconfirmed. Check the conversation.", { status: 409 });
