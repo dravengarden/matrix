@@ -129,6 +129,12 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("checkpoint_live", SESSION),
     ("draft_departures", SESSION),
     ("draft_moves", SESSION),
+    ("automation_runs", SESSION),
+    // Definitions, operation deduplication and spent slots belong to the schedule.
+    ("automations", Not),
+    ("automation_ops", Not),
+    ("automation_revisions", Not),
+    ("automation_spent", Not),
     ("draft_timer_ops", SESSION),
     ("draft_timers", SESSION),
     ("execution_operations", SESSION),
@@ -499,6 +505,9 @@ fn refers(table: &ledger::Table) -> bool {
 /// Everything in the attached tables that belongs to this session alone.
 fn remove(tx: &Transaction<'_>, tables: &[ledger::Table], session: &str) -> Result<()> {
     let has = |name: &str| tables.iter().any(|t| t.name == name);
+    if has("automation_runs") {
+        automations::forget(tx, session)?;
+    }
     for (name, rule) in TABLES.iter().filter(|(name, _)| has(name)) {
         let sql = match rule {
             Apart(_) | Not => continue,
@@ -533,9 +542,9 @@ fn person_of(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
     while let Some(one) = found.get(next).cloned() {
         next += 1;
         if let Some(reg) = Joined::registration_in(tx, &one)?
-            && let Principal::Person(subject) = reg.owner
+            && let Some(subject) = reg.owner.manager()
         {
-            return Ok(Some(subject));
+            return Ok(Some(subject.to_owned()));
         }
         add(
             tx,
@@ -1686,12 +1695,8 @@ fn record(
 impl Joined {
     /// Whether what this person reads can come from this session.
     pub(crate) fn may_read(tx: &Transaction<'_>, person: &str, session: &str) -> Result<bool> {
-        Ok(
-            Self::registration_in(tx, session)?.is_some_and(|reg| match &reg.owner {
-                Principal::Person(subject) => subject == person,
-                _ => !reg.owner.signed_in(),
-            }),
-        )
+        Ok(Self::registration_in(tx, session)?
+            .is_some_and(|reg| reg.owner.manager().is_none_or(|subject| subject == person)))
     }
 
     /// A frame of a deleted session is not kept as a loose end.

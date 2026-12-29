@@ -40,6 +40,7 @@ pub(crate) struct Offers {
     pub drafts: bool,
     pub delivery_policy: bool,
     pub schedule_draft: bool,
+    pub automations: bool,
     /// The next worker starts a new conversation.
     pub clear: bool,
     /// The commands a worker names.
@@ -202,9 +203,9 @@ impl Joined {
         }))
     }
 
-    /// Also a session created by another one: it has no person of its own.
+    /// Agent sessions have no personal owner. Automation runs retain their approver.
     pub(super) fn person_matches(caller: &Principal, reg: &Registration) -> bool {
-        caller.signed_in() && (caller == &reg.owner || !reg.owner.signed_in())
+        reg.owner.managed_by(caller)
     }
 
     pub(super) fn check_person(&self, caller: &Principal, session: &str) -> Result<()> {
@@ -236,7 +237,7 @@ impl Joined {
             while let Some(row)=rows.next()? {
                 let id:String=row.get(0)?;
                 let Some(reg)=Self::registration_in(tx,&id)? else { continue; };
-                if reg.owner.signed_in() && reg.owner!=owner { continue; }
+                if !reg.owner.managed_by(&owner) { continue; }
                 let path:String=row.get(1)?;
                 bytes+=serde_json::to_vec(&path)?.len()+1;
                 ensure!(bytes<12000 && paths.len()<500,"too many worktrees");
@@ -259,6 +260,10 @@ impl Joined {
         self.check_person(&Principal::Person(subject), session)?;
         self.db
             .read_with(|tx| Self::place_in(tx, session, offered(&self.offers)))
+    }
+
+    pub(crate) fn automation_session(&self, session: &str) -> Result<bool> {
+        Ok(self.registration(session)?.owner.automated())
     }
 
     pub(super) fn place_in(

@@ -45,6 +45,8 @@ rustPlatform.buildRustPackage {
   cargoLock = { lockFile = ./Cargo.lock; allowBuiltinFetchGit = true; };
   postInstall = ''
     install -Dm644 contract/descriptor.json "$out/share/actor-contract/descriptor.json"
+    mkdir -p "$out/share/matrix-next"
+    echo automation-owner-v1 > "$out/share/matrix-next/automation-reader"
     wrapProgram "$out/bin/service" --prefix PATH : "${lib.makeBinPath serviceTools}"
   '';
   cargoBuildFlags = [ "--workspace" ];

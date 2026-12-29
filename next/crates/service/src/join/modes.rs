@@ -166,7 +166,8 @@ impl Joined {
             "not accepted: access modes are unavailable"
         );
         ensure!(
-            caller.signed_in() && (caller == &reg.owner || !reg.owner.signed_in()),
+            caller.signed_in()
+                && (caller == &reg.owner || matches!(reg.owner, Principal::Agent(_))),
             "person required"
         );
         self.check_provider(reg)?;

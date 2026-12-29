@@ -8,6 +8,7 @@ pub(super) const START_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Default)]
 pub(super) struct Runtime {
     pub(super) direct: Option<super::direct::Permit>,
+    pub(super) automation_wait: BTreeMap<String, automations::StartWait>,
     pub(super) waiting: BTreeMap<String, (String, String, Vec<String>)>,
     pub(super) sent: BTreeMap<String, (String, Instant)>,
     pub(super) gates: BTreeMap<String, std::mem::Discriminant<StartGate>>,

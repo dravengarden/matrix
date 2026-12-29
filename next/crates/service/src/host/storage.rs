@@ -584,6 +584,9 @@ fn choices(
     if cfg.delivery_policy {
         list["delivery_policy"] = json!(true);
     }
+    if cfg.settings_automations && cfg.access_modes {
+        list["settings_automations"] = json!(true);
+    }
     if cfg.drafts {
         list["drafts"] = json!(true);
         if cfg.draft_order {
@@ -877,6 +880,16 @@ pub(super) fn connect(
         }
         if cfg.session_memory {
             service.memory = Some(Arc::default());
+        }
+        if cfg.settings_automations && cfg.access_modes && provider == "codex" {
+            service.automation_account = account
+                .as_ref()
+                .filter(|a| {
+                    a.native
+                        .as_ref()
+                        .is_some_and(|login| login.automation_subscription())
+                })
+                .map(|a| (cfg.signin.owner.clone(), a.uuid().to_owned()));
         }
         service.notices = notices.clone();
         if let Some(target) = &cfg.execution

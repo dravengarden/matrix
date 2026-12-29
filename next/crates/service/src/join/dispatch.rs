@@ -332,6 +332,19 @@ impl Joined {
             };
             ensure!(person, "person required");
         }
+        if reg.owner.automated() && !matches!(action, Action::Cancel) {
+            ensure!(
+                by == account_authority::By::Program
+                    && matches!(action, Action::Start | Action::Prompt(_)),
+                "unapproved automation action"
+            );
+            self.automation_input(
+                session,
+                reg,
+                item.as_deref().unwrap_or(&turn.input_id),
+                &action,
+            )?;
+        }
         Ok(Checked {
             by,
             reference: AttemptRef {
@@ -427,6 +440,11 @@ impl Joined {
             return Ok(None);
         }
         let ending = self.pending_end(session)?;
+        if let Some((_, id, _)) = &ending
+            && self.withdraw_unused(session, id)?
+        {
+            return Ok(None);
+        }
         if ending.is_none()
             && self.db.read_with(|tx| {
                 Ok(machine::view(tx, session)?.is_some_and(|v| v.crashed && !v.exited))
@@ -569,7 +587,11 @@ impl Joined {
                 "wrong control"
             );
             Checked {
-                by: account_authority::By::Person,
+                by: if id.starts_with(automations::UNUSED) {
+                    account_authority::By::Program
+                } else {
+                    account_authority::By::Person
+                },
                 reference: AttemptRef {
                     session: session.into(),
                     epoch: *epoch,
@@ -759,6 +781,9 @@ impl Joined {
                     .map_err(|_| anyhow::anyhow!("account reports pending"))?;
                 self.expire_edits().await?;
                 self.wake_queues().await?;
+                if self.offers.automations {
+                    self.automation_tick().await?;
+                }
                 if self.offers.schedule_draft {
                     self.fire_due().await?;
                 }

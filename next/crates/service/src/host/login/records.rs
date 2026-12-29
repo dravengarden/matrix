@@ -16,6 +16,10 @@ pub(crate) struct Binding {
     pub fingerprint: String,
 }
 impl Binding {
+    pub(super) fn automation_subscription(&self) -> bool {
+        self.provider == "codex" && self.method == "chatgpt-subscription"
+    }
+
     pub(super) fn new(a: &Account) -> Self {
         Self {
             machine: a.place.machine.clone(),

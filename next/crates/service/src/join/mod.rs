@@ -3,6 +3,7 @@
 mod account;
 mod activity;
 pub(crate) mod agent_defaults;
+mod automations;
 mod call_presets;
 mod call_visibility;
 pub mod calls;
@@ -155,6 +156,7 @@ pub struct Joined {
     steering: bool,
     uploads: bool,
     link_owner: Option<String>,
+    pub(crate) automation_account: Option<(String, String)>,
     idle_delay: Option<std::time::Duration>,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
@@ -190,9 +192,27 @@ struct Registration {
 enum Principal {
     Person(String),
     Agent(String),
+    // Private to the scheduler. The identity is one run, never its approver.
+    Automation { run: String, approver: String },
 }
 
 impl Principal {
+    fn automated(&self) -> bool {
+        matches!(self, Self::Automation { .. })
+    }
+    // A person may inspect and manage their runs. The run cannot act as that person.
+    fn manager(&self) -> Option<&str> {
+        match self {
+            Self::Automation { approver, .. } | Self::Person(approver) => Some(approver),
+            Self::Agent(_) => None,
+        }
+    }
+
+    fn managed_by(&self, caller: &Self) -> bool {
+        matches!(caller, Self::Person(subject) if caller.signed_in() &&
+            self.manager().is_none_or(|owner| owner == subject))
+    }
+
     fn signed_in(&self) -> bool {
         matches!(self, Self::Person(subject) if !subject.trim().is_empty() && subject.len() <= 512)
     }
@@ -200,13 +220,13 @@ impl Principal {
     fn sender(&self) -> &'static str {
         match self {
             Self::Person(_) => "person",
-            Self::Agent(_) => "agent",
+            Self::Agent(_) | Self::Automation { .. } => "agent",
         }
     }
     pub(super) fn by(&self) -> account_authority::By {
         match self {
             Self::Person(_) => account_authority::By::Person,
-            Self::Agent(_) => account_authority::By::Program,
+            Self::Agent(_) | Self::Automation { .. } => account_authority::By::Program,
         }
     }
 }
@@ -297,6 +317,7 @@ impl Joined {
             steering: false,
             uploads: false,
             link_owner: None,
+            automation_account: None,
             idle_delay: None,
             runtime: Default::default(),
             idle_plugins: Default::default(),
@@ -507,9 +528,21 @@ impl Joined {
                 provider: c.provider.clone(),
                 digest: provider.digest().into(),
                 creation: op.into(),
-                idle_restart: idle::permits_idle(&c.provider)
+                idle_restart: !caller.automated()
+                    && idle::permits_idle(&c.provider)
                     && self.idle_plugins.contains(provider.digest()),
             });
+        }
+        if let Some(run) = registration.as_ref().filter(|r| r.owner.automated()) {
+            ensure!(
+                (matches!(&caller, Principal::Automation {run,..} if run == session)
+                    && create
+                    && call.is_none()
+                    && notice.is_none()
+                    && fork.is_none())
+                    || (run.owner.managed_by(&caller) && matches!(request, Request::Stop(_))),
+                "not accepted: an automation has only its approved prompt"
+            );
         }
         let editing = matches!(
             request,
@@ -993,7 +1026,10 @@ impl Backend for Joined {
 impl Joined {
     async fn execute_here(&self, owner: Principal, request: Request) -> Result<Response, Problem> {
         if let Principal::Agent(session) = &owner
-            && Self::is_deleted(&self.db, session).unwrap_or(true)
+            && (Self::is_deleted(&self.db, session).unwrap_or(true)
+                || self
+                    .find_registration(session)
+                    .map_or(true, |r| r.is_some_and(|r| r.owner.automated())))
         {
             return Err(problem("operation", "not accepted: unknown session", ""));
         }

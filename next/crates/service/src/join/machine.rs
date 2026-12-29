@@ -759,6 +759,8 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         );
         if attempt.kind == ac::Kind::Start {
             self.service
+                .observe_automation_wait(&attempt.session, answer.as_ref().err());
+            self.service
                 .runtime
                 .lock()
                 .unwrap()
@@ -978,7 +980,8 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         refused = Some(Error::Unclaimed);
                         anyhow::bail!("stale preview");
                     }
-                    if !Joined::registration_in(tx, &a.session)?.is_some_and(|reg| {
+                    let registration = Joined::registration_in(tx, &a.session)?;
+                    if !registration.as_ref().is_some_and(|reg| {
                         Joined::permits_launch(&reg.provider, &v.binding.launch.provider)
                     }) {
                         refused = Some(Error::Untrusted);
@@ -987,6 +990,14 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     super::steer::claim(tx, request, v)?;
                     super::side::claim(tx, request)?;
                     super::linked::claim(tx, request, candidate.by)?;
+                    super::automations::claim(
+                        &self.service,
+                        tx,
+                        request,
+                        candidate.by,
+                        registration.as_ref().context("missing session")?,
+                        &v.binding,
+                    )?;
                     if matches!(request.action, Action::Start | Action::Prompt(_)) {
                         tx.execute(
                             "INSERT INTO agent_call_wait SELECT ?,? WHERE EXISTS(

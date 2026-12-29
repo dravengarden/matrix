@@ -26,7 +26,7 @@ impl Joined {
                 let Some(reg) = Self::registration_in(tx, &session)? else {
                     continue;
                 };
-                if (reg.owner.signed_in() && reg.owner != person)
+                if !reg.owner.managed_by(&person)
                     || (self.selected.is_some() && self.member(&reg).is_none())
                 {
                     continue;

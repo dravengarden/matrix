@@ -8,6 +8,7 @@ import { ReviewState } from "./reviewState.ts";
 import { projectChecks } from "./checks.ts";
 import { ExtensionManagement } from "./extensionManagement.ts";
 const extensionManager = new ExtensionManagement();
+import { automationRequest } from "./automations.ts";
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
@@ -353,6 +354,11 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     const response = await dashboard(req, path, choice, descriptor, call).catch(() => no("Account status unavailable."));
     if (response) return response;
   }
+  if (path === "/api/automations" || path.startsWith("/api/automations/") || path === "/api/cards/query") {
+    if (choice === undefined) await readChoice(req.signal).catch(() => false);
+    const translated = await automationRequest(req.clone(), path, choice, call);
+    if (translated) return translated;
+  }
   const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice)).catch(() => no("Settings could not be read."));
   if (report !== undefined) return report;
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
@@ -582,6 +588,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
+  // Run addresses contain a new session ID. Only this local handler may
+  // consume them, and only in the shell with no legacy server.
+  if (!migrating && !url.search && /^\/api\/automations\/[\w-]+\/runs\/n-[\w-]+(?:\/(?:seen|continue))?$/.test(url.pathname))
+    return old(req);
   if (!migrating && !url.search && url.pathname === "/api/web-push/subscription") {
     if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
     const answer = await notices.existing(req);

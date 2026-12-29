@@ -20,7 +20,7 @@ pub(super) fn root(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
 fn owns(tx: &Transaction<'_>, s: &str, caller: &Principal) -> Result<()> {
     let reg = Joined::registration_in(tx, s)?.context("not accepted: missing child")?;
     ensure!(
-        !reg.owner.signed_in() || caller == &reg.owner,
+        reg.owner.managed_by(caller),
         "not accepted: person required"
     );
     Ok(())
