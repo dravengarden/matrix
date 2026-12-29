@@ -61,6 +61,7 @@ import { creationOpen, creationTitle, watchSessionMenus } from "../install/sessi
 import { screen } from "../install/prompt-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
 import { Presses } from "./pressed.ts";
+import { untilOffered } from "./offers.ts";
 import { dropCopies, dropScreen, PageLedger } from "./pageLedger.ts";
 import { Waiting } from "./waiting.ts";
 import { ReviewSubmit } from "./reviewSubmit.ts";
@@ -1038,6 +1039,8 @@ class Line extends EventTarget {
   /** The last sign of life of the watch. */
   #heard = Date.now();
   #silence: ReturnType<typeof setTimeout> | undefined;
+  /** What the offers still need, when that is more than the usual limit. */
+  #patience = 0;
   readonly #alive: ReturnType<typeof setInterval> | undefined;
   readonly #lostSides = new Set<Side>();
   /** What a line hands to the page comes from the ledger of the page. */
@@ -1089,7 +1092,7 @@ class Line extends EventTarget {
         if (this.#both.up.size === 0) return this.#finish(1006, false);
         for (const side of sides) if (!this.#both.up.has(side)) this.#lost(side);
       },
-      this.#begun - cameBack < BACK_MS ? BACK_MS : ANSWER_MS,
+      Math.max(this.#patience, this.#begun - cameBack < BACK_MS ? BACK_MS : ANSWER_MS),
     );
   }
 
@@ -1241,20 +1244,7 @@ class Line extends EventTarget {
       const signed = kept ? Promise.resolve(true) : (early ?? check(this.#end.signal));
       if (!open && !(await signed)) return this.#lost("new");
       this.#matrix.loginOwner = () => descriptor?.["user_id"];
-      const offers = projects(AbortSignal.any([
-        this.#end.signal,
-        AbortSignal.timeout(migrating ? 2500 : ANSWER_MS),
-      ]))
-        .then(async (r): Promise<unknown> => {
-          if (this.#end.signal.aborted) return;
-          if (r.status === 401 && !migrating) {
-            publish("signed-out");
-            return;
-          }
-          this.#same(r);
-          enableDelivery(r);
-          return r.ok ? await r.json() : undefined;
-        })
+      const offers = this.#offers()
         .catch(() => undefined)
         .then((list) => {
           if (this.#end.signal.aborted) return list;
@@ -1319,6 +1309,31 @@ class Line extends EventTarget {
       // The missing side retains its shelf until the next complete connection.
     }
     this.#lost("new");
+  }
+
+  /** While the old server exists, it carries the page without these. */
+  async #offers(): Promise<unknown> {
+    if (migrating) {
+      const reply = await projects(AbortSignal.any([this.#end.signal, AbortSignal.timeout(2500)]));
+      return reply.ok ? await reply.json() : undefined;
+    }
+    const good = await untilOffered(projects, {
+      end: this.#end.signal,
+      limit: ANSWER_MS,
+      began: (limit) => {
+        this.#patience = limit > ANSWER_MS ? limit : 0;
+        if (this.#patience) this.#answered();
+      },
+      ends: (reply) => {
+        if (reply.status === 401) publish("signed-out");
+        else this.#same(reply);
+        return reply.status === 401;
+      },
+    });
+    this.#patience = 0;
+    if (!good || this.#end.signal.aborted) return;
+    enableDelivery(good.reply);
+    return good.list;
   }
 
   /** Where the pages of the list began is kept on the device, like the list. */
