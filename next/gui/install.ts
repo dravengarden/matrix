@@ -46,7 +46,9 @@ import { callRead } from "./called.ts";
 import { checkoutRead } from "./checkout.ts";
 import { inspect } from "./paths.ts";
 import { access, Saved, type Access } from "./shelf.ts";
-import { Matrix } from "./line.ts";
+import { findInConversation } from "../install/find-guard.ts";
+import { Following } from "./following.ts";
+import { Matrix, Pages } from "./line.ts";
 import { Attachments } from "./uploads.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
@@ -74,6 +76,8 @@ else signedTransport(() => principal() !== undefined && saved().read("old") !== 
 import { movedAccounts } from "../install/claude-guard.ts";
 const network = globalThis.fetch.bind(globalThis);
 const Native = globalThis.WebSocket;
+/** The conversation of the address. The page takes it out before its line starts. */
+let asked = globalThis.location?.search ? new URLSearchParams(location.search).get("session") ?? undefined : undefined;
 
 // Plain text, like the refusals of the old server. The page shows it as it is.
 const no = (error: string, status = 503): Response => new Response(error, { status });
@@ -149,6 +153,8 @@ let signOutGeneration = 0;
 function signedOut(): void {
   movedAccounts(undefined, call);
   signOutGeneration++;
+  prepared = undefined;
+  preparedProjects = undefined;
   targetScreen?.reset(true);
   earlier.signedOut();
   clearTimeout(timer);
@@ -660,6 +666,9 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   const url = new URL(input instanceof Request ? input.url : input, location.href);
   if (leaving && url.origin === location.origin && url.pathname === "/" &&
       url.searchParams.has("cowboy-bundle-probe")) await leaving;
+  // Only its version is read. Asked with what is held, that is a few bytes.
+  if (!migrating && url.origin === location.origin && url.pathname === "/sw.js" && init?.cache === "no-store")
+    return network(input, { ...init, cache: "no-cache" });
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
@@ -743,6 +752,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const bootstrap = /^\/api\/sessions\/n-[\w.:-]+\/bootstrap$/.test(path);
       if (req.method === "GET" && (bootstrap || called || taskMethod(path) || path.split("/")[4] === "lineage" || pageRequest(path, url.searchParams))) {
         const generation = signOutGeneration;
+        if (bootstrap && !migrating) active?.prepare(path.split("/")[3] ?? "");
         await waitForList(req.signal);
         if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
       }
@@ -876,8 +886,11 @@ class Line extends EventTarget {
   onerror: ((event: Event) => void) | null = null;
   readonly #end = new AbortController();
   readonly #begun = Date.now();
-  /** Since when the watch waits for the content of a changed session. */
-  #reading: number | undefined;
+  readonly #following = new Following(
+    (notice) => this.#matrix.follow(notice === "" ? null : notice, this.#end.signal),
+    () => this.#lost("new"),
+    (notice) => this.#matrix.opened(notice),
+  );
   readonly #both = new Both(saved(), (message) => this.#emit(message));
   readonly #matrix = new Matrix(
     new Service(async (path, init) => {
@@ -947,13 +960,13 @@ class Line extends EventTarget {
    *  probe does not use the stream, which can be cut without a word: it has to
    *  say something in time. */
   returned(): void {
-    const since = this.#both.open ? this.#reading : this.#begun;
+    const since = this.#both.open ? this.#following.since : this.#begun;
     if (since !== undefined && cameBack - since > 2000) return this.#finish(1006, false);
     if (migrating || !this.#both.open) return;
     const heard = this.#heard;
     clearTimeout(this.#silence);
     this.#silence = setTimeout(() => {
-      if (this.#heard === heard && this.#reading === undefined) this.#finish(1006, false);
+      if (this.#heard === heard && this.#following.since === undefined) this.#finish(1006, false);
     }, Math.max(WAKE_MS, heard + BEAT_MS - Date.now()));
   }
 
@@ -1051,28 +1064,40 @@ class Line extends EventTarget {
   async #newSide(): Promise<void> {
     try {
       const watch = this.#matrix.watch(this.#end.signal);
+      if (!migrating) {
+        if (identity !== undefined) this.#remember();
+        // The service checks the sign-in of each of these. Nobody takes an
+        // answer before the page has confirmed it as well. A line that broke
+        // is proved first, see above.
+        if (!watchFirst) {
+          this.#matrix.early(network, prepared);
+          prepared = undefined;
+          if (asked) this.#matrix.earlyConversation(asked, network);
+          asked = undefined;
+        }
+      }
       const first = watchFirst && state === "ready" && Date.now() < expires
         ? await watch.next() : undefined;
       if (first?.done || this.#end.signal.aborted) return this.#lost("new");
-      if (first) this.#answered();
+      if (first) {
+        this.#answered();
+        // Proved, so the rest need not wait for each other.
+        this.#matrix.early(network);
+      }
       // Normally both checks run in parallel. In either order the list
       // and the outbox still wait for both answers.
       const kept = !migrating && Date.now() < Math.min(expires, confirmed + KEPT_MS);
       if (kept) publish("ready");
       const open = !migrating && state === "ready" && Date.now() < expires;
       // The page has asked already when it opens from the copy on this device.
-      const asked = opening?.then(() => state === "ready");
-      const signed = kept ? Promise.resolve(true) : (asked ?? check(this.#end.signal));
+      const early = opening?.then(() => state === "ready");
+      const signed = kept ? Promise.resolve(true) : (early ?? check(this.#end.signal));
       if (!open && !(await signed)) return this.#lost("new");
       this.#matrix.loginOwner = () => descriptor?.["user_id"];
-      const offers = network("/v1/projects", {
-        cache: "no-store",
-        redirect: "error",
-        signal: AbortSignal.any([
-          this.#end.signal,
-          AbortSignal.timeout(migrating ? 2500 : ANSWER_MS),
-        ]),
-      })
+      const offers = projects(AbortSignal.any([
+        this.#end.signal,
+        AbortSignal.timeout(migrating ? 2500 : ANSWER_MS),
+      ]))
         .then(async (r): Promise<unknown> => { if (!this.#end.signal.aborted) enableDelivery(r); return r.ok ? await r.json() : undefined; })
         .catch(() => undefined)
         .then((list) => {
@@ -1091,6 +1116,7 @@ class Line extends EventTarget {
           if (migrating || !ok) return ok;
           if (this.#end.signal.aborted || state !== "ready") return false;
           this.#answered();
+          this.#remember();
           this.#both.deviceOnly(deviceRows(saved().read("old") ?? []));
           return true;
         }),
@@ -1098,6 +1124,7 @@ class Line extends EventTarget {
       if (!ready) return this.#lost("new");
       // The first line proves the connection. Notices start before the list is read.
       if (greeting.done === true) throw new Error("watch");
+      if (!migrating && record(choice) && choice["folders"] === true) this.#matrix.earlyFolders();
       await this.#matrix.connect(
         (message) => {
           // While the old server exists, titles, order, folders and Machines come from there.
@@ -1110,6 +1137,8 @@ class Line extends EventTarget {
         offers.finally(() => this.#answered()),
         (saved().read("new") ?? []).map((row) => String(row["id"])),
       );
+      this.#matrix.looking = screen;
+      this.#matrix.grows = !migrating && record(choice) && choice["transcript_follow"] === true;
       this.#connected();
       if (targetScreen && active === this) reviewSubmit.recover();
       if (!migrating) {
@@ -1121,15 +1150,13 @@ class Line extends EventTarget {
       const draftsChanged = () => library.announce((message) => this.#both.receive("new", message), this.#end.signal).catch(() => undefined);
       if (!migrating) void draftsChanged();
       this.#heard = Date.now();
+      if (this.#matrix.behind) this.#following.take("");
       for await (const session of watch) {
         this.#heard = Date.now();
-        if (session === null) this.#both.receive("new", { type: "ping" });
-        else if (session === "library" && !migrating) void draftsChanged();
-        else if (session.startsWith("n-")) {
-          this.#reading = Date.now();
-          await this.#matrix.changed(session);
-          this.#reading = undefined;
-        }
+        if (session === null || session === "beat") this.#both.receive("new", { type: "ping" });
+        if (session === "library") {
+          if (!migrating) void draftsChanged();
+        } else if (session !== "beat") this.#following.take(session ?? "");
       }
     } catch {
       // The missing side retains its shelf until the next complete connection.
@@ -1137,11 +1164,26 @@ class Line extends EventTarget {
     this.#lost("new");
   }
 
+  /** Where the pages of the list began is kept on the device, like the list. */
+  #remember(): void {
+    const store = saved();
+    this.#matrix.pages = new Pages({
+      load: () => store.load("list-pages"),
+      save: (text) => store.save("list-pages", text),
+    });
+  }
+  /** Reads the conversation the page asked for while the line still opens. */
+  prepare(session: string): void {
+    if (!this.#both.up.has("new") && state === "ready" && Date.now() < expires && !watchFirst)
+      this.#matrix.earlyConversation(session);
+  }
+
   #finish(code: number, wasClean: boolean): void {
     if (this.readyState === Line.CLOSED) return;
     // Resolve any open side panel as unconfirmed while the page still
     // accepts its matched event. A new connection must not resend it.
     this.#matrix.close();
+    this.#following.end();
     this.readyState = Line.CLOSED;
     clearTimeout(this.#limit);
     clearTimeout(this.#silence);
@@ -1213,6 +1255,24 @@ Object.assign(globalThis, {
 // The answer to its first question decides what stays. An expired new sign-in
 // must never boot a cached user.
 let started = false;
+/** What the first line will ask for anyway, asked while the code of the page is
+ *  on its way. The service checks the sign-in of each of these, and the line
+ *  takes no answer before the page knows the person. */
+let prepared: Service | undefined;
+let preparedProjects: Promise<Response> | undefined;
+const projects = (signal: AbortSignal): Promise<Response> => {
+  const init: RequestInit = { cache: "no-store", redirect: "error", signal };
+  const before = preparedProjects;
+  preparedProjects = undefined;
+  return before?.catch(() => network("/v1/projects", init)) ?? network("/v1/projects", init);
+};
+function prepare(): void {
+  preparedProjects = projects(AbortSignal.timeout(ANSWER_MS));
+  preparedProjects.catch(() => undefined);
+  prepared = new Service(network);
+  prepared.earlyList(0);
+  prepared.earlyFolders();
+}
 let opening: Promise<void> | undefined;
 async function open(): Promise<void> {
   try {
@@ -1230,11 +1290,13 @@ if (!migrating) {
     const ended = new URLSearchParams(location.search).has("sign-in");
     if (ended || principal() === undefined) localStorage.removeItem(IDENTITY);
     opening = open();
+    if (!ended) prepare();
     targetScreen?.start(() => active?.tell("Check the open conversation. Nothing was sent."));
     // Before the page reads them.
     earlier.start();
     const enabled = (key: string) => state === "ready" && !!active?.connected() && record(choice) && choice[key] === true;
     phoneEdit(() => enabled("queue_control"));
+    findInConversation(() => record(choice) && choice["transcript_search"] === true ? active?.connected() : undefined);
     if (!ended) phonePin(() => enabled("message_pins"));
     openMain(main, integrity);
     watchSessionMenus(() => record(choice) ? choice : undefined, LATER);

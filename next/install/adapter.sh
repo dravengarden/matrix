@@ -25,6 +25,9 @@ if [[ -f "$1/../install/prompt-guard.ts" ]]; then
   if [[ -f "$1/../install/machines-navigation.ts" ]]; then
     cp "$1/../install/machines-navigation.ts" "$stage/install/"
   fi
+  if [[ -f "$1/../install/find-guard.ts" ]]; then
+    cp "$1/../install/find-guard.ts" "$stage/install/"
+  fi
   if [[ -f "$1/../install/session-menu-guard.ts" ]]; then
     cp "$1/../install/session-menu-guard.ts" "$stage/install/"
   fi

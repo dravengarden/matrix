@@ -71,6 +71,12 @@ def assemble(base, adapter, output, generation, guard=None, earlier=(), bundle=N
             '}, 250);'
             '}, {once:true})</script>'
         )
+        # The stored app is compared with the deployed one at every start. The
+        # service says "the same" in a few bytes when the browser may hold it.
+        fresh = 'fetch("/", { cache: "no-store", credentials: "same-origin" })'
+        if worker.count(fresh) != 1:
+            raise ValueError("expected one question for the deployed page")
+        worker = worker.replace(fresh, fresh.replace("no-store", "no-cache"))
         worker = guard.read_text() + "\n" + worker
     assets.extend([main, path])
     html = html.replace(module, startup).replace(manifest, json.dumps(list(dict.fromkeys(assets)), separators=(",", ":")))

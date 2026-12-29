@@ -1,0 +1,315 @@
+// Ways there and back that a person waits for. A slow line makes each of them
+// half a second or more, so none may come back unnoticed. The same cases in
+// seconds: tests/slow-line.
+import { expect, test } from "bun:test";
+import { record } from "../crates/service/contract.generated.ts";
+import { searchAll, wanted } from "../install/find-guard.ts";
+import { Following } from "./following.ts";
+import { Matrix, Pages } from "./line.ts";
+import { Service } from "./service.ts";
+import type { Json } from "./wire.ts";
+
+const session = "n-long";
+const row = (id: string, last: number) => ({
+  title: id, created_ms: 1, changed_ms: 2, activity: "idle", approvals: 0, questions: 0,
+  queued: 0, last, session: id, provider: "codex", start: { tag: "ready" },
+});
+const said = (position: number, text = "word ") => ({
+  position,
+  frame: JSON.stringify({ type: "runtime", frame: {
+    type: "worker_event", session_id: session, runtime_seq: position, worker_epoch: "one",
+    event: position % 100 === 0
+      ? { event: "turn_ended", turn_id: "t", stop_reason: "EndTurn" }
+      : { event: "update", update: { sessionUpdate: "agent_message_chunk", messageId: `m${String(Math.floor(position / 100))}`, content: { type: "text", text } } },
+  } }),
+});
+
+interface Ask { readonly path: string; readonly body: Json; readonly reads: string }
+
+/** A service whose answers all take one way there and back. */
+class Far {
+  length = 0;
+  sessions = 3;
+  asked: Ask[] = [];
+  items: Json[] = [];
+  readonly #open: (() => void)[] = [];
+  #stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  readonly call = async (path: string, init: RequestInit): Promise<Response> => {
+    const body: unknown = typeof init.body === "string" ? JSON.parse(init.body) : {};
+    if (!record(body)) throw new Error("body");
+    this.asked.push({ path, body, reads: new Headers(init.headers).get("matrix-reads") ?? "" });
+    await new Promise<void>((resolve) => this.#open.push(resolve));
+    return this.#answer(path, body);
+  };
+  /** Runs it and counts how often everything had to wait for the service. */
+  async trips(run: Promise<unknown>): Promise<number> {
+    let done = false;
+    let failed: unknown;
+    run.then(() => { done = true; }, (error: unknown) => { done = true; failed = error; });
+    for (let count = 0; ; count++) {
+      for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+      if (failed !== undefined) throw failed;
+      if (done) return count;
+      if (count > 200) throw new Error("no end");
+      for (const answer of this.#open.splice(0)) answer();
+    }
+  }
+  /** Lets what is under way end, so that it does not count for the next. */
+  async rest(): Promise<void> {
+    await this.trips(new Promise((resolve) => setTimeout(resolve, 20)));
+    this.asked = [];
+  }
+  grow(line: Json): void {
+    this.#stream?.enqueue(new TextEncoder().encode(JSON.stringify(line) + "\n"));
+  }
+  end(): void {
+    this.#stream?.close();
+  }
+  page(from: number, to: number): Json {
+    return {
+      events: Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => said(from + i)),
+      first: 1, last: this.length,
+    };
+  }
+  history(after = 0): Json {
+    const items = this.items.slice(after, after + 32);
+    const next = after + items.length;
+    return {
+      tag: "record", summary: row(session, this.length), items,
+      ...(next < this.items.length ? { next: { position: next } } : {}),
+    };
+  }
+  #answer(path: string, body: Json): Response {
+    const cursor = record(body["after"]) ? Number(body["after"]["position"]) : 0;
+    switch (path) {
+      case "/v1/transcript": {
+        if (typeof body["after"] === "number")
+          return Response.json(this.page(body["after"] + 1, Math.min(this.length, body["after"] + 128)));
+        const before = Number(body["before"] ?? this.length + 1);
+        return Response.json(this.page(Math.max(1, before - 128), before - 1));
+      }
+      case "/v1/transcript/follow":
+        return new Response(new ReadableStream<Uint8Array>({ start: (controller) => { this.#stream = controller; } }));
+    }
+    if (body["tag"] === "list") {
+      const rows = Array.from({ length: this.sessions }, (_, i) => row(i === 0 ? session : `n-${String(i)}`, this.length));
+      const page = rows.slice(cursor, cursor + 200);
+      const next = cursor + page.length;
+      return Response.json({ tag: "listing", sessions: page, ...(next < rows.length ? { next: { position: next } } : {}) });
+    }
+    if (body["tag"] === "history") return Response.json(this.history(cursor));
+    return Response.json({ tag: "error", field: "", rule: "unexpected " + String(body["tag"]), value: "" }, { status: 400 });
+  }
+}
+/** Opens the conversation and says where the part begins that the page got. */
+async function begin(far: Far, line: Matrix): Promise<number> {
+  const opened = line.bootstrap(session);
+  await far.trips(opened);
+  await far.rest();
+  const messages = (await opened)?.["messages"];
+  if (!Array.isArray(messages) || !record(messages[0]) || !Array.isArray(messages[0]["events"])) throw new Error("no events");
+  return Number(messages[0]["events"][0]["seq"]);
+}
+const kinds = (far: Far) => far.asked.map(({ path, body }) => path.slice(4) + (body["tag"] === undefined ? "" : " " + String(body["tag"])));
+
+test("a list of 1000 sessions takes one way once its pages are known", async () => {
+  const far = new Far();
+  far.sessions = 1000;
+  const kept: string[] = [];
+  const pages = () => new Pages({ load: () => kept.at(-1) ?? null, save: (text) => void kept.push(text) });
+  const open = async (early: boolean) => {
+    const line = new Matrix(new Service(far.call));
+    line.pages = pages();
+    if (early) line.early(far.call);
+    const messages: Json[] = [];
+    const trips = await far.trips(line.connect((message) => messages.push(message)));
+    const list = messages.find((message) => message["type"] === "sessions");
+    expect(list?.["sessions"]).toHaveLength(1000);
+    far.asked = [];
+    return trips;
+  };
+  expect(await open(false)).toBe(5);
+  expect(await open(false)).toBe(1);
+  expect(await open(true)).toBe(1);
+});
+
+test("opening a session takes one way, and its history leaves the answers out", async () => {
+  const far = new Far();
+  far.length = 1000;
+  far.items = [{ prompt: "p", text: "x", state: { tag: "delivered", reply: "" } }];
+  const line = new Matrix(new Service(far.call));
+  await far.trips(line.connect(() => undefined));
+  await far.rest();
+  expect(await far.trips(line.bootstrap(session))).toBeLessThanOrEqual(1);
+  const history = far.asked.filter(({ body }) => body["tag"] === "history");
+  expect(history).toHaveLength(1);
+  expect(history[0]?.reads.split(",")).toContain("brief");
+  line.close();
+});
+
+test("finished messages are read once", async () => {
+  const far = new Far();
+  far.length = 10;
+  far.items = Array.from({ length: 100 }, (_, i) => ({ prompt: `p${String(i)}`, text: "x", state: { tag: "delivered", reply: "" } }));
+  const line = new Matrix(new Service(far.call));
+  await far.trips(line.connect(() => undefined));
+  await far.trips(line.bootstrap(session));
+  await far.rest();
+  await far.trips(line.changed(session));
+  expect(kinds(far).filter((kind) => kind.endsWith("history"))).toHaveLength(1);
+  line.close();
+});
+
+test("a thousand missed frames take two ways, not eight", async () => {
+  const far = new Far();
+  far.length = 100;
+  const line = new Matrix(new Service(far.call));
+  const seen: number[] = [];
+  await far.trips(line.connect((message) => {
+    if (record(message["envelope"])) seen.push(Number(message["envelope"]["seq"]));
+  }));
+  await far.trips(line.bootstrap(session));
+  await far.rest();
+  far.length = 700;
+  expect(await far.trips(line.changed(session))).toBeLessThanOrEqual(3);
+  expect(seen).toEqual(Array.from({ length: 600 }, (_, i) => 101 + i));
+  line.close();
+});
+
+test("an answer that grows and a message that was taken ask nothing", async () => {
+  const far = new Far();
+  far.length = 50;
+  const line = new Matrix(new Service(far.call));
+  const messages: Json[] = [];
+  const signal = new AbortController().signal;
+  line.looking = () => session;
+  line.grows = true;
+  await far.trips(line.connect((message) => messages.push(message)));
+  await far.trips(line.bootstrap(session));
+  await far.rest();
+  for (let n = 51; n <= 60; n++) {
+    far.length = n;
+    far.grow({ page: far.page(n, n) });
+    await far.trips(line.follow(session, signal));
+  }
+  far.items = [{ prompt: "p", text: "hello", state: { tag: "running" } }];
+  far.grow({ page: far.page(1, 0), record: far.history() });
+  await far.trips(line.follow(session, signal));
+  await far.trips(new Promise((resolve) => setTimeout(resolve, 5)));
+  expect(kinds(far)).toEqual([]);
+  const seen = messages.flatMap((message) => record(message["envelope"]) ? [message["envelope"]["seq"]] : []);
+  expect(seen).toEqual([51, 52, 53, 54, 55, 56, 57, 58, 59, 60]);
+  // A line that does not fit is never shown. The page reads instead.
+  far.length = 70;
+  far.grow({ page: far.page(65, 70) });
+  await far.trips(new Promise((resolve) => setTimeout(resolve, 5)));
+  expect(kinds(far)).toContain("transcript");
+  const all = messages.flatMap((message) => record(message["envelope"]) ? [message["envelope"]["seq"]] : []);
+  expect(all).toEqual(Array.from({ length: 20 }, (_, i) => 51 + i));
+  line.close();
+});
+
+test("reading back 2500 frames needs few answers, none of them twice", async () => {
+  const far = new Far();
+  far.length = 2500;
+  const line = new Matrix(new Service(far.call));
+  await far.trips(line.connect(() => undefined));
+  let before: unknown = await begin(far, line);
+  const first = Number(before);
+  const seen: number[] = [];
+  let answers = 0;
+  let trips = 0;
+  while (typeof before === "number") {
+    const answer = line.older(session, before);
+    trips += await far.trips(answer);
+    const page = await answer;
+    const events = page["events"];
+    if (!Array.isArray(events)) throw new Error("no events");
+    seen.unshift(...events.map((event: Json) => Number(event["seq"])));
+    before = page["next_before_seq"];
+    answers++;
+  }
+  expect(seen).toEqual(Array.from({ length: first - 1 }, (_, i) => i + 1));
+  expect(answers).toBeLessThanOrEqual(6);
+  expect(trips).toBeLessThanOrEqual(10);
+  const befores = far.asked.flatMap(({ body }) => typeof body["before"] === "number" ? [body["before"]] : []);
+  expect(new Set(befores).size).toBe(befores.length);
+  // The service reads four pages at once for one person.
+  line.close();
+});
+
+test("the way to one old message is one answer without a gap", async () => {
+  const far = new Far();
+  far.length = 2500;
+  const line = new Matrix(new Service(far.call));
+  await far.trips(line.connect(() => undefined));
+  const first = await begin(far, line);
+  const signal = new AbortController().signal;
+  line.dropped(session);
+  expect(line.holds(session, 5)).toBe(false);
+  expect(await far.trips(line.reach(session, 5, signal))).toBeLessThanOrEqual(9);
+  expect(line.holds(session, 5)).toBe(false);
+  const answer = line.older(session, first);
+  expect(await far.trips(answer)).toBe(0);
+  const events = (await answer)["events"];
+  if (!Array.isArray(events)) throw new Error("no events");
+  expect(events.map((event: Json) => event["seq"])).toEqual(Array.from({ length: first - 1 }, (_, i) => i + 1));
+  expect(line.holds(session, 5)).toBe(true);
+  line.close();
+});
+
+test("a sign of life of the watch asks nothing", async () => {
+  const far = new Far();
+  const line = new Matrix(new Service(async (path, init) => {
+    if (path !== "/v1/watch") return far.call(path, init);
+    expect(new Headers(init.headers).get("matrix-reads")?.split(",")).toContain("beat");
+    return new Response('{"beat":true}\n{"beat":true}\n{}\n');
+  }));
+  await far.trips(line.connect(() => undefined));
+  const seen: unknown[] = [];
+  for await (const notice of line.watch(new AbortController().signal)) seen.push(notice);
+  // The greeting, a sign of life, and a change of the list.
+  expect(seen).toEqual([null, "beat", null]);
+});
+
+test("any number of notices during a read ask for one more", async () => {
+  const reads: string[] = [];
+  const open = new Map<string, () => void>();
+  const following = new Following((key) => {
+    reads.push(key);
+    return new Promise((resolve) => open.set(key, resolve));
+  }, () => { throw new Error("failed"); }, (key) => key === "n-seen");
+  for (let i = 0; i < 10; i++) following.take("n-1");
+  following.take("n-2");
+  expect(reads).toEqual(["n-1", "n-2"]);
+  open.get("n-1")?.();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(reads).toEqual(["n-1", "n-2", "n-1"]);
+  for (const id of ["n-3", "n-4", "n-5", "n-seen"]) following.take(id);
+  expect(reads).toHaveLength(5);
+  open.get("n-2")?.();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // Whoever looks at it waits for it.
+  expect(reads.at(-1)).toBe("n-seen");
+  following.end();
+});
+
+test("a search goes back until something is found, and never says so too early", async () => {
+  const asked: (number | undefined)[] = [];
+  const answers = [{ found: [], before: 900 }, { found: [], before: 400 }, { found: [{ position: 7, person: true, text: "x" }] }];
+  const finder = {
+    search: async (_: string, __: string, before: number | undefined) => {
+      asked.push(before);
+      return answers[asked.length - 1] ?? { found: [] };
+    },
+    reach: async () => undefined,
+    holds: () => true,
+    dropped: () => undefined,
+  };
+  const { signal } = new AbortController();
+  expect((await searchAll(finder, session, "x", undefined, signal)).found).toHaveLength(1);
+  expect(asked).toEqual([undefined, 900, 400]);
+  const stuck = { ...finder, search: async () => ({ found: [], before: 900 }) };
+  expect(searchAll(stuck, session, "x", 900, signal)).rejects.toThrow("advance");
+  expect([wanted(" a  b "), wanted("#12"), wanted("7"), wanted("x")]).toEqual(["a b", undefined, undefined, undefined]);
+});

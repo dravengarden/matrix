@@ -171,7 +171,10 @@ test("a slow answer to each request still connects, a missing one does not", asy
         expect(response.status).toBe(200);
         expect(await response.json()).toMatchObject({ session_id: "n-1" });
       }
-      expect(commands).toHaveLength(count);
+      // The list is asked with the line, so it is read once more behind it,
+      // never while a person waits for the first one.
+      expect(commands.length).toBeGreaterThanOrEqual(count);
+      expect(commands.length).toBeLessThanOrEqual(2 * count);
       expect(sent()).toBe(false);
       // The GUI gives a quiet line 8 seconds.
       if (took > 8000) expect(opened.seen[0]).toBe("ping");
