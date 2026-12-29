@@ -1510,3 +1510,27 @@ test("an accepted text stays with the page until the conversation shows it", asy
     line.close();
   }
 });
+
+test("only a command of Antigravity that never started is shown as failed", async () => {
+  const failure = "Command failed to run: connecting to sandbox server: exit status 1 (sandbox setup: exec /proc/self/exe: no such file or directory).";
+  for (const [provider, status] of [["antigravity", "failed"], ["codex", "completed"]]) {
+    const events: unknown[] = [];
+    const row = { ...summary, provider };
+    const line = new Matrix(new Service(async (path, init) => {
+      if (path === "/v1/transcript")
+        return Response.json({ events: events.slice(Number(parse(init.body)["after"] ?? 0)), first: Math.min(1, events.length), last: events.length });
+      return Response.json(parse(init.body)["tag"] === "list" ? { ...listing, sessions: [row] } : { ...history, summary: row });
+    }));
+    const seen: unknown[] = [];
+    await line.connect((message) => {
+      const envelope = message["envelope"];
+      if (record(envelope) && record(envelope["update"])) seen.push(envelope["update"]["status"]);
+    });
+    await line.bootstrap(session);
+    events.push(frame(1, { event: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "t",
+      status: "completed", content: [{ type: "content", content: { type: "text", text: failure } }] } }));
+    await line.changed(session);
+    expect(seen).toEqual([status]);
+    line.close();
+  }
+});

@@ -1,5 +1,4 @@
 import { decisionId, questionFields, QuestionReceipts } from "./questions.ts";
-import { neverRan } from "./neverRan.ts";
 // The part of the present GUI's own message format that this adapter speaks.
 // It stays inside the page. No server ever sends or receives it.
 import {
@@ -174,7 +173,6 @@ export function shown(session: string, stored: Frame, notice?: Notice): Shown {
         };
       }
       const update = { ...rawUpdate };
-      if (neverRan(update)) update["status"] = "failed";
       if (update["sessionUpdate"] === "cowboy_subagent") update["observedSeq"] = stored.position;
       // Store transcript/projection.rs strips Controller-only document
       // cards and stamps user echoes from the dispatch, never the worker.
