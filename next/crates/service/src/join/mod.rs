@@ -791,7 +791,7 @@ impl Joined {
             }
             _ => bail!("not a command"),
         };
-        let mut initial = if let Request::Create(c) = request {
+        let initial = if let Request::Create(c) = request {
             let mut initial = self.creation_options(&caller, reg, c)?;
             if let Some(call) = call.as_ref() {
                 call_presets::apply(
@@ -805,10 +805,6 @@ impl Joined {
         } else {
             Default::default()
         };
-        if create && let Some(route) = call.as_ref().and_then(|c| c.review.as_ref()) {
-            ensure!(self.session_options, "review options unavailable");
-            route.apply(&mut initial);
-        }
         // A deferred write has a durable NotWritten proof. Re-submit the
         // same prompt under a fresh internal input, retaining one receipt.
         let mut input_id = command(op);

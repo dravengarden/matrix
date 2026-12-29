@@ -84,21 +84,54 @@ impl Joined {
             }
             merge(&mut rules, from)?;
         }
-        if rules != empty() {
-            let row = SessionPolicy {
-                session: session.into(),
-                provider: provider.clone(),
-                base: 0,
-                revision: 1,
-                rules: Some(rules),
-            };
-            tx.execute(
-                "INSERT INTO service_session_tools(session,policy) VALUES(?,?)",
-                (session, serde_json::to_string(&row)?),
-            )?;
-        }
-        Ok(())
+        save_rules(
+            tx,
+            session,
+            provider,
+            rules,
+            i.call.as_ref().and_then(|call| call.preset),
+        )
     }
+}
+
+fn save_rules(
+    tx: &Transaction<'_>,
+    session: &str,
+    provider: &str,
+    mut rules: SessionRules,
+    preset: Option<call_presets::Preset>,
+) -> Result<()> {
+    // Freeze the admitted choice on the child only. A later edit to
+    // the parent's defaults cannot redirect a queued start or resume.
+    if let Some(preset) = preset {
+        let slot = match provider {
+            "codex" => &mut rules.codex_preset,
+            "antigravity" => &mut rules.antigravity_preset,
+            _ => bail!(calls::PresetDenied),
+        };
+        ensure!(
+            slot.as_deref().is_none_or(|id| id == preset.id),
+            calls::PresetDenied
+        );
+        *slot = Some(preset.id.into());
+        rules
+            .targets
+            .get_or_insert_with(|| vec![provider.to_owned()]);
+    }
+    if rules != empty() {
+        let row = SessionPolicy {
+            session: session.into(),
+            provider: provider.to_owned(),
+            base: 0,
+            revision: 1,
+            rules: Some(rules),
+        };
+        tx.execute(
+            "INSERT INTO service_session_tools(session,policy) VALUES(?,?)",
+            (session, serde_json::to_string(&row)?),
+        )?;
+    }
+    Ok(())
 }
 
 // Exhaustive on purpose. Every new session choice needs an inheritance rule.
@@ -201,6 +234,92 @@ mod tests {
             serde_json::to_value(out)?,
             json!({"targets":[],"self_calls":false,"enabled":false,"memory_recall":false,"per_turn":4})
         );
+        Ok(())
+    }
+
+    #[test]
+    fn every_task_and_review_preset_agrees_with_its_saved_options() -> Result<()> {
+        use call_presets::{MEDIUM, NEON_LOW, Policy, presets};
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        agent_defaults::install(&tx)?;
+        options::install(&tx)?;
+        tx.execute_batch(
+            "CREATE TABLE agent_calls(child TEXT,caller TEXT);
+            INSERT INTO agent_calls VALUES('n-child','n-parent');
+            CREATE TABLE service_sessions(session TEXT,registration BLOB);",
+        )?;
+        for (provider, default) in [("codex", MEDIUM), ("antigravity", NEON_LOW)] {
+            let reg = json!({"owner":{"Agent":"n-parent"},"provider":provider,"digest":"d","creation":"one"});
+            tx.execute("DELETE FROM service_sessions", [])?;
+            tx.execute(
+                "INSERT INTO service_sessions VALUES('n-child',?)",
+                [serde_json::to_vec(&reg)?],
+            )?;
+            let choices = || presets(provider).iter().copied().map(Some).chain([None]);
+            let key = format!("{provider}_preset");
+            for global in choices() {
+                let mut settings = json!({"enabled":true,"targets":[provider],"preferred":"auto","per_turn":4,"concurrent":1});
+                if let Some(p) = global {
+                    settings[&key] = json!(p.id);
+                }
+                let policy = json!({"provider":"codex","revision":1,"settings":settings});
+                tx.execute(
+                    "INSERT OR REPLACE INTO service_agent_defaults VALUES('person','codex',?)",
+                    [serde_json::to_vec(&policy)?],
+                )?;
+                for local in choices() {
+                    tx.execute(
+                        "DELETE FROM service_session_tools WHERE session='n-parent'",
+                        [],
+                    )?;
+                    let mut rules = json!({"targets":[provider]});
+                    if let Some(p) = local {
+                        rules[&key] = json!(p.id);
+                    }
+                    let rules: SessionRules = serde_json::from_value(rules)?;
+                    save_rules(&tx, "n-parent", "codex", rules.clone(), None)?;
+                    for review in choices() {
+                        let select = Policy {
+                            review,
+                            tiers: true,
+                            options: true,
+                        };
+                        let expected = local.or(global).or(review).unwrap_or(default);
+                        for explicit in choices() {
+                            let result = select.requested(
+                                &tx,
+                                "n-parent",
+                                "person",
+                                "codex",
+                                provider,
+                                explicit.map(|p| p.id),
+                            );
+                            if explicit.is_some_and(|p| p != expected) {
+                                assert!(result.is_err());
+                                continue;
+                            }
+                            let chosen = result?.context("no preset")?;
+                            tx.execute(
+                                "DELETE FROM service_session_tools WHERE session='n-child'",
+                                [],
+                            )?;
+                            tx.execute("DELETE FROM service_options", [])?;
+                            save_rules(&tx, "n-child", provider, rules.clone(), Some(chosen))?;
+                            let mut map = serde_json::Map::new();
+                            chosen.apply(&mut map);
+                            options::create(&tx, "n-child", &map)?;
+                            assert!(
+                                call_presets::read(&tx, "n-child", provider)? == Some(expected)
+                            );
+                            let start = options::launch_options(&tx, "n-child")?;
+                            assert_eq!(start["model"], expected.model);
+                            assert_eq!(start[expected.key], expected.effort);
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }

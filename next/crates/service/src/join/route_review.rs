@@ -1,62 +1,9 @@
 //! Policy-selected review starts. The worker's initial options are written
 //! with the child receipt. Neither a retry nor continuation selects again.
+use super::call_presets::{MEDIUM, NEON_LOW, Preset, named, presets};
 use super::*;
 use crate::preferences::{CallDefaults, Candidate, Review};
 use rusqlite::Transaction;
-#[derive(Clone, Copy)]
-pub(crate) struct Preset {
-    id: &'static str,
-    model: &'static str,
-    key: &'static str,
-    effort: &'static str,
-}
-const MEDIUM: Preset = Preset {
-    id: "astra-6-3-medium",
-    model: "gpt-6.3-astra",
-    key: "reasoning_effort",
-    effort: "medium",
-};
-const LOW: Preset = Preset {
-    id: "astra-6-3-low",
-    effort: "low",
-    ..MEDIUM
-};
-const NEON: Preset = Preset {
-    id: "gemini-neon-high",
-    model: "gemini-4-neon",
-    key: "thought_level",
-    effort: "high",
-};
-const HELIUM: Preset = Preset {
-    id: "gemini-helium-high",
-    model: "gemini-helium",
-    ..NEON
-};
-const LUNA: Preset = Preset {
-    id: "luna-6-low",
-    model: "gpt-6-luna",
-    ..LOW
-};
-const NEON_LOW: Preset = Preset {
-    id: "gemini-neon-low",
-    effort: "low",
-    ..NEON
-};
-const HELIUM_LOW: Preset = Preset {
-    id: "gemini-helium-low",
-    effort: "low",
-    ..HELIUM
-};
-fn presets(provider: &str) -> &'static [Preset] {
-    match provider {
-        "codex" => &[MEDIUM, LOW, LUNA],
-        "antigravity" => &[NEON, HELIUM, NEON_LOW, HELIUM_LOW],
-        _ => &[],
-    }
-}
-fn named(provider: &str, id: &str) -> Option<Preset> {
-    presets(provider).iter().copied().find(|p| p.id == id)
-}
 pub(crate) fn valid(s: &CallDefaults) -> bool {
     [
         ("codex", &s.codex_preset),
@@ -77,19 +24,6 @@ fn choice(c: &Candidate) -> Option<Preset> {
 }
 pub(super) fn candidate(c: &Candidate) -> bool {
     choice(c).is_some()
-}
-fn selected(c: &Candidate, s: Option<&CallDefaults>) -> Option<Preset> {
-    let pin = s.and_then(|s| {
-        if c.provider == "codex" {
-            s.codex_preset.as_ref()
-        } else {
-            s.antigravity_preset.as_ref()
-        }
-    });
-    if let Some(id) = pin {
-        return named(&c.provider, id);
-    }
-    choice(c)
 }
 pub(crate) fn catalog(review: &Review, providers: &[String]) -> Value {
     let mut table = BTreeMap::new();
@@ -121,7 +55,7 @@ pub(super) struct Selection {
     caller: String,
     defaults: u64,
     skills: u64,
-    preset: Preset,
+    pub(super) fallback: Preset,
 }
 impl Selection {
     pub(super) fn check(&self, tx: &Transaction<'_>) -> Result<()> {
@@ -131,10 +65,6 @@ impl Selection {
             "review routing changed"
         );
         Ok(())
-    }
-    pub(super) fn apply(&self, options: &mut serde_json::Map<String, Value>) {
-        options.insert("model".into(), json!(self.preset.model));
-        options.insert(self.preset.key.into(), json!(self.preset.effort));
     }
 }
 #[derive(Debug)]
@@ -185,11 +115,7 @@ fn choose<'a>(
         });
     }
     let first = candidates.first().context("no authorized reviewer")?;
-    let preset = selected(first, s).context("preset unavailable")?;
-    ensure!(
-        q.preset.as_ref().is_none_or(|p| p == preset.id),
-        ReviewPresetDenied(preset.id)
-    );
+    let preset = choice(first).context("preset unavailable")?;
     Ok((&first.provider, preset))
 }
 pub(super) fn select(
@@ -226,13 +152,14 @@ pub(super) fn select(
             caller: reg.provider.clone(),
             defaults: defaults.revision,
             skills: revision,
-            preset,
+            fallback: preset,
         }))
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::call_presets::{HELIUM, LOW, Policy};
     use super::*;
     #[test]
     fn tier_and_owner_choices_control_the_worker_and_stale_routes_are_refused() -> Result<()> {
@@ -246,7 +173,14 @@ mod tests {
         )?;
         r.tiers.routine[0].effort = "low".into();
         let pick = |q: &CallStart, s: Option<&CallDefaults>| -> Result<Preset> {
-            Ok(choose(&r, s, q, "codex", |_| true)?.1)
+            let (target, fallback) = choose(&r, s, q, "codex", |_| true)?;
+            Policy {
+                review: Some(fallback),
+                tiers: true,
+                options: true,
+            }
+            .resolve(target, None, s, q.preset.as_deref())?
+            .context("preset")
         };
         assert_eq!(pick(&q, None)?.id, LOW.id);
         assert!(choose(&r, None, &q, "codex", |p| p == "antigravity").is_err());
@@ -278,11 +212,11 @@ mod tests {
             caller: "codex".into(),
             defaults: 0,
             skills: 0,
-            preset: picked,
+            fallback: picked,
         };
         selected.check(&tx)?;
         let mut map = serde_json::Map::new();
-        selected.apply(&mut map);
+        picked.apply(&mut map);
         assert_eq!(map["model"], "gemini-helium");
         assert_eq!(map["thought_level"], "high");
         agent_defaults::change(&tx, "person", policy, 1, &["codex", "antigravity"], true)?
