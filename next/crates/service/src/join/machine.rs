@@ -13,6 +13,7 @@ use std::sync::Arc;
 use transcript::Stream;
 #[path = "upgrade.rs"]
 mod upgrade;
+pub(crate) use upgrade::forget_load_readings;
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     super::direct::install(tx)?;

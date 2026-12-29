@@ -45,6 +45,7 @@ pub(crate) mod modes;
 pub(crate) mod quota;
 mod usage;
 pub(crate) mod usage_totals;
+pub(crate) use machine::forget_load_readings;
 pub use machine::{MachineJournal, MachineRoute};
 mod content;
 mod end;

@@ -919,6 +919,9 @@ pub(super) fn connect(
         }
         db.write_with(|tx| Ok(tx.execute_batch(UPGRADE_SCHEMA)?))?;
     }
+    if !db.needs_review() {
+        join::forget_load_readings(&db)?;
+    }
     if cfg.uploads {
         service = service.with_uploads();
     }
