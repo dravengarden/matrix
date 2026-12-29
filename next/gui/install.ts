@@ -694,9 +694,11 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return stopCall(call, path, req.signal);
       }
       const called = callRead(path);
-      // A cached selection can ask for its snapshot before the first live list.
+      // A cached selection can ask for its snapshot before the first live list,
+      // and for what stands above it. A refusal there offers a needless retry.
       const bootstrap = /^\/api\/sessions\/n-[\w.:-]+\/bootstrap$/.test(path);
-      if (req.method === "GET" && (bootstrap || called || taskMethod(path) || path.split("/")[4] === "lineage" || pageRequest(path, url.searchParams))) {
+      const older = /^\/api\/history\/n-[\w.:-]+$/.test(path);
+      if (req.method === "GET" && (bootstrap || older || called || taskMethod(path) || path.split("/")[4] === "lineage" || pageRequest(path, url.searchParams))) {
         const generation = signOutGeneration;
         await waitForList(req.signal);
         if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));

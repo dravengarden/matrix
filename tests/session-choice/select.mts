@@ -3288,6 +3288,30 @@ const cases: Readonly<
     assert.equal(prompts()[0]?.["text"], "hold this");
     pauseRead = undefined;
   },
+  // A restored conversation asks for what stands above it at once.
+  async earlierAtOnce(context, url, phone) {
+    const page = await opened(context, url, phone);
+    await page.goto(url + "?session=n-second");
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    listGate = Promise.withResolvers<void>();
+    try {
+      await page.reload();
+      await editorOf(page, phone).waitFor();
+      const asked = page.evaluate(async () => {
+        const answer = await fetch("/api/history/n-second?before_seq=1&v=1");
+        return { status: answer.status, body: answer.ok ? await answer.json() : undefined };
+      });
+      await pause(1500);
+      listGate.resolve();
+      const { status, body } = await asked;
+      assert.equal(status, 200);
+      assert(record(body) && body["reached_start"] === true);
+      assert.equal(await page.getByText("Retry earlier messages").count(), 0);
+    } finally {
+      listGate.resolve();
+      listGate = undefined;
+    }
+  },
   async manualResume(context, url, phone) {
     const page = await openWorkSession(context, url, ["pending", "manualPause"]);
     const resume = page.getByRole("button", {name:/^Resume( drain)?$/}).filter({visible:true}).first();
