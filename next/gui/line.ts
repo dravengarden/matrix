@@ -444,7 +444,7 @@ export class Matrix {
   }
 
   loginOwner: () => unknown = () => undefined;
-  /** The ledger behind every answer of this line. */
+  /** The ledger of the page. An answer of another one never gets here. */
   origin?: () => string | undefined;
   #here(): string | undefined { return (this.origin ?? this.ledger)?.(); }
   /** A row read together with the holds. The page says when it shows them. */
@@ -453,8 +453,18 @@ export class Matrix {
   }
   /** What a read found is not yet what the person sees. */
   #seen(session: string, record: T_RecordPage): T_RecordPage {
-    const seen = this.#presses?.seen(session);
-    return seen && record.pause_mark ? { ...record, pause_mark: seen as typeof record.pause_mark } : record;
+    if (!this.#presses || !record.pause_mark) return record;
+    const { pause_mark: _hidden, ...shown } = record;
+    const seen = this.#presses.seen(session);
+    return seen ? { ...shown, pause_mark: seen as typeof record.pause_mark } : shown;
+  }
+  /** Resume lets go of what the person sees. If the page has shown no hold of
+   *  this session yet, it shows the present state first and nothing is sent. */
+  async #unseen(session: string, record: T_RecordPage): Promise<Changed | undefined> {
+    if (!record.pause_mark || !this.#presses || this.#presses.seen(session)) return;
+    await this.changed(session).catch(() => undefined);
+    if (!this.#presses.seen(session)) return { state: "refused", reason: LATER };
+    return { state: "refused", reason: "This is the present state of the session. Check it, then press Resume again." };
   }
   #meta(summary: T_Summary): Json {
     const prior = this.#actions.row(summary.session)?.worker;
@@ -1227,8 +1237,7 @@ export class Matrix {
           },
         } : {}),
         messages: [
-          { type: "snapshot", session_id: session, events, reached_start: reached,
-            ...(this.#here() ? { matrix_ledger: this.#here() } : {}) },
+          { type: "snapshot", session_id: session, events, reached_start: reached },
           ...(options === undefined
             ? []
             : [{ type: "config_options", session_id: session, options }]),
@@ -1838,6 +1847,8 @@ export class Matrix {
     // The list can show a hold before history identifies which command releases it.
     const found = known.record ?? await this.#history(session).catch(() => undefined);
     if (!found || generation !== this.#generation) return { state: "refused", reason: LATER };
+    const first = await this.#unseen(session, found);
+    if (first) return first;
     const original = this.#seen(session, found);
     const local = !this.ledger?.() && original.pause_mark ? await this.#service.held(session) : undefined;
     const own = original.pause_mark && follows(local,original.pause_mark) ? local : undefined;
@@ -1888,6 +1899,8 @@ export class Matrix {
     if (move.kind === "resume") {
       const found = this.#known(session).record ?? await this.#history(session).catch(() => undefined);
       if (!found) return {state:"refused", reason:LATER};
+      const first = await this.#unseen(session, found);
+      if (first) return first;
       const page = this.#seen(session, found);
       if (page.pause_mark) {
         const local = this.ledger?.() ? undefined : await this.#service.held(session);
@@ -2068,7 +2081,7 @@ export class Matrix {
         return reject("Account on hold. Check the account before retrying.");
       const from = pressedAt(message["press"]);
       if (!posted && message["type"] === "activate_draft" && from && this.#here() && from !== this.#here())
-        return reject("The service was restored. Check the draft before sending.");
+        return reject(`${from === NEVER_READ ? "" : "The service was restored. "}Check the draft before sending.`);
       const edit = posted ? { kind: "check" as const, operation } :
         await pageEdit(message, record, drafts.items, this.#actions);
       if ((edit?.kind === "send_draft" || edit?.kind === "send_now") && this.canSubmit?.(session) === false)

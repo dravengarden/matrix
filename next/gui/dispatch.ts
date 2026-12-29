@@ -1,4 +1,4 @@
-import type { Press } from "./pressed.ts";
+import { NEVER_READ, type Press } from "./pressed.ts";
 import { type Hold, type Observed, follows, receipt, validMark } from "./holds.ts";
 // A record is the request itself, never instructions to construct another.
 // Only the authenticated service supplies the ledger mark. No credentials,
@@ -200,6 +200,8 @@ async function settleRefusal(call: Call, row: Entry, journal: Journal): Promise<
 export interface Decision {
   id: string; session: string; operation: string; text: string; files: number;
   reason?: string;
+  /** Written to another ledger, not only to one that nobody noted. */
+  restored: boolean;
   decide(send: boolean): Promise<void>;
 }
 
@@ -267,6 +269,7 @@ export class Delivery {
       this.onDecision?.({
         id:row.id,session,operation,text,files:Array.isArray(content)?content.length:0,
         ...(row.check ? {reason:row.check}:{}),
+        restored: row.mark !== this.mark && row.mark !== NEVER_READ,
         decide: send => this.#decide(row,send),
       });
       return;

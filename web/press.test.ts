@@ -10,11 +10,12 @@ const write = async (session: string, name: string, args: Args, id: string, capt
   await stored;
   (await import("./pressedCore")).mutateQueueDurably(session, name as never, args as never, id, undefined, capture);
 };
-const rt = { rawSessions: [] as object[], state: { transcriptSources: new Map(), timelines: new Map() } };
+let durable = true;
 mock.module("./src/store/queueCore", () => ({
   mutateQueueDurably: (_session: string, _name: string, args: Args, id: string) => void rows.push({ id, args }),
 }));
-mock.module("./src/store/state", () => ({ rt }));
+mock.module("./src/draftStore", () => ({ draftsDurable: () => durable }));
+mock.module("./src/pendingEditStore", () => ({ pendingEditsDurable: () => true }));
 mock.module("./src/store/types", () => ({ newCmid: () => "new" }));
 const queued = (session: string, text: string, _files: unknown, id: string) =>
   write(session, "addQueue", { text }, id, id);
@@ -37,7 +38,6 @@ const line = "a".repeat(24);
 Reflect.set(globalThis, "matrixPress", (session: string) =>
   session.startsWith("n-") ? { pause_mark: "reading " + ++readings, ledger: line } : undefined);
 const page = await import("./press");
-const { marked, transcriptKept, transcriptShown } = await import("./shownLedger");
 const press = (text: string) => rows.findLast(row => row.args["text"] === text || row.id === text)?.args["press"];
 const reading = (n: number) => ({ pause_mark: "reading " + n, ledger: line });
 
@@ -82,30 +82,47 @@ test("a session of the old Matrix gets no new field", async () => {
   expect(rows.at(-1)?.args).toEqual({ text: "text" });
 });
 
-test("a text belongs to the service state its conversation came from", async () => {
-  const other = "b".repeat(24);
-  const from = async (row: string | undefined, source?: string, events = true) => {
-    rt.rawSessions = [{ id: "n-a", ...(row ? { matrix_ledger: row } : {}) }];
-    rt.state.transcriptSources = new Map(source ? [["n-a", { source }]] : []);
-    rt.state.timelines = new Map([["n-a", events ? [{}] : []]]);
-    await page.submitPrompt("n-a", "where", [], "g" as never);
-    return (press("where") as { ledger?: string }).ledger;
+test("the page waits for what was just written before it starts anew", async () => {
+  const stored_ = () => (Reflect.get(globalThis, "matrixStored") as () => boolean)();
+  const slow = Promise.withResolvers<void>();
+  stored = slow.promise;
+  const sent = page.submitPrompt("n-a", "late", [], "h" as never);
+  expect(stored_()).toBe(false);
+  slow.resolve();
+  await sent;
+  expect(stored_()).toBe(true);
+  durable = false;
+  expect(stored_()).toBe(false);
+  durable = true;
+});
+
+test("a copy of another ledger is never opened", async () => {
+  const kept: { sessions?: object[]; tail?: { events: object[] } } = {};
+  mock.module("./src/replica", () => ({ createReplica: () => ({
+    recordSessions: (sessions: object[]) => void (kept.sessions = sessions),
+    loadSessions: async () => ({ receivedAt: 1, sessions: kept.sessions }),
+    session: () => ({
+      scheduleTail: (produce: () => { events: object[] }) => void (kept.tail = produce()),
+      loadTail: async () => kept.tail,
+    }),
+  }) }));
+  const { createReplica } = await import("./shownReplica");
+  const tab = (mark?: string) => {
+    Object.assign(globalThis, { matrixLedger: { mark, owns: (id: string, it?: string) => !id.startsWith("n-") || it === mark } });
+    return createReplica({} as never);
   };
-  expect(await from(other)).toBe(other);
-  // Just created: only the line can tell.
-  expect(await from(undefined)).toBe(line);
-  transcriptShown("n-a", other);
-  expect(await from(other, "live")).toBe(other);
-  // The list is new, the conversation on the screen is not.
-  expect(await from(line, "live")).toBeUndefined();
-  // The copy on the device keeps the mark, one of an older page has none.
-  const events = [{ seq: 1 }, { seq: 2, matrix_ledger: line }] as never;
-  const tail = marked("n-a", { receivedAt: 1, lastSeq: 2, reachedStart: true, events });
-  expect(tail?.events.map(event => Reflect.get(event, "matrix_ledger"))).toEqual([undefined, other]);
-  transcriptKept("n-a", tail);
-  expect(await from(other, "replica")).toBe(other);
-  expect(await from(line, "replica")).toBeUndefined();
-  transcriptKept("n-a", { receivedAt: 1, lastSeq: 1, reachedStart: true, events: [{ seq: 1 }] as never });
-  expect(await from(other, "replica")).toBeUndefined();
-  expect(await from(other, "replica", false)).toBe(other);
+  const found = async (mark?: string) => {
+    const it = tab(mark);
+    const list = await it.loadSessions();
+    return [list?.sessions.map(row => row.id), (await it.session("n-a").loadTail())?.events.length, (await it.session("old").loadTail())?.events.length];
+  };
+  const other = "b".repeat(24);
+  for (const mark of [line, undefined]) {
+    const it = tab(mark);
+    // A row that was read under another ledger gets the one of this page.
+    it.recordSessions([{ id: "n-a" }, { id: "old" }] as never);
+    it.session("n-a").scheduleTail(() => ({ events: [{ seq: 1 }, { seq: 2 }] }) as never);
+    expect(await found(mark)).toEqual([["n-a", "old"], 2, 2]);
+    expect(await found(other)).toEqual([["old"], undefined, 2]);
+  }
 });

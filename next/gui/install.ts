@@ -59,6 +59,7 @@ import { creationTitle, watchSessionMenus } from "../install/session-menu-guard.
 import { screen } from "../install/prompt-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
 import { Presses } from "./pressed.ts";
+import { dropCopies, dropScreen, PageLedger } from "./pageLedger.ts";
 import { Waiting } from "./waiting.ts";
 import { ReviewSubmit } from "./reviewSubmit.ts";
 import { EarlierText } from "./earlierText.ts";
@@ -97,17 +98,37 @@ if (!migrating) Object.assign(globalThis, {
     Reflect.deleteProperty(globalThis, "matrixPromptRecovery");
   },
 });
+/** After a restore the page starts anew. A text that was just written is
+ *  stored first, with the ledger it was written to. */
+async function anew(): Promise<void> {
+  active?.expired();
+  const stored = (): boolean => {
+    const ask: unknown = Reflect.get(globalThis, "matrixStored");
+    return typeof ask !== "function" || ask() === true;
+  };
+  for (const end = Date.now() + 5000; !stored() && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 50));
+  presses.forget();
+  dropScreen();
+  location.reload();
+}
+const page: PageLedger = new PageLedger(saved, () => void anew());
+/** Every answer passes here before anything of it is taken over. */
+function same(reply: Response): void {
+  const mark = migrating ? undefined : ledger(reply);
+  if (mark && !page.learn(mark)) throw new Error("The service was restored.");
+}
 // The page asks at each press and stores the answer with the text.
 const presses = new Presses();
 if (!migrating && main !== undefined)
   Object.assign(globalThis, {
     matrixPress: (session: string) => {
       if (!newSession(session)) return;
-      const ledger = active?.connected()?.origin?.();
-      return { ...presses.press(session), ...(ledger ? { ledger } : {}) };
+      return { ...presses.press(session), ...(page.mark ? { ledger: page.mark } : {}) };
     },
     // Called once a row stands in the state of the page.
     matrixShown: (session: string, hold: unknown) => presses.see(session, hold),
+    // The copies the page keeps by itself.
+    matrixLedger: page,
   });
 const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"], () => outgoing?.mark);
 if (targetScreen) targetScreen.kept = () => {
@@ -115,7 +136,7 @@ if (targetScreen) targetScreen.kept = () => {
   if (state === "signed-out" || (!returning && state !== "away" && navigator.onLine)) return;
   try {
     if (principal() === undefined) return;
-    const rows = saved().read("new") ?? [];
+    const rows = page.shelf.read("new") ?? [];
     const names: unknown = JSON.parse(identity ?? "null");
     const dataset = array(names) ? names[1] : undefined;
     return typeof dataset === "string" ? { dataset, rows } : undefined;
@@ -264,6 +285,7 @@ function bind(raw: unknown): void {
   if (!record(raw) || typeof raw["user_id"] !== "string" || typeof raw["dataset_id"] !== "string")
     return;
   identity = JSON.stringify([raw["user_id"], raw["dataset_id"]]);
+  if (!migrating) page.open(identity);
 }
 function saved(): Saved {
   if (identity === undefined) {
@@ -578,7 +600,7 @@ if (targetScreen) guardPending((session,id) => {
 function enableDelivery(reply: Response): void {
   if (migrating || !reply.ok || !identity || state !== "ready") return;
   const mark = ledger(reply);
-  if (!mark || !navigator.locks) return;
+  if (!mark || !navigator.locks || !page.learn(mark)) return;
   if (!outgoing || outgoing.owner !== identity || outgoing.mark !== mark) {
     present();
     showSlow();
@@ -617,6 +639,7 @@ async function call(path: string, init: RequestInit): Promise<Response> {
   if (state !== "ready" || Date.now() >= expires)
     return no("New service unavailable.", state === "away" ? 503 : 401);
   const reply = await (outgoing ? outgoing.call(path, init) : direct(path, init));
+  same(reply);
   if (reply.ok && path === "/v1/trash" && init.method === "POST") checkoutReport.refresh();
   if (reply.ok && timingTrash() && (path === "/v1/folders" || path === "/v1/drafts/library") &&
       (await reply.clone().text()).includes('"trashed_')) await trashClock.read(call);
@@ -954,7 +977,7 @@ class Line extends EventTarget {
   readonly #begun = Date.now();
   /** Since when the watch waits for the content of a changed session. */
   #reading: number | undefined;
-  readonly #both = new Both(saved(), (message) => this.#emit(message));
+  readonly #both = new Both(migrating ? saved() : page.shelf, (message) => this.#emit(message));
   readonly #matrix = new Matrix(
     new Service(async (path, init) => {
       const reply = await call(path, init);
@@ -970,16 +993,12 @@ class Line extends EventTarget {
   #silence: ReturnType<typeof setTimeout> | undefined;
   readonly #alive: ReturnType<typeof setInterval> | undefined;
   readonly #lostSides = new Set<Side>();
-  #ledger: string | undefined;
-  /** One line belongs to one ledger. What it hands to the page does too. */
+  /** What a line hands to the page comes from the ledger of the page. */
   #same(reply: Response): void {
-    const mark = ledger(reply);
-    if (!mark || mark === (this.#ledger ??= mark)) return;
-    this.#finish(1012, false);
-    throw new Error("The service was restored.");
+    try { same(reply); } catch (error) { this.#finish(1012, false); throw error; }
   }
   connected(): Matrix | undefined {
-    return this.#both.up.has("new") && state === "ready" ? this.#matrix : undefined;
+    return this.#both.up.has("new") && state === "ready" && !page.left ? this.#matrix : undefined;
   }
   expired(): void {
     if (this.#both.up.has("new")) this.#finish(1012, false);
@@ -996,7 +1015,7 @@ class Line extends EventTarget {
         if (active === this) await outgoing?.keepPrevious(mark,prompt,content);
       };
       this.#matrix.ledger = () => outgoing?.mark;
-      this.#matrix.origin = () => this.#ledger;
+      this.#matrix.origin = () => page.mark;
       this.#matrix.waitForSelection = (id, op) => targetScreen.waitForSelection(id, op);
       this.#matrix.steerOnly = (id, op, text) => targetScreen.steerOnly(id, op, text);
       this.#matrix.canSubmit = (id, op) => active === this && targetScreen.permits(id, op);
@@ -1203,7 +1222,7 @@ class Line extends EventTarget {
             this.#both.receive("new", message);
         },
         offers.finally(() => this.#answered()),
-        (saved().read("new") ?? []).map((row) => String(row["id"])),
+        ((migrating ? saved() : page.shelf).read("new") ?? []).map((row) => String(row["id"])),
       );
       this.#connected();
       if (targetScreen && active === this) reviewSubmit.recover();
@@ -1350,12 +1369,17 @@ if (!migrating) {
     const enabled = (key: string) => state === "ready" && !!active?.connected() && record(choice) && choice[key] === true;
     phoneEdit(() => enabled("queue_control"));
     if (!ended) phonePin(() => enabled("message_pins"));
-    openMain(main, integrity);
+    // Copies from before a restore go before the page can read them.
+    const drop = dropCopies();
+    const run = () => openMain(main, integrity);
+    if (drop) void Promise.race([drop, new Promise(resolve => setTimeout(resolve, 5000))]).catch(() => undefined).then(run);
+    else run();
     watchSessionMenus(() => record(choice) ? choice : undefined, LATER);
     // After the GUI's own handlers, which allow the next attempt to start at once.
     const back = (): void => {
       if (document.visibilityState === "hidden") return;
       cameBack = Date.now();
+      page.check();
       setTimeout(() => active?.returned(), 0);
     };
     globalThis.addEventListener("keydown", event => {
@@ -1379,6 +1403,7 @@ if (!migrating) {
         notice => active?.tell(notice)), true);
     for (const look of ["pointerover", "focusin"]) document.addEventListener(look, linkTarget, { passive: true });
     globalThis.addEventListener("online", back);
+    globalThis.addEventListener("storage", () => page.check());
     globalThis.addEventListener("pageshow", back);
     document.addEventListener("visibilitychange", () => {
       back();
