@@ -22,7 +22,7 @@ for (const [engine, phone] of [[chromium, false], [webkit, true]]) {
       });
       await context.addInitScript(() => {
         performance.setResourceTimingBufferSize(3000);
-        const active = new EventTarget();
+        const active = Object.assign(new EventTarget(), { state: "activated" });
         const workers = Object.assign(new EventTarget(), {
           controller: location.search.includes("hard") ? null : active,
           register: async () => ({ active }),
