@@ -1744,9 +1744,7 @@ export class Matrix {
   async #enqueue(session: string, message: Json, confirmedReview?: () => void): Promise<void> {
     const operation = message["cmid"];
     if (typeof operation !== "string") return this.#error(session, "Missing message ID.");
-    const batch = this.#submissions.get(session) ?? {
-      tail: Promise.resolve(true), operations: new Set<string>(),
-    };
+    const batch = this.#submissions.get(session) ?? {tail: Promise.resolve(true), operations: new Set<string>()};
     if (batch.operations.has(operation)) return;
     batch.operations.add(operation);
     this.#submissions.set(session, batch);
@@ -1799,7 +1797,6 @@ export class Matrix {
     const storage =
       this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
     // Earlier pages used either value for a possibly posted operation.
-
     const sent = (): boolean => this.#posted.has(key) || ["1","2"].includes(storage?.getItem(key) ?? "");
     // A rejection parks the row in Drafts on reload. A posted operation
     // needs its own lookup even when an earlier receipt is missing.

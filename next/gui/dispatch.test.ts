@@ -204,8 +204,9 @@ test("a denied save cannot start a POST",async()=>{
   expect(n).toBe(0);
 });
 
-for (const action of ["move","time"]) test(action + " closes on the source before reporting a refusal", async () => {
-  const path = "/v1/drafts/" + action;
+for (const action of ["drafts/move","drafts/time","calls/stop","calls/dismiss","reviews","activity/stop","handoff"])
+test(action + " closes on the source before reporting a refusal", async () => {
+  const path = "/v1/" + action;
   const steps:string[]=[];
   const delivery=box(async (url,init)=>{
     const q=JSON.parse(String(init.body));
@@ -213,7 +214,7 @@ for (const action of ["move","time"]) test(action + " closes on the source befor
     if (url === path) return new Response("conflict",{status:409,headers:{"Matrix-Ledger":mark}});
     return reply({...key,tag:"closed"});
   });
-  const answer=await delivery.call(path,post({...key,to_session:"n-other"}));
+  const answer=await delivery.call(path,post({...key,to_session:"n-other",action:"send"}));
   expect(steps).toEqual([path+":n-test:op","/v1/commands:n-test:op"]);
   expect(await answer.text()).toBe("conflict");
 });

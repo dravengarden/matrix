@@ -7,10 +7,13 @@ import type { Call } from "./service.ts";
 
 const commands = "/v1/commands";
 const header = "matrix-ledger";
-const routes = new Set([
+const numbered = new Set([
   "/v1/activity/stop", "/v1/calls/stop", "/v1/calls/dismiss", "/v1/drafts/time", "/v1/drafts/move",
+  "/v1/reviews", "/v1/handoff",
+]);
+const routes = new Set([
   "/v1/drafts/order", "/v1/drafts/library/mutations", "/v1/folders", "/v1/pins", "/v1/queue/lease",
-  "/v1/settings/agents", "/v1/settings/skills", "/v1/settings/layout", "/v1/reviews",
+  "/v1/settings/agents", "/v1/settings/skills", "/v1/settings/layout",
 ]);
 const allowed = new Set(["content-type", "matrix-session", "matrix-reads", "x-matrix-account", "x-matrix-provider-digest"]);
 type Data = string | Uint8Array<ArrayBuffer>;
@@ -50,9 +53,9 @@ function group({ path, method, body, headers }: Write): string | undefined {
   if (path === "/v1/delivery-policy" && q["policy"]) return session;
   if (path === "/v1/trash" && (tag === "erase" || tag === "keep_for")) return path;
   if (path === "/v1/push" && tag === "choose") return path;
-  if (path === "/v1/handoff" && q["action"] === "send" && typeof q["operation"] === "string") return session;
-  if (routes.has(path)) return path.endsWith("/stop") ? "stop:" + session : session;
-  return;
+  if (routes.has(path)) return session;
+  if (!numbered.has(path) || typeof q["operation"] !== "string" || (path === "/v1/handoff" && q["action"] !== "send")) return;
+  return path.endsWith("/stop") ? "stop:" + session : session;
 }
 
 export function ledger(reply: Response): string | undefined {
@@ -92,7 +95,7 @@ async function send(call: Call, row: Entry, closing = false): Promise<Response |
   const text = await response.clone().text();
   if (/review required|still in progress|not accepted: session (?:busy|changed), retry/u.test(text) && !response.ok) return;
   if (!closing && !command(path)) {
-    if (response.status === 409 && (path === "/v1/drafts/time" || path === "/v1/drafts/move"))
+    if (response.status === 409 && numbered.has(path))
       return settleRefusal(call,row,response);
     return response;
   }
@@ -115,8 +118,7 @@ async function settleRefusal(call: Call, row: Entry, response: Response): Promis
   // release the original text. Accepted means replay for its typed receipt.
   const fence: Response | undefined = await send(call, row, true);
   if (fence?.status === 409 && (await fence.clone().json()).rule === restored) return fence;
-  if (fence?.ok && (await fence.clone().json()).tag === "closed") return response;
-  return;
+  return fence?.ok && (await fence.json()).tag === "closed" ? response : undefined;
 }
 
 export class Delivery {
@@ -224,6 +226,7 @@ export class Delivery {
           this.#changed = true;
           this.#tell(restored);
         } else await this.#journal.remove(row.id);
+        if (result.ok && (tag === "withdraw" || tag === "replace")) this.#tell("It was already accepted. The queue change was saved.");
         return result;
       }
       if (this.#active()) await this.#wait(delay);
