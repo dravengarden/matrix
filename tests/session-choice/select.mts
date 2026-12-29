@@ -43,6 +43,7 @@ let held = 0;
 // Release the list only after the attempted press, even on a slow browser.
 let createArrival: PromiseWithResolvers<void> | undefined;
 let createAnswer: PromiseWithResolvers<void> | undefined;
+let unpinned = false;
 let listGate: PromiseWithResolvers<void> | undefined;
 let projectsGate: PromiseWithResolvers<void> | undefined;
 /** How long the next answer of the service takes, like on a slow mobile line. */
@@ -255,6 +256,10 @@ function page(id: string): Json {
     text,
     state: id === failedStart?.id ? { tag: "kept", reason: "Machine full" } : { tag: "ended", reason: "done" },
   }));
+  if (offers.has("withdrawnFixture")) {
+    items.push({ prompt:"gone", moved:false, text:"Removed", state:{tag:"kept",reason:"Removed from the queue by a person."} });
+    items.push({ prompt:"saved", text:"Recoverable", state:{tag:"kept",reason:"Machine full"} });
+  }
   if (called.has(id)) items.push({ prompt: "p-" + id, text: "Look", state: { tag: "delivered", reply: "Reply of " + id } });
   if (id === asking) return { tag: "record", summary: summary(id), items: [asks.item()], queue: { prompts: [] } };
   if (id === running)
@@ -545,9 +550,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (path === "/v1/linked") return json({ sources: [], claimed: false });
   if (offers.has("message_pins") && path.startsWith("/v1/pins/")) {
-    const doc = { id: "n-pin-example", session: "n-first", first: 1, last: 1, created: 1, title: "Cold document", digest: "a".repeat(64) };
+    if (path === "/v1/pins/unpin") unpinned = true;
+    if (path === "/v1/pins/repin") unpinned = false;
+    const doc = { ...(unpinned ? {unpinned:true}:{}), id: "n-pin-example", session: "n-first", first: 1, last: 1, created: 1, title: "Cold document", digest: "a".repeat(64) };
     if (path === "/v1/pins/list") return json({ docs: [doc] });
-    if (path === "/v1/pins/read") return json({ doc, text: "Pinned evidence" });
+    if (["/v1/pins/read","/v1/pins/unpin","/v1/pins/repin"].includes(path)) return json({ doc, text: "Pinned evidence" });
   }
   if (offers.has("activity") && path === "/v1/activity")
     return json({
@@ -1390,6 +1397,41 @@ const cases: Readonly<
     assert.equal(await editor.inputValue(), "Edited once");
     assert(!commands.some((q) => q["tag"] === "prompt"));
   },
+  async restoredBootstrap(context,url,phone) {
+    const page=await opened(context,url,phone);
+    listGate=Promise.withResolvers<void>();
+    try {
+      await page.reload();
+      await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+      const pending=page.evaluate(async()=> (await fetch("/api/sessions/n-first/bootstrap")).status);
+      await pause(250);
+      listGate.resolve();
+      assert.equal(await pending,200);
+    } finally {listGate.resolve();listGate=undefined;}
+  },
+  async removedDraft(context,url,phone) {
+    const page=await opened(context,url,phone,["withdrawnFixture"]);
+    const drafts=await page.evaluate(async()=>{
+      const body=await (await fetch("/api/sessions/n-first/bootstrap")).json();
+      return body.messages.find((row:Json)=>row["type"]==="sync_patch").value.drafts.map((item:Json)=>item["text"]);
+    });
+    assert.deepEqual(drafts,["Recoverable"]);
+  },
+  async repinReply(context,url,phone) {
+    unpinned=false;
+    const page=await opened(context,url,phone,["message_pins"]);
+    const states=await page.evaluate(async()=>{
+      const path="/api/pinned-docs/n-pin-example";
+      const result=[];
+      for (const status of ["unpinned","active"]) {
+        const reply=await fetch(path,{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({status})});
+        result.push([reply.status,(await reply.json()).status,(await (await fetch(path)).json()).doc?.status]);
+      }
+      return result;
+    });
+    assert.deepEqual(states,[[200,"unpinned","unpinned"],[200,"active","active"]]);
+    assert(!requests.includes("/v1/pins/remove"));
+  },
   async phoneColdPin(context, url, phone) {
     if (!phone) return;
     start(["message_pins"]);
@@ -1986,6 +2028,15 @@ const cases: Readonly<
     await card.getByText("Astra 6.3 · Medium",{exact:true}).click();
     await until("preset policy",()=>commands.some(c=>record(c["change"])));
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{targets:["codex"],codex_preset:"astra-6-3-medium"}]);
+  },
+  async lunaTools(context,url,phone){
+    const page=await opened(context,url,phone,["session_tools","session_tiers"]);
+    await settings(page,phone);
+    const card=page.locator("[data-session-tools] [data-call-target=codex]").filter({visible:true}).first();
+    await card.locator("button[aria-expanded]").click();
+    await card.getByText("Luna 6 · Low",{exact:true}).click({timeout:4000});
+    await until("preset policy",()=>commands.some(c=>record(c["change"])));
+    assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{targets:["codex"],codex_preset:"luna-6-low"}]);
   },
   async memoryTools(context,url,phone){
     const page=await opened(context,url,phone,["session_tools","session_memory"]);
