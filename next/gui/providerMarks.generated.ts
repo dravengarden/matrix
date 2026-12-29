@@ -89,7 +89,7 @@ export const MARKS = [
     "version": "3.20.191",
     "publisher": "cowboy-first-party",
     "sdk_version": "3.11.0",
-    "source": "sha256:486ed09f4dafecd0bbcfd78b0c2e7bc34c7a5b86151dd7c2aa177d8ead7e9509",
+    "source": "sha256:db8df9cc1a58ca0646464691796cda7dd76d5e55f712c6cfe9014c67ba891dcc",
     "display": {
       "name": "Claude Code",
       "vendor": "Anthropic",
@@ -152,8 +152,8 @@ export const MARKS = [
       "max_controller_contract": 2,
       "min_machine_contract": 4,
       "max_machine_contract": 4,
-      "ui_component_fingerprint": "sha256:486ed09f4dafecd0bbcfd78b0c2e7bc34c7a5b86151dd7c2aa177d8ead7e9509",
-      "auth_contract_fingerprint": "sha256:486ed09f4dafecd0bbcfd78b0c2e7bc34c7a5b86151dd7c2aa177d8ead7e9509"
+      "ui_component_fingerprint": "sha256:db8df9cc1a58ca0646464691796cda7dd76d5e55f712c6cfe9014c67ba891dcc",
+      "auth_contract_fingerprint": "sha256:db8df9cc1a58ca0646464691796cda7dd76d5e55f712c6cfe9014c67ba891dcc"
     }
   },
   {
