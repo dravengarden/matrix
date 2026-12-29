@@ -1614,7 +1614,7 @@ fn lying(tx: &Transaction<'_>, wait: u64) -> Result<Plan> {
 }
 
 /// How long the service saw it in the Trash, with nothing written to it.
-fn waited(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
+pub(super) fn waited(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
     Ok(tx
         .query_row(
             "SELECT waited FROM service_trash_moves JOIN service_trash USING(session,since) WHERE session=?",
@@ -2347,6 +2347,27 @@ pub(crate) mod tests {
         assert_eq!(back.places.len(), 1);
         assert_eq!(shelf.count("service_trash")?, 0);
         assert_eq!(shelf.left()?, ["b"]);
+        Ok(())
+    }
+
+    #[test]
+    fn trash_clocks_use_the_last_member_and_only_own_loose_drafts() -> Result<()> {
+        let shelf = filed()?;
+        shelf.draft("loose", None, "alone")?;
+        shelf.mutate("loose", 1, json!({"type":"trash"}))?;
+        shelf.looks(2)?;
+        shelf.all_waited(17)?;
+        shelf.waited("b", 4)?;
+        let shown = shelf.joined.trash_clocks("owner")?;
+        assert_eq!(shown.len(),3);
+        for row in shown {
+            let days = if row["draft"]=="loose" {17} else {4};
+            assert_eq!(row["waited"],days*DAY_MS);
+        }
+        shelf.mutate("d-a", 1, json!({"type":"write","body":"changed"}))?;
+        let public = shelf.joined.trash_clocks("other")?;
+        assert_eq!(public.len(),2);
+        assert!(public.iter().all(|r|r["waited"]==0 && r["folder"].is_string()));
         Ok(())
     }
 

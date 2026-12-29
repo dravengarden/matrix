@@ -34,7 +34,27 @@ pub(super) fn routes(service: Joined, peers: Arc<Machines>, offered: bool) -> Ro
     }
     let reads = service.clone();
     let status = service.clone();
+    let clocks = service.clone();
     Router::new()
+        .route(
+            "/v1/trash/clocks",
+            get(move |Extension(caller): Extension<Caller>| async move {
+                let Caller::Person { subject } = caller else {
+                    return refused(StatusCode::FORBIDDEN, "person required");
+                };
+                match tokio::task::spawn_blocking(move || clocks.trash_clocks(&subject))
+                    .await
+                {
+                    Ok(Ok(rows)) => {
+                        ([(header::CACHE_CONTROL, "no-store")], Json(rows)).into_response()
+                    }
+                    _ => refused(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Trash times unavailable",
+                    ),
+                }
+            }),
+        )
         .route(
             "/v1/trash/checkouts",
             get(move |Extension(caller): Extension<Caller>| async move {

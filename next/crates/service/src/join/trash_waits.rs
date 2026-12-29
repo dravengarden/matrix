@@ -343,3 +343,46 @@ pub(super) fn loose(tx: &Transaction<'_>, due: &Held) -> Result<Vec<Swept>> {
     }
     Ok(plans)
 }
+
+// Only the legacy presentation needs a wall-clock time. Return elapsed
+// durations, bound to the actual move, never another person's draft.
+impl Joined {
+    pub(crate) fn trash_clocks(&self, subject: &str) -> Result<Vec<Value>> {
+        self.db.read_with(|tx| {
+            let mut clocks = Vec::new();
+            let mut times = BTreeMap::new();
+            let mut bounds = BTreeMap::new();
+            let mut get = tx.prepare("SELECT waited FROM service_trash_waits
+                WHERE kind=? AND owner=? AND id=? AND mark=?")?;
+            for ((kind, owner, id), (folder, mark)) in rows(tx, &self.offers)? {
+                let elapsed: u64 = get.query_row((kind,&owner,&id,&mark),|r|r.get(0)).optional()?.unwrap_or(0);
+                if kind == FOLDER {
+                    times.insert(id.clone(), (since(tx,&id)?,elapsed));
+                } else if let Some((rev, rest)) = mark.split_once(':')
+                    && let Some((at, "")) = rest.split_once(':') {
+                    if owner == subject {
+                        clocks.push(json!({"draft":id,"revision":rev.parse::<u64>()?,"at":at.parse::<u64>()?,"waited":elapsed}));
+                    }
+                }
+                if !folder.is_empty() {
+                    let value = bounds.entry(folder).or_insert(elapsed);
+                    *value = (*value).min(elapsed);
+                }
+            }
+            while let Some((id,_)) = times.first_key_value() {
+                let group = unit(tx,None,Some(id))?;
+                ensure!(group.folders.contains(id), "incomplete folder group");
+                let mut waited = group.folders.iter().filter_map(|f|bounds.get(f)).copied().min().unwrap_or(0);
+                for session in group.sessions {
+                    waited = waited.min(purge::waited(tx,&session)?.unwrap_or(0));
+                }
+                for f in group.folders {
+                    if let Some((at,_))=times.remove(&f) {
+                        clocks.push(json!({"folder":f,"at":at,"waited":waited}));
+                    }
+                }
+            }
+            Ok(clocks)
+        })
+    }
+}
