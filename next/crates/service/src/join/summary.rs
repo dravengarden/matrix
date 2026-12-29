@@ -93,7 +93,7 @@ fn latest_after(
 ) -> Result<Option<Value>> {
     let raw: Option<String> = tx
         .query_row(
-            "SELECT e.frame FROM service_frames f JOIN transcript_events e USING(session,epoch,seq)
+            "SELECT e.frame FROM service_frames f INDEXED BY service_frame_kind JOIN transcript_events e USING(session,epoch,seq)
  WHERE f.session=? AND f.kind=? AND f.position>? ORDER BY position DESC LIMIT 1",
             (session, kind, position),
             |r| r.get(0),
