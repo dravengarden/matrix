@@ -359,6 +359,53 @@ async fn end_as(db: &Journal, s: &Joined, child: &str, reason: &str) -> Result<(
         ),
     )
 }
+/// An agent that says what it does before it answers, as Codex does.
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_result_is_only_the_last_message() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (db, s, child, id) = pending(root.path(), catalog().await?).await?;
+    let prompt = delivered(&db, &s, &child)?;
+    s.step(&child, 3).await?;
+    receive(&db, &child, 1, started(0, &prompt))?;
+    s.follow(&child, "w", 4).await?;
+    let answer = format!("{{{}}}", "é".repeat(9000));
+    let (first, second) = answer.split_at(3001);
+    let says = |id: &str, text: &str| {
+        json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","messageId":id,
+            "content":{"type":"text","text":text}}})
+    };
+    let tool = json!({"event":"update","update":{"sessionUpdate":"tool_call","toolCallId":"t",
+        "title":"Read","status":"completed"}});
+    let end = json!({"event":"turn_ended","turn_id":prompt,"stop_reason":"EndTurn"});
+    for (n, body) in [
+        says("m-1", "I'll read the file."),
+        tool,
+        says("m-2", first),
+        says("m-2", second),
+        end,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        receive(&db, &child, n as u64 + 2, event(n as u64 + 1, body))?;
+    }
+    s.follow(&child, "w", 5).await?;
+    let read = |args| ask(&s, "n-a", "calls.result", args, "", Limits::default());
+    // The size that the instructions of the worker tell every agent to use.
+    let page = read(json!({"call":id,"chars":12000})).await?;
+    let next = read(json!({"call":id,"chars":12000,"offset":page["next"]})).await?;
+    assert_eq!(next["next"], 0);
+    let whole = [&page, &next].map(|p| p["text"].as_str().unwrap()).concat();
+    assert_eq!(whole, answer);
+    let small = read(json!({"call":id,"chars":2})).await?;
+    assert_eq!(small, json!({"text":"{é","next":2}));
+    for chars in [0, 12001] {
+        assert!(read(json!({"call":id,"chars":chars})).await.is_err());
+    }
+    Ok(())
+}
+
 // The words of the installed worker and those of the protocol below it.
 #[tokio::test]
 #[ignore = "staged session"]

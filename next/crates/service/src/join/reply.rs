@@ -1,7 +1,107 @@
 //! Reply text stays in the transcript. The native index holds only positions.
 use super::*;
 
+/// Characters of one page, also for a reader that asks for more.
+pub(super) const PAGE: u64 = 8192;
+
+/// The last message so far, of which only the asked page is kept.
+struct Last {
+    offset: u64,
+    limit: u64,
+    length: u64,
+    text: String,
+    id: Option<Value>,
+    over: bool,
+}
+
+impl Last {
+    fn new(offset: u64, limit: u64) -> Self {
+        Self {
+            offset,
+            limit,
+            length: 0,
+            text: String::new(),
+            id: None,
+            over: false,
+        }
+    }
+
+    fn push(&mut self, said: body::Said) {
+        let (text, id) = match said {
+            body::Said::Text(text, _) if text.is_empty() => return,
+            body::Said::Text(text, id) => (text, id),
+            // Reports after the last word do not take the answer away.
+            body::Said::Work => {
+                self.over = true;
+                return;
+            }
+            body::Said::Aside => return,
+        };
+        // Text without an ID goes on with a message that has one. A first ID
+        // or another one starts a message, also after text without any.
+        if self.over || (id.is_some() && self.id != id) {
+            *self = Self::new(self.offset, self.limit);
+        }
+        if id.is_some() {
+            self.id = id;
+        }
+        for c in text.chars() {
+            if (self.offset..self.offset + self.limit).contains(&self.length) {
+                self.text.push(c);
+            }
+            self.length += 1;
+        }
+    }
+
+    fn page(self) -> (String, u64) {
+        let end = self.offset + self.limit;
+        (self.text, if self.length > end { end } else { 0 })
+    }
+}
+
 impl Joined {
+    /// What the agent said last in this turn, without its progress notes.
+    pub(super) fn final_answer(
+        &self,
+        session: &str,
+        id: &str,
+        offset: u64,
+        chars: u64,
+    ) -> Result<Option<(String, u64)>> {
+        ensure!(offset <= 9_007_199_254_740_991 - PAGE, "invalid offset");
+        self.db.read_with(|tx| {
+            use rusqlite::OptionalExtension;
+            let range: Option<(String, u64, u64)> = tx
+                .query_row(
+                    "SELECT b.worker,b.position,e.position FROM service_begin b
+                JOIN service_end e USING(session,attempt,worker)
+                WHERE b.session=? AND b.attempt=?",
+                    (session, id),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((worker, mut after, end)) = range else {
+                return Ok(None);
+            };
+            let stream = transcript::Stream::new(session, &worker)?;
+            let mut last = Last::new(offset, chars.clamp(1, PAGE));
+            while after + 1 < end {
+                let page = stream.page(tx, after, 128)?;
+                ensure!(!page.events.is_empty(), "missing transcript");
+                for event in page.events {
+                    after = event.sequence();
+                    if after >= end {
+                        break;
+                    }
+                    if !event.is_opaque() {
+                        last.push(body::Body::said(event.raw())?);
+                    }
+                }
+            }
+            let (text, next) = last.page();
+            Ok((!text.is_empty()).then_some((text, next)))
+        })
+    }
     pub(super) fn answer(&self, session: &str, id: &str, offset: u64) -> Result<Option<ReplyPage>> {
         self.db.read_with(|tx| {
             use rusqlite::OptionalExtension;
@@ -180,5 +280,58 @@ impl Joined {
             reference: (truncated || page.next != 0).then_some(page.reference),
             options: serde_json::from_value(q["options"].clone())?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use body::Said;
+
+    fn said(parts: Vec<Said>, offset: u64, limit: u64) -> (String, u64) {
+        let mut last = Last::new(offset, limit);
+        for part in parts {
+            last.push(part);
+        }
+        last.page()
+    }
+    fn text(id: &str, text: &str) -> Said {
+        Said::Text(text.into(), (!id.is_empty()).then(|| json!(id)))
+    }
+
+    #[test]
+    fn only_the_last_message_is_the_answer() {
+        let whole = |parts| said(parts, 0, PAGE).0;
+        assert_eq!(
+            whole(vec![
+                text("a", "I'll look."),
+                text("b", "{"),
+                text("b", "}")
+            ]),
+            "{}"
+        );
+        assert_eq!(
+            whole(vec![text("", "Look"), Said::Work, text("", "{}")]),
+            "{}"
+        );
+        // Notes and text without an ID stay in the message.
+        assert_eq!(
+            whole(vec![text("a", "{"), Said::Aside, text("", "}")]),
+            "{}"
+        );
+        assert_eq!(whole(vec![text("", "Earlier"), text("a", "{}")]), "{}");
+        assert_eq!(
+            whole(vec![text("a", "{}"), Said::Work, text("b", "")]),
+            "{}"
+        );
+    }
+
+    #[test]
+    fn pages_of_the_answer_do_not_overlap() {
+        let parts = || vec![text("a", "progress"), text("b", "héllo"), text("b", "!")];
+        assert_eq!(said(parts(), 0, 4), ("héll".into(), 4));
+        assert_eq!(said(parts(), 4, 4), ("o!".into(), 0));
+        assert_eq!(said(parts(), 0, 6), ("héllo!".into(), 0));
+        assert_eq!(said(parts(), 6, 4), (String::new(), 0));
     }
 }

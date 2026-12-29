@@ -292,7 +292,7 @@ model WorkList { worker: Detail; position: Count; background?: Count; rows: Work
 model CallContinue { call: Id; text: Body; }
 model CallGet { call: Id; }
 model CallList { after?: Count; }
-model CallResult { call: Id; offset?: Count; }
+model CallResult { call: Id; offset?: Count; chars?: Count; }
 model CallCancel { call: Id; }
 alias CallDomain = "calls";
 model CallReceipt { domain: CallDomain; operation: Id; }

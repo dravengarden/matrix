@@ -520,9 +520,8 @@ async fn invoke_as(
             let query: CallResult = serde_json::from_value(args)?;
             let row = get(&query.call)?;
             let id = row.attempt(root)?.context("result not available")?;
-            let reply = root.answer(&row.child, &id, query.offset.unwrap_or(0))?;
-            let (text, next) = match reply {
-                Some(p) => (p.text, p.next),
+            let (text, next) = match result(root, &row, &id, &query)? {
+                Some(page) => page,
                 None if row.state != "open" => (String::new(), 0),
                 _ => bail!("result not available"),
             };
@@ -780,6 +779,21 @@ fn same_repository(tx: &Transaction<'_>, parent: &str, child: &str) -> Result<()
     Ok(())
 }
 
+/// The largest `chars` a reader may ask for. One page can hold less, then
+/// `next` says where to go on.
+pub(crate) const MOST_CHARS: u64 = 12000;
+
+fn result(
+    s: &Joined,
+    row: &Row,
+    attempt: &str,
+    query: &CallResult,
+) -> Result<Option<(String, u64)>> {
+    let chars = query.chars.unwrap_or(reply::PAGE);
+    ensure!((1..=MOST_CHARS).contains(&chars), "invalid chars");
+    s.final_answer(&row.child, attempt, query.offset.unwrap_or(0), chars)
+}
+
 // A person can still read the result after the source worker has exited.
 // Scope by parent and by the exact attempt, even after a continuation.
 pub(crate) fn reviews(root: &Joined, query: ReviewRead) -> Result<Value> {
@@ -788,12 +802,10 @@ pub(crate) fn reviews(root: &Joined, query: ReviewRead) -> Result<Value> {
         let row = lookup(root, parent, &result.call)?.context("missing review")?;
         ensure!(row.purpose == "review", "wrong purpose");
         let id = row.attempt(root)?.context("no review attempt")?;
-        let page = root
-            .answer(&row.child, &id, result.offset.unwrap_or(0))?
-            .context("no answer")?;
+        let (text, next) = self::result(root, &row, &id, &result)?.context("no answer")?;
         return Ok(json!(CallText {
-            text: page.text,
-            next: Some(page.next)
+            text,
+            next: Some(next)
         }));
     }
     let mut rows = root.db.read_with(|tx| {

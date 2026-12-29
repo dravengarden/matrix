@@ -46,18 +46,20 @@ export function decodeCallReceipt(raw: unknown): T_CallReceipt | Refusal {
   return { domain: v_domain, operation: v_operation };
 }
 
-export type T_CallResult = { readonly call: T_Id; readonly offset?: T_Count };
+export type T_CallResult = { readonly call: T_Id; readonly offset?: T_Count; readonly chars?: T_Count };
 
 export function decodeCallResult(raw: unknown): T_CallResult | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["call", "offset"];
+  const keys: readonly string[] = ["call", "offset", "chars"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
   const v_call = decodeId(raw["call"]);
   if (v_call instanceof Refusal) return v_call.at("call");
   const v_offset = Object.hasOwn(raw, "offset") ? decodeCount(raw["offset"]) : undefined;
   if (v_offset instanceof Refusal) return v_offset.at("offset");
-  return { call: v_call, ...(v_offset === undefined ? {} : { offset: v_offset }) };
+  const v_chars = Object.hasOwn(raw, "chars") ? decodeCount(raw["chars"]) : undefined;
+  if (v_chars instanceof Refusal) return v_chars.at("chars");
+  return { call: v_call, ...(v_offset === undefined ? {} : { offset: v_offset }), ...(v_chars === undefined ? {} : { chars: v_chars }) };
 }
 
 export type T_CallStart = { readonly risk?: T_Id; readonly reason?: T_Detail; readonly preset?: T_Id; readonly provider: T_Id; readonly account?: T_Id; readonly project?: T_Id; readonly purpose: T_CallPurpose; readonly title: T_Detail; readonly text: T_Body; readonly commit?: T_Id; readonly base?: T_Id };

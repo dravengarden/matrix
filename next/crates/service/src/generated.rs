@@ -1408,6 +1408,8 @@ pub struct CallResult {
     pub call: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chars: Option<Count>,
 }
 impl<'de> serde::Deserialize<'de> for CallResult {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1417,6 +1419,8 @@ impl<'de> serde::Deserialize<'de> for CallResult {
             call: Id,
             #[serde(default, deserialize_with = "present")]
             offset: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            chars: Option<Count>,
         }
         let wire: Wire = object(d)?;
         if wire.call.len() > 128
@@ -1440,9 +1444,18 @@ impl<'de> serde::Deserialize<'de> for CallResult {
                 )));
             }
         }
+        for value in wire.chars.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "CallResult.chars: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             call: wire.call,
             offset: wire.offset,
+            chars: wire.chars,
         })
     }
 }
