@@ -264,6 +264,19 @@ follow the ledger review procedure before allowing sends. A restart or
 upgrade uses the normal unit without the initialization drop-in. Recheck
 the approved paths and digests before changing the private configuration.
 
+On a new host, after the loss of the old one, no witness and no registry
+exist. Two commands of the service replace `--init` there. Run both as the
+service user, with the unit stopped.
+
+1. Put the decrypted copy at `<ledger>/ledger.sqlite` in an empty directory
+   of mode 0700. `service --restore FILE` opens it blocked and prints how many
+   sessions it holds and when the last one changed.
+2. A person makes sure that the lost service cannot come back. Then
+   `service --release-restored FILE` lets it work. What was waiting in the
+   copy is not sent, and no number of the lost service is used again.
+3. Start the unit, sign in, enrol every Machine again and admit each
+   account again. What happened after the copy was made is lost.
+
 ## A second provider
 
 The output also contains the Antigravity manifest at
