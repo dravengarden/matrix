@@ -244,7 +244,7 @@ impl Process {
             self.ledger,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
-        service::join::return_check::actor_records(&db)
+        service::join::return_check::records(&db)
     }
 }
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
