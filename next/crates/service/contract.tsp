@@ -266,7 +266,7 @@ model Retention { revision: Count; days: Count; }
 model TrashState { done?: CallFlag; gone: GoneItems; drafts?: DraftsGone; kept: KeptItems; retention?: Retention; }
 model Notice { session?: Id; library?: CallFlag; }
 enum Activity { idle, busy, starting, stopping }
-model UsageContext { used: Count; size: Count; }
+model UsageContext { used: Count; size: Count; observed_at_ms?: Count; }
 alias SessionOptions = Json<8192>;
 enum CallPurpose { task, review }
 enum CallState { open, finished, failed, stopped, unclear, needs_person }

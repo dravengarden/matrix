@@ -261,3 +261,78 @@ test("Agents reads renewal as off with no eligible providers and cannot enable i
   });
   expect(await (await request(read))?.json()).toEqual(snapshot);
 });
+
+import { Matrix } from "./line.ts";
+import { Service } from "./service.ts";
+
+test("catalog and project refreshes preserve the last capacity report until the offer closes", async () => {
+  const matrix = new Matrix(new Service(async () => Response.json({ tag: "listing", sessions: [] })));
+  let latest: unknown;
+  await matrix.connect(message => {
+    if (message["type"] === "machines") latest = message["machines"];
+  }, raw);
+  matrix.offer({ ...raw, machine_rows: [
+    { machine: "work", connected: true, used: 2, maximum: 4, since_ms: 1 },
+  ] });
+  matrix.offer({ ...raw, extensionMachines: { work: { targets: {}, plugins: [] } } });
+  matrix.offer(raw);
+  expect(latest).toMatchObject([{ active_sessions: 2, capacity: { max_sessions: 4 } }]);
+  matrix.offer({ ...raw, settings_machines: false });
+  matrix.offer(raw);
+  expect(latest).toMatchObject([{ active_sessions: 0 }]);
+});
+
+test("account totals distinguish an absent cache counter from a measured zero", async () => {
+  const full = { turns: 2, measured: 2, hits_known: 2, input: 20, output: 8, covered_input: 20, cached: 6 };
+  const partial = { ...full, turns: 4, hits_known: 0, covered_input: 0, cached: 0 };
+  const observed = { at: 4000000000, today: full, day: full, week: partial, month: partial };
+  const call = async (path: string, init: RequestInit) => {
+    if (path === "/v1/settings/providers") return Response.json({ providers: [row] });
+    expect(path).toBe("/v1/settings/usage");
+    expect(new Headers(init.headers).get("matrix-reads")).toBe("observed:personal");
+    return Response.json({ usage: [{ label: "personal", observed }] });
+  };
+  const read = async (path: string, method = "GET") => {
+    const req = new Request("https://example.test" + path, { method });
+    return dashboard(req, new URL(req.url).pathname, raw, dataset, call);
+  };
+  const account = api + "/bound-personal/";
+  const identity = await (await read(account + "identity-usage"))?.json();
+  expect(identity.all.today).toEqual({ turns: 2, input: 20, output: 8, cache_share_pct: 30 });
+  expect(identity.all.days_7).toEqual({ turns: 4 });
+  expect(await (await read(account + "cache-metrics?window=24h"))?.json()).toMatchObject({
+    totals: { cached_input_share: 0.3, uncached_input_tokens: 14 },
+  });
+  expect(await (await read(account + "cache-metrics?window=7d"))?.json()).toMatchObject({
+    totals: { cached_input_share: null, cached_read_tokens: null },
+  });
+  expect(await (await read("/api/supply/overview"))?.json()).toMatchObject({
+    accounts: [{ account_id: "bound-personal", ready: false }], offerings: [],
+  });
+  expect((await read("/api/usage?wait=false", "POST"))?.status).toBe(409);
+});
+
+test("only manual Codex refresh asks a worker and a missing window stays unknown", async () => {
+  const posts: string[] = [];
+  const choice = { ...raw, settings_quota: true, accounts: [...raw.accounts,
+    ...["claude-code", "antigravity", "matrix-pi-openai", "codex-deepseek"].map(provider =>
+      ({ provider, scope: provider, machine: "work" }))] };
+  const read = (path: string, method = "GET") =>
+    dashboard(new Request("https://example.test" + path, { method }), path, choice, dataset,
+      async (url, init) => {
+        if (init.method === "POST") {
+          posts.push(url);
+          return new Response(null, { status: 409 });
+        }
+        if (url.endsWith("providers")) return Response.json({ providers: [row] });
+        expect(new Headers(init.headers).get("matrix-reads")).toBe("windows");
+        return Response.json({ usage: [{ label: "personal", quota: { read_ms: 12, week: { used: 10 } } }] });
+      });
+  const report = await (await read(api + "/usage"))?.json();
+  expect(report.accounts[0].usage).toEqual({ provider:"openai", status:"available", source:"worker", observed_at_ms:12,
+    rate_limits: { rateLimits: { secondary: { usedPercent:10, windowDurationMins:10080 } } } });
+  for (const a of choice.accounts.slice(1)) await read(api + "/bound-" + a.scope + "/usage","POST");
+  expect(posts).toEqual([]);
+  expect(await (await read("/api/usage","POST"))?.text()).toContain("No compatible Codex worker");
+  expect(posts).toEqual(["/v1/settings/usage/personal"]);
+});

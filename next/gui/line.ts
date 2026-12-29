@@ -37,7 +37,7 @@ import type {
   T_PageCursor,
   T_Summary,
 } from "../crates/service/contract.generated.ts";
-import { CallChildren, newSession, Service, TRASHED, type Found } from "./service.ts";
+import { CallChildren, newSession, Service, TRASHED, type Call, type Found } from "./service.ts";
 import {
   type Json,
   type Envelope,
@@ -252,6 +252,7 @@ export class Matrix {
   readonly #list = new SessionList();
   #generation = 0;
   #revision = 0;
+  #machineRows: unknown;
   readonly #locations = new Map<string, Json>();
   #places: ReadonlyMap<string, string> = new Map();
   #version = Date.now();
@@ -468,14 +469,14 @@ export class Matrix {
             context_used: context?.used ?? usage["used"],
             context_size: context?.size ?? usage["size"],
           }),
-      ...(usage === undefined || (read?.usage === undefined && read?.compacted === undefined)
+      ...(usage === undefined || (context?.observed_at_ms === undefined && read?.usage === undefined && read?.compacted === undefined)
         ? {}
         : {
             usage: {
               raw: null,
               observed_at_ms: 0,
               ...usage,
-              ...(read.compacted === undefined ? {} : { compacted_at_ms: read.compacted }),
+              ...(read?.compacted === undefined ? {} : { compacted_at_ms: read.compacted }),
             },
           }),
     };
@@ -625,6 +626,8 @@ export class Matrix {
     for (const patch of arranged) send(patch);
     for (const row of rows) this.#review(row, send);
     this.#send = send;
+    this.#activityDenied.clear();
+    this.#machineRows = undefined;
     this.offer(offered);
     send({ type: "bootstrap_complete" });
   }
@@ -676,7 +679,12 @@ export class Matrix {
   offer(offers: unknown): void {
     this.#places = places(offers);
     this.#revision += 1;
-    this.#send?.(inventory(offers, this.#revision));
+    // Project and extension reads carry no capacity. Only a new Machine
+    // snapshot, a withdrawn offer or a new connection replaces this one.
+    if (!record(offers) || offers["settings_machines"] !== true) this.#machineRows = undefined;
+    else if ("machine_rows" in offers) this.#machineRows = offers["machine_rows"];
+    const current = record(offers) ? { ...offers, machine_rows: this.#machineRows } : offers;
+    this.#send?.(inventory(current, this.#revision));
   }
   followFile(session: string, href: string): boolean {
     const row = this.#actions.row(session);
@@ -703,9 +711,24 @@ export class Matrix {
   isCodex(session: string): boolean {
     return this.#actions.row(session)?.provider === "codex";
   }
+  // The activity reader resolves a Machine through service_projects. An
+  // available worker alone cannot establish that binding or ownership.
+  readonly #activityDenied = new Map<string, string>();
+  activityRead(session: string, call: Call): Call {
+    const attempt = this.#actions.row(session)?.worker?.attempt_id;
+    const generation = this.#generation;
+    return async (path, init) => {
+      const response = await call(path, init);
+      if (path === "/v1/activity" && response.status === 403 && attempt !== undefined &&
+          generation === this.#generation && this.#actions.row(session)?.worker?.attempt_id === attempt)
+        this.#activityDenied.set(session, attempt);
+      return response;
+    };
+  }
   hasWorker(session: string): boolean {
     const row = this.#actions.row(session);
-    return row?.start.tag === "ready" && row.worker?.state === "available";
+    return row?.project !== undefined && row.start.tag === "ready" && row.worker?.state === "available" &&
+      this.#activityDenied.get(session) !== row.worker.attempt_id;
   }
   reviewSessions(): readonly T_Summary[] {
     return this.#actions.rows;

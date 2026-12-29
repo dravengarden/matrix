@@ -25,8 +25,13 @@ pub(in crate::host::storage) fn routes(
     let add = |path: &str, versions: bool| {
         let accounts = routes.clone();
         let machines = machines.clone();
-        read(path, move || {
-            let mut rows = machines.inventory();
+        super::read_with(path, move |headers| {
+            // Older readers reject additional fields.
+            let extended = versions
+                && headers
+                    .get(crate::http::READS)
+                    .is_some_and(|v| v == "acp_generation");
+            let mut rows = machines.inventory(extended);
             for route in accounts.values().filter(|r| r.account.is_some()) {
                 if let Some(row) = rows.iter_mut().find(|m| m.machine == route.machine) {
                     row.used += holders(route)?.len() as u64;

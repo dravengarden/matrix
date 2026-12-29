@@ -591,7 +591,7 @@ test("summary context, attention and start holds are projected with one call for
   const rows = Array.from({ length: 200 }, (_, i) => ({
     ...summary,
     session: "n-" + String(i),
-    context: { used: 1, size: 5 },
+    context: { used: 1, size: 5, observed_at_ms: 16 },
     approvals: 1,
     questions: 2,
     start: { tag: "held", reason: "please check" },
@@ -609,6 +609,7 @@ test("summary context, attention and start holds are projected with one call for
     attention: { approvals: 1, questions: 2 },
     resource_wait: "please check",
     context_used: 1,
+    usage: { used: 1, size: 5, observed_at_ms: 16 },
     context_size: 5,
     created_at_ms: 1,
   });
@@ -1273,4 +1274,24 @@ test("the desktop's exact form decline id survives projection across pages", asy
   const line = client(body => page(body["before"] === 2 ? [frame(1, request)] :
     [frame(2, { event: "permission_resolved", request_id: request.request_id, option_id: "decline" })], 2));
   expect((await line.older(session, 3))["events"]).toMatchObject([{ kind: "permission_resolved", option_id: "decline" }]);
+});
+
+test("activity requires a project even with an available worker and respects a refusal for that attempt", async () => {
+  const row = (attempt_id: string, project?: string) => ({
+    ...summary, project, worker: { state: "available", attempt_id },
+  });
+  let current = row("first");
+  const line = client(() => ({ tag: "listing", sessions: [current] }));
+  await line.connect(() => {});
+  expect(line.hasWorker(session)).toBe(false);
+  current = row("second", "demo");
+  await line.connect(() => {});
+  expect(line.hasWorker(session)).toBe(true);
+  const read = line.activityRead(session, async () => new Response(null, { status: 403 }));
+  expect((await read("/v1/activity", {})).status).toBe(403);
+  expect(line.hasWorker(session)).toBe(false);
+  current = row("third", "demo");
+  await line.connect(() => {});
+  await read("/v1/activity", {});
+  expect(line.hasWorker(session)).toBe(true);
 });

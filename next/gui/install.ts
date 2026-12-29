@@ -1,3 +1,4 @@
+import { contextProviders } from "./contextDisplay.ts";
 import { guardLoginBrowser } from "../install/login-guard.ts";
 import { phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
@@ -305,8 +306,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
     return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
+  if (path === "/api/plugins" && req.method === "GET" && choice === undefined)
+    await readChoice(req.signal).catch(() => false);
   if (record(choice) && choice["settings_extension_management"] === true) {
-    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines })).catch(() => no("Extension status unavailable."));
+    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines }), contextProviders(choice)).catch(() => no("Extension status unavailable."));
     if (reply !== undefined) return reply;
   }
   if (req.method === "GET")
@@ -320,7 +323,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
         return Response.json(descriptor);
       case "/api/plugins":
         return Response.json({
-          providers: [],
+          providers: contextProviders(choice),
           authentications: [],
           authentication_executors: [],
           platform: { hosts: [] },
@@ -663,9 +666,11 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (matrix === undefined) return no(away("new"));
       if (taskMethod(decodeURIComponent(url.pathname))) {
         if (!record(choice) || choice["activity"] !== true) return no("Activity unavailable", 409);
-        const report = await tasks(req, call, matrix.children, (id) => matrix.hasWorker(id));
+        const session = decodeURIComponent(url.pathname).split("/")[3] ?? "";
+        const reader = req.method === "GET" ? matrix.activityRead(session, call) : call;
+        const report = await tasks(req, reader, matrix.children, (id) => matrix.hasWorker(id));
         if (req.method === "GET" && !req.signal.aborted && active?.connected() === matrix)
-          matrix.expireTasks(decodeURIComponent(url.pathname).split("/")[3] ?? "");
+          matrix.expireTasks(session);
         return report;
       }
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
@@ -1021,8 +1026,8 @@ class Line extends EventTarget {
       const current = choice;
       if (!migrating && record(current) && current["settings_machines"] === true) {
         void snapshot("machines", call, this.#end.signal).then(rows => {
-          if (choice !== current || this.#end.signal.aborted || state !== "ready") return;
-          this.#matrix.offer({ ...current, machine_rows: rows });
+          if (this.#end.signal.aborted || state !== "ready" || !record(choice) || choice["settings_machines"] !== true) return;
+          this.#matrix.offer({ ...choice, machine_rows: rows });
         }).catch(() => undefined);
       }
       const draftsChanged = () => library.announce((message) => this.#both.receive("new", message), this.#end.signal).catch(() => undefined);

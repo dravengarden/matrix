@@ -43,6 +43,7 @@ pub(crate) struct Offers {
     /// The commands a worker names.
     pub commands: bool,
     pub usage: bool,
+    pub quota: bool,
     /// The calls a session made.
     pub calls: bool,
     pub subagents: bool,
