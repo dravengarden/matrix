@@ -175,7 +175,9 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
         assert!(
             help["value"]
                 .as_str()
-                .is_some_and(|s| s.contains("calls.start") && s.contains("preset")),
+                .is_some_and(|s| s.contains("calls.start")
+                    && s.contains("preset")
+                    && s.contains("purpose is exactly task or review")),
             "{topic} {help}"
         );
     }
@@ -193,6 +195,17 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
                 .is_some_and(|s| s.contains("matrix_read"))
         );
     }
+    let mut free = task();
+    free["purpose"] = json!("analysis");
+    let refused = ask(&mut ws, &g, invoke("calls.start", free)).await?;
+    assert_eq!(refused["error"]["code"], "invalid_argument");
+    assert_eq!(refused["error"]["admission"], "not_submitted");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("purpose is refused: task or review.")),
+        "{refused}"
+    );
     let receipt = json!({"kind":"agent_invoke","action":"receipts.get","arguments":{"domain":"calls","operation":"op"}});
     let missing = ask(&mut ws, &g, receipt).await?;
     assert_eq!(missing["state"], "ok");
