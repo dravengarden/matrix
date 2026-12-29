@@ -759,7 +759,6 @@ async fn lost_start_inventory_checks_provider_and_outcome() -> Result<()> {
         }
         drop(link);
         let link = Link::new("node".into(),account::adapter(db.clone(), s.clone(),store.clone()),store.clone());
-        link.enroll(enrollment()).unwrap();
         open(&link, &peer, "second", vec![]);
         let unreachable = db.read_with(|tx|Ok(tx.query_row("SELECT body FROM link_views WHERE session=?",[SESSION],|r|r.get::<_,Vec<u8>>(0))?))?;
         let page = history(&s).await?;
