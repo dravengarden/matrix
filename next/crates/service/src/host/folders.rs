@@ -54,6 +54,9 @@ async fn answer(
         .await;
     match result {
         Ok(Ok(folders)) => ([(header::CACHE_CONTROL, "no-store")], Json(folders)).into_response(),
+        Ok(Err(error)) if error.to_string() == "operation conflict" => {
+            refused(StatusCode::CONFLICT, "operation conflict")
+        }
         // Only this proves that nothing was written.
         Ok(Err(error)) if error.to_string().starts_with("not accepted: ") => refused(
             StatusCode::CONFLICT,

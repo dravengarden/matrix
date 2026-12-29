@@ -144,7 +144,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     } else {
         Router::new()
     };
-    let api = http::router(service.clone())
+    let mark = service.restore_mark()?;
+    let api = http::commands(service.clone())
         .merge(browsers)
         .merge(extensions)
         .merge(service.upload_routes())
@@ -177,7 +178,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(account.layer(axum::Extension(auth.clone())))
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
-    let router = access::protect(auth.clone(), api)
+    let router = access::protect(auth.clone(), http::marked(api, mark))
         .merge(browser_end)
         .merge(routes)
         .route("/healthz", get(health));
@@ -209,7 +210,7 @@ fn requests(
             let path = req.uri().path();
             let max = if uploads && path.starts_with("/v1/uploads/") {
                 crate::join::uploads::LIMIT
-            } else if uploads && (path.ends_with(crate::PATH) || path == "/v1/drafts/time") {
+            } else if path.ends_with(crate::PATH) || path == "/v1/drafts/time" {
                 crate::http::COMMAND_LIMIT
             } else if path == "/v1/drafts/library/mutations" {
                 16 * 1024 * 1024

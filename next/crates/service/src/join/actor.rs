@@ -97,17 +97,6 @@ impl TurnHost for Host {
                 t.proposal.state
             }
         };
-        if self
-            .intake
-            .as_ref()
-            .is_some_and(|i| i.retry_fence.is_some())
-        {
-            let prior: Value = serde_json::from_str(&state)?;
-            ensure!(
-                resubmit::running(&prior),
-                "not accepted: manual retry required"
-            );
-        }
         self.slots = db.read_with(|tx| steer_source::slots(tx, &self.session))?;
         if !self.slots.empty() {
             let visible = self.slots.visible(&state)?;
@@ -405,9 +394,6 @@ impl Ledger for Host {
                 _ => None,
             };
             return self.service.db.command_with(turn, &i.input, |tx| {
-                if let Some(fence) = &i.retry_fence {
-                    ensure!(&service.fence(tx,session)? == fence, "not accepted: manual retry required");
-                }
                 ensure!(!tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM service_reviews WHERE session=? AND operation=?)",
                     (session,i.id.strip_prefix("command:").context("invalid command")?),
@@ -439,6 +425,7 @@ impl Ledger for Host {
                     "INSERT INTO service_ops(session,id,principal) VALUES(?,?,?)",
                     (session, &i.id, serde_json::to_vec(&i.caller)?),
                 )?;
+                if let Some(hash)=&i.fingerprint {delivery::bind(tx,session,i.id.strip_prefix("command:").context("invalid command")?,hash,&i.caller)?;}
 if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 if let Some(answer) = &i.answer {
                     form::save(tx, session, &i.id, answer)?;

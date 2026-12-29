@@ -17,7 +17,7 @@ const PREFIX: &str = "prompt-sha256:";
 fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
-fn reference(text: &str) -> bool {
+pub(super) fn reference(text: &str) -> bool {
     text.strip_prefix(PREFIX)
         .is_some_and(|d| d.len() == 64 && d.bytes().all(|c| c.is_ascii_hexdigit()))
 }
@@ -68,6 +68,11 @@ async fn put(
             .db
             .write_with(|tx| {
                 if let Some(scope) = &scope {
+                    if scope.bound(tx, &id)? {
+                        let stored = read(tx, &id)?;
+                        ensure!(stored.0 == media && stored.1 == body, "operation conflict");
+                        return Ok(());
+                    }
                     scope.open(tx)?;
                 }
                 tx.execute(
@@ -75,7 +80,7 @@ async fn put(
                     (&id, &media, body.as_ref()),
                 )?;
                 let stored = read(tx, &id)?;
-                ensure!(stored.0 == media && stored.1 == body, "upload conflict");
+                ensure!(stored.0 == media && stored.1 == body, "operation conflict");
                 if let Some(scope) = scope {
                     scope.bind(tx, &id, bytes)?;
                 }

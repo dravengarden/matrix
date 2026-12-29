@@ -72,9 +72,6 @@ impl Push {
             Request::ReadChoices(_) => bail!("expected a change"),
         };
         ensure!(!self.db.needs_review(), "ledger needs review");
-        if let Some(keys) = keys {
-            self.sender.validate(endpoint, keys)?;
-        }
         let intent = Sha256::digest(serde_json::to_vec(&request)?);
         self.db.write_with(|tx| {
             if let Some(prior) = tx
@@ -87,6 +84,9 @@ impl Push {
             {
                 ensure!(prior == intent[..], "operation conflict");
                 return Ok(());
+            }
+            if let Some(keys) = keys {
+                self.sender.validate(endpoint, keys)?;
             }
             tx.execute(
                 "INSERT INTO push_operations VALUES(?,?)",

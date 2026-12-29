@@ -95,7 +95,7 @@ pub(super) fn limit(
         let pool = match req.uri().path() {
             "/v1/transcript" => Some(&pages),
             "/v1/watch" => Some(&watches),
-            crate::PATH | "/v1/commands/retry" => Some(&commands),
+            crate::PATH => Some(&commands),
             _ if upload => Some(&uploads),
             path if path.starts_with("/v1/uploads/") => Some(&objects),
             _ => None,

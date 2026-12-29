@@ -269,18 +269,18 @@ impl Joined {
             HandoffAction::Send => {}
         }
         let operation = q.operation.clone().context("missing operation")?;
-        let text = q.text.as_deref().context("missing prompt")?.trim();
-        ensure!(
-            !text.is_empty()
-                && !text
-                    .trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
-                    .starts_with('/'),
-            "use an ordinary prompt"
-        );
         let v = self.db.read_with(|tx| {
             if let Some(first) = receipt(tx, &q)? {
                 return Ok(first);
             }
+            let text = q.text.as_deref().context("missing prompt")?.trim();
+            ensure!(
+                !text.is_empty()
+                    && !text
+                        .trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+                        .starts_with('/'),
+                "use an ordinary prompt"
+            );
             let mut v = read(tx, &s)?;
             ensure!(q.revision == Some(v.revision), "stale revision");
             if v.destination.is_some() {

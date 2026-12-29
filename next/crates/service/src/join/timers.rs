@@ -41,6 +41,29 @@ impl Joined {
         );
         let reg = self.registration(s)?;
         let digest = Sha256::digest(serde_json::to_vec(&q)?);
+        let receipt = || Stored {
+            trash_version: None,
+            tag: StoredTag::Stored,
+            session: s.clone(),
+            operation: q.operation.clone(),
+        };
+        let known = |tx: &rusqlite::Transaction<'_>| -> Result<bool> {
+            if let Some(old) = tx
+                .query_row(
+                    "SELECT digest FROM draft_timer_ops WHERE session=? AND operation=?",
+                    (s, &q.operation),
+                    |r| r.get::<_, Vec<u8>>(0),
+                )
+                .optional()?
+            {
+                ensure!(old[..] == digest[..], "operation conflict");
+                return Ok(true);
+            }
+            Ok(false)
+        };
+        if self.db.read_with(known)? {
+            return Ok(receipt());
+        }
         let id = q.draft.as_ref().map_or(&q.operation, |m| &m.id);
         let account = reg.account().unwrap_or(&self.original);
         let more = if let Some(plan) = &q.schedule {
@@ -77,15 +100,7 @@ impl Joined {
             None
         };
         self.db.write_with(|tx| {
-            if let Some(old) = tx
-                .query_row(
-                    "SELECT digest FROM draft_timer_ops WHERE session=? AND operation=?",
-                    (s, &q.operation),
-                    |r| r.get::<_, Vec<u8>>(0),
-                )
-                .optional()?
-            {
-                ensure!(old[..] == digest[..], "operation conflict");
+            if known(tx)? {
                 return Ok(());
             }
             shelved::open(tx, s)?;
@@ -125,12 +140,7 @@ impl Joined {
         })?;
         self.changed(s);
         self.wake_dispatch();
-        Ok(Stored {
-            trash_version: None,
-            tag: StoredTag::Stored,
-            session: s.clone(),
-            operation: q.operation,
-        })
+        Ok(receipt())
     }
 
     pub(crate) fn timer_routes(&self, enabled: bool) -> Router {
@@ -181,7 +191,8 @@ impl Joined {
                 && self.owns(&session)?
                 && matches!((self.gate)(&session), StartGate::Open)
                 && request.validate().is_ok()
-                && Box::pin(self.execute_here(reg.owner, request))
+                && let Ok(_submission) = self.entering(&reg.owner, &request)
+                && Box::pin(self.execute_here(reg.owner, &request))
                     .await
                     .is_ok()
             {

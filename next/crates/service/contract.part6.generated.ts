@@ -1,7 +1,101 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part5.generated.ts";
-import { Refusal, record, refusal, newer, type T_Count, decodeCount, type T_Id, decodeId, type T_FolderName, decodeFolderName, type T_FolderProject, decodeFolderProject, type T_FolderSettings, decodeFolderSettings, type T_CallFlag, decodeCallFlag, array, type T_DefaultField, decodeDefaultField, brand, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_Detail, decodeDetail } from "./contract.part5.generated.ts";
+import { Refusal, brand, record, refusal, newer, type T_FileNames, decodeFileNames, type T_Id, decodeId, type T_DefaultField, decodeDefaultField, type T_DefaultText, decodeDefaultText, array, type T_Count, decodeCount, type T_CallFlag, decodeCallFlag, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources } from "./contract.part5.generated.ts";
 
+
+export type T_FileQuery = string & { readonly [brand]: "Service.FileQuery" };
+
+export function isFileQuery(raw: unknown): raw is T_FileQuery {
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 256;
+}
+export function makeFileQuery(raw: unknown): T_FileQuery | Refusal {
+  return isFileQuery(raw) ? raw : new Refusal("", "FileQuery", raw);
+}
+
+export function decodeFileQuery(raw: unknown): T_FileQuery | Refusal {
+  return makeFileQuery(raw);
+}
+
+export type T_Files = { readonly files: T_FileNames };
+
+export function decodeFiles(raw: unknown): T_Files | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["files"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "files")) return new Refusal("files", "required");
+  const v_files = decodeFileNames(raw["files"]);
+  if (v_files instanceof Refusal) return v_files.at("files");
+  return { files: v_files };
+}
+
+export type T_FilesAsk = { readonly session: T_Id; readonly query: T_FileQuery };
+
+export function decodeFilesAsk(raw: unknown): T_FilesAsk | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "query"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "query")) return new Refusal("query", "required");
+  const v_query = decodeFileQuery(raw["query"]);
+  if (v_query instanceof Refusal) return v_query.at("query");
+  return { session: v_session, query: v_query };
+}
+
+export type T_FolderName = string & { readonly [brand]: "Service.FolderName" };
+
+export function isFolderName(raw: unknown): raw is T_FolderName {
+  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 320;
+}
+export function makeFolderName(raw: unknown): T_FolderName | Refusal {
+  return isFolderName(raw) ? raw : new Refusal("", "FolderName", raw);
+}
+
+export function decodeFolderName(raw: unknown): T_FolderName | Refusal {
+  return makeFolderName(raw);
+}
+
+export type T_FolderProject = string & { readonly [brand]: "Service.FolderProject" };
+
+export function isFolderProject(raw: unknown): raw is T_FolderProject {
+  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 255;
+}
+export function makeFolderProject(raw: unknown): T_FolderProject | Refusal {
+  return isFolderProject(raw) ? raw : new Refusal("", "FolderProject", raw);
+}
+
+export function decodeFolderProject(raw: unknown): T_FolderProject | Refusal {
+  return makeFolderProject(raw);
+}
+
+export type T_FolderSetting = { readonly field: T_DefaultField; readonly value?: T_DefaultText };
+
+export function decodeFolderSetting(raw: unknown): T_FolderSetting | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["field", "value"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "field")) return new Refusal("field", "required");
+  const v_field = decodeDefaultField(raw["field"]);
+  if (v_field instanceof Refusal) return v_field.at("field");
+  const v_value = Object.hasOwn(raw, "value") ? decodeDefaultText(raw["value"]) : undefined;
+  if (v_value instanceof Refusal) return v_value.at("value");
+  return { field: v_field, ...(v_value === undefined ? {} : { value: v_value }) };
+}
+
+export type T_FolderSettings = readonly T_FolderSetting[];
+
+export function decodeFolderSettings(raw: unknown): T_FolderSettings | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 8) return new Refusal("", "length <= 8", raw.length);
+  const values = new Array<T_FolderSetting>();
+  for (const item of raw) {
+    const value = decodeFolderSetting(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
 
 export type T_Folder = { readonly trashed_ms?: T_Count; readonly trash_batch?: T_Id; readonly id: T_Id; readonly name: T_FolderName; readonly parent?: T_Id; readonly project?: T_FolderProject; readonly defaults?: T_FolderSettings };
 
@@ -682,112 +776,4 @@ export type T_KeepForTag = "keep_for";
 
 export function decodeKeepForTag(raw: unknown): T_KeepForTag | Refusal {
   return raw === "keep_for" ? raw : refusal;
-}
-
-export type T_KeepFor = { readonly tag: T_KeepForTag; readonly operation: T_Id; readonly revision: T_Count; readonly days: T_Count };
-
-export function decodeKeepFor(raw: unknown): T_KeepFor | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "revision", "days"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeKeepForTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
-  const v_operation = decodeId(raw["operation"]);
-  if (v_operation instanceof Refusal) return v_operation.at("operation");
-  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
-  const v_revision = decodeCount(raw["revision"]);
-  if (v_revision instanceof Refusal) return v_revision.at("revision");
-  if (!Object.hasOwn(raw, "days")) return new Refusal("days", "required");
-  const v_days = decodeCount(raw["days"]);
-  if (v_days instanceof Refusal) return v_days.at("days");
-  return { tag: v_tag, operation: v_operation, revision: v_revision, days: v_days };
-}
-
-export type T_KeptItem = { readonly session: T_Id; readonly reason: T_Detail };
-
-export function decodeKeptItem(raw: unknown): T_KeptItem | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "reason"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  if (!Object.hasOwn(raw, "reason")) return new Refusal("reason", "required");
-  const v_reason = decodeDetail(raw["reason"]);
-  if (v_reason instanceof Refusal) return v_reason.at("reason");
-  return { session: v_session, reason: v_reason };
-}
-
-export type T_KeptItems = readonly T_KeptItem[];
-
-export function decodeKeptItems(raw: unknown): T_KeptItems | Refusal {
-  if (!array(raw)) return new Refusal("", "array", raw);
-  if (raw.length > 1000) return new Refusal("", "length <= 1000", raw.length);
-  const values = new Array<T_KeptItem>();
-  for (const item of raw) {
-    const value = decodeKeptItem(item);
-    if (value instanceof Refusal) return value.at(String(values.length));
-    values.push(value);
-  }
-  return values;
-}
-
-export type T_LeaseAction = "acquire" | "renew" | "release";
-
-export function decodeLeaseAction(raw: unknown): T_LeaseAction | Refusal {
-  return raw === "acquire" || raw === "renew" || raw === "release" ? raw : new Refusal("", "acquire | renew | release", raw);
-}
-
-export type T_LinkLevel = number & { readonly [brand]: "Service.LinkLevel" };
-
-export function isLinkLevel(raw: unknown): raw is T_LinkLevel {
-  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 && raw <= 2;
-}
-export function makeLinkLevel(raw: unknown): T_LinkLevel | Refusal {
-  return isLinkLevel(raw) ? raw : new Refusal("", "LinkLevel", raw);
-}
-
-export function decodeLinkLevel(raw: unknown): T_LinkLevel | Refusal {
-  return makeLinkLevel(raw);
-}
-
-export type T_LinkBounds = { readonly min?: T_LinkLevel; readonly max?: T_LinkLevel };
-
-export function decodeLinkBounds(raw: unknown): T_LinkBounds | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["min", "max"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  const v_min = Object.hasOwn(raw, "min") ? decodeLinkLevel(raw["min"]) : undefined;
-  if (v_min instanceof Refusal) return v_min.at("min");
-  const v_max = Object.hasOwn(raw, "max") ? decodeLinkLevel(raw["max"]) : undefined;
-  if (v_max instanceof Refusal) return v_max.at("max");
-  return { ...(v_min === undefined ? {} : { min: v_min }), ...(v_max === undefined ? {} : { max: v_max }) };
-}
-
-export type T_TranscriptLimit = number & { readonly [brand]: "Service.TranscriptLimit" };
-
-export function isTranscriptLimit(raw: unknown): raw is T_TranscriptLimit {
-  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= 128;
-}
-export function makeTranscriptLimit(raw: unknown): T_TranscriptLimit | Refusal {
-  return isTranscriptLimit(raw) ? raw : new Refusal("", "TranscriptLimit", raw);
-}
-
-export function decodeTranscriptLimit(raw: unknown): T_TranscriptLimit | Refusal {
-  return makeTranscriptLimit(raw);
-}
-
-export type T_LinkTimeout = number & { readonly [brand]: "Service.LinkTimeout" };
-
-export function isLinkTimeout(raw: unknown): raw is T_LinkTimeout {
-  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1000 && raw <= 60000;
-}
-export function makeLinkTimeout(raw: unknown): T_LinkTimeout | Refusal {
-  return isLinkTimeout(raw) ? raw : new Refusal("", "LinkTimeout", raw);
-}
-
-export function decodeLinkTimeout(raw: unknown): T_LinkTimeout | Refusal {
-  return makeLinkTimeout(raw);
 }

@@ -347,10 +347,7 @@ impl Joined {
                 )
                 .optional()?;
             if let Some(prior) = prior {
-                ensure!(
-                    prior == intent,
-                    "not accepted: this operation was another change"
-                );
+                ensure!(prior == intent, "operation conflict");
             } else {
                 apply(tx, q, self, caller)?;
                 tx.execute(

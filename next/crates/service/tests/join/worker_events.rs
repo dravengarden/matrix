@@ -312,7 +312,11 @@ async fn unknown_commands_hold_only_their_session() -> Result<()> {
         let lab = lab.reopen();
         assert_eq!(history(&lab.service).await?["summary"]["issue"], *issue);
         call(&lab.service,json!({"tag":"dismiss","session":SESSION,"operation":"review","input_id":issue["input_id"]})).await?;
-        assert!(history(&lab.service).await?["summary"]["issue"].is_null());
+        // Dismissing the foreign event cannot settle our own prompt.
+        let after = history(&lab.service).await?;
+        assert_ne!(after["summary"]["issue"], *issue);
+        assert_eq!(after["summary"]["issue"]["input_id"], id);
+        assert_eq!(after["items"][0]["state"]["tag"], "unknown");
         assert_eq!(peer.commands().len(), 2);
     }
     Ok(())

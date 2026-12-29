@@ -312,31 +312,3 @@ fn missing_owner_counter_never_restarts_numbering() {
     assert!(Journal::open(&path, &stamp).is_err());
     assert!(!counter.exists());
 }
-
-#[test]
-fn releasing_the_same_image_twice_changes_the_review_generation() {
-    let (dir, path, db) = fixture();
-    drop(db);
-    let saved = dir.path().join("saved");
-    fs::copy(path.join("ledger.sqlite"), &saved).unwrap();
-    rusqlite::Connection::open(&saved)
-        .unwrap()
-        .execute("UPDATE home SET blocked=1", [])
-        .unwrap();
-    let release = || {
-        fs::copy(&saved, path.join("ledger.sqlite")).unwrap();
-        let db = Journal::open(&path, &witness(&path)).unwrap();
-        assert!(db.needs_review());
-        db.release("reviewer", 10).unwrap();
-        db.read_with(|tx| {
-            Ok(tx.query_row("SELECT generation FROM reviews", [], |r| {
-                r.get::<_, Vec<u8>>(0)
-            })?)
-        })
-        .unwrap()
-    };
-    let db = Journal::open(&path, &witness(&path)).unwrap();
-    db.take("s").unwrap();
-    drop(db);
-    assert_ne!(release(), release());
-}

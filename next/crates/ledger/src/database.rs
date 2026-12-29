@@ -173,9 +173,7 @@ impl Journal {
         };
         if blocked {
             let tx = inner.db.transaction()?;
-            // Each blocked opening gets a fresh review generation, even when
-            // the identical backup has been restored and released before.
-            tx.execute("UPDATE home SET blocked=1,generation=randomblob(32)", [])?;
+            tx.execute("UPDATE home SET blocked=1", [])?;
             tx.execute(
                 "UPDATE effects SET held=1 WHERE NOT EXISTS
                 (SELECT 1 FROM attempts WHERE attempt_id=effect_id)",
@@ -220,7 +218,7 @@ impl Journal {
             "low floor"
         );
         tx.execute(
-            "INSERT INTO reviews SELECT generation,?1,?2 FROM home",
+            "INSERT INTO reviews VALUES(randomblob(32),?1,?2)",
             rusqlite::params![reviewer, floor],
         )?;
         crate::snapshots::restrict(&tx)?;
