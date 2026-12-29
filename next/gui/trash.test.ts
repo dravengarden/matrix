@@ -848,6 +848,7 @@ test("a closed purge says so before checking the draft revision", async () => {
 });
 
 test("confirmed erasure drops only the named folder if the follow-up read is lost", async () => {
+  learnDrafts({entries:[], purged:[]});
   let cutRead = false;
   const f = { id:"f", name:"Work", trashed_ms:5, trash_batch:"one" };
   const shelf = () => {
