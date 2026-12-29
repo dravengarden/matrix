@@ -1,5 +1,5 @@
-//! Fixture policy and clock adapted from machine-fake at 9362e1cecc.
-//! Exercise account authority on the very same ledger as the session.
+// Fixture policy and clock adapted from machine-fake at 9362e1cecc.
+// Exercise account authority on the very same ledger as the session.
 use account_authority::{Authority, Carried, Clock, Login, Now, Place, Policy, Step};
 use ledger::Journal;
 use machine_fake::{Guard, Store};

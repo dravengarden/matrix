@@ -1473,6 +1473,16 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
     admitted(true);
     assert_eq!(hand(back.clone()), Err(Code::CONFLICT), "still open");
     admitted(false);
+    route
+        .borrow()
+        .authority
+        .admission("scope", Some(false))
+        .unwrap();
+    let sealed = tell("local", json!({"tag":"status"})).unwrap();
+    assert_eq!(sealed.import_gate.as_deref(), Some("sealed"));
+    assert_eq!(sealed.handover, Some(number.get()));
+    let page = tell(person, json!({"tag":"status"})).unwrap();
+    assert!(page.handover.is_none() && page.import_gate.is_none());
     stopped.set(false);
     assert_eq!(hand(back.clone()), Err(Code::CONFLICT), "Machine runs");
     stopped.set(true);

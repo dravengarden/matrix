@@ -1,5 +1,5 @@
 // Exercise the host guard and the detached HTTP command task. Stand in for
-// the Pack at intake, then use the same pending send and writer check.
+// the Pack for the sign-out probes. Handoff uses the staged Pack and MachineJournal.
 use super::*;
 use crate::{host, http};
 use axum::{Router, body::Body, http::Request as HttpRequest};
@@ -39,6 +39,10 @@ struct Pending {
 
 impl Pending {
     async fn new() -> Result<Self> {
+        let fixture = Self::build(None).await?;
+        fixture.probe().await
+    }
+    async fn build(real: Option<Arc<Catalog>>) -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let client = root.join("client");
@@ -56,20 +60,36 @@ impl Pending {
             .join("auth/persons")
             .join(format!("{:x}", Sha256::digest(b"synthetic")));
         let db = Journal::create(&root.join("db"), &root.join("stamp"))?;
-        let service = Joined::new(db.clone(), Arc::default(), "fixture".into());
+        Joined::install_events(&db)?;
+        let (service, routes) = if let Some(cat) = real {
+            let digest = cat.pin("fixture").unwrap().digest().to_owned();
+            let s = Joined::new(db.clone(), cat, "fixture".into())
+                .with_provider_kinds([(digest, ProviderKind::Claude)])
+                .with_admission(|_| StartGate::Open)
+                .with_clock(|| 0)
+                .with_projects(
+                    &[project::Project {
+                        name: "demo".into(),
+                        machine: "node".into(),
+                        source_path: "/demo".into(),
+                    }],
+                    "node",
+                )
+                .with_offers(manage::Offers {
+                    fork: true,
+                    fork_target: true,
+                    session_replace: true,
+                    create_context: true,
+                    ..Default::default()
+                });
+            let routes = http::router(s.clone()).merge(s.handoff_routes(true));
+            (s, routes)
+        } else {
+            let s = Joined::new(db.clone(), Arc::default(), "fixture".into());
+            (s.clone(), http::router(IntakeProbe(s)))
+        };
         let person = service.clone();
-        let app = host::protect(
-            auth,
-            http::router(IntakeProbe(service.clone())).route(
-                "/v1/handoff",
-                axum::routing::post(
-                    |axum::Extension(browser): axum::Extension<http::Browser>| async move {
-                        assert!((browser.0)());
-                    },
-                ),
-            ),
-            move || person.person_left(),
-        );
+        let app = host::protect(auth, routes, move || person.person_left());
         let fixture = Self {
             _dir: dir,
             grant,
@@ -78,6 +98,10 @@ impl Pending {
             app,
         };
         fixture.write_grant(300)?;
+        Ok(fixture)
+    }
+    async fn probe(self) -> Result<Self> {
+        let fixture = self;
         let req = Self::post(crate::PATH)
             .header("content-type", "application/json")
             .body(Body::from(
@@ -242,14 +266,93 @@ async fn claude_safety_tests_no_background_authority_or_substitution() -> Result
     Ok(())
 }
 
+#[cfg(feature = "claude-open")]
+#[path = "../../../tests/join/catalog.rs"]
+mod staged;
+#[cfg(feature = "claude-open")]
+mod fake_account {
+    use crate as service;
+    include!("../../../tests/join/account.rs");
+}
+
+#[cfg(feature = "claude-open")]
 #[tokio::test]
+#[ignore = "staged Pack"]
 async fn claude_safety_tests_handoff_carries_its_grant() -> Result<()> {
-    let p = Pending::new().await?;
-    let reply = p
-        .app
-        .oneshot(Pending::post("/v1/handoff").body(Body::empty())?)
-        .await?;
-    assert!(reply.status().is_success());
+    for handoff in [true, false] {
+        let p = Pending::build(Some(staged::catalog_for("fixture").await?)).await?;
+        let post = |path: &str, body: Value| {
+            let req = Pending::post(path)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let app = p.app.clone();
+            async move {
+                let reply = app.oneshot(req).await.unwrap();
+                let status = reply.status();
+                let body = axum::body::to_bytes(reply.into_body(), crate::MAX_RESPONSE)
+                    .await
+                    .unwrap();
+                assert!(status.is_success(), "{status} {body:?}");
+                serde_json::from_slice::<Value>(&body).unwrap()
+            }
+        };
+        post(crate::PATH,json!({"tag":"create","operation":"create","session":"n-a","provider":"fixture","project":"demo"})).await;
+        // An earlier Create must not authorize either destination.
+        p.service.person_left();
+        // Model the source worker already ended before the signed-in copy.
+        p.db.write_with(|tx| {
+            tx.execute("UPDATE service_runs SET exited=1 WHERE session='n-a'", [])?;
+            Ok(())
+        })?;
+        let target =
+            json!({"provider":"fixture","account":"fixture","linked":true,"project":"demo"});
+        let dest = if handoff {
+            post("/v1/handoff",json!({"action":"stage","session":"n-a","revision":0,"sources":["n-a"],"target":target,"machine":"node"})).await;
+            let answer=post("/v1/handoff",json!({"action":"send","session":"n-a","revision":1,"operation":"take","text":"carry"})).await;
+            answer["destination"].as_str().unwrap().to_owned()
+        } else {
+            post(crate::PATH,json!({"tag":"fork","source":"n-a","session":"n-copy","operation":"take","target":target})).await;
+            "n-copy".to_owned()
+        };
+        project::finish(
+            &p.db,
+            &dest,
+            "node",
+            "/demo",
+            &dest,
+            Ok(("/work".into(), true)),
+        )?;
+        let candidate = p.service.reserve(&dest)?.expect("Claude start");
+        assert!(candidate.request.action == Action::Start);
+        use machine_link::{Gate, Ledger, Session, View};
+        let mut adapter = fake_account::adapter(
+            p.db.clone(),
+            p.service.clone(),
+            machine_fake::Store::default(),
+        );
+        assert!(fake_account::state(&p.db)?.holds.is_empty());
+        let view = View::new(Session {
+            account: "fixture".into(),
+            epoch: 1,
+            worker: None,
+            launch: machine_wire::StartSession {
+                session_id: dest.clone(),
+                provider: "fixture".into(),
+                provider_version: "1".into(),
+                provider_generation_digest: "digest".into(),
+                generation: "build".into(),
+                cwd: "/work".into(),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+        adapter.bind(&view, None, None).unwrap();
+        let guard = adapter.claim(candidate.request(), &view).unwrap();
+        assert!(guard.valid());
+        fs::remove_file(&p.grant)?;
+        assert!(!guard.valid());
+    }
     Ok(())
 }
 

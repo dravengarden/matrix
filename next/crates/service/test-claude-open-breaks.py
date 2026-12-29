@@ -21,7 +21,22 @@ AUTHORITY = ["--test", "rules", "--"]
 RUNTIME = "../plugins/claude-code/runtime/"
 SETTINGS = ["--test", "host", "--", "moved_account_config"]
 NEON = ["--test", "joined", "--", "--ignored", "person_send::claude_safety_tests::"]
+HANDOFF = ["--lib", "--", "--ignored", "claude_safety_tests_handoff"]
 BREAKS = [
+    ("another request inherits the action", "crates/service/src/http.rs",
+     "original == request && ", "", OPEN, UNITS, "claude_safety_tests_no_background_authority_or_substitution"),
+    ("handoff route drops the browser", JOIN + "handoff.rs",
+     "q, browser.map(|Extension(b)| b)", "q, None", OPEN, HANDOFF, "claude_safety_tests_handoff"),
+    ("handoff copy drops the browser", JOIN + "handoff.rs",
+     "Some(q.clone()), browser", "Some(q.clone()), None", OPEN, HANDOFF, "claude_safety_tests_handoff"),
+    ("plain fork drops the browser", JOIN + "fork.rs",
+     "crate::http::action(&Request::Fork(q.clone()))", "None", OPEN, HANDOFF, "claude_safety_tests_handoff"),
+    ("fork creation drops the browser", JOIN + "fork.rs",
+     "browser.map(|b| (b, create.clone()))", "None", OPEN, HANDOFF, "claude_safety_tests_handoff"),
+    ("open settings without positive handover", HOST + "storage.rs",
+     "!self.admitted || self.claude_handover.is_some_and(|n| n > 0)", "true", OPEN, SETTINGS, "moved_account_config"),
+    ("admit a sealed import", HOST + "protected.rs",
+     "state.import_gate == Some(ac::ImportGate::Open)", "true", OPEN, LIB, "only_the_whole_record"),
     ("old file names another handover", HOST + "protected.rs",
      "            && a.claude_handover == Some(state.handover)\n", "", OPEN, LIB, "only_the_whole_record"),
     ("a process is gone on a flag alone", JOIN + "person_send.rs",

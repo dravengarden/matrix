@@ -160,7 +160,17 @@ impl Route {
                 group: None,
             })
             .collect();
+        let operator = who == "local" && protected::covers(&a.provider);
         Ok(AccountView {
+            handover: operator.then_some(state.handover),
+            import_gate: state.import_gate.filter(|_| operator).map(|gate| {
+                match gate {
+                    ac::ImportGate::Prepared => "prepared",
+                    ac::ImportGate::Open => "open",
+                    ac::ImportGate::Sealed => "sealed",
+                }
+                .into()
+            }),
             login,
             owner: match state.owner {
                 ac::Owner::Unknown => "unknown",
