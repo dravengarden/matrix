@@ -30,6 +30,7 @@ function read(db: IDBDatabase, scope: string): Promise<Map<string, string>> {
         const row = item["args"]["row"];
         if (record(row) && row["origin"] === "composer" && row["cmid"] === item["id"] &&
           typeof item["id"] === "string" && typeof row["text"] === "string" &&
+          (row["text"] || (array(row["attachments"]) && row["attachments"].length)) &&
           (item["name"] === "submitPrompt" || item["name"] === "addQueue" || item["name"] === "frontQueue"))
           result.set(item["id"], row["text"]);
       }
@@ -66,24 +67,36 @@ export function watchOutbox(): void {
   const warm = () => { if (!connection) void open().catch(() => undefined); };
   window.addEventListener("offline", warm);
   window.addEventListener("pagehide", close);
-  window.addEventListener("online", close);
+  // Reconnection can overlap the final read of several captures. Keep
+  // this read-only handle until pagehide or a database version change.
   if (!navigator.onLine) warm();
+}
+
+// The page expands a built-in skill before persisting it. Require both
+// the selected skill and the complete argument, including internal lines.
+export function matchesPrompt(text: string, stored: string): boolean {
+  if (stored === text) return true;
+  // The composer protects a typed literal slash from command dispatch.
+  if (/^\s*\//u.test(text) && stored === text.replace(/^(\s*)\//u, "$1\u2060/")) return true;
+  const skill = /^\s*\/(?:matrix|cowboy):([\w-]+)(?=\s|$)/u.exec(text);
+  if (!skill) return false;
+  const id = skill[1];
+  const request = text.slice(skill[0].length).trimStart();
+  return stored === `Use Matrix MCP skill "${id}" (call matrix_read({code:'return await matrix.skills.load("${id}")'}) once and follow its instructions; my explicit requirements below always override defaults).${request ? `\n\n${request}` : ""}`;
 }
 
 export async function capture(dataset: string, session: string, text: string, current: () => boolean): Promise<void> {
   const db = connection ?? await open();
-  try {
-    const scope = "cowboy:dataset:" + dataset + ":session:" + session + ":queue";
-    const before = await read(db, scope);
-    for (const ms of [40, 120, 320, 800, 1600]) {
-      await new Promise(resolve => setTimeout(resolve, ms));
-      const added = [...await read(db, scope)].filter(([id, value]) => !before.has(id) && value === text);
-      if (!current() || added.length > 1) return;
-      if (added.length === 1) {
-        const id = JSON.stringify([dataset, session, added[0]?.[0]]);
-        sessionStorage.setItem(key, JSON.stringify([...new Set([...saved(), id])].slice(-4096)));
-        return;
-      }
+  const scope = "cowboy:dataset:" + dataset + ":session:" + session + ":queue";
+  const before = await read(db, scope);
+  for (const ms of [40, 120, 320, 800, 1600]) {
+    await new Promise(resolve => setTimeout(resolve, ms));
+    const added = [...await read(db, scope)].filter(([id, value]) => !before.has(id) && matchesPrompt(text, value));
+    if (!current() || added.length > 1) return;
+    if (added.length === 1) {
+      const id = JSON.stringify([dataset, session, added[0]?.[0]]);
+      sessionStorage.setItem(key, JSON.stringify([...new Set([...saved(), id])].slice(-4096)));
+      return;
     }
-  } finally { if (navigator.onLine && db === connection) close(); }
+  }
 }

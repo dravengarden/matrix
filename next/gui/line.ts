@@ -1636,7 +1636,7 @@ export class Matrix {
 
   waitForSelection?: (session: string, operation: string) => Promise<void> | undefined;
   navigation?: () => Promise<void> | undefined;
-  steerOnly?: (session: string, operation: string) => boolean;
+  steerOnly?: (session: string, operation: string, text: unknown) => boolean;
   canSubmit?: (session: string, operation?: string) => boolean;
 
   // The page replays a durable outbox in a burst. Keep prompt order separate
@@ -1706,7 +1706,7 @@ export class Matrix {
       return reject(WRONG_TARGET);
     // The original page can fall back to an ordinary prompt before even
     // posting a Steer, e.g. when the desktop rechecks a changed target.
-    if (!sent() && this.steerOnly?.(session, operation)) {
+    if (!sent() && this.steerOnly?.(session, operation, message["text"])) {
       const reason = "Not delivered to the selected turn. Choose Next turn to queue this message.";
       reject(reason);
       return this.#error(session, reason);

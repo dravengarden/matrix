@@ -91,7 +91,7 @@ export function watchPrompt(
   refused: () => void,
   change: () => void,
   select: () => void,
-  author: (session: string, text: string, steer: boolean) => void,
+  author: (session: string, text: string | undefined, steer: boolean) => void,
 ): void {
   watchNextTap();
   const relevant = [reader, mobile, desktop, send, "[data-desktop-stage-pane]", "[data-ui-tab]", "[data-inline-agent-tab]", "[data-cockpit-prompt-session]", "[data-desktop-prompt-session]"].join(",");
@@ -109,10 +109,16 @@ export function watchPrompt(
   const action = (event: Event) => event.target instanceof Element &&
     event.target.closest(send + ",[data-delivery-command]") !== null;
   function capture(id: string, target: EventTarget | null): void {
-    const editor = visible("textarea[data-mobile-native-textarea]") ??
+    const editor = visible("[data-mobile-primary-composer] textarea[data-mobile-native-textarea]") ??
+      visible("[data-mobile-primary-composer] [data-mobile-editor-area] [contenteditable=true]") ??
       visible("[data-desktop-region='prompt.composer'] [contenteditable=true]");
-    const text = editor instanceof HTMLTextAreaElement ? editor.value : editor?.textContent;
-    author(id, text ?? "", target instanceof Element &&
+    // CodeMirror renders a window and replaces attachment tokens with widgets.
+    // Read the backing document via the same tile as EditorView.findFromDOM.
+    const content = editor as (HTMLElement & {
+      cmTile?: { root?: { view?: { state: { doc: { toString(): string } } } } };
+    }) | undefined;
+    const text = editor instanceof HTMLTextAreaElement ? editor.value : content?.cmTile?.root?.view?.state.doc.toString();
+    author(id, text?.trimEnd(), target instanceof Element &&
       !!target.closest('[data-delivery-command="steer"],[data-delivery-command="checkpoint"]'));
   }
   let starting: Element | null = null;
