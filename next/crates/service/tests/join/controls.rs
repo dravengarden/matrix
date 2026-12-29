@@ -212,6 +212,9 @@ async fn cd_person_only_claude() -> Result<()> {
         ("claude-code", ProviderKind::Claude),
         ("matrix-pi-anthropic", ProviderKind::PiAnthropic),
         ("matrix-pi-openai", ProviderKind::PiOpenAi),
+        ("codex-deepseek", ProviderKind::DeepSeek),
+        ("deepseek-harness", ProviderKind::DeepSeek),
+        ("grok", ProviderKind::Grok),
         ("fixture", ProviderKind::Claude),
         ("matrix-pi.anthropic", ProviderKind::Codex),
     ] {
@@ -280,7 +283,9 @@ async fn cd_person_only_claude() -> Result<()> {
             assert!(s.reserve("n-source")?.is_some());
             let next =
                 json!({"tag":"prompt","session":"n-source","operation":"second","text":"next"});
-            if kind == ProviderKind::PiOpenAi {
+            if matches!(kind, ProviderKind::PiOpenAi | ProviderKind::DeepSeek) {
+                assert_eq!(post(&s, next).await?.0, 409);
+            } else if kind == ProviderKind::Grok {
                 call(&s, next).await?;
             } else {
                 assert_eq!(

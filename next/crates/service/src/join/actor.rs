@@ -283,6 +283,17 @@ impl Host {
         if let Some(a::CommandAnswer::NotAccepted(n)) = &p.answer {
             bail!("not accepted: {}", n.reason)
         }
+        // Check the actual decision at this revision. A readiness check before
+        // evaluation would race a second submit, a pause or an edit lease.
+        if let Some(i) = &self.intake
+            && i.submits()
+            && self.service.paid_api(reg)
+        {
+            ensure!(
+                i.notice.is_none() && p.effects.first().is_some_and(|e| e.kind == "write_prompt"),
+                "not accepted: paid API prompts cannot queue. Send when the worker is ready."
+            );
+        }
         if let Some(edit) = self.intake.as_ref().and_then(|i| i.edit.as_ref()) {
             let prior = self
                 .service
