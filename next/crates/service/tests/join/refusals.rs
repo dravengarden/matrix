@@ -13,7 +13,11 @@ async fn page_refusals_do_not_stall_the_session() -> Result<()> {
     let alive = vec![worker(&l.start, 3)];
     again(&mut l, true, alive).await?;
     let mut driver = tokio::process::Command::new("bun");
-    driver.env("END_TURN",l.root().join("end-turn")).arg("../../gui/fixture/refusals.ts").arg(l.host.addr.to_string()).arg(NAME);
+    driver
+        .env("END_TURN", l.root().join("end-turn"))
+        .arg("../../gui/fixture/refusals.ts")
+        .arg(l.host.addr.to_string())
+        .arg(NAME);
     let mut child = driver.kill_on_drop(true).spawn()?;
     let mut beat = tokio::time::interval(Duration::from_secs(1));
     let status = loop {
@@ -31,4 +35,3 @@ async fn page_refusals_do_not_stall_the_session() -> Result<()> {
     assert!(status.success());
     l.host.stop().await
 }
-
