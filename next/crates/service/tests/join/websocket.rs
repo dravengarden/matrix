@@ -701,6 +701,72 @@ fn moved_account_config() -> Result<()> {
     Ok(())
 }
 
+/// The Machine of the moved account is one exact ID. A second Machine takes
+/// neither the account nor the permission, however similar its name is.
+#[test]
+fn a_similar_machine_never_gets_the_moved_account() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = setup(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let hash = "a".repeat(64);
+    let place = json!(policy().places.first());
+    let token = |name: &str| json!(format!("{:x}", Sha256::digest(name)));
+    cfg["machines"]["code"] = token("code-token");
+    cfg["floors"] = json!({"fixture":{"path":"/floor","digest":hash,"anthropic":true}});
+    cfg["execution"] = json!({"worker":"fixture","code":"code","service":SERVICE_ID,"workspace":"project","source_path":"/source","executor_digest":format!("sha256:{hash}")});
+    cfg["account"] = account();
+    cfg["account"]["provider"] = json!("claude-code");
+    cfg["account"]["claude_handover"] = json!(1);
+    cfg["account"]["policy"] =
+        serde_json::from_str(include_str!("../../../../host/accounts/claude-code.json"))?;
+    cfg["account"]["policy"]["places"] = json!([place]);
+    let read = |cfg: &Value| -> Result<Option<String>> {
+        fs::write(&path, cfg.to_string())?;
+        Ok(Config::read(&path).err().map(|e| format!("{e:#}")))
+    };
+    for name in ["fixture-2", "fixture-us", "fixtur", "Fixture", "a-fixture"] {
+        // Registered as an ordinary Machine it changes nothing.
+        let mut both = cfg.clone();
+        both["machines"][name] = token(name);
+        both["floors"][name] = json!({"path":"/other","digest":"b".repeat(64)});
+        assert_eq!(read(&both)?.is_none(), cfg!(feature = "claude-open"));
+        type Change = fn(&mut Value, &str);
+        let changes: [(Change, &str); 4] = [
+            (
+                |c, name| {
+                    for place in ["/account/place", "/account/policy/places/0"] {
+                        c.pointer_mut(place).unwrap()["machine"] = json!(name);
+                    }
+                    c["execution"]["worker"] = json!(name);
+                },
+                "Anthropic Machine mismatch",
+            ),
+            (
+                |c, name| {
+                    c["floors"]["fixture"]["anthropic"] = json!(false);
+                    c["floors"][name]["anthropic"] = json!(true);
+                },
+                "Anthropic Machine mismatch",
+            ),
+            (
+                |c, name| c["floors"][name]["anthropic"] = json!(true),
+                "Only one Machine may serve Anthropic",
+            ),
+            (
+                |c, name| c["machines"][name] = c["machines"]["fixture"].clone(),
+                "repeated token digest",
+            ),
+        ];
+        for (change, why) in changes {
+            let mut bad = both.clone();
+            change(&mut bad, name);
+            let error = read(&bad)?.with_context(|| format!("{name} accepted, no {why}"))?;
+            assert!(error.contains(why), "{name}: {error}");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires the staged session Pack"]
 async fn provider_kind_required_at_intake_and_dispatch() -> Result<()> {
