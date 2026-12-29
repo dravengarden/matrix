@@ -496,6 +496,11 @@ impl Joined {
             version: None,
         };
         self.store_once(caller, ("restore", operation, session), &plain, |tx| {
+            // Remember this operation so its replay cannot restore a later
+            // move. Only a session actually in Trash has anything to undo.
+            if trashed(tx, session)?.is_none() {
+                return Ok(());
+            }
             if let (Some(wanted), Some(now)) = (wanted, purge::version(tx, session)?) {
                 ensure!(
                     wanted == now,
