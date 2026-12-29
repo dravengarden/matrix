@@ -9,7 +9,7 @@ import { branches } from "./branches.ts";
 import { machineName } from "./names.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
-import { deliveryAttempt, endDelivery, reload } from "./reload.ts";
+import { deliveryAttempt, endDelivery, launchAction, recoverLaunch, reload } from "./reload.ts";
 import { Actions, queuedEnd, status, type Outcome } from "./actions.ts";
 import { answerCalls, type Placed } from "./called.ts";
 import { Checkout } from "./checkout.ts";
@@ -517,7 +517,9 @@ export class Matrix {
       reasons.add("Account on hold. Check the account before retrying.");
     // The page adds what to do.
     else if (reload) reasons.add("The agent stopped");
-    if (start.tag !== "ready") reasons.add(start.reason ?? "Start unconfirmed.");
+    const recovery = this.#reload && launchAction(summary);
+    if (recovery) reasons.add("Choose Reload to review " + recovery + ".");
+    else if (start.tag !== "ready") reasons.add(start.reason ?? "Start unconfirmed.");
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
     return {
       ...this.#actions.show(summary),
@@ -565,7 +567,7 @@ export class Matrix {
           ? {}
           : { attention: { approvals, questions } }),
       ...(queuedEnd(summary) || summary.issue?.input_id?.startsWith("worker:check:") ? { next_delivery_check: true }
-        : (reload || deliveryAttempt(summary)) && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
+        : (reload || recovery || deliveryAttempt(summary)) && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
       ...(reasons.size === 0 ? {} : { resource_wait: [...new Set([...reasons].map(reason => this.#wait(reason)))].join(deliveryAttempt(summary) ? " · " : "\n") }),
       ...(usage === undefined
         ? {}
@@ -1739,6 +1741,18 @@ export class Matrix {
     if (method === "POST" && row.issue && (queuedEnd(row) || row.issue.input_id.startsWith("worker:check:")) && (!req || !new URL(req.url).search))
       return new Response(row.issue.reason, { status: 409 });
     if (method === "POST" && !confirm && (!req || !new URL(req.url).search)) {
+      const resume = async () => {
+        const result = await this.manage(session, { kind: "resume" });
+        return result.state === "done" ? new Response(null, { status: 202 })
+          : new Response(result.reason, { status: result.state === "refused" ? 409 : 503 });
+      };
+      if (this.#reload && launchAction(row)) {
+        const answer = await recoverLaunch(this.#service, row, () => this.#history(session),
+          resume, req?.signal ?? new AbortController().signal)
+          .catch(() => new Response("Cannot confirm worker state.", { status: 503 }));
+        await this.changed(session).catch(() => undefined);
+        return answer;
+      }
       if (row.trashed_ms !== undefined || row.holds?.length || row.again === "held" ||
           row.again === "going" || row.start.tag === "unknown")
         return new Response("Check the session and account before retrying.", { status: 409 });
@@ -1755,9 +1769,7 @@ export class Matrix {
           row.worker?.state === "unknown")
         return new Response("Worker exit is unconfirmed. Check the conversation.", { status: 409 });
       if (row.start.tag === "refused" || row.again === "offered") {
-        const result = await this.manage(session, { kind: "resume" });
-        return result.state === "done" ? new Response(null, { status: 202 })
-          : new Response(result.reason, { status: result.state === "refused" ? 409 : 503 });
+        return resume();
       }
     }
     if (!this.#reload) return new Response(LATER, { status: 409 });
