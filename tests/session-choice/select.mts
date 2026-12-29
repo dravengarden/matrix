@@ -1499,9 +1499,18 @@ const cases: Readonly<
     const page = await opened(context, url, phone, ["uploads"]);
     const text = "x".repeat(300000);
     await type(page, phone, text);
+    const key = "matrix:composer-draft:" + await open(page);
+    await page.evaluate(key => {
+      const remove = Storage.prototype.removeItem;
+      Storage.prototype.removeItem = function (name) {
+        if (this === localStorage && name === key) Reflect.set(window, "clearedOversize", true);
+        remove.call(this, name);
+      };
+    }, key);
     await send(page, phone, 5000);
     await page.getByText(/300000 bytes/).first().waitFor({ timeout: 6500 });
     await pause(450);
+    assert(!await page.evaluate(() => Reflect.get(window, "clearedOversize")), "entered local outbox before size check");
     assert.equal((await originalText(page, phone)) === text, true);
     assert.doesNotMatch(await page.locator("body").innerText(), /HOLD UNCONFIRMED/i);
     assert.equal(prompts().length, 0);
