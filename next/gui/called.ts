@@ -48,7 +48,13 @@ function configuration({ options }: T_Summary): Json | null {
   return { model, ...(typeof effort === "string" ? { reasoning_effort: effort } : {}) };
 }
 
-function shown(row: Called, machine: string | undefined): Json {
+/** The Machine of a call and the name a person reads for it. */
+export interface Placed {
+  readonly id: string | undefined;
+  readonly name: string | undefined;
+}
+
+function shown(row: Called, { id: machine, name }: Placed): Json {
   const { call, session } = row;
   const { purpose } = call;
   return {
@@ -70,6 +76,7 @@ function shown(row: Called, machine: string | undefined): Json {
     input_revision: session,
     has_result: call.state === "finished",
     runtime_machine_id: machine ?? null,
+    ...(name === undefined || name === machine ? {} : { machine_name: name }),
     provider_version: null,
     cancel_requested: false,
     error:
@@ -85,7 +92,7 @@ export async function answerCalls(
   rows: readonly T_Summary[],
   reply: (session: string) => Promise<T_RecordPage>,
   service: Service,
-  machine: (row: T_Summary) => string | undefined,
+  machine: (row: T_Summary) => Placed,
 ): Promise<Response> {
   const { call, session } = asked;
   if (rows.find((row) => row.session === session)?.calls !== true)

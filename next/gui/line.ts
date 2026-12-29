@@ -9,7 +9,7 @@ import { updateMeta, updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
 import { reload } from "./reload.ts";
 import { Actions, status, type Outcome } from "./actions.ts";
-import { answerCalls } from "./called.ts";
+import { answerCalls, type Placed } from "./called.ts";
 import { Checkout } from "./checkout.ts";
 import { Commands, completionUpdate } from "./commands.ts";
 // The GUI keeps its connection code. This object stands where its server line was
@@ -409,8 +409,7 @@ export class Matrix {
     const reload =
       summary.again === "offered" && !summary.holds?.length && (!rests || summary.queued > 0);
     const needsPerson = call?.state === "unclear" || call?.state === "needs_person";
-    const machine = this.#machine(summary);
-    const label = machine === undefined ? undefined : machineName(this.#choice, machine);
+    const { id: machine, name: label } = this.#placed(summary);
     const title: string = summary.title.length > 0 ? summary.title : summary.session;
     let named: string | undefined;
     const reasons = new Set(
@@ -798,6 +797,10 @@ export class Matrix {
   /** The Machine of its project, or of its account when it has none. */
   #machine({ project, login_scope, fork_account }: T_Summary): string | undefined {
     return this.#places.get(project ?? "") ?? this.#homes.get(login_scope ?? fork_account ?? "");
+  }
+  #placed(summary: T_Summary): Placed {
+    const id = this.#machine(summary);
+    return { id, name: id === undefined ? undefined : machineName(this.#choice, id) };
   }
   providers(): Drawn[] {
     return this.#actions.rows.map(({ provider, update }) =>
@@ -1205,7 +1208,7 @@ export class Matrix {
 
   calls(asked: { readonly session: string; readonly call?: string }): Promise<Response> {
     return answerCalls(asked, this.#actions.rows, (child) =>
-      this.#serial(child, () => this.#history(child)), this.#service, (row) => this.#machine(row),
+      this.#serial(child, () => this.#history(child)), this.#service, (row) => this.#placed(row),
     );
   }
 

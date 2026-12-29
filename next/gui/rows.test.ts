@@ -93,6 +93,12 @@ test("a row tells the name of its Machine beside the ID", async () => {
     { id: "n-child", machine_id: "m-two" },
   ]);
   expect(array(rows) && record(rows[1]) && "machine_name" in rows[1]).toBe(false);
+  const all = { ...named, display_names: { machines: { "m-two": "office" } } };
+  await it.connect((message) => sent.push(message), all);
+  const calls: unknown = await (await it.calls({ session: "n-parent" })).json();
+  expect(calls).toMatchObject({
+    calls: [{ runtime_machine_id: "m-two", placement: { machine_id: "m-two" }, machine_name: "office" }],
+  });
 });
 
 test("an ended worker rests without a wait until a message needs it", async () => {
