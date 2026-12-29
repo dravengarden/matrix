@@ -105,6 +105,15 @@ async fn side_question_disconnect_is_unknown_after_restart() -> Result<()> {
     question(true).await
 }
 
+// Claude is refused by side_lane. Even the admitted Codex path must never
+// issue a second question for a repeated page operation.
+async fn no_second_question(ws: &mut Socket) -> Result<()> {
+    for frame in crate::websocket::waits::frames(ws, 350).await? {
+        assert_ne!(frame["command"], "btw_ask");
+    }
+    Ok(())
+}
+
 async fn question(disconnect: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let (host, mut ws, start) = start(root.path(), "side_questions").await?;
@@ -141,7 +150,8 @@ async fn question(disconnect: bool) -> Result<()> {
     assert!(status.1.contains("pending"), "{status:?}");
     let cmd = workers::next(&mut ws, "btw_ask").await?;
     assert_eq!(cmd["question"], "why?");
-    assert_ne!(post(&host, "/v1/side", q).await?.0, 202);
+    assert_ne!(post(&host, "/v1/side", q.clone()).await?.0, 202);
+    no_second_question(&mut ws).await?;
     if disconnect {
         drop(ws);
         host.stop().await?;
@@ -154,6 +164,8 @@ async fn question(disconnect: bool) -> Result<()> {
     workers::next(&mut ws, "btw_discard").await?;
     let status = post(&host, "/v1/side/read", query).await?;
     assert!(status.1.contains("because"), "{status:?}");
+    assert_ne!(post(&host, "/v1/side", q).await?.0, 202);
+    no_second_question(&mut ws).await?;
     let another = json!({"session":"n-a","operation":"side2","worker":"w","question":"again?"});
     assert_eq!(post(&host, "/v1/side", another).await?.0, 409);
     host.stop().await

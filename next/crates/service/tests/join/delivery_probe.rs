@@ -216,11 +216,48 @@ async fn dp_restore() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn dp_lost_frame() -> Result<()> {
-    lost_frame(false).await?;
-    lost_frame(true).await
+    lost_frame(false, false).await?;
+    lost_frame(true, false).await
 }
 
-async fn lost_frame(end: bool) -> Result<()> {
+// The standard fixture admits the first copy under its fake provider, then
+// classifies its exact digest as Claude behind the cutover gate. Also run
+// with a Claude-classified fixture from creation in a disposable gate build.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn claude_safety_tests_page_copies_stop_at_the_receipt() -> Result<()> {
+    lost_frame(false, true).await
+}
+
+async fn page_copies(s: &Joined) -> Result<()> {
+    let (first, second) = tokio::join!(ask(s, prompt("two")), ask(s, prompt("two")));
+    let replies = [first, second];
+    assert!(replies.iter().any(|r| r.starts_with("200")), "{replies:?}");
+    assert!(
+        replies
+            .iter()
+            .all(|r| r.starts_with("200") || r.contains("still in progress"))
+    );
+    let digest = catalog().await?.pin("fixture")?.digest().to_owned();
+    let claude = s
+        .clone()
+        .with_provider_kinds([(digest, service::join::ProviderKind::Claude)]);
+    assert_eq!(call(&claude, prompt("two")).await?["tag"], "accepted");
+    let mut changed = prompt("two");
+    changed["text"] = json!("different");
+    assert!(ask(&claude, changed).await.contains("operation conflict"));
+    assert_eq!(seal(&claude, close("two")).await?["tag"], "accepted");
+    assert_eq!(seal(&claude, close("late")).await?["tag"], "closed");
+    assert!(
+        ask(&claude, prompt("late"))
+            .await
+            .contains("operation closed")
+    );
+    assert_eq!(history(s).await?["items"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+async fn lost_frame(end: bool, copies: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
     Joined::install_events(&db)?;
@@ -230,8 +267,12 @@ async fn lost_frame(end: bool) -> Result<()> {
         json!({"tag":"create","session":"n-a","operation":"one","provider":"fixture"}),
     )
     .await?;
-    call(&s, prompt("two")).await?;
-    call(&s, prompt("three")).await?;
+    if copies {
+        page_copies(&s).await?;
+    } else {
+        call(&s, prompt("two")).await?;
+        call(&s, prompt("three")).await?;
+    }
     let store = Store::default();
     let link = machine_link::Link::new(
         "node".into(),
@@ -264,6 +305,13 @@ async fn lost_frame(end: bool) -> Result<()> {
     let id = p.request().attempt.attempt_id.clone();
     p.send(&link).await?;
     assert_eq!(peer.commands().len(), 2);
+    assert_eq!(peer.commands()[1]["command"], "prompt");
+    assert_eq!(peer.commands()[1]["content"][0]["text"], "hello");
+    if copies {
+        assert_eq!(call(&s, prompt("two")).await?["tag"], "accepted");
+        assert_eq!(history(&s).await?["items"].as_array().unwrap().len(), 1);
+        assert_eq!(peer.commands().len(), 2);
+    }
     // The line is cut before the Machine reads the frame. The same worker is still there.
     let peer2 = Machine::new(&store, None);
     let c2 = link.connect(peer2.clone(), challenge("second"), 2).unwrap();
