@@ -2,7 +2,7 @@ use super::*;
 use account_authority::{Reason, Refusal};
 use std::time::{Duration, Instant};
 
-// Discount only observed start admission waits, never more than one minute.
+// Discount only observed start admission waits, up to three one-minute gaps including recovery.
 // Samples are one dispatcher sweep apart. Bound each interval so a long
 // silence, suspension or slow checkout cannot turn into extra time to send.
 // The connection-local runtime is discarded on disconnect and restart.
@@ -10,13 +10,17 @@ use std::time::{Duration, Instant};
 pub(in crate::join) struct StartWait {
     since: Option<Instant>,
     total: Duration,
+    pacing: bool,
 }
 impl StartWait {
     fn elapsed(&self, now: Instant) -> Duration {
         let tail = self
             .since
             .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
-        (self.total + tail.min(Duration::from_secs(2))).min(Duration::from_secs(60))
+        // Only pacing earns time beyond the first minute. A place wait alone still
+        // expires after one minute of credit. Keep earned time on admission.
+        let cap = Duration::from_secs(if self.pacing { 180 } else { 60 });
+        (self.total + tail.min(Duration::from_secs(2))).min(cap.max(self.total))
     }
 
     fn observe(&mut self, now: Instant, waiting: bool) {
@@ -37,10 +41,9 @@ impl Joined {
             refusal.is_some_and(|r| matches!(r.why, Reason::Pace | Reason::SessionsAtOnce));
         let mut rt = self.runtime.lock().unwrap();
         if waiting || rt.automation_wait.contains_key(s) {
-            rt.automation_wait
-                .entry(s.into())
-                .or_default()
-                .observe(Instant::now(), waiting);
+            let delay = rt.automation_wait.entry(s.into()).or_default();
+            delay.observe(Instant::now(), waiting);
+            delay.pacing = refusal.is_some_and(|r| matches!(r.why, Reason::Pace));
         }
     }
 
@@ -67,4 +70,18 @@ fn start_delay_stops_at_admission_and_never_covers_long_silence() {
         wait.observe(at(n), true);
     }
     assert_eq!(wait.elapsed(at(180)).as_secs(), 60);
+}
+
+#[test]
+fn third_start_can_wait_for_recovery_and_two_pacing_intervals() {
+    let start = Instant::now();
+    let mut delay = StartWait::default();
+    for n in 0..=185 {
+        delay.observe(start + Duration::from_secs(n), n < 185);
+        delay.pacing = n < 185;
+    }
+    assert_eq!(
+        delay.elapsed(start + Duration::from_secs(240)),
+        Duration::from_secs(180)
+    );
 }
