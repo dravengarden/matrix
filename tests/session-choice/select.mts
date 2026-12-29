@@ -945,6 +945,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (bytes === undefined) return json({}, dist !== newest && file.startsWith("/assets/") ? 401 : 404);
   if (gap !== undefined && gap.times > 0 && gap.file.test(path)) {
     gap.times--;
+    // The live line can tell of a move before its own answer is here.
+    if (offers.has("lateTrash") && asked["tag"] === "trash") await pause(1500);
     if (gap.how === "later") {
       gap = { ...gap, how: "silent" };
       return void reply.writeHead(200, { "content-type": types[extname(file)], "cache-control": "no-store" }).end(bytes);
@@ -4660,6 +4662,25 @@ const cases: Readonly<
     for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-third" }) + "\n");
     await entry("n-third").locator("[data-undo-state=unavailable]").waitFor();
     await entry("n-second").getByRole("button", { name: "Undo" }).click();
+  // Undo pressed at once, on a line where the list is faster than the answer.
+  async undoAtOnce(context, url, phone) {
+    const page = await opened(context, url, phone, ["trash", "undo", "lateTrash"]);
+    commands = [];
+    const menu = await rowMenu(page, phone, "n-second");
+    await menu.getByRole("menuitem", { name: /^Move to Trash/ }).click();
+    if (!phone) await page.locator("[data-session-trash-confirm]").click();
+    await rowOf(page, "n-second").waitFor({ state: "detached" });
+    // The phone editor has an Undo of its own.
+    await (phone ? page.locator(".MuiSnackbar-root") : page).getByRole("button", { name: /^Undo/ }).filter({ visible: true }).first().evaluate((button: HTMLElement) => button.click());
+    await until("restored", () => !trashed.has("n-second"));
+    assert.equal(commands.findLast((row) => row["tag"] === "restore")?.["version"], moves.get("n-second"));
+    // The original list holds arrivals back while it is being read, on the
+    // phone for as long as its drawer is open.
+    if (phone) return;
+    await page.mouse.move(900, 400);
+    await editorOf(page, phone).click();
+    await rowOf(page, "n-second").waitFor({ timeout: 6000 });
+  },
     await entry("n-second").locator("[data-undo-state=used]").waitFor();
     assert.equal(await list.getByRole("button", { name: "Undo" }).count(), 0);
     assert.deepEqual(sent(), ["trash n-second", "trash n-third", "restore n-second"]);

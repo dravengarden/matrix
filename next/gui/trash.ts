@@ -290,10 +290,14 @@ export class TrashView {
     return items instanceof Refusal ? CHANGED : items;
   }
 
+  /** The changes of this session in the history now. Asked before a move, because
+   *  the live list can show the move, and the page write it down, before its answer. */
+  before(session: string): readonly string[] {
+    return this.#history().flatMap(({ id, sessions }) => (sessions.includes(session) ? [id] : []));
+  }
   /** This device moved it. Its Undo means this move and no later one. */
-  moved(session: string, version: number | undefined): void {
+  moved(session: string, version: number | undefined, known: readonly string[] = this.before(session)): void {
     const list = moves(this.#store()).filter((it) => it.at > Date.now() - DAY_MS);
-    const known = this.#history().flatMap(({ id, sessions }) => (sessions.includes(session) ? [id] : []));
     list.push({ session, version: version ?? null, known, at: Date.now() });
     try {
       this.#store()?.setItem(MOVES, JSON.stringify(list.slice(-400)));
