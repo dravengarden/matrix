@@ -58,6 +58,7 @@ mod obsolete;
 mod provider;
 mod purge;
 mod trash_family;
+mod trash_waits;
 pub(crate) use purge::Remains;
 #[cfg(test)]
 pub(crate) use purge::tests::Shelf;

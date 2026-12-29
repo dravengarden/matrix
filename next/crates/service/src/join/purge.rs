@@ -6,6 +6,7 @@
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
+use trash_waits::{Held, Swept};
 
 const DAY_MS: u64 = 86_400_000;
 /// What a person sees before they choose something else.
@@ -266,6 +267,8 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_trash_count", Not),
     ("service_trash_plans", Not),
     ("service_trash_policy", Not),
+    // How long folders and drafts waited. Neither belongs to a session.
+    ("service_trash_waits", Not),
     ("service_tree_names", Not),
     ("service_workspace_upgrade", Not),
     ("settings_logout", Not),
@@ -300,6 +303,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
          DELETE FROM service_trash_moves WHERE NOT EXISTS(SELECT 1 FROM service_trash t
          WHERE t.session=service_trash_moves.session AND t.since=service_trash_moves.since);",
     )?;
+    trash_waits::install(tx)?;
     // An older release can have moved some without a number.
     let bare = tx
         .prepare(
@@ -381,6 +385,25 @@ pub(super) fn archive(tx: &Transaction<'_>, session: &str) -> Result<Option<u64>
             |r| r.get(0),
         )
         .optional()?)
+}
+
+/// The session itself, or once it is deleted what still shows its beginning:
+/// every copy of it, also through copies that are deleted too.
+pub(super) fn shown_by(tx: &Transaction<'_>, session: &str) -> Result<Vec<String>> {
+    if Joined::registration_in(tx, session)?.is_some() {
+        return Ok(vec![session.to_owned()]);
+    }
+    archive(tx, session)?.context("unknown session")?;
+    Ok(tx
+        .prepare(
+            "WITH RECURSIVE past(id) AS (SELECT ?1 UNION SELECT d.session FROM past
+               JOIN service_deletions d ON d.source=past.id WHERE d.archive>0)
+             SELECT f.session FROM past JOIN service_forks f ON f.source=past.id
+             JOIN service_sessions USING(session)
+             WHERE NOT EXISTS(SELECT 1 FROM service_cleared c WHERE c.session=f.session AND c.position>0)",
+        )?
+        .query_map([session], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Why a session cannot go. `lasting` waits for a person, not for the Machine.
@@ -651,9 +674,9 @@ type Seen = (String, u64, Value);
 #[derive(Default)]
 pub(super) struct Looks {
     /// Both clocks, and all that was in the Trash before they were read.
-    last: Option<(u64, u64, Plan)>,
+    last: Option<(u64, u64, Plan, Held)>,
     /// What was due at the last look.
-    due: Plan,
+    due: (Plan, Held),
 }
 pub(super) type Observed = Arc<std::sync::Mutex<Looks>>;
 
@@ -693,7 +716,7 @@ fn add(tx: &Transaction<'_>, sql: &str, of: &str, found: &mut Vec<String>) -> Re
 
 /// Everything in Trash that is tied to it by calls, up and down. Their time is
 /// over together, when the last one of them waited long enough.
-fn circle(tx: &Transaction<'_>, s: &str) -> Result<Vec<String>> {
+pub(super) fn circle(tx: &Transaction<'_>, s: &str) -> Result<Vec<String>> {
     let mut found = vec![s.to_owned()];
     let mut next = 0;
     while let Some(one) = found.get(next).cloned() {
@@ -769,14 +792,6 @@ impl Joined {
             )?
         {
             return stop(true, "an outcome is unknown, review it first");
-        }
-        // The folder and what is in it come back together.
-        if exists(
-            tx,
-            "SELECT 1 FROM service_folder_trash_items WHERE session=? AND lifted=0",
-            s,
-        )? {
-            return stop(true, "it is in Trash with its folder, restore it first");
         }
         if crate::execution::reserved_in(tx, s)? {
             return stop(
@@ -867,14 +882,36 @@ impl Joined {
         Ok(None)
     }
 
+    /// The same checks once more in the commit of the sweep. All of it waited
+    /// long enough as it is now, and nothing goes without what it is tied to.
+    fn waited_out(&self, tx: &Transaction<'_>, plan: &Plan, swept: &Swept) -> Result<()> {
+        let due = trash_waits::due(tx, &self.offers, retention(tx)?.days * DAY_MS)?;
+        ensure!(
+            swept.held.iter().all(|(key, mark)| due.get(key) == Some(mark)),
+            "not accepted: its waiting time is not over"
+        );
+        for s in plan.keys() {
+            let unit = trash_waits::unit(tx, Some(s), None)?;
+            ensure!(
+                unit.folders
+                    .iter()
+                    .all(|f| swept.held.contains_key(&trash_waits::folder(f))),
+                "not accepted: it is in Trash with its folder"
+            );
+        }
+        Ok(())
+    }
+
     /// Everything in the plan or nothing. `who` is a person with the operation
-    /// that names this plan, or nobody for the end of the waiting time.
+    /// that names this plan, or nobody for the end of the waiting time, which
+    /// `swept` is then the rest of.
     fn erase_all(
         &self,
         who: Option<(&Principal, &str)>,
         plan: &Plan,
         drafts: &[TrashDraft],
         folders: Option<&FolderPlan>,
+        swept: &Swept,
     ) -> Result<Result<Outcome, Vec<KeptItem>>> {
         ensure!(!self.db.needs_review(), "review required");
         // Keep old receipts readable across an upgrade.
@@ -918,6 +955,9 @@ impl Joined {
             }
             // The complete list first. Nothing below is written before.
             let wait = who.is_none().then(|| retention(tx)).transpose()?;
+            if wait.is_some() {
+                self.waited_out(tx, plan, swept)?;
+            }
             for (s, revision, cursor) in &seen {
                 let (move_, saw) = *plan.get(s).context("plan")?;
                 if version(tx, s)? != Some(move_) {
@@ -960,33 +1000,17 @@ impl Joined {
                 }
             }
             ensure!(kept.is_empty(), STAYS);
-            let targets = drafts.iter().map(|d| {
-                Ok(library::Target {
-                    id: d.id.to_string(),
-                    expected_revision: d.revision.try_into()?,
-                    expected_trashed_at_ms: d.trashed_ms.try_into()?,
-                })
-            });
-            let targets = targets.collect::<Result<Vec<_>>>()?;
-            // Checks all of them before the first one goes.
-            let drafts =
-                if let (Some((Principal::Person(owner), _)), false) = (who, targets.is_empty()) {
-                    let (code, said) = library::purge(tx, owner, library::Purge { targets })?;
-                    ensure!(
-                        code.is_success(),
-                        "not accepted: a draft changed since Trash was opened. Nothing was deleted"
-                    );
-                    serde_json::from_value(
-                        said["entries"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|d| json!({"id":d["id"],"revision":d["revision"]}))
-                            .collect(),
-                    )?
-                } else {
-                    Vec::new()
-                };
+            let drafts = match who {
+                Some((Principal::Person(owner), _)) => take_drafts(tx, owner, drafts)?,
+                Some(_) => Vec::new(),
+                None => {
+                    let mut gone = Vec::new();
+                    for (owner, drafts) in &swept.drafts {
+                        gone.extend(take_drafts(tx, owner, drafts)?);
+                    }
+                    gone
+                }
+            };
             Self::forget_texts(tx, tables, plan, who.map(|(who, _)| who))?;
             let mut uploads = BTreeSet::new();
             for s in plan.keys() {
@@ -994,9 +1018,13 @@ impl Joined {
                 self.mark(tx, tables, s)?;
                 remove(tx, tables, s)?;
             }
-            if let Some(items) = folders {
-                let (_, operation) = who.context("not accepted: person required")?;
-                folder_erase::erase(tx, &self.offers, operation, items)?;
+            if let Some(items) = folders.or(swept.folders.as_ref()) {
+                let operation = match who {
+                    Some((_, operation)) => operation.to_owned(),
+                    // The next change has another number.
+                    None => format!("time/{}", items.revision),
+                };
+                folder_erase::erase(tx, &self.offers, &operation, items)?;
             }
             settle(tx)?;
             self.drop_uploads(tx, tables, uploads, &all)?;
@@ -1025,6 +1053,9 @@ impl Joined {
         }
         if !done.drafts.is_empty() {
             self.changed("library");
+        }
+        if folders.is_some() || swept.folders.is_some() {
+            self.changed("");
         }
         Ok(Ok(done))
     }
@@ -1230,6 +1261,7 @@ impl Joined {
                     &plan,
                     drafts,
                     q.folders.as_ref(),
+                    &Swept::default(),
                 )? {
                     Ok(done) => self.told(done),
                     Err(kept) => Ok(TrashState {
@@ -1317,16 +1349,18 @@ impl Joined {
             return Ok(vec![]);
         }
         // Before the clocks are read: what comes later waited for nothing yet.
-        let held = self.db.read_with(|tx| lying(tx, 0))?;
+        let (held, beside) = self
+            .db
+            .read_with(|tx| Ok((lying(tx, 0)?, trash_waits::held(tx, &self.offers)?)))?;
         let steady = steady();
         let day = (self.now)();
         let before = {
             let mut looks = self.observed.lock().expect("looks at the Trash");
-            let last = looks.last.replace((steady, day, held));
+            let last = looks.last.replace((steady, day, held, beside));
             let due = std::mem::take(&mut looks.due);
             last.map(|last| (last, due))
         };
-        let Some(((steady_before, day_before, there), before)) = before else {
+        let Some(((steady_before, day_before, there, beside), before)) = before else {
             return Ok(vec![]);
         };
         let passed = steady.saturating_sub(steady_before);
@@ -1344,33 +1378,55 @@ impl Joined {
                     )?;
                 }
             }
-            lying(tx, retention(tx)?.days * DAY_MS)
+            trash_waits::count(tx, &self.offers, &beside, passed.min(STEP_MS))?;
+            let wait = retention(tx)?.days * DAY_MS;
+            Ok((lying(tx, wait)?, trash_waits::due(tx, &self.offers, wait)?))
         })?;
         self.observed.lock().expect("looks at the Trash").due = due.clone();
-        let mut both = due;
-        both.retain(|s, seen| before.get(s) == Some(seen));
+        let (mut both, mut beside) = due;
+        both.retain(|s, seen| before.0.get(s) == Some(seen));
+        beside.retain(|key, mark| before.1.get(key) == Some(mark));
         let mut done: BTreeSet<String> = BTreeSet::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
-        for s in both.keys() {
-            if seen.contains(s) {
+        let mut opened: BTreeSet<String> = BTreeSet::new();
+        // All that are tied together, or none of them.
+        let folders = beside.keys().filter(|key| key.0 == "folder").map(|key| &key.2);
+        let starts = (both.keys().map(|s| (Some(s), None))).chain(folders.map(|f| (None, Some(f))));
+        for (session, folder) in starts {
+            if session.is_some_and(|s| seen.contains(s))
+                || folder.is_some_and(|f| opened.contains(f))
+            {
                 continue;
             }
-            // All that are tied together, or none of them.
-            let circle = self.db.read_with(|tx| circle(tx, s))?;
-            seen.extend(circle.iter().cloned());
-            let plan: Option<Plan> = circle
-                .into_iter()
-                .map(|s| both.get(&s).map(|seen| (s, *seen)))
+            let (unit, swept) = self.db.read_with(|tx| {
+                let unit =
+                    trash_waits::unit(tx, session.map(String::as_str), folder.map(String::as_str))?;
+                let swept = trash_waits::sweep(tx, &unit.folders, &beside)?;
+                Ok((unit, swept))
+            })?;
+            let plan: Option<Plan> = (unit.sessions.iter())
+                .map(|s| both.get(s).map(|seen| (s.clone(), *seen)))
                 .collect();
-            let Some(plan) = plan else { continue };
-            match self.erase_all(None, &plan, &[], None) {
-                Ok(Ok(outcome)) => done.extend(outcome.gone),
-                Ok(Err(_)) => {}
-                Err(error) if error.to_string().starts_with("not accepted: ") => {}
-                Err(error) => return Err(error),
+            seen.extend(unit.sessions);
+            opened.extend(unit.folders);
+            if let (Some(plan), Some(swept)) = (plan, swept) {
+                done.extend(self.expired(&plan, &swept)?);
             }
         }
+        for swept in self.db.read_with(|tx| trash_waits::loose(tx, &beside))? {
+            self.expired(&Plan::new(), &swept)?;
+        }
         Ok(done.into_iter().collect())
+    }
+
+    /// A refusal is asked again at the next look, as it is then.
+    fn expired(&self, plan: &Plan, swept: &Swept) -> Result<Vec<String>> {
+        match self.erase_all(None, plan, &[], None, swept) {
+            Ok(Ok(outcome)) => Ok(outcome.gone),
+            Ok(Err(_)) => Ok(vec![]),
+            Err(error) if error.to_string().starts_with("not accepted: ") => Ok(vec![]),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn is_deleted(db: &Journal, session: &str) -> Result<bool> {
@@ -1462,11 +1518,15 @@ impl Joined {
             .obstacle(tx, s, cursor, &BTreeSet::new())?
             .filter(|o| o.lasting)
             .map(|o| o.reason);
-        let mut least = None;
-        for one in circle(tx, s)? {
-            if let Some(ms) = waited(tx, &one)? {
+        // Its folder goes with all that is in it, so the last of them counts.
+        let unit = trash_waits::unit(tx, Some(s), None)?;
+        let mut least = trash_waits::least(tx, &unit.folders)?;
+        for one in &unit.sessions {
+            if let Some(ms) = waited(tx, one)? {
                 least = Some(least.map_or(ms, |l: u64| l.min(ms)));
             }
+        }
+        for one in circle(tx, s)? {
             if kept.is_none()
                 && exists(
                     tx,
@@ -1518,6 +1578,31 @@ fn keep(kept: &mut Vec<KeptItem>, s: &str, reason: &str) -> Result<()> {
         reason: reason.chars().take(256).collect(),
     });
     Ok(())
+}
+
+/// Checks all of them before the first one goes.
+fn take_drafts(tx: &Transaction<'_>, owner: &str, drafts: &[TrashDraft]) -> Result<Vec<DraftGone>> {
+    let targets = drafts.iter().map(|d| {
+        Ok(library::Target {
+            id: d.id.to_string(),
+            expected_revision: d.revision.try_into()?,
+            expected_trashed_at_ms: d.trashed_ms.try_into()?,
+        })
+    });
+    let targets = targets.collect::<Result<Vec<_>>>()?;
+    if targets.is_empty() {
+        return Ok(vec![]);
+    }
+    let (code, said) = library::purge(tx, owner, library::Purge { targets }, true)?;
+    ensure!(
+        code.is_success(),
+        "not accepted: a draft changed since Trash was opened. Nothing was deleted"
+    );
+    let gone = said["entries"].as_array().into_iter().flatten();
+    Ok(serde_json::from_value(
+        gone.map(|d| json!({"id":d["id"],"revision":d["revision"]}))
+            .collect(),
+    )?)
 }
 
 const STAYS: &str = "not accepted: something in the plan stays in Trash";

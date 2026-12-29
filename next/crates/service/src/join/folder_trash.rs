@@ -135,7 +135,7 @@ pub(super) fn take(
     let dest = parent(tx, &q.id)?;
     let folders:Vec<String>=tx.prepare("WITH RECURSIVE tree(id) AS (SELECT ?1 UNION SELECT f.id FROM tree t JOIN service_folders f ON f.parent=t.id WHERE NOT ?2 AND f.id NOT IN (SELECT folder FROM service_folder_trash)) SELECT id FROM tree")?
         .query_map((&q.id,only),|r|r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    let since = (service.now)();
+    let since = trash_waits::fresh(tx, (service.now)())?;
     if only {
         lift(tx, subject, &q.id, batch, &dest)?;
     }
