@@ -643,19 +643,19 @@ test("Reload after the worker returns targets End again, never Stop or Resume", 
   globalThis.matrixLaunchAsk = async q => { choices.push(q.confirm); return true; };
   try {
     for (const state of ["available","unknown"]) {
-    const attempt = "a".repeat(64);
-    const row = { ...summary, activity:"busy", worker:{state,attempt_id:attempt},
-      issue:{state:"held", input_id:"worker:returned:end:"+SESSION+":1",reason:"Worker returned."} };
-    const ok = (q:Json) => Response.json({tag:"accepted",session:SESSION,operation:q["operation"]});
-    const {it,asked} = service([ok],()=>row);
-    const line = new Matrix(it);
-    await line.connect(()=>undefined,{session_reload:true});
-    const req = new Request("https://example.invalid/api/sessions/"+SESSION+"/reload?confirm_active_turn=true",{method:"POST"});
-    expect((await line.reload(SESSION,"POST",true,req)).status).toBe(202);
-    expect(choices).toEqual(["End again"]);
-    expect(asked).toEqual([expect.objectContaining({tag:"end_worker",attempt_id:attempt})]);
-    line.close();
-    choices.length = 0;
+      const attempt = "a".repeat(64);
+      const row = { ...summary, activity:"busy", worker:{state,attempt_id:attempt},
+        issue:{state:"held", input_id:"worker:returned:end:"+SESSION+":1",reason:"Worker returned."} };
+      const ok = (q:Json) => Response.json({tag:"accepted",session:SESSION,operation:q["operation"]});
+      const {it,asked} = service([ok],()=>row);
+      const line = new Matrix(it);
+      await line.connect(()=>undefined,{session_reload:true});
+      const req = new Request("https://example.invalid/api/sessions/"+SESSION+"/reload?confirm_active_turn=true",{method:"POST"});
+      expect((await line.reload(SESSION,"POST",true,req)).status).toBe(202);
+      expect(choices).toEqual(["End again"]);
+      expect(asked).toEqual([expect.objectContaining({tag:"end_worker",attempt_id:attempt})]);
+      line.close();
+      choices.length = 0;
     }
   } finally {
     globalThis.matrixLaunchAsk = previous;

@@ -393,13 +393,17 @@ async fn answered_end(lost_again: bool) -> Result<()> {
             loop {
                 let page = history(&host, "n-a").await?;
                 if page["summary"]["worker"]["state"] == "unknown" {
-                    assert_eq!(page["summary"]["issue"]["input_id"], "worker:returned:end:n-a:1");
+                    assert_eq!(
+                        page["summary"]["issue"]["input_id"],
+                        "worker:returned:end:n-a:1"
+                    );
                     assert_eq!(page["summary"]["worker"]["attempt_id"], *id);
                     return Ok::<_, anyhow::Error>(());
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        }).await??;
+        })
+        .await??;
     }
     api(
         &host,
@@ -415,16 +419,22 @@ async fn answered_end(lost_again: bool) -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn lost_start_end_queued_offline() -> Result<()> {
-    queued_end(false).await
+    queued_end(false, "n-a").await
 }
 
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn lost_start_end_queued_across_restart() -> Result<()> {
-    queued_end(true).await
+    queued_end(true, "n-a").await
 }
 
-async fn queued_end(restart: bool) -> Result<()> {
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn lost_start_end_frees_only_place() -> Result<()> {
+    queued_end(false, "n-b").await
+}
+
+async fn queued_end(restart: bool, next_session: &str) -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = config(root.path(), None, 1)?;
     let mut host = Process::start(&cfg).await?;
@@ -478,6 +488,14 @@ async fn queued_end(restart: bool) -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })
     .await??;
+    if next_session == "n-b" {
+        let mut other = create(next_session);
+        other["operation"] = json!("other");
+        api(&host, &other).await?;
+        let next = workers::next(&mut ws, "ensure_session").await?;
+        assert_eq!(next["session"]["session_id"], next_session);
+        return host.stop().await;
+    }
     let resume = json!({"tag":"resume","operation":"resume","session":"n-a"});
     slow::ask(&host, &resume).await?;
     let next = workers::next(&mut ws, "ensure_session").await?;
