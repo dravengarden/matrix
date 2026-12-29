@@ -49,6 +49,8 @@ let projectsGate: PromiseWithResolvers<void> | undefined;
 let slow: (() => number) | undefined;
 /** What this service offers. An older one offers nothing of it. */
 let offers = new Set<string>();
+const lostAttempt = "a".repeat(64);
+let recovering: "lost" | "ended" | undefined;
 let installedExtension = false;
 /** Fields of a still newer service, which this page does not know. */
 const later = (): Json => (offers.has("later") ? { later: { tag: "new" } } : {});
@@ -161,6 +163,10 @@ function summary(id: string): Json {
     project: "demo",
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
+    ...(id !== "n-second" ? {} : recovering === "lost" ? {
+      issue: { input_id: "worker:delivery:" + lostAttempt, state: "held", reason: "Prompt delivery unknown. Use Reload to end this worker." },
+      worker: { state: "available", attempt_id: lostAttempt },
+    } : recovering === "ended" ? { again: "offered", worker: {state:"ended",attempt_id:lostAttempt} } : {}),
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
     last: id === failedStart?.id || copies.has(id) ? 3 * prompts.length : 1 + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
@@ -314,7 +320,19 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       running = undefined;
       changed();
       return [200, { tag: "accepted", session: id, operation }];
+    case "end_worker":
+      assert.equal(id, "n-second");
+      assert.equal(recovering, "lost");
+      assert.equal(asked["attempt_id"], lostAttempt);
+      recovering = "ended";
+      changed();
+      return [200, { tag: "accepted", session: id, operation }];
     case "resume":
+      if (recovering === "ended" && id === "n-second") {
+        recovering = undefined;
+        changed();
+        return [200, { tag: "accepted", session: id, operation }];
+      }
       if (failedStart?.start["tag"] !== "refused")
         return [409, { tag: "error", field: "operation", rule: "not accepted: session is not stopped", value: "" }];
       failedStart = undefined;
@@ -569,6 +587,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       ...(offers.has("session_tools") ? {session_tiers:offers.has("session_tiers"),session_memory:offers.has("session_memory"),session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0,memory_tools:offers.has("session_memory")}]}} : {}),
+      ...(offers.has("session_reload") ? { session_reload: true } : {}),
       ...(offers.has("automatic_updates") ? {automatic_updates:true,session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_login") ? { session_login:true } : {}),
@@ -1955,6 +1974,35 @@ const cases: Readonly<
       }));
     },
   ])),
+  async deliveryRecovery(context, url, phone) {
+    recovering = "lost";
+    try {
+      const page = await openWorkSession(context, url, ["session_reload"]);
+      const warning = (text: string) => page.locator(`[aria-label*="${text}"],[title*="${text}"]`)
+        .or(page.getByText(text)).filter({visible:true}).first();
+      const click = async () => {
+        if (phone) {
+          await settings(page, phone);
+          await page.getByRole("button", { name: "Expand session actions", exact: true }).click();
+          await page.getByRole("button", { name: "reload session from session settings" }).click();
+        } else {
+          await page.locator("[data-dock-action=reload] button, [data-desktop-topbar-action=reload]").filter({visible:true}).first().click();
+        }
+        await page.getByRole("dialog").filter({hasText:"Reload this session?"}).last()
+          .getByRole("button", {name:/^Reload/}).click();
+      };
+      await warning("Prompt delivery unknown").waitFor();
+      await click();
+      await until("worker ended", () => recovering === "ended");
+      await page.reload();
+      await warning("Reload to resume").waitFor();
+      await click();
+      await until("worker resumed", () => !recovering);
+      assert.deepEqual(commands.map(c => c["tag"]).filter(t => ["end_worker","resume","prompt","hibernate"].includes(String(t))), ["end_worker","resume"]);
+    } finally {
+      recovering = undefined;
+    }
+  },
   async automaticUpdates(context,url,phone){
     const page=await opened(context,url,phone,["automatic_updates"]);
     if(phone){

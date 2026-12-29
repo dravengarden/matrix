@@ -6,7 +6,7 @@ import { ReviewState } from "./reviewState.ts";
 import { branches } from "./branches.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
-import { reload } from "./reload.ts";
+import { deliveryAttempt, endDelivery, reload } from "./reload.ts";
 import { Actions, status, type Outcome } from "./actions.ts";
 import { answerCalls } from "./called.ts";
 import { Checkout } from "./checkout.ts";
@@ -453,7 +453,7 @@ export class Matrix {
         : approvals + questions === 0
           ? {}
           : { attention: { approvals, questions } }),
-      ...(summary.again === "offered" && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
+      ...((summary.again === "offered" || deliveryAttempt(summary)) && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
       ...(reasons.size === 0 ? {} : { resource_wait: [...reasons].join("\n") }),
       ...(usage === undefined
         ? {}
@@ -1428,6 +1428,9 @@ export class Matrix {
       if (row.trashed_ms !== undefined || row.holds?.length || row.again === "held" ||
           row.again === "going" || row.start.tag === "unknown")
         return new Response("Check the session and account before retrying.", { status: 409 });
+      const attempt = deliveryAttempt(row);
+      if (attempt) return endDelivery(this.#service, session, attempt, () => this.#history(session))
+        .catch(() => new Response("Cannot confirm worker state.", { status: 503 }));
       if (row.start.tag === "refused" || row.again === "offered") {
         const result = await this.manage(session, { kind: "resume" });
         return result.state === "done" ? new Response(null, { status: 202 })

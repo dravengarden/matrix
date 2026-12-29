@@ -467,3 +467,30 @@ test("the old Trash action requests an atomic family move only when offered", as
   expect(asked[1]).not.toHaveProperty("children");
   expect(offered({ trash: true, trash_children: true }, false)).not.toHaveProperty("trash_children");
 });
+
+test("Reload ends only the unresolved attempt shown, and a later Reload resumes", async () => {
+  const attempt = "a".repeat(64);
+  let row: Json = { ...summary, issue: {state:"held", input_id:"worker:delivery:"+attempt,reason:"Prompt delivery unknown. Reload."},
+    worker:{state:"available",attempt_id:attempt} };
+  const ok = (q:Json) => Response.json({tag:"accepted",session:SESSION,operation:q["operation"]});
+  const {it,asked} = service([ok,ok],()=>row);
+  const line=new Matrix(it);
+  await line.connect(()=>undefined,{session_reload:true});
+  expect((await line.reload(SESSION,"POST",false)).status).toBe(202);
+  expect(asked[0]).toMatchObject({tag:"end_worker",session:SESSION,attempt_id:attempt});
+  row={...summary,again:"offered",worker:{state:"ended",attempt_id:attempt}};
+  await line.connect(()=>undefined,{session_reload:true});
+  expect((await line.reload(SESSION,"POST",false)).status).toBe(202);
+  expect(asked.map(q=>q["tag"])).toEqual(["end_worker","resume"]);
+});
+
+test("a delayed Reload cannot end a different attempt", async () => {
+  const attempt="b".repeat(64);
+  let current=attempt;
+  const {it,asked}=service([stored],()=>({...summary,issue:{state:"held",input_id:"worker:delivery:"+current,reason:"Reload."},worker:{state:"available",attempt_id:current}}));
+  const line=new Matrix(it);
+  await line.connect(()=>undefined,{session_reload:true});
+  current="c".repeat(64);
+  expect((await line.reload(SESSION,"POST",false)).status).toBe(409);
+  expect(asked).toHaveLength(0);
+});
