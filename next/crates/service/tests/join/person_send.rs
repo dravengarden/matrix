@@ -588,7 +588,27 @@ async fn unclear_work_is_never_given_back() -> Result<()> {
         })
     };
     exited(&lab)?;
-    assert!(lab.s.unproven_work()?);
+    // Simulate an exit snapshot arriving before the turn is settled.
+    // Isolate the Pack check from the independent live-worker check below.
+    lab.db.write_with(|tx| {
+        let bytes: Vec<u8> = tx.query_row(
+            "SELECT body FROM link_views WHERE session=?",
+            [SESSION],
+            |r| r.get(0),
+        )?;
+        let mut view: machine_link::View = serde_json::from_slice(&bytes)?;
+        assert!(!view.exited);
+        view.exited = true;
+        tx.execute(
+            "UPDATE link_views SET body=? WHERE session=?",
+            (serde_json::to_vec(&view)?, SESSION),
+        )?;
+        Ok(())
+    })?;
+    assert!(
+        lab.s.unproven_work()?,
+        "a worker exit cannot settle its turn"
+    );
     let lab = Lab::new().await?;
     drop(first);
     let first = lab.running().await?;
