@@ -6,6 +6,7 @@ import { record } from "../crates/service/contract.generated.ts";
 import { searchAll, wanted } from "../install/find-guard.ts";
 import { Following } from "./following.ts";
 import { Matrix, Pages } from "./line.ts";
+import { Presses } from "./pressed.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
@@ -32,6 +33,7 @@ class Far {
   sessions = 3;
   asked: Ask[] = [];
   items: Json[] = [];
+  mark: string | undefined;
   readonly #open: (() => void)[] = [];
   #stream: ReadableStreamDefaultController<Uint8Array> | undefined;
   readonly call = async (path: string, init: RequestInit): Promise<Response> => {
@@ -76,6 +78,7 @@ class Far {
     const next = after + items.length;
     return {
       tag: "record", summary: row(session, this.length), items,
+      ...(this.mark === undefined ? {} : { pause_mark: this.mark }),
       ...(next < this.items.length ? { next: { position: next } } : {}),
     };
   }
@@ -206,6 +209,32 @@ test("an answer that grows and a message that was taken ask nothing", async () =
   expect(kinds(far)).toContain("transcript");
   const all = messages.flatMap((message) => record(message["envelope"]) ? [message["envelope"]["seq"]] : []);
   expect(all).toEqual(Array.from({ length: 20 }, (_, i) => 51 + i));
+  line.close();
+});
+
+test("an answer read ahead is a Stop nobody saw until the page takes it", async () => {
+  const far = new Far();
+  far.length = 10;
+  far.mark = "a".repeat(64);
+  const presses = new Presses(() => undefined, () => undefined);
+  const line = new Matrix(new Service(far.call), undefined, undefined, undefined, undefined, undefined, presses);
+  line.looking = () => session;
+  line.grows = true;
+  const known = () => presses.press(session).pause_mark;
+  const nothing = known();
+  line.earlyConversation(session);
+  await far.trips(new Promise((resolve) => setTimeout(resolve, 5)));
+  expect(kinds(far)).toContain("commands history");
+  expect(known()).toBe(nothing);
+  await far.trips(line.connect(() => undefined));
+  expect(known()).toBe(nothing);
+  await far.trips(line.bootstrap(session));
+  expect(known()).toBe("a".repeat(64));
+  // The stream hands over the state of the messages, and with it the Stop.
+  far.mark = "b".repeat(64);
+  far.grow({ page: far.page(1, 0), record: far.history() });
+  await far.trips(new Promise((resolve) => setTimeout(resolve, 5)));
+  expect(known()).toBe("b".repeat(64));
   line.close();
 });
 
