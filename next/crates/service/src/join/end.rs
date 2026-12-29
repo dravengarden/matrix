@@ -448,8 +448,8 @@ impl Joined {
     pub(super) fn continue_ends(&self, pending: &mut Vec<String>) -> Result<()> {
         let controls = self.db.read_with(|tx| {
             let mut stmt = tx.prepare(
-                "SELECT e.session,e.epoch,e.effect,e.worker FROM service_ends e
-                JOIN service_runs r USING(session,epoch) JOIN attempts a ON a.attempt_id=e.effect
+                "SELECT e.session,e.epoch,e.effect,e.worker FROM service_runs r
+                CROSS JOIN service_ends e USING(session,epoch) CROSS JOIN attempts a ON a.attempt_id=e.effect
                 WHERE r.exited=0 AND e.effect GLOB 'cancel:*' AND a.scope=?
                 AND NOT EXISTS (SELECT 1 FROM link_targets WHERE id=e.effect AND action=?)",
             )?;
