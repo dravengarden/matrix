@@ -79,9 +79,9 @@ let warned: { readonly link: Element; readonly until: number } | undefined;
 /** The real target on hover, also in the installed page without a status bar. */
 export function linkTarget(event: Event): void {
   const link = event.target instanceof Element
-    ? event.target.closest<HTMLAnchorElement>("[data-transcript-session^='n-'] [data-md-root] a[target='_blank']") : null;
+    ? event.target.closest("[data-transcript-session^='n-'] [data-md-root] a[target='_blank']") : null;
   const href = link?.getAttribute("href");
-  if (link && href && /^(?:https?|mailto|tel):/i.test(href)) link.title = href;
+  if (link && href && /^(?:https?|mailto|tel):/i.test(href)) link.setAttribute("title", href);
 }
 
 // Only links in transcript Markdown belong to this adapter. Leave file
