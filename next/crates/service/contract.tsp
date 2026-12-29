@@ -37,7 +37,9 @@ enum LeaseAction { acquire, renew, release }
 model QueueLease { session: Id; editing: Editing; owner: Id; action: LeaseAction; }
 model QueueView { prompts: StoppedQueue; editing?: Editing; }
 model QueueChoice { action: QueueAction; prompts: StoppedQueue; }
-model Prompt { tag: PromptTag; operation: Id; session: Id; text: PromptText; content?: Attachments; after_stop?: QueueChoice; front?: CallFlag; wrap?: DeliveryTarget; draft?: DraftMark; }
+// `held` stores a text only into a paused queue. `pause_mark` is the last hold
+// its author saw: any later Pause or Stop still in effect wins, the text waits.
+model Prompt { tag: PromptTag; operation: Id; session: Id; text: PromptText; content?: Attachments; after_stop?: QueueChoice; front?: CallFlag; wrap?: DeliveryTarget; draft?: DraftMark; held?: CallFlag; pause_mark?: UploadDigest; }
 alias WithdrawTag = "withdraw";
 model Withdraw { tag: WithdrawTag; operation: Id; session: Id; prompt: Id; to_draft?: CallFlag; }
 alias ReplaceTag = "replace";

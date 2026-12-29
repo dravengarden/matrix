@@ -1,4 +1,5 @@
 import { follows } from "./holds.ts";
+import { Presses } from "./pressed.ts";
 import { questionPages, type PageRequest } from "./pages.ts";
 import { ANSWER_LIMIT, decisionId } from "./questions.ts";
 import { fileLink } from "./fileLinks.ts";
@@ -82,6 +83,8 @@ interface Known {
   control: Promise<void>;
   hold: number;
   resumed?: { mark:string; hold:number };
+  /** Until when a text belongs to the pause just asked for: "Send & pause". */
+  pausing?: number;
   savedEdits: Set<string>;
   notices: Map<string, T_Entry>;
   memoryNotice?: string;
@@ -266,6 +269,9 @@ export class Matrix {
   readonly sendingMs: number;
   readonly busyMs: number;
   readonly review: ReviewState;
+  readonly #presses: Presses;
+  readonly #past: (session: string) => string;
+  #since = Infinity;
 
   constructor(
     service: Service,
@@ -274,7 +280,10 @@ export class Matrix {
     busyMs = 300,
     review: ReviewState = new ReviewState(),
     sendingMs = 10_000,
+    presses: Presses = new Presses(() => undefined),
   ) {
+    this.#presses = presses;
+    this.#past = presses.past();
     this.settleMs = settleMs;
     // A lookup tick is not a deadline for worker evidence.
     this.sendingMs = sendingMs;
@@ -285,6 +294,10 @@ export class Matrix {
       () => this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage),
     );
     this.#service = service;
+    service.onHold = (session, mark) => {
+      presses.own++;
+      presses.see(session, mark);
+    };
     // The watch can be waiting behind this session's serial read. Real
     // incoming bytes also prove liveness, without another network request.
     let heard = performance.now();
@@ -398,6 +411,7 @@ export class Matrix {
         const known = this.#known(session);
         this.#observeDispatch(known, complete);
         known.record = complete;
+        this.#presses.see(session, complete.pause_mark);
         for (const item of items)
           if (item.origin !== undefined) known.notices.set(item.prompt, item);
         return complete;
@@ -684,6 +698,7 @@ export class Matrix {
     // First, so that the list does not count them as a failed read.
     for (const { session } of lost) send({ type: "session_removed", session_id: session });
     this.#trash.learn(rows);
+    this.#since = Date.now();
     send({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
     this.#contexts(rows, send);
     send({ type: "sync_patch", state: "title", version: 1, value: {}, confirmed: [], resync: true });
@@ -1560,14 +1575,29 @@ export class Matrix {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
     const known = this.#known(session);
     if (edit.kind === "pause") {
-      if (!edit.paused) return this.#resumeQueue(session);
+      if (!edit.paused) {
+        delete known.pausing;
+        return this.#resumeQueue(session);
+      }
       known.hold++;
+      known.pausing = Infinity;
     }
     if ((edit.kind === "send_draft" || edit.kind === "send_now") && this.canSubmit?.(session) === false)
       return { state: "refused", reason: WRONG_TARGET };
+    const before = known.record?.pause_mark;
     const run = () => editQueue(this.#service, session, known.record, edit, known.drafts.items);
     const result = await (edit.kind === "pause" && !known.record?.pause_mark ? this.#control(known, run) : run());
+    if (edit.kind === "pause") {
+      known.pausing = result.state === "refused" ? 0 : Date.now() + 5000;
+      // "Send & pause" waits ten seconds for this mark, then keeps the text.
+      // The answer proves the pause at that time. A slow read of the session
+      // must not cost the text, but a read which already came knows better.
+      const row = this.#actions.row(session);
+      if (result.state === "done" && row && before && known.record?.pause_mark === before)
+        this.#send?.({ type: "session_updated", session: this.#meta({ ...row, paused: true }) });
+    }
     await this.changed(session).catch(() => undefined);
+    if (edit.kind === "pause" && known.pausing) known.pausing = Date.now() + 5000;
     return result;
   }
   /** Reads the session again whatever the answer was: it shows what is true. */
@@ -1849,6 +1879,7 @@ export class Matrix {
     const storage = this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
     const known = this.#known(session);
     const { record, drafts: shown } = known;
+    const order = message["type"] === "activate_draft" ? this.#ordered(session, operation) : undefined;
     // Skill expansion sends edit and activate back to back. Only the exact
     // revision saved by that edit may replace the one the person saw.
     const id = message["id"];
@@ -1883,7 +1914,7 @@ export class Matrix {
           storage?.setItem(key, "1");
           this.#posted.add(key);
         }
-      });
+      }, order?.());
       if (edit.kind === "replace" && result.state === "unclear") {
         // A matching row alone could be another device's edit. Ask only
         // for this operation's receipt, never repeat the replacement.
@@ -1942,12 +1973,34 @@ export class Matrix {
   steerOnly?: (session: string, operation: string, text: unknown) => boolean;
   canSubmit?: (session: string, operation?: string) => boolean;
 
+  // What the service must know of the press behind this text, as a question
+  // to ask when it leaves. The page sends what it kept as soon as a new line
+  // shows the list. Uploads and earlier messages can hold a text back too.
+  #ordered(session: string, operation: string): () => { fields: Json; seen?: string } {
+    const known = this.#known(session);
+    const { hold } = known;
+    const answered = this.#presses.own;
+    const held = (known.pausing ?? 0) > Date.now();
+    if (!held && Date.now() - this.#since < 15_000 && !this.#presses.wasLive(session))
+      this.#presses.keep(session, operation, this.#past(session));
+    const seen = this.#presses.seen(session);
+    return () => {
+      // An older service keeps no order.
+      if (known.record && known.record.pause_mark === undefined) return { fields: {} };
+      if (held) return { fields: { held: true } };
+      const other = this.#presses.seen(session) !== seen && this.#presses.own === answered;
+      const mark = this.#presses.of(session, operation) ?? (known.hold !== hold || other ? seen : undefined);
+      return mark === undefined ? { fields: {}, seen } : { fields: { pause_mark: mark } };
+    };
+  }
+
   // The page replays a durable outbox in a burst. Keep prompt order separate
   // from the snapshot cursor: confirmation itself needs that cursor, and a
   // busy writer must not delay Stop or a different session.
   async #enqueue(session: string, message: Json, confirmedReview?: () => void): Promise<void> {
     const operation = message["cmid"];
     if (typeof operation !== "string") return this.#error(session, "Missing message ID.");
+    const order = this.#ordered(session, operation);
     const batch = this.#submissions.get(session) ?? {tail: Promise.resolve(true), operations: new Set<string>()};
     if (batch.operations.has(operation)) return;
     batch.operations.add(operation);
@@ -1971,7 +2024,7 @@ export class Matrix {
     const previous = batch.tail;
     const next = previous.then(ready => {
       if (!current()) return;
-      return this.#submit(session, message, operation, reject, current, ready, confirmedReview);
+      return this.#submit(session, message, operation, reject, current, ready, confirmedReview, order);
     });
     // A receipt for a later prompt cannot clear an earlier gap. Only writes
     // wait for acceptance. A slow or failed history refresh never blocks them.
@@ -1990,6 +2043,7 @@ export class Matrix {
   async #submit(
     session: string, message: Json, operation: string,
     refuse: (reason: string) => void, current: () => boolean, ready: boolean, confirmedReview?: () => void,
+    order: () => { fields: Json; seen?: string } = () => ({ fields: {} }),
   ): Promise<(() => Promise<void>) | void> {
     const content = message["content"];
     const front = message["front"] === true;
@@ -2113,6 +2167,7 @@ export class Matrix {
       this.#pending.delete(key);
     };
     if (!already) markPosted();
+    const { fields, seen } = order();
     const prompt = {
       tag: "prompt",
       operation,
@@ -2121,9 +2176,10 @@ export class Matrix {
       ...(refs.length > 0 ? { content: refs } : {}),
       ...(front ? { front } : {}),
       ...(wrap ? { wrap } : {}),
+      ...fields,
     };
     const request = already ? { tag: "lookup", operation, session } : prompt;
-    let answer = await this.#service.command(request);
+    let answer = await this.#service.command(request, already ? undefined : seen);
     // The service stored nothing and names the way: the same operation again.
     // A worker that just started reports for a moment.
     for (let i = 0; !this.ledger?.() && current() && !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
@@ -2134,7 +2190,7 @@ export class Matrix {
       if (!current() || sent()) return;
       if (this.canSubmit?.(session, operation) === false) return refuse(WRONG_TARGET);
       markPosted();
-      answer = await this.#service.command(request);
+      answer = await this.#service.command(request, already ? undefined : seen);
     }
     if (!already && answer.tag === "signed_out") {
       release();

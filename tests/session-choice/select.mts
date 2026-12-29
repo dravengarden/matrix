@@ -334,8 +334,16 @@ function page(id: string): Json {
     return { tag: "record", summary: summary(id), items, queue: { prompts: ["q-one"] },
       ...(offers.has("pauseMark") ? {pause_mark: mark.repeat(64)} : {}) };
   }
-  return { tag: "record", summary: summary(id), items, queue: { prompts: [] } };
+  for (const { operation, text } of keptBack.get(id) ?? [])
+    items.push({ prompt: operation, text, state: { tag: "waiting", reason: { tag: "unavailable", reason: "the queue is paused" } } });
+  const waits = keptBack.get(id)?.map(row => row.operation) ?? [];
+  return { tag: "record", summary: { ...summary(id), queued: waits.length }, items, queue: { prompts: waits },
+    ...(offers.has("holdMarks") ? { pause_mark: (offers.has("laterStop") ? "b" : "a").repeat(64) } : {}) };
 }
+/** What waits behind a Pause or Stop, with the service's rule for it. */
+const keptBack = new Map<string, { operation: string; text: string }[]>();
+/** The answer to a stored Pause waits for this. */
+let pauseAnswer: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 /** Every history read after a pause waits for this. */
 let pauseRead: Promise<void> | undefined;
 let forkList: ReturnType<typeof Promise.withResolvers<void>> | undefined;
@@ -404,6 +412,10 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       if (offers.has("slowPause")) {
         await pause(1500);
         offers.add("paused:" + id);
+        if (pauseAnswer) {
+          await pauseAnswer.promise;
+          return [200, { tag: "stored", session: id, operation }];
+        }
         pauseRead = pause(12_000);
         changed();
         return [200, { tag: "stored", session: id, operation }];
@@ -508,6 +520,15 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
           mark["revision"] !== 1 || asked["text"] !== rows.get("d-recovered"))
           return [409, { tag: "error", field: "draft", rule: "draft changed", value: "" }];
         rows.delete("d-recovered");
+      }
+      if (asked["held"] === true && !offers.has("paused:" + id))
+        return [409, { tag: "error", field: "operation", value: "",
+          rule: "not accepted: The queue was resumed. Nothing was sent. Check the queue before sending." }];
+      if (offers.has("laterStop") && asked["pause_mark"] !== undefined && asked["pause_mark"] !== "b".repeat(64)) {
+        offers.add("paused:" + id);
+        keptBack.set(id, [...(keptBack.get(id) ?? []), { operation, text: String(asked["text"]) }]);
+        changed();
+        return [200, { tag: "accepted", session: id, operation }];
       }
       prompts.push({ operation, text: String(asked["text"]) });
       changed();
@@ -1543,8 +1564,8 @@ async function commandOutcome(
   if (results) await page.screenshot({path: join(results, fault + (phone ? "-phone" : "-desktop") + ".png")});
 }
 
-async function lateOffline(context: BrowserContext, url: string, phone: boolean, how: "open" | "reload" | "turn"): Promise<void> {
-  const page = await opened(context, url, phone, how === "turn" ? ["liveTurn"] : []);
+async function lateOffline(context: BrowserContext, url: string, phone: boolean, how: "open" | "reload" | "turn", stop = false): Promise<void> {
+  const page = await opened(context, url, phone, ["holdMarks", ...(how === "turn" ? ["liveTurn"] : [])]);
   const id = "n-second";
   if (how === "turn") running = id;
   await page.goto(url + "?session=" + id);
@@ -1591,6 +1612,8 @@ async function lateOffline(context: BrowserContext, url: string, phone: boolean,
     await write("third after reload", !phone);
   }
   assert.deepEqual(prompts(), []);
+  // Meanwhile another device stops this session.
+  if (stop) offers.add("laterStop");
   unreachable = false;
   await context.setOffline(false);
   await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
@@ -1598,6 +1621,17 @@ async function lateOffline(context: BrowserContext, url: string, phone: boolean,
   await pause(2000);
   assert.deepEqual(prompts().map(row => [row["session"], row["text"]]), texts.map(text => [id, text]));
   assert.equal(new Set(prompts().map(row => row["operation"])).size, texts.length);
+  assert.deepEqual(new Set(prompts().map(row => row["pause_mark"])), new Set(["a".repeat(64)]));
+  if (!stop) return;
+  assert.deepEqual(sessions.get(id)?.map(row => row.text), []);
+  assert.deepEqual(keptBack.get(id)?.map(row => row.text), texts);
+  const resume = page.getByRole("button", { name: /^Resume( drain)?$/ }).filter({ visible: true }).first();
+  if (!phone && !await resume.isVisible()) {
+    const queue = page.getByRole("button", { name: /^Queue · automatic drain paused/ }).first();
+    await queue.waitFor({ timeout: 5000 });
+    if (await queue.getAttribute("aria-expanded") !== "true") await queue.click();
+  }
+  await resume.waitFor({ timeout: 5000 });
 }
 
 async function refusedSteer(context: BrowserContext, url: string, phone: boolean, how: "click" | "key" | "silent") {
@@ -3478,7 +3512,7 @@ const cases: Readonly<
   // takes longer to read the session than the page waits for the pause.
   async sendPause(context, url, phone) {
     pauseRead = undefined;
-    const page = await opened(context, url, phone, ["liveTurn", "slowPause"]);
+    const page = await opened(context, url, phone, ["liveTurn", "slowPause", "holdMarks"]);
     const id = "n-second";
     running = id;
     await page.goto(url + "?session=" + id);
@@ -3501,7 +3535,42 @@ const cases: Readonly<
     await until("composer cleared", async () => !(await read(page, phone))?.includes("hold this"), 5000);
     assert.deepEqual(commands.map(row => row["tag"]).filter(tag => tag === "pause" || tag === "prompt"), ["pause", "prompt"]);
     assert.equal(prompts()[0]?.["text"], "hold this");
+    assert.equal(prompts()[0]?.["held"], true);
     pauseRead = undefined;
+  },
+  // The Pause is stored, but its answer is slow. Another device resumes and
+  // this page reads that first. The text stays here and never runs.
+  async pauseOvertaken(context, url, phone) {
+    const page = await opened(context, url, phone, ["liveTurn", "slowPause", "holdMarks"]);
+    const id = "n-second";
+    running = id;
+    pauseAnswer = Promise.withResolvers<void>();
+    await page.goto(url + "?session=" + id);
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    commands = [];
+    await type(page, phone, "hold this");
+    const choice = page.locator("[data-delivery-command=pause]").filter({ visible: true }).first();
+    if (phone) {
+      await page.getByRole("button", { name: /^(send|choose delivery|enqueue message)$/i }).first().tap();
+      await choice.waitFor();
+      await pause(900);
+      await choice.tap();
+    } else {
+      await shortcut(page, "Enter");
+      await settledControl(choice);
+      await choice.click();
+    }
+    await until("paused", () => offers.has("paused:" + id));
+    offers.delete("paused:" + id);
+    offers.add("laterStop");
+    const reads = commands.length;
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    await until("newer read", () => commands.slice(reads).some(q => q["tag"] === "history"));
+    await pause(500);
+    pauseAnswer.resolve();
+    await pause(11_000);
+    assert.equal(sessions.get(id)?.some(row => row.text === "hold this"), false);
+    assert((await read(page, phone))?.includes("hold this"), "the text left the editor");
   },
   // A restored conversation asks for what stands above it at once.
   async earlierAtOnce(context, url, phone) {
@@ -3776,6 +3845,8 @@ const cases: Readonly<
   // written, also in a page that was opened again without a network.
   offlineLate: (context, url, phone) => lateOffline(context, url, phone, "open"),
   offlineLateReload: (context, url, phone) => lateOffline(context, url, phone, "reload"),
+  offlineLateStop: (context, url, phone) => lateOffline(context, url, phone, "open", true),
+  offlineLateStopReload: (context, url, phone) => lateOffline(context, url, phone, "reload", true),
   offlineLateTurn: (context, url, phone) => lateOffline(context, url, phone, "turn"),
   async offlineRefusal(context, url, phone) {
     const page = await opened(context, url, phone);
@@ -6346,6 +6417,8 @@ async function opened(
 /** What the service holds when a case begins. */
 function start(offered: readonly string[]): void {
   unsent.clear();
+  keptBack.clear();
+  pauseAnswer = undefined;
   moved.clear();
   // A completed call gets a named chip for ten minutes. A long suite
   // must start this fixture clock per case, not at process launch.

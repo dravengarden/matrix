@@ -88,7 +88,8 @@ export function matchesPrompt(text: string, stored: string): boolean {
   return stored === `Use Matrix MCP skill "${id}" (call matrix_read({code:'return await matrix.skills.load("${id}")'}) once and follow its instructions; my explicit requirements below always override defaults).${request ? `\n\n${request}` : ""}`;
 }
 
-export async function capture(dataset: string, session: string, text: string, current: () => boolean, ledger?: string): Promise<void> {
+export async function capture(dataset: string, session: string, text: string, current: () => boolean, ledger?: string,
+  found?: (operation: string) => void): Promise<void> {
   const db = connection ?? await open();
   const scope = "cowboy:dataset:" + dataset + ":session:" + session + ":queue";
   const before = await read(db, scope);
@@ -99,6 +100,7 @@ export async function capture(dataset: string, session: string, text: string, cu
     if (added.length === 1) {
       const op = added[0]?.[0];
       if (!op) return;
+      found?.(op);
       const posted = submitKey(session, op);
       if (ledger && !localStorage.getItem(posted)) localStorage.setItem(posted,"waiting:"+ledger);
       const id = JSON.stringify([dataset, session, op]);

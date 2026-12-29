@@ -169,6 +169,8 @@ impl Joined {
         );
         let req = Request::Prompt(Prompt {
             wrap: None,
+            held: None,
+            pause_mark: None,
             content: None,
             tag: PromptTag::Prompt,
             operation: format!("notice:{}", n.id),

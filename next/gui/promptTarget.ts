@@ -4,6 +4,7 @@
 import { array, record } from "../crates/service/contract.generated.ts";
 import { authored, capture, forgetTargets, matchesPrompt, watchOutbox } from "./outboxTarget.ts";
 import { guardSend, screen, watchPrompt } from "../install/prompt-guard.ts";
+import type { Presses } from "./pressed.ts";
 import type { Json } from "./wire.ts";
 
 const TAB = "matrix:tab-session";
@@ -32,7 +33,12 @@ export class PromptTarget {
   #shelf: { readonly dataset: string; readonly rows: ReadonlySet<string> } | undefined;
   readonly #dataset: () => unknown;
   readonly #ledger: () => string | undefined;
-  constructor(dataset: () => unknown, ledger: () => string | undefined = () => undefined) { this.#dataset = dataset; this.#ledger = ledger; }
+  readonly #presses: Presses | undefined;
+  constructor(dataset: () => unknown, ledger: () => string | undefined = () => undefined, presses?: Presses) {
+    this.#dataset = dataset;
+    this.#ledger = ledger;
+    this.#presses = presses;
+  }
 
   start(refused: () => void): void {
     const url = new URL(location.href);
@@ -65,8 +71,12 @@ export class PromptTarget {
       this.#steer = steer ? { id, text } : undefined;
       if (steer || text === undefined) return;
       const dataset = this.#owner();
-      if (typeof dataset === "string" && (!this.#received || !navigator.onLine))
-        void capture(dataset, id, text, () => this.#owner() === dataset, this.#ledger()).catch(() => undefined);
+      if (this.#received && navigator.onLine) this.#presses?.live(id);
+      else if (typeof dataset === "string") {
+        const mark = this.#presses?.seen(id);
+        void capture(dataset, id, text, () => this.#owner() === dataset, this.#ledger(),
+          op => { if (mark) this.#presses?.keep(id, op, mark); }).catch(() => undefined);
+      }
     }, () => this.#received && navigator.onLine);
     this.#schedule();
   }
@@ -82,6 +92,7 @@ export class PromptTarget {
       this.#listed.clear();
       this.#steer = undefined;
       forgetTargets();
+      this.#presses?.forget();
     }
     this.#received = false;
     this.#picks = 0;

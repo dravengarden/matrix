@@ -206,6 +206,8 @@ export class Service {
       answer.response.operation === operation && answer.response.record.summary.session === session;
   }
 
+  /** The answer to a Pause or Stop of this page names it. */
+  onHold?: (session: string, mark: string) => void;
   readonly #holds = new Map<string, Promise<Hold | undefined>>();
   held(session: string): Promise<Hold | undefined> | undefined { return this.#holds.get(session); }
 
@@ -218,7 +220,7 @@ export class Service {
         ? await this.#readBody("/v1/commands", request) : undefined;
       const init:Observed = post(request);
       const hold = (request.tag==="pause" && request.paused) || (request.tag==="stop" && !request.turn_only);
-      if (hold && seen) init.observedHold = seen;
+      if (seen) init.observedHold = seen;
       const sending = measured?.reply ?? this.#call("/v1/commands", init);
       if (hold && seen) {
         const previous = this.#holds.get(request.session);
@@ -229,6 +231,8 @@ export class Service {
         },()=>previous));
       }
       const reply = await sending;
+      const held = reply.ok ? reply.headers.get("matrix-pause-mark") : null;
+      if (held && (request.tag === "pause" || request.tag === "stop")) this.onHold?.(request.session, held);
       if (reply.status === 401) return { tag: "signed_out" };
       const rawReply = strictJson(measured?.text ?? await reply.text(), 8_388_608, 64);
       const body = fromService(() => decodeResponse(rawReply));

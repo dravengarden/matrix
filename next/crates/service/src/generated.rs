@@ -9022,6 +9022,10 @@ pub struct Prompt {
     pub wrap: Option<DeliveryTarget>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft: Option<DraftMark>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pause_mark: Option<UploadDigest>,
 }
 impl<'de> serde::Deserialize<'de> for Prompt {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -9042,6 +9046,10 @@ impl<'de> serde::Deserialize<'de> for Prompt {
             wrap: Option<DeliveryTarget>,
             #[serde(default, deserialize_with = "present")]
             draft: Option<DraftMark>,
+            #[serde(default, deserialize_with = "present")]
+            held: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            pause_mark: Option<UploadDigest>,
         }
         let wire: Wire = object(d)?;
 
@@ -9086,6 +9094,20 @@ impl<'de> serde::Deserialize<'de> for Prompt {
             }
         }
 
+        for value in wire.pause_mark.as_slice() {
+            if value.len() > 64
+                || !value.starts_with(|c: char| "0123456789abcdef".contains(c))
+                || !value
+                    .chars()
+                    .skip(1)
+                    .all(|c| "0123456789abcdef".contains(c))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Prompt.pause_mark: expected UploadDigest token up to 64, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             tag: wire.tag,
             operation: wire.operation,
@@ -9096,6 +9118,8 @@ impl<'de> serde::Deserialize<'de> for Prompt {
             front: wire.front,
             wrap: wire.wrap,
             draft: wire.draft,
+            held: wire.held,
+            pause_mark: wire.pause_mark,
         })
     }
 }

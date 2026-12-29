@@ -143,6 +143,8 @@ impl From<Action> for Request {
                 after_stop: None,
                 front: None,
                 wrap: None,
+                held: None,
+                pause_mark: None,
                 draft: None,
                 operation,
                 session,

@@ -65,6 +65,15 @@ function bind(row:Entry,hold:Hold) {
   if (hold.stop) { q["tag"]="resume"; delete q["paused"]; }
   row.body=JSON.stringify({...q,pause_mark:hold.mark});
 }
+/** A text which can still name the last hold its author saw. */
+function prompting(row:Entry) {
+  return !row.check && !!row.observedHold && command(row.path) && message(row.body)["tag"]==="prompt";
+}
+function observe(row:Entry,hold:Hold) {
+  row.observedHold=hold.mark;
+  const q=message(row.body);
+  if (q["pause_mark"]) row.body=JSON.stringify({...q,pause_mark:hold.mark});
+}
 function group({ path, method, body, headers }: Write, legacy=false): string | undefined {
   const q = message(body);
   const tag = q["tag"];
@@ -273,7 +282,8 @@ export class Delivery {
       }
       if (!this.#active() || this.#changed) throw new Error("Check sign-in first.");
       const lane = JSON.stringify([this.owner,this.mark,q["session"]]);
-      const body = JSON.stringify({...q,operation:"p-"+crypto.randomUUID()});
+      // A new press. What its author saw belongs to the service before.
+      const body = JSON.stringify({...q,operation:"p-"+crypto.randomUUID(),pause_mark:undefined,held:undefined});
       const {id,owner,method,path,headers}=row;
       await this.#journal.update({id,owner,method,path,headers,mark:this.mark,body,lane,fromRestore:true});
       return lane;
@@ -348,19 +358,21 @@ export class Delivery {
     const seen=(init as Observed).observedHold;
     if (validMark(seen)) row.observedHold=seen;
     return this.#lock.request(row.id, async () => {
+      const begun = Date.now();
       const release = releasing(row);
-      if (release || holding(row)) {
+      if (release || holding(row) || row.observedHold) {
         // Serialize only journal edits with hold retirement. Never hold this
         // lock over a network call or retry delay.
         const key=scope(row);
         await this.#lock.request(key,async()=>{
           const last=this.#journal.hold(key);
           if (release && last && follows(last,release)) bind(row,last);
+          else if (last && prompting(row) && follows(last,row.observedHold!)) observe(row,last);
           await this.#journal.add(row);
         });
       } else await this.#journal.add(row);
       await this.#recover(lane, row.id);
-      return this.#run(row);
+      return this.#run(row, Date.now() - begun < 3000);
     });
   }
 
@@ -422,8 +434,11 @@ export class Delivery {
       // These entries cannot have been sent yet. Persist the exact body
       // before retiring their predecessor, so a cut cannot rebind a retry.
       for (const later of rows.slice(at+1)) {
-        if (!releasing(later) || scope(later)!==key) continue;
-        bind(later,last);
+        if (scope(later)!==key) continue;
+        // Pressed after this hold, so its author knew it.
+        if (prompting(later) && follows(last,later.observedHold!)) observe(later,last);
+        else if (releasing(later)) bind(later,last);
+        else continue;
         await this.#journal.update(later);
       }
       this.#journal.hold(key,last);
@@ -431,10 +446,24 @@ export class Delivery {
     });
   }
 
-  async #run(row: Entry): Promise<Response> {
+  // Its first copy may be lost for long. Before a repeat the text names the
+  // last hold its author saw, so a Stop or Pause pressed since then wins.
+  async #late(row: Entry): Promise<void> {
+    await this.#lock.request(scope(row),async()=>{
+      const kept=(await this.#journal.pending(this.owner)).find(r=>r.id===row.id);
+      if (!kept?.observedHold) return;
+      row.observedHold=kept.observedHold;
+      const q=message(row.body);
+      if (q["after_stop"] || q["held"] || q["pause_mark"]===kept.observedHold) return;
+      row.body=JSON.stringify({...q,pause_mark:kept.observedHold});
+      await this.#journal.update(row);
+    });
+  }
+
+  async #run(row: Entry, fresh = false): Promise<Response> {
     const {tag,session,operation,text,content}=message(row.body);
     if (!command(row.path) || tag!=="prompt" || typeof session!=="string" ||
-        typeof operation!=="string" || typeof text!=="string") return this.#repeat(row,this.#call);
+        typeof operation!=="string" || typeof text!=="string") return this.#repeat(row,this.#call,fresh);
     let visible=false, finished=false;
     let reason="Waiting for a reply from the service.";
     const cancel=JSON.stringify({tag:"error",field:"operation",rule:takenBack,value:""});
@@ -470,7 +499,7 @@ export class Delivery {
           update("The connection was interrupted.");
           throw error;
         }
-      });
+      },fresh);
       if (stopping && this.#active() && !this.#changed) {
         if (result.ok) this.#tell("It was already accepted.");
         else if (result.status===409 && (await result.clone().json().catch(()=>undefined))?.rule===takenBack)
@@ -485,7 +514,7 @@ export class Delivery {
     }
   }
 
-  async #repeat(row:Entry, call:Call):Promise<Response> {
+  async #repeat(row:Entry, call:Call, fresh:boolean):Promise<Response> {
     if (releasing(row)) row=await this.#before(row);
     const tag = message(row.body)["tag"];
     const limit = tag === "stop" || tag === "pause" || tag === "close" || row.path.endsWith("/stop") ? 4 : 3;
@@ -494,7 +523,10 @@ export class Delivery {
       const busy=row.busy;
       if (this.#sending < limit) {
         this.#sending++;
-        try { result = await settleRefusal(call,row,this.#journal); } catch { /* Lost answer. */ }
+        try {
+          if (!fresh && prompting(row)) await this.#late(row);
+          result = await settleRefusal(call,row,this.#journal);
+        } catch { /* Lost answer. */ }
         finally { this.#sending--; }
       }
       if (result) {
@@ -516,6 +548,7 @@ export class Delivery {
           this.#tell("Session deleted or unavailable. Check earlier delivery before sending again.");
         return result;
       }
+      if (row.busy === busy) fresh = false;
       if (this.#active()) await this.#wait(row.busy !== busy && releasing(row) ? 300 : delay);
     }
     return new Response(null,{status:503});

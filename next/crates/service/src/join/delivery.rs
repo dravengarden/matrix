@@ -62,10 +62,15 @@ fn received(tx: &Transaction<'_>, s: &str, op: &str) -> Result<bool> {
     super::handoff::accepted(tx, s, op)
 }
 
-// The mark is a commit precondition, not part of the durable command.
+// The mark and `held` are commit preconditions, not part of the durable command.
 pub(super) fn fingerprint(request: &Request) -> Result<String> {
     match request {
         Request::Resume(q) => digest(&Resume {
+            pause_mark: None,
+            ..q.clone()
+        }),
+        Request::Prompt(q) => digest(&Prompt {
+            held: None,
             pause_mark: None,
             ..q.clone()
         }),

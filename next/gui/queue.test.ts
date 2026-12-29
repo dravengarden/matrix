@@ -826,7 +826,7 @@ test("the page hears of a stored pause before the session is read again", async 
     if (!record(body)) throw new Error("expected object");
     if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: [summary] });
     if (body["tag"] === "history")
-      return held ? new Promise<Response>(() => {}) : Response.json({ tag: "record", summary, items: three, queue: { prompts: ["a"] } });
+      return held ? new Promise<Response>(() => {}) : Response.json({ tag: "record", summary, items: three, queue: { prompts: ["a"] }, pause_mark: "a".repeat(64) });
     sent.push(body);
     held = true;
     return Response.json({ tag: "stored", session, operation: body["operation"] });

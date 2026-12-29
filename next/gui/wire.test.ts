@@ -772,6 +772,8 @@ test("lost 5 MiB PUT reply repeats only the upload, a lost prompt reply permits 
       session,
       text: "look",
       content: [{ type: "image", name: "image", digest }],
+      // This page never learned of a hold, and sends as soon as it is open.
+      pause_mark: "0".repeat(64),
     },
     { tag: "lookup", operation: "image", session },
   ]);

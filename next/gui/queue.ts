@@ -119,6 +119,7 @@ export async function editQueue(
   drafts: readonly T_Draft[] = [],
   operation: string = "c-" + crypto.randomUUID(),
   beforeWrite?: () => void,
+  order?: { fields: Json; seen?: string },
 ): Promise<Edited> {
   if (edit.kind === "check") return check(service, session, edit.operation);
   if (isDraft(edit)) {
@@ -137,9 +138,9 @@ export async function editQueue(
       return refused("Shorten the text to 8192 characters or fewer. Nothing was changed.");
   }
   beforeWrite?.();
-  const answer = await service.command({ operation, session, ...request(edit, drafts),
+  const answer = await service.command({ operation, session, ...request(edit, drafts), ...order?.fields,
     ...(edit.kind === "pause" && !edit.paused && record?.pause_mark ? {pause_mark: record.pause_mark} : {}),
-  }, edit.kind==="pause" && edit.paused ? record?.pause_mark : undefined);
+  }, edit.kind==="pause" && edit.paused ? record?.pause_mark : order?.seen);
   if (answer.tag === "refused") return refused(plain(answer.reason));
   // The door refused the sign-in before it read the command.
   if (answer.tag === "signed_out") return refused("Sign in again. Nothing was changed.");

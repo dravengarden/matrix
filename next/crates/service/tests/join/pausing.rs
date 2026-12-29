@@ -779,6 +779,92 @@ async fn pause_mark_is_checked_inside_the_actor_commit() -> Result<()> {
     l.host.stop().await
 }
 
+/// "Send & pause": the text goes only into the paused queue. Another device
+/// that resumes in between turns the text away, also at the last moment.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_text_for_a_paused_queue_never_enters_a_resumed_one() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    let held = |id: &str| {
+        let mut prompt = more(id);
+        prompt["held"] = json!(true);
+        prompt
+    };
+    api(&l.host, &pause("p1", true)).await?;
+    api(&l.host, &pause("elsewhere", false)).await?;
+    refused(&l.host, &held("text"), "queue was resumed").await?;
+    api(&l.host, &pause("p2", true)).await?;
+    let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
+    db.execute_batch(
+        "CREATE TRIGGER test_resumed AFTER INSERT ON service_ops
+         WHEN new.id='command:text' BEGIN DELETE FROM service_paused; END;",
+    )?;
+    refused(&l.host, &held("text"), "queue was resumed").await?;
+    db.execute_batch("DROP TRIGGER test_resumed")?;
+    assert_eq!(queue(&l).await?, json!([]));
+    finish(&mut l).await?;
+    let receipt = soon(&l.host, &held("text")).await?;
+    quiet(&mut l.ws).await?;
+    assert_eq!(queue(&l).await?, json!(["text"]));
+    soon(&l.host, &pause("on", false)).await?;
+    sent(&mut l.ws, "text").await?;
+    // A lost answer is asked for again. That is no second text.
+    assert_eq!(api(&l.host, &held("text")).await?, receipt);
+    l.host.stop().await
+}
+
+/// A text written without a network arrives after a Stop on another device.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_later_stop_or_pause_holds_a_late_text() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    let seen = pause_mark(&l).await?;
+    let stop = json!({"tag":"stop","session":"n-a","operation":"halt","prompt":"first"});
+    soon(&l.host, &stop).await?;
+    workers::next(&mut l.ws, "cancel_turn").await?;
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    let stopped = pause_mark(&l).await?;
+    // A Pause at the last moment changes the decision. Ask again, same number.
+    let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
+    db.execute_batch(
+        "CREATE TRIGGER test_hold AFTER INSERT ON service_ops
+         WHEN new.id='command:late' BEGIN INSERT INTO service_paused VALUES('n-a',1,NULL); END;",
+    )?;
+    refused(&l.host, &marked(more("late"), &seen), "session busy").await?;
+    db.execute_batch("DROP TRIGGER test_hold")?;
+    let receipt = soon(&l.host, &marked(more("late"), &seen)).await?;
+    quiet(&mut l.ws).await?;
+    assert_eq!(queue(&l).await?, json!(["late"]));
+    assert!(paused(&l).await?);
+    assert_eq!(pause_mark(&l).await?, stopped);
+    kill_host(&mut l, true, 4).await?;
+    quiet(&mut l.ws).await?;
+    assert_eq!(api(&l.host, &marked(more("late"), &seen)).await?, receipt);
+    soon(&l.host, &marked(pause("on", false), &stopped)).await?;
+    let prompt = sent(&mut l.ws, "late").await?;
+    begins(&mut l.ws, "w", 5, &prompt).await?;
+    ends(&mut l.ws, "w", 6, &prompt).await?;
+    quiet(&mut l.ws).await?;
+    // Somebody went on meanwhile, so the hold no longer stands.
+    soon(&l.host, &marked(more("after"), &seen)).await?;
+    let prompt = sent(&mut l.ws, "after").await?;
+    begins(&mut l.ws, "w", 7, &prompt).await?;
+    running(&l, "after").await?;
+    let stop = json!({"tag":"stop","session":"n-a","operation":"halt2","prompt":"after"});
+    soon(&l.host, &stop).await?;
+    workers::next(&mut l.ws, "cancel_turn").await?;
+    ends(&mut l.ws, "w", 8, &prompt).await?;
+    quiet(&mut l.ws).await?;
+    // Whoever saw the Stop and still sends means to go on.
+    let now = pause_mark(&l).await?;
+    soon(&l.host, &marked(more("knowing"), &now)).await?;
+    sent(&mut l.ws, "knowing").await?;
+    l.host.stop().await
+}
+
 // Exercise each installed predecessor against exactly the same stopped fixture.
 async fn check_previous(mut l: Lab) -> Result<()> {
     let Some(path) = std::env::var_os("PAUSE_RETURN_BINARIES") else {

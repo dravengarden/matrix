@@ -29,6 +29,82 @@ pub(super) fn mark(tx: &Transaction<'_>, session: &str) -> Result<Option<Mark>> 
         .optional()?)
 }
 
+/// What the person saw of the queue when they pressed Send.
+#[derive(Clone, Default)]
+pub(super) struct Order {
+    /// This text was sent into a paused queue and goes nowhere else.
+    held: bool,
+    /// The last hold the author saw, and the last one when it arrived here.
+    seen: Option<(String, String)>,
+    /// A Stop or Pause came after that press and nobody ended it since.
+    pub(super) late: bool,
+}
+
+const RESUMED: &str =
+    "not accepted: The queue was resumed. Nothing was sent. Check the queue before sending.";
+
+/// Idle hibernation also stops the cursor, but no person asked for that.
+fn stands(state: &Value) -> bool {
+    state["cursor"]["stopped"] == true && state["normal_idle"] != true
+}
+
+impl Order {
+    pub(super) fn of(tx: &Transaction<'_>, session: &str, q: &Prompt) -> Result<Self> {
+        let mut order = Self {
+            held: q.held == Some(true),
+            ..Self::default()
+        };
+        let paused = mark(tx, session)?;
+        ensure!(!order.held || paused.is_some(), RESUMED);
+        // Continuing or dropping the stopped queue is a decision of its own.
+        if let Some(seen) = q.pause_mark.as_ref().filter(|_| q.after_stop.is_none()) {
+            let current = pause_mark::read(tx, session)?;
+            let state = Journal::read_in(tx, &key(session), None)?
+                .map_or(Ok(Value::Null), |t| serde_json::from_str(&t.proposal.state))?;
+            order.late = *seen != current && (paused.is_some() || stands(&state));
+            order.seen = Some((seen.clone(), current));
+        }
+        Ok(order)
+    }
+
+    /// The decision was made before this command took its turn.
+    pub(super) fn check(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        state: &Value,
+        paused: Option<&Mark>,
+    ) -> Result<()> {
+        ensure!(!self.held || paused.is_some(), RESUMED);
+        if let Some((seen, current)) = &self.seen {
+            let late = seen != current && (paused.is_some() || stands(state));
+            ensure!(
+                late == self.late && pause_mark::read(tx, session)? == *current,
+                BUSY
+            );
+        }
+        Ok(())
+    }
+
+    /// A Pause takes no turn, so it can still come first here.
+    pub(super) fn commit(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        paused: Option<&Mark>,
+    ) -> Result<()> {
+        let current = mark(tx, session)?;
+        ensure!(!self.held || current.is_some(), RESUMED);
+        if let Some((_, hold)) = &self.seen {
+            ensure!(
+                current.as_ref() == paused && pause_mark::read(tx, session)? == *hold,
+                BUSY
+            );
+        }
+        Ok(())
+    }
+}
+
 fn queue(state: &Value) -> &[Value] {
     state["cursor"]["queue"]
         .as_array()
@@ -119,6 +195,13 @@ impl Intake {
         held: bool,
         now: u64,
     ) -> Result<()> {
+        if self.order.late {
+            // The text waits like every other one, until a person resumes.
+            tx.execute(
+                "INSERT OR IGNORE INTO service_paused VALUES(?,?,NULL)",
+                (session, now),
+            )?;
+        }
         let body = self.body();
         let sent = match body["tag"].as_str() {
             Some("send_now") => body["prompt"].as_str(),

@@ -55,6 +55,7 @@ import { Subscription } from "./push.ts";
 import { creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
 import { screen } from "../install/prompt-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
+import { Presses } from "./pressed.ts";
 import { Waiting } from "./waiting.ts";
 import { ReviewSubmit } from "./reviewSubmit.ts";
 import { EarlierText } from "./earlierText.ts";
@@ -93,7 +94,8 @@ if (!migrating) Object.assign(globalThis, {
     Reflect.deleteProperty(globalThis, "matrixPromptRecovery");
   },
 });
-const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"], () => outgoing?.mark);
+const presses = new Presses();
+const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"], () => outgoing?.mark, presses);
 if (targetScreen) targetScreen.kept = () => {
   // Only the person this device can still open without a network.
   if (state === "signed-out" || (state !== "away" && navigator.onLine)) return;
@@ -884,7 +886,7 @@ class Line extends EventTarget {
       if (reply.ok) this.#answered();
       return reply;
     }, uploads),
-    undefined, undefined, undefined, reviewState,
+    undefined, undefined, undefined, reviewState, undefined, presses,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
   /** The last sign of life of the watch. */
