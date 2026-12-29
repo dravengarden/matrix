@@ -671,7 +671,6 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return matrix.detach(session, await req.json().catch(() => undefined));
       if (parts[4] === "reload")
         return matrix.reload(session, req.method, url.searchParams.has("confirm_active_turn"),req);
-      if (parts[4] === "prompt" && req.method === "POST") targetScreen?.postedSteer(session);
       if (parts[4] === "delivery-policy" || parts[4] === "delivery-options" || parts[4] === "delivery" || parts[4] === "prompt")
         return matrix.delivery(session, parts[4], parts[5], req);
       if (parts[4] === "duplicate" && parts[5] === "options") {
@@ -791,7 +790,6 @@ class Line extends EventTarget {
     if (!migrating) this.#matrix.navigation = () => leaving;
     if (targetScreen) {
       this.#matrix.waitForSelection = (id, op) => targetScreen.waitForSelection(id, op);
-      this.#matrix.steerOnly = (id, op) => targetScreen.steerOnly(id, op);
       this.#matrix.canSubmit = (id, op) => active === this && targetScreen.permits(id, op);
     }
     this.url = url;

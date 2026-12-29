@@ -25,7 +25,6 @@ export class PromptTarget {
   #received = false;
   #frame = 0;
   #picks = 0;
-  #steer: string | undefined;
 
   readonly #dataset: () => unknown;
   constructor(dataset: () => unknown) { this.#dataset = dataset; }
@@ -55,14 +54,11 @@ export class PromptTarget {
       this.#opening = undefined;
       this.#schedule();
     }, (id, text, steer) => {
-      // The desktop editor renders only a window of the text. Bind the
-      // choice to this tab's delivery gesture, never to rendered text.
-      this.#steer = steer ? id : undefined;
       if (steer || !text) return;
       const dataset = this.#dataset();
       if ((!this.#received || !navigator.onLine) && typeof dataset === "string")
         void capture(dataset, id, text, () => this.#dataset() === dataset).catch(() => undefined);
-    }, () => this.#received && navigator.onLine);
+    });
     this.#schedule();
   }
 
@@ -71,7 +67,6 @@ export class PromptTarget {
     this.#bound.clear();
     if (signedOut) {
       this.#listed.clear();
-      this.#steer = undefined;
       forgetTargets();
     }
     this.#received = false;
@@ -130,17 +125,6 @@ export class PromptTarget {
       const limit = setTimeout(finish, review ? 8000 : 2000);
       frame = requestAnimationFrame(check);
     });
-  }
-
-  steerOnly(id: string, operation: string): boolean {
-    if (this.#steer !== id) return false;
-    const dataset = this.#dataset();
-    // Never obstruct a previously authored offline message.
-    return typeof dataset !== "string" || !authored(dataset, id, operation);
-  }
-
-  postedSteer(id: string): void {
-    if (this.#steer === id) this.#steer = undefined;
   }
 
   permits(id: string, operation?: string): boolean {
