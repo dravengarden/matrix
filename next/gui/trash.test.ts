@@ -509,6 +509,22 @@ test("Undo goes by its own entry, whatever the clock says", async () => {
   }
 });
 
+test("Undo works when the page wrote its entry before the answer of the move", async () => {
+  const KEY = "matrix.undoHistory.v1";
+  const entry = (state: string): string =>
+    JSON.stringify([{ id: "fast", state, createdAt: Date.now(), steps: [{ kind: "restore_trash", sessions: ["n-a"] }] }]);
+  const it = world([trashed("n-a", 5)]);
+  await it.connect();
+  const moving = it.line.manage("n-a", { kind: "trash" });
+  // The live list showed the move first.
+  it.saved.set(KEY, entry("available"));
+  await moving;
+  question.undoes();
+  it.saved.set(KEY, entry("undoing"));
+  expect(await it.line.manage("n-a", { kind: "restore" })).toEqual({ state: "done" });
+  expect(it.commands.at(-1)).toMatchObject({ tag: "restore", session: "n-a", version: 5 });
+});
+
 test("a deletion on another device arrives here, and a failed read is none", async () => {
   const rows = [row("n-a"), row("n-b")];
   const { line, asked, told, connect, removed } = world(rows, [
