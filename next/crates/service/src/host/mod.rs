@@ -16,6 +16,8 @@ mod skills;
 mod translation;
 mod trash;
 pub use access::credential;
+#[cfg(any(test, feature = "claude-open"))]
+pub use access::protect;
 pub use config::Config;
 pub(crate) use translation::install_reader_schema;
 mod machine;
@@ -100,7 +102,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let mut browser_end = Router::new();
     if cfg.settings_sign_out_all && !db.needs_review() {
         let journal = db.clone();
-        browser_end = auth.all_browsers(move || clear_push(&journal));
+        let person = service.clone();
+        browser_end = auth.all_browsers(move || end_browsers(&person, &journal));
     }
     let cfg_uploads = cfg.uploads;
     let blocked = db.needs_review();
@@ -138,6 +141,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         });
         (status, Json(body))
     };
+    let person = service.clone();
+    let left = move || person.person_left();
     // Put the fallback behind the same guard as commands, including unknown paths.
     let browsers = if cfg.settings_security {
         auth.browser_inventory()
@@ -182,7 +187,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(account.layer(axum::Extension(auth.clone())))
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
-    let router = access::protect(auth.clone(), api)
+    let router = access::protect(auth.clone(), api, left)
         .merge(browser_end)
         .merge(routes)
         .route("/healthz", get(health));
@@ -384,6 +389,13 @@ async fn hourly_backup_skips_missed_copies() {
     advance(hour * 2 + Duration::from_secs(1)).await;
     schedule.tick().await;
     assert_eq!(schedule.tick().await, start + hour * 4);
+}
+
+// Called under the sign-out lock, even on a partial revocation. Never
+// leave a send open just because notification cleanup later fails.
+pub(crate) fn end_browsers(service: &Joined, journal: &Journal) -> bool {
+    service.person_left();
+    clear_push(journal)
 }
 
 fn clear_push(journal: &Journal) -> bool {

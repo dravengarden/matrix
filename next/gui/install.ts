@@ -1,9 +1,9 @@
 import { contextProviders } from "./contextDisplay.ts";
-import { guardLoginBrowser } from "../install/login-guard.ts";
+import { showLoginSteps } from "../install/login-guard.ts";
 import { phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
-import { transcriptLink } from "./fileLinks.ts";
+import { linkTarget, transcriptLink } from "./fileLinks.ts";
 import { ReviewState } from "./reviewState.ts";
 import { projectChecks } from "./checks.ts";
 import { ExtensionManagement } from "./extensionManagement.ts";
@@ -50,6 +50,7 @@ import { agents, duplicateOptions, options, placement, supported } from "./place
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
+import { screen } from "../install/prompt-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
 import { Waiting } from "./waiting.ts";
 import { ReviewSubmit } from "./reviewSubmit.ts";
@@ -65,6 +66,7 @@ const integrity = document.currentScript?.dataset["integrity"];
 let descriptor: Json | undefined;
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
+import { movedAccounts } from "../install/claude-guard.ts";
 const network = globalThis.fetch.bind(globalThis);
 const Native = globalThis.WebSocket;
 
@@ -81,6 +83,13 @@ if (!migrating) watchMute((id, muted) => {
   }).catch(() => line?.tell("Mute unconfirmed. Check the session."));
 });
 const notices = new Subscription((path, init) => network(path, init));
+let recover: Matrix["recover"];
+if (!migrating) Object.assign(globalThis, {
+  matrixPromptRecovery(connect: (read: typeof screen) => Matrix["recover"]) {
+    recover = connect(screen);
+    Reflect.deleteProperty(globalThis, "matrixPromptRecovery");
+  },
+});
 const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"]);
 if (targetScreen) targetScreen.kept = () => {
   // Only the person this device can still open without a network.
@@ -147,6 +156,7 @@ const IDENTITY = "cowboy:auth-status-cache";
 let uploads = new Attachments();
 let signOutGeneration = 0;
 function signedOut(): void {
+  movedAccounts(undefined, call);
   signOutGeneration++;
   targetScreen?.reset(true);
   earlier.signedOut();
@@ -242,6 +252,7 @@ function saved(): Saved {
 let choice: unknown;
 let chosenAt = 0;
 function offerRead(list: unknown): void {
+  movedAccounts(list, call);
   choice = list;
   chosenAt = list === undefined ? 0 : Date.now();
 }
@@ -385,7 +396,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
     if (choice === undefined) await readChoice(req.signal).catch(() => false);
-    const login = await sessionLogin(req,choice,descriptor,call,sessionStorage);
+    const login = await sessionLogin(req,choice,descriptor,call,sessionStorage,showLoginSteps);
     if (login) return login;
   }
   const translation = await translationRequest(req, path, choice, call, descriptor, origins);
@@ -853,6 +864,7 @@ class Line extends EventTarget {
     activate(this);
     if (!migrating) this.#matrix.navigation = () => leaving;
     if (targetScreen) {
+      this.#matrix.recover = (...args) => recover?.(...args);
       this.#matrix.waitForSelection = (id, op) => targetScreen.waitForSelection(id, op);
       this.#matrix.steerOnly = (id, op, text) => targetScreen.steerOnly(id, op, text);
       this.#matrix.canSubmit = (id, op) => active === this && targetScreen.permits(id, op);
@@ -1179,7 +1191,6 @@ if (!migrating) {
     phoneEdit(() => enabled("queue_control"));
     if (!ended) phonePin(() => enabled("message_pins"));
     openMain(main, integrity);
-    guardLoginBrowser();
     watchSessionMenus(() => record(choice) ? choice : undefined, LATER);
     // After the GUI's own handlers, which allow the next attempt to start at once.
     const back = (): void => {
@@ -1202,8 +1213,11 @@ if (!migrating) {
       event.stopImmediatePropagation();
       active?.tell(LATER);
     }, true);
-    document.addEventListener("click", event => transcriptLink(event,
-      (session,href) => active?.connected()?.followFile(session,href) ?? false), true);
+    for (const press of ["click", "auxclick"] as const)
+      document.addEventListener(press, event => transcriptLink(event,
+        (session,href) => active?.connected()?.followFile(session,href) ?? false,
+        notice => active?.tell(notice)), true);
+    for (const look of ["pointerover", "focusin"]) document.addEventListener(look, linkTarget, { passive: true });
     globalThis.addEventListener("online", back);
     globalThis.addEventListener("pageshow", back);
     document.addEventListener("visibilitychange", () => {

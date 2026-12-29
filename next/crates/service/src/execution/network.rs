@@ -7,7 +7,11 @@ use machine_link::{Error, Execution, View};
 use machine_wire::StartSession;
 use std::{
     collections::VecDeque,
-    sync::{Mutex, mpsc::SyncSender},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc::SyncSender,
+    },
 };
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,11 +23,20 @@ pub struct Target {
     pub workspace: String,
     pub source_path: String,
     pub executor_digest: String,
+    /// The worker Machine keeps the ID of the service that enrolled it first.
+    /// Its state belongs to that ID, so it answers to no other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_service: Option<String>,
 }
 
 impl Target {
     pub(crate) fn routes(&self, machine: &str, provider: &str) -> bool {
-        machine == self.worker && provider == "codex"
+        machine == self.worker && matches!(provider, "codex" | "claude-code")
+    }
+    pub(crate) fn service_of(&self, machine: &str) -> Option<&str> {
+        self.worker_service
+            .as_deref()
+            .filter(|_| machine == self.worker)
     }
     pub(crate) fn valid(&self) -> bool {
         PreparationV1 {
@@ -75,6 +88,7 @@ enum Entry {
         line: Line,
         id: String,
         since: Instant,
+        kind: ProviderKind,
     },
     Active(Box<Relay>),
     Held(Reason),
@@ -90,6 +104,8 @@ pub(crate) struct Network {
     target: Target,
     table: Mutex<Table>,
     original: String,
+    /// Counts every line that came or went. See `lines`.
+    changes: AtomicU64,
 }
 type Checked<T> = std::result::Result<T, Error>;
 
@@ -113,7 +129,21 @@ impl Network {
             target,
             table: Mutex::default(),
             original,
+            changes: AtomicU64::new(0),
         })
+    }
+    pub(crate) fn workspace(&self) -> &str {
+        &self.target.workspace
+    }
+    /// A number that never stays the same across a lost line of either Machine,
+    /// and whether both are there now.
+    pub(crate) fn lines(&self) -> (u64, bool) {
+        let both = self.lock().is_ok_and(|t| {
+            [&self.target.worker, &self.target.code]
+                .iter()
+                .all(|m| t.lines.current(m).is_some())
+        });
+        (self.changes.load(Ordering::SeqCst), both)
     }
     pub(crate) fn participates(&self, machine: &str) -> bool {
         machine == self.target.worker || machine == self.target.code
@@ -261,7 +291,11 @@ impl Network {
                 command: Control::Execution {
                     request_id: id.clone(),
                     request: Box::new(Request {
-                        service_id: self.target.service.clone(),
+                        service_id: self
+                            .target
+                            .service_of(machine)
+                            .unwrap_or(&self.target.service)
+                            .into(),
                         machine_id: machine.into(),
                         action: Action::PrepareRuntime {
                             session_id: s.clone(),
@@ -274,6 +308,11 @@ impl Network {
                 line,
                 id,
                 since: Instant::now(),
+                kind: if launch.provider == "claude-code" {
+                    ProviderKind::Claude
+                } else {
+                    ProviderKind::Codex
+                },
             }
         } else {
             self.failed(s, Reason::WorkerOffline)?;
@@ -386,7 +425,12 @@ impl Network {
         let mut owner = None;
         for (s, entry) in &mut table.sessions {
             match entry {
-                Entry::Runtime { line: from, id, .. } if from == line && id == request_id => {
+                Entry::Runtime {
+                    line: from,
+                    id,
+                    kind,
+                    ..
+                } if from == line && id == request_id => {
                     owner = Some(s.clone());
                     let t = &self.target;
                     let Response::RuntimePrepared { runtime } = response.as_ref() else {
@@ -410,7 +454,7 @@ impl Network {
                         self.db.clone(),
                         t.service.clone(),
                         s.clone(),
-                        ProviderKind::Codex,
+                        *kind,
                         intent,
                         &mut table.lines,
                     )
@@ -461,6 +505,7 @@ impl Execution for Network {
         if t.lines.0.contains_key(&line.machine) {
             return Err(Error::Conflict);
         }
+        self.changes.fetch_add(1, Ordering::SeqCst);
         t.lines.0.insert(
             line.machine.clone(),
             Peer {
@@ -478,6 +523,7 @@ impl Execution for Network {
         if let Ok(mut t) = self.lock()
             && current(&t.lines, line)
         {
+            self.changes.fetch_add(1, Ordering::SeqCst);
             t.lines.0.remove(&line.machine);
             let _ = self.tick(&mut t);
             if line.machine == self.target.worker {

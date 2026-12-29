@@ -7,9 +7,10 @@ const AUTONOMOUS = "autonomous-cycle";
 // The parts of ACP's agent this adapter extends, with upstream's contract:
 // `foregroundWork` maps a session to its owner (ACP 0.103+), a turn takes
 // running work over, and only the owner's end deletes it.
-function fixture({ startTurnDelay = null } = {}) {
+function fixture({ startTurnDelay = null, only = false } = {}) {
   const notices = [];
   const pushed = [];
+  const interrupts = [];
   const steers = [];
   class Agent {
     client = {
@@ -19,6 +20,7 @@ function fixture({ startTurnDelay = null } = {}) {
     sessions = {
       one: {
         turnQueue: [],
+        query: { interrupt: async () => interrupts.push("one") },
         input: { push: (message) => pushed.push(message) },
       },
     };
@@ -48,7 +50,7 @@ function fixture({ startTurnDelay = null } = {}) {
       this.startForeground(params.sessionId, turn);
     }
   }
-  assert.equal(installNativeCycles(Agent), true);
+  assert.equal(installNativeCycles(Agent, only), true);
   const cycles = () =>
     notices.map(({ method, params }) => {
       assert.equal(method, "_claude/sdkMessage");
@@ -56,7 +58,7 @@ function fixture({ startTurnDelay = null } = {}) {
       assert.equal(params.message.session_id, params.sessionId);
       return params.message.cycle_id;
     });
-  return { agent: new Agent(), pushed, steers, cycles };
+  return { agent: new Agent(), pushed, steers, cycles, interrupts };
 }
 
 const steerTo = (cycle, priority = "now") => ({
@@ -180,4 +182,17 @@ test("ordinary steering is untouched and old adapters are left alone", async () 
     steer() {}
   }
   assert.equal(installNativeCycles(Old), false);
+});
+
+test("with background work off, a cycle that no prompt owns is ended", async () => {
+  for (const only of [false, true]) {
+    const { agent, interrupts } = fixture({ only });
+    agent.startForeground("one", { turn: true });
+    agent.endForeground("one", agent.foregroundWork.get("one"));
+    await new Promise(setImmediate);
+    assert.deepEqual(interrupts, [], "a prompt turn goes on");
+    agent.startForeground("one", AUTONOMOUS);
+    await new Promise(setImmediate);
+    assert.deepEqual(interrupts, only ? ["one"] : []);
+  }
 });

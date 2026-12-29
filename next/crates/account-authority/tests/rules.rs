@@ -810,6 +810,38 @@ fn an_uncertain_item_of_the_old_owner_blocks_its_session_until_it_is_settled() {
 }
 
 #[test]
+fn an_import_belongs_to_its_handover() {
+    use account_authority::State;
+    let import = |number| account_authority::Import {
+        evidence: "digest".into(),
+        number,
+        provider: "p".into(),
+        account: "a".into(),
+        machine: "m".into(),
+        generation: 1,
+        request: "r".into(),
+        version: "1".into(),
+        package: "d".into(),
+        identity: "i".into(),
+    };
+    let mut state = State {
+        handover: 1,
+        owner: Owner::Moving,
+        steps: vec![Step::Disabled { proof: "p".into() }],
+        ..State::default()
+    };
+    // A release from before reads every state without an import.
+    let plain = String::from_utf8(state.write().unwrap()).unwrap();
+    assert!(!plain.contains("imported"));
+    state.imported = Some(import(1));
+    let bytes = state.write().unwrap();
+    assert_eq!(State::read(&bytes).unwrap(), state);
+    let other = String::from_utf8(bytes).unwrap();
+    let other = other.replace(r#""number":1"#, r#""number":2"#);
+    assert!(State::read(other.as_bytes()).is_err());
+}
+
+#[test]
 fn an_account_goes_back_only_when_nothing_is_open() {
     let world = World::new();
     world.worker("s", 1);
@@ -820,6 +852,116 @@ fn an_account_goes_back_only_when_nothing_is_open() {
     let owner = Owner::Old;
     assert_eq!(why(&world, &start("s", 2)), Reason::Owner { owner });
     assert!(world.hand(1, Step::Enabled).is_err());
+}
+
+/// The same sign-in after a way back. Each condition alone keeps it out.
+#[test]
+fn a_returned_sign_in_counts_again_only_after_a_whole_new_handover() {
+    use account_authority::{Import, State};
+    let world = World::new();
+    let rejected = Signal {
+        login: Some(login(1)),
+        ..signal("sign_in")
+    };
+    let does = |state: &State, op: Op| {
+        let mut state = state.clone();
+        let answer = apply(&mut state, &world.policy, &world.time.now(), &op);
+        (state, answer.map_err(|it| it.why))
+    };
+    let enter = |state: &State| {
+        let signed = login(1);
+        does(state, Op::LoggedIn { login: signed })
+    };
+    let import = Import {
+        evidence: "digest".into(),
+        number: 2,
+        provider: "p".into(),
+        account: "a".into(),
+        machine: "machine".into(),
+        generation: 1,
+        request: "r".into(),
+        version: "1".into(),
+        package: "d".into(),
+        identity: "i".into(),
+    };
+    world.accounts.signal(ACCOUNT, rejected).unwrap();
+    world.hand(1, Step::GivenBack).unwrap();
+    // The second handover up to `count` steps, with or without an import.
+    let again = |count: usize, import: Option<Import>| {
+        let carried = Carried {
+            logins: Vec::new(),
+            ..carried()
+        };
+        let mut state = world.state();
+        for step in steps(carried).into_iter().take(count) {
+            let answer;
+            (state, answer) = does(&state, Op::Handover { number: 2, step });
+            assert_eq!(answer, Ok(Answer::Done));
+        }
+        state.imported = import;
+        state
+    };
+    let late = |state: State| assert_eq!(enter(&state).1, Ok(Answer::Late), "{state:?}");
+    late(world.state());
+    for count in 1..5 {
+        late(again(count, Some(import.clone())));
+    }
+    late(again(5, None));
+    for change in [
+        |it: &mut Import| it.generation = 2,
+        |it: &mut Import| it.machine = "elsewhere".into(),
+        |it: &mut Import| it.number = 1,
+    ] {
+        let mut other = import.clone();
+        change(&mut other);
+        late(again(5, Some(other)));
+    }
+    let whole = again(5, Some(import));
+    let (signed, answer) = enter(&whole);
+    assert_eq!(answer, Ok(Answer::Done));
+    assert_eq!(enter(&signed).1, Ok(Answer::Same));
+    // It lifts no refusal of that sign-in.
+    assert!(signed.holds.iter().any(|it| it.lift == Lift::Login));
+    // One that ended here, or that an older copy made unknown, stays out.
+    let machine = "machine".to_owned();
+    late(does(&signed, Op::LoggedOut { machine }).0);
+    let mut unknown = whole.clone();
+    unknown.all_anew = true;
+    late(unknown);
+    // The page's own sign-in route asks the rule alone, so it must hold there.
+    assert!(whole.returned(&login(1)));
+    let mut open = whole.clone();
+    open.steps.pop();
+    assert!(!open.returned(&login(1)));
+    let mut lost = whole;
+    lost.lost = 1;
+    assert!(!lost.returned(&login(1)));
+    late(lost);
+}
+
+#[test]
+fn an_account_goes_back_only_when_the_old_owners_items_are_settled() {
+    let world = World::empty(policy());
+    let mut all = steps(carried());
+    let (session, id) = ("s".to_owned(), "old-1".to_owned());
+    all[2] = Step::Uncertain {
+        items: vec![Item { session, id }],
+    };
+    for step in all {
+        world.hand(1, step).unwrap();
+    }
+    assert!(world.hand(1, Step::GivenBack).is_err());
+    assert_eq!(world.state().owner, Owner::New);
+    let report = Report {
+        session: "s".into(),
+        id: "old-1".into(),
+        number: 0,
+        what: Reported::Ended,
+    };
+    let done = world.accounts.report(ACCOUNT, report);
+    assert_eq!(done, Ok(Answer::Done));
+    world.hand(1, Step::GivenBack).unwrap();
+    assert_eq!(world.state().owner, Owner::Old);
 }
 
 #[test]
@@ -1000,4 +1142,63 @@ fn a_policy_without_a_value_is_refused() {
     let mut zero = policy();
     zero.start_gap_ms = 0;
     assert_eq!(zero.check(), Err("start_gap_ms"));
+}
+
+#[test]
+fn claude_safety_tests_restored_settings_do_not_reopen_an_import() {
+    use account_authority::{Import, ImportGate, State};
+    let world = World::new();
+    let mut state = world.state();
+    state.imported = Some(Import {
+        evidence: "reviewed".into(),
+        number: state.handover,
+        provider: "p".into(),
+        account: "a".into(),
+        machine: "machine".into(),
+        generation: 1,
+        request: "r".into(),
+        version: "1".into(),
+        package: "d".into(),
+        identity: "i".into(),
+    });
+    let change = |state: &mut State, op| apply(state, &world.policy, &world.time.now(), &op);
+    let admission = |grant| Op::Admission {
+        granted: Some(grant),
+    };
+    assert!(
+        change(&mut state, admission(true)).is_err(),
+        "pre-lock import"
+    );
+    state.import_gate = Some(ImportGate::Prepared);
+    change(&mut state, admission(false)).unwrap();
+    change(&mut state, admission(true)).unwrap();
+    assert_eq!(state.import_gate, Some(ImportGate::Open));
+    let opened = state.write().unwrap();
+    let mut old = State::read(&opened).unwrap();
+    change(&mut old, Op::Open { older: Some(100) }).unwrap();
+    assert_eq!(old.owner, Owner::Unknown);
+    assert!(old.imported.is_none() && old.import_gate.is_none());
+    change(&mut state, Op::Open { older: None }).unwrap();
+    change(&mut state, admission(true)).unwrap();
+    change(&mut state, admission(false)).unwrap();
+    let mut restarted = State::read(&state.write().unwrap()).unwrap();
+    change(&mut restarted, Op::Open { older: None }).unwrap();
+    assert!(
+        change(&mut restarted, admission(true)).is_err(),
+        "restored settings"
+    );
+    assert_ne!(restarted.admitted, Some(true));
+    change(
+        &mut restarted,
+        Op::Handover {
+            number: 1,
+            step: Step::GivenBack,
+        },
+    )
+    .unwrap();
+    assert!(
+        !String::from_utf8(restarted.write().unwrap())
+            .unwrap()
+            .contains("import_gate")
+    );
 }

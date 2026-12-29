@@ -4,7 +4,7 @@
 mod portable;
 #[path = "login/records.rs"]
 mod records;
-use super::{Account, Authority, Route, ac, now};
+use super::{Account, Authority, Route, ac, now, protected};
 use crate::account_client::generated::{AccountCommand as Command, LoginView};
 use anyhow::{Context, Result, ensure};
 use ledger::Journal;
@@ -66,7 +66,7 @@ impl Login {
         let b = Binding::new(a);
         let r = &package.desired().release;
         ensure!(
-            matches!(
+            (matches!(
                 r.plugin_id.as_str(),
                 "matrix-pi-anthropic"
                     | "matrix-pi-openai"
@@ -75,7 +75,8 @@ impl Login {
                     | "grok"
                     | "codex"
                     | "antigravity"
-            ) && r.plugin_id == b.provider
+            ) || protected::admits(&r.plugin_id))
+                && r.plugin_id == b.provider
                 && r.plugin_version == b.provider_version
                 && r.artifact_digest == b.generation_digest
                 && package.allows("start_worker")
@@ -179,6 +180,13 @@ impl Login {
         }
         Ok(())
     }
+    fn returned(&self, state: &ac::State, generation: u64) -> bool {
+        protected::covers(&self.binding.provider)
+            && state.returned(&ac::Login {
+                machine: self.binding.machine.clone(),
+                generation,
+            })
+    }
     fn begin(
         &self,
         adopt: Option<u64>,
@@ -202,11 +210,17 @@ impl Login {
             .state(&route.scope)
             .map_err(|_| anyhow::anyhow!("account unavailable"))?;
         ensure!(state.owner == ac::Owner::New, "account not open");
+        // The Machine confirms the same sign-in anew. The receipt of the
+        // handover before does not count for this one.
+        let again = adopt.filter(|n| self.returned(&state, *n));
+        if let Some(generation) = again {
+            self.records.forget_returned(id, generation)?;
+        }
         let floor = state.lost.max(
             state
                 .logins
                 .get(&self.binding.machine)
-                .map_or(0, |l| l.generation),
+                .map_or(0, |l| l.generation - u64::from(again.is_some())),
         );
         if self.signer.is_some() {
             ensure!(
@@ -254,6 +268,16 @@ impl Login {
         online: bool,
         send: &SendFrame,
     ) -> Result<Option<LoginView>> {
+        // The existing login moves with its account. Another one is a separate
+        // decision, never a repair of this handover.
+        ensure!(
+            !protected::covers(&self.binding.provider)
+                || matches!(
+                    cmd,
+                    Command::AdoptLogin(_) | Command::LoginStatus(_) | Command::CancelLogin(_)
+                ),
+            "only the existing login"
+        );
         let mut live = self.live.lock().unwrap();
         if self.binding.method == "xai-account" {
             ensure!(
@@ -289,7 +313,30 @@ impl Login {
                     q.account_id == self.binding.account_id.as_str() && q.generation > 0,
                     "wrong account"
                 );
-                if let Some(row) = self.records.read(Some(&q.request_id))? {
+                // A receipt and a sign-in of an earlier handover are over.
+                let mut over = false;
+                if protected::covers(&self.binding.provider) {
+                    let state = route
+                        .authority
+                        .state(&route.scope)
+                        .map_err(|_| anyhow::anyhow!("account unavailable"))?;
+                    let account = route.account.as_ref().context("no placement")?;
+                    ensure!(
+                        protected::imported(account, &state).is_some_and(|it| {
+                            it.generation == q.generation && it.request == q.request_id
+                        }),
+                        "not the imported login"
+                    );
+                    over = !state
+                        .logins
+                        .get(&self.binding.machine)
+                        .is_some_and(|l| l.usable);
+                }
+                if let Some(row) = self
+                    .records
+                    .read(Some(&q.request_id))?
+                    .filter(|row| row.open() || !over)
+                {
                     ensure!(
                         row.binding.adopted && row.generation == q.generation && row.who == who,
                         "different adoption"
@@ -299,7 +346,7 @@ impl Login {
                     }
                 } else {
                     ensure!(online, "Machine offline");
-                    ensure!(self.current().is_none(), "login already present");
+                    ensure!(over || self.current().is_none(), "login already present");
                     self.begin(
                         Some(q.generation),
                         &q.request_id,
@@ -569,10 +616,27 @@ impl Login {
                         &direct
                     }
                 };
+                let state = route
+                    .authority
+                    .state(&route.scope)
+                    .map_err(|_| anyhow::anyhow!("account unavailable"))?;
+                let account = route.account.as_ref().context("no placement")?;
+                let old = protected::imported(account, &state).filter(|_| row.binding.adopted);
+                // The package of the sign-in is the one the export names. Later
+                // packages keep the sign-in, its receipt keeps the old name.
                 let identity = check
-                    .evidence(&route.machine, raw.as_bytes())
+                    .evidence(
+                        &route.machine,
+                        raw.as_bytes(),
+                        old.map(|it| (it.version.as_str(), it.package.as_str())),
+                    )
                     .map_err(anyhow::Error::msg)?;
                 let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&identity)?));
+                ensure!(
+                    !protected::covers(&row.binding.provider)
+                        || old.is_some_and(|it| it.identity == hash),
+                    "another identity"
+                );
                 self.records.complete(&route.authority, &row, hash)?;
                 #[cfg(test)]
                 tests::cut("recorded");

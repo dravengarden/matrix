@@ -25,7 +25,7 @@ const waiting = (prompt: string, extra: Json = {}): Json => ({
   ...extra,
 });
 type Reply = (body: Json) => Response;
-function open(items: readonly Json[], queue: Json | undefined, change: Reply, offers: Json = {}, busyMs = 300) {
+function open(items: readonly Json[], queue: Json | undefined, change: Reply, offers: Json = {}, busyMs = 300, settleMs = 10000) {
   const sent: Json[] = [];
   const messages: Json[] = [];
   const history = { tag: "record", summary, items, ...(queue === undefined ? {} : { queue }) };
@@ -38,7 +38,7 @@ function open(items: readonly Json[], queue: Json | undefined, change: Reply, of
       if (body["tag"] === "history") return Response.json(history);
       sent.push(body);
       return change(body);
-    }), undefined, 10000, busyMs,
+    }), undefined, settleMs, busyMs,
   );
   const ready = line.connect((m) => messages.push(m), offers).then(() => line.changed(session));
   return { line, sent, messages, ready, history };
@@ -847,4 +847,42 @@ test("the page hears of a stored pause before the session is read again", async 
   await paused.promise;
   expect(sent).toMatchObject([{ tag: "pause", paused: true }]);
   line.close();
+});
+
+
+test("only a freshly dispatched prompt waits for worker evidence, for a bounded time", async () => {
+  const items = [waiting("a")];
+  const { line, ready, messages, sent } = open(items, undefined, accept, {}, 300, 120);
+  const latest = () => {
+    const row = messages.findLast(m => m["type"] === "session_updated")?.["session"];
+    if (!record(row)) throw new Error("missing update");
+    return row["resource_wait"];
+  };
+  await ready;
+  items[0] = waiting("a", { state: { tag: "unknown", attempt_id: "new", link: "/sessions/" + session } });
+  await line.changed(session);
+  expect(latest()).toBeUndefined(); // the original outgoing row then shows Sending…
+  await line.changed(session);
+  await Bun.sleep(200);
+  expect(latest()).toBe("Delivery unconfirmed. Check before sending again. text a");
+  await line.changed(session);
+  expect(latest()).toBe("Delivery unconfirmed. Check before sending again. text a");
+  expect(sent).toEqual([]);
+});
+
+test("a local refusal identifies the actual problem and never posts", async () => {
+  const { line, ready, messages, sent } = open([], undefined, accept, { uploads: true });
+  await ready;
+  const replies: string[] = [];
+  line.recover = (_session, _id, detail, valid) => { if (valid()) replies.push(detail); };
+  for (const [cmid, text] of [["lost", "![lost](matrix-att:gone)"], ["large", "界".repeat(100000)]]) {
+    await line.receive({ type: "submit", session_id: session, cmid, text, content: [] });
+  }
+  expect(replies).toHaveLength(2);
+  expect(replies[0]).toContain("attachment is missing");
+  expect(replies[0]).not.toContain("256 KiB");
+  expect(replies[1]).toContain("300000 bytes");
+  expect(replies[1]).toContain("256 KiB");
+  expect(messages.filter(m => m["type"] === "command_result")).toHaveLength(2);
+  expect(sent).toEqual([]);
 });

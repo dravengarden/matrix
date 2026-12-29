@@ -17,41 +17,39 @@ pub fn named(root: &Path, provider: &str) -> Result<(Value, String)> {
         fs::write(root.join(name), text).unwrap();
         hash(text)
     };
-    let (manifest, program): (&[u8], &[u8]) = if provider == "matrix-pi-anthropic" {
-        (
+    let (manifest, program): (&[u8], &[u8]) = match provider {
+        "matrix-pi-anthropic" => (
             include_bytes!("../../../../plugins/matrix-pi-anthropic/manifest.json"),
             include_bytes!("../../../../plugins/matrix-pi-anthropic/program.json"),
-        )
-    } else if provider == "matrix-pi-openai" {
-        (
+        ),
+        "matrix-pi-openai" => (
             include_bytes!("../../../../plugins/matrix-pi-openai/manifest.json"),
             include_bytes!("../../../../plugins/matrix-pi-openai/program.json"),
-        )
-    } else if provider == "codex-deepseek" {
-        (
+        ),
+        "codex-deepseek" => (
             include_bytes!("../../../../plugins/codex-deepseek/manifest.json"),
             include_bytes!("../../../../plugins/codex-deepseek/program.json"),
-        )
-    } else if provider == "deepseek-harness" {
-        (
+        ),
+        "deepseek-harness" => (
             include_bytes!("../../../../plugins/deepseek-harness/manifest.json"),
             include_bytes!("../../../../plugins/deepseek-harness/program.json"),
-        )
-    } else if provider == "grok" {
-        (
+        ),
+        "grok" => (
             include_bytes!("../../../../plugins/grok/manifest.json"),
             include_bytes!("../../../../plugins/grok/program.json"),
-        )
-    } else if provider == "antigravity" {
-        (
+        ),
+        "antigravity" => (
             include_bytes!("../../../../plugins/antigravity/manifest.json"),
             include_bytes!("../../../../plugins/antigravity/program.json"),
-        )
-    } else {
-        (
+        ),
+        "claude-code" => (
+            include_bytes!("../../../../plugins/claude-code/manifest.json"),
+            include_bytes!("../../../../plugins/claude-code/program.json"),
+        ),
+        _ => (
             include_bytes!("../../../../plugins/codex/manifest.json"),
             include_bytes!("../../../../plugins/codex/program.json"),
-        )
+        ),
     };
     let version = serde_json::from_slice::<Value>(manifest)?["version"].clone();
     let digest = hash(b"generation");

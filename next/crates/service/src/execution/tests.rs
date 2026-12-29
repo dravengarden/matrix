@@ -172,6 +172,8 @@ fn preparation_matches_before_start() {
     let dir = tempfile::tempdir().unwrap();
     let mut pair = Pair::new();
     let db = database(&dir);
+    assert!(prepare(db.clone(), &mut pair, ProviderKind::Antigravity).is_err());
+    #[cfg(not(feature = "claude-open"))]
     assert!(prepare(db.clone(), &mut pair, ProviderKind::Claude).is_err());
     assert!(pair.sent.is_empty());
     let mut r = prepare(db.clone(), &mut pair, ProviderKind::Codex).unwrap();
@@ -409,6 +411,7 @@ fn network(db: Journal) -> Network {
             workspace: i.workspace_id,
             source_path: i.source_path,
             executor_digest: i.executor_digest,
+            worker_service: None,
         },
         Default::default(),
     )
@@ -560,6 +563,27 @@ fn placement_and_cut_at_writer() {
         n.state("n-test").unwrap(),
         Some(State::Held(Reason::UnknownCall))
     );
+}
+
+#[test]
+fn every_line_that_comes_or_goes_counts() {
+    let root = tempfile::tempdir().unwrap();
+    let n = network(database(&root));
+    let (wake, _woken) = std::sync::mpsc::sync_channel(1);
+    let mut before = n.lines();
+    assert!(!before.1);
+    let mut moved = |both: bool, change: &dyn Fn()| {
+        change();
+        let now = n.lines();
+        assert!(now.0 > before.0 && now.1 == both, "{before:?} {now:?}");
+        before = now;
+    };
+    moved(false, &|| n.online(line("worker"), wake.clone()).unwrap());
+    moved(true, &|| n.online(line("code"), wake.clone()).unwrap());
+    for machine in ["code", "worker"] {
+        moved(false, &|| n.offline(&line(machine)));
+        moved(true, &|| n.online(line(machine), wake.clone()).unwrap());
+    }
 }
 
 #[test]

@@ -109,6 +109,10 @@ let forkCut: "before" | "after" | "unknown" | undefined;
 let commandFailure: "before" | "after" | "refused" | undefined;
 /** The session whose worker did not start, and what is known about it. */
 let failedStart: { readonly id: string; readonly start: Json } | undefined;
+/** Sends that the service holds back until a person presses Retry. */
+const unsent = new Map<string, string>();
+/** What still holds the moved account. Empty when the list has no such account. */
+const moved = new Set<string>();
 /** Sessions whose worker has named its commands. */
 const named = new Set<string>();
 /** Sessions that are calls of the first one, and how each stands. */
@@ -170,12 +174,12 @@ function summary(id: string): Json {
     ...(offers.has("quota") ? { login_scope:"fixture", context:{used:29621,size:258400,observed_at_ms:at} } : {}),
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
-    provider: offers.has("pi") ? "matrix-pi-openai" : "codex",
+    provider: unsent.has(id) ? "claude-code" : offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : "codex",
     ...(offers.has("unplaced") ? {} : { project: "demo" }),
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
-    last: id === failedStart?.id || copies.has(id) ? 3 * prompts.length : 1 + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
+    last: id === failedStart?.id || copies.has(id) ? 3 * prompts.length : 1 + (offers.has("addresses") ? 6 : 0) + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
     ...(offers.has("drafts") || drafted.has(id) ? { drafts: draftTexts(id).length } : {}),
     ...(offers.has("files") ? { files: true } : {}),
@@ -199,6 +203,9 @@ function summary(id: string): Json {
     ...(asleep.has(id) ? { worker: { attempt_id: "a", state: "ended" } } :
       offers.has("activity") ? { worker: { attempt_id: "w", state: "available" } } : {}),
     ...(muted.has(id) ? { muted: true } : {}),
+    ...(unsent.has(id)
+      ? { issue: { input_id: "unsent:" + (unsent.get(id) ?? ""), state: "held", reason: "Not sent. Press Retry to send it once." } }
+      : {}),
     options: [{ id: "mode", name: "Mode", type: "select", currentValue: "agent-full-access", options: modes }],
     ...(offers.has("mode") ? { mode: chosenModes.get(id) ?? "agent-full-access" } : {}),
     ...(id === asking ? { last: transcript(id)["last"], ...asks.counts } : {}),
@@ -249,6 +256,28 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
     });
   if (offers.has("links"))
     put(say("agent_message_chunk", `\n\nSee [the code](/srv/trees/${id}/src/main.rs:12), [the guide](README.md) and [the host](/etc/hosts).`));
+  if (offers.has("addresses")) {
+    put(say("agent_message_chunk", "\n\n" + [
+      "Plain https://docs.example.invalid/" + "long-part/".repeat(24) + "end?with=" + "value".repeat(20),
+      "Named [the manual](https://docs.example.invalid/manual)",
+      "Masked [https://bank.example.invalid](https://other.example.invalid/take)",
+      "Script [run this](javascript:document.title='ran')",
+      "Editor [open in editor](vscode://file/etc/hosts)",
+      "Data [a page](data:text/html,hello)",
+      "Section [below](#details)",
+      "Clone git@code.example.invalid:team/tool.git",
+      "Mail someone@example.invalid",
+      "File [the code](src/main.rs:12)",
+    ].join("\n\n") + "\n"));
+    put({ event: "turn_started", turn_id: "tool", command_id: "tool" });
+    put(say("user_message_chunk", "Look at https://docs.example.invalid/" + "long-part/".repeat(12)), "tool");
+    const command = { command: "curl https://docs.example.invalid/" + "long-part/".repeat(12), cwd: "/work" };
+    const call = { toolCallId: "address-tool", title: command.command, kind: "execute", rawInput: command };
+    put({ event: "update", update: { sessionUpdate: "tool_call", status: "pending", ...call } });
+    put({ event: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "address-tool", status: "completed",
+      rawOutput: { formatted_output: "See https://docs.example.invalid/" + "long-part/".repeat(12) + "\n/work/src/main.rs:12:3 error\n", exit_code: 0 } } });
+    put({ event: "turn_ended", turn_id: "tool", stop_reason: "end_turn" });
+  }
   if (id === asking) asks.play(put);
   for (const { operation, text } of sessions.get(id) ?? []) {
     put({ event: "turn_started", turn_id: operation, command_id: operation });
@@ -275,6 +304,11 @@ function page(id: string): Json {
   }
   if (called.has(id)) items.push({ prompt: "p-" + id, text: "Look", state: { tag: "delivered", reply: "Reply of " + id } });
   if (id === asking) return { tag: "record", summary: summary(id), items: [asks.item()], queue: { prompts: [] } };
+  if (offers.has("duringDispatch") && id === "n-first") {
+    items.push({prompt:"q-one", text:"Queued original", state:{tag:"unknown", attempt_id:"attempt", link:"/sessions/" + id}});
+    items.push({prompt:"q-two", text:"Waiting next", state:{tag:"waiting", reason:{tag:"queued"}}});
+    return { tag:"record", summary:{...summary(id),queued:1}, items, queue:{prompts:["q-two"]} };
+  }
   if (id === running)
     items.push({ prompt: "p-running", text: "Work", state: { tag: "running" } });
   if ((id === running && offers.has("pending")) || (id === "n-second" && offers.has("manualPause"))) {
@@ -408,6 +442,11 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
     }
     case "drafts":
       return [200, { tag: "drafts", session: id, items: [...(drafted.get(id) ?? [])].map(([id, text]) => ({ id, revision: 1, text })) }];
+    case "reevaluate":
+      if (asked["input_id"] !== "unsent:" + (unsent.get(id) ?? "")) return [409, { tag: "error", field: "input_id", rule: "not accepted: no longer held", value: "" }];
+      unsent.delete(id);
+      changed();
+      return [200, { tag: "accepted", session: id, operation }];
     case "history":
       await pauseRead;
       if (forkList && copies.has(id)) {
@@ -450,6 +489,15 @@ const types: Readonly<Record<string, string>> = {
   ".svg": "image/svg+xml",
   ".wasm": "application/wasm",
 };
+/** What the fake provider does with the one open sign-in. Synthetic values. */
+const signIn = { provider: "codex", id: "", state: "", code: "", until: 0, slow: 0, polls: 0, verdict: "" };
+const signInAddress = "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({
+  client_id: "000000000000-example.apps.example.invalid", redirect_uri: "https://example.invalid/oauth-callback",
+  response_type: "code", access_type: "offline", prompt: "consent", code_challenge_method: "S256",
+  code_challenge: "SyntheticChallenge".repeat(3), state: "SyntheticState".repeat(12),
+  scope: ["one", "two", "three", "four", "five"].map((name) => `https://scope.example.invalid/auth/${name}`).join(" "),
+}).toString();
+const deviceAddress = "https://auth.openai.com/codex/device";
 let libraryText = "Notes for later";
 let libraryRevision = 1;
 /** Drafts by ID, in place of the only one, for the cases of the Trash. */
@@ -611,14 +659,22 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({ [name]: settings[name] });
   }
   if (offers.has("session_login") && path === "/v1/settings/providers")
-    return json({providers:[{label:"fixture",provider:"codex",primary:true,signed_in:false,generation:0,holds:[],pending:false,can_login:true,can_logout:false,uncertain:false}]});
+    return json({providers:[{label:"fixture",provider:signIn.provider,primary:true,signed_in:signIn.state==="completed",generation:signIn.state==="completed"?1:0,holds:[],pending:signIn.state==="sent",can_login:true,can_logout:false,uncertain:false}]});
   if (offers.has("session_login") && path === "/v1/account/fixture") {
     const cmd:unknown = JSON.parse(body);
     assert(record(cmd));
     commands.push(cmd);
-    const id = cmd["operation"] ?? cmd["request_id"];
+    if (cmd["tag"] === "begin_login")
+      Object.assign(signIn, { id: String(cmd["operation"]), state: "sent", code: "", until: Date.now() + 600_000, polls: 0 });
+    if (cmd["tag"] === "cancel_login") signIn.state = "cancelled";
+    if (cmd["tag"] === "submit_login_code") signIn.code = String(cmd["code"]);
+    await pause(signIn.slow);
+    if (cmd["tag"] === "login_status" && signIn.verdict && signIn.code && signIn.state === "sent" && ++signIn.polls > 2) signIn.state = signIn.verdict;
+    const google = signIn.provider === "antigravity";
+    const open = signIn.state === "sent" && !signIn.code && Date.now() < signIn.until;
     return json({owner:"new",login_confirmed:false,brake_unseen:false,holds:[],
-      ...(id ? { login:{request_id:id,state:"sent",generation:1,verification_url:"https://auth.openai.com/codex/device",user_code:"TEST-ONLY",expires_at_ms:Date.now()+60000}} : {})});
+      ...(signIn.id ? { login:{request_id:signIn.id,state:signIn.state,generation:1,expires_at_ms:open ? signIn.until : 0,
+        ...(open ? { input_required:google,verification_url:google ? signInAddress : deviceAddress,...(google ? {} : {user_code:"TEST-ONLY"}) } : { detail:"Login unconfirmed" })} } : {})});
   }
   if (offers.has("session_tools") && path === "/v1/session-tools") {
     const cmd:unknown=JSON.parse(body); assert(record(cmd));
@@ -649,12 +705,13 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       accounts: [
         {
           machine: "fixture",
-          provider: "codex",
+          provider: offers.has("google") ? "antigravity" : "codex",
           scope: "fixture",
           ...(offers.has("session_login") ? { version:"1",digest:"release" } : {}),
           ...(offers.has("mode") ? { access_modes: modes } : {}),
           ...later(),
         },
+        ...(moved.size > 0 || unsent.size > 0 ? [{ machine: "fixture", provider: "claude-code", scope: "moved" }] : []),
       ],
       ...(offers.has("session_tools") ? {session_tiers:offers.has("session_tiers"),session_memory:offers.has("session_memory"),session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0,memory_tools:offers.has("session_memory")}]}} : {}),
       ...(offers.has("automatic_updates") ? {automatic_updates:true,session_reload:true,session_provider_update:true} : {}),
@@ -691,6 +748,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     });
   if (path.startsWith("/v1/uploads/") && offers.has("uploads")) {
     assert.equal(body, "sample text");
+    if (offers.has("failUpload")) {
+      await pause(1600);
+      reply.writeHead(413).end();
+      return;
+    }
     return json({ digest: path.split("/").at(-1), bytes: Buffer.byteLength(body), media: "text/plain" });
   }
   if (path === "/v1/watch") {
@@ -737,6 +799,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (offers.has("reviews") && path === "/v1/repository/explain") {
     assert(sessions.has(String(asked["session"])));
     return json({message:"m-2"});
+  }
+  if (path === "/v1/account/moved") {
+    commands.push(asked);
+    if (asked["tag"] === "release") moved.delete(String(asked["reason"]));
+    const holds = [...moved].map((reason, n) => ({ id: String(n + 1), reason, releasable: true }));
+    return json({ owner: "new", login_confirmed: true, brake_unseen: false, holds });
   }
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity)));
   if (path === "/v1/trash") {
@@ -1046,6 +1114,83 @@ async function settings(page: Page, phone: boolean): Promise<void> {
     .getByRole("button", { name: phone ? /^options/ : "Open session run configuration" })
     .click();
   await page.getByRole("dialog").first().waitFor();
+}
+
+async function beginSignIn(page: Page, phone: boolean): Promise<void> {
+  await settings(page, phone);
+  const button = (name: RegExp) => page.getByRole("button", { name }).filter({ visible: true }).last();
+  await button(/^Manage account sign-ins$/).click();
+  await button(/^Sign in…$/).click();
+  await page.getByRole("combobox", { name: "Machine" }).click();
+  await page.getByRole("option", { name: "fixture" }).click();
+  await button(/^Start sign-in$/).click();
+  await page.locator("[data-subscription-authorization] > code").waitFor({ state: "attached" });
+  await pause(300);
+}
+/** What this device's clipboard does with the next copy. */
+const clipboard = (page: Page, how: "works" | "refused" | "missing" | "old"): Promise<void> =>
+  page.evaluate((how) => {
+    const box = globalThis as unknown as { copied?: string };
+    delete box.copied;
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: how === "missing" || how === "old" ? undefined : {
+      writeText: (text: string) => {
+        if (how === "refused") return Promise.reject(new DOMException("refused", "NotAllowedError"));
+        box.copied = text;
+        return Promise.resolve();
+      },
+    } });
+    if (how === "old") Reflect.deleteProperty(document, "execCommand");
+    else Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
+  }, how);
+const copied = (page: Page): Promise<unknown> => page.evaluate(() => Reflect.get(globalThis, "copied"));
+const tapping = (_page: Page, phone: boolean, button: Locator): Promise<void> => phone ? button.tap() : button.click();
+const fits = (area: Locator): Promise<boolean> => area.evaluate((el) => {
+  const box = el.getBoundingClientRect();
+  return el.scrollWidth <= el.clientWidth + 1 && box.left >= 0 && box.right <= innerWidth;
+});
+/** Neither storage, history, caches nor the address bar has the secret. */
+async function unkept(page: Page, secret: string): Promise<void> {
+  const found = await page.evaluate(async (secret) => {
+    const kept: string[] = [];
+    const look = (where: string, value: unknown): void => {
+      if ((JSON.stringify(value) ?? "").includes(secret)) kept.push(where);
+    };
+    look("local", { ...localStorage });
+    look("session", { ...sessionStorage });
+    look("history", globalThis.history.state);
+    look("address", decodeURIComponent(location.href));
+    look("cookie", document.cookie);
+    for (const name of await caches.keys())
+      for (const asked of await (await caches.open(name)).keys()) look("cache", asked.url);
+    for (const { name } of await indexedDB.databases()) {
+      const db = await new Promise<IDBDatabase>((ok, no) => {
+        const open = indexedDB.open(name ?? "");
+        open.onsuccess = () => ok(open.result);
+        open.onerror = () => no(new Error("open"));
+      });
+      for (const store of db.objectStoreNames)
+        look("database", await new Promise((ok, no) => {
+          const all = db.transaction(store).objectStore(store).getAll();
+          all.onsuccess = () => ok(all.result);
+          all.onerror = () => no(new Error("read"));
+        }));
+      db.close();
+    }
+    return kept;
+  }, secret);
+  assert.deepEqual(found, []);
+}
+/** Light and dark, only when a directory for them is named. */
+async function pictures(page: Page, phone: boolean, name: string): Promise<void> {
+  const to = process.env["PICTURES"];
+  if (to === undefined) return;
+  const engine = page.context().browser()?.browserType().name() ?? (await page.evaluate(() => "chrome" in globalThis) ? "chromium" : "webkit");
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await pause(400);
+    await page.screenshot({ path: join(to, `${name}-${engine}-${phone ? "phone" : "desktop"}-${colorScheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: null });
 }
 
 const editorOf = (page: Page, phone: boolean) =>
@@ -1530,9 +1675,130 @@ async function reloadCreate(context: BrowserContext, url: string, phone: boolean
   assert.equal(titles.get(id), title);
 }
 
+async function originalText(page: Page, phone: boolean): Promise<string> {
+  const editor = phone ? page.locator("[data-mobile-primary-composer] :is(textarea[data-mobile-native-textarea], [contenteditable=true])").filter({visible:true}).first() : editorOf(page, false);
+  return editor.evaluate(el => el instanceof HTMLTextAreaElement ? el.value :
+    Reflect.get(el, "cmTile").root.view.state.doc.toString());
+}
+async function addFile(page: Page): Promise<void> {
+  const [picker] = await Promise.all([page.waitForEvent("filechooser"),
+    page.getByRole("button", {name:/attach image or file/i}).first().click()]);
+  await picker.setFiles({ name:"sample.txt", mimeType:"text/plain", buffer:Buffer.from("sample text") });
+  await pause(600);
+}
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async removedCard(context, url, phone) {
+    const page = await opened(context, url, phone, ["uploads"]);
+    await type(page, phone, "keep this");
+    await addFile(page);
+    await page.getByRole("button", { name: "remove sample.txt" }).first().click();
+    await pause(250);
+    await send(page, phone, 4000);
+    await until("send after removing file", () => prompts().length > 0, 5000);
+    assert.equal(prompts().length, 1);
+    assert.equal(String(prompts()[0]?.["text"]).trim(), "keep this");
+    assert.equal(prompts()[0]?.["content"], undefined);
+  },
+  async newerDraft(context, url, phone) {
+    const page = await opened(context, url, phone, ["uploads", "failUpload"]);
+    await type(page, phone, "previous");
+    await addFile(page);
+    await send(page, phone, 4000);
+    await until("clear", async () => (await originalText(page, phone)) === "");
+    await type(page, phone, "newer");
+    await page.getByText(/Attachment upload not confirmed/).first().waitFor({timeout:8000});
+    await pause(600);
+    assert.equal(await originalText(page, phone), "newer");
+    assert.equal(prompts().length, 0);
+    assert.match(await page.locator("body").innerText(), /previous/);
+    assert.doesNotMatch(await page.locator("body").innerText(), /HOLD UNCONFIRMED/i);
+  },
+  async uploadRefusal(context, url, phone) {
+    const page = await opened(context, url, phone, ["uploads", "failUpload"]);
+    await type(page, phone, "keep text");
+    await addFile(page);
+    const before = await originalText(page, phone);
+    await send(page, phone, 4000);
+    await page.getByText(/Attachment upload not confirmed/).first().waitFor({timeout:8000});
+    await pause(600);
+    assert.equal(await originalText(page, phone), before);
+    assert(await page.getByRole("button", {name:"remove sample.txt"}).first().isVisible());
+    assert.doesNotMatch(await page.locator("body").innerText(), /HOLD UNCONFIRMED/i);
+    assert.equal(prompts().length, 0);
+    offers.delete("failUpload");
+    await send(page, phone, 4000);
+    await until("restored file", () => prompts().length > 0);
+    assert.equal(prompts()[0]?.["text"], before.trimEnd());
+    assert.match(JSON.stringify(prompts()[0]?.["content"]), /sample\.txt/);
+  },
+  async largeRefusal(context, url, phone) {
+    const page = await opened(context, url, phone, ["uploads"]);
+    const text = "x".repeat(300000);
+    await type(page, phone, text);
+    const key = "matrix:composer-draft:" + await open(page);
+    await page.evaluate(key => {
+      const remove = Storage.prototype.removeItem;
+      Storage.prototype.removeItem = function (name) {
+        if (this === localStorage && name === key) Reflect.set(window, "clearedOversize", true);
+        remove.call(this, name);
+      };
+    }, key);
+    await send(page, phone, 5000);
+    await page.getByText(/300000 bytes/).first().waitFor({ timeout: 6500 });
+    await pause(450);
+    assert(!await page.evaluate(() => Reflect.get(window, "clearedOversize")), "entered local outbox before size check");
+    assert.equal((await originalText(page, phone)) === text, true);
+    assert.doesNotMatch(await page.locator("body").innerText(), /HOLD UNCONFIRMED/i);
+    assert.equal(prompts().length, 0);
+    await fresh(page, phone, "shortened");
+    await send(page, phone, 4000);
+    await until("edited prompt", () => prompts().length > 0);
+    assert.deepEqual(prompts().map(r => r["text"]), ["shortened"]);
+  },
+  async sendingLabel(context, url, phone) {
+    start(["pending"]);
+    running = "n-first";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, running);
+    const snapshot = () => page.evaluate(async () => {
+      const { messages } = await (await fetch("/api/sessions/n-first/bootstrap")).json();
+      return {
+        texts: messages.find((r: Json) => r["type"] === "sync_patch").value.queue.map((r: Json) => r["text"]),
+        wait: messages.find((r: Json) => r["type"] === "session_updated").session.resource_wait,
+      };
+    });
+    assert.deepEqual((await snapshot()).texts, ["Queued original"]);
+    running = undefined;
+    offers.add("duringDispatch");
+    const update = () => { for (const watcher of pages) watcher.write(JSON.stringify({session:"n-first"}) + "\n"); };
+    update();
+    await pause(1100);
+    const dispatch = await snapshot();
+    assert.deepEqual(dispatch.texts, ["Waiting next"]);
+    assert.equal(dispatch.wait, undefined); // outgoingWait defaults to Sending…
+    assert.doesNotMatch(await page.locator("body").innerText(), /Delivery unconfirmed/);
+    offers.delete("duringDispatch");
+    update();
+    assert.deepEqual((await snapshot()).texts, []);
+    assert.equal(prompts().length, 0);
+  },
+  async finishedDialog(context, url, phone) {
+    start(["liveTurn"]);
+    running = "n-first";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, running);
+    await page.getByRole("button",{name:phone ? /^cancel$/i : /^Stop current/i}).filter({visible:true}).first().click({timeout:4500});
+    const title = page.getByText(/Stop (the running|current) turn\?/).first();
+    await title.waitFor({timeout:3000});
+    running = undefined;
+    for (const watcher of pages) watcher.write(JSON.stringify({session:"n-first"}) + "\n");
+    await title.waitFor({state:"hidden",timeout:5000});
+    assert(!commands.some(row => row["tag"] === "stop"));
+  },
   async phoneQueuedEdit(context, url, phone) {
     if (!phone) return;
     start(["pending"]);
@@ -2354,6 +2620,153 @@ const cases: Readonly<
     await until("session policy",()=>commands.some(c=>record(c["change"])));
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{enabled:false}]);
   },
+  // Synthetic addresses only: none of these pictures shows a real sign-in.
+  async signInSteps(context, url, phone) {
+    const page = await opened(context, url, phone, ["session_login", "google"]);
+    await beginSignIn(page, phone);
+    const panel = page.locator("[data-sign-in-steps]");
+    await pictures(page, phone, "google");
+    await panel.waitFor();
+    const dialog = page.getByRole("dialog").filter({ has: panel }).last();
+    // Short, says where it leads, and the long address is not on the screen.
+    await panel.getByText("Google sign-in page").waitFor();
+    await panel.getByText("accounts.google.com", { exact: true }).waitFor();
+    const address = page.locator("[data-subscription-authorization] > code");
+    assert(!(await address.isVisible()));
+    assert.equal(await panel.locator("li").count(), 3);
+    // Never a way to open it on this device.
+    assert.equal(await dialog.locator("a[href]").count(), 0);
+    assert.equal(await dialog.getByRole("button", { name: /\bopen\b/i }).count(), 0);
+    await panel.getByText(/does not open it on this device/).waitFor();
+    assert.equal(await dialog.locator("input[type=password]").count(), 1);
+    await clipboard(page, "works");
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+    await panel.getByRole("status").getByText("Address copied.").waitFor();
+    assert.equal(await copied(page), signInAddress);
+    await pictures(page, phone, "google-copied");
+    const more = panel.getByRole("button", { name: "Show full address" });
+    await tapping(page, phone, more);
+    await address.waitFor();
+    assert.equal(await address.textContent(), signInAddress);
+    assert(await fits(address), "the address breaks inside the window");
+    await pictures(page, phone, "google-full");
+    await tapping(page, phone, panel.getByRole("button", { name: "Hide full address" }));
+    assert(!(await address.isVisible()));
+    // Refused or missing: the whole address is selected for a copy by hand.
+    for (const how of ["refused", "missing"] as const) {
+      await clipboard(page, how);
+      await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+      await panel.getByRole("status").getByText(/whole address is selected/).waitFor();
+      assert.equal(await page.evaluate(() => getSelection()?.toString()), signInAddress);
+      if (how === "refused") await pictures(page, phone, "google-refused");
+    }
+    await clipboard(page, "old");
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+    await panel.getByRole("status").getByText("Address copied.").waitFor();
+    // Paste it back: the browser itself has the whole address.
+    await dialog.locator("input[type=password]").focus();
+    await page.keyboard.press("ControlOrMeta+V");
+    assert.equal(await dialog.locator("input[type=password]").inputValue(), signInAddress);
+    // The keyboard reaches both actions.
+    await panel.getByRole("button", { name: "Copy address" }).focus();
+    await page.keyboard.press("Enter");
+    // A poll keeps the panel and the code that is being typed.
+    const code = dialog.locator("input[type=password]");
+    await code.fill("synthetic-code");
+    await panel.evaluate((node) => Object.assign(node, { mark: true }));
+    await pause(5000);
+    assert(await panel.evaluate((node) => "mark" in node && node.isConnected));
+    assert.equal(await code.inputValue(), "synthetic-code");
+    await unkept(page, signInAddress);
+    signIn.slow = 1500;
+    signIn.verdict = "completed";
+    await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.getByText(/Submitting authorization code|Verifying sign-in/).waitFor();
+    await pictures(page, phone, "google-sent");
+    assert(!(await dialog.getByText("Waiting for authorization").isVisible()));
+    assert.equal(await panel.count(), 0, "the address leaves with the challenge");
+    assert.equal(await page.getByText(signInAddress).count(), 0);
+    await page.getByText("Signed in on this Machine", { exact: true }).last().waitFor();
+    await pictures(page, phone, "google-done");
+    assert.equal(commands.filter((c) => c["tag"] === "submit_login_code").length, 1);
+    await unkept(page, signInAddress);
+  },
+  /** A press on Continue while the page's own check greys it is not lost. */
+  async signInSlowPress(context, url, phone) {
+    const page = await opened(context, url, phone, ["session_login", "google"]);
+    await beginSignIn(page, phone);
+    const dialog = page.getByRole("dialog").filter({ has: page.locator("[data-subscription-authorization]") }).last();
+    const go = dialog.getByRole("button", { name: "Continue", exact: true });
+    await dialog.locator("input[type=password]").fill("synthetic-code");
+    signIn.slow = 1500;
+    signIn.verdict = "failed";
+    await until("a running check", () => go.isDisabled());
+    const codes = () => commands.filter((c) => c["tag"] === "submit_login_code");
+    const press = async (target = go) => {
+      const box = await target.boundingBox();
+      assert(box);
+      const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+      if (phone) await page.touchscreen.tap(x, y);
+      else await page.mouse.click(x, y);
+    };
+    // An unknown action must leave a visible status and never replay the press.
+    await go.evaluate((button) => button.setAttribute("aria-label", "Other action"));
+    const other = dialog.getByRole("button", { name: "Other action" });
+    await press(other);
+    await dialog.getByText(/Checking sign-in… Try again/).waitFor({ timeout: 1000 });
+    await until("check finished", () => other.isEnabled());
+    assert.equal(codes().length, 0);
+    assert.equal(await dialog.locator("input[type=password]").inputValue(), "synthetic-code");
+    await other.evaluate((button) => button.removeAttribute("aria-label"));
+    await until("another running check", () => go.isDisabled());
+    await go.evaluate((button) => button.classList.remove("MuiButton-contained"));
+    await press();
+    await press();
+    await dialog.getByText("Sending after the running check…").waitFor({ timeout: 1000 });
+    assert.equal(await dialog.locator("input[type=password]").inputValue(), "synthetic-code");
+    await pictures(page, phone, "google-press");
+    await until("the code", () => codes().length > 0);
+    assert.equal(codes()[0]?.["code"], "synthetic-code");
+    await page.getByText(/Submitting authorization code|Verifying sign-in/).waitFor();
+    await page.getByText(/This sign-in expired or disconnected. Start again/).waitFor();
+    await pictures(page, phone, "google-failed");
+    assert.equal(codes().length, 1);
+    assert(await page.getByRole("button", { name: "Start again" }).isEnabled());
+  },
+  async signInDevice(context, url, phone) {
+    const page = await opened(context, url, phone, ["session_login"]);
+    await beginSignIn(page, phone);
+    const panel = page.locator("[data-sign-in-steps]");
+    await pictures(page, phone, "codex");
+    await panel.waitFor();
+    await panel.getByText(deviceAddress, { exact: true }).waitFor();
+    assert.equal(await page.getByRole("dialog").last().locator("a[href]").count(), 0);
+    await clipboard(page, "works");
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+    await panel.getByRole("status").getByText("Address copied.").waitFor();
+    assert.equal(await copied(page), deviceAddress);
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy code" }));
+    await panel.getByRole("status").getByText("Code copied.").waitFor();
+    assert.equal(await copied(page), "TEST-ONLY");
+    await pictures(page, phone, "codex-copied");
+    await clipboard(page, "refused");
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+    await panel.getByRole("status").getByText(/whole address is selected/).waitFor();
+    assert.equal(await page.evaluate(() => getSelection()?.toString()), deviceAddress);
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy code" }));
+    await panel.getByRole("status").getByText(/whole code is selected/).waitFor();
+    assert.equal(await page.evaluate(() => getSelection()?.toString()), "TEST-ONLY");
+    await unkept(page, "TEST-ONLY");
+    // Cancelling takes the address and the code away at once.
+    // The page greys Cancel during its own check, so one press can miss.
+    await until("cancelled", async () => {
+      if (signIn.state !== "cancelled")
+        await page.getByRole("button", { name: "Cancel sign-in" }).click({ timeout: 1000 }).catch(() => undefined);
+      return signIn.state === "cancelled";
+    });
+    await panel.waitFor({ state: "detached" });
+    assert.equal(await page.getByText("TEST-ONLY").count(), 0);
+  },
   async sessionLogin(context, url, phone) {
     const page = await opened(context,url,phone,["session_login"]);
     await settings(page,phone);
@@ -2363,7 +2776,7 @@ const cases: Readonly<
     await page.getByRole("combobox",{name:"Machine"}).click();
     await page.getByRole("option",{name:"fixture"}).click();
     await button(/^Start sign-in$/).click();
-    await page.getByText("TEST-ONLY").waitFor();
+    await page.getByText("TEST-ONLY", { exact: true }).waitFor();
     assert.equal(commands.filter(c=>c["tag"]==="begin_login").length,1);
   },
   async linkedCreate(context, url, phone) {
@@ -2771,6 +3184,71 @@ const cases: Readonly<
     await until("Send after recovery", () => button.isEnabled());
     await said(page, phone, text);
     assert.equal(prompts()[0]?.["session"], id);
+  },
+  // The protected provider has its place in the list. Nobody can choose it
+  // until the service offers it.
+  async closed(context, url, phone) {
+    const page = await opened(context, url, phone);
+    const form = await creation(page, phone);
+    const rows = await page.evaluate(async () => (await (await fetch("/api/agents")).json()).agents);
+    assert.deepEqual(rows.map((row: { runtime: string }) => row.runtime), ["codex"]);
+    assert.equal(await form.getByText(/claude/i).count(), 0);
+    await shot(page, "closed", phone);
+    commands = [];
+    await form.getByRole("button", { name: START }).click();
+    await until("create", () => commands.some((row) => row["tag"] === "create"));
+    assert.deepEqual(commands.filter(row => row["tag"] === "create").map(row => row["provider"]), ["codex"]);
+  },
+  // A person reads what holds the moved account and lifts it with two presses.
+  // The card offers no sign-in, and looking sends nothing but the question.
+  async moved(context, url, phone) {
+    const page = await opened(context, url, phone);
+    commands = [];
+    moved.add("account_on_hold").add("rate_limited");
+    await page.reload();
+    await editorOf(page, phone).waitFor();
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    if (phone) await page.getByRole("button", { name: "Settings", exact: true }).last().click();
+    else await page.locator("[data-desktop-global-action=settings]").click();
+    await page.locator(phone ? "[data-mobile-settings-route=account]" : "[data-settings-section='10']").first().click();
+    const card = page.locator("[data-provider-account=moved]");
+    const release = card.getByRole("button", { name: "Release", exact: true });
+    await release.first().waitFor();
+    await whole(page, card);
+    assert.equal(await card.locator("[role=alert]").count(), 2);
+    assert.deepEqual(await card.getByRole("button").allTextContents(), ["Release", "Release", "Check again"]);
+    assert(((await release.first().boundingBox())?.height ?? 0) >= 44, "touch target");
+    const changes = () => commands.filter((row) => ["release", "begin_login", "brake_seen"].includes(String(row["tag"])));
+    await release.first().click();
+    await pause(500);
+    assert.deepEqual(changes(), []);
+    await shot(page, "moved", phone);
+    await card.getByRole("button", { name: /^Release now/ }).click();
+    await until("released", async () => (await card.locator("[role=alert]").count()) === 1);
+    assert.deepEqual(changes(), [{ tag: "release", id: "1", reason: "account_on_hold" }]);
+  },
+  // A send that the service holds back leaves by one press, never by itself.
+  async claudeRetry(context, url, phone) {
+    const page = await opened(context, url, phone);
+    unsent.set("n-second", "first");
+    commands = [];
+    await page.goto(url + "?session=n-second");
+    const bar = page.locator("[data-service-unsent]");
+    await bar.waitFor();
+    await whole(page, bar);
+    assert.equal(await bar.locator("span").first().textContent(), "Title n-second: Not sent. Press Retry to send it once.");
+    const button = bar.getByRole("button", { name: "Retry" });
+    assert(((await button.boundingBox())?.height ?? 0) >= 44, "touch target");
+    await pause(1500);
+    await page.reload();
+    await bar.waitFor();
+    const sent = () => commands.filter((row) => !["list", "history", "lookup"].includes(String(row["tag"])));
+    assert.deepEqual(sent(), []);
+    await shot(page, "retry", phone);
+    await button.click();
+    await bar.waitFor({ state: "detached" });
+    await pause(1000);
+    assert.deepEqual(sent().map((row) => [row["tag"], row["session"], row["input_id"]]), [["reevaluate", "n-second", "unsent:first"]]);
   },
   async link(context, url, phone) {
     const page = await opened(context, url, phone);
@@ -3946,6 +4424,50 @@ const cases: Readonly<
       assert.notEqual(await page.title(), "ran");
     }
     assert.equal(context.pages().length, 1, "no other window");
+  },
+  /** Every kind of address an answer can name. */
+  async linkKinds(context, url, phone) {
+    const page = await openWorkSession(context, url, ["addresses", "tree"]);
+    const link = (name: string) => page.getByRole("link", { name, exact: true }).filter({ visible: true }).first();
+    await link("the manual").waitFor();
+    if (process.env["PICTURES"] !== undefined) {
+      const rows = await page.locator("[data-transcript-session] a").evaluateAll((all) => all.map((a) => {
+        const box = a.getBoundingClientRect();
+        return [a.textContent.slice(0, 40), a.getAttribute("href")?.slice(0, 60), a.getAttribute("target"), a.getAttribute("rel"),
+          a.getAttribute("title"), Math.round(box.height), box.right <= innerWidth, (a as HTMLElement).tabIndex];
+      }));
+      console.log(JSON.stringify(rows));
+      await link("the manual").scrollIntoViewIfNeeded();
+      await pictures(page, phone, "conversation");
+    }
+    assert(await fits(page.locator("[data-md-root]").filter({ visible: true }).first()), "a long address stays inside the page");
+    // An address of a kind that is not allowed lost its target. It opens nothing.
+    for (const name of ["run this", "open in editor", "a page", "below"]) {
+      await tapping(page, phone, link(name));
+      await pause(500);
+      assert.equal(context.pages().length, 1, name + " opened another window");
+      assert.notEqual(await page.title(), "ran");
+    }
+    await page.getByText("This link has no address that Matrix opens.").filter({ visible: true }).first().waitFor();
+    await tapping(page, phone, link("git@code.example.invalid"));
+    await page.getByText(/is a repository address/).filter({ visible: true }).first().waitFor();
+    // A text that names another host is told first and opens on a second press.
+    const masked = link("https://bank.example.invalid");
+    await tapping(page, phone, masked);
+    await page.getByText(/shows bank\.example\.invalid but leads to other\.example\.invalid/).filter({ visible: true }).first().waitFor();
+    await pictures(page, phone, "masked");
+    assert.equal(context.pages().length, 1, "opened without a word");
+    assert.equal(await masked.getAttribute("title"), "https://other.example.invalid/take");
+    const opening: string[] = [];
+    await context.route("https://*.example.invalid/**", (route) => {
+      opening.push(route.request().url());
+      return route.fulfill({ body: "elsewhere" });
+    });
+    await tapping(page, phone, masked);
+    await until("second press", () => opening.includes("https://other.example.invalid/take"));
+    await page.bringToFront();
+    await tapping(page, phone, link("the manual"));
+    await until("ordinary link", () => opening.includes("https://docs.example.invalid/manual"));
   },
   async sideQuestion(context, url, phone) {
     const page = await opened(context, url, phone, ["side_questions"]);
@@ -5431,6 +5953,19 @@ async function said(page: Page, phone: boolean, text: string, within = 12_000): 
   assert(Date.now() - start < within, "waited to send");
   assert.equal(String(prompts().at(-1)?.["text"]).trimEnd(), text);
 }
+async function whole(page: Page, part: Locator): Promise<void> {
+  const width = page.viewportSize()?.width ?? 0;
+  // The dialog still slides in at first.
+  await until("whole part", async () => {
+    const box = await part.boundingBox();
+    return box !== null && box.x >= 0 && box.x + box.width <= width;
+  });
+  await pause(400);
+}
+async function shot(page: Page, name: string, phone: boolean): Promise<void> {
+  const engine = page.context().browser()?.browserType().name() ?? "browser";
+  if (results !== undefined) await page.screenshot({ path: join(results, `${engine} ${phone ? "phone" : "desktop"} ${name}.png`) });
+}
 async function creation(page: Page, phone: boolean) {
   if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
   await page.getByRole("button", { name: /new session|create/i }).first().click();
@@ -5458,6 +5993,8 @@ async function opened(
 }
 /** What the service holds when a case begins. */
 function start(offered: readonly string[]): void {
+  unsent.clear();
+  moved.clear();
   // A completed call gets a named chip for ten minutes. A long suite
   // must start this fixture clock per case, not at process launch.
   at = Date.now() - 60_000;
@@ -5466,6 +6003,7 @@ function start(offered: readonly string[]): void {
   gap = undefined;
   offers = new Set(offered);
   installedExtension = false;
+  Object.assign(signIn, { provider: offers.has("google") ? "antigravity" : "codex", id: "", state: "", code: "", until: 0, slow: 0, polls: 0, verdict: "" });
   chosenModes.clear();
   titles.clear();
   trashed.clear();
@@ -5687,7 +6225,7 @@ try {
           context.on("request", (asked) => {
             const { protocol, host, pathname } = new URL(asked.url());
             if (bundle && [remote, missing].includes(new URL(asked.url()).origin)) return;
-            if (/^https?:$/.test(protocol) && host !== new URL(url).host && pathname !== "/issuer") foreign.push(asked.url());
+            if (/^https?:$/.test(protocol) && host !== new URL(url).host && pathname !== "/issuer" && !(name === "linkKinds" && host.endsWith(".example.invalid"))) foreign.push(asked.url());
           });
           try {
             await run(context, url, phone);

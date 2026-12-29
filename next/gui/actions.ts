@@ -3,6 +3,7 @@ import type { Offered } from "./checkout.ts";
 import { notForkable } from "./fork.ts";
 import type { Service } from "./service.ts";
 import { agentId, type Told } from "./placements.ts";
+import { Retry } from "../install/claude-guard.ts";
 import type { Json } from "./wire.ts";
 
 type Receipts = Pick<Storage, "getItem" | "setItem">;
@@ -27,8 +28,10 @@ export class Actions {
   #fork = false;
   readonly #rows = new Map<string, T_Summary>();
   readonly service: Service;
+  readonly #retry: Retry;
   constructor(service: Service) {
     this.service = service;
+    this.#retry = new Retry(service);
   }
   reset(offers: unknown): void {
     this.#rows.clear();
@@ -36,6 +39,7 @@ export class Actions {
     if (record(offers) && array(offers["selection_review"])) {
       for (const machine of offers["selection_review"]) if (typeof machine === "string") this.selection.add(machine);
     }
+    this.#retry.reset(offers);
     this.#options = record(offers) && offers["session_options"] === true;
     this.#fork = record(offers) && offers["fork"] === true;
     this.explain = this.#fork && record(offers) && offers["review_explain"] === true;
@@ -52,7 +56,11 @@ export class Actions {
   row(session: string): T_Summary | undefined {
     return this.#rows.get(session);
   }
+  close(): void {
+    this.#retry.reset();
+  }
   forget(session: string): void {
+    this.#retry.forget(session);
     this.#rows.delete(session);
   }
   show(row: T_Summary): Json {
@@ -60,6 +68,7 @@ export class Actions {
     this.#rows.set(row.session, row);
     if (this.deliveryPolicy && prior !== undefined && row.policy_revision !== prior.policy_revision &&
         typeof window !== "undefined") window.dispatchEvent(new Event("cowboy:delivery-policy"));
+    this.#retry.see(row);
     return {
       ...(this.#options &&
       array(row.options) &&

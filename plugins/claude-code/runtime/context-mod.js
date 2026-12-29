@@ -838,6 +838,9 @@ async function stopAgent($, event, next, agentId) {
 }
 
 async function agent($, event, next) {
+  if (context?.backgroundOff) {
+    return { deny: "Subagents are turned off in this session; do the work directly." };
+  }
   if (event.agentId !== undefined) {
     return {
       deny: "Nested agents are not available in this execution environment; do the work directly.",
@@ -1825,6 +1828,15 @@ export function register(on) {
         deny: "WebFetch runs where this session runs, not on the target machine, so it cannot reach the target's localhost. Fetch the URL on the target with Bash (for example curl) instead.",
       };
     }
+    // Native tools too: their review was left out of native's settings.
+    const review = ["PreToolUse", "PostToolUse", "PostToolUseFailure"]
+      .flatMap((name) => (context?.hooks.tool[name] ?? []).map((group) => ({ ...group, name })))
+      .find((group) => group.dropped && hookMatches(group.matcher, event.tool));
+    if (review) {
+      return {
+        deny: `The project's ${review.name} ${review.unsupported} for ${event.tool} is turned off in this session, so the call did not run.`,
+      };
+    }
     if (RUNTIME_TOOLS.includes(event.tool)) return next(event);
     // The target's MCP servers: native owns the call; a stdio server's
     // process runs on the target behind its relay (mcp.mjs).
@@ -1854,6 +1866,9 @@ export function register(on) {
     const task = event.task_id ?? event.shell_id;
     if (event.tool === "TaskStop" && agentOutputs.has(task)) {
       return stopAgent($, event, next, task);
+    }
+    if (event.tool === "SendMessage" && context.backgroundOff) {
+      return { deny: "Subagents are turned off in this session; do the work directly." };
     }
     if (event.tool === "SendMessage") {
       if (!agentOutputs.has(event.to) || event.notify_when_idle === true) {

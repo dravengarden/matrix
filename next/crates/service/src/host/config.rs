@@ -271,6 +271,8 @@ enum ConfiguredKind {
     DeepSeek,
     Grok,
     Antigravity,
+    #[cfg(feature = "claude-open")]
+    Claude,
 }
 
 #[derive(Clone, Deserialize)]
@@ -290,6 +292,15 @@ fn digest(text: &str) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn service_id(text: &str) -> bool {
+    text.strip_prefix("svc-").is_some_and(|id| {
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 impl Config {
@@ -364,15 +375,7 @@ impl Config {
             !cfg.pi_anthropic,
             "Pi Anthropic requires an accepted release"
         );
-        ensure!(
-            cfg.service_id
-                .strip_prefix("svc-")
-                .is_some_and(|id| id.len() == 32
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
-            "invalid service id"
-        );
+        ensure!(service_id(&cfg.service_id), "invalid service id");
         ensure!(
             cfg.signin.public_origin == format!("https://{}", cfg.public_name)
                 && cfg.signin.state_dir.is_absolute()
@@ -500,6 +503,9 @@ impl Config {
                     && cfg.machines.contains_key(&t.code)
                     && t.service == cfg.service_id
                     && t.worker != t.code
+                    && t.worker_service
+                        .as_deref()
+                        .is_none_or(|id| service_id(id) && id != cfg.service_id)
                     && t.valid(),
                 "invalid execution route"
             );
@@ -542,6 +548,8 @@ impl Config {
                     ConfiguredKind::PiOpenAi => ProviderKind::PiOpenAi,
                     ConfiguredKind::Grok => ProviderKind::Grok,
                     ConfiguredKind::DeepSeek => ProviderKind::DeepSeek,
+                    #[cfg(feature = "claude-open")]
+                    ConfiguredKind::Claude => ProviderKind::Claude,
                     ConfiguredKind::Codex => ProviderKind::Codex,
                     ConfiguredKind::Antigravity => ProviderKind::Antigravity,
                 };

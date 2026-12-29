@@ -27,7 +27,7 @@ import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.
 import { arranges, Folders } from "./folders.ts";
 import { listMessage, SessionList } from "./sessionList.ts";
 import { change, details, type Change, type Changed } from "./manage.ts";
-import { prepare, UnavailablePicture } from "./uploads.ts";
+import { prepare, PromptProblem, UnavailablePicture } from "./uploads.ts";
 import { gone, keepFor, purge, TrashView, waits } from "./trash.ts";
 import type {
   T_Approval,
@@ -87,6 +87,7 @@ interface Known {
   memoryNotice?: string;
   missedDrafts?: string;
   record: T_RecordPage | undefined;
+  readonly awaiting: Map<string, string>;
   drafts: Drafts;
   readonly saving: Map<string, DraftSave>;
   /** The last report of the worker, and when a compaction made it history. */
@@ -323,6 +324,7 @@ export class Matrix {
       savedEdits: new Set(),
       notices: new Map(),
       record: undefined,
+      awaiting: new Map(),
       drafts: NO_DRAFTS,
       saving: new Map(),
       context: {},
@@ -346,6 +348,34 @@ export class Matrix {
     return result;
   }
 
+  // A completed socket write is recorded as unknown pending the worker
+  // report. Give only a dispatch we actually saw a bounded sending label.
+  // Never change the record, the queue, or what an operator can retry.
+  #observeDispatch(known: Known, page: T_RecordPage): void {
+    const { session } = page.summary;
+    const previous = new Set(known.record?.items.filter(item =>
+      queued(item) || item.state.tag === "sending").map(item => item.prompt));
+    for (const { prompt, state } of page.items) {
+      if (state.tag !== "unknown" || state.link !== "/sessions/" + session) {
+        known.awaiting.delete(prompt);
+        continue;
+      }
+      if (known.awaiting.get(prompt) === state.attempt_id) continue;
+      if (!previous.has(prompt) && known.awaiting.get(prompt) !== "") {
+        known.awaiting.delete(prompt);
+        continue;
+      }
+      known.awaiting.set(prompt, state.attempt_id);
+      const generation = this.#generation;
+      setTimeout(() => {
+        if (known.awaiting.get(prompt) !== state.attempt_id) return;
+        known.awaiting.delete(prompt);
+        if (generation === this.#generation && this.#sessions.get(session) === known && known.record)
+          this.#send?.({ type: "session_updated", session: this.#meta(this.#actions.row(session) ?? known.record.summary) });
+      }, this.settleMs);
+    }
+  }
+
   async #history(session: string): Promise<T_RecordPage> {
     let after: T_PageCursor | undefined;
     const items: T_Entry[] = [];
@@ -366,6 +396,7 @@ export class Matrix {
       if (page.next === undefined) {
         const complete = { ...page, items };
         const known = this.#known(session);
+        this.#observeDispatch(known, complete);
         known.record = complete;
         for (const item of items)
           if (item.origin !== undefined) known.notices.set(item.prompt, item);
@@ -402,8 +433,13 @@ export class Matrix {
     const needsPerson = call?.state === "unclear" || call?.state === "needs_person";
     let title: string = summary.title.length > 0 ? summary.title : summary.session;
     let named: string | undefined;
+    const known = this.#sessions.get(summary.session);
     const reasons = new Set(
-      this.#sessions.get(summary.session)?.record?.items.flatMap(waitingReason),
+      known?.record?.items.flatMap(item => item.state.tag === "unknown" &&
+        known.awaiting.get(item.prompt) === item.state.attempt_id &&
+        !summary.issue && !summary.holds?.length && summary.start.tag === "ready" &&
+        !summary.worker?.reason && !summary.again
+          ? [] : waitingReason(item)),
     );
     if (call !== undefined) {
       const state = call.state === "needs_person" ? "needs a person" : call.state;
@@ -811,11 +847,13 @@ export class Matrix {
     this.#leases?.close();
     this.#leases = undefined;
     this.#service.questions.reset(false);
+    this.#actions.close();
     for (const timer of this.#taskTimers.values()) clearTimeout(timer);
     this.#taskTimers.clear();
     this.#activity.clear();
     this.refreshMachines = undefined;
     this.#submissions.clear();
+    for (const known of this.#sessions.values()) known.awaiting.clear();
     this.#generation++;
     this.#send = undefined;
   }
@@ -1859,6 +1897,7 @@ export class Matrix {
   }
 
   waitForSelection?: (session: string, operation: string) => Promise<void> | undefined;
+  recover?: (session: string, operation: string, reason: string, valid: () => boolean) => void;
   navigation?: () => Promise<void> | undefined;
   steerOnly?: (session: string, operation: string, text: unknown) => boolean;
   canSubmit?: (session: string, operation?: string) => boolean;
@@ -1878,7 +1917,8 @@ export class Matrix {
     const generation = this.#generation;
     const current = () => generation === this.#generation;
     const reject = (reason: string): void => {
-      if (current()) this.#send?.({
+      if (!current()) return;
+      this.#send?.({
         type: "command_result", session_id: session, cmid: operation,
         outcome: "rejected", message: reason,
       });
@@ -1903,13 +1943,11 @@ export class Matrix {
 
   async #submit(
     session: string, message: Json, operation: string,
-    reject: (reason: string) => void, current: () => boolean, ready: boolean, confirmedReview?: () => void,
+    refuse: (reason: string) => void, current: () => boolean, ready: boolean, confirmedReview?: () => void,
   ): Promise<(() => Promise<void>) | void> {
     const content = message["content"];
     const front = message["front"] === true;
     const wrap = message["wrap_up"] === true ? message["wrap_up_target"] : undefined;
-    if (message["force"] === true || (message["wrap_up"] === true && (!front || !wrap)))
-      return reject("Only submission for the next turn is supported.");
     // The GUI can replay its outbox even after a page restart. Mark before
     // calling fetch. On a cut, look up that operation before any decision.
     const key = submitKey(session, operation);
@@ -1919,6 +1957,15 @@ export class Matrix {
     // refused our conditional POST. The original may still arrive later.
     const retried = (): boolean => storage?.getItem(key) === "2";
     const sent = (): boolean => this.#posted.has(key) || storage?.getItem(key) === "1" || retried();
+    const reject = (reason: string): void => {
+      const text = message["text"];
+      if (!current() || !this.recover || confirmedReview || sent() || typeof text !== "string") return refuse(reason);
+      const detail = reason + " Text: " + new TextEncoder().encode(text).length + " bytes.";
+      refuse(detail);
+      this.recover?.(session, operation, detail, () => current() && !sent());
+    };
+    if (message["force"] === true || (message["wrap_up"] === true && (!front || !wrap)))
+      return reject("Only submission for the next turn is supported.");
     // A rejection parks the row in Drafts on reload. A posted operation
     // needs its own lookup even when an earlier receipt is missing.
     const posted = sent();
@@ -1962,11 +2009,15 @@ export class Matrix {
     if (!sent() && pending() === undefined && hasParts) markPending("upload");
     if (!sent() && pending() !== undefined && !hasParts)
       return reject("Missing attachments. Nothing sent.");
-    const parts = await prepare(content ?? [], message["text"]).catch(() => undefined);
+    let problem = "Invalid attachment. Check the file type and contents.";
+    const parts = await prepare(content ?? [], message["text"]).catch((error: unknown) => {
+      if (error instanceof PromptProblem) problem = error.message;
+      return undefined;
+    });
     if (parts === undefined && sent())
       return this.#error(session, "Delivery unconfirmed. Check the conversation first.");
     if (parts === undefined || (!sent() && parts.length && !this.#actions.uploads))
-      return reject("Check attachments and the 256 KiB text limit. Nothing sent.");
+      return reject((parts ? "Attachments are unavailable." : problem) + " Nothing sent.");
     const refs = parts.map((p) => p.part);
     if (!sent()) {
       const previous = pending();
@@ -2029,17 +2080,17 @@ export class Matrix {
       release();
       await new Promise((resolve) => setTimeout(resolve, this.busyMs));
       if (!current() || sent()) return;
-      if (this.canSubmit?.(session, operation) === false) return reject(WRONG_TARGET);
+      if (this.canSubmit?.(session, operation) === false) return refuse(WRONG_TARGET);
       markPosted();
       answer = await this.#service.command(request);
     }
     if (!already && !retried() && answer.tag === "signed_out") {
       release();
-      return reject("Sign in again. Your prompt was not sent.");
+      return refuse("Sign in again. Your prompt was not sent.");
     }
     if (!already && !retried() && answer.tag === "refused") {
       release();
-      return reject(answer.reason);
+      return refuse(answer.reason);
     }
     if (!current()) return;
     const response = answer.tag === "ok" ? answer.response : undefined;
@@ -2060,12 +2111,13 @@ export class Matrix {
       const back = (reason: string): void => {
         if (retried()) return;
         release();
-        reject(reason);
+        refuse(reason);
       };
       this.#settle(session, operation, key, back, matches, confirmPrompt, prompt, current).catch(() => undefined);
       return;
     }
     this.#progress.delete(key);
+    if (!already) this.#known(session).awaiting.set(operation, "");
     confirmedReview?.();
     return confirmPrompt;
   }

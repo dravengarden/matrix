@@ -16,6 +16,7 @@ import {
 import { basename, dirname, join, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { instructionFiles, nestedInstructions } from "./instructions.mjs";
+import { FOREGROUND_ONLY, backgroundOff } from "./one-turn.mjs";
 import { skillName, skillRoots } from "./skills.mjs";
 import { projectConfigApproved, projectConfigDirectories, projectConfigFile } from "./mcp.mjs";
 import { lfSha256 } from "../../../components/provider-runtime/post-edit-notes.mjs";
@@ -1123,6 +1124,7 @@ export class WorkspaceTools {
     // facade must not depend on target writes of its own.
     this.readOnly = binding.managed !== undefined && binding.managed !== null;
     this.statePath = statePath;
+    this.backgroundOff = backgroundOff();
     this.state = {
       schema: 1,
       binding: bindingKey(binding),
@@ -3510,10 +3512,32 @@ export class WorkspaceTools {
     });
   }
 
+  // Without background work a command ends with its call.
+  async stopForeground(id, output, limit) {
+    const pending = await this.cancelTasks([id]);
+    return {
+      content: [
+        {
+          type: "text",
+          text: [
+            output.trimEnd(),
+            pending.length
+              ? `Command reached ${limit}. Its stop is not confirmed yet; inspect the target before you repeat it.`
+              : `Command reached ${limit} and was stopped.`,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        },
+      ],
+      isError: true,
+    };
+  }
+
   async invoke(name, args, call) {
     if (name === "bash") {
       const command = checkedString(args.command, "command", MAX_OUTPUT);
       const background = args.run_in_background === true;
+      if (background && this.backgroundOff) throw new Error(FOREGROUND_ONLY);
       if (background && this.readOnly) {
         throw new Error(
           "Background commands are unavailable in a read-only managed call; run the command in the foreground.",
@@ -3589,6 +3613,7 @@ export class WorkspaceTools {
         }
         const complete = { ...result, output };
         if (!result.closed && Buffer.byteLength(output) >= COLLECT_LIMIT) {
+          if (this.backgroundOff) return await this.stopForeground(id, output, "its output limit");
           // Still writing past the bound: keep what was read in a file.
           await this.save(() => {
             const { ephemeral: _handle, ...job } = this.state.jobs[id];
@@ -3606,6 +3631,9 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
           };
         }
         if (!result.closed) {
+          if (this.backgroundOff) {
+            return await this.stopForeground(id, output, `its ${Math.ceil(timeout / 1000)}s timeout`);
+          }
           // As native's output file does, the handle reads from the start.
           await this.save(() => {
             const job = this.state.jobs[id];

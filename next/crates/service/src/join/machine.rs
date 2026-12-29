@@ -14,6 +14,13 @@ use transcript::Stream;
 #[path = "upgrade.rs"]
 mod upgrade;
 
+pub struct WriteGuard<G>(G, Option<crate::http::Browser>);
+impl<G: machine_link::Gate> machine_link::Gate for WriteGuard<G> {
+    fn valid(&self) -> bool {
+        self.0.valid() && self.1.as_ref().is_none_or(|check| (check.0)())
+    }
+}
+
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     super::direct::install(tx)?;
     tx.execute_batch(
@@ -104,6 +111,9 @@ impl<R: MachineRoute> MachineJournal<R> {
             .chain_update([u8::from(detail.is_some())])
             .chain_update(detail.unwrap_or_default())
             .finalize();
+        // After End the inventory repeats the last words of the worker under
+        // the broker's name. It is the same crash of the same start.
+        let placeholder = worker == format!("broker-{}", binding.launch.session_id);
         let key = (
             scope,
             &binding.launch.session_id,
@@ -116,8 +126,8 @@ impl<R: MachineRoute> MachineJournal<R> {
             .read_with(|tx| {
                 Ok(tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM service_reported_crashes
-                 WHERE scope=? AND session=? AND epoch=? AND worker=? AND detail=?)",
-                    key,
+                 WHERE scope=? AND session=? AND epoch=? AND (worker=? OR ?) AND detail=?)",
+                    (key.0, key.1, key.2, key.3, placeholder, key.4),
                     |row| row.get::<_, bool>(0),
                 )?)
             })
@@ -518,7 +528,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     fn observe_subagents(&self, session: &Session) -> bool {
         self.service.offers.subagents && session.account == self.service.scope
     }
-    type Guard = R::Guard;
+    type Guard = WriteGuard<R::Guard>;
     type Time = R::Time;
     type Accounts = Journal;
     fn plugin_vendor(&self, session: &str) -> Result<Option<machine_link::Vendor>, Error> {
@@ -556,6 +566,12 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             return Err(Error::Untrusted);
         }
         match self.service.checkout(&launch.session_id).map_err(storage)? {
+            // The protected provider never runs beside the project it edits.
+            _ if self.service.execution.is_none()
+                && super::provider::protected(&launch.provider) =>
+            {
+                return Err(Error::Untrusted);
+            }
             super::project::Checkout::Ready(path) if self.service.execution.is_none() => {
                 launch.cwd = path;
                 launch.execution_binding = self
@@ -578,7 +594,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .map_err(storage)?
             .ok_or(Error::Untrusted)?;
         if !Joined::permits_launch(&reg.provider, &launch.provider)
-            || self.service.provider_kinds.get(&reg.digest) != Some(&super::ProviderKind::Codex)
+            || !match self.service.provider_kinds.get(&reg.digest) {
+                Some(super::ProviderKind::Codex) => true,
+                Some(super::ProviderKind::Claude) => launch.provider == "claude-code",
+                _ => false,
+            }
         {
             return Err(Error::Untrusted);
         }
@@ -736,7 +756,10 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         v: &View,
     ) -> Result<Option<(Self::Guard, machine_wire::CoreCommand)>, Error> {
         let guard = self.route.guard(r)?;
-        Ok(self.service.prepare_option(v)?.map(|c| (guard, c)))
+        Ok(self
+            .service
+            .prepare_option(v)?
+            .map(|c| (WriteGuard(guard, None), c)))
     }
     fn admission(&self, request: &Request) -> Result<Admission, Error> {
         let candidate = self.candidate(request)?;
@@ -953,7 +976,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             })
             .map_err(storage)
     }
-    fn claim(&mut self, request: &Request, v: &View) -> Result<R::Guard, Error> {
+    fn claim(&mut self, request: &Request, v: &View) -> Result<Self::Guard, Error> {
         let candidate = self.candidate(request)?;
         let a = &request.attempt;
         if (request.action == Action::Cancel && candidate.target != v.turn)
@@ -1073,7 +1096,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 (a.attempt_id.clone(), std::time::Instant::now()),
             );
         }
-        Ok(guard)
+        Ok(WriteGuard(guard, candidate.first_byte))
     }
     fn settle(
         &mut self,
