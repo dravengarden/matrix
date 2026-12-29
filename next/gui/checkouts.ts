@@ -36,9 +36,9 @@ export class CheckoutReport {
 
   constructor(call: Call) { this.#call = call; }
 
-  readonly read = () => this.#text;
-  readonly confirmation = (text: string) => this.#enabled ? confirmation(text) : text;
-  readonly subscribe = (listener: () => void) => {
+  readonly read = (): string => this.#text;
+  readonly confirmation = (text: string): string => this.#enabled ? confirmation(text) : text;
+  readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     if (this.#listeners.size === 1) this.refresh();
     return () => {
