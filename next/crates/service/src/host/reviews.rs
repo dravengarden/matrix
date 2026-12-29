@@ -8,7 +8,11 @@ use crate::{
     http::Caller,
     join::{Joined, calls},
 };
-use axum::{Extension, Json, Router, http::StatusCode as Code, routing::post};
+use axum::{
+    Extension, Json, Router,
+    http::{HeaderMap, StatusCode as Code},
+    routing::post,
+};
 use serde_json::json;
 
 pub(super) fn enabled(cfg: &Config) -> bool {
@@ -53,13 +57,25 @@ pub(super) fn routes(cfg: &Config, root: Joined) -> Router {
         .route(
             "/v1/reviews/read",
             post(
-                move |Extension(who): Extension<Caller>, Json(q): Json<ReviewRead>| async move {
+                move |Extension(who): Extension<Caller>,
+                      headers: HeaderMap,
+                      Json(q): Json<ReviewRead>| async move {
+                    let result = q.result.is_some();
+                    let notes = crate::http::reads(&headers, "call_notes");
                     tokio::task::spawn_blocking(move || {
                         if !reader.owns_session(who, &q.session) {
                             return Err(Code::FORBIDDEN);
                         }
                         calls::reviews(&reader, q)
-                            .map(Json)
+                            .map(|mut value| {
+                                if result && !notes {
+                                    // A page from before refuses what it does not know.
+                                    for field in ["state", "earlier"] {
+                                        value.as_object_mut().map(|v| v.remove(field));
+                                    }
+                                }
+                                Json(value)
+                            })
                             .map_err(|_| Code::CONFLICT)
                     })
                     .await

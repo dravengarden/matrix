@@ -9,7 +9,9 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
         "needs_person" => "a person must look",
         other => other,
     };
-    let text = format!("Call {id} ended: {result}. Read it with calls.result.");
+    let text = format!(
+        "Call {id} ended: {result}. Read it with matrix_execute, action calls.result and arguments {{\"call\":\"{id}\"}}."
+    );
     let changed = tx.execute(
         "UPDATE agent_calls SET state=?,ended_ms=?,notice_text=?,notice='owed'
         WHERE call=? AND state='open'",
@@ -112,6 +114,71 @@ impl Notice {
     }
 }
 
+/// A write that surely did not happen is tried again after 5 s, then after
+/// twice as long each time, at most after 5 min.
+const FIRST_PAUSE_MS: u64 = 5_000;
+const LONGEST_PAUSE_MS: u64 = 300_000;
+const UNSENT: &str = "It could not be sent and is tried again by itself.";
+/// The Pack releases a caller by this proof without a person.
+const DEFERRED: &str = "notice-deferred";
+
+fn pause(tries: u32) -> u64 {
+    FIRST_PAUSE_MS
+        .saturating_mul(1 << tries.saturating_sub(1).min(16))
+        .min(LONGEST_PAUSE_MS)
+}
+
+/// Remembers one more try that did not happen, with its time.
+fn unsent(tx: &Transaction<'_>, parent: &str, op: &str, attempt: &str, now: u64) -> Result<()> {
+    tx.execute(
+        "INSERT INTO service_retired VALUES(?,?,?,?,0)
+         ON CONFLICT(effect) DO UPDATE SET reason=excluded.reason,pending=0",
+        (attempt, parent, op, DEFERRED),
+    )?;
+    tx.execute(
+        "INSERT INTO agent_call_wait VALUES(?,?)
+         ON CONFLICT(attempt) DO UPDATE SET since_ms=excluded.since_ms",
+        (attempt, now),
+    )?;
+    Ok(())
+}
+
+/// Not before this pause is over. The try may be a little later than `now`, the
+/// time this sweep began. A clock that was set back adds at most one pause.
+fn resting(tx: &Transaction<'_>, parent: &str, call: &str, now: u64) -> Result<bool> {
+    let (tries, last): (u32, Option<u64>) = tx.query_row(
+        "SELECT count(*),max(since_ms) FROM service_retired JOIN agent_call_wait ON attempt=effect
+         WHERE session=? AND item='command:notice:'||?",
+        (parent, call),
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(last.is_some_and(|last| now.abs_diff(last) < pause(tries)))
+}
+
+/// The start of the present epoch surely did not reach the Machine.
+pub(super) fn refused_start(tx: &Transaction<'_>, session: &str) -> Result<bool> {
+    let first: Option<Option<Vec<u8>>> = tx
+        .query_row(
+            "SELECT outcome FROM attempts JOIN service_runs r ON r.session=destination AND r.epoch=attempts.epoch
+             WHERE destination=? AND r.worker IS NULL AND r.exited=0 ORDER BY number LIMIT 1",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(match first.flatten() {
+        Some(raw) => matches!(a::decode::<a::Outcome>(&raw)?, a::Outcome::NotWritten(_)),
+        None => false,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn pauses_grow_from_five_seconds_to_five_minutes() {
+    let all: Vec<_> = (1..=9).map(|n| pause(n) / 1000).collect();
+    assert_eq!(all, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
+    assert_eq!(pause(u32::MAX), LONGEST_PAUSE_MS);
+}
+
 fn available(tx: &Transaction<'_>, parent: &str) -> Result<bool> {
     if manage::resting(tx, parent)? || pausing::mark(tx, parent)?.is_some() {
         return Ok(false);
@@ -149,6 +216,135 @@ pub(super) fn origin(tx: &Transaction<'_>, parent: &str, op: &str) -> Result<Opt
 }
 
 impl Joined {
+    /// The outcome to store if this surely unsent write was the notice of a
+    /// call. The caller goes on without it, and the call owes it again.
+    /// Nothing changes for whoever only a person may prompt.
+    pub(super) fn owed_again(
+        &self,
+        at: &a::Attempt,
+        outcome: &a::Outcome,
+    ) -> Result<Option<a::Outcome>> {
+        let a::Outcome::NotWritten(proof) = outcome else {
+            return Ok(None);
+        };
+        if proof.proof == "held_as_draft" {
+            return Ok(None);
+        }
+        let deferred = a::Outcome::NotWritten(a::NotWritten {
+            tag: a::NotWrittenTag::NotWritten,
+            proof: DEFERRED.into(),
+        });
+        // The same proof may come twice.
+        if self
+            .db
+            .attempt(&at.attempt_id)?
+            .is_some_and(|(_, _, prior)| prior.as_ref() == Some(&deferred))
+        {
+            return Ok(Some(deferred));
+        }
+        let notice = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_calls c JOIN service_ops o
+                 ON o.session=c.caller AND o.id='command:notice:'||c.call
+                 WHERE c.caller=? AND c.notice='queued' AND o.attempt=?)",
+                (&at.session, &at.attempt_id),
+                |r| r.get::<_, bool>(0),
+            )?)
+        })?;
+        if !notice {
+            return Ok(None);
+        }
+        let reg = self.registration(&at.session)?;
+        Ok((!self.person_only(&reg.provider, Some(&reg.digest))).then_some(deferred))
+    }
+
+    /// In the transaction that stores the outcome of `owed_again`.
+    pub(super) fn owe_again(tx: &Transaction<'_>, at: &a::Attempt, now: u64) -> Result<()> {
+        let op: Option<String> = tx
+            .query_row(
+                "UPDATE service_ops SET attempt=NULL WHERE session=?1 AND attempt=?2
+                 AND id IN (SELECT 'command:notice:'||call FROM agent_calls WHERE caller=?1 AND notice='queued')
+                 RETURNING id",
+                (&at.session, &at.attempt_id),
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(op) = op else { return Ok(()) };
+        ensure!(
+            tx.execute(
+                "UPDATE agent_calls SET notice='owed'
+                 WHERE caller=? AND 'command:notice:'||call=? AND notice='queued'",
+                (&at.session, &op),
+            )? == 1,
+            CHANGED
+        );
+        unsent(tx, &at.session, &op, &at.attempt_id, now)
+    }
+
+    /// The start for a waiting notice surely did not happen. The notice stays
+    /// in the queue, and `wake_refused` starts its caller again.
+    pub(super) fn start_unsent(tx: &Transaction<'_>, at: &a::Attempt, now: u64) -> Result<()> {
+        let op: Option<String> = tx
+            .query_row(
+                "SELECT o.id FROM agent_calls c JOIN service_ops o
+                 ON o.session=c.caller AND o.id='command:notice:'||c.call
+                 WHERE c.caller=? AND c.notice='queued' AND o.attempt IS NULL",
+                [&at.session],
+                |r| r.get(0),
+            )
+            .optional()?;
+        op.map_or(Ok(()), |op| {
+            unsent(tx, &at.session, &op, &at.attempt_id, now)
+        })
+    }
+
+    /// A caller whose start surely did not happen while its notice waits.
+    async fn wake_refused(&self, parent: &str, call: &str, now: u64) -> Result<()> {
+        let mut reg = self.registration(parent)?;
+        self.check_provider(&reg)?;
+        if !reg.owner.signed_in()
+            || !self.host_idle(&reg)
+            || self.execution.is_some()
+            || !matches!((self.gate)(parent), StartGate::Open)
+            || self.blocked(parent)?
+            || self.login_block(parent, &reg)?.is_some()
+            || self.workspace_reason(parent, &reg)?.is_some()
+            || !self.db.read_with(|tx| {
+                Ok(refused_start(tx, parent)? && pausing::mark(tx, parent)?.is_none())
+            })?
+        {
+            return Ok(());
+        }
+        let (_, state) = self.latest(parent)?;
+        let c = &state["cursor"];
+        let notice = json!(format!("notice:{call}"));
+        if c["phase"] != "cold"
+            || c["stopped"] == true
+            || c["stop_id"].is_string()
+            || !c["current"].is_null()
+            || !c["queue"].as_array().is_some_and(|q| q.contains(&notice))
+        {
+            return Ok(());
+        }
+        // Who writes to the caller meanwhile waits for none of this.
+        if !self.person_waits(parent)? {
+            if self.db.read_with(|tx| resting(tx, parent, call, now))? {
+                self.say_why(parent, UNSENT);
+                return Ok(());
+            }
+            if !(self.notice_gate)(parent) {
+                self.ask_place(parent);
+                return Ok(());
+            }
+        }
+        self.wake_again(parent, &mut reg).await
+    }
+
+    fn say_why(&self, parent: &str, why: &'static str) {
+        let mut rt = self.runtime.lock().unwrap();
+        rt.notice_why.insert(parent.into(), why);
+    }
+
     pub(super) fn is_notice(
         &self,
         parent: &str,
@@ -173,18 +369,26 @@ impl Joined {
             (parent,call,child,status,source["text"].as_str().unwrap_or_default()),|r|r.get(0))?))?)
     }
 
-    async fn queue_notice(&self, parent: &str, n: Notice) -> Result<()> {
-        let reg = self.registration(parent)?;
+    async fn queue_notice(&self, parent: &str, n: Notice, now: u64) -> Result<()> {
+        let mut reg = self.registration(parent)?;
         self.check_provider(&reg)?;
         ensure!(
             reg.owner.signed_in()
+                && !self.person_only(&reg.provider, Some(&reg.digest))
                 && self.execution.is_none()
                 && matches!((self.gate)(parent), StartGate::Open)
-                && (self.notice_gate)(parent)
                 && !self.blocked(parent)?
                 && self.db.read_with(|tx| available(tx, parent))?,
             "caller held"
         );
+        if self.db.read_with(|tx| resting(tx, parent, &n.id, now))? {
+            self.say_why(parent, UNSENT);
+            bail!("caller held");
+        }
+        if !(self.notice_gate)(parent) {
+            self.want_place(parent, &mut reg)?;
+            bail!("caller held");
+        }
         let req = Request::Prompt(Prompt {
             wrap: None,
             content: None,
@@ -202,6 +406,53 @@ impl Joined {
             .map_err(|_| anyhow::anyhow!("busy"))?;
         self.accept_with(by, &req, None, Some(n), None).await?;
         Ok(())
+    }
+
+    /// A caller that sleeps, often to make room for its own child, needs a
+    /// place again. The notice stays owed and asks anew in every sweep, so
+    /// nothing is started, charged or lost before there is one.
+    fn want_place(&self, parent: &str, reg: &mut Registration) -> Result<()> {
+        if self.login_block(parent, reg)?.is_some()
+            || self.workspace_reason(parent, reg)?.is_some()
+            || !self.db.read_with(|tx| {
+                Ok(Self::confirmed_idle(tx, parent)? && !clearing::waits(tx, parent)?)
+            })?
+        {
+            return Ok(());
+        }
+        let state = self.latest(parent)?.1;
+        let c = &state["cursor"];
+        // Its own waiting prompts wake it, and the notice follows them.
+        if state["normal_idle"] != true
+            || !c["current"].is_null()
+            || c["queue"] != json!([])
+            || c["stop_id"].is_string()
+            || self
+                .restart_gate(parent, reg)?
+                .is_none_or(|start| start["admission"]["held"] == true)
+        {
+            return Ok(());
+        }
+        self.ask_place(parent);
+        Ok(())
+    }
+
+    fn ask_place(&self, parent: &str) {
+        let waits = (self.notice_places)(parent);
+        let why = match &waits {
+            Ok(holders) if !holders.is_empty() => Some("It waits for a free place."),
+            Err(account_authority::Reason::StartsPerHour) => Some(
+                "It waits for room in the hourly starts, of which the last 5 are kept for people.",
+            ),
+            _ => None,
+        };
+        let mut rt = self.runtime.lock().unwrap();
+        if let Some(why) = why {
+            rt.notice_why.insert(parent.into(), why);
+        }
+        if rt.notice.is_empty() {
+            rt.notice = waits.unwrap_or_default();
+        }
     }
 
     fn await_answer(&self, call: &str, attempt: &a::Attempt, now: u64) -> Result<()> {
@@ -355,6 +606,33 @@ impl Joined {
                 }
             }
         }
+        let before = {
+            let mut rt = self.runtime.lock().unwrap();
+            rt.notice.clear();
+            std::mem::take(&mut rt.notice_why)
+        };
+        // Only a start that surely did not happen leaves one behind like this.
+        let waiting = self.db.read_with(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT c.caller,c.call,c.child FROM agent_calls c JOIN service_ops o
+                 ON o.session=c.caller AND o.id='command:notice:'||c.call
+                 JOIN service_runs r ON r.session=c.caller
+                 WHERE c.notice='queued' AND o.attempt IS NULL AND r.worker IS NULL ORDER BY c.rowid",
+            )?;
+            Ok(stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<(String, String, String)>>>()?)
+        })?;
+        for (parent, call, child) in waiting {
+            if !self.owns(&parent)? {
+                continue;
+            }
+            // A refusal leaves the queue as it is, for the next sweep.
+            let _ = self.wake_refused(&parent, &call, now).await;
+            if self.runtime.lock().unwrap().notice_why.get(&parent) != before.get(&parent) {
+                self.changed(&child);
+            }
+        }
         let mut after = 0u64;
         loop {
             let rows=self.db.read_with(|tx|{
@@ -382,9 +660,11 @@ impl Joined {
                             text,
                             fence,
                         },
+                        now,
                     )
                     .await
                     .is_ok()
+                    || self.runtime.lock().unwrap().notice_why.get(&parent) != before.get(&parent)
                 {
                     self.changed(&child);
                 }

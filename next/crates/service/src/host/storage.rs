@@ -385,6 +385,9 @@ fn choices(
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if !cfg.display_names.is_empty() {
+        list["display_names"] = json!(cfg.display_names);
+    }
     if let Some(bounds) = &cfg.link {
         list["link_v2"] = json!(super::link::table(bounds));
     }
@@ -786,6 +789,23 @@ pub(super) fn connect(
         let notices_auth = authority.clone();
         let notices_key = scope.clone();
         let notices_time = time.clone();
+        let preview = move |session: &str| {
+            let a = notices_account.clone()?;
+            let state = notices_auth.state(&notices_key).ok()?;
+            let turn = ac::Attempt {
+                id: "preview".into(),
+                number: 0,
+                worker: None,
+                session: session.into(),
+                place: a.place.clone(),
+                login: 0,
+                groups: None,
+                by: ac::By::Unasked,
+                kind: ac::Kind::Turn,
+            };
+            Some((a, state, notices_time.now(), turn))
+        };
+        let places = preview.clone();
         let clock = time.clone();
         let service = Joined::new(db.clone(), catalog, scope.clone())
             .with_profiles(cfg.agent_profiles)
@@ -802,27 +822,12 @@ pub(super) fn connect(
             .with_clock(now)
             .hosted(&cfg.scope)
             .with_notice_gate(move |session| {
-                let Some(a) = &notices_account else {
-                    return false;
-                };
-                let Ok(state) = notices_auth.state(&notices_key) else {
-                    return false;
-                };
-                state.notice_fits(
-                    &a.policy,
-                    &notices_time.now(),
-                    &ac::Attempt {
-                        id: "preview".into(),
-                        number: 0,
-                        worker: None,
-                        session: session.into(),
-                        place: a.place.clone(),
-                        login: 0,
-                        groups: None,
-                        by: ac::By::Unasked,
-                        kind: ac::Kind::Turn,
-                    },
-                )
+                preview(session)
+                    .is_some_and(|(a, state, now, turn)| state.notice_fits(&a.policy, &now, &turn))
+            })
+            .with_notice_places(move |session| {
+                let (a, state, now, turn) = places(session).ok_or(ac::Reason::NotOpen)?;
+                state.notice_waits_for(&a.policy, &now, &turn)
             })
             .with_admission(move |session| {
                 let Some(a) = &configured else {

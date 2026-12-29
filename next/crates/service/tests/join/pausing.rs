@@ -638,7 +638,7 @@ async fn page_pause_supersedes_busy_resume() -> Result<()> {
     finish(&mut l).await?;
     quiet(&mut l.ws).await?;
     let page = tokio::process::Command::new("bun")
-        .arg("../../gui/fixture/pause-page.ts")
+        .arg("../../gui/fixture/pausePage.ts")
         .arg(l.host.addr.to_string())
         .kill_on_drop(true)
         .status()

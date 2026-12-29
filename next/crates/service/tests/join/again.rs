@@ -42,6 +42,13 @@ async fn wait_again(host: &Process, want: &str) -> Result<Value> {
     .await
     .with_context(|| format!("waiting for {want}"))?
 }
+/// The list alone tells a dead worker in its place from one that has ended.
+async fn listed(host: &Process, session: &str) -> Result<Value> {
+    let page = api(host, &json!({"tag":"list"})).await?;
+    let rows = page["sessions"].as_array().context("sessions")?;
+    let row = rows.iter().find(|row| row["session"] == session);
+    Ok(row.context("row")?.clone())
+}
 async fn release(host: &Process, holds: &[Value]) -> Result<()> {
     for h in holds {
         account_request(
@@ -129,7 +136,10 @@ async fn recovers(at: usize) -> Result<()> {
         );
     }
     release(&l.host, &holds).await?;
-    wait_again(&l.host, "offered").await?;
+    let page = wait_again(&l.host, "offered").await?;
+    let row = listed(&l.host, "n-a").await?;
+    assert_eq!(row["worker"]["state"], "available", "{row}");
+    assert_eq!(row["worker"], page["summary"]["worker"]);
     quiet(&mut l.ws).await?;
     let token = admin(&l.cfg, "issue", "session", "n-a").await?;
     let (status, body) = l
@@ -219,6 +229,11 @@ async fn a_dead_worker_gives_its_place_after_the_release() -> Result<()> {
         json!(["second", "third"]),
         "{page}"
     );
+    let row = listed(&l.host, "n-a").await?;
+    assert_eq!(row["again"], "offered");
+    assert_ne!(row["worker"]["state"], "available", "{row}");
+    assert_eq!(row["worker"], page["summary"]["worker"]);
+    assert!(listed(&l.host, "n-b").await?.get("worker").is_none());
     quiet(&mut l.ws).await?;
     l.host.stop().await
 }

@@ -38,6 +38,15 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn install_cleanup(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS service_checkout_cleanup(
+        session TEXT PRIMARY KEY, machine TEXT, project TEXT, checkout TEXT, proof TEXT, owner TEXT
+    ) STRICT;",
+    )?;
+    Ok(())
+}
+
 impl Registration {
     // The previous binary understands foreign scopes but not projects. An
     // encoded placement must never fall back to its fixed working directory.
@@ -183,9 +192,13 @@ pub(crate) fn finish(
     machine: &str,
     root: &str,
     name: &str,
+    proof: Option<&str>,
     result: Result<(String, bool), String>,
 ) -> Result<()> {
     db.write_with(|tx| {
+        if let Ok((cwd,true))=&result && name==s && let Some(proof)=proof.filter(|v| !v.is_empty() && v.len()<=8192) {
+            tx.execute("INSERT INTO service_checkout_cleanup VALUES(?,?,?,?,?,NULL)",(s,machine,root,cwd,proof))?;
+        }
         let mut candidate=None;
         let (cwd, error) = match result {
             Ok((path,true)) => (Some(path), None),

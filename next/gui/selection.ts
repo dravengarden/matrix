@@ -3,10 +3,12 @@ import { decodeCallText, decodeReviewCompletion, decodeReviewRead, Refusal } fro
 import type { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
+const PAGES = 8;
+
 /** Only a complete, unambiguous answer for the captured file may annotate it. */
 export function reviewResult(text: string, path: string): Json {
   try {
-    const result = decodeReviewCompletion(strictJson(text, 8192, 5));
+    const result = decodeReviewCompletion(strictJson(text, 65536, 5));
     if (result instanceof Refusal || !result.review_complete ||
         result.verdict !== (result.findings.length ? "needs-attention" : "approve") ||
         result.findings.some((f) => f.file !== path || f.line_start < 1 || f.line_end < f.line_start ||
@@ -19,9 +21,18 @@ export function reviewResult(text: string, path: string): Json {
 
 /** Read the exact call's attempt. A later reply in the same child cannot replace it. */
 export async function selectionResult(service: Service, session: string, call: string, path: string): Promise<Json> {
-  const ask = decodeReviewRead({session, result:{call, offset:0}});
-  if (ask instanceof Refusal) throw new Error("Invalid review call");
-  const page = await service.read("/v1/reviews/read", ask, decodeCallText);
-  if (page.tag !== "ok") throw new Error("Review result unavailable");
-  return page.value.next ? {text:page.value.text, truncated:true} : reviewResult(page.value.text,path);
+  let text = "", offset = 0, earlier = 0;
+  for (let n = 0; n < PAGES; n++) {
+    const ask = decodeReviewRead({session, result:{call, offset}});
+    if (ask instanceof Refusal) throw new Error("Invalid review call");
+    const page = await service.read("/v1/reviews/read", ask, decodeCallText);
+    if (page.tag !== "ok") throw new Error("Review result unavailable");
+    text += page.value.text;
+    earlier = page.value.earlier ?? 0;
+    const next = page.value.next ?? 0;
+    if (next === 0) return {...reviewResult(text, path), ...(earlier > 0 ? {earlier} : {})};
+    if (next <= offset) break;
+    offset = next;
+  }
+  return {text, truncated:true};
 }

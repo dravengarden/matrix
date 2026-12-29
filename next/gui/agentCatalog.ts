@@ -1,3 +1,4 @@
+import { labelled } from "./names.ts";
 import { profileRequest } from "./profiles.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 import {
@@ -137,7 +138,7 @@ export async function agentRequest(
       const agent = agents(raw).find(
         (a) => path === "/api/agents/" + encodeURIComponent(String(a["id"])),
       );
-      return agent ? Response.json(agent) : new Response(null, { status: 404 });
+      return agent ? Response.json(labelled(raw, [agent])[0]) : new Response(null, { status: 404 });
     }
   }
   if (

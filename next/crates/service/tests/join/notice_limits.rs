@@ -14,6 +14,14 @@ struct Rig {
     epoch: BTreeMap<String, u64>,
     log: BTreeMap<String, Vec<(u64, Value)>>,
     lag: u64, // ms between a prompt and turn_started
+    starts: Vec<Value>,
+    slept: Vec<String>,
+    /// How the Machine answers the next notices and the next starts again.
+    refuse: Vec<&'static str>,
+    refuse_start: usize,
+    refused: Vec<(tokio::time::Instant, String)>,
+    cfg: PathBuf,
+    line: (PathBuf, String),
 }
 fn worker_of(start: &Value, seq: u64) -> Value {
     let mut w = snapshot(start);
@@ -36,7 +44,8 @@ impl Rig {
         fs::write(&cfg, v.to_string())?;
         let host = Process::start(&cfg).await?;
         let (key, enc) = enroll(&host, root).await?;
-        let ws = online(&host, &key, &enc).await?;
+        // A tested build: its refusal of a start proves that nothing ran.
+        let ws = trusted::connect(&host, &key, &enc, "0.1.0", &["/", "/source"]).await?;
         Ok(Self {
             host,
             ws,
@@ -49,6 +58,13 @@ impl Rig {
             epoch: Default::default(),
             log: Default::default(),
             lag: 0,
+            starts: vec![],
+            slept: vec![],
+            refuse: vec![],
+            refuse_start: 0,
+            refused: vec![],
+            cfg,
+            line: (key, enc),
         })
     }
     fn ep(&self, s: &str) -> String {
@@ -121,8 +137,19 @@ impl Rig {
                 match c["command"].as_str().unwrap() {
                     "ensure_session" => {
                         let s = c["session"]["session_id"].as_str().unwrap().to_owned();
+                        if self.refuse_start > 0 && self.epoch.contains_key(&s) {
+                            self.refuse_start -= 1;
+                            self.refused.push((tokio::time::Instant::now(), s.clone()));
+                            let cwd = c["session"]["cwd"].as_str().unwrap_or_default();
+                            let reason = format!(
+                                "session workspace is outside this Machine's trusted roots: {cwd}"
+                            );
+                            self.refusal(&s, &format!("ensure:{s}"), &reason).await?;
+                            continue;
+                        }
                         *self.epoch.entry(s.clone()).or_default() += 1;
                         self.log.remove(&s);
+                        self.starts.push(c.clone());
                         let mut w = worker_of(&c, 1);
                         w["worker_epoch"] = json!(self.ep(&s));
                         send(&mut self.ws, json!({"type":"snapshot","worker":w})).await?;
@@ -134,6 +161,14 @@ impl Rig {
                     "prompt" => {
                         let s = c["session_id"].as_str().unwrap().to_owned();
                         let id = c["command_id"].as_str().unwrap().to_owned();
+                        let text = c["content"][0]["text"].as_str().unwrap_or_default();
+                        if text.starts_with("Call ") && !self.refuse.is_empty() {
+                            let reason = self.refuse.remove(0);
+                            self.refused
+                                .push((tokio::time::Instant::now(), text.to_owned()));
+                            self.refusal(&s, &id, reason).await?;
+                            continue;
+                        }
                         self.prompts.push((
                             s.clone(),
                             c["content"][0]["text"].as_str().unwrap().into(),
@@ -148,10 +183,38 @@ impl Rig {
                         )
                         .await?;
                     }
+                    "hibernate_session" => {
+                        let s = c["session_id"].as_str().unwrap().to_owned();
+                        let mut w = self.worker(&s)?;
+                        w["state"] = json!("exited");
+                        w["exit_detail"] = json!("hibernated");
+                        self.slept.push(s);
+                        send(&mut self.ws, json!({"type":"snapshot","worker":w})).await?;
+                    }
                     k => self.other.push(format!("{k} {c}")),
                 }
             }
         }
+    }
+    async fn refusal(&mut self, s: &str, id: &str, reason: &str) -> Result<()> {
+        send(&mut self.ws, json!({"type":"command_ack","command_id":id,"session_id":s,"accepted":false,"reason":reason})).await
+    }
+    /// The newest worker of this session as the Machine reports it.
+    fn worker(&self, s: &str) -> Result<Value> {
+        let start = self
+            .starts
+            .iter()
+            .rfind(|c| c["session"]["session_id"] == s)
+            .context("no worker")?;
+        let mut w = worker_of(start, self.seq[s]);
+        w["worker_epoch"] = json!(self.ep(s));
+        Ok(w)
+    }
+    fn launched(&self) -> Vec<&str> {
+        self.starts
+            .iter()
+            .filter_map(|c| c["session"]["session_id"].as_str())
+            .collect()
     }
     async fn finish(&mut self, s: &str, reason: &str) -> Result<()> {
         let id = self
@@ -214,7 +277,12 @@ fn tasks() -> Option<Value> {
 async fn ready(root: &Path, tweak: impl Fn(&mut Value)) -> Result<Rig> {
     let mut r = Rig::new(root, tasks(), tweak).await?;
     r.person(create("n-a")).await?;
-    r.pump(1500).await?;
+    for _ in 0..10 {
+        r.pump(1500).await?;
+        if !r.prompts.is_empty() {
+            break;
+        }
+    }
     ensure!(r.texts("n-a") == ["keep"], "{:?} {:?}", r.prompts, r.other);
     Ok(r)
 }
@@ -285,6 +353,9 @@ async fn person_passes_consecutive_notice_limit() -> Result<()> {
     .await?;
     person_after(r, last, true).await
 }
+
+#[path = "notice_wakes.rs"]
+mod wakes;
 
 // When does the notice of a normally running child leave?
 #[tokio::test]

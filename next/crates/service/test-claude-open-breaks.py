@@ -235,6 +235,21 @@ BREAKS = [
 ]
 
 
+# These rules now have an earlier, independent guard in the same file.
+# Exercise the original rule behind it. The named witness must still pass
+# with just the earlier guard absent before we remove the original rule.
+EARLIER = {
+    "an old receipt sends again": (
+        "if let Some(receipt) = self.prior(&owner, &request)? {",
+        "if let Some(receipt) = None::<Response> {",
+    ),
+    "a person declares the worker gone": (
+        "self.allows_forced_end(&reg),",
+        "true,",
+    ),
+}
+
+
 def main(copy):
     root = Path.cwd()
     shutil.copytree(root.parent, copy, symlinks=True, ignore=shutil.ignore_patterns(
@@ -250,8 +265,13 @@ def main(copy):
             continue
         path = copy / file
         text = path.read_text()
-        path.write_text(text.replace(old, new))
+        variant = text
+        if name in EARLIER:
+            guard, bypass = EARLIER[name]
+            assert text.count(guard) == 1, name
+            variant = text.replace(guard, bypass)
         if features is None:
+            path.write_text(text.replace(old, new))
             # A case of the package's runtime. Each file runs alone.
             ran = subprocess.run(["node", "--import", "./tools/register-memory-client.mjs", "--test", "--test-reporter=tap",
                                   "plugins/claude-code/runtime/" + args + ".test.mjs"], cwd=copy.parent, capture_output=True, text=True)
@@ -263,13 +283,21 @@ def main(copy):
         crate = "account-authority" if args is AUTHORITY else "machine-floor" if args is FLOOR else "service"
         cut = args.index("--")
         build = ["cargo", "test", "--locked", "-p", crate, *features, *args[:cut]]
-        built = subprocess.run([*build, "--no-run"], cwd=copy, capture_output=True, text=True)
-        assert built.returncode == 0, (name, built.stderr[-3000:])
         # Keep the original target and ignored-test mode. Run the named
         # witness on its own instead of repeating the entire fixture suite.
         witness = [*args[cut:]]
         if args in (LAB, NEON, UNITS, LIB, AUTHORITY, FLOOR):
             witness = ["--", *(["--ignored"] if "--ignored" in args else []), test]
+        if name in EARLIER:
+            path.write_text(variant)
+            control = subprocess.run([*build, *witness], cwd=copy, capture_output=True, text=True)
+            assert control.returncode == 0 and any(
+                line.endswith(" ... ok") and test in line for line in control.stdout.splitlines()
+            ), (name, control.stdout[-1500:], control.stderr[-1000:])
+            print("CONTROL", name, flush=True)
+        path.write_text(variant.replace(old, new))
+        built = subprocess.run([*build, "--no-run"], cwd=copy, capture_output=True, text=True)
+        assert built.returncode == 0, (name, built.stderr[-3000:])
         ran = subprocess.run([*build, *witness], cwd=copy, capture_output=True, text=True)
         path.write_text(text)
         failed = [line for line in ran.stdout.splitlines() if line.endswith("FAILED") and test in line]

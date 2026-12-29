@@ -7,6 +7,7 @@ import {
   Refusal,
 } from "../crates/service/preferences/contract.generated.ts";
 import { snapshot, reading, hold } from "./dashboard.ts";
+import { accountName, labelled, machineName } from "./names.ts";
 import { agents, places } from "./placements.ts";
 import type { Call } from "./service.ts";
 import type { Json } from "./wire.ts";
@@ -35,7 +36,7 @@ function card(
 async function rows(kind: string, raw: Json, call: Call, signal: AbortSignal) {
   switch (kind) {
     case "agent":
-      return agents(raw).map((a) =>
+      return labelled(raw, agents(raw)).map((a) =>
         card(
           kind,
           String(a["id"]),
@@ -47,7 +48,7 @@ async function rows(kind: string, raw: Json, call: Call, signal: AbortSignal) {
       );
     case "workspace":
       return [...places(raw)].map(([name, machine]) =>
-        card(kind, name, name, "configured", { machine }, machine),
+        card(kind, name, name, "configured", { machine: machineName(raw, machine) }, machine),
       );
     case "account": {
       const [rows, limits, usage] = await Promise.all([
@@ -62,13 +63,13 @@ async function rows(kind: string, raw: Json, call: Call, signal: AbortSignal) {
         return card(
           kind,
           r.label,
-          r.label,
+          accountName(raw, r.label),
           hold(r) ?? (r.signed_in ? "Signed in" : "Not signed in"),
           {
             provider: r.provider,
             ...(limit
               ? {
-                  machine: limit.machine,
+                  machine: machineName(raw, limit.machine),
                   places: limit.holders.length + " of " + limit.maximum,
                   sessions: limit.holders.join(", "),
                 }
@@ -84,7 +85,7 @@ async function rows(kind: string, raw: Json, call: Call, signal: AbortSignal) {
         card(
           kind,
           r.machine,
-          r.machine,
+          machineName(raw, r.machine),
           r.connected ? "online" : "offline",
           {
             since: new Date(r.since_ms).toISOString(),

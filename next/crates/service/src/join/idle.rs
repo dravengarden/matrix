@@ -81,6 +81,15 @@ impl Joined {
         {
             return Ok(None);
         }
+        self.next_start(session, reg)
+    }
+
+    /// The gate of an automatic start with the present agent package.
+    pub(super) fn next_start(
+        &self,
+        session: &str,
+        reg: &mut Registration,
+    ) -> Result<Option<Value>> {
         if !reg.idle_restart {
             if !self.host_idle(reg) {
                 return Ok(None);
@@ -183,7 +192,11 @@ impl Joined {
                           (SELECT target FROM service_ends WHERE session=? AND epoch=? AND worker=?)",
                           (session,prior,worker))?;
                     }
-                    Some((prior, None, false, _)) if explicit && prior + 1 == epoch => {
+                    // Without a person only the wake of a waiting notice.
+                    Some((prior, None, false, _))
+                        if (explicit || i.id.starts_with("command:idle-wake/"))
+                            && prior + 1 == epoch =>
+                    {
                         let result:Vec<u8>=tx.query_row("SELECT outcome FROM attempts WHERE destination=? AND epoch=? ORDER BY number LIMIT 1",(session,prior),|r|r.get(0))?;
                         ensure!(
                             matches!(a::decode::<a::Outcome>(&result)?, a::Outcome::NotWritten(_)),
