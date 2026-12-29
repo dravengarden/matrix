@@ -335,7 +335,16 @@ async fn a_notice_that_surely_was_not_sent_is_sent_again() -> Result<()> {
     r.until("no first try", |r| r.refused.len() == 1).await?;
     r.stored_refusals(root.path(), &child, 1).await?;
     let why = json!("It could not be sent and is tried again by itself.");
-    ensure!(r.reason(&child).await? == why);
+    // The dispatcher publishes its explanation on a later pass.
+    let mut shown = r.reason(&child).await?;
+    for _ in 0..40 {
+        if shown == why {
+            break;
+        }
+        r.pump(100).await?;
+        shown = r.reason(&child).await?;
+    }
+    ensure!(shown == why, "expected {why}, got {shown}");
     // Nobody waits for the next try, and no person has to release the caller.
     r.say("n-a", "person").await?;
     r.until("the person waited", |r| r.texts("n-a").len() == 2)
