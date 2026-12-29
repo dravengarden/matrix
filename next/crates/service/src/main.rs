@@ -53,10 +53,11 @@ async fn run() -> Result<()> {
     }
     let [mode, file] = &args[..] else {
         bail!(
-            "usage: service --config FILE or --init FILE or credentials FILE issue|revoke host|session NAME or account FILE [--scope SCOPE] ACTION"
+            "usage: service --config FILE or --check-config FILE or --init FILE or credentials FILE issue|revoke host|session NAME or account FILE [--scope SCOPE] ACTION"
         )
     };
     match mode.as_str() {
+        "--check-config" => Config::check(Path::new(file)),
         "--check-return" => service::join::return_check::check(Path::new(file)),
         "--check-call-rollback" => check_call_rollback(Path::new(file)),
         "--config" => {

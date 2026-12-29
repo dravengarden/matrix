@@ -7,6 +7,7 @@ import {accountId, pageBackend, profiles, selectProfile} from "./profiles.ts";
 import { array, decodeId, record, Refusal } from "../crates/service/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
 import type { Json } from "./wire.ts";
+import { accountName, machineName } from "./names.ts";
 
 export interface Mode {
   readonly value: string;
@@ -172,6 +173,18 @@ export function agents(raw: unknown): Json[] {
 export const places = (raw: unknown): ReadonlyMap<string, string> =>
   new Map(offer(raw).projects.map((p) => [p.name, p.machine]));
 
+/** On which Machine an account is. A session without a project runs there. */
+export const homes = (raw: unknown): ReadonlyMap<string, string> =>
+  new Map(
+    record(raw) && array(raw["accounts"])
+      ? raw["accounts"].flatMap((a) =>
+          record(a) && typeof a["scope"] === "string" && id(a["machine"])
+            ? [[a["scope"], a["machine"]] as const]
+            : [],
+        )
+      : [],
+  );
+
 /** The project names double as paths: the service tells no path of a Machine. */
 export function machines(raw: unknown): Json[] {
   const { accounts, projects } = offer(raw);
@@ -184,7 +197,7 @@ export function machines(raw: unknown): Json[] {
     const connected = row?.connected ?? true;
     return ({
     id: name,
-    display_name: name,
+    display_name: machineName(raw, name),
     platform: "linux",
     architecture: "x86_64",
     status: connected ? "online" : "offline",
@@ -271,7 +284,7 @@ export function options(raw: unknown, told: readonly Told[]): Json {
             for (const value of option(row.options, effort)?.values ?? [])
               rows.push({ model: model.now, effort: value });
         }
-        const available=profiles(raw)?accounts.filter(a=>a.provider===provider).map(a=>({id:accountId(raw,a.scope),label:a.scope})):[];
+        const available=profiles(raw)?accounts.filter(a=>a.provider===provider).map(a=>({id:accountId(raw,a.scope),label:accountName(raw, a.scope)})):[];
         return { id: provider, backends: [{ id: pageBackend(raw, provider), accounts: available, choices: rows }] };
       }),
   };

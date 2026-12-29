@@ -336,9 +336,7 @@ mod tests {
         (Reads, "/v1/calls/hidden", "join/call_visibility.rs"),
         (Stays, "/v1/calls/stop", "host/call_stop.rs"),
         (Reads, "/v1/changes", "host/checkout.rs"),
-        // The Machine's translator, not a page.
         (Stays, "/v1/automations", "join/automations/mod.rs"),
-        (Else, "/v1/chat/completions", "host/translation.rs"),
         // Runs only beside a live worker, which such a session has not.
         (Stays, "/v1/checks/{session}", "host/checks.rs"),
         (Adds, "/v1/commands/retry", "join/actor.rs"),
@@ -435,18 +433,47 @@ mod tests {
         (Adds, "/v1/side", "join/side.rs"),
         (Reads, "/v1/side/read", "host/side.rs"),
         (Reads, "/v1/transcript", "join/reads.rs"),
-        // What a reader made of a text that is there already.
-        (Reads, "/v1/translation/blocks", "host/translation.rs"),
-        (Else, "/v1/translation/cache/{scope}", "host/translation.rs"),
-        (Reads, "/v1/translation/cached", "host/translation.rs"),
+        // Copies of a text for reading. They belong to a person, not a session.
+        (Else, "/v1/translation/documents", "host/translation.rs"),
+        (
+            Else,
+            "/v1/translation/documents/{id}",
+            "host/translation.rs",
+        ),
+        (
+            Else,
+            "/v1/translation/documents/{id}/events",
+            "host/translation.rs",
+        ),
+        (
+            Else,
+            "/v1/translation/documents/{id}/focus",
+            "host/translation.rs",
+        ),
+        (
+            Else,
+            "/v1/translation/documents/{id}/retranslate",
+            "host/translation.rs",
+        ),
         // Restore and the deletion itself.
         (Stays, "/v1/trash", "host/trash.rs"),
+        (Reads, "/v1/trash/checkouts", "host/trash.rs"),
+        (Reads, "/v1/trash/clocks", "host/trash.rs"),
         (Reads, "/v1/tree", "host/checkout.rs"),
         (Adds, "/v1/uploads/{digest}", "join/transfer.rs"),
         (Reads, "/v1/watch", "join/reads.rs"),
     ];
-    /// Parts of a path that a comparison uses, and one of a test.
-    const PARTS: [&str; 3] = ["/v1/uploads/", "/v1/uploads/a", "/v1/uploads/{}"];
+    /// Parts of a path that a comparison uses, one of a test, and what the
+    /// translator is asked, which is no route here.
+    const PARTS: [&str; 7] = [
+        "/v1/uploads/",
+        "/v1/uploads/a",
+        "/v1/uploads/{}",
+        "/v1/documents?library=",
+        "/v1/documents?library={library}",
+        "/v1/translations",
+        "/v1/translations{path}",
+    ];
 
     fn paths(dir: &std::path::Path, found: &mut std::collections::BTreeSet<String>) -> Result<()> {
         for entry in std::fs::read_dir(dir)? {

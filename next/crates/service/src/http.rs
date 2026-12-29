@@ -34,6 +34,11 @@ pub(crate) const COMMAND_LIMIT: usize = 2 * 1024 * 1024;
 /// The newer fields of a session row which the caller can read. An earlier page
 /// that is still open refuses a row with a field it does not know.
 pub const READS: &str = "matrix-reads";
+/// Whether the page that asks can read this newer field.
+pub(crate) fn reads(headers: &HeaderMap, field: &str) -> bool {
+    let named = headers.get(READS).and_then(|v| v.to_str().ok());
+    named.is_some_and(|v| v.split(',').any(|name| name == field))
+}
 pub(crate) const IN_PROGRESS: &str = "still in progress";
 
 /// Installed per request by trusted sign-in middleware only. No wire decoder.
@@ -398,8 +403,7 @@ fn reply(
 }
 
 fn readable(response: &mut Response, headers: &HeaderMap) {
-    let named = headers.get(READS).and_then(|v| v.to_str().ok());
-    let reads = |field| named.is_some_and(|v| v.split(',').any(|name| name == field));
+    let reads = |field| reads(headers, field);
     if !reads("pause_mark") {
         match response {
             Response::RecordPage(page) => page.pause_mark = None,
@@ -467,6 +471,11 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
             && let Some(call) = &mut row.call
         {
             call.selection = None;
+        }
+        if !reads("call_notes")
+            && let Some(call) = &mut row.call
+        {
+            call.notice_reason = None;
         }
         if !reads("pulls") {
             row.pulls = None;

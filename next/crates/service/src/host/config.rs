@@ -183,7 +183,8 @@ pub struct Config {
     pub(super) review_routing: bool,
     #[serde(default)]
     pub(super) settings_integration: bool,
-    pub(super) settings_translation: Option<super::translation::Settings>,
+    /// Read apart: a fault in here only turns translation off.
+    pub(super) settings_translation: Option<serde_json::Value>,
     #[serde(default)]
     pub(super) settings_capacity: bool,
     #[serde(default)]
@@ -242,11 +243,58 @@ pub struct Config {
     #[serde(default)]
     pub(super) accounts: BTreeMap<String, super::storage::Account>,
     pub machines: BTreeMap<String, String>,
+    /// What a person reads instead of a Machine ID or an account scope.
+    #[serde(default)]
+    pub(super) display_names: DisplayNames,
     pub(super) account: Option<super::storage::Account>,
     pub(super) component_updates: Option<PathBuf>,
     plugins: Vec<Plugin>,
     #[serde(default)]
     provider_kinds: BTreeMap<String, ConfiguredKind>,
+}
+
+#[derive(Clone, Default, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DisplayNames {
+    #[serde(default)]
+    machines: BTreeMap<String, String>,
+    #[serde(default)]
+    accounts: BTreeMap<String, String>,
+}
+
+/// One short line without invisible characters or a change of direction.
+fn readable(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= 64 && !name.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    })
+}
+
+impl DisplayNames {
+    pub(super) fn is_empty(&self) -> bool {
+        self.machines.is_empty() && self.accounts.is_empty()
+    }
+
+    /// Names are labels only. Two Machines with one name, or one with the ID of
+    /// another, would still mislead a person.
+    fn check(&self, machines: &BTreeMap<String, String>, scopes: &BTreeSet<&str>) -> Result<()> {
+        ensure!(
+            self.machines.iter().all(|(id, name)| {
+                machines.contains_key(id)
+                    && readable(name)
+                    && (name == id || !machines.contains_key(name))
+            }) && self.machines.values().collect::<BTreeSet<_>>().len() == self.machines.len(),
+            "a Machine display name needs its own name of at most 64 bytes and a configured Machine"
+        );
+        ensure!(
+            self.accounts
+                .iter()
+                .all(|(scope, name)| scopes.contains(scope.as_str()) && readable(name)),
+            "an account display name needs a configured account and at most 64 bytes"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -361,15 +409,21 @@ impl Config {
         }
     }
 
+    /// For the operator, before an installation: names also what a start would
+    /// only report and go on without.
+    pub fn check(path: &Path) -> Result<()> {
+        if let Some(raw) = &Self::read(path)?.settings_translation {
+            super::translation::Settings::read(raw)?;
+        }
+        Ok(())
+    }
+
     pub fn read(path: &Path) -> Result<Self> {
         let mut cfg: Self = serde_json::from_slice(&fs::read(path)?)
             .map_err(|_| anyhow::anyhow!("missing or invalid configuration field"))?;
         if let Some(bounds) = &cfg.link {
             let policy = super::link::table(bounds);
             ensure!(policy.min <= policy.max, "invalid link bounds");
-        }
-        if let Some(settings) = &cfg.settings_translation {
-            settings.validate()?;
         }
         ensure!(
             !cfg.pi_anthropic,
@@ -455,6 +509,12 @@ impl Config {
                 "invalid Machine or repeated token digest"
             );
         }
+        cfg.display_names.check(
+            &cfg.machines,
+            &std::iter::once(cfg.scope.as_str())
+                .chain(cfg.accounts.keys().map(String::as_str))
+                .collect(),
+        )?;
         ensure!(
             (cfg.file_search.iter())
                 .chain(&cfg.file_view)

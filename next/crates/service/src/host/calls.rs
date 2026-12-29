@@ -66,6 +66,16 @@ pub(super) fn install(
                         {
                             return ok(json!(SELECTION_HELP));
                         }
+                        // The same line for an agent that asks more broadly.
+                        if action["kind"] == "agent_read"
+                            && action["code"].as_str().is_some_and(names_review)
+                        {
+                            let mut reply = handle(&root, policy, binding, action).await;
+                            if let Some(text) = reply["value"].as_str() {
+                                reply["value"] = json!(format!("{text} {SELECTION_HELP}"));
+                            }
+                            return reply;
+                        }
                         if action["kind"] == "agent_invoke" && action["action"] == "review.start" {
                             return selection(&root, policy, peers, binding, action).await;
                         }
@@ -78,7 +88,7 @@ pub(super) fn install(
     Ok(())
 }
 
-const SELECTION_HELP: &str = "On the active Review fork use review.start with a stable operation, files:[selected path], focus and notify:true. Copy task, base and root exactly when supplied. The service captures that file at the original checkout. After an uncertain reply check the receipt of the same operation.";
+const SELECTION_HELP: &str = "On the active Review fork use matrix_execute with action review.start {files,focus?,task?,base?,root?,notify?,title?,provider?,risk?} and a stable operation, files:[selected path], focus and notify:true. Omit provider and risk. Copy task, base and root exactly when supplied. The service captures that file at the original checkout. After an uncertain reply check the receipt of the same operation.";
 
 async fn selection(
     root: &Joined,
@@ -157,24 +167,40 @@ fn uncertain() -> Value {
     json!({"schema":1,"state":"error","error":{"code":"check_original_receipt","admission":"unknown","message":r#"Check matrix_receipt with the original operation and domain calls before retrying. See matrix_read({help:"actions"})."#}})
 }
 fn no(code: &str) -> Value {
+    if code == "invalid_review_range" {
+        return json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted",
+            "message":"Provide base and commit as two distinct, nonzero full commit IDs, both 40 or both 64 hexadecimal characters long."}});
+    }
     json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted","message":r#"Check matrix_read({help:"actions"}) for the available operations and arguments."#}})
 }
 fn ok(value: Value) -> Value {
     json!({"schema":1,"state":"ok","value":value})
 }
 
-const HELP: &str = "Use matrix_execute with action, arguments and a stable operation ID for each invocation. calls.list {after?}, calls.get {call}, calls.result {call,offset?}, calls.start {provider,account?,project?,purpose,title,text,preset?,commit?,base?}, calls.continue {call,text}, calls.cancel {call}. For purpose task use codex or antigravity. Omit preset for automatic settings or name an owner-selected preset for that target. After an unclear answer use matrix_receipt with domain calls and the original operation. Never repeat with a new ID.";
+const HELP: &str = "Use matrix_execute with action, arguments and a stable operation ID for each invocation. calls.list {after?}, calls.get {call}, calls.result {call,offset?,chars?}, calls.start {provider,account?,project?,purpose,title,text,preset?,commit?,base?}, calls.continue {call,text}, calls.cancel {call}. For purpose task use codex or antigravity. Omit preset for automatic settings or name an owner-selected preset for that target. After an unclear answer use matrix_receipt with domain calls and the original operation. Never repeat with a new ID. calls.result gives the final answer. chars may be 1 to 12000, a page may hold less, and next other than 0 is the offset of the rest. With a state other than finished it may be partial. earlier counts messages before the answer that it leaves out.";
+const LIST_HELP: &str =
+    "Only matrix_status, help and matrix_execute with action calls.list {after?} are available.";
+const ROUTING: &str = " For purpose review provide two full commit IDs. Routing supports provider auto and risk routine or high (give a reason for high). The owner selects the review tier.";
 
 // Only the literal help request emitted by the worker shim. A batch describes
 // the same small surface once, without evaluating the submitted program.
+fn topics(code: &str) -> Option<String> {
+    let encoded = code
+        .strip_prefix("return await cowboy.api.help(")?
+        .strip_suffix(");")?;
+    serde_json::from_str(encoded).ok()
+}
+
+fn names_review(code: &str) -> bool {
+    help(code)
+        && topics(code).is_some_and(|t| {
+            t.split(',')
+                .any(|t| matches!(t.trim(), "review" | "review.start"))
+        })
+}
+
 fn help(code: &str) -> bool {
-    let Some(encoded) = code
-        .strip_prefix("return await cowboy.api.help(")
-        .and_then(|v| v.strip_suffix(");"))
-    else {
-        return false;
-    };
-    let Ok(topics) = serde_json::from_str::<String>(encoded) else {
+    let Some(topics) = topics(code) else {
         return false;
     };
     let mut seen = Vec::new();
@@ -234,8 +260,14 @@ pub(super) fn check(
             }
             match q.purpose {
                 CallPurpose::Review if mode != Mode::Reviews => return Err("reviews_disabled"),
-                CallPurpose::Review if q.commit.is_none() || q.base.is_none() => {
-                    return Err("commit_and_base_required");
+                CallPurpose::Review => {
+                    let (Some(base), Some(commit)) = (q.base.as_deref(), q.commit.as_deref())
+                    else {
+                        return Err("commit_and_base_required");
+                    };
+                    if !calls::full_range(base, commit) {
+                        return Err("invalid_review_range");
+                    }
                 }
                 CallPurpose::Task if q.commit.is_some() || q.base.is_some() => {
                     return Err("unexpected_range");
@@ -246,7 +278,8 @@ pub(super) fn check(
         }
         "calls.continue" => valid::<CallContinue>(args),
         "calls.get" => valid::<CallGet>(args),
-        "calls.result" => valid::<CallResult>(args),
+        "calls.result" => CallResult::deserialize(args)
+            .is_ok_and(|q| q.chars.is_none_or(|n| (1..=calls::MOST_CHARS).contains(&n))),
         "calls.list" => valid::<CallList>(args),
         "calls.cancel" => valid::<CallCancel>(args),
         "receipts.get" => valid::<CallReceipt>(args),
@@ -302,9 +335,7 @@ async fn handle(
                 && timeout_ms.is_none_or(|n| (1..=60000).contains(&n))
             {
                 if policy.mode == Mode::List {
-                    return ok(json!(
-                        "Only matrix_status, help and matrix_execute with action calls.list and arguments {after?} are available."
-                    ));
+                    return ok(json!(LIST_HELP));
                 }
                 let mut text = String::from(HELP);
                 if root.settings_agents
@@ -320,9 +351,7 @@ async fn handle(
                     }
                 }
                 let reviews = match policy.mode {
-                    Mode::Reviews if root.review_routing => {
-                        " For purpose review provide two full commit IDs. Routing supports provider auto and risk routine or high (give a reason for high). The owner selects the review tier."
-                    }
+                    Mode::Reviews if root.review_routing => ROUTING,
                     Mode::Reviews => {
                         " For purpose review provide two full commit IDs without a preset."
                     }
@@ -439,5 +468,145 @@ async fn handle(
             deadline.min(tokio::time::Instant::now() + Duration::from_millis(500)),
         )
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// Every `action {arguments}` of a help text. An optional one ends in `?`.
+    fn named(help: &str) -> BTreeMap<&str, BTreeSet<String>> {
+        let mut found = BTreeMap::new();
+        for (at, _) in help.match_indices(" {") {
+            let name = help[..at].rsplit(' ').next().unwrap();
+            if !name.contains('.') {
+                continue;
+            }
+            let fields = help[at + 2..].split('}').next().unwrap();
+            let fields = fields.split(',').map(str::to_owned).collect();
+            assert!(found.insert(name, fields).is_none(), "{name} twice");
+        }
+        found
+    }
+
+    fn accepted(model: &str) -> BTreeSet<String> {
+        let all: Value = serde_json::from_str(include_str!("../../descriptor.json")).unwrap();
+        let fields = all["types"][model]["fields"].as_array().unwrap();
+        fields
+            .iter()
+            .map(|f| {
+                let mark = if f["optional"] == true { "?" } else { "" };
+                format!("{}{mark}", f["name"].as_str().unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn help_names_exactly_what_the_actions_accept() {
+        let actions = [
+            ("calls.list", "CallList"),
+            ("calls.get", "CallGet"),
+            ("calls.result", "CallResult"),
+            ("calls.start", "CallStart"),
+            ("calls.continue", "CallContinue"),
+            ("calls.cancel", "CallCancel"),
+        ];
+        let told = named(HELP);
+        assert_eq!(
+            told.keys().copied().collect::<BTreeSet<_>>(),
+            actions.iter().map(|a| a.0).collect()
+        );
+        for (action, model) in actions {
+            let missing: Vec<_> = accepted(model)
+                .symmetric_difference(&told[action])
+                .cloned()
+                .collect();
+            if action == "calls.start" {
+                // Only told where the owner lets agents route a review.
+                assert_eq!(missing, ["reason?", "risk?"]);
+                assert!(ROUTING.contains("risk") && ROUTING.contains("reason"));
+            } else {
+                assert!(missing.is_empty(), "{action} {missing:?}");
+            }
+            assert_ne!(
+                check(Mode::Reviews, action, &json!({}), None),
+                Err("unsupported_action")
+            );
+        }
+        let told = named(SELECTION_HELP);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told["review.start"], accepted("SelectionRequest"));
+        let list = named(LIST_HELP);
+        assert_eq!(list["calls.list"], accepted("CallList"));
+    }
+
+    // The Matrix MCP server of the workers tells every agent these very words.
+    #[test]
+    fn result_accepts_what_the_worker_instructions_say() {
+        let ask = |chars| {
+            check(
+                Mode::Tasks,
+                "calls.result",
+                &json!({"call":"c-one","chars":chars}),
+                Some("read"),
+            )
+        };
+        for chars in [1, 1000, 12000] {
+            assert_eq!(ask(chars), Ok(()));
+        }
+        for chars in [0, 12001] {
+            assert_eq!(ask(chars), Err("invalid_argument"));
+        }
+        assert!(HELP.contains(&format!("chars may be 1 to {}", calls::MOST_CHARS)));
+    }
+
+    #[test]
+    fn short_review_ids_are_explained_before_submission() {
+        let ask = |base: String, commit: String| {
+            check(
+                Mode::Reviews,
+                "calls.start",
+                &json!({"provider":"codex","purpose":"review","title":"Review",
+                    "text":"Check ordering","base":base,"commit":commit}),
+                Some("review-one"),
+            )
+        };
+        for (base, commit) in [
+            ("abc1234".into(), "def5678".into()),
+            ("a".repeat(40), "B".repeat(64)),
+            ("a".repeat(40), "A".repeat(40)),
+            ("0".repeat(64), "b".repeat(64)),
+            ("a".repeat(40), "g".repeat(40)),
+        ] {
+            let reply = no(ask(base, commit).unwrap_err());
+            assert_eq!(reply["error"]["admission"], "not_submitted");
+            let message = reply["error"]["message"].as_str().unwrap();
+            for word in [
+                "base", "commit", "distinct", "nonzero", "full", "hex", "both 40", "both 64",
+            ] {
+                assert!(message.contains(word), "{message}");
+            }
+        }
+        for length in [40, 64] {
+            assert_eq!(ask("a".repeat(length), "B".repeat(length)), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_review_fork_hears_of_its_action_in_any_help() {
+        let code = |t: &str| format!("return await cowboy.api.help({});", json!(t));
+        for t in [
+            "review",
+            "calls,review",
+            "review.start",
+            "calls, review.start",
+        ] {
+            assert!(names_review(&code(t)), "{t}");
+        }
+        for t in ["calls", "index", "review,unknown"] {
+            assert!(!names_review(&code(t)), "{t}");
+        }
     }
 }

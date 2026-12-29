@@ -347,8 +347,19 @@ pub enum WorkspaceAdapter {
 #[serde(untagged)]
 pub enum AdapterPayload {
     Workspace(WorkspaceRequest),
+    Retire(RetireCheckout),
     Files(FileSearch),
     View(CheckoutView),
+}
+
+/// No prepare fields. An older workspace adapter must refuse this.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetireCheckout {
+    pub retire: String,
+    pub project: String,
+    pub checkout: String,
+    pub proof: String,
 }
 
 /// Only a declared id can be started. A renewal cannot create a run.

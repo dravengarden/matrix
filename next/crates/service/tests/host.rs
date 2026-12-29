@@ -117,6 +117,30 @@ async fn fail_closed_start() -> Result<()> {
         fs::write(&config, bad.to_string())?;
         assert!(Config::read(&config).is_err(), "{field}");
     }
+    // A fault in this one costs translation only, but the operator's check names it.
+    assert!(Config::check(&config).is_err());
+    fs::write(&config, good.to_string())?;
+    Config::check(&config)?;
+    for translation in [
+        json!({"token_file":"/run/token"}),
+        json!({"address":"http://127.0.0.1:9","token_file":"token"}),
+        json!({"address":7,"token_file":"/run/token"}),
+        json!({"address":"http://127.0.0.1:9","token_file":"/run/token","more":1}),
+        json!("on"),
+    ] {
+        let mut bad = good.clone();
+        bad["settings_translation"] = translation;
+        fs::write(&config, bad.to_string())?;
+        Config::read(&config)?;
+        let checked = tokio::process::Command::new(BIN)
+            .arg("--check-config")
+            .arg(&config)
+            .output()
+            .await?;
+        assert!(!checked.status.success());
+        let why = String::from_utf8(checked.stderr)?;
+        assert!(why.contains("translat"), "{why}");
+    }
     let mut bad = good.clone();
     bad["plugins"][0]["digest"] = json!("0".repeat(64));
     fs::write(&config, bad.to_string())?;
@@ -128,6 +152,49 @@ async fn fail_closed_start() -> Result<()> {
         fs::remove_file(temp.path().join("page").join(f))?;
         assert!(Config::read(&config).is_err(), "{f}");
         fs::write(temp.path().join("page").join(f), f)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn display_names_need_one_clear_target() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let config = setup(temp.path())?;
+    let good: Value = serde_json::from_slice(&fs::read(&config)?)?;
+    for (names, accepted) in [
+        (
+            json!({"machines":{"fixture":"studio"},"accounts":{"fixture":"Main account"}}),
+            true,
+        ),
+        (json!({"machines":{"fixture":"fixture"}}), true),
+        (json!({"machines":{"absent":"studio"}}), false),
+        (json!({"machines":{"fixture":"two words"}}), true),
+        (json!({"machines":{"fixture":"studio.one"}}), true),
+        (json!({"machines":{"fixture":" "}}), false),
+        (json!({"machines":{"fixture":"stu\u{202e}dio"}}), false),
+        (json!({"accounts":{"fixture":"Main\u{200b}"}}), false),
+        (json!({"accounts":{"absent":"Main account"}}), false),
+        (json!({"accounts":{"fixture":" "}}), false),
+        (json!({"accounts":{"fixture":"two\nlines"}}), false),
+        (json!({"accounts":{"fixture":"x".repeat(65)}}), false),
+        (json!({"people":{}}), false),
+    ] {
+        let mut cfg = good.clone();
+        cfg["display_names"] = names.clone();
+        fs::write(&config, cfg.to_string())?;
+        assert_eq!(Config::read(&config).is_ok(), accepted, "{names}");
+    }
+    // A second Machine may not lose its own ID to the name of the first.
+    let mut cfg = good.clone();
+    cfg["machines"]["other"] = json!("a".repeat(64));
+    for (names, accepted) in [
+        (json!({"fixture":"studio","other":"office"}), true),
+        (json!({"fixture":"studio","other":"studio"}), false),
+        (json!({"fixture":"other"}), false),
+    ] {
+        cfg["display_names"] = json!({"machines":names});
+        fs::write(&config, cfg.to_string())?;
+        assert_eq!(Config::read(&config).is_ok(), accepted, "{names}");
     }
     Ok(())
 }

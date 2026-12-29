@@ -1,8 +1,9 @@
 import {guardPending} from "../install/prompt-guard.ts";
 import {submitKey} from "./reviewSubmit.ts";
 import { BrowserJournal, Delivery, ledger, type Decision, type SlowMessage } from "./dispatch.ts";
-import { contextProviders } from "./contextDisplay.ts";
 import { showLoginSteps } from "../install/login-guard.ts";
+import { catalog } from "./providerMarks.ts";
+import { labelled } from "./names.ts";
 import { phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
@@ -15,13 +16,14 @@ import { automationRequest } from "./automations.ts";
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
+import { CheckoutReport } from "./checkouts.ts";
+import { TrashClock } from "./trashClock.ts";
 import { Library } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
 import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
 import { documents, documentRequest } from "./documents.ts";
 import { SessionTools } from "./sessionTools.ts";
-import { Origins } from "./origins.ts";
 import { translationRequest } from "./translation.ts";
 import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
@@ -106,7 +108,11 @@ const earlier = new EarlierText({
   tell: (message) => active?.tell(message),
 });
 const library = new Library(call);
-let origins = new Origins();
+const checkoutReport = new CheckoutReport(call);
+Object.assign(globalThis, { matrixCheckoutReport: checkoutReport });
+const trashClock = new TrashClock();
+const timingTrash = () => !migrating && record(choice) &&
+  (choice["delete_permanently"] === true || choice["empty_trash"] === true);
 Object.assign(globalThis, {
   // The page then keeps every function in its place and holds what is missing.
   matrixOnlyNew: !migrating,
@@ -152,6 +158,7 @@ function signedOut(): void {
   publish("signed-out");
 }
 function publish(next: Access, finishReply = false): void {
+  if (next === "signed-out") trashClock.clear();
   if (next === state) return;
   state = next;
   Object.assign(globalThis, { matrixNewAccess: state });
@@ -167,7 +174,6 @@ function publish(next: Access, finishReply = false): void {
     present();
     showSlow();
     reviewState = new ReviewState();
-    origins = new Origins();
     extensionManager.clear();
     confirmed = 0;
     if (!migrating) localStorage.removeItem(IDENTITY);
@@ -240,6 +246,7 @@ let chosenAt = 0;
 function offerRead(list: unknown): void {
   movedAccounts(list, call);
   choice = list;
+  checkoutReport.enable(timingTrash());
   chosenAt = list === undefined ? 0 : Date.now();
 }
 async function waitForList(signal: AbortSignal): Promise<void> {
@@ -288,13 +295,13 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
       const list = read ? agents(choice) : [];
       return list.length === 0
         ? no("No account of this service takes new sessions now.")
-        : Response.json({ agents: list });
+        : Response.json({ agents: labelled(choice, list) });
     }
     case "GET /api/agents/options":
       return Response.json(options(choice, active?.connected()?.told() ?? []));
     case "POST /api/trash/purge-plan": {
       const matrix = active?.connected();
-      return matrix === undefined ? no(away("new")) : matrix.purge(await req.json());
+      return matrix === undefined ? no(away("new")) : matrix.purge(trashClock.original(await req.json()));
     }
     case "GET /api/preferences/trash":
       return active?.connected()?.trashWaits(descriptor?.["dataset_id"]);
@@ -327,7 +334,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   if (path === "/api/plugins" && req.method === "GET" && choice === undefined)
     await readChoice(req.signal).catch(() => false);
   if (record(choice) && choice["settings_extension_management"] === true) {
-    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines }), contextProviders(choice)).catch(() => no("Extension status unavailable."));
+    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines }), catalog(choice, active?.connected()?.providers())).catch(() => no("Extension status unavailable."));
     if (reply !== undefined) return reply;
   }
   if (req.method === "GET")
@@ -341,7 +348,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
         return Response.json(descriptor);
       case "/api/plugins":
         return Response.json({
-          providers: contextProviders(choice),
+          providers: catalog(choice, active?.connected()?.providers()),
           authentications: [],
           authentication_executors: [],
           platform: { hosts: [] },
@@ -374,18 +381,32 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     const translated = await automationRequest(req.clone(), path, choice, call);
     if (translated) return translated;
   }
-  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice)).catch(() => no("Settings could not be read."));
+  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice), choice).catch(() => no("Settings could not be read."));
   if (report !== undefined) return report;
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
     if (choice === undefined) await readChoice(req.signal);
-    return library.request(req, choice);
+    if (!timingTrash()) return library.request(req, choice);
+    if (path === "/api/drafts/purge" && req.method === "POST") {
+      return library.request(await trashClock.purgeRequest(req), choice);
+    }
+    const reply = await library.request(req, choice);
+    if (!reply.ok || (path !== "/api/drafts" && path !== "/api/drafts/mutations")) return reply;
+    const data: unknown = await reply.clone().json().catch(() => undefined);
+    if (!record(data)) return reply;
+    const entries = data["entries"];
+    return Response.json(Array.isArray(entries)
+      ? { ...data, entries: entries.map(row => trashClock.display(row)) }
+      : trashClock.display(data), {status:reply.status});
   }
   if (path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
     if (choice === undefined) await readChoice(req.signal).catch(() => false);
     const login = await sessionLogin(req,choice,descriptor,call,sessionStorage,showLoginSteps);
     if (login) return login;
   }
-  const translation = await translationRequest(req, path, choice, call, descriptor, origins);
+  // A document can open before the first list.
+  if (path.startsWith("/api/doc-translation/") && choice === undefined)
+    await readChoice(req.signal).catch(() => false);
+  const translation = await translationRequest(req, path, choice, call, descriptor);
   if (translation) return translation;
   const skill = await skillRequest(req, path, choice, call);
   if (skill) return skill;
@@ -521,7 +542,11 @@ async function call(path: string, init: RequestInit): Promise<Response> {
     return no(away("new"));
   if (state !== "ready" || Date.now() >= expires)
     return no("New service unavailable.", state === "away" ? 503 : 401);
-  return outgoing ? outgoing.call(path,init) : direct(path,init);
+  const reply = await (outgoing ? outgoing.call(path, init) : direct(path, init));
+  if (reply.ok && path === "/v1/trash" && init.method === "POST") checkoutReport.refresh();
+  if (reply.ok && timingTrash() && (path === "/v1/folders" || path === "/v1/drafts/library") &&
+      (await reply.clone().text()).includes('"trashed_')) await trashClock.read(call);
+  return reply;
 }
 
 async function stopChecking(session: string, signal: AbortSignal): Promise<boolean> {
@@ -615,7 +640,6 @@ async function write(req: Request, scope: Saved, fresh: boolean, text?: string):
   return navigator.locks.request("matrix.create." + String(operation), () => writer.handle(req));
 }
 
-const translates = (): boolean => record(choice) && choice["settings_translation"] === true;
 const folderTrashEnabled = () => !migrating && record(choice) && choice["folder_trash"] === true &&
   choice["folders"] === true && choice["trash"] === true;
 
@@ -678,10 +702,9 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
   }
   const document = await documentRequest(req,call,choice,active?.connected()?.replies);
-  if (document) {
-    if (translates()) await origins.observe(document);
-    return document;
-  }
+  if (document) return document;
+  // A file name in a text to translate can look like a session of ours.
+  if (!migrating && url.pathname.startsWith("/api/doc-translation/documents")) return old(req);
   const allowLinks = !migrating && linksOffered(choice);
   if (!migrating && !url.search && ["GET", "PUT"].includes(req.method) &&
       /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/tools$/.test(url.pathname)) {
@@ -743,9 +766,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return projectChecks(req, read.session, choice, call);
       }
       if (read !== undefined) {
-        const answer = await matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
-        if (translates()) await origins.observe(answer, read.session);
-        return answer;
+        return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
       }
       if (dismissPath(path)) return clearOffered ? dismissCalls(call, req) : no("Call dismissal unavailable", 409);
       if (called !== undefined && clearOffered)
@@ -755,7 +776,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const session = parts[3] ?? "";
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
-      if (parts[2] === "trash") return matrix.purge(await req.json());
+      if (parts[2] === "trash") return matrix.purge(trashClock.original(await req.json()));
       if (parts[4] === "hibernate") {
         if (!record(choice) || choice["hibernate"] !== true) return no(LATER, 409);
         const result = await matrix.manage(session, { kind: "hibernate" });
@@ -966,6 +987,7 @@ class Line extends EventTarget {
   }
 
   #emit(message: Json): void {
+    if (timingTrash()) message = trashClock.patch(message);
     if (this.readyState === Line.CONNECTING) {
       this.readyState = Line.OPEN;
       this.onopen?.(new Event("open"));

@@ -1,6 +1,6 @@
 # Filtered Machine source from 68e580ad7ad79c634f211474a3e522253b27a265.
 # This expression is deliberately outside the service and the release matrix.
-{ project ? builtins.getFlake ("git+file://" + toString ../..), registeredWorker ? null }:
+{ project ? builtins.getFlake ("git+file://" + toString ../..), registeredWorker ? null, checkoutWriter ? false }:
 assert registeredWorker == null || (
   builtins.match "[a-zA-Z0-9._-]{1,128}" registeredWorker.generation != null
   && builtins.match "/nix/store/[a-z0-9]{32}-[a-zA-Z0-9+._-]+" (toString registeredWorker.package) != null
@@ -16,7 +16,8 @@ let
 in
 machine.overrideAttrs (old: {
   pname = "next-machine-copy-release";
-  patches = (old.patches or []) ++ [ ./copy.patch ./questions.patch ]
+  NEXT_CHECKOUT_WRITER_REVISION = if checkoutWriter then project.rev else null;
+  patches = (old.patches or []) ++ [ ./copy.patch ./questions.patch ./checkout.patch ]
     ++ pkgs.lib.optional (registeredWorker != null) ./registered.patch;
   patchFlags = [ "-p1" "--fuzz=0" ];
   postPatch = (old.postPatch or "") + ''
@@ -35,6 +36,13 @@ machine.overrideAttrs (old: {
         --replace-fail '@NEXT_GENERATION@' '${registeredWorker.generation}' \
         --replace-fail '@NEXT_WORKER@' '${registeredWorker.package}/bin/matrix-acp-worker'
     ''}
+    cat ${./writer.rs} >> src/session_deletion_admission/owner_writer.rs
+    substituteInPlace src/session_deletion_admission/owner_writer.rs \
+      --replace-fail '    admitted_dataset(Dataset::Deletion, namespace, machine)' \
+        '    if option_env!("NEXT_CHECKOUT_WRITER_REVISION").is_some() { checkout_admitted(namespace,machine) } else { admitted_dataset(Dataset::Deletion, namespace, machine) }'
+    cat ${./retire.rs} >> components/store/src/session_workspace/reclaim.rs
+    cat ${./terminal.rs} >> components/machine/src/machine_broker/deleted_session_cleanup.rs
+    cp ${./checkout.rs} components/machine/src/machine_cli/checkout.rs
     cp ${./isolated.rs} components/machine/src/machine_cli/isolated.rs
   '';
   buildPhase = ''

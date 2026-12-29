@@ -520,13 +520,9 @@ async fn invoke_as(
             let query: CallResult = serde_json::from_value(args)?;
             let row = get(&query.call)?;
             let id = row.attempt(root)?.context("result not available")?;
-            let reply = root.answer(&row.child, &id, query.offset.unwrap_or(0))?;
-            let (text, next) = match reply {
-                Some(p) => (p.text, p.next),
-                None if row.state != "open" => (String::new(), 0),
-                _ => bail!("result not available"),
-            };
-            return Ok(json!({"text":text,"next":next}));
+            return Ok(json!(
+                result(root, &row, &id, &query)?.context("result not available")?
+            ));
         }
         _ => {}
     }
@@ -732,6 +728,15 @@ async fn invoke_as(
     bail!("call receipt unavailable")
 }
 
+pub(crate) fn full_range(base: &str, commit: &str) -> bool {
+    matches!(base.len(), 40 | 64)
+        && base.len() == commit.len()
+        && !base.eq_ignore_ascii_case(commit)
+        && [base, commit]
+            .iter()
+            .all(|id| id.bytes().all(|b| b.is_ascii_hexdigit()) && id.bytes().any(|b| b != b'0'))
+}
+
 fn instruction(q: &CallStart, project: Option<&str>) -> Result<(&'static str, String)> {
     if q.purpose == CallPurpose::Task {
         ensure!(
@@ -747,15 +752,7 @@ fn instruction(q: &CallStart, project: Option<&str>) -> Result<(&'static str, St
     );
     let base = q.base.as_deref().context("missing base")?;
     let commit = q.commit.as_deref().context("missing commit")?;
-    ensure!(
-        matches!(base.len(), 40 | 64)
-            && base.len() == commit.len()
-            && !base.eq_ignore_ascii_case(commit)
-            && [base, commit].iter().all(
-                |id| id.bytes().all(|b| b.is_ascii_hexdigit()) && id.bytes().any(|b| b != b'0')
-            ),
-        "expected full commit IDs"
-    );
+    ensure!(full_range(base, commit), "expected full commit IDs");
     ensure!(!q.text.trim().is_empty(), "empty review notes");
     Ok((
         "review",
@@ -780,6 +777,31 @@ fn same_repository(tx: &Transaction<'_>, parent: &str, child: &str) -> Result<()
     Ok(())
 }
 
+/// The largest `chars` a reader may ask for. One page can hold less, then
+/// `next` says where to go on.
+pub(crate) const MOST_CHARS: u64 = 12000;
+
+fn result(s: &Joined, row: &Row, attempt: &str, query: &CallResult) -> Result<Option<CallText>> {
+    let chars = query.chars.unwrap_or(reply::PAGE);
+    ensure!((1..=MOST_CHARS).contains(&chars), "invalid chars");
+    let answer = s.final_answer(&row.child, attempt, query.offset.unwrap_or(0), chars)?;
+    if answer.is_none() && row.state == "open" {
+        return Ok(None);
+    }
+    // A stopped or failed turn may have said something too, and an ended one
+    // nothing. The state tells them from a whole answer.
+    let (text, next, earlier) = answer.map_or_else(
+        || (String::new(), 0, 0),
+        |answer| (answer.text, answer.next, answer.earlier),
+    );
+    Ok(Some(CallText {
+        text,
+        next: Some(next),
+        state: Some(serde_json::from_value(json!(row.state))?),
+        earlier: Some(earlier),
+    }))
+}
+
 // A person can still read the result after the source worker has exited.
 // Scope by parent and by the exact attempt, even after a continuation.
 pub(crate) fn reviews(root: &Joined, query: ReviewRead) -> Result<Value> {
@@ -788,13 +810,9 @@ pub(crate) fn reviews(root: &Joined, query: ReviewRead) -> Result<Value> {
         let row = lookup(root, parent, &result.call)?.context("missing review")?;
         ensure!(row.purpose == "review", "wrong purpose");
         let id = row.attempt(root)?.context("no review attempt")?;
-        let page = root
-            .answer(&row.child, &id, result.offset.unwrap_or(0))?
-            .context("no answer")?;
-        return Ok(json!(CallText {
-            text: page.text,
-            next: Some(page.next)
-        }));
+        return Ok(json!(
+            self::result(root, &row, &id, &result)?.context("no answer")?
+        ));
     }
     let mut rows = root.db.read_with(|tx| {
         let mut q = tx.prepare(&format!(

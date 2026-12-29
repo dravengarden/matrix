@@ -20,7 +20,7 @@ pub use access::credential;
 #[cfg(any(test, feature = "claude-open"))]
 pub use access::protect;
 pub use config::Config;
-pub(crate) use translation::install_reader_schema;
+pub(crate) use translation::{forget_pin, forget_session, install_reader_schema};
 mod machine;
 mod page;
 mod proof;
@@ -69,6 +69,10 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let catalog = Arc::new(cfg.catalog().await?);
     if !db.needs_review() {
         Joined::install_events(&db)?;
+        let offers = cfg.offers();
+        if offers.delete_permanently || offers.empty_trash {
+            db.write_with(crate::join::project::install_cleanup)?;
+        }
     }
     let push = if db.needs_review() {
         None
@@ -119,7 +123,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let side = side::routes(cfg, service.clone(), peers.clone());
     let folders = folders::routes(service.clone(), cfg.folders && !blocked);
     let deletes = trash::offered(cfg) && !blocked;
-    let trash = trash::routes(service.clone(), deletes);
+    let trash = trash::routes(service.clone(), peers.clone(), deletes);
     if deletes {
         trash::run(
             cfg,
@@ -233,11 +237,10 @@ fn requests(
                 crate::http::COMMAND_LIMIT
             } else if path == "/v1/drafts/library/mutations" {
                 16 * 1024 * 1024
-            } else if matches!(
-                path,
-                "/v1/drafts/library/purge" | "/v1/translation/blocks" | "/v1/translation/cached"
-            ) {
+            } else if path == "/v1/drafts/library/purge" {
                 256 * 1024
+            } else if path == translation::DOCUMENTS {
+                translation::DOCUMENT_LIMIT
             } else if path == folders::PATH {
                 folders::LIMIT
             } else if path == trash::PATH {

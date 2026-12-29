@@ -348,6 +348,7 @@ fn choices(
     cfg: &Config,
     db: Journal,
     routes: &std::collections::BTreeMap<String, Route>,
+    translation: bool,
 ) -> axum::Router {
     use axum::{Extension, Json, http::StatusCode, routing::get};
     use serde_json::json;
@@ -385,6 +386,9 @@ fn choices(
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if !cfg.display_names.is_empty() {
+        list["display_names"] = json!(cfg.display_names);
+    }
     if let Some(bounds) = &cfg.link {
         list["link_v2"] = json!(super::link::table(bounds));
     }
@@ -426,7 +430,7 @@ fn choices(
             list["session_memory"] = json!(true);
         }
     }
-    if cfg.settings_translation.is_some() {
+    if translation {
         list["settings_translation"] = json!(true);
     }
     if super::skills::enabled(cfg) {
@@ -786,6 +790,23 @@ pub(super) fn connect(
         let notices_auth = authority.clone();
         let notices_key = scope.clone();
         let notices_time = time.clone();
+        let preview = move |session: &str| {
+            let a = notices_account.clone()?;
+            let state = notices_auth.state(&notices_key).ok()?;
+            let turn = ac::Attempt {
+                id: "preview".into(),
+                number: 0,
+                worker: None,
+                session: session.into(),
+                place: a.place.clone(),
+                login: 0,
+                groups: None,
+                by: ac::By::Unasked,
+                kind: ac::Kind::Turn,
+            };
+            Some((a, state, notices_time.now(), turn))
+        };
+        let places = preview.clone();
         let clock = time.clone();
         let service = Joined::new(db.clone(), catalog, scope.clone())
             .with_profiles(cfg.agent_profiles)
@@ -802,27 +823,12 @@ pub(super) fn connect(
             .with_clock(now)
             .hosted(&cfg.scope)
             .with_notice_gate(move |session| {
-                let Some(a) = &notices_account else {
-                    return false;
-                };
-                let Ok(state) = notices_auth.state(&notices_key) else {
-                    return false;
-                };
-                state.notice_fits(
-                    &a.policy,
-                    &notices_time.now(),
-                    &ac::Attempt {
-                        id: "preview".into(),
-                        number: 0,
-                        worker: None,
-                        session: session.into(),
-                        place: a.place.clone(),
-                        login: 0,
-                        groups: None,
-                        by: ac::By::Unasked,
-                        kind: ac::Kind::Turn,
-                    },
-                )
+                preview(session)
+                    .is_some_and(|(a, state, now, turn)| state.notice_fits(&a.policy, &now, &turn))
+            })
+            .with_notice_places(move |session| {
+                let (a, state, now, turn) = places(session).ok_or(ac::Reason::NotOpen)?;
+                state.notice_waits_for(&a.policy, &now, &turn)
             })
             .with_admission(move |session| {
                 let Some(a) = &configured else {
@@ -990,13 +996,14 @@ pub(super) fn connect(
     if let Some(policy) = cfg.agent_calls {
         super::calls::install(cfg, policy, &machines, &service)?;
     }
-    let mut controls = choices(pins, cfg, db.clone(), &routes);
+    let translation = super::translation::routes(cfg, db.clone(), stop.clone())?;
+    let mut controls = choices(pins, cfg, db.clone(), &routes, translation.is_some());
     controls = controls.merge(dashboard::fleet::routes(cfg, &routes, machines.clone()));
     controls = controls.merge(agents::profiles(cfg, &routes, db.clone())?);
     controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
     controls = controls.merge(super::skills::routes(cfg, db.clone()));
-    if let Some(settings) = &cfg.settings_translation {
-        controls = controls.merge(super::translation::routes(settings.clone(), db.clone())?);
+    if let Some(translation) = translation {
+        controls = controls.merge(translation);
     }
     controls = controls.merge(dashboard::routes(
         cfg,

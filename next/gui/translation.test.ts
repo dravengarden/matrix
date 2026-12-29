@@ -1,142 +1,156 @@
 import { expect, test } from "bun:test";
-import { Origins } from "./origins.ts";
 import { translationRequest } from "./translation.ts";
-const view = {
-  dataset: "example",
-  revision: 0,
-  values: {
-    enabled: false,
-    model_name: "fixture",
-    default_mode: "en",
-    target_lang: "zh-CN",
-    reasoning_effort: "low",
-  },
-  route_hash: "sha256:fixture",
-  daily_tokens_used: 0,
-  daily_token_budget: 10,
-  total_rows: 0,
-  total_bytes: 0,
+const view = { dataset: "example", revision: 0, values: { enabled: false, default_mode: "en" } };
+const on = { settings_translation: true };
+const documents = "/api/doc-translation/documents";
+const id = "00112233445566778899aabbccddeeff";
+type Call = (path: string, init: RequestInit) => Promise<Response>;
+const ask = (method: string, target: string, call: Call, body?: unknown, choice: unknown = on) => {
+  const url = "https://example.test" + target;
+  const req = new Request(url, {
+    method,
+    headers: { "x-cowboy-dataset": view.dataset },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return translationRequest(req, new URL(url).pathname, choice, call, { user_id: "p" });
 };
-test("the reader cannot redirect credentials, select a different account or widen a cache clear", async () => {
-  const on = { settings_translation: true };
-  const call = async (path: string, init: RequestInit) => {
+const never: Call = (path) => Promise.reject(new Error("asked " + path));
+const change = (changes: unknown) => ({
+  changes,
+  scope: "doc_translation",
+  operation: "one",
+  expected_revision: 0,
+});
+
+test("nothing about the translator can be chosen or named by the page", async () => {
+  const call: Call = (path, init) => {
     expect(path).toBe("/v1/settings/translation");
     expect(init.method).toBeUndefined();
-    return Response.json(view);
+    return Promise.resolve(Response.json(view));
   };
   for (const changes of [
     { account_id: "b" },
+    { machine_id: "b" },
     { model: "other" },
     { base_url: "https://example.test" },
     { provider: "codex" },
-  ]) {
-    const req = new Request("https://example.test/api/preferences", {
-      method: "PUT",
-      headers: { "x-cowboy-dataset": view.dataset },
-      body: JSON.stringify({
-        changes,
-        scope: "doc_translation",
-        operation: "one",
-        expected_revision: 0,
-      }),
-    });
-    expect((await translationRequest(req, "/api/preferences", on, call, {}))?.status).toBe(422);
-  }
-  const path = "/api/doc-translation/cache";
-  const req = new Request("https://example.test" + path + "?route_hash=", { method: "DELETE" });
-  expect(await translationRequest(req, path, {}, call, {})).toBeUndefined();
-  expect((await translationRequest(req, path, on, call, {}))?.status).toBe(422);
+    { reasoning_effort: "low" },
+    { target_lang: "de" },
+    { token: "x" },
+    {},
+  ])
+    expect((await ask("PUT", "/api/preferences", call, change(changes)))?.status).toBe(422);
+  const shown: unknown = await (await ask("GET", "/api/preferences/doc_translation", call))?.json();
+  expect(shown).toMatchObject({
+    preferences: { values: { enabled: false, default_mode: "en", base_url: null } },
+    dataset: { user_id: "p", dataset_id: "example" },
+  });
+  // Not offered: every path stays with whoever answered it before.
+  expect(await ask("GET", "/api/doc-translation/translator", never, undefined, {})).toBeUndefined();
+  expect(await ask("POST", documents, never, {}, {})).toBeUndefined();
 });
 
-test("enabling translation reports the missing confirmation without retrying", async () => {
-  const path = "/api/preferences";
-  const req = new Request("https://example.test" + path, {
-    method: "PUT",
-    headers: { "x-cowboy-dataset": view.dataset },
-    body: JSON.stringify({
-      changes: { enabled: true },
-      scope: "doc_translation",
-      operation: "one",
-      expected_revision: 0,
-    }),
-  });
-  let writes = 0;
-  const response = await translationRequest(
-    req,
-    path,
-    { settings_translation: true },
-    async (_, init) => {
-      if (init.method !== "PUT") return Response.json(view);
-      writes++;
-      return Response.json(view, { status: 428 });
+test("a change is sent once, and a missing confirmation is reported", async () => {
+  const sent: unknown[] = [];
+  const response = await ask(
+    "PUT",
+    "/api/preferences",
+    (_, init) => {
+      if (init.method !== "PUT") return Promise.resolve(Response.json(view));
+      sent.push(JSON.parse(String(init.body)));
+      return Promise.resolve(Response.json(view, { status: 428 }));
     },
-    {},
+    change({ enabled: true }),
   );
   expect(response?.status).toBe(428);
   expect(await response?.json()).toEqual({ error: { code: "step_up_required" } });
-  expect(writes).toBe(1);
-});
-
-test("only an explicit retry of a translation forwards its action ID", async () => {
-  const body = {
-    target_lang: "zh-CN",
-    blocks: [{ id: "b1", block_hash: "abc", en_markdown: "Text" }],
-  };
-  const sent: unknown[] = [];
-  const run = async (path: string, retry?: string, data: unknown = body) => {
-    const request = new Request("https://example.test" + path, {
-      method: "POST",
-      headers: retry ? { "X-Matrix-Translation-Retry": retry } : {},
-      body: JSON.stringify(data),
-    });
-    return translationRequest(
-      request,
-      path,
-      { settings_translation: true },
-      async (_, init) => {
-        sent.push(JSON.parse(String(init.body)));
-        return Response.json({ provider_model: "fixture", results: [] });
-      },
-      {},
-    );
-  };
-  const path = "/api/doc-translation/blocks";
-  await run(path);
-  await run(path, "one");
-  expect((await run("/api/doc-translation/cached", "one"))?.status).toBe(422);
-  expect((await run(path, undefined, { ...body, retry: "one" }))?.status).toBe(422);
-  expect(sent).toEqual([body, { ...body, retry: "one" }]);
-});
-
-test("a text goes with the sessions whose documents hold it", async () => {
-  const origins = new Origins();
-  await origins.observe(Response.json({ doc: { session_id: "n-a" }, text: "# Plan\n\n> Keep the\n> old words.\n\nShared" }));
-  await origins.observe(Response.json({ encoding: "utf8", text: "Shared" }), "n-b");
-  await origins.observe(Response.json({ text: "Lost" }, { status: 500 }), "n-b");
-  await origins.observe(Response.json({ text: "Nobody's" }));
-  const sent: unknown[] = [];
-  const block = (id: string, en_markdown: string) => ({ id, block_hash: "h", en_markdown });
-  const texts = ["Keep the\nold words.", "Shared", "Lost", "Nobody's"];
-  const path = "/api/doc-translation/cached";
-  await translationRequest(
-    new Request("https://fixture.invalid" + path, {
-      method: "POST",
-      body: JSON.stringify({ target_lang: "zh-CN", blocks: texts.map((text, n) => block(String(n), text)) }),
-    }),
-    path,
-    { settings_translation: true },
-    (_path, init) => {
-      sent.push(JSON.parse(String(init.body)));
-      return Promise.resolve(Response.json({ provider_model: "m", results: [] }));
+  expect(sent).toEqual([
+    {
+      dataset: "example",
+      operation: "one",
+      expected_revision: 0,
+      values: { enabled: true, default_mode: "en" },
     },
-    {},
-    origins,
-  );
-  expect(sent).toMatchObject([
-    { blocks: [{ sessions: ["n-a"] }, { sessions: ["n-b", "n-a"] }, { id: "2" }, { id: "3" }] },
   ]);
-  expect(JSON.stringify(sent).match(/sessions/g)).toHaveLength(2);
-  // Only the last documents stay known.
-  for (let n = 0; n < 200; n++) origins.note("n-c", `Text ${String(n)}`);
-  expect(origins.name({ blocks: [block("1", "Shared")] })).toEqual({ blocks: [block("1", "Shared")] });
+});
+
+test("the old block route asks nobody and leaves the original", async () => {
+  const status = await ask("GET", "/api/doc-translation/translator", never);
+  expect(await status?.json()).toEqual({ plugin: null, connected: true });
+  const cached = await ask("POST", "/api/doc-translation/cached", never, {});
+  expect(await cached?.json()).toMatchObject({ results: [] });
+  const blocks = await ask("POST", "/api/doc-translation/blocks", never, {});
+  expect(blocks?.status).toBe(200);
+  expect(await blocks?.json()).toMatchObject({
+    degraded_reason: "translator_unavailable",
+    results: [],
+  });
+});
+
+const focus = { reader: "r-1", seq: 1, visible: [0], nearby: [] };
+const whole = {
+  library: "session:n-a",
+  path: "n-plan.md",
+  lineage: "reader",
+  revision: 1,
+  source: "Text",
+  frontmatter: false,
+  mode: "lazy",
+  focus,
+};
+
+test("only requests of a known form go on", async () => {
+  for (const [method, path, body] of [
+    ["POST", "", { ...whole, address: "http://elsewhere" }],
+    ["POST", "?owner=b", whole],
+    ["GET", "", undefined],
+    ["GET", `/${id}/events`, undefined],
+    ["GET", `/${id}/events?reader=a&reader=b`, undefined],
+    ["GET", `/${id}/usage?reader=a`, undefined],
+    ["PUT", `/${id}/focus`, { ...focus, seq: "1" }],
+    ["POST", `/${id}/retranslate`, { units: ["a"] }],
+    ["DELETE", `/${id}`, undefined],
+    ["PATCH", `/${id}?reader=a`, undefined],
+  ] as const) {
+    const answer = await ask(method, documents + path, never, body);
+    expect([path, answer?.status]).toEqual([path, 422]);
+  }
+});
+
+test("a stream goes through as it comes, and leaving names only the reader", async () => {
+  const asked: string[] = [];
+  let more: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const call: Call = (path, init) => {
+    asked.push(`${String(init.method)} ${path}`);
+    if (init.method === "DELETE") return Promise.resolve(new Response(null, { status: 204 }));
+    const body = new ReadableStream<Uint8Array>({ start: (to) => void (more = to) });
+    return Promise.resolve(new Response(body, { headers: { "content-type": "text/event-stream" } }));
+  };
+  const answer = await ask("GET", `${documents}/${id}/events?reader=r-1`, call);
+  const reader = answer?.body?.getReader();
+  for (const part of ["event: ready\n", "data: {}\n\n"]) {
+    more?.enqueue(new TextEncoder().encode(part));
+    expect(new TextDecoder().decode((await reader?.read())?.value)).toBe(part);
+  }
+  expect((await ask("DELETE", `${documents}/${id}?reader=r-1`, call))?.status).toBe(204);
+  expect(asked).toEqual([
+    `GET /v1/translation/documents/${id}/events?reader=r-1`,
+    `DELETE /v1/translation/documents/${id}?reader=r-1`,
+  ]);
+});
+
+test("a refusal keeps its status and nothing else, and is not repeated", async () => {
+  for (const status of [404, 409, 422, 429, 502, 503]) {
+    let asked = 0;
+    const answer = await ask(
+      "POST",
+      documents,
+      () => {
+        asked++;
+        return Promise.resolve(new Response("detail", { status }));
+      },
+      whole,
+    );
+    expect([answer?.status, answer?.body, asked]).toEqual([status, null, 1]);
+  }
 });

@@ -173,7 +173,8 @@ impl Joined {
         let text = if remove {
             ensure!(!self.db.needs_review(), "unavailable");
             self.db.write_with(|tx| {
-                tx.execute("DELETE FROM message_pins WHERE id=?", [q.id])?;
+                tx.execute("DELETE FROM message_pins WHERE id=?", [&q.id])?;
+                crate::host::forget_pin(tx, &q.id)?;
                 Ok(String::new())
             })?
         } else {

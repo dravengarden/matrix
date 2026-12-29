@@ -549,6 +549,86 @@ fn what_nobody_asked_for_is_always_apart_and_lets_others_go_first() {
     world.ask(&start("d", 9)).unwrap();
 }
 
+/// Enough starts an hour that some are left beside those kept for people.
+fn roomy() -> World {
+    let mut few = policy();
+    few.limits.starts_per_hour = 12;
+    World::with(few)
+}
+
+#[test]
+fn the_last_five_starts_of_an_hour_are_kept_for_people() {
+    let mut few = policy();
+    few.limits.starts_per_hour = 7;
+    few.limits.sessions_at_once = 100;
+    few.limits.sessions_kept = 100;
+    let world = World::with(few);
+    let unasked = |number| by(By::Unasked, start("s", number));
+    let notice = by(By::Unasked, turn("s", 90, 9));
+    let fits = || {
+        let (state, now) = (world.state(), world.time.now());
+        state.notice_fits(&world.policy, &now, &notice)
+    };
+    let refused = |number| world.ask(&unasked(number)).unwrap_err();
+    world.worker("a", 1);
+    world.time.pass(10 * MINUTE);
+    assert!(fits());
+    world.worker("b", 2);
+    world.time.pass(10 * MINUTE);
+    // Two of seven are used, and nobody but a person or his agent goes on.
+    assert!(!fits());
+    assert_eq!(refused(3).why, Reason::StartsPerHour);
+    // The first start has to age, `worker` took 15 s more.
+    assert_eq!(refused(3).again_ms, Some(40 * MINUTE - 15 * SECOND));
+    world.send(&by(By::Program, start("c", 4))).unwrap();
+    world.time.pass(10 * MINUTE);
+    for (number, session) in (5..9).zip(["d", "e", "f", "g"]) {
+        world.worker(session, number);
+        world.time.pass(MINUTE);
+    }
+    assert_eq!(why(&world, &start("h", 9)), Reason::StartsPerHour);
+    // Room for a person comes first, for a notice when all but one have aged.
+    world.time.pass(27 * MINUTE);
+    assert!(!fits());
+    world.send(&start("h", 10)).unwrap();
+    world.time.pass(30 * MINUTE);
+    assert!(!fits());
+    world.time.pass(3 * MINUTE);
+    assert!(fits());
+}
+
+#[test]
+fn a_notice_names_who_holds_the_places_only_if_a_place_is_all_it_lacks() {
+    let world = roomy();
+    let notice = by(By::Unasked, turn("s", 9, 9));
+    let look = || {
+        let (state, now) = (world.state(), account_authority::Clock::now(&world.time));
+        (
+            state.notice_fits(&world.policy, &now, &notice),
+            state.notice_waits_for(&world.policy, &now, &notice),
+        )
+    };
+    for (number, session) in ["a", "b", "c"].into_iter().enumerate() {
+        world.worker(session, number as u64 + 1);
+        world.time.pass(2 * MINUTE);
+    }
+    assert_eq!(look(), (true, Ok(vec![])));
+    world.worker("d", 4);
+    // Too soon after the last start: a free place would not help yet.
+    assert_eq!(look(), (false, Err(Reason::Pace)));
+    world.time.pass(2 * MINUTE);
+    let all = ["a", "b", "c", "d"].map(str::to_owned).to_vec();
+    assert_eq!(look(), (false, Ok(all)));
+    // Nor would it if the starts of this hour are used up.
+    let mut few = world.policy.clone();
+    few.limits.starts_per_hour = 9;
+    let (state, now) = (world.state(), account_authority::Clock::now(&world.time));
+    assert_eq!(
+        state.notice_waits_for(&few, &now, &notice),
+        Err(Reason::StartsPerHour)
+    );
+}
+
 #[test]
 fn a_chain_that_nobody_asked_for_ends_at_its_limit() {
     let mut world = World::new();

@@ -221,15 +221,13 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_uploads", Apart(NOBODY)),
     // Kept as long as a copy shows them.
     ("service_deletions", Apart(NOBODY)),
+    ("service_checkout_cleanup", Apart(HERE)),
     ("service_frames", Apart(HERE)),
     ("transcript_events", Apart(HERE)),
     ("transcript_heads", Apart(HERE)),
     ("transcript_numbers", Apart(HERE)),
     ("transcript_opaque", Apart(HERE)),
     ("transcript_streams", Apart(HERE)),
-    // Rows of the session go through `reader_sources`, before these links do.
-    ("reader_cache", Apart("SELECT session FROM reader_sources WHERE owner=row.owner AND key=row.key")),
-    ("reader_sources", SESSION),
     // The drafts of a person belong to no session.
     ("library_documents", Not),
     ("library_history", Not),
@@ -245,9 +243,9 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("push_seen", Not),
     ("reader_dataset", Not),
     ("reader_receipts", Not),
-    ("reader_retries", Not),
+    // What the translator has of it, see `forget_session`.
+    ("reader_sent", Not),
     ("reader_settings", Not),
-    ("reader_usage", Not),
     ("service_agent_defaults", Not),
     // Profiles of an account. The one of a session is in its own row.
     ("service_agent_receipts", Not),
@@ -509,6 +507,7 @@ fn remove(tx: &Transaction<'_>, tables: &[ledger::Table], session: &str) -> Resu
     if has("automation_runs") {
         automations::forget(tx, session)?;
     }
+    crate::host::forget_session(tx, session)?;
     for (name, rule) in TABLES.iter().filter(|(name, _)| has(name)) {
         let sql = match rule {
             Apart(_) | Not => continue,
@@ -675,6 +674,9 @@ pub(crate) struct Remains {
     pub session: String,
     pub machine: String,
     pub tree: Option<String>,
+    pub owner: Option<String>,
+    pub linked: bool,
+    pub request: Option<machine_wire::RetireCheckout>,
 }
 
 /// Deletions of the last minutes, and whether they were looked at again.
@@ -746,7 +748,7 @@ pub(super) fn circle(tx: &Transaction<'_>, s: &str) -> Result<Vec<String>> {
 }
 
 impl Joined {
-    pub(super) fn erases(&self) -> bool {
+    pub(crate) fn erases(&self) -> bool {
         self.offers.delete_permanently || self.offers.empty_trash
     }
 
@@ -1028,11 +1030,12 @@ impl Joined {
                     gone
                 }
             };
-            Self::forget_texts(tx, tables, plan, who.map(|(who, _)| who))?;
             let mut uploads = BTreeSet::new();
             for s in plan.keys() {
                 self.own_uploads(tx, tables, s, &mut uploads)?;
                 self.mark(tx, tables, s)?;
+            }
+            for s in plan.keys() {
                 remove(tx, tables, s)?;
             }
             if let Some(items) = folders.or(swept.folders.as_ref()) {
@@ -1109,39 +1112,6 @@ impl Joined {
         Ok(())
     }
 
-    /// The translations of these sessions, made for the person they belong to. One
-    /// that is still on its way finds no row any more and is not stored. A text
-    /// that this person also read in another session stays.
-    fn forget_texts(
-        tx: &Transaction<'_>,
-        tables: &[ledger::Table],
-        plan: &Plan,
-        who: Option<&Principal>,
-    ) -> Result<()> {
-        if !tables.iter().any(|t| t.name == "reader_sources") {
-            return Ok(());
-        }
-        let mut owners = BTreeMap::new();
-        for s in plan.keys() {
-            let asks = match who {
-                Some(Principal::Person(subject)) => Some(subject.clone()),
-                _ => None,
-            };
-            owners.insert(s, person_of(tx, s)?.or(asks));
-        }
-        let all = serde_json::to_string(&plan.keys().collect::<Vec<_>>())?;
-        for (s, owner) in owners {
-            tx.execute(
-                "DELETE FROM reader_cache WHERE owner=?1
-                 AND key IN (SELECT key FROM reader_sources WHERE owner=?1 AND session=?2)
-                 AND NOT EXISTS(SELECT 1 FROM reader_sources o WHERE o.owner=?1 AND o.key=reader_cache.key
-                 AND o.session NOT IN (SELECT value FROM json_each(?3)))",
-                (owner, s, &all),
-            )?;
-        }
-        Ok(())
-    }
-
     /// The reserved ID and what is still to do for it, before its rows go.
     fn mark(&self, tx: &Transaction<'_>, tables: &[ledger::Table], s: &str) -> Result<()> {
         let reg = Self::registration_in(tx, s)?.context("unknown session")?;
@@ -1166,6 +1136,18 @@ impl Joined {
             ),
             None => (None, None),
         };
+        if tree.is_some() {
+            let owner = person_of(tx, s)?;
+            tx.execute("DELETE FROM service_checkout_cleanup WHERE session=?1 AND NOT EXISTS(
+                SELECT 1 FROM service_projects p JOIN service_worktrees w USING(session)
+                WHERE p.session=?1 AND w.name=?1 AND p.machine=service_checkout_cleanup.machine
+                AND p.root=service_checkout_cleanup.project AND p.cwd=service_checkout_cleanup.checkout)",[s])?;
+            tx.execute(
+                "INSERT INTO service_checkout_cleanup(session,owner) VALUES(?,?)
+                ON CONFLICT(session) DO UPDATE SET owner=excluded.owner",
+                (s, owner),
+            )?;
+        }
         let edge: Option<(String, u64)> = if clearing::position(tx, s)? > 0 {
             None
         } else {
@@ -1418,25 +1400,35 @@ impl Joined {
             {
                 continue;
             }
-            let (unit, swept) = self.db.read_with(|tx| {
+            let Ok((unit, swept)) = self.db.read_with(|tx| {
                 let unit =
                     trash_waits::unit(tx, session.map(String::as_str), folder.map(String::as_str))?;
                 let swept = trash_waits::sweep(tx, &unit.folders, &beside)?;
                 Ok((unit, swept))
-            })?;
+            }) else {
+                eprintln!("Could not inspect a Trash group. Retrying next sweep.");
+                continue;
+            };
             let plan: Option<Plan> = (unit.sessions.iter())
                 .map(|s| both.get(s).map(|seen| (s.clone(), *seen)))
                 .collect();
             seen.extend(unit.sessions);
             opened.extend(unit.folders);
             if let (Some(plan), Some(swept)) = (plan, swept) {
-                done.extend(self.expired(&plan, &swept)?);
+                done.extend(self.sweep_group(&plan, &swept));
             }
         }
         for swept in self.db.read_with(|tx| trash_waits::loose(tx, &beside))? {
-            self.expired(&Plan::new(), &swept)?;
+            self.sweep_group(&Plan::new(), &swept);
         }
         Ok(done.into_iter().collect())
+    }
+
+    fn sweep_group(&self, plan: &Plan, swept: &Swept) -> Vec<String> {
+        self.expired(plan, swept).unwrap_or_else(|_| {
+            eprintln!("Could not erase a Trash group. Checking it next sweep.");
+            Vec::new()
+        })
     }
 
     /// A refusal is asked again at the next look, as it is then.
@@ -1497,16 +1489,31 @@ impl Joined {
     /// What Machines may still have. The caller asks each of them.
     pub(crate) fn remains(&self) -> Result<Vec<Remains>> {
         self.db.read_with(|tx| {
-            Ok(tx
-                .prepare(
-                    "SELECT session,machine,tree FROM service_deletions
-                     WHERE cleaned=0 AND machine IS NOT NULL ORDER BY session",
-                )?
+            // A reader without this offer can still have pending stops from
+            // earlier versions. Never infer ownership of those checkouts.
+            let sql = if tx.table_exists(None, "service_checkout_cleanup")? {
+                "SELECT d.session,d.machine,d.tree,c.owner,
+                        d.archive>0 OR EXISTS(SELECT 1 FROM service_projects p JOIN service_worktrees w USING(session)
+                            WHERE w.name=d.tree OR (p.machine=d.machine AND (p.cwd=c.checkout OR w.candidate=c.checkout))),
+                        c.project,c.checkout,c.proof FROM service_deletions d
+                        LEFT JOIN service_checkout_cleanup c ON c.session=d.session AND (c.machine=d.machine OR c.machine IS NULL)
+                     WHERE d.cleaned=0 AND d.machine IS NOT NULL ORDER BY d.session"
+            } else {
+                "SELECT session,machine,tree,NULL,archive>0,NULL,NULL,NULL FROM service_deletions
+                 WHERE cleaned=0 AND machine IS NOT NULL ORDER BY session"
+            };
+            Ok(tx.prepare(sql)?
                 .query_map([], |r| {
                     Ok(Remains {
                         session: r.get(0)?,
                         machine: r.get(1)?,
                         tree: r.get(2)?,
+                        owner:r.get(3)?,
+                        linked:r.get(4)?,
+                        request:match r.get::<_,Option<String>>(7)? {
+                            Some(proof)=>Some(machine_wire::RetireCheckout{retire:r.get(0)?,project:r.get(5)?,checkout:r.get(6)?,proof}),
+                            None=>None,
+                        },
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?)
@@ -1515,6 +1522,12 @@ impl Joined {
 
     pub(crate) fn cleaned(&self, session: &str) -> Result<()> {
         self.db.write_with(|tx| {
+            if tx.table_exists(None, "service_checkout_cleanup")? {
+                tx.execute(
+                    "DELETE FROM service_checkout_cleanup WHERE session=?",
+                    [session],
+                )?;
+            }
             tx.execute(
                 "UPDATE service_deletions SET cleaned=1 WHERE session=?",
                 [session],
@@ -1582,7 +1595,7 @@ fn lying(tx: &Transaction<'_>, wait: u64) -> Result<Plan> {
 }
 
 /// How long the service saw it in the Trash, with nothing written to it.
-fn waited(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
+pub(super) fn waited(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
     Ok(tx
         .query_row(
             "SELECT waited FROM service_trash_moves JOIN service_trash USING(session,since) WHERE session=?",
@@ -1602,6 +1615,16 @@ fn keep(kept: &mut Vec<KeptItem>, s: &str, reason: &str) -> Result<()> {
 
 /// Checks all of them before the first one goes.
 fn take_drafts(tx: &Transaction<'_>, owner: &str, drafts: &[TrashDraft]) -> Result<Vec<DraftGone>> {
+    // Keep the library request bound. The enclosing erase transaction rolls
+    // back earlier batches and the rest of the tree if even the last row fails.
+    let mut gone = Vec::with_capacity(drafts.len());
+    for batch in drafts.chunks(library::PURGE_LIMIT) {
+        gone.extend(take_batch(tx, owner, batch)?);
+    }
+    Ok(gone)
+}
+
+fn take_batch(tx: &Transaction<'_>, owner: &str, drafts: &[TrashDraft]) -> Result<Vec<DraftGone>> {
     let targets = drafts.iter().map(|d| {
         Ok(library::Target {
             id: d.id.to_string(),
@@ -1610,9 +1633,6 @@ fn take_drafts(tx: &Transaction<'_>, owner: &str, drafts: &[TrashDraft]) -> Resu
         })
     });
     let targets = targets.collect::<Result<Vec<_>>>()?;
-    if targets.is_empty() {
-        return Ok(vec![]);
-    }
     let (code, said) = library::purge(tx, owner, library::Purge { targets }, true)?;
     ensure!(
         code.is_success(),
@@ -1733,6 +1753,7 @@ pub(crate) mod tests {
             let path = dir.path().join("ledger");
             let db = Journal::create(&path, &dir.path().join("witness"))?;
             Joined::install_events(&db)?;
+            db.write_with(project::install_cleanup)?;
             db.write_with(|tx| {
                 tx.execute_batch(include_str!("../host/login/schema.sql"))?;
                 crate::host::install_reader_schema(tx)?;
@@ -1899,6 +1920,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_the_translator_has_of_a_deleted_session_is_still_to_be_erased() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["a", "b"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        let shown = shelf.plan(&["a"])?;
+        // Reading a translation is no change of the session.
+        shelf.run(
+            "INSERT INTO reader_sent VALUES(1,'p','la','here','a','pin',NULL),(2,'q','la','here','a',NULL,NULL),
+             (3,'p','lb','here','b',NULL,NULL)",
+        )?;
+        assert_eq!(shelf.erase_as("one", &shown)?.gone.len(), 1);
+        assert_eq!(
+            shelf.texts("SELECT person||' '||library||' '||ifnull(session,'open') FROM reader_sent ORDER BY id")?,
+            ["p la open", "q la open", "p lb b"]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn only_the_named_sessions_go_and_only_as_they_were_shown() -> Result<()> {
         let shelf = Shelf::new()?;
         for s in ["child", "other", "root"] {
@@ -1988,6 +2029,10 @@ pub(crate) mod tests {
     /// Folder `f` with `inner` inside. Session `a` is in the first one, `b` in the
     /// second, and both hold a draft. All of it went to Trash as one folder.
     fn filed() -> Result<Shelf> {
+        filed_with(0)
+    }
+
+    fn filed_with(extra: usize) -> Result<Shelf> {
         let mut shelf = Shelf::new()?;
         shelf.joined.offers = manage::Offers {
             folders: true,
@@ -2005,6 +2050,9 @@ pub(crate) mod tests {
                 "INSERT INTO service_places VALUES('{s}','{folder}')"
             ))?;
             shelf.draft(&format!("d-{s}"), Some(folder), "text")?;
+        }
+        for i in 0..extra {
+            shelf.draft(&format!("extra-{i}"), Some("inner"), "more")?;
         }
         shelf.away("f", "one")?;
         Ok(shelf)
@@ -2212,6 +2260,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn disabled_purge_keeps_both_kinds_of_draft_and_explains_why() -> Result<()> {
+        let shelf = filed()?;
+        shelf.draft("loose", None, "alone")?;
+        let moved = shelf.mutate("loose", 1, json!({"type":"trash"}))?;
+        for (id, revision, at) in [
+            ("loose", 2, moved["trashed_at_ms"].clone()),
+            (
+                "d-a",
+                1,
+                shelf.all("whole")?["folders"]["items"][0]["trashed_ms"].clone(),
+            ),
+        ] {
+            let target =
+                serde_json::from_value(json!({"targets":[{"id":id,"expected_revision":revision,
+                "expected_trashed_at_ms":at}]}))?;
+            let (code, body) = shelf
+                .joined
+                .db
+                .write_with(|tx| library::purge(tx, "owner", target, false))?;
+            assert_eq!(code.as_u16(), 409);
+            assert!(body.to_string().contains("switched off"));
+        }
+        assert_eq!(shelf.there()?, (2, 2, 3));
+        Ok(())
+    }
+
+    #[test]
+    fn stale_direct_purge_cannot_match_a_move_after_clock_rollback() -> Result<()> {
+        let shelf = filed()?;
+        let at = shelf.all("whole")?["folders"]["items"][0]["trashed_ms"].clone();
+        shelf.folder_change("back", json!({"tag":"folder_restore","id":"f"}))?;
+        shelf.run("INSERT INTO service_folders VALUES('other','Other',NULL,0,NULL)")?;
+        shelf.jump(-2000, 10)?;
+        shelf.away("other", "second")?;
+        shelf.jump(2000, 10)?;
+        shelf.away("f", "again")?;
+        let target = serde_json::from_value(json!({"targets":[{"id":"d-a","expected_revision":1,
+            "expected_trashed_at_ms":at}]}))?;
+        let (code, _) = shelf
+            .joined
+            .db
+            .write_with(|tx| library::purge(tx, "owner", target, true))?;
+        assert_eq!(code.as_u16(), 409);
+        assert_eq!(shelf.count("library_documents")?, 2);
+        Ok(())
+    }
+
+    #[test]
     fn a_draft_in_a_trashed_folder_can_go_alone() -> Result<()> {
         let mut shelf = filed()?;
         let plan = shelf.all("whole")?;
@@ -2260,6 +2356,62 @@ pub(crate) mod tests {
         assert_eq!(back.places.len(), 1);
         assert_eq!(shelf.count("service_trash")?, 0);
         assert_eq!(shelf.left()?, ["b"]);
+        Ok(())
+    }
+
+    #[test]
+    fn trash_clocks_use_the_last_member_and_only_own_loose_drafts() -> Result<()> {
+        let shelf = filed()?;
+        shelf.draft("loose", None, "alone")?;
+        shelf.mutate("loose", 1, json!({"type":"trash"}))?;
+        shelf.looks(2)?;
+        shelf.all_waited(17)?;
+        shelf.waited("b", 4)?;
+        let shown = shelf.joined.trash_clocks("owner")?;
+        assert_eq!(shown.len(), 3);
+        for row in shown {
+            let days = if row["draft"] == "loose" { 17 } else { 4 };
+            assert_eq!(row["waited"], days * DAY_MS);
+        }
+        shelf.mutate("d-a", 1, json!({"type":"write","body":"changed"}))?;
+        let public = shelf.joined.trash_clocks("other")?;
+        assert_eq!(public.len(), 2);
+        assert!(
+            public
+                .iter()
+                .all(|r| r["waited"] == 0 && r["folder"].is_string())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sweep_large_folder_keeps_one_transaction_across_batches() -> Result<()> {
+        let shelf = filed_with(499)?;
+        shelf.looks(2)?;
+        shelf.all_waited(31)?;
+        assert_eq!(shelf.looks(2)?, ["a", "b"]);
+        assert_eq!(shelf.there()?, (0, 0, 0));
+        assert_eq!(shelf.count("library_purged")?, 501);
+        Ok(())
+    }
+
+    #[test]
+    fn sweep_large_folder_failure_does_not_block_other_entries() -> Result<()> {
+        let shelf = filed_with(499)?;
+        shelf.draft("loose", None, "alone")?;
+        shelf.mutate("loose", 1, json!({"type":"trash"}))?;
+        // Make the last insert fail, after all of the first batch.
+        shelf.run("INSERT INTO library_purged VALUES('owner','extra-99',2)")?;
+        shelf.looks(2)?;
+        shelf.all_waited(31)?;
+        shelf.looks(2)?;
+        assert_eq!(shelf.there()?, (2, 2, 501));
+        assert_eq!(
+            shelf.texts("SELECT id FROM library_purged ORDER BY id")?,
+            ["extra-99", "loose"]
+        );
+        shelf.run("DELETE FROM library_purged WHERE id='extra-99'")?;
+        assert_eq!(shelf.looks(2)?, ["a", "b"]);
         Ok(())
     }
 
@@ -2691,59 +2843,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_translations_of_the_deleted_sessions_go() -> Result<()> {
-        let shelf = Shelf::new()?;
-        for s in ["a", "b", "agent"] {
-            shelf.add(s, &json!([]), &json!([]))?;
-        }
-        shelf.call("a", "agent", "dropped")?;
-        let mut reg = shelf.joined.registration("agent")?;
-        reg.owner = Principal::Agent("a".into());
-        let reg = serde_json::to_vec(&reg)?;
-        shelf.joined.db.write_with(|tx| {
-            tx.execute(
-                "UPDATE service_sessions SET registration=? WHERE session='agent'",
-                [reg],
-            )?;
-            for (owner, key, text, sessions) in [
-                ("owner", "mine", Some("x"), vec!["a"]),
-                ("owner", "sent", None, vec!["a"]),
-                ("owner", "child", Some("x"), vec!["agent", "a"]),
-                ("owner", "both", None, vec!["a", "b"]),
-                ("owner", "loose", Some("x"), vec![]),
-                ("owner", "other", Some("x"), vec!["b"]),
-                ("stranger", "mine", Some("x"), vec!["agent"]),
-                ("stranger", "child", None, vec!["b"]),
-            ] {
-                tx.execute(
-                    "INSERT INTO reader_cache VALUES(?,?,'r',?)",
-                    (owner, key, text),
-                )?;
-                for s in sessions {
-                    tx.execute("INSERT INTO reader_sources VALUES(?,?,?)", (owner, key, s))?;
-                }
-            }
-            Ok(())
-        })?;
-        shelf.erase(&["a", "agent"])?;
-        assert_eq!(
-            shelf.texts("SELECT owner||' '||key FROM reader_cache ORDER BY 1")?,
-            [
-                "owner both",
-                "owner loose",
-                "owner other",
-                "stranger child",
-                "stranger mine"
-            ]
-        );
-        assert_eq!(
-            shelf.texts("SELECT DISTINCT session FROM reader_sources")?,
-            ["b"]
-        );
-        Ok(())
-    }
-
-    #[test]
     fn a_wrong_clock_makes_nothing_due() -> Result<()> {
         let shelf = Shelf::new()?;
         shelf.add("a", &json!([]), &json!([]))?;
@@ -2897,6 +2996,17 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    #[test]
+    fn checkout_table_is_absent_without_permanent_deletion() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Journal::create(&dir.path().join("ledger"), &dir.path().join("witness"))?;
+        Joined::install_events(&db)?;
+        assert!(!db.read_with(|tx| Ok(tx.table_exists(None, "service_checkout_cleanup")?))?);
+        let joined = Joined::new(db, Arc::new(Catalog::default()), "scope".into());
+        assert!(joined.remains()?.is_empty());
+        Ok(())
+    }
+
     /// Whoever adds a table says here what it has to do with a session.
     #[test]
     fn every_table_of_the_service_is_known() -> Result<()> {
@@ -2922,7 +3032,9 @@ pub(crate) mod tests {
             "backup_history",
         ];
         // They mean something else in these tables.
-        const OTHER: [(&str, &str); 10] = [
+        const OTHER: [(&str, &str); 11] = [
+            // Goes with `forget_session`, and reading is no change of the session.
+            ("reader_sent", "session"),
             ("steer_sources", "source"),
             ("service_reloads", "caller"),
             ("service_again", "caller"),
@@ -3112,9 +3224,7 @@ pub(crate) mod tests {
              INSERT INTO service_handoff_receipts VALUES('b','1','x',x'',x''),('c','2','b',x'',x''),('c','3','x',x'',x'');
              INSERT INTO service_links VALUES('c','b',1,NULL),('b','c',1,NULL),('c','x',1,NULL);
              INSERT INTO child_positions VALUES('c','b',1,1),('b','x',1,1),('c','x',1,1);
-             INSERT INTO selection_reviews VALUES('a-b','a','t','c',x''),('c-b','c','t','c',x'');
-             INSERT INTO reader_cache VALUES('owner','k','r','of b'),('other','k','r','x');
-             INSERT INTO reader_sources VALUES('owner','k','b');",
+             INSERT INTO selection_reviews VALUES('a-b','a','t','c',x''),('c-b','c','t','c',x'');",
         )?;
         assert!(shelf.refusal("a")?.contains("was not named"));
         shelf.erase(&["b"])?;
@@ -3127,23 +3237,14 @@ pub(crate) mod tests {
                      UNION ALL SELECT 'receipt '||operation FROM service_handoff_receipts
                      UNION ALL SELECT session||' '||source FROM service_links
                      UNION ALL SELECT session||' '||child FROM child_positions
-                     UNION ALL SELECT 'review '||call FROM selection_reviews
-                     UNION ALL SELECT owner||' '||key FROM reader_cache",
+                     UNION ALL SELECT 'review '||call FROM selection_reviews",
                 )?
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<Vec<String>>>()?)
         })?;
         assert_eq!(
             left,
-            [
-                "x a",
-                "handoff a",
-                "handoff x",
-                "receipt 3",
-                "c x",
-                "c x",
-                "other k"
-            ]
+            ["x a", "handoff a", "handoff x", "receipt 3", "c x", "c x"]
         );
         assert_eq!(shelf.left()?, ["a", "c"]);
         Ok(())

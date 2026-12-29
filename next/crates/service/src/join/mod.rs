@@ -131,6 +131,8 @@ pub enum StartGate {
     CrashUntil(u64),
 }
 
+type Places = dyn Fn(&str) -> Result<Vec<String>, account_authority::Reason> + Send + Sync;
+
 #[derive(Clone)]
 pub struct Joined {
     push: Option<session_push::Push>,
@@ -166,6 +168,7 @@ pub struct Joined {
     idle_plugins: std::collections::BTreeSet<String>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
     notice_gate: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    notice_places: Arc<Places>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     recovered: Option<Arc<tokio::sync::Notify>>,
@@ -332,6 +335,7 @@ impl Joined {
             idle_plugins: Default::default(),
             login_generation: Arc::new(|| None),
             notice_gate: Arc::new(|_| true),
+            notice_places: Arc::new(|_| Ok(Vec::new())),
             gate: Arc::new(|_| StartGate::Held),
         };
         service.check_pending();
@@ -420,6 +424,15 @@ impl Joined {
 
     pub fn with_notice_gate(mut self, gate: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
         self.notice_gate = Arc::new(gate);
+        self
+    }
+    /// The sessions that hold every place, if a notice lacks nothing but one.
+    /// Otherwise why it waits.
+    pub fn with_notice_places(
+        mut self,
+        places: impl Fn(&str) -> Result<Vec<String>, account_authority::Reason> + Send + Sync + 'static,
+    ) -> Self {
+        self.notice_places = Arc::new(places);
         self
     }
     /// One service clock for command deadlines and the dispatcher.

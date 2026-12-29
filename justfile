@@ -1286,6 +1286,8 @@ test-support: shellfmt-test
 
 test-web:
     cd web && bun run test
+    cd web && bun test ./readingParts.test.ts ./signIn.test.ts
+    bun test ./tests/parity/page.test.ts
 
 # The main workspace's Rust test selections, which share its build directory.
 test-rust:
@@ -1978,3 +1980,4 @@ check-actors directory="" stored="":
 parity-sources:
     python3 -B tests/parity/inventory_test.py
     python3 -B tests/parity/inventory.py
+    bun tools/provider-marks.ts --check
