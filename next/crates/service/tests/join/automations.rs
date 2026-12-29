@@ -99,7 +99,11 @@ async fn automation(host: &Process, q: Value) -> Result<Value> {
     Ok(serde_json::from_str(&body)?)
 }
 
-async fn due(root: &Path, capabilities: bool) -> Result<(Process, Socket, String, Value)> {
+async fn due(
+    root: &Path,
+    capabilities: bool,
+    trusted_build: bool,
+) -> Result<(Process, Socket, String, Value)> {
     let cfg = projects::config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     v["access_modes"] = json!(true);
@@ -131,7 +135,11 @@ async fn due(root: &Path, capabilities: bool) -> Result<(Process, Socket, String
     })?;
     let host = Process::start(&cfg).await?;
     let (key, enc) = enroll(&host, root).await?;
-    let mut ws = online(&host, &key, &enc).await?;
+    let mut ws = if trusted_build {
+        trusted::connect(&host, &key, &enc, "0.1.0", &["/", "/source"]).await?
+    } else {
+        online(&host, &key, &enc).await?
+    };
     let frame = read(&mut ws).await?;
     let cmd = &frame["command"];
     let session = cmd["payload"]["session_id"]
@@ -146,7 +154,7 @@ async fn due(root: &Path, capabilities: bool) -> Result<(Process, Socket, String
 #[ignore = "staged Pack"]
 async fn no_call_gateway_for_a_scheduled_worker() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (host, mut ws, s, id) = due(root.path(), true).await?;
+    let (host, mut ws, s, id) = due(root.path(), true, false).await?;
     projects::reply(&mut ws, id, &format!("/worktrees/{s}"), true).await?;
     let frame = read(&mut ws).await?;
     assert!(
@@ -161,7 +169,7 @@ async fn no_call_gateway_for_a_scheduled_worker() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn automation_launch_has_no_memory_or_extensions() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (host, mut ws, s, id) = due(root.path(), true).await?;
+    let (host, mut ws, s, id) = due(root.path(), true, false).await?;
     projects::reply(&mut ws, id, &format!("/worktrees/{s}"), true).await?;
     let mut frame = read(&mut ws).await?;
     if frame["command"]["command"] == "execution" {
@@ -183,7 +191,7 @@ async fn automation_launch_has_no_memory_or_extensions() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn a_run_never_accepts_an_extra_person_prompt() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (host, _ws, s, _) = due(root.path(), false).await?;
+    let (host, _ws, s, _) = due(root.path(), false, false).await?;
     assert!(
         api(
             &host,
@@ -197,7 +205,7 @@ async fn a_run_never_accepts_an_extra_person_prompt() -> Result<()> {
 
 async fn failed_run(cause: &str, expected: &str) -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (host, mut ws, s, id) = due(root.path(), false).await?;
+    let (host, mut ws, s, id) = due(root.path(), false, cause == "refused").await?;
     if cause == "checkout" {
         projects::reply(&mut ws, id, "/source", false).await?;
     } else {
@@ -206,7 +214,8 @@ async fn failed_run(cause: &str, expected: &str) -> Result<()> {
         if cause == "disconnect" {
             drop(ws);
         } else {
-            send(&mut ws,json!({"type":"command_ack","command_id":start["command_id"],"session_id":s,"accepted":false,"reason":format!("session workspace is outside this Machine's trusted roots: /worktrees/{s}")})).await?;
+            assert_eq!(start["session"]["cwd"], format!("/worktrees/{s}"));
+            send(&mut ws,json!({"type":"command_ack","command_id":format!("ensure:{s}"),"session_id":s,"accepted":false,"reason":format!("session workspace is outside this Machine's trusted roots: /worktrees/{s}")})).await?;
         }
     }
     let mut state = Value::Null;
@@ -241,4 +250,10 @@ async fn launch_refusal_finishes_run() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn disconnect_finishes_uncertain_launch() -> Result<()> {
     failed_run("disconnect", "unknown").await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn unverified_refusal_finishes_as_unknown() -> Result<()> {
+    failed_run("unverified", "unknown").await
 }

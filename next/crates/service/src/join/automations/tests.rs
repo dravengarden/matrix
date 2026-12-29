@@ -283,7 +283,11 @@ fn prior_run_is_not_a_person_after_reopening() -> Result<()> {
         )?;
         tx.execute(
             "INSERT INTO service_ops VALUES(?,?,?,NULL)",
-            (&s, super::super::command(&reg.creation), serde_json::to_vec(&reg.owner)?),
+            (
+                &s,
+                super::super::command(&reg.creation),
+                serde_json::to_vec(&reg.owner)?,
+            ),
         )?;
         Ok(s)
     })?;
