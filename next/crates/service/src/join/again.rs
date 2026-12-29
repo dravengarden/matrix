@@ -343,10 +343,15 @@ impl Joined {
             && state["normal_idle"] != true
             && !self.rested(s)?
             && !v.missing_conversation()
-            && (matches!(row.start, Start::Ready(_))
-                || (matches!(row.start, Start::Unknown(_))
-                    && self.db.read_with(|tx| anyway::closed(tx, s, &v.end_epoch()))?));
-        let asks = stopped || (dead(&v) && !ends);
+            && matches!(row.start, Start::Ready(_));
+        // End anyway seals the synthetic epoch even when the Pack still
+        // describes the unresolved launch. Never infer exit from absence.
+        let sealed = v.exited
+            && matches!(row.start, Start::Unknown(_))
+            && !v.missing_conversation()
+            && cursor["epoch"] == v.binding.epoch
+            && self.db.read_with(|tx| anyway::closed(tx, s, &v.end_epoch()))?;
+        let asks = stopped || sealed || (dead(&v) && !ends);
         let gate = (asks || row.queued > 0 || !v.exited).then(|| (self.gate)(s));
         // A prompt queued before the idle exit has no new start effect yet.
         // The old worker's written start does not describe this pending wake.

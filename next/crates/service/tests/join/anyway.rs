@@ -751,7 +751,7 @@ async fn lost_start_inventory_checks_provider_and_outcome() -> Result<()> {
         let id = start.request().attempt.attempt_id.clone();
         unknown(start.send(&link).await?);
         if refused {
-            let result = Outcome::NotWritten(a::NotWritten{tag:a::NotWrittenTag::NotWritten,proof:"not started".into()});
+            let result = Outcome::NotWritten(a::NotWritten{tag:a::NotWrittenTag::NotWritten,proof:"not-started".into()});
             let (scope,attempt,_) = db.attempt(&id)?.unwrap();
             db.settle(&scope,&attempt,&result)?;
         }
