@@ -1,6 +1,6 @@
 # Filtered Machine source from 68e580ad7ad79c634f211474a3e522253b27a265.
 # This expression is deliberately outside the service and the release matrix.
-{ project ? builtins.getFlake (toString ../..), registeredWorker ? null }:
+{ project ? builtins.getFlake ("git+file://" + toString ../..), registeredWorker ? null }:
 assert registeredWorker == null || (
   builtins.match "[a-zA-Z0-9._-]{1,128}" registeredWorker.generation != null
   && builtins.match "/nix/store/[a-z0-9]{32}-[a-zA-Z0-9+._-]+" (toString registeredWorker.package) != null

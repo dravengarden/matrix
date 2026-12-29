@@ -14,7 +14,7 @@ read -ra run_env <<<"$(just --evaluate rust_test_env)"
   -- -Z unstable-options --output-format json \
     -A rustdoc::private_intra_doc_links -A rustdoc::broken_intra_doc_links
 tool=$(nix build --no-link --print-out-paths --impure --expr \
-  '(builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.${builtins.currentSystem}.cargo-public-api')
+  '(builtins.getFlake ("git+file://" + toString ./.)).inputs.nixpkgs.legacyPackages.${builtins.currentSystem}.cargo-public-api')
 # Rustdoc expands the conditions of auto traits into private fields, even
 # for opaque types. Keep trait polarity and the implementing type. Preserve
 # all explicit signatures, including their bounds.

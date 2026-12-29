@@ -8209,6 +8209,8 @@ impl<'de> serde::Deserialize<'de> for PinMessage {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PinMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unpinned: Option<CallFlag>,
     pub id: Id,
     pub session: Id,
     pub first: Count,
@@ -8222,6 +8224,8 @@ impl<'de> serde::Deserialize<'de> for PinMeta {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            unpinned: Option<CallFlag>,
             id: Id,
             session: Id,
             first: Count,
@@ -8231,6 +8235,7 @@ impl<'de> serde::Deserialize<'de> for PinMeta {
             created: Count,
         }
         let wire: Wire = object(d)?;
+
         if wire.id.len() > 128
             || !wire.id.starts_with(|c: char| {
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
@@ -8297,6 +8302,7 @@ impl<'de> serde::Deserialize<'de> for PinMeta {
             )));
         }
         Ok(Self {
+            unpinned: wire.unpinned,
             id: wire.id,
             session: wire.session,
             first: wire.first,
@@ -13337,6 +13343,8 @@ impl<'de> serde::Deserialize<'de> for UploadReceipt {
 pub struct UsageContext {
     pub used: Count,
     pub size: Count,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_at_ms: Option<Count>,
 }
 impl<'de> serde::Deserialize<'de> for UsageContext {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -13345,6 +13353,8 @@ impl<'de> serde::Deserialize<'de> for UsageContext {
         struct Wire {
             used: Count,
             size: Count,
+            #[serde(default, deserialize_with = "present")]
+            observed_at_ms: Option<Count>,
         }
         let wire: Wire = object(d)?;
         if !(0..=9007199254740991).contains(&wire.used) {
@@ -13359,9 +13369,18 @@ impl<'de> serde::Deserialize<'de> for UsageContext {
                 wire.size
             )));
         }
+        for value in wire.observed_at_ms.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "UsageContext.observed_at_ms: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             used: wire.used,
             size: wire.size,
+            observed_at_ms: wire.observed_at_ms,
         })
     }
 }

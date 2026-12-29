@@ -115,6 +115,7 @@ pub(super) use search::Refusal;
 struct Presence {
     extensions: extensions::Inventory,
     version: Option<String>,
+    generation: Option<String>,
     maximum: Option<u32>,
     connected_since: u64,
     preparing: workspace::Pending,
@@ -163,6 +164,7 @@ impl Machines {
                         presence: Mutex::new(Presence {
                             extensions: Default::default(),
                             version: None,
+                            generation: None,
                             maximum: None,
                             connected_since: 0,
                             preparing: Default::default(),
@@ -218,7 +220,7 @@ impl Machines {
             active.is_some_and(|id| peer.link.login(id, c).is_ok())
         })
     }
-    pub(super) fn inventory(&self) -> Vec<crate::account_contract::MachineRow> {
+    pub(super) fn inventory(&self, generation: bool) -> Vec<crate::account_contract::MachineRow> {
         self.peers
             .iter()
             .map(|(machine, peer)| {
@@ -228,6 +230,7 @@ impl Machines {
                     connected: p.away.is_none(),
                     since_ms: p.away.unwrap_or(p.connected_since),
                     version: p.version.clone(),
+                    generation: generation.then(|| p.generation.clone()).flatten(),
                     maximum: p.maximum.map(u64::from),
                     used: 0,
                 }
@@ -343,6 +346,22 @@ impl Machines {
             state.extensions = extensions::Inventory::from_hello(&hello);
             state.preparing.clear();
             state.searches.disconnected();
+            state.generation = hello
+                .components
+                .iter()
+                .find(|c| {
+                    c.id.kind == machine_wire::ComponentKind::AcpRuntime
+                        && c.state == machine_wire::ComponentState::Active
+                })
+                .map(|c| &c.generation)
+                .filter(|id| {
+                    id.len() <= 128
+                        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+                })
+                .cloned();
             state.version = Some(hello.host_build).filter(|v| {
                 !v.is_empty()
                     && v.len() <= 64

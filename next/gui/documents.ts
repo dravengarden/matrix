@@ -17,7 +17,7 @@ function metadata(m: T_PinMeta, ranges?: ReplyRanges) {
     session_id: m.session,
     owner_user_id: "",
     presented_by: "human",
-    status: "active",
+    status: m.unpinned ? "unpinned" : "active",
     source_kind: "session_message",
     title: m.title,
     title_source: "controller",
@@ -196,17 +196,21 @@ export async function documentRequest(
     const id = item?.[1];
     if (!enabled || !id) return unavailable();
     if (item?.[2] ? req.method === "POST" && !req.body : get)
-      return Response.json(detail(await client.get(id, false, req.signal), ranges));
+      return Response.json(detail(await client.get(id, "read", req.signal), ranges));
     if (item?.[2]) return unavailable();
     if (req.method === "PATCH") {
       const body: unknown = await req.json();
-      if (!record(body) || body["status"] !== "unpinned" || Object.keys(body).length !== 1)
-        return unavailable();
-    } else if (req.method !== "DELETE" || req.body) return unavailable();
-    const removed = await client.get(id, true, req.signal);
-    return req.method === "DELETE"
-      ? new Response(null, { status: 204 })
-      : Response.json({ ...metadata(removed.doc, ranges), status: "unpinned" });
+      if (!record(body) || Object.keys(body).length !== 1) return unavailable();
+      const status = body["status"];
+      if (status !== "active" && status !== "unpinned") return unavailable();
+      const result = await client.get(id, status === "active" ? "repin" : "unpin", req.signal);
+      const doc = metadata(result.doc, ranges);
+      if (doc.status !== status) throw new Error("Unexpected pin status");
+      return Response.json(doc);
+    }
+    if (req.method !== "DELETE" || req.body) return unavailable();
+    await client.get(id, "remove", req.signal);
+    return new Response(null, { status: 204 });
   } catch {
     req.signal.throwIfAborted();
     return Response.json(

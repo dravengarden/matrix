@@ -105,7 +105,12 @@ fn latest_after(
 }
 
 impl Joined {
-    pub(super) fn describe(&self, row: &mut Summary, reg: &Registration) -> Result<()> {
+    pub(super) fn describe(
+        &self,
+        row: &mut Summary,
+        reg: &Registration,
+        listing: bool,
+    ) -> Result<()> {
         self.db.read_with(|tx| {
             calls::describe(tx, row)?;
             row.update = self.update_plan(tx, &row.session, reg)?;
@@ -164,7 +169,9 @@ impl Joined {
                 row.changed_ms = row.changed_ms.max(changed);
             }
             if let Some(v) = latest_after(tx, session, "context_usage", clearing::position(tx, session)?)? {
-                row.context = serde_json::from_value(json!({"used":v["used"],"size":v["size"]})).ok();
+                let mut data=json!({"used":v["used"],"size":v["size"]});
+                if let Some(at) = v["observed_at_ms"].as_u64().filter(|t| *t > 0 && *t < (1<<53)) {data["observed_at_ms"]=json!(at);}
+                row.context=serde_json::from_value(data).ok();
             }
             if let Some(mut v) = latest(tx, session, "config_options")? {
                 let mut options = v["options"].take();
@@ -262,6 +269,18 @@ impl Joined {
                 }
             }
         }
-        self.describe_again(row, &state)
+        self.describe_again(row, &state)?;
+        // Show the effective queue state on first paint. History keeps the
+        // two kinds of pause distinct so Resume uses the right command.
+        if listing
+            && self.offers.queue_control
+            && row.activity == Activity::Idle
+            && row.queued > 0
+            && state["paused_by_stop"] == true
+            && cursor["stopped"] == true
+        {
+            row.paused = Some(true);
+        }
+        Ok(())
     }
 }
