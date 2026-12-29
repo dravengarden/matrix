@@ -20,6 +20,7 @@ mod pins;
 mod placement;
 pub(crate) mod profiles;
 pub(crate) mod project;
+mod resubmit;
 pub mod return_check;
 pub(crate) mod route_review;
 mod session_tools;
@@ -221,6 +222,7 @@ fn command(id: &str) -> String {
 
 #[derive(Clone)]
 struct Intake {
+    retry_fence: Option<String>,
     creation_title: Option<Title>,
     sources: LinkedSources,
     profile: Option<AgentRef>,
@@ -759,6 +761,7 @@ impl Joined {
         let limited =
             notice.is_none() && matches!(request, Request::Create(_) | Request::Prompt(_));
         let intake = Intake {
+            retry_fence: crate::http::RETRY.try_with(Clone::clone).ok().flatten(),
             creation_title: match request {
                 Request::Create(c) => {
                     if let Some(title) = &c.title {
@@ -942,6 +945,28 @@ impl Joined {
 }
 
 impl Backend for Joined {
+    fn retry_fence(&self, request: &Request) -> Option<String> {
+        let session = match request {
+            Request::History(q) => &q.session,
+            Request::Lookup(q) => &q.session,
+            Request::Prompt(q)
+                if q.front.is_none()
+                    && q.wrap.is_none()
+                    && q.draft.is_none()
+                    && q.after_stop.is_none() =>
+            {
+                &q.session
+            }
+            _ => return None,
+        };
+        let service = self.select_account(request).ok()?;
+        if !matches!(request, Request::History(_))
+            && !resubmit::running(&service.latest(session).ok()?.1)
+        {
+            return None;
+        }
+        service.db.read_with(|tx| service.fence(tx, session)).ok()
+    }
     async fn execute(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
         request.validate()?;
         let owner = match caller {
