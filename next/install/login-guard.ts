@@ -164,26 +164,33 @@ function keepPress(panel: HTMLElement): void {
   let waiting = false;
   panel.addEventListener("click", (event) => {
     const field = panel.querySelector<HTMLInputElement>("input[type=password]");
-    const button = [...panel.querySelectorAll<HTMLButtonElement>(":scope button.MuiButton-contained")].at(-1);
-    if (waiting || !event.isTrusted || !field?.value.trim() || !button?.disabled) return;
-    const box = button.getBoundingClientRect();
-    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) return;
+    if (waiting || !event.isTrusted || !field?.value.trim() || field.disabled) return;
+    // Disabled controls can pass the click to their parent. Only replay the
+    // authorization action, never a different button at the same position.
+    const button = [...panel.querySelectorAll<HTMLButtonElement>("button:disabled")].find((candidate) => {
+      const box = candidate.getBoundingClientRect();
+      return event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+    });
+    if (!button) return;
+    const isContinue = () => (button.getAttribute("aria-label") ?? button.textContent).trim() === "Continue";
+    const send = isContinue();
     const code = field.value;
     waiting = true;
-    const note = element("p", "Sending after the running check…");
+    const note = element("p", send ? "Sending after the running check…" : "Checking sign-in… Try again when the check finishes.");
     note.setAttribute("role", "status");
     button.after(note);
     const end = (): void => {
       waiting = false;
       observer.disconnect();
+      field.removeEventListener("input", end);
       clearTimeout(limit);
       note.remove();
     };
     const observer = new MutationObserver(() => {
-      if (!panel.isConnected || field.value !== code) end();
+      if (!panel.isConnected || !panel.contains(button) || !panel.contains(field) || field.value !== code) end();
       else if (!button.disabled) {
         end();
-        button.click();
+        if (send && isContinue() && !field.disabled) button.click();
       }
     });
     const limit = setTimeout(end, 20_000);

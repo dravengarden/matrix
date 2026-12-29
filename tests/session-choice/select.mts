@@ -2448,14 +2448,32 @@ const cases: Readonly<
     signIn.slow = 1500;
     signIn.verdict = "failed";
     await until("a running check", () => go.isDisabled());
-    const box = await go.boundingBox();
-    assert(box);
-    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
-    if (phone) await page.touchscreen.tap(x, y);
-    else await page.mouse.click(x, y);
-    await pictures(page, phone, "google-press");
     const codes = () => commands.filter((c) => c["tag"] === "submit_login_code");
+    const press = async (target = go) => {
+      const box = await target.boundingBox();
+      assert(box);
+      const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+      if (phone) await page.touchscreen.tap(x, y);
+      else await page.mouse.click(x, y);
+    };
+    // An unknown action must leave a visible status and never replay the press.
+    await go.evaluate((button) => button.setAttribute("aria-label", "Other action"));
+    const other = dialog.getByRole("button", { name: "Other action" });
+    await press(other);
+    await dialog.getByText(/Checking sign-in… Try again/).waitFor({ timeout: 1000 });
+    await until("check finished", () => other.isEnabled());
+    assert.equal(codes().length, 0);
+    assert.equal(await dialog.locator("input[type=password]").inputValue(), "synthetic-code");
+    await other.evaluate((button) => button.removeAttribute("aria-label"));
+    await until("another running check", () => go.isDisabled());
+    await go.evaluate((button) => button.classList.remove("MuiButton-contained"));
+    await press();
+    await press();
+    await dialog.getByText("Sending after the running check…").waitFor({ timeout: 1000 });
+    assert.equal(await dialog.locator("input[type=password]").inputValue(), "synthetic-code");
+    await pictures(page, phone, "google-press");
     await until("the code", () => codes().length > 0);
+    assert.equal(codes()[0]?.["code"], "synthetic-code");
     await page.getByText(/Submitting authorization code|Verifying sign-in/).waitFor();
     await page.getByText(/This sign-in expired or disconnected. Start again/).waitFor();
     await pictures(page, phone, "google-failed");
