@@ -222,7 +222,10 @@ pub(super) fn purge(
     enabled: bool,
 ) -> Result<(Code, Value)> {
     if !enabled {
-        return Ok((Code::CONFLICT, json!({"error":"Deleting permanently is switched off here. Nothing was deleted."})));
+        return Ok((
+            Code::CONFLICT,
+            json!({"error":"Deleting permanently is switched off here. Nothing was deleted."}),
+        ));
     }
     ensure!(
         !p.targets.is_empty() && p.targets.len() <= PURGE_LIMIT,

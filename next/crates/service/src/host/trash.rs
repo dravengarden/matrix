@@ -42,16 +42,11 @@ pub(super) fn routes(service: Joined, peers: Arc<Machines>, offered: bool) -> Ro
                 let Caller::Person { subject } = caller else {
                     return refused(StatusCode::FORBIDDEN, "person required");
                 };
-                match tokio::task::spawn_blocking(move || clocks.trash_clocks(&subject))
-                    .await
-                {
+                match tokio::task::spawn_blocking(move || clocks.trash_clocks(&subject)).await {
                     Ok(Ok(rows)) => {
                         ([(header::CACHE_CONTROL, "no-store")], Json(rows)).into_response()
                     }
-                    _ => refused(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Trash times unavailable",
-                    ),
+                    _ => refused(StatusCode::SERVICE_UNAVAILABLE, "Trash times unavailable"),
                 }
             }),
         )

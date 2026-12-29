@@ -74,8 +74,14 @@ impl Machines {
                     continue;
                 }
                 Some(Step::Asked(..)) => {
-                    work.reasons.insert(item.session.clone(), "Reply lost. Waiting to check again.".into());
-                    work.steps.insert(item.session, Step::Wait(Instant::now() + Duration::from_secs(5)));
+                    work.reasons.insert(
+                        item.session.clone(),
+                        "Reply lost. Waiting to check again.".into(),
+                    );
+                    work.steps.insert(
+                        item.session,
+                        Step::Wait(Instant::now() + Duration::from_secs(5)),
+                    );
                     continue;
                 }
                 Some(Step::Told) => true,
@@ -181,7 +187,12 @@ impl Machines {
         let Some(service) = work.owner.clone() else {
             return Ok(true);
         };
-        let Some(Remains { machine, tree, owner, .. }) = service
+        let Some(Remains {
+            machine,
+            tree,
+            owner,
+            ..
+        }) = service
             .remains()
             .map_err(|_| Error::Storage)?
             .into_iter()
@@ -230,11 +241,14 @@ impl Machines {
                 .insert(session, Step::Wait(Instant::now() + wait));
         } else {
             service.cleaned(&session).map_err(|_| Error::Storage)?;
-            if let Some(owner) = owner && tree.is_some() {
+            if let Some(owner) = owner
+                && tree.is_some()
+            {
                 if work.completed.len() == 64 {
                     work.completed.pop_front();
                 }
-                work.completed.push_back((owner, session.clone(), Instant::now()));
+                work.completed
+                    .push_back((owner, session.clone(), Instant::now()));
             }
             work.steps.remove(&session);
             work.reasons.remove(&session);

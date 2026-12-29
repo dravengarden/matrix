@@ -631,7 +631,9 @@ async fn stopped(ws: &mut Socket) -> Result<Value> {
 async fn told(ws: &mut Socket) -> Result<Value> {
     loop {
         let frame = read_any(ws).await?;
-        if frame["command"]["command"] == "adapter_request" || frame["command"]["command"] == "execution" {
+        if frame["command"]["command"] == "adapter_request"
+            || frame["command"]["command"] == "execution"
+        {
             return Ok(frame["command"].clone());
         }
     }
@@ -761,9 +763,9 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     assert_eq!(stop["session_id"], "n-a");
     send(&mut ws, json!({"type":"command_ack","command_id":stop["command_id"],"session_id":"n-a","accepted":true})).await?;
     assert!(told(&mut ws).await.is_err());
-    let (status, report) = host.request("/v1/trash/checkouts",None,&person()).await?;
-    assert_eq!(status,200);
-    assert!(report.contains("linked copy"),"{report}");
+    let (status, report) = host.request("/v1/trash/checkouts", None, &person()).await?;
+    assert_eq!(status, 200);
+    assert!(report.contains("linked copy"), "{report}");
     host.child.kill().await?;
     host = Process::start(&path).await?;
     born["agent_session_id"] = json!("copy");
@@ -796,25 +798,28 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     // Only the original proven workspace is eligible. The other Machine
     // response carried no identity. A lost reply is checked again on restart.
     let ask = told(&mut ws).await?;
-    assert_eq!(ask["payload"],json!({"retire":"n-a","project":"/source","checkout":"/worktrees/n-a","proof":"creation-identity"}));
+    assert_eq!(
+        ask["payload"],
+        json!({"retire":"n-a","project":"/source","checkout":"/worktrees/n-a","proof":"creation-identity"})
+    );
     host.child.kill().await?;
     host = Process::start(&path).await?;
     ws = line(&host, &key, &enc, vec![]).await?;
     let stop = stopped(&mut ws).await?;
-    assert_eq!(stop["session_id"],"n-a");
+    assert_eq!(stop["session_id"], "n-a");
     send(&mut ws,json!({"type":"command_ack","command_id":stop["command_id"],"session_id":"n-a","accepted":true})).await?;
     let again = told(&mut ws).await?;
-    assert_eq!(again["payload"],ask["payload"]);
-    assert_ne!(again["request_id"],ask["request_id"]);
-    respond(&mut ws,&ask,json!({"retire":"n-a","outcome":"absent"})).await?;
+    assert_eq!(again["payload"], ask["payload"]);
+    assert_ne!(again["request_id"], ask["request_id"]);
+    respond(&mut ws, &ask, json!({"retire":"n-a","outcome":"absent"})).await?;
     if link {
-        respond(&mut ws,&again,json!({"retire":"n-b","outcome":"absent"})).await?;
+        respond(&mut ws, &again, json!({"retire":"n-b","outcome":"absent"})).await?;
         assert!(told(&mut ws).await.is_err());
-        assert_eq!(rows(root.path())?["service_deletions"].len(),2);
+        assert_eq!(rows(root.path())?["service_deletions"].len(), 2);
     } else {
-        respond(&mut ws,&again,json!({"retire":"n-a","outcome":"absent"})).await?;
-        wait_for(root.path(),"service_deletions",1).await?;
-        assert!(!naming(root.path(),"n-a")?.contains(&"service_checkout_cleanup".to_owned()));
+        respond(&mut ws, &again, json!({"retire":"n-a","outcome":"absent"})).await?;
+        wait_for(root.path(), "service_deletions", 1).await?;
+        assert!(!naming(root.path(), "n-a")?.contains(&"service_checkout_cleanup".to_owned()));
     }
     host.stop().await
 }

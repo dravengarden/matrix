@@ -2268,15 +2268,23 @@ pub(crate) mod tests {
         let moved = shelf.mutate("loose", 1, json!({"type":"trash"}))?;
         for (id, revision, at) in [
             ("loose", 2, moved["trashed_at_ms"].clone()),
-            ("d-a", 1, shelf.all("whole")?["folders"]["items"][0]["trashed_ms"].clone()),
+            (
+                "d-a",
+                1,
+                shelf.all("whole")?["folders"]["items"][0]["trashed_ms"].clone(),
+            ),
         ] {
-            let target = serde_json::from_value(json!({"targets":[{"id":id,"expected_revision":revision,
+            let target =
+                serde_json::from_value(json!({"targets":[{"id":id,"expected_revision":revision,
                 "expected_trashed_at_ms":at}]}))?;
-            let (code, body) = shelf.joined.db.write_with(|tx|library::purge(tx,"owner",target,false))?;
-            assert_eq!(code.as_u16(),409);
+            let (code, body) = shelf
+                .joined
+                .db
+                .write_with(|tx| library::purge(tx, "owner", target, false))?;
+            assert_eq!(code.as_u16(), 409);
             assert!(body.to_string().contains("switched off"));
         }
-        assert_eq!(shelf.there()?,(2,2,3));
+        assert_eq!(shelf.there()?, (2, 2, 3));
         Ok(())
     }
 
@@ -2287,14 +2295,17 @@ pub(crate) mod tests {
         shelf.folder_change("back", json!({"tag":"folder_restore","id":"f"}))?;
         shelf.run("INSERT INTO service_folders VALUES('other','Other',NULL,0,NULL)")?;
         shelf.jump(-2000, 10)?;
-        shelf.away("other","second")?;
+        shelf.away("other", "second")?;
         shelf.jump(2000, 10)?;
-        shelf.away("f","again")?;
+        shelf.away("f", "again")?;
         let target = serde_json::from_value(json!({"targets":[{"id":"d-a","expected_revision":1,
             "expected_trashed_at_ms":at}]}))?;
-        let (code, _) = shelf.joined.db.write_with(|tx|library::purge(tx,"owner",target,true))?;
-        assert_eq!(code.as_u16(),409);
-        assert_eq!(shelf.count("library_documents")?,2);
+        let (code, _) = shelf
+            .joined
+            .db
+            .write_with(|tx| library::purge(tx, "owner", target, true))?;
+        assert_eq!(code.as_u16(), 409);
+        assert_eq!(shelf.count("library_documents")?, 2);
         Ok(())
     }
 
@@ -2359,15 +2370,19 @@ pub(crate) mod tests {
         shelf.all_waited(17)?;
         shelf.waited("b", 4)?;
         let shown = shelf.joined.trash_clocks("owner")?;
-        assert_eq!(shown.len(),3);
+        assert_eq!(shown.len(), 3);
         for row in shown {
-            let days = if row["draft"]=="loose" {17} else {4};
-            assert_eq!(row["waited"],days*DAY_MS);
+            let days = if row["draft"] == "loose" { 17 } else { 4 };
+            assert_eq!(row["waited"], days * DAY_MS);
         }
         shelf.mutate("d-a", 1, json!({"type":"write","body":"changed"}))?;
         let public = shelf.joined.trash_clocks("other")?;
-        assert_eq!(public.len(),2);
-        assert!(public.iter().all(|r|r["waited"]==0 && r["folder"].is_string()));
+        assert_eq!(public.len(), 2);
+        assert!(
+            public
+                .iter()
+                .all(|r| r["waited"] == 0 && r["folder"].is_string())
+        );
         Ok(())
     }
 
@@ -2376,8 +2391,8 @@ pub(crate) mod tests {
         let shelf = filed_with(499)?;
         shelf.looks(2)?;
         shelf.all_waited(31)?;
-        assert_eq!(shelf.looks(2)?, ["a","b"]);
-        assert_eq!(shelf.there()?, (0,0,0));
+        assert_eq!(shelf.looks(2)?, ["a", "b"]);
+        assert_eq!(shelf.there()?, (0, 0, 0));
         assert_eq!(shelf.count("library_purged")?, 501);
         Ok(())
     }
@@ -2385,17 +2400,20 @@ pub(crate) mod tests {
     #[test]
     fn sweep_large_folder_failure_does_not_block_other_entries() -> Result<()> {
         let shelf = filed_with(499)?;
-        shelf.draft("loose",None,"alone")?;
-        shelf.mutate("loose",1,json!({"type":"trash"}))?;
+        shelf.draft("loose", None, "alone")?;
+        shelf.mutate("loose", 1, json!({"type":"trash"}))?;
         // Make the last insert fail, after all of the first batch.
         shelf.run("INSERT INTO library_purged VALUES('owner','extra-99',2)")?;
         shelf.looks(2)?;
         shelf.all_waited(31)?;
         shelf.looks(2)?;
-        assert_eq!(shelf.there()?,(2,2,501));
-        assert_eq!(shelf.texts("SELECT id FROM library_purged ORDER BY id")?,["extra-99","loose"]);
+        assert_eq!(shelf.there()?, (2, 2, 501));
+        assert_eq!(
+            shelf.texts("SELECT id FROM library_purged ORDER BY id")?,
+            ["extra-99", "loose"]
+        );
         shelf.run("DELETE FROM library_purged WHERE id='extra-99'")?;
-        assert_eq!(shelf.looks(2)?,["a","b"]);
+        assert_eq!(shelf.looks(2)?, ["a", "b"]);
         Ok(())
     }
 
