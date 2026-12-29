@@ -368,6 +368,10 @@ mod tests {
         (Else, "/v1/settings/usage", "host/storage/dashboard.rs"),
         (Adds, "/v1/side", "join/side.rs"),
         (Reads, "/v1/side/read", "host/side.rs"),
+        (Else, "/v1/terminal", "host/terminal.rs"),
+        // As with checks, check_worker excludes Trash on every exchange.
+        // Only releasing a previous lease can proceed without a live worker.
+        (Stays, "/v1/terminal/{session}", "host/terminal.rs"),
         (Reads, "/v1/transcript", "join/reads.rs"),
         // What a reader made of a text that is there already.
         (Reads, "/v1/translation/blocks", "host/translation.rs"),
