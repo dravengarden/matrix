@@ -736,7 +736,6 @@ mod argument_tests {
         assert!(HELP.contains("purpose is exactly task or review"));
     }
 }
-||||||| 08aaedee31
 
 #[cfg(test)]
 mod tests {
@@ -785,10 +784,7 @@ mod tests {
             told.keys().copied().collect::<BTreeSet<_>>(),
             actions.iter().map(|a| a.0).collect()
         );
-        for (action, model) in actions
-            .into_iter()
-            .chain([("receipts.get", "CallReceipt")])
-        {
+        for (action, model) in actions.into_iter().chain([("receipts.get", "CallReceipt")]) {
             // The refusal of an argument knows exactly the same ones.
             let table: BTreeSet<_> = arguments(action)
                 .iter()

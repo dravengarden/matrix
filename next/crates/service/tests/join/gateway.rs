@@ -1156,7 +1156,10 @@ async fn preset_withdrawn_offer_and_agent() -> Result<()> {
     // a session file without a recent proof, 409 where a proof would not help
     for (status, rules) in [
         (428, json!({"targets":["codex"]})),
-        (409, json!({"targets":["codex"],"codex_preset":"astra-6-3-max"})),
+        (
+            409,
+            json!({"targets":["codex"],"codex_preset":"astra-6-3-max"}),
+        ),
         (428, json!({})),
         (
             428,
