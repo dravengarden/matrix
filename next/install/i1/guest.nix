@@ -10,6 +10,7 @@ let
 in pkgs.testers.runNixOSTest {
   name = "matrix-one-origin";
   nodes.guest = {
+    virtualisation.restrictNetwork = true;
     virtualisation.memorySize = 2048;
     virtualisation.cores = 2;
     # A disk with less than 1 GiB free makes the service skip its copies.

@@ -3,6 +3,7 @@
 pkgs.testers.runNixOSTest {
   name = "matrix-next-install";
   nodes.guest = {
+    virtualisation.restrictNetwork = true;
     virtualisation.memorySize = 3072;
     virtualisation.cores = 2;
     # A disk with less than 1 GiB free makes the service skip its copies.
