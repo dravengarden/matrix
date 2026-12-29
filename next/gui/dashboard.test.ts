@@ -452,3 +452,19 @@ test("named provider accounts show holds and sign-in without inventing quota or 
   });
   expect((await read("/api/usage", "POST"))?.status).toBe(409);
 });
+
+test("pipe-only accounts use confirmed key status, never a subscription or an editable secret", async () => {
+  const accounts = ["matrix-pi-openai","codex-deepseek","deepseek-harness","grok"]
+    .map(provider => ({provider,scope:provider,machine:"work"}));
+  const rows = accounts.map(({provider}, i) => ({...row,provider,label:provider,
+    primary:false,holds:[],generation:i===1?0:3,signed_in:i!==1,uncertain:i===2}));
+  const result = await dashboard(new Request("https://fixture.invalid"+api),api,
+    {...raw,accounts},dataset,async()=>Response.json({providers:rows}));
+  expect(await result?.json()).toMatchObject({
+    portable_providers:["matrix-pi-openai","codex-deepseek","deepseek-harness"],
+    portable_credentials:[
+      {account_id:"bound-matrix-pi-openai",auth_generation:3,authentication_state:"ready",distribution_state:"current"},
+      {account_id:"bound-deepseek-harness",authentication_state:"unknown",distribution_state:"unknown"},
+    ],
+  });
+});
