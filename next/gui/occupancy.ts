@@ -28,10 +28,22 @@ export function followMachines(
       again = false;
     });
   };
-  signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  // Desktop keyboard navigation selects a section without a click.
+  if (signal.aborted || !enabled()) return refresh;
+  const selected = '[data-settings-section="6"][aria-current="page"]';
+  const navigation = new MutationObserver(changes => {
+    if (changes.some(change => change.target instanceof Element && change.target.matches(selected))) refresh();
+  });
+  navigation.observe(document, { subtree: true, attributes: true, attributeFilter: ["aria-current"] });
+  signal.addEventListener("abort", () => {
+    clearTimeout(timer);
+    navigation.disconnect();
+  }, { once: true });
   document.addEventListener("click", event => {
-    if (event.target instanceof Element &&
-        event.target.closest('[data-mobile-settings-route="machines"],[data-settings-section="6"]')) refresh();
+    if (!(event.target instanceof Element)) return;
+    if (event.target.closest('[data-mobile-settings-route="machines"]')) refresh();
+    if (event.target.closest("[data-desktop-global-action=settings]"))
+      requestAnimationFrame(() => { if (document.querySelector(selected)) refresh(); });
   }, { signal, capture: true });
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) refresh();

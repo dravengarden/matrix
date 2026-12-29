@@ -1881,6 +1881,8 @@ const cases: Readonly<
     assert(a && b && c && b-a >= 3800 && c-b >= 7800, JSON.stringify(activityTimes));
     const tasks = await page.evaluate(async () => (await fetch("/api/sessions/n-second/tasks")).json());
     assert.equal(tasks.items[0].stop_capability, "supported");
+    await panel.getByText("Worker build").filter({visible:true}).first().click();
+    await page.locator("[data-task-detail-stop]").filter({visible:true}).first().waitFor({timeout:5000});
     assert(!requests.includes("/v1/activity/stop"));
   },
   async livePages(context, url, phone) {
