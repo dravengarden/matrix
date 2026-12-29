@@ -1554,6 +1554,12 @@ export class Matrix {
     const before = BEGINS.get(session) ?? this.#known(session).begins;
     if (before <= position) return;
     if (before === Infinity) throw new Error("Not open.");
+    // The page let go of what was read a moment ago. It is still here.
+    if (this.#back?.session === session && this.#back.before === before) {
+      const kept = await this.#back.answer.catch(() => undefined);
+      const from = kept?.["next_before_seq"];
+      if (kept !== undefined && (from === null || (typeof from === "number" && from <= position))) return;
+    }
     const parts: Json[][] = [];
     let from = before;
     let reached = false;

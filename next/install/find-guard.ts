@@ -74,9 +74,13 @@ async function bring(finder: Finder, scroller: HTMLElement, hit: Hit, signal: Ab
       await wait(250);
     }
     signal.throwIfAborted();
-    const settled = new Promise<void>((resolve) => go(scroller, "jump-message", { key, onSettled: resolve }));
-    await Promise.race([settled, wait(4000)]);
-    if (scroller.querySelector(`[data-key="${CSS.escape(key)}"]`)) return;
+    // The page lays the older messages out before it can go to one of them.
+    for (const end = Date.now() + 5000; Date.now() < end; await wait(200)) {
+      signal.throwIfAborted();
+      const settled = new Promise<void>((resolve) => go(scroller, "jump-message", { key, onSettled: resolve }));
+      await Promise.race([settled, wait(4000)]);
+      if (scroller.querySelector(`[data-key="${CSS.escape(key)}"]`)) return;
+    }
     finder.dropped(session);
   }
   throw new Error("This message is not shown in this view.");

@@ -326,6 +326,12 @@ test("the way to one old message is one answer without a gap", async () => {
   if (!Array.isArray(events)) throw new Error("no events");
   expect(events.map((event: Json) => event["seq"])).toEqual(Array.from({ length: first - 1 }, (_, i) => i + 1));
   expect(line.holds(session, 5)).toBe(true);
+  // The page let go of it again: nothing is read twice.
+  line.dropped(session);
+  expect(line.holds(session, 5)).toBe(false);
+  far.asked = [];
+  expect(await far.trips(line.reach(session, 5, signal))).toBe(0);
+  expect(kinds(far)).toEqual([]);
   line.close();
 });
 
