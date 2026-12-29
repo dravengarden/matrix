@@ -1406,7 +1406,7 @@ async fn call_model_case(
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             ensure!(
-                initial == json!(want).to_string()
+                initial == serde_json::to_string(want)?
                     && desired == initial
                     && started["session"]["initial_config_preferences"][k] == want,
                 "saved {row}, initial {initial}, desired {desired}, start {}",
