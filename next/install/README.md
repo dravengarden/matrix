@@ -46,11 +46,26 @@ full, and sends the same operation again until there is room, also after a reloa
 A 409 is final: the page closes that operation and says why.
 
 The service itself writes the local copy, page by page beside its own work: 1 MiB,
-then a pause, at most 25 MiB a second and about 3 MiB of memory. It therefore counts
-as the service in every limit. `matrix-next-backup.service` only asks for a copy.
+then a pause, at most 25 MiB a second during the online copy. The service checks
+the blocked snapshot and compresses it on one blocking thread in independent
+1 MiB zstd level 1 frames. It syncs and reopens the staged file, decodes every
+frame and compares the SHA-256 of the entire SQLite image before publishing.
+Only the completed compressed file gets a final name. The service limits apply
+throughout. `matrix-next-backup.service` only asks for a copy.
 
 `/healthz` then also holds `"storage_low": true` and still answers 200, because a
 restart does not help. The limits are constants, so no setting closes a way back.
+
+### Daily ledger growth
+
+The first verified backup each UTC day samples the blocked snapshot. The
+service keeps the last 35 samples in `backups/growth.json` outside the ledger.
+After the baseline, look for `Ledger growth` in the service journal. Each line
+gives the UTC day since Unix epoch, elapsed days, total file change in bytes
+and signed changes by table, including each table's indexes. Free pages count
+in file size only. A gap is one multi-day interval. No conversation text,
+row IDs or values are collected. A sampling error is logged independently
+and does not prevent publication.
 
 ## Before first start
 
@@ -270,13 +285,21 @@ The private age identities stay off the service machine.
 Start `matrix-next-upload.service` once and check its result. Enable and start
 `matrix-next-upload.timer` for hourly runs. The unit stages one encrypted
 copy in `/var/cache/matrix-next-upload`. Budget space there for one full
-ledger plus 1% and 16 MiB, preferably on separate storage. The service targets 1 GiB
-of free space for running turns. It samples before starting and after each
-unfinished SQLite step. The uploader samples before encryption and before writing
+container plus 1% and 16 MiB, preferably on separate storage. The service targets 1 GiB
+of free space for running turns. The room estimate includes the raw snapshot,
+the container (raw size plus 2% and 8 MiB) and an overlapping encryption
+of a container that large (another 1% and 16 MiB on top of its size).
+It samples before starting, after each unfinished SQLite step and before
+each compression block. The uploader samples before encryption and before writing
 each chunk. Concurrent writes or the last step can take free space below 1 GiB
 between checks. No disk space is reserved.
 
-The uploader checks that the ledger copy is intact and marked for review.
+New files have a `.zst1` before the publication number. The uploader uses
+Python 3.14's compression.zstd to check every frame against the full original
+digest before encryption or relying on a compressed copy for pruning. It checks
+old plain copies for SQLite integrity and the review marker, and uploads them
+unchanged under age. It compares all staged ciphertext with the age output
+before sending. Only the recovery host can decrypt a remote object.
 It uploads the newest published copy first. Each hourly object name contains
 the original Unix millisecond timestamp and the ciphertext SHA-256. One PUT
 must fit the bucket's single-object limit.
@@ -376,9 +399,15 @@ On a new host, after the loss of the old one, no witness and no registry
 exist. Two commands of the service replace `--init` there. Run both as the
 service user, with the unit stopped.
 
-1. Check the hash of the copy against the one of the backup. Put it at
+1. For remote copies verify the ciphertext hash and decrypt with age first.
+   Keep a separate copy until recovery succeeds. Put the decrypted SQLite
+   file (or a completed local copy) at
    `<ledger>/ledger.sqlite` in an empty directory of mode 0700. The sign-in
    directory must be empty as well, never bring the old one along.
+   The service accepts both plain blocked ledgers and Matrix zstd v1
+   containers. Leave room to expand the full ledger beside the container.
+   Use a release with zstd support for new copies. An older restore refuses
+   the format and its uploader skips the new local names.
    `service --restore FILE` opens the copy blocked and prints how many sessions
    it holds and when the last one changed. It refuses, and writes nothing, if
    the structure of the copy is damaged, if files of an earlier service lie

@@ -63,9 +63,10 @@ pkgs.testers.runNixOSTest {
     guest.succeed("systemctl daemon-reload && systemctl start matrix-next-backup.timer")
     guest.wait_until_succeeds(health + f" | jq -e '.last_backup_ms > {initial}'", timeout=timedelta(seconds=25))
     guest.succeed(f"test $(ls {copies} | wc -l) = 2")
+    guest.succeed(f"test -s {state}/backups/growth.json")
     # The service says how much room a copy and its encryption need.
     guest.succeed(f"n=$(stat -c %s {state}/store/ledger/ledger.sqlite); r=$(cat {state}/backups/room); "
-                  "test $r -ge $((2 * n + (1 << 30))) && test $r -lt $((3 * n + (1 << 30) + (40 << 20)))")
+                  "test $r -ge $((3 * n + (1 << 30))) && test $r -lt $((4 * n + (1 << 30) + (40 << 20)))")
     guest.succeed("systemctl restart matrix-next.service")
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
     # Without the translator's token the service runs and offers none.

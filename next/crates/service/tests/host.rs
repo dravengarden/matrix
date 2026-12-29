@@ -705,6 +705,14 @@ async fn a_lost_service_comes_back_from_its_copy_alone() -> Result<()> {
         Ok(())
     };
     fs::copy(&copy, &ledger)?;
+    if let Some(previous) = std::env::var_os("PREVIOUS_SERVICE_TEST_BIN") {
+        let out = Command::new(previous).arg("--restore").arg(&cfg).output()?;
+        let error = String::from_utf8_lossy(&out.stderr);
+        eprintln!("{error}");
+        ensure!(!out.status.success() && error.contains("use a newer Matrix release"));
+        ensure!(fs::read(&copy)? == fs::read(&ledger)?);
+        ensure!(!new.path().join("witness").exists());
+    }
     rusqlite::Connection::open(&ledger)?
         .execute_batch("PRAGMA journal_mode=DELETE; CREATE TABLE service_new_queue(id)")?;
     refused("service_new_queue")?;

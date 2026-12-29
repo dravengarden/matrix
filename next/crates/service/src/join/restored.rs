@@ -3,8 +3,7 @@
 //! made, so nothing here acts because the copy says that it waits. Every table
 //! is named in one of the two lists. One that is in neither refuses the copy.
 use super::*;
-use rusqlite::{Connection, OpenFlags, Transaction};
-use std::path::Path;
+use rusqlite::{Connection, Transaction};
 
 type Park = fn(&Transaction<'_>, u64) -> Result<()>;
 
@@ -330,12 +329,8 @@ fn tables(db: &Connection) -> Result<Vec<String>> {
 }
 
 /// Before anything on the new host changes.
-pub(crate) fn check(ledger: &Path) -> Result<()> {
-    let db = Connection::open_with_flags(
-        ledger.join("ledger.sqlite"),
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
-    match tables(&db) {
+pub(crate) fn check(db: &Connection) -> Result<()> {
+    match tables(db) {
         Err(error) if error.is::<rusqlite::Error>() => Err(error.context("the copy is damaged")),
         found => found.map(|_| ()),
     }

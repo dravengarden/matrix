@@ -138,8 +138,15 @@ impl Room {
     /// upload.py tries to make this much room. No space is reserved.
     pub(super) fn for_a_copy(&self) -> Option<u64> {
         let size = std::fs::metadata(&self.ledger).ok()?.len();
-        let both = size.checked_mul(2)?.checked_add(size / 50)?;
-        both.checked_add(self.free)?.checked_add(8 * STEP)
+        // No compression credit. A previous upload may still be staging
+        // age ciphertext while both raw and packed files exist.
+        let packed = ledger::packed_bound(size)?;
+        packed
+            .checked_mul(2)?
+            .checked_add(size)?
+            .checked_add(packed / 100)?
+            .checked_add(4 * STEP)?
+            .checked_add(self.free)
     }
 
     pub(super) fn has(&self, bytes: u64) -> bool {
@@ -198,7 +205,10 @@ mod tests {
             let (_dir, room) = room(free, most);
             assert_eq!((room.low(), room.copy_goes_on()), (full, free == 0));
             let copy = room.for_a_copy();
-            assert_eq!(copy, (free == 0).then_some(202 + 8 * STEP));
+            assert_eq!(
+                copy,
+                (free == 0).then_some(304 + 8 * STEP + ((8 << 20) + 102) / 100)
+            );
         }
         let (dir, room) = room(0, 1000);
         drop(dir);

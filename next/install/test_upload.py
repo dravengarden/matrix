@@ -110,6 +110,40 @@ class OnlyProvenCopiesGo(unittest.TestCase):
     def remote(self, path):
         return any(f"hourly/ledger-without-witness-{path.name.split('-')[3]}-" in url for url in self.sent)
 
+    def test_zstd_last_block_must_match_before_upload_or_emergency_removal(self):
+        from compression import zstd
+        import hashlib
+
+        first = self.rows[0]
+        raw = first.read_bytes() + bytes(upload.CHUNK)
+        packed = first.with_name(first.name.replace("P000", ".zst1P000"))
+        first.unlink()
+        with contextlib.closing(sqlite3.connect(packed)) as db:
+            db.execute(f'CREATE TABLE "{upload.FORMAT}" (part INTEGER PRIMARY KEY, data BLOB NOT NULL) STRICT')
+            insert = f'INSERT INTO "{upload.FORMAT}" VALUES(?,?)'
+            db.executemany(insert, [(0, hashlib.sha256(raw).digest()),
+                                    (1, zstd.compress(raw[:upload.CHUNK])),
+                                    (2, zstd.compress(raw[upload.CHUNK:]))])
+            db.commit()
+            self.assertTrue(upload.valid(packed))
+            for block in [zstd.compress(b"other"), b"cut", zstd.compress(b"x") * 2]:
+                db.execute(f'UPDATE "{upload.FORMAT}" SET data=? WHERE part=2', (block,))
+                db.commit()
+                before = self.here()
+                self.assertTrue(self.run_unit())
+                with mock.patch.object(upload, "SPACE", 0):
+                    self.assertIn("cannot inspect", self.run_unit())
+                self.assertEqual(self.here(), before)
+                self.assertFalse(self.sent)
+
+    def test_ciphertext_read_back_must_match_before_sending(self):
+        before = self.here()
+        with mock.patch.object(upload.hashlib, "file_digest") as digest:
+            digest.return_value.hexdigest.return_value = "different"
+            self.assertIn("ciphertext read-back mismatch", self.run_unit())
+        self.assertFalse(self.sent)
+        self.assertEqual(self.here(), before)
+
     def test_copies_between_two_runs_reach_the_remote_side_before_they_go(self):
         self.assertEqual(self.run_unit(), "")
         self.assertEqual(self.here(), {path.name for path in self.rows[:12]})
@@ -377,7 +411,8 @@ class OnlyProvenCopiesGo(unittest.TestCase):
         # Real sparse SQLite files. Charge logical size to the model disk.
         mib = 1 << 20
         size = 600 * mib
-        needed = upload.RESERVE + 2 * size + size // 50 + 32 * mib
+        packed = size + size // 50 + 8 * mib
+        needed = upload.RESERVE + size + 2 * packed + packed // 100 + 16 * mib
         (upload.BACKUPS / "room").write_text(str(needed))
         data = self.rows[0].read_bytes()
         for path in self.rows:
@@ -410,13 +445,16 @@ class OnlyProvenCopiesGo(unittest.TestCase):
 
         def small(*args, **kwargs):
             proc = age(*args, **kwargs)
+            kwargs["stdin"].seek(0, os.SEEK_END)
             proc.stdout = io.BytesIO(b"cipher")
             return proc
 
         numbered = []
         with mock.patch.object(upload.subprocess, "Popen", small):
             for hour in range(1, 61):
-                if free() >= needed:
+                # A stalled upgrade was filled under the previous room estimate.
+                old_room = upload.RESERVE + 2 * size + size // 50 + 32 * mib
+                if free() >= (old_room if stalled else needed):
                     numbered.append(publish(hour))
                 self.broken = set(legacy + numbered)
                 if not stalled:

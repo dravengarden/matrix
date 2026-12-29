@@ -144,8 +144,7 @@ struct Copy {
 
 impl Copy {
     fn open(&self) -> Result<Journal> {
-        check(&self.ledger)?;
-        Journal::restore(&self.ledger, &self.dir.path().join("witness"))
+        Journal::restore_checked(&self.ledger, &self.dir.path().join("witness"), check)
     }
     fn change(&self, sql: &str) -> Result<()> {
         Ok(Connection::open(self.ledger.join("ledger.sqlite"))?.execute_batch(sql)?)

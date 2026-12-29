@@ -310,3 +310,121 @@ fn publication_order_survives_restart_and_gaps_without_using_clock_names() {
     let third = db.backup(&output).unwrap();
     assert!(name(&third).ends_with("P00000000000000000003.sqlite"));
 }
+
+#[test]
+fn packed_ledger_round_trip_and_sizes() -> anyhow::Result<()> {
+    let (dir, _, mut db) = fixture();
+    prepared(&mut db);
+    let output = tempdir()?;
+    let measure = |db: &Journal, label: &str| -> anyhow::Result<()> {
+        let raw = db.backup(output.path())?;
+        let packed = crate::packed::pack(&raw, dir.path(), &mut || true)?;
+        let dest = tempdir()?;
+        fs::copy(packed.path(), dest.path().join("ledger.sqlite"))?;
+        let decoded = crate::packed::unpack(dest.path())?.unwrap();
+        assert_eq!(fs::read(&raw)?, fs::read(decoded.path())?);
+        eprintln!(
+            "{label} raw={} packed={}",
+            fs::metadata(&raw)?.len(),
+            fs::metadata(packed.path())?.len()
+        );
+        if let Some(export) = std::env::var_os("BACKUP_TEST_EXPORT") {
+            fs::copy(&raw, Path::new(&export).join(format!("{label}.raw")))?;
+            fs::copy(
+                packed.path(),
+                Path::new(&export).join(format!("{label}.packed")),
+            )?;
+        }
+        Ok(())
+    };
+    measure(&db, "fixture")?;
+    for n in 0..256 {
+        let mut t = turn();
+        t.actor = format!("conversation-{n}");
+        t.proposal.log = (0..100).map(|i| {
+            (0..4).map(|j| format!("Turn {i} of {n}. Please check the changes in module {j}. The tests finished with {} results and no errors.\n", n*i+j)).collect()
+        }).collect();
+        t.proposal.messages.clear();
+        t.proposal.timers.clear();
+        t.proposal.effects.clear();
+        assert!(db.accept(&t.actor, "i", &input())?);
+        assert_eq!(db.commit(t)?, Commit::Committed);
+    }
+    measure(&db, "conversations")?;
+    Ok(())
+}
+
+#[test]
+fn incompressible_blocks_fit_and_interrupted_packing_publishes_nothing() -> anyhow::Result<()> {
+    let (dir, _, mut db) = fixture();
+    prepared(&mut db);
+    let output = tempdir()?;
+    assert!(db.backup_zstd_while(output.path(), || false).is_err());
+    assert!(db.last_backup_ms()?.is_none());
+    assert_eq!(fs::read_dir(output.path())?.count(), 0);
+    let raw = dir.path().join("noise");
+    rusqlite::Connection::open(&raw)?
+        .execute_batch("CREATE TABLE noise AS SELECT randomblob(8388608) AS data")?;
+    let packed = crate::packed::pack(&raw, output.path(), &mut || true)?;
+    let size = fs::metadata(&raw)?.len();
+    let actual = fs::metadata(packed.path())?.len();
+    eprintln!("incompressible raw={size} packed={actual}");
+    assert!(actual <= crate::packed_bound(size).unwrap());
+    assert!(crate::packed_bound(u64::MAX).is_none());
+    Ok(())
+}
+
+#[test]
+fn daily_pages_include_indexes_and_no_values() -> anyhow::Result<()> {
+    use crate::growth::record;
+    use rusqlite::Connection;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("sample");
+    let db = Connection::open(&path)?;
+    db.execute_batch(
+        "CREATE TABLE turns(value TEXT UNIQUE); INSERT INTO turns VALUES('private content')",
+    )?;
+    record(dir.path(), &path, 1)?;
+    db.execute_batch("INSERT INTO turns VALUES(hex(zeroblob(16000)))")?;
+    record(dir.path(), &path, 1)?;
+    record(dir.path(), &path, 2)?;
+    db.execute_batch("DROP TABLE turns")?;
+    record(dir.path(), &path, 5)?;
+    let text = fs::read_to_string(dir.path().join("growth.json"))?;
+    assert!(!text.contains("private content") && !text.contains("autoindex"));
+    let samples: Vec<serde_json::Value> = serde_json::from_str(&text)?;
+    assert_eq!(samples.len(), 3);
+    assert!(
+        samples[1]["table_bytes"]["turns"].as_i64().unwrap()
+            > samples[0]["table_bytes"]["turns"].as_i64().unwrap() + 60000
+    );
+    assert!(samples[2]["table_bytes"].get("turns").is_none());
+    Ok(())
+}
+
+#[test]
+fn changed_ledger_digest_refuses_restore_before_witness_or_replacement() -> anyhow::Result<()> {
+    let (_dir, _, mut db) = fixture();
+    prepared(&mut db);
+    let output = tempdir()?;
+    let copy = db.backup_zstd_while(output.path(), || true)?;
+    assert!(output.path().join("growth.json").exists());
+    let recovery = tempdir()?;
+    let path = recovery.path().join("ledger.sqlite");
+    fs::copy(copy, &path)?;
+    let stamp = output.path().join("witness");
+    let stale = output.path().join("witness.lock");
+    fs::write(&stale, [])?;
+    let original = fs::read(&path)?;
+    assert!(Journal::restore(recovery.path(), &stamp).is_err());
+    assert_eq!(fs::read(&path)?, original);
+    fs::remove_file(stale)?;
+    rusqlite::Connection::open(&path)?.execute(
+        r#"UPDATE "Matrix zstd v1 (use a newer Matrix release to restore this backup)" SET data=zeroblob(32) WHERE part=0"#, [],
+    )?;
+    let before = fs::read(&path)?;
+    assert!(Journal::restore(recovery.path(), &stamp).is_err());
+    assert!(!stamp.exists());
+    assert_eq!(fs::read(&path)?, before);
+    Ok(())
+}

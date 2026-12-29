@@ -142,6 +142,17 @@ def setup():
     return identities
 
 
+def ledger_bytes(path):
+    from compression import zstd
+
+    with sqlite3.connect(path) as db:
+        rows = db.execute('SELECT part,data FROM "Matrix zstd v1 (use a newer Matrix release to restore this backup)" ORDER BY part')
+        part, digest = next(rows)
+        raw = b"".join(zstd.decompress(data) for _, data in rows)
+        assert part == 0 and hashlib.sha256(raw).digest() == digest
+        return raw
+
+
 def exercise():
     global mode, newest_name
     identities = setup()
@@ -173,7 +184,11 @@ def exercise():
     original = newest.read_bytes()
     # Use a different SQLite image for earlier copies to prove newest selection.
     old = scratch / "old"
-    shutil.copyfile(newest, old)
+    assert ".zst1P" in newest.name
+    expected = ledger_bytes(newest)
+    if len(sys.argv) > 2:
+        assert expected == Path(sys.argv[2]).read_bytes()
+    old.write_bytes(expected)
     with sqlite3.connect(old) as db:
         db.execute("pragma user_version=42")
     stale = backups / ".tmpAbCd12"
@@ -268,7 +283,7 @@ def exercise():
     digest = hashlib.sha256(objects[name]).hexdigest()
     assert all(path.startswith("/fixture/hourly/") or path == daily for _, path in requests)
     assert name == f"/fixture/hourly/ledger-without-witness-{stamp}-{digest}.sqlite.age"
-    assert set(backups.iterdir()) == set((copies + actual)[-48:] + [fresh, unrelated, backups / "room"])
+    assert set(backups.iterdir()) - {backups / "growth.json"} == set((copies + actual)[-48:] + [fresh, unrelated, backups / "room"])
     config.write_text(json.dumps({**valid, "prefix": "hourly/archive/"}))
     listing = run("systemd-run", "--pipe", "--wait", "--quiet", "--collect",
                   "-p", "User=matrix-next", "-p", f"Environment=CURL_CA_BUNDLE={scratch}/cert",
@@ -282,6 +297,8 @@ def exercise():
         subprocess.run(["age", "-d", "-i", identity, "-o", restored],
                        input=objects[name], check=True)
         assert restored.read_bytes() == original
+        assert ledger_bytes(restored) == expected
+        restored.write_bytes(expected)
         with sqlite3.connect(restored) as db:
             assert db.execute("pragma integrity_check").fetchone() == ("ok",)
             assert db.execute("select blocked from home").fetchone() == (1,)

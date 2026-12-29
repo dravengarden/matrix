@@ -81,9 +81,8 @@ pub async fn restore(cfg: &Config) -> Result<String> {
         trust::Keys::absent(cfg)?,
         "the registry of the Machines exists"
     );
-    crate::join::restored::check(&cfg.ledger)?;
     cfg.catalog().await?;
-    let db = Journal::restore(&cfg.ledger, &cfg.witness)?;
+    let db = Journal::restore_checked(&cfg.ledger, &cfg.witness, crate::join::restored::check)?;
     trust::Keys::initialize(cfg)?;
     signin::SignIn::open(cfg.signin.clone())?;
     newest(&db)
@@ -388,7 +387,7 @@ pub async fn serve(cfg: Config) -> Result<()> {
                 let journal = db.clone();
                 let path = directory.clone();
                 let during = room.clone();
-                let copy = move || journal.backup_while(&path, || during.copy_goes_on());
+                let copy = move || journal.backup_zstd_while(&path, || during.copy_goes_on());
                 match tokio::task::spawn_blocking(copy).await {
                     Ok(Ok(_)) => {}
                     Ok(Err(e)) if e.to_string() == "backup stopped" => {

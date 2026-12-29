@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
 
 BACKUPS = Path("/var/lib/matrix-next/backups")
-FINAL = re.compile(r"ledger-without-witness-([0-9]+)-\.tmp[A-Za-z0-9]+\.sqlite")
+FINAL = re.compile(r"ledger-without-witness-([0-9]+)-\.tmp[A-Za-z0-9]+(?:\.zst1P[0-9]{20})?\.sqlite")
 TEMP = re.compile(r"\.tmp[A-Za-z0-9]*")
 KEEP = 48
 RECENT = 12
@@ -65,11 +65,44 @@ def surplus(copies):
     return rest
 
 
+FORMAT = "Matrix zstd v1 (use a newer Matrix release to restore this backup)"
+
+
+def check_packed(db):
+    """Recompute the writer's raw ledger digest without staging another ledger."""
+    from compression import zstd
+
+    db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2 * CHUNK)
+    if db.execute("SELECT type,name FROM sqlite_schema").fetchall() != [("table", FORMAT)]:
+        raise RuntimeError("unknown compressed backup format")
+    rows = db.execute(f'SELECT part,data FROM "{FORMAT}" ORDER BY part')
+    header = rows.fetchone()
+    if not header or header[0] != 0:
+        raise RuntimeError("missing backup header")
+    digest = hashlib.sha256()
+    count = 0
+    for part, data in rows:
+        count += 1
+        decoder = zstd.ZstdDecompressor(options={zstd.DecompressionParameter.window_log_max: 20})
+        try:
+            raw = decoder.decompress(data, CHUNK + 1)
+        except zstd.ZstdError as error:
+            raise RuntimeError("damaged zstd backup") from error
+        if (part != count or not decoder.eof or decoder.unused_data or not 0 < len(raw) <= CHUNK
+                or count == 1 and not raw.startswith(b"SQLite format 3\0")):
+            raise RuntimeError("invalid backup block")
+        digest.update(raw)
+    if not count or digest.digest() != header[1]:
+        raise RuntimeError("ledger read-back mismatch")
+
+
 def valid(path):
     """False is reserved for corruption reported by SQLite itself."""
     try:
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
-            if db.execute("SELECT blocked FROM home WHERE singleton=1").fetchone() != (1,):
+            if ".zst1P" in path.name:
+                check_packed(db)
+            elif db.execute("SELECT blocked FROM home WHERE singleton=1").fetchone() != (1,):
                 raise RuntimeError("missing restore block")
             if db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
                 # A diagnostic string can also report a failed page read.
@@ -77,7 +110,7 @@ def valid(path):
             return True
     except sqlite3.DatabaseError as error:
         code = getattr(error, "sqlite_errorcode", None)
-        if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        if ".zst1P" not in path.name and code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
             return False
         raise
 
@@ -332,6 +365,7 @@ def upload(stamp, path, info, *, newest, extra=False):
         args = ["age", "--encrypt"]
         for recipient in recipients:
             args.extend(["-r", recipient])
+        written = hashlib.sha256()
         with path.open("rb") as source:
             if not unchanged(info, os.fstat(source.fileno())):
                 raise RuntimeError("backup changed before encryption")
@@ -341,16 +375,21 @@ def upload(stamp, path, info, *, newest, extra=False):
                     # Others write as well, so ask again before every piece.
                     while piece := age.stdout.read(CHUNK):
                         space(2 * CHUNK)
+                        written.update(piece)
                         cipher.write(piece)
                         cipher.flush()
                 except BaseException:
                     age.kill()
                     raise
+            if source.tell() != info.st_size or not unchanged(info, os.fstat(source.fileno())):
+                raise RuntimeError("incomplete or changed backup during encryption")
         if age.returncode:
             raise RuntimeError("backup encryption failed")
         os.fsync(cipher.fileno())
         cipher.seek(0)
         digest = hashlib.file_digest(cipher, "sha256").hexdigest()
+        if digest != written.hexdigest():
+            raise RuntimeError("ciphertext read-back mismatch")
         name = f"{prefix}ledger-without-witness-{stamp}-{digest}.sqlite.age"
         day = utc_day(stamp)
         daily_name = f"{daily}ledger-without-witness-{day}.sqlite.age"
@@ -427,6 +466,8 @@ def send():
         try:
             if not proven(path, info):
                 upload(old, path, info, newest=stamp, extra=True)
+            elif path in retire and ".zst1P" in path.name:
+                intact((old, path, info))
         except (RuntimeError, OSError, sqlite3.Error) as error:
             reason = error if isinstance(error, RuntimeError) else type(error).__name__
             print("Kept", path.name, "-", reason)

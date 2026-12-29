@@ -48,6 +48,24 @@ impl Journal {
 
     /// Samples after each unfinished step. A copy that stops leaves no file.
     pub fn backup_while(&self, directory: &Path, go_on: impl FnMut() -> bool) -> Result<PathBuf> {
+        self.publish_copy(directory, go_on, false)
+    }
+
+    /// The service publishes only a packed, fully read-back copy.
+    pub fn backup_zstd_while(
+        &self,
+        directory: &Path,
+        go_on: impl FnMut() -> bool,
+    ) -> Result<PathBuf> {
+        self.publish_copy(directory, go_on, true)
+    }
+
+    fn publish_copy(
+        &self,
+        directory: &Path,
+        mut go_on: impl FnMut() -> bool,
+        packed: bool,
+    ) -> Result<PathBuf> {
         let directory = directory.canonicalize()?;
         let (copying, path) = {
             let db = self.lock()?;
@@ -74,7 +92,7 @@ impl Journal {
         let mut target = Connection::open(file.path())?;
         // A cut copy keeps its temporary name. Only the whole one is synced and named.
         target.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF")?;
-        self.copy_pages(&source, &mut target, file.as_file(), go_on)?;
+        self.copy_pages(&source, &mut target, file.as_file(), &mut go_on)?;
         // Even the newest copy may replace the original before its next write.
         ensure!(
             target.execute(
@@ -86,9 +104,26 @@ impl Journal {
         target.execute_batch("DROP TABLE IF EXISTS backup_history")?;
         target.close().map_err(|(_, e)| e)?;
         file.as_file().sync_all()?;
+        let (file, format) = if packed {
+            let raw = Connection::open_with_flags(file.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let check: String = raw.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+            ensure!(
+                check == "ok" && crate::database::is_blocked(&raw)?,
+                "damaged or unblocked ledger copy"
+            );
+            drop(raw);
+            let output = crate::packed::pack(file.path(), &directory, &mut go_on)?;
+            if crate::growth::record(&directory, file.path(), now_ms()? / 86_400_000).is_err() {
+                eprintln!("Could not record daily ledger sizes");
+            }
+            file.close()?;
+            (output, ".zst1")
+        } else {
+            (file, "")
+        };
         let suffix = file.path().file_name().unwrap().to_string_lossy();
         let path = directory.join(format!(
-            "ledger-without-witness-{}-{suffix}P{:020}.sqlite",
+            "ledger-without-witness-{}-{suffix}{format}P{:020}.sqlite",
             now_ms()?,
             next_publication(&directory)?
         ));
