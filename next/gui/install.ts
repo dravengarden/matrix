@@ -60,7 +60,7 @@ import { Subscription } from "./push.ts";
 import { creationOpen, creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
 import { screen } from "../install/prompt-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
-import { Presses } from "./pressed.ts";
+import { Presses, withoutHolds } from "./pressed.ts";
 import { untilOffered } from "./offers.ts";
 import { dropCopies, dropScreen, PageLedger } from "./pageLedger.ts";
 import { Waiting } from "./waiting.ts";
@@ -606,9 +606,15 @@ if (targetScreen) guardPending((session,id) => {
   active?.tell("Check this message when connected before taking it back.");
   return Promise.resolve(false);
 });
-function enableDelivery(reply: Response): void {
+/** Whether the service takes what a person knew of the holds with a text. */
+let holdsTaken = true;
+/** A good list without a mark comes from a service before the marks, after a
+ *  way back. The texts under the last mark still belong to it. */
+function enableDelivery(reply: Response, list?: unknown): void {
   if (migrating || !reply.ok || !identity || state !== "ready") return;
-  const mark = ledger(reply);
+  const named = ledger(reply);
+  if (list !== undefined) holdsTaken = record(list) && list["prompt_holds"] === true;
+  const mark = named ?? (list === undefined ? undefined : page.mark);
   if (!mark || !navigator.locks || !page.learn(mark)) return;
   if (!outgoing || outgoing.owner !== identity || outgoing.mark !== mark) {
     present();
@@ -628,10 +634,14 @@ function enableDelivery(reply: Response): void {
     };
     outgoing = sender;
   }
+  outgoing.older = named === undefined;
   void outgoing.resume().catch(() => active?.tell("Check device storage. Sending is waiting."));
 }
 async function direct(path: string, init: RequestInit): Promise<Response> {
-  const reply = await network(path, { ...init, cache: "no-store", redirect: "error" });
+  const body = holdsTaken || path !== "/v1/commands" ? init.body : withoutHolds(init.body);
+  const reply = await network(path, {
+    ...init, ...(typeof body === "string" ? { body } : {}), cache: "no-store", redirect: "error",
+  });
   if (reply.status === 401) publish("signed-out", true);
   return reply;
 }
@@ -1332,7 +1342,7 @@ class Line extends EventTarget {
     });
     this.#patience = 0;
     if (!good || this.#end.signal.aborted) return;
-    enableDelivery(good.reply);
+    enableDelivery(good.reply, good.list);
     return good.list;
   }
 

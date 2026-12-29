@@ -116,15 +116,18 @@ const sleep = (ms: number): Promise<void> => new Promise<void>(resolve => {
   globalThis.addEventListener?.("online",finish);
 });
 
-async function send(call: Call, row: Entry, journal: Journal, closing = false): Promise<Response | undefined> {
+async function send(call: Call, row: Entry, journal: Journal, older: () => boolean, closing = false): Promise<Response | undefined> {
   const { path, body, method } = row;
   const headers = new Headers(row.headers);
   headers.set(header, row.mark);
   const q = message(body);
-  if (!closing && command(path) && (q["tag"] === "replace" || q["tag"] === "withdraw")) {
+  // Nobody could compare what this Resume may release.
+  if (older() && releasing(row)) return problem("not accepted: Check the queue and press again.");
+  // A service before the marks closes no number.
+  if (!closing && !older() && command(path) && (q["tag"] === "replace" || q["tag"] === "withdraw")) {
     // Editing an accepted queue entry is its own numbered change. Fence
     // the original first, even if its first copy is still on the wire.
-    const prior = await send(call,{...row,body:JSON.stringify({tag:"close",session:q["session"],operation:q["prompt"]})},journal);
+    const prior = await send(call,{...row,body:JSON.stringify({tag:"close",session:q["session"],operation:q["prompt"]})},journal,older);
     if (!prior?.ok) return prior;
     if ((await prior.json()).tag !== "accepted") return problem("not accepted: Taken back. It can never run.");
   }
@@ -132,8 +135,9 @@ async function send(call: Call, row: Entry, journal: Journal, closing = false): 
     method, headers, signal: AbortSignal.timeout(typeof body === "string" ? 15000 : transferMs(body.byteLength)),
     body: closing ? JSON.stringify({ tag:"close", session:q["session"], operation:q["operation"] }) : body,
   });
-  if (later(response) || !ledger(response)) return;
-  if (ledger(response) !== row.mark) return problem(restored);
+  const from = ledger(response) ?? (older() ? row.mark : undefined);
+  if (later(response) || !from) return;
+  if (from !== row.mark) return problem(restored);
   // Consume the body before retiring the number. A cut after HTTP headers
   // is just as inconclusive as a connection failure.
   const text = await response.clone().text();
@@ -149,7 +153,7 @@ async function send(call: Call, row: Entry, journal: Journal, closing = false): 
   }
   if (!closing && !command(path)) {
     if (response.status === 409 && numbered.has(path))
-      return refuse(call,row,journal,response.status,text);
+      return refuse(call,row,journal,older,response.status,text);
     return response;
   }
   const raw: unknown = JSON.parse(text);
@@ -163,21 +167,26 @@ async function send(call: Call, row: Entry, journal: Journal, closing = false): 
   }
   if (result.tag !== "error") return;
   if (close || result.rule === "operation conflict" || result.rule === "operation closed") return response;
-  return refuse(call,row,journal,response.status,text);
+  return refuse(call,row,journal,older,response.status,text);
 }
 
-async function refuse(call: Call, row: Entry, journal: Journal, status: number, text: string) {
+async function refuse(call: Call, row: Entry, journal: Journal, older: () => boolean, status: number, text: string) {
   row.refusal = {status,text};
   await journal.update(row);
-  return settleRefusal(call,row,journal);
+  return settleRefusal(call,row,journal,older);
 }
 
-async function settleRefusal(call: Call, row: Entry, journal: Journal): Promise<Response | undefined> {
+async function settleRefusal(call: Call, row: Entry, journal: Journal, older: () => boolean): Promise<Response | undefined> {
   const refused = row.refusal;
-  if (!refused) return send(call,row,journal);
+  if (!refused) return send(call,row,journal,older);
+  // This service cannot fence a number. Its refusal stands as it did before
+  // the fences. What a person took back is never sent and stays visible.
+  if (older())
+    return refused.text === cancel ? undefined : new Response(refused.text,
+      {status:refused.status,headers:{"content-type":"application/json",[header]:row.mark}});
   // A delayed first copy can beat a refusal. Finish closing even across
   // reload. Only an accepted close permits replay for the typed receipt.
-  const fence = await send(call,row,journal,true);
+  const fence = await send(call,row,journal,older,true);
   if (!fence) return;
   if (!fence.ok) {
     const error = await fence.clone().json();
@@ -233,6 +242,9 @@ function delayReason(response: Response): string {
 }
 
 export class Delivery {
+  /** The service is from before the marks: it names no ledger, closes no
+   *  number, and still runs each number only once. */
+  older = false;
   onSlow?: (id:string, message?:SlowMessage) => void;
   onRestore?: () => void;
   onDecision?: (decision?: Decision) => void;
@@ -362,6 +374,7 @@ export class Delivery {
       return reply;
     }
     if (this.#changed || (q["operation"] && (await this.#previous)?.has(q["operation"]))) return problem(restored);
+    if (this.older && command(path) && q["tag"] === "close") return problem("not accepted: unavailable in this service");
     if (!groupId) {
       // A reload can ask for a receipt before the old tab or our recovery
       // loop finishes the POST. Never turn that gap into a fresh operation.
@@ -492,6 +505,10 @@ export class Delivery {
     };
     const stop=async()=>{
       if (finished || this.#changed || !this.#active() || row.refusal) return;
+      if (this.older) {
+        this.#tell("This service cannot take a message back. Sending continues.");
+        return;
+      }
       // From here on, even after reload, finish close before deciding
       // whether this message was taken back or had already been accepted.
       stopping=true;
@@ -550,7 +567,7 @@ export class Delivery {
       const busy=row.busy;
       if (this.#sending < limit) {
         this.#sending++;
-        try { result = await settleRefusal(call,row,this.#journal); } catch { /* Lost answer. */ }
+        try { result = await settleRefusal(call,row,this.#journal,()=>this.older); } catch { /* Lost answer. */ }
         finally { this.#sending--; }
         if (!repeat && !result) return unconfirmed();
       }

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Delivery } from "./dispatch.ts";
 import { Memory, locks } from "./fixture/journal.ts";
 import { Matrix } from "./line.ts";
-import { NEVER, NEVER_READ, pressed, Presses } from "./pressed.ts";
+import { NEVER, NEVER_READ, pressed, Presses, withoutHolds } from "./pressed.ts";
 import { submitKey } from "./reviewSubmit.ts";
 import { Service, type Call } from "./service.ts";
 
@@ -222,4 +222,14 @@ test("a row without a usable press lets every later hold win", () => {
   expect(pressed(undefined)).toEqual({});
   expect(pressed({})).toEqual({ pause_mark: NEVER });
   expect(pressed({ held: "yes", pause_mark: "x", own_holds: [] })).toEqual({ pause_mark: NEVER });
+});
+
+test("a service without the hold fields gets the same text without them", () => {
+  const text = { tag: "prompt", operation: "p-1", session: "n-1", text: "wait" };
+  const held = { ...text, held: true, pause_mark: NEVER, own_holds: ["p-0"] };
+  expect(JSON.parse(String(withoutHolds(JSON.stringify(held))))).toEqual(text);
+  expect(JSON.parse(String(withoutHolds(JSON.stringify({ ...held, tag: "send_draft" }))))).toEqual({ ...text, tag: "send_draft" });
+  const resume = JSON.stringify({ tag: "resume", operation: "p-1", session: "n-1", pause_mark: NEVER });
+  expect(withoutHolds(resume)).toBe(resume);
+  expect(withoutHolds("cut {")).toBe("cut {");
 });

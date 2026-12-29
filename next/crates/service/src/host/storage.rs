@@ -600,6 +600,9 @@ fn choices(
     if cfg.queue_control {
         list["queue_control"] = json!(true);
     }
+    // A text may carry what its author knew of the holds. An open page of this
+    // release can meet the release before it, which refuses those fields.
+    list["prompt_holds"] = json!(true);
     if cfg.create_context {
         list["create_context"] = json!(true);
     }
