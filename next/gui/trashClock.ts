@@ -74,19 +74,21 @@ export class TrashClock {
 
   original(body: unknown): unknown {
     if (!record(body)) return body;
+    const original: Record<string,unknown> = {...body};
     for (const key of ["folders","drafts","targets"]) {
       const items = body[key];
       if (!array(items)) continue;
-      for (const item of items) {
-        if (!record(item) || typeof item["id"] !== "string") continue;
+      original[key] = items.map(item => {
+        if (!record(item) || typeof item["id"] !== "string") return item;
         const id = item["id"];
         const folder = key === "folders" ? id : this.#inside.get(id);
         const stamp = this.#moves.get(folder === undefined ? "d:"+id : "f:"+folder);
         if (stamp && item["expected_trashed_at_ms"] === stamp.shown &&
             (folder !== undefined || item["expected_revision"] === stamp.revision))
-          item["expected_trashed_at_ms"] = stamp.at;
-      }
+          return {...item, expected_trashed_at_ms: stamp.at};
+        return item;
+      });
     }
-    return body;
+    return original;
   }
 }
