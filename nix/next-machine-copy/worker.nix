@@ -1,5 +1,5 @@
 # Select only for new sessions on the isolated Machine.
-{ project ? builtins.getFlake (toString ../..) }:
+{ project ? builtins.getFlake ("git+file://" + toString ../..) }:
 let
   pkgs = project.inputs.nixpkgs.legacyPackages.x86_64-linux;
   base = project.packages.x86_64-linux.cowboy;
