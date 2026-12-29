@@ -144,7 +144,12 @@ async fn killed(turn: &str) -> Result<()> {
         }
         _ => assert_eq!(h["items"][0]["state"]["tag"], "unknown"),
     }
-    assert_eq!(h["summary"]["issue"]["input_id"], id);
+    let input = if turn == "unknown" {
+        format!("worker:end:{id}:0")
+    } else {
+        id.clone()
+    };
+    assert_eq!(h["summary"]["issue"]["input_id"], input);
     call(
         &lab.service,
         json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":id}),

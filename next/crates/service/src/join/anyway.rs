@@ -30,6 +30,12 @@ pub(super) fn latest(tx: &Transaction<'_>, s: &str, v: &View) -> Result<Option<S
     Ok(None)
 }
 
+// Snapshot progress can precede the event that proves the particular
+// prompt started. It suppresses the offer without settling the prompt.
+pub(super) fn reporting_work(v: &View) -> bool {
+    v.turn.is_some() || v.end_refusal.as_deref() == Some("session has queued prompts")
+}
+
 impl Joined {
     pub(super) fn check_end_provider(&self, reg: &Registration, v: &View) -> Result<()> {
         self.check_provider(reg)?;
@@ -107,6 +113,82 @@ impl Joined {
         })
     }
 
+    // The page may ask the Machine to stop this same worker again. The
+    // operation is stable across tabs until that particular End is claimed.
+    // No signal here can authorize release of the worker or prompt replay.
+    fn recovery_end(
+        &self,
+        tx: &Transaction<'_>,
+        s: &str,
+        v: &View,
+        end: Option<&(String, String)>,
+    ) -> Result<Option<InputIssue>> {
+        if v.exited
+            || v.worker_fault
+            || reporting_work(v)
+            || v.binding.worker.is_none()
+            || v.uncertain_effect
+            || (!v.unreachable && (v.end_refusal.is_some() || !v.permissions.is_empty()))
+        {
+            return Ok(None);
+        }
+        let Some(id) = latest(tx, s, v)? else {
+            return Ok(None);
+        };
+        let Some(prompt) = machine::receipt(tx, &self.scope, &id)? else {
+            return Ok(None);
+        };
+        if (!v.unreachable && self.runtime.lock().unwrap().prompts.get(s) == Some(&id))
+            || !matches!(prompt.request.action, Action::Prompt(_))
+            || !matches!(prompt.outcome, a::Outcome::Unknown(_))
+            || prompt.worker != v.binding.worker
+        {
+            return Ok(None);
+        }
+        let rev = if let Some((target, effect)) = end {
+            if target != &id
+                || !effect.starts_with(&format!("end:{s}:"))
+                || self.runtime.lock().unwrap().ending.get(s) == Some(effect)
+                || !machine::receipt(tx, &self.scope, effect)?.is_some_and(|r| {
+                    r.request.action == Action::Hibernate
+                        && r.worker == v.binding.worker
+                        && !r.reviewed
+                        && r.request.attempt.epoch == v.binding.epoch
+                        && r.request.attempt.session == s
+                        && matches!(r.outcome, a::Outcome::Unknown(_) | a::Outcome::Written(_))
+                })
+            {
+                return Ok(None);
+            }
+            if v.unreachable && acknowledged(tx, &self.scope, s, effect, v)? {
+                return Ok(Some(InputIssue {
+                    input_id: format!("worker:missing:{id}"),
+                    state: IssueState::Held,
+                    reason: "Worker is not reachable. Exit is unconfirmed. Check the worker with the operator. The queue stays held. Do not resend the prompt.".into(),
+                }));
+            }
+            effect
+                .rsplit_once(':')
+                .context("End revision")?
+                .1
+                .parse::<u64>()?
+        } else {
+            0
+        };
+        let state = if v.unreachable {
+            "Worker is not reachable."
+        } else {
+            "Worker has not ended."
+        };
+        Ok(Some(InputIssue {
+            input_id: format!("worker:end:{id}:{rev}"),
+            state: IssueState::Held,
+            reason: format!(
+                "{state} Prompt delivery unknown. Do not resend. Use Reload to request End. Waiting messages can resume only after confirmed exit."
+            ),
+        }))
+    }
+
     pub(super) fn end_issue(&self, s: &str) -> Result<Option<InputIssue>> {
         self.db.read_with(|tx| {
             let held = |input_id, reason: &str| Some(InputIssue {
@@ -130,41 +212,38 @@ impl Joined {
                     "End has not been sent. Dismiss it to withdraw the request and allow queued prompts."
                 }));
             }
-            if let Some(v) = machine::view(tx,s)?.filter(|v| !v.exited && (v.unreachable || v.binding.worker.is_none())) {
+            if let Some(v) = machine::view(tx,s)?.filter(|v| !v.exited) {
                 let end = tx.query_row(
-                    "SELECT effect FROM service_ends WHERE session=? AND epoch=? AND worker=?",
-                    (s,v.binding.epoch,v.end_epoch()), |r| r.get::<_,String>(0),
+                    "SELECT target,effect FROM service_ends WHERE session=? AND epoch=? AND worker=?",
+                    (s,v.binding.epoch,v.end_epoch()), |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)),
                 ).optional()?;
-                if let Some(id)=end {
-                    let reason=if acknowledged(tx,&self.scope,s,&id,&v)? {
-                        if Self::registration_in(tx,s)?.is_some_and(|reg|self.allows_forced_end(&reg)) {
-                        "Worker is not reachable. After 60 seconds and a fresh Machine inventory, choose End anyway only if you accept that the worker may still be running. Unknown prompts stay unknown."
+                if (v.unreachable || end.is_some())
+                    && let Some(issue) = self.recovery_end(tx,s,&v,end.as_ref())? {
+                    return Ok(Some(issue));
+                }
+                if v.unreachable || v.binding.worker.is_none() {
+                    if let Some((_, id)) = end {
+                        let reason = if !acknowledged(tx,&self.scope,s,&id,&v)? {
+                            "Worker is not reachable. Waiting for the Machine to acknowledge End."
+                        } else if Self::registration_in(tx,s)?.is_some_and(|reg|self.allows_forced_end(&reg)) {
+                            "Worker is not reachable. After 60 seconds and a fresh Machine inventory, choose End anyway only if you accept that the worker may still be running. Unknown prompts stay unknown."
                         } else {
                             "Worker is not reachable. Waiting for confirmed exit. Check the worker with the operator."
-                        }
+                        };
+                        return Ok(held(id,reason));
+                    }
+                    if v.unreachable {
+                        let id=latest(tx,s,&v)?.unwrap_or_else(|| format!("worker:{}",v.binding.epoch));
+                        return Ok(held(id,"Worker is not reachable. Waiting for the Machine to confirm worker exit."));
+                    }
+                } else if let Some((target,effect)) = end {
+                    let reason = if effect.starts_with("cancel:") && v.turn.as_ref() == Some(&target) {
+                        "Turn cancellation is pending. Check the worker and any open questions. Hibernation waits for the turn to end."
                     } else {
-                        "Worker is not reachable. Waiting for the Machine to acknowledge End."
+                        "Worker has not ended. Check the running turn, questions and background work before asking to end it again."
                     };
-                    return Ok(held(id,reason));
+                    return Ok(held(target, reason));
                 }
-                if v.unreachable {
-                let id=latest(tx,s,&v)?.unwrap_or_else(|| format!("worker:{}",v.binding.epoch));
-                return Ok(held(id,"Worker is not reachable. Choose End to ask the Machine to hibernate the worker."));}
-            }
-            if let Some(v) = machine::view(tx, s)?.filter(|v| !v.exited)
-                && let Some((target, cancel)) = tx.query_row(
-                    "SELECT target, effect GLOB 'cancel:*' FROM service_ends
-                     WHERE session=? AND epoch=? AND worker=?",
-                    (s, v.binding.epoch, v.end_epoch()),
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
-                ).optional()?
-            {
-                let reason = if cancel && v.turn.as_ref() == Some(&target) {
-                    "Turn cancellation is pending. Check the worker and any open questions. Hibernation waits for the turn to end."
-                } else {
-                    "Worker has not ended. Check the running turn, questions and background work before asking to end it again."
-                };
-                return Ok(held(target, reason));
             }
             if let Some((effect,first,last))=tx.query_row(
                 "SELECT effect,first,last FROM service_missing_output JOIN service_forced_ends USING(session,worker)
