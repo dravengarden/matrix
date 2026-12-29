@@ -122,7 +122,7 @@ fn started(seq: u64, id: &str) -> String {
 }
 fn ack(id: &str, accepted: bool) -> String {
     frame(
-        json!({"type":"command_ack","command_id":id,"session_id":"n-a","accepted":accepted,"reason":"unhanded: fixture"}),
+        json!({"type":"command_ack","command_id":id,"session_id":"n-a","accepted":accepted,"reason":"unhanded: machine floor refused"}),
     )
 }
 fn open(
@@ -1185,12 +1185,12 @@ fn lost_opaque_commit_reply_never_acks_or_duplicates_the_event() {
 }
 
 #[test]
-fn only_unhanded_proves_non_delivery() {
+fn explicit_machine_refusal_proves_non_delivery() {
     for reason in [
         Some("delivery_ambiguous: lost"),
         None,
         Some("fixture"),
-        Some("unhanded: refused"),
+        Some("unhanded: machine floor refused"),
     ] {
         let (store, link) = setup(Some("w"));
         let peer = Machine::new(&store, None);
@@ -1204,7 +1204,7 @@ fn only_unhanded_proves_non_delivery() {
         }
         let raw = frame(ack);
         peer.deliver(&link, c, &raw, 3).unwrap();
-        if reason == Some("unhanded: refused") {
+        if reason == Some("unhanded: machine floor refused") {
             assert!(matches!(run(link.lookup("p")), Outcome::NotWritten(_)));
         } else {
             unknown(run(link.lookup("p")));
@@ -1256,7 +1256,10 @@ fn refused_ensure_matches_only_the_open_start() {
     let c = open(&link, &peer, "start", vec![]).unwrap();
     let a = commit(&store, "launch", Action::Start);
     unknown(run(link.start(&a)));
-    let no = ack("ensure:n-a", false).replace("unhanded: fixture", "delivery_ambiguous: lost");
+    let no = ack("ensure:n-a", false).replace(
+        "unhanded: machine floor refused",
+        "delivery_ambiguous: lost",
+    );
     peer.deliver(&link, c, &no, 3).unwrap();
     unknown(run(link.lookup("launch")));
     let proof = ack("ensure:n-a", false);
@@ -1407,7 +1410,10 @@ fn review_releases_only_the_named_unknown_and_never_resends_it() {
     peer.deliver(
         &link,
         c,
-        &ack("a", false).replace("unhanded: fixture", "delivery_ambiguous: lost"),
+        &ack("a", false).replace(
+            "unhanded: machine floor refused",
+            "delivery_ambiguous: lost",
+        ),
         3,
     )
     .unwrap();
@@ -1831,8 +1837,10 @@ mod recovery {
             peer.deliver(
                 &link,
                 c,
-                &ack(&format!("stop-{id}"), true)
-                    .replace("\"reason\":\"unhanded: fixture\"", "\"reason\":null"),
+                &ack(&format!("stop-{id}"), true).replace(
+                    "\"reason\":\"unhanded: machine floor refused\"",
+                    "\"reason\":null",
+                ),
                 3,
             )
             .unwrap();
@@ -1858,7 +1866,10 @@ mod recovery {
         peer.deliver(
             &link,
             c,
-            &ack("ensure:n-a", false).replace("unhanded: fixture", "provider package missing"),
+            &ack("ensure:n-a", false).replace(
+                "unhanded: machine floor refused",
+                "provider package missing",
+            ),
             3,
         )
         .unwrap();
@@ -1933,7 +1944,7 @@ fn permission_ack_settles_only_the_named_control_once() {
     peer.deliver(&link,c,&event(1,json!({"event":"permission_request","request_id":"request","tool_call":{},"options":[]})),3).unwrap();
     let a = permission(&store);
     unknown(run(link.answer(&a)));
-    let raw = ack("permit", true).replace("unhanded: fixture", "");
+    let raw = ack("permit", true).replace("unhanded: machine floor refused", "");
     peer.deliver(&link, c, &raw.replace("n-a", "n-b"), 4)
         .unwrap();
     unknown(run(link.lookup("permit")));
@@ -2535,7 +2546,7 @@ fn steer_is_numbered_once_for_the_exact_live_turn() {
             continue;
         }
         unknown(outcome);
-        peer.deliver(&link, c, &ack("b", true), 4).unwrap();
+
         unknown(run(link.steer(&b, epoch, turn, "more")));
         assert_eq!(peer.commands().len(), 2);
         let command = &peer.commands()[1];
@@ -2554,7 +2565,11 @@ fn steer_is_numbered_once_for_the_exact_live_turn() {
         );
         peer.deliver(&link, c, &ack("other", false), 5).unwrap();
         unknown(run(link.lookup("b")));
-        peer.deliver(&link, c, &ack("b", false), 6).unwrap();
+        let refusal = ack("b", false).replace(
+            "unhanded: machine floor refused",
+            "current turn is unavailable",
+        );
+        peer.deliver(&link, c, &refusal, 6).unwrap();
         assert!(matches!(run(link.lookup("b")), Outcome::NotWritten(_)));
         assert!(account(&store).sessions["n-a"].more.is_none());
     }
@@ -2637,5 +2652,162 @@ fn checkpoint_requires_the_current_workers_own_capability() {
             assert!(matches!(outcome, Outcome::NotWritten(_)));
             assert_eq!(peer.commands().len(), 1);
         }
+    }
+}
+
+#[test]
+fn prompt_refusal_requires_the_exact_pre_admission_reason() {
+    for (reason, proof) in [
+        ("worker is shutting down", true),
+        ("ACP command loop is closed", true),
+        ("prompt has no valid content blocks", true),
+        ("worker epoch changed before prompt admission", true),
+        (
+            "session workspace was replaced or removed: /; retry after Cowboy recycles this worker",
+            true,
+        ),
+        (
+            "Target process/start outcome is uncertain (sequence 2); review and acknowledge before continuing",
+            true,
+        ),
+        (
+            "session workspace was replaced or removed: /another; retry after Cowboy recycles this worker",
+            false,
+        ),
+        (
+            "Target process/start outcome is uncertain (sequence 0); review and acknowledge before continuing",
+            false,
+        ),
+        ("unhanded: Machine is busy; retry shortly", true),
+        ("unhanded: worker disconnected before prompt handoff", true),
+        (
+            "unhanded: worker disconnected before queued prompt handoff",
+            true,
+        ),
+        (
+            "unhanded: worker epoch changed before prompt admission",
+            true,
+        ),
+        (
+            "unhanded: crashed worker is draining; retry on replacement",
+            true,
+        ),
+        (
+            "unhanded: crashed worker is draining for rollout; retry on replacement",
+            true,
+        ),
+        (
+            "unhanded: crashed worker drained; retry on replacement",
+            true,
+        ),
+        (
+            "unhanded: broker prompt replay history at capacity; retry",
+            true,
+        ),
+        (
+            "unhanded: Target process/start outcome is uncertain (sequence 2); review and acknowledge before continuing",
+            true,
+        ),
+        (
+            "delivery_ambiguous: worker disconnected before queued prompt handoff",
+            false,
+        ),
+        ("unhanded: new reason", false),
+        ("worker is shutting down ", false),
+        ("current turn is unavailable", false),
+        ("invalid steering content", false),
+        ("delivery_ambiguous: worker is shutting down", false),
+    ] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "proof", vec![worker(0)]).unwrap();
+        let a = commit(&store, "p", Action::Prompt("test".into()));
+        unknown(run(link.write(&a, "test")));
+        let raw = frame(
+            json!({"type":"command_ack","command_id":"p","session_id":"n-a",
+            "accepted":false,"reason":reason}),
+        );
+        peer.deliver(&link, c, &raw, 3).unwrap();
+        let out = run(link.lookup("p"));
+        if proof {
+            assert!(matches!(out, Outcome::NotWritten(_)), "{reason}");
+            assert_eq!(store.proof("p").as_deref(), Some(raw.as_str()));
+            assert!(account(&store).sessions["n-a"].turn.is_none());
+        } else {
+            unknown(out);
+        }
+        assert_eq!(peer.commands().len(), 1);
+    }
+}
+
+#[test]
+fn bare_steer_refusal_needs_the_first_ack_on_the_writing_connection() {
+    for (reason, first, proof) in [
+        ("Machine is busy; retry shortly", "none", true),
+        ("current turn is unavailable", "none", true),
+        ("empty steering content", "none", true),
+        ("invalid steering content", "none", true),
+        ("ACP command loop is closed", "none", true),
+        ("current turn is unavailable", "positive", false),
+        ("current turn is unavailable", "reconnect", false),
+        ("current turn is unavailable", "ambiguous", false),
+        ("current turn is unavailable.", "none", false),
+        ("worker is shutting down", "none", false),
+        ("unhanded: machine floor refused", "none", false),
+    ] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let mut w = worker(0);
+        w["supports_current_turn"] = json!(true);
+        let mut c = open(&link, &peer, "active", vec![w.clone()]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("hello".into()));
+        unknown(run(link.write(&a, "hello")));
+        peer.deliver(&link, c, &started(1, "a"), 3).unwrap();
+        let b = commit(
+            &store,
+            "b",
+            Action::Steer {
+                worker: "w".into(),
+                turn: "a".into(),
+                text: "more".into(),
+                checkpoint: false,
+            },
+        );
+        unknown(run(link.steer(&b, "w", "a", "more")));
+        match first {
+            "positive" => peer.deliver(&link, c, &ack("b", true), 4).unwrap(),
+            "ambiguous" => peer
+                .deliver(
+                    &link,
+                    c,
+                    &ack("b", false).replace(
+                        "unhanded: machine floor refused",
+                        "delivery_ambiguous: lost",
+                    ),
+                    4,
+                )
+                .unwrap(),
+            "reconnect" => {
+                link.disconnect(c).unwrap();
+                w["last_runtime_seq"] = json!(2);
+                w["current_turn_id"] = json!("a");
+                c = open(&link, &peer, "next", vec![w]).unwrap();
+            }
+            _ => {}
+        }
+        let raw = ack("b", false).replace("unhanded: machine floor refused", reason);
+        peer.deliver(&link, c, &raw.replace("n-a", "n-b"), 5)
+            .unwrap();
+        unknown(run(link.lookup("b")));
+        peer.deliver(&link, c, &raw, 6).unwrap();
+        if proof {
+            assert!(
+                matches!(run(link.lookup("b")), Outcome::NotWritten(_)),
+                "{reason}"
+            );
+        } else {
+            unknown(run(link.lookup("b")));
+        }
+        assert_eq!(peer.commands().len(), 2);
     }
 }
