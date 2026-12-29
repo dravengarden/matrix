@@ -115,7 +115,14 @@ fn started(seq: u64, id: &str) -> String {
 #[tokio::test]
 #[ignore = "uses staged Wasm and the pinned runtime via test-join.sh"]
 async fn story() -> Result<()> {
-    provider_story("fixture", service::join::ProviderKind::Codex).await
+    provider_story("fixture", service::join::ProviderKind::Codex, false).await
+}
+
+/// The disk fills up while the turn runs. All that belongs to it goes on.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn sf_story_on_a_full_disk() -> Result<()> {
+    provider_story("fixture", service::join::ProviderKind::Codex, true).await
 }
 
 #[tokio::test]
@@ -127,12 +134,16 @@ async fn person_provider_first_prompt() -> Result<()> {
         ("codex-deepseek", ProviderKind::DeepSeek),
         ("deepseek-harness", ProviderKind::DeepSeek),
     ] {
-        provider_story(provider, kind).await?;
+        provider_story(provider, kind, false).await?;
     }
     Ok(())
 }
 
-async fn provider_story(provider: &str, kind: service::join::ProviderKind) -> Result<()> {
+async fn provider_story(
+    provider: &str,
+    kind: service::join::ProviderKind,
+    fills: bool,
+) -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = std::env::var_os("JOIN_TEST_ROOT")
         .map(std::path::PathBuf::from)
@@ -142,7 +153,10 @@ async fn provider_story(provider: &str, kind: service::join::ProviderKind) -> Re
     Joined::install_events(&db)?;
     let plugins = catalog_for(provider).await?;
     let digest = plugins.pin(provider)?.digest().to_owned();
+    let full = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let low = full.clone();
     let service = fixture_service(db.clone(), plugins.clone(), "fixture".into())
+        .with_storage(move || low.load(std::sync::atomic::Ordering::SeqCst))
         .with_provider_kinds([(digest.clone(), kind)]);
     let binding = |worker| {
         let mut s = session("n-a", worker);
@@ -196,6 +210,11 @@ async fn provider_story(provider: &str, kind: service::join::ProviderKind) -> Re
     // A later committed turn cannot hide the previous turn's unsent effect.
     let second = json!({"tag":"prompt","session":"n-a","operation":"two","text":"queued"});
     call(&service, second.clone()).await?;
+    full.store(fills, std::sync::atomic::Ordering::SeqCst);
+    if fills {
+        let third = json!({"tag":"prompt","session":"n-a","operation":"three","text":"new"});
+        assert_eq!(post(&service, third).await?.0, 507);
+    }
 
     let prompt = send().await?;
     feed(started(1, &prompt.attempt_id));
@@ -249,6 +268,7 @@ async fn provider_story(provider: &str, kind: service::join::ProviderKind) -> Re
         plugins,
         "fixture".into(),
     )
+    .with_storage(move || fills)
     .with_provider_kinds([(digest, kind)]);
     // No worker identity is supplied by the caller after reopening.
     assert!(restored.recover(7).await?.is_empty());
