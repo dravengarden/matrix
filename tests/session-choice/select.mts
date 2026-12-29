@@ -668,6 +668,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return;
   }
   if (path.startsWith("/v1/") && !signedIn) return json({}, 401);
+  if (path === "/v1/me" && offers.has("stallIdentity")) return;
   if (path === "/v1/me" && offers.delete("stallFirst")) return;
   if (path === "/v1/me" && offers.has("stallNext"))
     await until("release identity", () => !offers.has("stallNext"), 12000);
@@ -1967,6 +1968,24 @@ function gapProvider(): string {
   if (offers.has("antigravity")) return "antigravity";
   if (offers.has("claude-code")) return "claude-code";
   return "codex";
+}
+
+/** A device whose saved sign-in is past its local time. */
+async function rvCached(context: BrowserContext, url: string, phone: boolean): Promise<Page> {
+  const page = await opened(context, url, phone, ["holdMarks"]);
+  await page.goto(url + "?session=n-second");
+  const tail = page.getByText(history("n-second")).filter({ visible: true }).first();
+  await tail.waitFor();
+  await pause(2500);
+  await page.evaluate(() => {
+    const key = "cowboy:auth-status-cache", cached = JSON.parse(localStorage.getItem(key) ?? "null");
+    localStorage.setItem(key, JSON.stringify({ ...cached, expiresAt: Date.now() - 1 }));
+  });
+  commands = [];
+  offers.add("stallIdentity");
+  await page.reload({ waitUntil: "commit" });
+  await tail.waitFor({ timeout: 4000 });
+  return page;
 }
 
 const cases: Readonly<
@@ -4453,6 +4472,70 @@ const cases: Readonly<
   },
   // The local 24-hour cache deadline can pass while the service sign-in
   // is still valid. The saved conversation must open before either GET wins.
+  async rvReloads(context, url, phone) {
+    const page = await rvCached(context, url, phone);
+    await type(page, phone, "through reloads");
+    await sendNext(page, phone);
+    await page.getByText("through reloads", { exact: true }).filter({ visible: true }).first().waitFor();
+    for (const wait of [300, 3300, 1500]) {
+      await page.reload({ waitUntil: "commit" });
+      await page.getByText("through reloads", { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 6000 });
+      await pause(wait);
+    }
+    assert.deepEqual(prompts(), []);
+    offers.delete("stallIdentity");
+    await page.reload({ waitUntil: "commit" });
+    await until("sent", () => prompts().length === 1, 25000);
+    await page.reload({ waitUntil: "commit" });
+    await pause(4000);
+    assert.equal(prompts().length, 1);
+  },
+  async rvReadyTabOut(context, url, phone) {
+    // Two ready tabs. One signs out while the other has just typed.
+    const page = await opened(context, url, phone, ["holdMarks", "uploads"]);
+    const other = await context.newPage();
+    await other.goto(url + "?session=n-second");
+    await other.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    await other.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    commands = [];
+    await other.bringToFront();
+    await type(other, phone, "just typed");
+    assert.equal(await page.evaluate(async () => (await fetch("/api/auth/logout", { method: "POST", body: "{}" })).ok), true);
+    await other.locator("a[href='/auth/sign-in']").filter({ visible: true }).last().waitFor({ timeout: 15000 });
+    assert.equal(await other.getByText(/History of|Title n-|just typed/).filter({ visible: true }).count(), 0);
+    signedIn = true;
+    await other.goto(url + "?session=n-second");
+    await until("typed text", async () => /just typed/.test(String(await read(other, phone).catch(() => ""))));
+    assert.deepEqual(prompts(), []);
+  },
+  async rvLateIdentity(context, url, phone) {
+    // A second tab's sign-out normally reloads the document and hides
+    // this race. Sign out here before the page navigates instead.
+    const page = await opened(context, url, phone, ["holdMarks"]);
+    offers.add("stallNext");
+    requests = [];
+    const refresh = page.evaluate(async () => {
+      // Age the cached project list so that opening Create checks identity.
+      const now = Date.now;
+      Date.now = () => now() + 31_000;
+      try {
+        return (await fetch("/api/agents")).ok;
+      } finally {
+        Date.now = now;
+      }
+    });
+    try {
+      await until("pending identity", () => requests.includes("/v1/me"));
+      assert.equal(await page.evaluate(async () =>
+        (await fetch("/api/auth/logout", { method: "POST", body: "{}" })).ok), true);
+      assert.equal(await page.evaluate(() => Reflect.get(globalThis, "matrixNewAccess")), "signed-out");
+    } finally {
+      offers.delete("stallNext");
+    }
+    assert.equal(await refresh, false);
+    assert.equal(await page.evaluate(() => Reflect.get(globalThis, "matrixNewAccess")), "signed-out");
+    assert.deepEqual(prompts(), []);
+  },
   async startSlow(context, url, phone) {
     const page = await opened(context, url, phone, ["holdMarks"]);
     await page.goto(url + "?session=n-second");
