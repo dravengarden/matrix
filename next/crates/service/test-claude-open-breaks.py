@@ -72,9 +72,9 @@ BREAKS = [
      "let fresh = self.fresh(session, source);", "let fresh = self.fresh(session, source) || true;",
      OPEN, LAB, "a_restart_before_the_start_sends_nothing"),
     ("a send survives the lost line", JOIN + "wait.rs",
-     "        let ended = std::mem::take(&mut *self.runtime.lock().unwrap());",
-     "        let mut rt = self.runtime.lock().unwrap();\n        let person = std::mem::take(&mut rt.person);\n"
-     "        let ended = std::mem::take(&mut *rt);\n        rt.person = person;\n        drop(rt);",
+     "            old.person\n",
+     "            rt.person = old.person;\n"
+     "            rt.person.keys().map(|s| (s.clone(), ())).collect::<BTreeMap<_, _>>()\n",
      OPEN, LAB, "a_lost_line_ends_the_send"),
     ("a send survives the lost line of the code Machine", JOIN + "person_send.rs",
      "                    && sent.lines == lines\n", "", OPEN, LAB, "a_lost_line_of_either_machine"),
