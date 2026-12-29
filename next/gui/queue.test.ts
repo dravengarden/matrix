@@ -25,7 +25,7 @@ const waiting = (prompt: string, extra: Json = {}): Json => ({
   ...extra,
 });
 type Reply = (body: Json) => Response;
-function open(items: readonly Json[], queue: Json | undefined, change: Reply, offers: Json = {}) {
+function open(items: readonly Json[], queue: Json | undefined, change: Reply, offers: Json = {}, busyMs = 300) {
   const sent: Json[] = [];
   const messages: Json[] = [];
   const history = { tag: "record", summary, items, ...(queue === undefined ? {} : { queue }) };
@@ -38,7 +38,7 @@ function open(items: readonly Json[], queue: Json | undefined, change: Reply, of
       if (body["tag"] === "history") return Response.json(history);
       sent.push(body);
       return change(body);
-    }),
+    }), undefined, 10000, busyMs,
   );
   const ready = line.connect((m) => messages.push(m), offers).then(() => line.changed(session));
   return { line, sent, messages, ready, history };
@@ -779,4 +779,46 @@ test("a denied upload cannot disprove a draft save whose response was lost", asy
   expect(saves).toBe(1);
   expect(out.at(-1)?.["message"]).toContain("Attachment upload denied. Check Drafts");
   expect(JSON.stringify(out)).not.toContain("was not saved");
+});
+
+test("manual Resume retries only a definite busy refusal on the same pause", async () => {
+  for (const mode of ["busy", "limit", "changed", "worker", "last", "released", "unclear", "pause"]) {
+    const { line, sent, ready, history } = open(three, { prompts: ["a", "b", "c"] }, body => {
+      if (mode === "unclear") return new Response(null, { status: 500 });
+      if (mode === "busy" && sent.length === 2)
+        return Response.json({ tag: "stored", session, operation: body["operation"] });
+      if (mode === "changed") history.queue = { prompts: ["b", "c"] };
+      if (mode === "worker") Object.assign(history.summary, { worker: { state: "available", attempt_id: "new" } });
+      if (mode === "last") history.summary.last++;
+      if (mode === "released") history.summary = summary;
+      return Response.json({ tag: "error", field: "session", value: session,
+        rule: "not accepted: session busy, retry with the same operation ID" }, { status: 409 });
+    }, { queue_control: true }, 1);
+    history.summary = { ...summary, paused: true } as typeof summary;
+    await ready;
+    await line.receive({ type: "set_paused", session_id: session, paused: mode === "pause" });
+    expect(sent).toHaveLength(mode === "limit" ? 11 : mode === "busy" ? 2 : 1);
+    expect(new Set(sent.map(q => q["operation"])).size).toBe(1);
+    for (const q of sent) expect(q).toMatchObject({ tag: "pause", paused: mode === "pause", session });
+    line.close();
+  }
+});
+
+test("Resume from the initial list distinguishes a Stop before bootstrap", async () => {
+  const tags: unknown[] = [];
+  const queue = { prompts: ["a", "b", "c"] };
+  const line = new Matrix(new Service(async (_, init) => {
+    const command: unknown = JSON.parse(String(init.body));
+    if (!record(command)) throw new Error("expected command");
+    const tag = command["tag"];
+    tags.push(tag);
+    if (tag === "list") return Response.json({ tag: "listing", sessions: [{ ...summary, paused: true }] });
+    if (tag === "history") return Response.json({ tag: "record", summary, items: three, queue, stopped_queue: queue });
+    return accept(command);
+  }));
+  await line.connect(() => {}, { queue_control: true });
+  expect(tags).toEqual(["list"]);
+  await line.receive({ type: "set_paused", session_id: session, paused: false });
+  expect(tags).toEqual(["list", "history", "resume", "history"]);
+  line.close();
 });

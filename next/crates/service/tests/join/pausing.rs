@@ -506,6 +506,10 @@ async fn editing_lease_release_never_releases_stop() -> Result<()> {
     quiet(&mut l.ws).await?;
     assert_eq!(lease(&l, "release", "second", "a", "one").await?, 204);
     quiet(&mut l.ws).await?;
+    // The first list paints before the session's detailed history arrives.
+    let list = api_reading(&l.host, &json!({"tag":"list"}), "paused").await?;
+    assert_eq!(list["sessions"][0]["paused"], true);
+    assert!(!paused(&l).await?);
     assert_eq!(
         history(&l.host, "n-a").await?["stopped_queue"]["prompts"],
         json!(["second"])

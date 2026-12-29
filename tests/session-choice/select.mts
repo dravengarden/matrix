@@ -193,7 +193,8 @@ function summary(id: string): Json {
     ...(kept.get(id)?.includes("review") ? { trash_kept: true, trash_kept_reason: kept.get(id) } : {}),
     approvals: 0,
     questions: 0,
-    queued: id === running && offers.has("pending") ? 1 : 0,
+    ...(id === "n-second" && offers.has("manualPause") ? { paused: true } : {}),
+    queued: (id === running && offers.has("pending")) || (id === "n-second" && offers.has("manualPause")) ? 1 : 0,
     start: id === failedStart?.id ? failedStart.start : { tag: "ready" },
     ...(asleep.has(id) ? { worker: { attempt_id: "a", state: "ended" } } :
       offers.has("activity") ? { worker: { attempt_id: "w", state: "available" } } : {}),
@@ -276,7 +277,7 @@ function page(id: string): Json {
   if (id === asking) return { tag: "record", summary: summary(id), items: [asks.item()], queue: { prompts: [] } };
   if (id === running)
     items.push({ prompt: "p-running", text: "Work", state: { tag: "running" } });
-  if (id === running && offers.has("pending")) {
+  if ((id === running && offers.has("pending")) || (id === "n-second" && offers.has("manualPause"))) {
     items.push({ prompt: "q-one", text: "Queued original", state: { tag: "waiting", reason: { tag: "queued" } } });
     return { tag: "record", summary: summary(id), items, queue: { prompts: ["q-one"] } };
   }
@@ -337,6 +338,16 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       running = undefined;
       changed();
       return [200, { tag: "accepted", session: id, operation }];
+    case "pause":
+      assert.equal(id, "n-second");
+      assert.equal(asked["paused"], false);
+      assert(offers.has("manualPause"));
+      if (commands.filter(c => c["tag"] === "pause").length === 1)
+        return [409, { tag: "error", field: "session", value: id,
+          rule: "not accepted: session busy, retry with the same operation ID" }];
+      offers.delete("manualPause");
+      changed();
+      return [200, { tag: "stored", session: id, operation }];
     case "resume":
       if (failedStart?.start["tag"] !== "refused")
         return [409, { tag: "error", field: "operation", rule: "not accepted: session is not stopped", value: "" }];
@@ -2664,6 +2675,22 @@ const cases: Readonly<
     commands = [];
     await page.goto(url + "?session=" + id);
     await settle(page, phone, id);
+  },
+  async manualResume(context, url, phone) {
+    const page = await openWorkSession(context, url, ["pending", "manualPause"]);
+    const resume = page.getByRole("button", {name:/^Resume( drain)?$/}).filter({visible:true}).first();
+    if (!phone && !await resume.isVisible()) {
+      const queue = page.getByRole("button", {name:/^Queue · automatic drain paused/}).first();
+      await queue.waitFor({ timeout: 5000 });
+      if (await queue.getAttribute("aria-expanded") !== "true") await queue.click();
+    }
+    await resume.click({timeout:5000});
+    const attempts = () => commands.filter(q => q["tag"] === "pause");
+    await until("busy Resume retried", () => attempts().length >= 2, 4500);
+    await resume.waitFor({state:"hidden", timeout:5000});
+    assert.equal(attempts().length, 2);
+    assert.deepEqual(attempts()[0], attempts()[1]);
+    assert(!commands.some(q => q["tag"] === "resume" || q["tag"] === "prompt"));
   },
   // The phone cut the stream while the app was in the background. The page still
   // calls it open, and nothing arrives on it any more.
