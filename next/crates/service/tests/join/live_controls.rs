@@ -8,6 +8,7 @@ async fn start(root: &Path, feature: &str) -> Result<(Process, Socket, Value)> {
     }
     if feature == "message_pins" {
         v["documents"] = json!(true);
+        v["trash"] = json!(true);
     }
     fs::write(&cfg, v.to_string())?;
     let host = Process::start(&cfg).await?;
@@ -204,6 +205,22 @@ async fn pin_completed_reply_once() -> Result<()> {
         assert_eq!(status, 200);
         assert_eq!(serde_json::from_str::<Value>(&raw)?["docs"], json!([]));
     }
+    super::super::waits::soon(
+        &host,
+        &json!({"tag":"trash","session":"n-a","operation":"bin"}),
+    )
+    .await?;
+    for path in ["/v1/pins/repin", "/v1/pins/unpin"] {
+        let (status, reason) = post(&host, path, key.clone()).await?;
+        assert_eq!(status, 409);
+        assert!(reason.contains("restore it first"), "{reason}");
+    }
+    api(
+        &host,
+        &json!({"tag":"restore_shown","session":"n-a","operation":"back"}),
+    )
+    .await?;
+    assert_eq!(post(&host, "/v1/pins/read", key.clone()).await?.1, hidden);
     assert_eq!(post(&host, "/v1/pins/repin", key.clone()).await?.1, detail);
     assert_eq!(post(&host, "/v1/pins/unpin", key.clone()).await?.1, hidden);
     assert_eq!(post(&host, "/v1/pins", req).await?.1, detail);
