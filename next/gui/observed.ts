@@ -21,7 +21,7 @@ function observed(t: Totals) {
   };
 }
 
-export function identityUsage(account: string, data: Windows) {
+export function identityUsage(account: string, data: Windows): Record<string, unknown> {
   const all = {
     today: observed(data.today),
     days_7: observed(data.week),
@@ -31,7 +31,7 @@ export function identityUsage(account: string, data: Windows) {
   return { all, agents: {}, unattributed: all, credentials: { [account]: {} } };
 }
 
-export function cacheMetrics(label: string, data: Windows, window: string) {
+export function cacheMetrics(label: string, data: Windows, window: string): Record<string, unknown> {
   const days = window === "24h" ? 1 : window === "7d" ? 7 : 30;
   const t = days === 1 ? data.day : days === 7 ? data.week : data.month;
   const ratio = share(t);
@@ -69,7 +69,7 @@ export function cacheMetrics(label: string, data: Windows, window: string) {
 }
 
 // Native subscriptions are not custom endpoints or priced gateway offerings.
-export function supply(rows: readonly Provider[]) {
+export function supply(rows: readonly Provider[]): Record<string, unknown> {
   return {
     accounts: rows.map(r => ({
       account_id: "bound-" + r.label, label: r.label, provider_id: r.provider,
