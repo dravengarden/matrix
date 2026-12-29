@@ -495,7 +495,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (offers.has("fleet") && path === "/v1/settings/upgrades") {
     return json({ about: "3.2.1 " + "a".repeat(64), machines: [
-      { machine: "fixture", connected: true, since_ms: 1, version: "2.1", maximum: 4, used: 1 },
+      { machine: "fixture", connected: true, since_ms: 1, version: "2.1", generation: "worker-report", maximum: 4, used: 1 },
     ] });
   }
   if (offers.has("draft_library") && path.startsWith("/v1/drafts/library")) {
@@ -518,11 +518,13 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     if(path.endsWith("/security")) return json({ sessions: [{ current: true, expires_ms: at + 300000 }] });
     if(path.endsWith("/metrics")) return json({ sessions_live:1,sessions_deleted:2,events_rows:20,daemon_rss_bytes:300,db_bytes:1024 });
     const machine = "fixture", label = "fixture";
+    const totals = { turns: 2, measured: 2, hits_known: 2, input: 200, output: 40, covered_input: 200, cached: 50 };
+    const observed = { at, today: totals, day: totals, week: totals, month: totals };
     const settings: Json = {
       providers: [{ label, provider: "codex", primary: true, signed_in: true, generation: 1, holds: ["Usage limit"], pending: false, can_login: false, can_logout: false, uncertain: false }],
       machines: [{ machine, connected: true, since_ms: at, version: "1.2.3", maximum: 4, used: 1 }],
       capacity: [{ machine, label, maximum: 4, holders: ["n-first"] }],
-      usage: [{ label, turn: { read_ms: at, total: 125, input: 105, output: 20 } }, { label: "second", turn: { read_ms: at, total: 91, context_size: 500 } }],
+      usage: [{ label, observed, turn: { read_ms: at, total: 125, input: 105, output: 20 } }, { label: "second", turn: { read_ms: at, total: 91, context_size: 500 } }],
       about: "4.5.6",
     };
     const name = path.slice("/v1/settings/".length);
@@ -1711,6 +1713,7 @@ const cases: Readonly<
     });
     await page.getByText(/Controller 3.2.1/).filter({ visible: true }).first().waitFor();
     assert(requests.includes("/v1/settings/upgrades"));
+    await page.getByText("worker-report", { exact: true }).first().waitFor();
   },
   async endAll(context, url, phone) {
     const page = await openWorkSession(context, url, ["endAll"]);
@@ -1791,6 +1794,33 @@ const cases: Readonly<
     await toggle.click();
     await panel.getByText("This service does not renew prompt caches.").waitFor();
     assert.equal(await toggle.isChecked(), false);
+  },
+  async livePages(context, url, phone) {
+    const page = await openWorkSession(context, url, ["settings", "manageExtensions"]);
+    await until("Machine report", () => requests.includes("/v1/settings/machines"));
+    const result = await page.evaluate(async () => {
+      const account = "/api/provider-accounts/bound-fixture/";
+      const totals = await (await fetch(account + "identity-usage")).json();
+      const cache = await (await fetch(account + "cache-metrics?window=7d")).json();
+      const supply = await (await fetch("/api/supply/overview")).json();
+      await fetch("/api/plugins");
+      await fetch("/api/preferences/trash");
+      await fetch("/api/sessions/n-first/tasks");
+      return { totals, cache, supply };
+    });
+    assert.equal(result.totals.all.days_7.turns, 2);
+    assert.equal(result.cache.totals.cached_input_share, 0.25);
+    assert.equal(result.supply.accounts[0].ready, false);
+    assert(!requests.some(p => p === "/v1/trash" || p === "/v1/activity"));
+    if (phone) {
+      await page.getByRole("button", {name:"Open sessions",exact:true}).first().tap();
+      await page.getByRole("button", {name:"Settings",exact:true}).last().click();
+      await page.locator("[data-mobile-settings-route=machines]").click();
+    } else {
+      await page.locator("[data-desktop-global-action=settings]").click();
+      await page.locator('[data-settings-section="6"]').click();
+    }
+    await page.getByText(/1\/4 sessions/).filter({visible:true}).first().waitFor();
   },
   async settings(context, url, phone) {
     start(["settings"]);
