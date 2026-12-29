@@ -162,6 +162,7 @@ const QUIET: &[(&str, &[&str])] = &[
             "service_trash_plans",
             "service_trash_policy",
             "service_deletions",
+            "service_checkout_cleanup",
             "settings_logout",
         ],
     ),

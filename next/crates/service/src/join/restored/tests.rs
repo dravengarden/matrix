@@ -295,6 +295,8 @@ fn a_queue_and_an_unsent_prompt_wait_for_a_person() -> Result<()> {
             json!({"phase":"writing","queue":[],"current":"one"}),
         ),
         ("starts", json!({"phase":"starting","queue":["one"]})),
+        // The notice of a call whose start did not reach the Machine.
+        ("called", json!({"phase":"cold","queue":["notice:one"]})),
     ] {
         lost.state(s, 1, &json!({"phase":"ready","queue":["older"]}))?;
         lost.state(s, 2, &cursor)?;
@@ -309,7 +311,7 @@ fn a_queue_and_an_unsent_prompt_wait_for_a_person() -> Result<()> {
     release(&db, "owner", 10, NOW)?;
     assert_eq!(
         texts(&db, "SELECT session FROM service_paused ORDER BY 1")?,
-        ["both", "starts", "written"]
+        ["both", "called", "starts", "written"]
     );
     Ok(())
 }
