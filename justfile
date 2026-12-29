@@ -1978,3 +1978,4 @@ check-actors directory="" stored="":
 parity-sources:
     python3 -B tests/parity/inventory_test.py
     python3 -B tests/parity/inventory.py
+    bun tools/provider-marks.ts --check
