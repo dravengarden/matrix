@@ -92,16 +92,33 @@ test("both call targets offer low effort and preserve the owner's exact choice",
   expect((await result.json()).override.calls.targets).toEqual(targets);
 });
 
-test("the effective session choice inherits an owner pin and cannot advertise a conflicting model",async()=>{
+test("a session saves only local choices and keeps them when the global model changes",async()=>{
   const tools=new SessionTools();
-  const pinned="luna-6-low";
-  const call:Call=async path=>Response.json(path==="/v1/projects" ? {settings_agents:true,session_tiers:true,
-    agent_catalog:{open:2,enabled:true,policies:[{provider:"codex",revision:1,settings:{
-      enabled:true,targets:["codex"],preferred:"auto",concurrent:1,per_turn:4,codex_preset:pinned,
-    }}]}} : {session:"n-1",provider:"codex",base:1,revision:0});
-  const result=await tools.answer(new Request("https://fixture.invalid/tools"),"n-1",call);
-  expect(result.ok).toBe(true);
-  const view=await result.json();
-  expect(view.effective.calls.targets).toEqual([{agent:"codex",preset:pinned}]);
-  expect(view.catalog.call_targets[0].presets.map((p:{id:string})=>p.id)).toEqual([pinned]);
+  const pinned="astra-6-3-medium";
+  let globalPin=pinned;
+  let saved:unknown;
+  let revision=0;
+  const call:Call=async (path,init)=>{
+    if(path==="/v1/projects")return Response.json({settings_agents:true,session_tiers:true,
+      agent_catalog:{open:2,enabled:true,policies:[{provider:"codex",revision:1,settings:{
+        enabled:true,targets:["codex","antigravity"],preferred:"auto",concurrent:1,per_turn:4,codex_preset:globalPin,
+      }},{provider:"antigravity",revision:0}]}});
+    const change=JSON.parse(String(init.body)).change;
+    if(change){saved=change.rules; revision++;}
+    return Response.json({session:"n-1",provider:"codex",base:1,revision,rules:saved});
+  };
+  const load=async (targets?:unknown[])=> (await tools.answer(new Request("https://fixture.invalid/tools",
+    targets?{method:"PUT",body:JSON.stringify({schema:1,calls:{targets}})}:{}),"n-1",call)).json();
+  const view=await load();
+  expect(view.effective.calls.targets).toEqual(view.defaults.calls.targets);
+  const keep=view.effective.calls.targets.filter((t:{agent:string})=>t.agent==="codex");
+  await load(keep);
+  expect(saved).toEqual({targets:["codex"]});
+  globalPin="luna-6-low";
+  expect((await load()).effective.calls.targets).toEqual([{agent:"codex"}]);
+  const chosen=[{agent:"codex",preset:pinned}];
+  const result=await load(chosen);
+  expect(result.effective.calls.targets).toEqual(chosen);
+  expect(result.catalog.call_targets[0].presets.map((p:{id:string})=>p.id)).toContain(pinned);
+  expect(saved).toEqual({targets:["codex"],codex_preset:pinned});
 });

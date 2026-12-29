@@ -80,8 +80,8 @@ fn named(target: &str, id: &str) -> Result<Preset> {
     })
 }
 
-// An explicit task must match every applicable owner restriction. No
-// selection is permission to use the normal defaults only.
+// The session owner can replace the default for this target. The
+// caller still has to match that one effective choice.
 fn permitted(
     tx: &Transaction<'_>,
     session: &str,
@@ -102,10 +102,6 @@ fn permitted(
         ),
         _ => return Ok(None),
     };
-    ensure!(
-        local.is_none() || global.is_none() || local == global,
-        calls::PresetDenied
-    );
     Ok(local.or(global))
 }
 
@@ -142,10 +138,7 @@ impl Joined {
                     && calls["targets"]
                         .as_array()
                         .is_some_and(|ts| ts.iter().any(|t| t["agent"] == target))
-                    && let Some(id) = match permitted(tx, session, &owner, &reg.provider, target) {
-                        Err(e) if e.is::<calls::PresetDenied>() => None,
-                        other => other?,
-                    }
+                    && let Some(id) = permitted(tx, session, &owner, &reg.provider, target)?
                     && named(target, &id).is_ok()
                 {
                     ids.push(format!("{target} {id}"));
@@ -248,8 +241,8 @@ mod tests {
             requested(&tx, "n-a", "owner", "codex", "codex", None)?,
             Some(Preset::AstraLow)
         ));
-        // A conflicting session choice arriving before commit invalidates
-        // the selection. Neither policy can widen the other.
+        // A session choice overrides the global default. A request
+        // made under the old choice must fail at commit.
         let rules = json!({"targets":["codex"],"codex_preset":medium});
         let policy =
             json!({"session":"n-a","provider":"codex","revision":1,"base":1,"rules":rules});
@@ -258,8 +251,11 @@ mod tests {
             [policy.to_string()],
         )?;
         assert!(pick(low).is_err());
-        assert!(pick(medium).is_err());
-        assert!(requested(&tx, "n-a", "owner", "codex", "codex", None).is_err());
+        assert!(matches!(pick(medium)?, Some(Preset::Astra)));
+        assert!(matches!(
+            requested(&tx, "n-a", "owner", "codex", "codex", None)?,
+            Some(Preset::Astra)
+        ));
         Ok(())
     }
 

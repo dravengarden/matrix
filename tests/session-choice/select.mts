@@ -799,7 +799,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
         ...(moved.size > 0 || unsent.size > 0 ? [{ machine: "fixture", provider: "claude-code", scope: "moved" }] : []),
       ],
-      ...(offers.has("session_tools") ? {session_tiers:offers.has("session_tiers"),session_memory:offers.has("session_memory"),session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0,memory_tools:offers.has("session_memory")},...(offers.has("geminiTarget")?[{provider:"antigravity",revision:0}]:[])]}} : {}),
+      ...(offers.has("session_tools") ? {session_tiers:offers.has("session_tiers"),session_memory:offers.has("session_memory"),session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0,memory_tools:offers.has("session_memory"),
+        ...(offers.has("inheritedTools") ? {settings:{enabled:true,targets:["codex","antigravity"],preferred:"auto",concurrent:1,per_turn:4,codex_preset:"astra-6-3-medium"}} : {})},...(offers.has("geminiTarget")?[{provider:"antigravity",revision:0}]:[])]}} : {}),
       ...(offers.has("session_reload") ? { session_reload: true } : {}),
       ...(offers.has("automatic_updates") ? {automatic_updates:true,session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
@@ -2822,6 +2823,14 @@ const cases: Readonly<
     await card.getByText("Astra 6.3 · Medium",{exact:true}).click();
     await until("preset policy",()=>commands.some(c=>record(c["change"])));
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{targets:["codex"],codex_preset:"astra-6-3-medium"}]);
+  },
+  async inheritedTools(context,url,phone){
+    const page=await opened(context,url,phone,["session_tools","session_tiers","geminiTarget","inheritedTools"]);
+    await settings(page,phone);
+    const card=page.locator("[data-session-tools] [data-call-target=antigravity]").filter({visible:true}).first();
+    await card.locator("input[aria-label^='Allow calls to']").click({timeout:6000});
+    await until("target removed",()=>commands.some(c=>record(c["change"])));
+    assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"])?c["change"]["rules"]:null),[{targets:["codex"]}]);
   },
   async heliumTools(context,url,phone){
     const page=await opened(context,url,phone,["session_tools","session_tiers","geminiTarget"]);
