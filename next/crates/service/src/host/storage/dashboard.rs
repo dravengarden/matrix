@@ -317,6 +317,35 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn only_a_person_and_the_subscription_provider_can_reach_the_link() {
+        let person = Caller::Person {
+            subject: "person".into(),
+        };
+        let agent = Caller::AgentSession {
+            session: "n-test".into(),
+        };
+        for provider in [
+            "claude",
+            "claude-code",
+            "antigravity",
+            "matrix-pi-openai",
+            "matrix-pi-anthropic",
+            "codex-deepseek",
+            "grok",
+        ] {
+            assert_eq!(
+                refresh_target(&person, Some(provider)),
+                Err(StatusCode::NOT_FOUND)
+            );
+        }
+        assert_eq!(
+            refresh_target(&agent, Some("codex")),
+            Err(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(refresh_target(&person, Some("codex")), Ok(()));
+    }
+
     #[tokio::test]
     async fn only_people_read_settings() {
         for (caller, status) in [
@@ -354,20 +383,32 @@ mod tests {
     }
 }
 
+fn refresh_target(caller: &Caller, provider: Option<&str>) -> Result<(), StatusCode> {
+    if !matches!(caller, Caller::Person { .. }) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if provider != Some("codex") {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(())
+}
+
 fn refresh(routes: Routes, machines: Arc<Machines>) -> Router {
     use axum::{extract::Path, routing::post};
     Router::new().route(
         "/v1/settings/usage/{label}",
         post(
             move |Extension(caller): Extension<Caller>, Path(label): Path<String>| async move {
-                if !matches!(caller, Caller::Person { .. }) {
-                    return StatusCode::FORBIDDEN;
+                let route = routes.get(&label);
+                if let Err(status) = refresh_target(
+                    &caller,
+                    route
+                        .and_then(|r| r.account.as_ref())
+                        .map(|a| a.provider.as_str()),
+                ) {
+                    return status;
                 }
-                let Some(route) = routes
-                    .get(&label)
-                    .filter(|r| r.account.as_ref().is_some_and(|a| a.provider == "codex"))
-                    .cloned()
-                else {
+                let Some(route) = route.cloned() else {
                     return StatusCode::NOT_FOUND;
                 };
                 let at = now();
@@ -380,6 +421,18 @@ fn refresh(routes: Routes, machines: Arc<Machines>) -> Router {
                     machines
                         .link(&route.machine)
                         .read_windows(&route.scope, row.generation, |b| {
+                            if !route.guard.valid()
+                                || route.account.as_ref().and_then(|a| a.generation())
+                                    != Some(row.generation)
+                                || route
+                                    .authority
+                                    .state(&route.scope)
+                                    .map_err(|_| Error::Account)?
+                                    .hold_for(None)
+                                    .is_some()
+                            {
+                                return Err(Error::Account);
+                            }
                             match route
                                 .service
                                 .claim_windows(b, at)
