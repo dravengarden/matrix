@@ -195,7 +195,8 @@ mod tests {
         // A conflicting session choice arriving before commit invalidates
         // the selection. Neither policy can widen the other.
         let rules = json!({"targets":["codex"],"codex_preset":medium});
-        let policy = json!({"session":"n-a","provider":"codex","revision":1,"base":1,"rules":rules});
+        let policy =
+            json!({"session":"n-a","provider":"codex","revision":1,"base":1,"rules":rules});
         tx.execute(
             "INSERT INTO service_session_tools VALUES('n-a',?)",
             [policy.to_string()],
