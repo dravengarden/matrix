@@ -5060,7 +5060,6 @@ const cases: Readonly<
     await page.goto(url + "?session=n-second");
     await type(page, phone, "to a silent service");
     for (const end = Date.now() + 25_000; Date.now() < end; ) {
-      await send(page, phone, 700);
       await pause(1500);
       await page
         .getByText(/Connecting to Matrix|Reconnecting|Can't reach Matrix|Waiting for connection|Restoring (earlier|codex) conversation|Taking a while — retry/)
@@ -6585,12 +6584,16 @@ const cases: Readonly<
     offers = new Set(["mode", "rename", "trash", "options", "uploads", "steer", "later"]);
     move("n-third");
     commands = [];
+    requests = [];
     for (const watcher of pages) watcher.end();
     const control = page.getByRole("button", { name: /^Attach/i });
     await until("the new function", async () => (await control.first().getAttribute("aria-disabled")) !== "true");
     await pause(6000);
     assert.equal(await page.getByText(/cannot be reached|Can't reach Matrix/).filter({ visible: true }).count(), 0);
-    assert.equal(commands.filter((row) => row["tag"] === "list").length, 1, "one new connection");
+    assert.equal(requests.filter((path) => path === "/v1/watch").length, 1, "one new connection");
+    // The page asks before the new line is up, to save a round trip, and once
+    // more behind it. Only the second cannot miss a change.
+    assert.equal(commands.filter((row) => row["tag"] === "list").length, 2, "the early list and the one behind the line");
     assert.equal(await read(page, phone), "typed before");
     assert.deepEqual(prompts(), [], "nothing is sent by itself");
     await send(page, phone, 5000);
@@ -7119,7 +7122,7 @@ async function line(
   delay: () => number,
   told = true,
 ): Promise<void> {
-  const page = await opened(context, url, phone);
+  const page = await opened(context, url, phone, ["holdMarks"]);
   listGate = Promise.withResolvers<void>();
   slow = delay;
   commands = [];
@@ -7136,13 +7139,16 @@ async function line(
     await notice.first().waitFor();
     if (phone) await page.getByRole("button", { name: "Close", exact: true }).last().click();
   }
-  await settle(page, phone, "n-second");
+  await settle(page, phone, "n-second", undefined, true);
   if (told && phone) await status();
   if (told) await page.getByText(phone ? /^Connected$/ : /^LIVE$/).filter({ visible: true }).first().waitFor();
-  // One attempt was enough and nothing was asked twice.
-  assert.equal(commands.filter((row) => row["tag"] === "list").length, 1, "one list");
-  for (const path of ["/v1/me", "/v1/watch"])
-    assert.equal(requests.filter((asked) => asked === path).length, 1, path);
+  // One attempt was enough. Only the list is read twice: early, to save a round
+  // trip, and once more behind the line, where no change can be missed.
+  assert.equal(commands.filter((row) => row["tag"] === "list").length, 2, "the early list and the one behind the line");
+  const count = (path: string) => requests.filter((asked) => asked === path).length;
+  assert.equal(count("/v1/watch"), 1, "one watch");
+  // The person is asked for a second time when three seconds bring no answer.
+  assert(count("/v1/me") >= 1 && count("/v1/me") <= (told ? 2 : 1), "reads of the sign-in: " + count("/v1/me"));
   assert.equal(await notice.count(), 0, "the notice goes away");
 }
 
@@ -7410,19 +7416,26 @@ async function destination(page: Page, phone: boolean, id: string, expectedTitle
   await page.locator(title).filter({ visible: true, hasText: expectedTitle }).first().waitFor();
   await page.locator(`[data-transcript-session="${id}"]`).getByText(history(id)).filter({visible:true}).first().waitFor();
 }
-/** Type and send at once, then again once the list is there. */
-async function settle(page: Page, phone: boolean, id: string, expectedTitle?: string): Promise<void> {
+/** Type and send at once. A session that this device knows takes the text into
+ *  the outbox of the page, and it goes when the list is there. For another one
+ *  Send stays off, and the person sends it then. */
+async function settle(page: Page, phone: boolean, id: string, expectedTitle?: string, known = false): Promise<void> {
   const early = "early " + id;
   const waiting = !!listGate || held > 0 || slow !== undefined;
   if (waiting) {
     await editorOf(page, phone).waitFor();
     await type(page, phone, early);
-    if (listGate) {
+    if (listGate && !known) {
       assert(await sendControl(page, phone).isDisabled(), "Send is on before the live list");
       assert.equal(await page.locator("[data-transcript-session]").filter({visible:true}).first().getAttribute("data-transcript-session"), id);
       await page.keyboard.press("Control+Enter");
     }
-    await send(page, phone, 500);
+    await send(page, phone, known ? 5000 : 500);
+    if (known) {
+      await until("in the outbox", async () => !(await read(page, phone))?.includes(early));
+      await page.getByText(early, { exact: true }).filter({ visible: true }).first().waitFor();
+      await pause(1500);
+    }
     assert.deepEqual(prompts(), [], "sent before the live list");
     listGate?.resolve();
     listGate = undefined;
@@ -7435,14 +7448,20 @@ async function settle(page: Page, phone: boolean, id: string, expectedTitle?: st
     throw error;
   });
   await destination(page, phone, id, expectedTitle);
-  if (waiting) await until("Send enabled", () => sendControl(page, phone).isEnabled());
+  if (waiting && !known) await until("Send enabled", () => sendControl(page, phone).isEnabled());
   await pause(600);
   held = 0;
-  if (waiting) {
+  if (waiting && known) {
+    await until("sent by itself", () => prompts().length > 0);
+    await pause(3000);
+    assert.equal((await read(page, phone))?.includes(early), false);
+    await page.getByText(early, { exact: true }).filter({ visible: true }).first().waitFor();
+    assert.deepEqual(sessions.get(id)?.map(row => row.text), [early]);
+  } else if (waiting) {
     assert.deepEqual(prompts(), [], "sent by itself after the live list");
     assert.equal(await read(page, phone), early, "typed text is kept");
   } else await type(page, phone, early);
-  await send(page, phone, 5000);
+  if (!waiting || !known) await send(page, phone, 5000);
   await until("prompt", () => prompts().length > 0);
   await pause(300);
   assert.deepEqual(
