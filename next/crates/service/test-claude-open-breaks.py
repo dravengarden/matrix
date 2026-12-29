@@ -50,10 +50,10 @@ BREAKS = [
     ("a sign-out is not told", HOST + "access.rs",
      "                    left();\n", "                    let _ = left;\n", OPEN, UNITS, "revoked_and_signed_out"),
     ("the receipt of the handover before counts", HOST + "login.rs",
-     ".filter(|row| row.open() || !again)", ".filter(|row| row.open() || again || true)", OPEN, LIB,
+     ".filter(|row| row.open() || !over)", ".filter(|row| row.open() || over || true)", OPEN, LIB,
      "a_moved_account_opens_only"),
     ("a later sign-in after a way back is refused", HOST + "login.rs",
-     "ensure!(!present,", "ensure!(self.current().is_none(),", OPEN, LIB, "a_moved_account_opens_only"),
+     "ensure!(over || self.current()", "ensure!(self.current()", OPEN, LIB, "a_moved_account_opens_only"),
     *((f"the returned sign-in: {name}", RULES, old, new, [], AUTHORITY, "a_returned_sign_in_counts")
       for name, old, new in [
           ("before the last step", "            && self.steps.last() == Some(&Step::Enabled)\n", ""),
@@ -177,8 +177,8 @@ def main(copy):
         path.write_text(text.replace(old, new))
         if features is None:
             # A case of the package's runtime. Each file runs alone.
-            ran = subprocess.run(["node", "--test", "--test-reporter=tap", RUNTIME + args + ".test.mjs"],
-                                 cwd=copy, capture_output=True, text=True)
+            ran = subprocess.run(["node", "--import", "./tools/register-memory-client.mjs", "--test", "--test-reporter=tap",
+                                  "plugins/claude-code/runtime/" + args + ".test.mjs"], cwd=copy.parent, capture_output=True, text=True)
             path.write_text(text)
             failed = [line for line in ran.stdout.splitlines() if line.startswith("not ok") and test in line]
             print("CAUGHT" if failed else "MISSED", name, flush=True)

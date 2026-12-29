@@ -40,8 +40,9 @@ pub(super) fn protect(
     api: Router,
     left: impl Fn() + Clone + Send + Sync + 'static,
 ) -> Router {
-    let doors = auth.routes().layer(middleware::from_fn(
-        move |request: Request, next: Next| {
+    let doors = auth
+        .routes()
+        .layer(middleware::from_fn(move |request: Request, next: Next| {
             let left = (request.uri().path() == signin::SIGN_OUT).then(|| left.clone());
             async move {
                 let response = next.run(request).await;
@@ -52,8 +53,7 @@ pub(super) fn protect(
                 }
                 response
             }
-        },
-    ));
+        }));
     let guard = auth.clone();
     let api = api.layer(middleware::from_fn(
         move |mut request: Request, next: Next| {

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 struct Lab {
     root: tempfile::TempDir,
+    provider: &'static str,
     catalog: Arc<Catalog>,
     closed: Arc<AtomicBool>,
     db: Journal,
@@ -17,8 +18,8 @@ struct Lab {
     line: machine_link::Connection,
 }
 
-fn protected(db: &Journal, cat: &Arc<Catalog>, closed: &Arc<AtomicBool>) -> Joined {
-    let digest = cat.pin("fixture").unwrap().digest().to_owned();
+fn protected(db: &Journal, cat: &Arc<Catalog>, provider: &str, closed: &Arc<AtomicBool>) -> Joined {
+    let digest = cat.pin(provider).unwrap().digest().to_owned();
     let gate = closed.clone();
     fixture_service(db.clone(), cat.clone(), "fixture".into())
         .with_provider_kinds([(digest, service::join::ProviderKind::Claude)])
@@ -53,15 +54,19 @@ fn connect(
 
 impl Lab {
     async fn new() -> Result<Self> {
+        Self::with("fixture").await
+    }
+    async fn with(provider: &'static str) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
         Joined::install_events(&db)?;
-        let catalog = catalog().await?;
+        let catalog = catalog_for(provider).await?;
         let closed = Arc::new(AtomicBool::new(false));
-        let s = protected(&db, &catalog, &closed);
+        let s = protected(&db, &catalog, provider, &closed);
         let (link, peer, line) = connect(&db, &s);
         Ok(Self {
             root,
+            provider,
             catalog,
             closed,
             db,
@@ -75,6 +80,7 @@ impl Lab {
     fn restart(self) -> Result<Self> {
         let Self {
             root,
+            provider,
             catalog,
             closed,
             db,
@@ -84,10 +90,11 @@ impl Lab {
         } = self;
         drop((s, link, db));
         let db = Journal::open(&root.path().join("db"), &root.path().join("stamp"))?;
-        let s = protected(&db, &catalog, &closed);
+        let s = protected(&db, &catalog, provider, &closed);
         let (link, peer, line) = connect(&db, &s);
         Ok(Self {
             root,
+            provider,
             catalog,
             closed,
             db,
@@ -103,6 +110,7 @@ impl Lab {
         let link = self.link.clone();
         let bind = |r: &machine_link::Request| {
             let mut binding = session(&r.attempt.session, None);
+            binding.launch.provider = self.provider.into();
             binding.epoch = r.attempt.epoch;
             r.action != machine_link::Action::Start || link.bind(binding).is_ok()
         };
@@ -195,7 +203,7 @@ impl Lab {
     /// The two Machines that every such session of an installed service has.
     async fn split() -> Result<(Self, Relay)> {
         use machine_link::Ledger;
-        let mut lab = Self::new().await?;
+        let mut lab = Self::with("claude-code").await?;
         lab.s = lab.s.clone().with_execution(service::execution::Target {
             service: "service".into(),
             worker: "node".into(),
@@ -214,6 +222,9 @@ impl Lab {
         lab.line = open(&link, &lab.peer, "one", vec![]);
         lab.peer.allow_anthropic();
         lab.link = Arc::new(link);
+        let mut launch = session(SESSION, None).launch;
+        launch.provider = lab.provider.into();
+        store.route(&launch);
         code_back(&relay, 1);
         Ok((lab, relay))
     }
@@ -246,9 +257,6 @@ impl Lab {
     /// The worker of the prepared workspace is up. Its prompt still waits.
     fn worker_up(&self) {
         let start = self.peer.commands()[0]["session"].clone();
-        let mut bound = session(SESSION, Some("w"));
-        bound.launch = serde_json::from_value(start.clone()).unwrap();
-        self.link.bind(bound).unwrap();
         let mut up: Value = serde_json::from_str(&snap("w", 0, "running")).unwrap();
         up["frame"]["worker"]["launch"] = start;
         self.peer
@@ -326,6 +334,12 @@ fn code_answers(relay: &Relay, generation: u64) {
     }
 }
 
+/// A split session has the one provider that a relay places as protected.
+fn create_split() -> Value {
+    let mut body = create();
+    body["provider"] = json!("claude-code");
+    body
+}
 fn create() -> Value {
     json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})
 }
@@ -416,7 +430,7 @@ async fn a_lost_line_of_either_machine_ends_a_waiting_start() -> Result<()> {
     for lost in ["none", CODE, "node"] {
         for prepared in [false, true] {
             let (lab, relay) = Lab::split().await?;
-            lab.person(create()).await.unwrap();
+            lab.person(create_split()).await.unwrap();
             // The relay asks for the workspace. The start waits for it.
             lab.work(20).await;
             if prepared {
@@ -464,7 +478,7 @@ async fn a_lost_line_of_either_machine_ends_a_waiting_start() -> Result<()> {
 async fn a_lost_code_line_ends_a_waiting_prompt() -> Result<()> {
     for lost in [false, true] {
         let (lab, relay) = Lab::split().await?;
-        lab.person(create()).await.unwrap();
+        lab.person(create_split()).await.unwrap();
         lab.settle(&relay, 1).await;
         assert_eq!(lab.sent(), ["ensure_session"]);
         lab.worker_up();
@@ -494,7 +508,7 @@ async fn a_lost_code_line_ends_a_waiting_prompt() -> Result<()> {
 async fn nothing_is_taken_while_a_machine_is_away() -> Result<()> {
     let (lab, relay) = Lab::split().await?;
     relay.offline(&code_line(1));
-    let error = lab.person(create()).await.unwrap_err();
+    let error = lab.person(create_split()).await.unwrap_err();
     assert!(error.rule.contains("Machine offline"), "{error:?}");
     assert!(lab.db.item("session:n-a", "command:one")?.is_none());
     code_back(&relay, 2);

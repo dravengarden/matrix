@@ -250,9 +250,9 @@ impl Joined {
     fn outdated(&self, session: &str) -> bool {
         let lines = self.line_changes();
         let person = &mut self.runtime.lock().unwrap().person;
-        let ended = person.get(session).is_some_and(|sent| {
-            sent.lines != lines || sent.at.elapsed() >= self.person_window
-        });
+        let ended = person
+            .get(session)
+            .is_some_and(|sent| sent.lines != lines || sent.at.elapsed() >= self.person_window);
         ended && person.remove(session).is_some()
     }
 

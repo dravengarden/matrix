@@ -1026,7 +1026,12 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
             account: UUID.into(),
             machine: machine.into(),
             generation: generation.get(),
-            request: if generation.get() == 4 { "old" } else { "later" }.into(),
+            request: if generation.get() == 4 {
+                "old"
+            } else {
+                "later"
+            }
+            .into(),
             version: version.into(),
             package: "earlier".into(),
             identity: format!(
@@ -1211,9 +1216,7 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
 
     // Later handovers. The same sign-in counts again only when each step is
     // complete, and only when the Machine confirms it anew.
-    let adopt = |request: &str| {
-        json!({"tag":"adopt","account_id":UUID,"generation":generation.get(),"request_id":request})
-    };
+    let adopt = |request: &str| json!({"tag":"adopt","account_id":UUID,"generation":generation.get(),"request_id":request});
     let hash = "a".repeat(64);
     let confirmed = || {
         tell("local", json!({"tag":"status"}))

@@ -244,7 +244,7 @@ impl Login {
                     "wrong account"
                 );
                 // A receipt and a sign-in of an earlier handover are over.
-                let (mut again, mut present) = (false, self.current().is_some());
+                let mut over = false;
                 if protected::covers(&self.binding.provider) {
                     let state = route
                         .authority
@@ -257,8 +257,7 @@ impl Login {
                         }),
                         "not the imported login"
                     );
-                    again = self.returned(&state, q.generation);
-                    present &= state
+                    over = !state
                         .logins
                         .get(&self.binding.machine)
                         .is_some_and(|l| l.usable);
@@ -266,7 +265,7 @@ impl Login {
                 if let Some(row) = self
                     .records
                     .read(Some(&q.request_id))?
-                    .filter(|row| row.open() || !again)
+                    .filter(|row| row.open() || !over)
                 {
                     ensure!(
                         row.binding.adopted && row.generation == q.generation && row.who == who,
@@ -277,7 +276,7 @@ impl Login {
                     }
                 } else {
                     ensure!(online, "Machine offline");
-                    ensure!(!present, "login already present");
+                    ensure!(over || self.current().is_none(), "login already present");
                     self.begin(
                         Some(q.generation),
                         &q.request_id,

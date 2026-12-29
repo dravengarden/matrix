@@ -870,7 +870,7 @@ fn a_returned_sign_in_counts_again_only_after_a_whole_new_handover() {
     };
     let enter = |state: &State| {
         let signed = login(1);
-        does(state, Op::LoggedIn { login: &signed })
+        does(state, Op::LoggedIn { login: signed })
     };
     let import = Import {
         evidence: "digest".into(),
@@ -893,7 +893,7 @@ fn a_returned_sign_in_counts_again_only_after_a_whole_new_handover() {
             ..carried()
         };
         let mut state = world.state();
-        for step in steps(carried).iter().take(count) {
+        for step in steps(carried).into_iter().take(count) {
             let answer;
             (state, answer) = does(&state, Op::Handover { number: 2, step });
             assert_eq!(answer, Ok(Answer::Done));
@@ -923,7 +923,7 @@ fn a_returned_sign_in_counts_again_only_after_a_whole_new_handover() {
     // It lifts no refusal of that sign-in.
     assert!(signed.holds.iter().any(|it| it.lift == Lift::Login));
     // One that ended here, or that an older copy made unknown, stays out.
-    let machine = "machine";
+    let machine = "machine".to_owned();
     late(does(&signed, Op::LoggedOut { machine }).0);
     let mut unknown = whole.clone();
     unknown.all_anew = true;

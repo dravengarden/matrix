@@ -273,7 +273,11 @@ pub fn apply(state: &mut State, policy: &Policy, now: &Now, op: &Op) -> Result<A
             };
             login.usable = false;
             // What was imported named this sign-in. See `State::returned`.
-            if state.imported.as_ref().is_some_and(|it| it.machine == *machine) {
+            if state
+                .imported
+                .as_ref()
+                .is_some_and(|it| it.machine == *machine)
+            {
                 state.imported = None;
             }
             Ok(Answer::Done)
