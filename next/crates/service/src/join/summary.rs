@@ -105,7 +105,12 @@ fn latest_after(
 }
 
 impl Joined {
-    pub(super) fn describe(&self, row: &mut Summary, reg: &Registration) -> Result<()> {
+    pub(super) fn describe(
+        &self,
+        row: &mut Summary,
+        reg: &Registration,
+        listing: bool,
+    ) -> Result<()> {
         self.db.read_with(|tx| {
             calls::describe(tx, row)?;
             row.update = self.update_plan(tx, &row.session, reg)?;
@@ -240,6 +245,18 @@ impl Joined {
                 }
             }
         }
-        self.describe_again(row, &state)
+        self.describe_again(row, &state)?;
+        // Show the effective queue state on first paint. History keeps the
+        // two kinds of pause distinct so Resume uses the right command.
+        if listing
+            && self.offers.queue_control
+            && row.activity == Activity::Idle
+            && row.queued > 0
+            && state["paused_by_stop"] == true
+            && cursor["stopped"] == true
+        {
+            row.paused = Some(true);
+        }
+        Ok(())
     }
 }

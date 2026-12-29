@@ -1408,9 +1408,9 @@ export class Matrix {
         const paused = message["paused"];
         if (!this.#actions.queueControl || typeof paused !== "boolean")
           return this.#error(session, "Queue control is unavailable.");
-        const { reason } = !paused && this.#stopHold(session)
-          ? await this.#resumeQueue(session)
-          : await this.edit(session, { kind: "pause", paused });
+        const { reason } = paused
+          ? await this.edit(session, { kind: "pause", paused })
+          : await this.#resumeQueue(session);
         if (reason !== undefined) this.#error(session, reason);
         return;
       }
@@ -1442,12 +1442,12 @@ export class Matrix {
     }
   }
   /** Reads the queue again whatever the answer was: it shows what is true. */
-  async edit(session: string, edit: Edit): Promise<Edited> {
+  async edit(session: string, edit: Edit, operation?: string): Promise<Edited> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
     const { record, drafts } = this.#known(session);
     if ((edit.kind === "send_draft" || edit.kind === "send_now") && this.canSubmit?.(session) === false)
       return { state: "refused", reason: WRONG_TARGET };
-    const result = await editQueue(this.#service, session, record, edit, drafts.items);
+    const result = await editQueue(this.#service, session, record, edit, drafts.items, operation);
     await this.changed(session).catch(() => undefined);
     return result;
   }
@@ -1503,15 +1503,22 @@ export class Matrix {
   // pre-admission refusal permits another attempt, under the original ID.
   async #resumeQueue(session: string): Promise<Changed> {
     const generation = this.#generation;
-    const original = this.#known(session).record;
+    // The list can show a hold before history identifies which command releases it.
+    const original = this.#known(session).record ?? await this.#history(session).catch(() => undefined);
+    if (!original || generation !== this.#generation) return { state: "refused", reason: LATER };
+    const stopped = this.#stopHold(session);
     const operation = "c-" + crypto.randomUUID();
-    const resume = () => this.manage(session, { kind: "resume" }, operation);
+    const resume = () => stopped
+      ? this.manage(session, { kind: "resume" }, operation)
+      : this.edit(session, { kind: "pause", paused: false }, operation);
     let result = await resume();
     for (let i = 0; i < 10 && result.state === "refused" && result.reason === BUSY; i++) {
       await new Promise(resolve => setTimeout(resolve, this.busyMs));
       if (generation !== this.#generation) break;
       const current = await this.#history(session).catch(() => undefined);
-      if (!original || !current || generation !== this.#generation || !this.#stopHold(session) ||
+      if (!current || generation !== this.#generation || this.#stopHold(session) !== stopped ||
+          (!stopped && (!original.summary.paused || !current.summary.paused ||
+            JSON.stringify(current.queue?.prompts) !== JSON.stringify(original.queue?.prompts))) ||
           current.summary.last !== original.summary.last ||
           current.summary.worker?.attempt_id !== original.summary.worker?.attempt_id ||
           JSON.stringify(current.stopped_queue) !== JSON.stringify(original.stopped_queue)) break;

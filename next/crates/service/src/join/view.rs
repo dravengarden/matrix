@@ -56,6 +56,10 @@ fn can_read(owner: &Principal, reg: &Registration) -> bool {
 
 impl Joined {
     pub(super) fn summary(&self, session: &str, reg: &Registration) -> Result<Summary> {
+        self.read_summary(session, reg, false)
+    }
+
+    fn read_summary(&self, session: &str, reg: &Registration, listing: bool) -> Result<Summary> {
         // Before all that is told of it. A later change makes this number old.
         let seen = self.db.read_with(|tx| content::version(tx, session))?;
         let first = self
@@ -238,7 +242,7 @@ impl Joined {
             provider: reg.provider.clone(),
             start,
         };
-        self.describe(&mut summary, reg)?;
+        self.describe(&mut summary, reg, listing)?;
         self.option_issue(&mut summary)?;
         Ok(summary)
     }
@@ -697,7 +701,7 @@ impl Joined {
             .into_iter()
             .map(|(_, session, reg)| {
                 let service = self.reader(&reg);
-                let mut summary = service.summary(&session, &reg)?;
+                let mut summary = service.read_summary(&session, &reg, owner.signed_in())?;
                 if !owner.signed_in() || (reg.owner.signed_in() && owner != &reg.owner) {
                     summary.worktree = None;
                     if let Some(call) = &mut summary.call {
