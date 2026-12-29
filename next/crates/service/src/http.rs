@@ -102,13 +102,17 @@ pub fn router<B: Backend>(backend: B) -> Router {
         .with_state(Arc::new(backend))
 }
 
+type CommandCapacity = (
+    Option<Extension<Arc<tokio::sync::OwnedSemaphorePermit>>>,
+    Option<Extension<ReceiptOnly>>,
+);
+
 async fn command<B: Backend>(
     State(backend): State<Arc<B>>,
     identity: Option<Extension<Caller>>,
     retry: Option<Extension<Retry>>,
     browser: Option<Extension<Browser>>,
-    slot: Option<Extension<Arc<tokio::sync::OwnedSemaphorePermit>>>,
-    reserve: Option<Extension<ReceiptOnly>>,
+    (slot, reserve): CommandCapacity,
     headers: HeaderMap,
     body: Result<Json<Request>, JsonRejection>,
 ) -> axum::response::Response {
