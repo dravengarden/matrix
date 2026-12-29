@@ -360,6 +360,9 @@ async fn end_anyway_renews_for_an_unknown_start_without_an_epoch() -> Result<()>
     };
     let (accepted, ()) = tokio::join!(call(&s, confirm(&id)), renew);
     accepted?;
+    let page = history(&s).await?;
+    assert_eq!(page["summary"]["again"], "offered", "{page}");
+    assert!(page["items"][0]["state"].to_string().contains("resume"), "{page}");
     s.recover(8).await?;
     assert!(matches!(
         db.attempt(&target)?.unwrap().2,
@@ -721,5 +724,49 @@ async fn gap(late: bool) -> Result<()> {
     .await?;
     unknown(s.reserve(SESSION)?.unwrap().send(&link).await?);
     assert_eq!(peer.commands().last().unwrap()["command"], "prompt");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn lost_start_inventory_checks_provider_and_outcome() -> Result<()> {
+    for (provider, refused) in [("antigravity",false),("fixture",false),("codex",true)] {
+        let root = tempfile::tempdir()?;
+        let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+        Joined::install_events(&db)?;
+        let s = fixture_service(db.clone(), catalog_for(provider).await?, "fixture".into())
+            .with_login_generation(|| Some(1));
+        let store = Store::default();
+        let peer = Machine::new(&store, None);
+        let link = Link::new("node".into(), account::adapter(db.clone(), s.clone(), store.clone()),store.clone());
+        link.enroll(enrollment()).unwrap();
+        let mut bound = named(&store);
+        bound.launch.provider = provider.into();
+        store.route(&bound.launch);
+        link.bind(bound).unwrap();
+        open(&link,&peer,"first",vec![]);
+        call(&s,json!({"tag":"create","provider":provider,"session":SESSION,"operation":"one","first":"first"})).await?;
+        let start = s.reserve(SESSION)?.unwrap();
+        let id = start.request().attempt.attempt_id.clone();
+        unknown(start.send(&link).await?);
+        if refused {
+            db.write_with(|tx|{
+                let result = Outcome::NotWritten(a::NotWritten{tag:a::NotWrittenTag::NotWritten,proof:"not started".into()});
+                assert_eq!(tx.execute("UPDATE attempts SET outcome=? WHERE attempt_id=?",(serde_json::to_vec(&result)?, &id))?,1);
+                Ok(())
+            })?;
+        }
+        drop(link);
+        let link = Link::new("node".into(),account::adapter(db.clone(), s.clone(),store.clone()),store.clone());
+        link.enroll(enrollment()).unwrap();
+        open(&link, &peer, "second", vec![]);
+        let unreachable = db.read_with(|tx|Ok(tx.query_row("SELECT body FROM link_views WHERE session=?",[SESSION],|r|r.get::<_,Vec<u8>>(0))?))?;
+        let page = history(&s).await?;
+        assert_eq!(serde_json::from_slice::<Value>(&unreachable)?["unreachable"],provider=="antigravity","{page}");
+        if provider=="antigravity" {
+            assert_eq!(page["items"][0]["state"]["tag"],"held","{page}");
+            assert_eq!(page["summary"]["worker"]["attempt_id"],id,"{page}");
+        }
+    }
     Ok(())
 }
