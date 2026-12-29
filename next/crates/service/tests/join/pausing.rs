@@ -747,3 +747,33 @@ async fn pause_mark_full_stop_and_later_pause_both_fence_resume() -> Result<()> 
     sent(&mut l.ws, "second").await?;
     l.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pause_mark_is_checked_inside_the_actor_commit() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    api(&l.host, &more("second")).await?;
+    api(&l.host, &pause("hold", true)).await?;
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    let mark = pause_mark(&l).await?;
+    let release = marked(pause("late", false), &mark);
+    // Change only the witness after admission in this disposable fixture.
+    // Rejecting at the door alone would commit the prompt and the receipt.
+    let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
+    db.execute_batch(
+        "CREATE TRIGGER test_new_hold AFTER INSERT ON service_ops
+         WHEN new.id='command:unpause/late' BEGIN
+         UPDATE service_pause_marks SET operation='later' WHERE session=new.session;
+         END;",
+    )?;
+    refused(&l.host, &release, "paused again").await?;
+    db.execute_batch("DROP TRIGGER test_new_hold")?;
+    assert_eq!(pause_mark(&l).await?, mark);
+    assert!(paused(&l).await?);
+    quiet(&mut l.ws).await?;
+    soon(&l.host, &release).await?;
+    sent(&mut l.ws, "second").await?;
+    l.host.stop().await
+}

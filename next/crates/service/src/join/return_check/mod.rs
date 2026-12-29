@@ -470,12 +470,16 @@ mod tests {
     #[test]
     fn pause_marks_and_delayed_resumes_have_known_shapes() -> Result<()> {
         let (_tmp, db) = reference()?;
+        let (_old, previous) = reference()?;
+        previous.execute("DROP TABLE service_pause_marks", [])?;
+        schema_against(&db, &previous)?;
         for kind in ["pause", "stop", "future"] {
             db.execute(
                 "INSERT OR REPLACE INTO service_pause_marks VALUES('n-a',?,'op')",
                 [kind],
             )?;
             assert_eq!(contents(&db).is_ok(), kind != "future");
+            assert!(schema_against(&db, &previous).is_err());
         }
         db.execute("DROP TABLE service_pause_marks", [])?;
         contents(&db)?;

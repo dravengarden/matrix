@@ -169,7 +169,11 @@ mod tests {
                 });
             let retired = format!("{}/retry", crate::PATH);
             for path in [crate::PATH, "/v1/drafts/time", retired.as_str()] {
-                for len in [70_000, crate::http::COMMAND_LIMIT, crate::http::COMMAND_LIMIT + 1] {
+                for len in [
+                    70_000,
+                    crate::http::COMMAND_LIMIT,
+                    crate::http::COMMAND_LIMIT + 1,
+                ] {
                     let request = Request::post(path)
                         .body(Body::from("x".repeat(len)))
                         .unwrap();
