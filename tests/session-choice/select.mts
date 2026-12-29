@@ -1538,6 +1538,20 @@ const cases: Readonly<
     assert.deepEqual((await snapshot()).texts, []);
     assert.equal(prompts().length, 0);
   },
+  async finishedDialog(context, url, phone) {
+    start(["liveTurn"]);
+    running = "n-first";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, running);
+    await page.getByRole("button",{name:phone ? /^cancel$/i : /^Stop current/i}).filter({visible:true}).first().click({timeout:4500});
+    const title = page.getByText(/Stop (the running|current) turn\?/).first();
+    await title.waitFor({timeout:3000});
+    running = undefined;
+    for (const watcher of pages) watcher.write(JSON.stringify({session:"n-first"}) + "\n");
+    await title.waitFor({state:"hidden",timeout:5000});
+    assert(!commands.some(row => row["tag"] === "stop"));
+  },
   async phoneQueuedEdit(context, url, phone) {
     if (!phone) return;
     start(["pending"]);
