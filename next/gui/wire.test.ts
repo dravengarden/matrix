@@ -1351,19 +1351,26 @@ test("an accepted text stays with the page until the conversation shows it", asy
     await line.connect((message) => {
       const envelope = message["envelope"];
       if (record(envelope) && envelope["cmid"] === "op") order.push("shown");
-      if (String(message["state"]).startsWith("queue:"))
-        order.push(JSON.stringify(message["confirmed"]) === '["op"]' ? "confirmed" : "open");
+      if (String(message["state"]).startsWith("queue:")) {
+        const value = message["value"];
+        if (record(value) && value["saving"] === true) {
+          expect(message["confirmed"]).toEqual([]);
+          order.push("saving");
+        } else {
+          order.push(JSON.stringify(message["confirmed"]) === '["op"]' ? "confirmed" : "open");
+        }
+      }
     });
     await line.bootstrap(session);
     order.length = 0;
     await line.receive({ type: "submit", session_id: session, cmid: "op", text: "body" });
     // A row in the queue is on the screen already.
-    expect(order).toEqual([state.tag === "sending" ? "open" : "confirmed"]);
+    expect(order).toEqual(["saving", state.tag === "sending" ? "open" : "confirmed"]);
     if (state.tag === "sending") {
       events.push({ ...frame(1, { event: "update", update: { sessionUpdate: "user_message_chunk",
         content: { type: "text", text: "body" } } }), prompt: "op" });
       await line.changed(session);
-      expect(order).toEqual(["open", "shown", "confirmed"]);
+      expect(order).toEqual(["saving", "open", "shown", "confirmed"]);
       // Once is enough.
       await line.changed(session);
       expect(order.filter((it) => it === "confirmed")).toHaveLength(1);
