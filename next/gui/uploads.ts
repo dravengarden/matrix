@@ -28,9 +28,10 @@ interface Upload {
   bytes: Uint8Array<ArrayBuffer>;
   media: string;
 }
+export class PromptProblem extends Error {}
 export async function prepare(content: unknown, textBody: unknown): Promise<Upload[]> {
   if (typeof textBody !== "string" || new TextEncoder().encode(textBody).length > 262144)
-    throw new Error("Invalid text");
+    throw new PromptProblem("Text exceeds the 256 KiB limit.");
   const tokens = /!\[[^\]]*\]\((?:matrix-att:|cowboy-att:)[^)]+\)/g;
   const sections = textBody.split(tokens);
   // Both editors insert named tokens for files as well as images. The
@@ -66,7 +67,7 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
       bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
     else throw new Error("Invalid data");
     total += bytes.length;
-    if (total > limit || bytes.length === 0) throw new Error("Invalid attachment size");
+    if (total > limit || bytes.length === 0) throw new PromptProblem(bytes.length ? "Attachments exceed 8 MiB." : "An attachment is empty.");
     const name =
       !image && typeof uri === "string"
         ? decodeURIComponent(uri.slice("attachment:///".length))
@@ -81,8 +82,10 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
   }
   // The current composer emits text segments as well as the original
   // text. Only the original crosses the API. Verify every inline slot.
+  if (result.length > 8) throw new PromptProblem("Choose at most eight attachments.");
+  if (inline.length > result.length)
+    throw new PromptProblem("Incomplete prompt. An attachment is missing. Remove its chip or attach the file again.");
   if (
-    result.length > 8 ||
     inline.some((label, index) => {
       const part = result[index]?.part;
       return part === undefined || (part.type === "file" && part.name.replaceAll("]", "") !== label);
@@ -90,7 +93,7 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
     (fragments.length > 0 &&
       JSON.stringify(fragments) !== JSON.stringify(sections.filter((v) => v.trim().length > 0)))
   )
-    throw new Error("Incomplete prompt");
+    throw new PromptProblem("Incomplete prompt. The text and attachments do not match.");
   return result;
 }
 

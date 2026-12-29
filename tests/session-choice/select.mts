@@ -297,6 +297,11 @@ function page(id: string): Json {
   }
   if (called.has(id)) items.push({ prompt: "p-" + id, text: "Look", state: { tag: "delivered", reply: "Reply of " + id } });
   if (id === asking) return { tag: "record", summary: summary(id), items: [asks.item()], queue: { prompts: [] } };
+  if (offers.has("duringDispatch") && id === "n-first") {
+    items.push({prompt:"q-one", text:"Queued original", state:{tag:"unknown", attempt_id:"attempt", link:"/sessions/" + id}});
+    items.push({prompt:"q-two", text:"Waiting next", state:{tag:"waiting", reason:{tag:"queued"}}});
+    return { tag:"record", summary:{...summary(id),queued:1}, items, queue:{prompts:["q-two"]} };
+  }
   if (id === running)
     items.push({ prompt: "p-running", text: "Work", state: { tag: "running" } });
   if ((id === running && offers.has("pending")) || (id === "n-second" && offers.has("manualPause"))) {
@@ -720,6 +725,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     });
   if (path.startsWith("/v1/uploads/") && offers.has("uploads")) {
     assert.equal(body, "sample text");
+    if (offers.has("failUpload")) {
+      await pause(1600);
+      reply.writeHead(413).end();
+      return;
+    }
     return json({ digest: path.split("/").at(-1), bytes: Buffer.byteLength(body), media: "text/plain" });
   }
   if (path === "/v1/watch") {
@@ -1583,9 +1593,130 @@ async function reloadCreate(context: BrowserContext, url: string, phone: boolean
   assert.equal(titles.get(id), title);
 }
 
+async function originalText(page: Page, phone: boolean): Promise<string> {
+  const editor = phone ? page.locator("[data-mobile-primary-composer] :is(textarea[data-mobile-native-textarea], [contenteditable=true])").filter({visible:true}).first() : editorOf(page, false);
+  return editor.evaluate(el => el instanceof HTMLTextAreaElement ? el.value :
+    Reflect.get(el, "cmTile").root.view.state.doc.toString());
+}
+async function addFile(page: Page): Promise<void> {
+  const [picker] = await Promise.all([page.waitForEvent("filechooser"),
+    page.getByRole("button", {name:/attach image or file/i}).first().click()]);
+  await picker.setFiles({ name:"sample.txt", mimeType:"text/plain", buffer:Buffer.from("sample text") });
+  await pause(600);
+}
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async removedCard(context, url, phone) {
+    const page = await opened(context, url, phone, ["uploads"]);
+    await type(page, phone, "keep this");
+    await addFile(page);
+    await page.getByRole("button", { name: "remove sample.txt" }).first().click();
+    await pause(250);
+    await send(page, phone, 4000);
+    await until("send after removing file", () => prompts().length > 0, 5000);
+    assert.equal(prompts().length, 1);
+    assert.equal(String(prompts()[0]?.["text"]).trim(), "keep this");
+    assert.equal(prompts()[0]?.["content"], undefined);
+  },
+  async newerDraft(context, url, phone) {
+    const page = await opened(context, url, phone, ["uploads", "failUpload"]);
+    await type(page, phone, "previous");
+    await addFile(page);
+    await send(page, phone, 4000);
+    await until("clear", async () => (await originalText(page, phone)) === "");
+    await type(page, phone, "newer");
+    await page.getByText(/Attachment upload not confirmed/).first().waitFor({timeout:8000});
+    await pause(600);
+    assert.equal(await originalText(page, phone), "newer");
+    assert.equal(prompts().length, 0);
+    assert.match(await page.locator("body").innerText(), /previous/);
+    assert.doesNotMatch(await page.locator("body").innerText(), /HOLD UNCONFIRMED/i);
+  },
+  async uploadRefusal(context, url, phone) {
+    const page = await opened(context, url, phone, ["uploads", "failUpload"]);
+    await type(page, phone, "keep text");
+    await addFile(page);
+    const before = await originalText(page, phone);
+    await send(page, phone, 4000);
+    await page.getByText(/Attachment upload not confirmed/).first().waitFor({timeout:8000});
+    await pause(600);
+    assert.equal(await originalText(page, phone), before);
+    assert(await page.getByRole("button", {name:"remove sample.txt"}).first().isVisible());
+    assert.doesNotMatch(await page.locator("body").innerText(), /HOLD UNCONFIRMED/i);
+    assert.equal(prompts().length, 0);
+    offers.delete("failUpload");
+    await send(page, phone, 4000);
+    await until("restored file", () => prompts().length > 0);
+    assert.equal(prompts()[0]?.["text"], before.trimEnd());
+    assert.match(JSON.stringify(prompts()[0]?.["content"]), /sample\.txt/);
+  },
+  async largeRefusal(context, url, phone) {
+    const page = await opened(context, url, phone, ["uploads"]);
+    const text = "x".repeat(300000);
+    await type(page, phone, text);
+    const key = "matrix:composer-draft:" + await open(page);
+    await page.evaluate(key => {
+      const remove = Storage.prototype.removeItem;
+      Storage.prototype.removeItem = function (name) {
+        if (this === localStorage && name === key) Reflect.set(window, "clearedOversize", true);
+        remove.call(this, name);
+      };
+    }, key);
+    await send(page, phone, 5000);
+    await page.getByText(/300000 bytes/).first().waitFor({ timeout: 6500 });
+    await pause(450);
+    assert(!await page.evaluate(() => Reflect.get(window, "clearedOversize")), "entered local outbox before size check");
+    assert.equal((await originalText(page, phone)) === text, true);
+    assert.doesNotMatch(await page.locator("body").innerText(), /HOLD UNCONFIRMED/i);
+    assert.equal(prompts().length, 0);
+    await fresh(page, phone, "shortened");
+    await send(page, phone, 4000);
+    await until("edited prompt", () => prompts().length > 0);
+    assert.deepEqual(prompts().map(r => r["text"]), ["shortened"]);
+  },
+  async sendingLabel(context, url, phone) {
+    start(["pending"]);
+    running = "n-first";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, running);
+    const snapshot = () => page.evaluate(async () => {
+      const { messages } = await (await fetch("/api/sessions/n-first/bootstrap")).json();
+      return {
+        texts: messages.find((r: Json) => r["type"] === "sync_patch").value.queue.map((r: Json) => r["text"]),
+        wait: messages.find((r: Json) => r["type"] === "session_updated").session.resource_wait,
+      };
+    });
+    assert.deepEqual((await snapshot()).texts, ["Queued original"]);
+    running = undefined;
+    offers.add("duringDispatch");
+    const update = () => { for (const watcher of pages) watcher.write(JSON.stringify({session:"n-first"}) + "\n"); };
+    update();
+    await pause(1100);
+    const dispatch = await snapshot();
+    assert.deepEqual(dispatch.texts, ["Waiting next"]);
+    assert.equal(dispatch.wait, undefined); // outgoingWait defaults to Sending…
+    assert.doesNotMatch(await page.locator("body").innerText(), /Delivery unconfirmed/);
+    offers.delete("duringDispatch");
+    update();
+    assert.deepEqual((await snapshot()).texts, []);
+    assert.equal(prompts().length, 0);
+  },
+  async finishedDialog(context, url, phone) {
+    start(["liveTurn"]);
+    running = "n-first";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, running);
+    await page.getByRole("button",{name:phone ? /^cancel$/i : /^Stop current/i}).filter({visible:true}).first().click({timeout:4500});
+    const title = page.getByText(/Stop (the running|current) turn\?/).first();
+    await title.waitFor({timeout:3000});
+    running = undefined;
+    for (const watcher of pages) watcher.write(JSON.stringify({session:"n-first"}) + "\n");
+    await title.waitFor({state:"hidden",timeout:5000});
+    assert(!commands.some(row => row["tag"] === "stop"));
+  },
   async phoneQueuedEdit(context, url, phone) {
     if (!phone) return;
     start(["pending"]);

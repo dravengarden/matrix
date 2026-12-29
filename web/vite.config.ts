@@ -14,6 +14,7 @@ const webRoot = dirname(fileURLToPath(import.meta.url));
 const devBackend = process.env.COWBOY_DEV_BACKEND ?? "http://127.0.0.1:3333";
 
 const groups = new Map<string, string>();
+const queueActions = resolve(webRoot, "src/store/queueActions.ts");
 const turnSend = resolve(webRoot, "src/store/currentTurnSend.ts");
 const steerQueue = resolve(webRoot, "steerQueue.ts");
 const workbenchEditor = "/ui/workbench/DraftEditor.tsx";
@@ -111,6 +112,7 @@ export default defineConfig({
       name: "matrix-steer-queue",
       enforce: "pre",
       resolveId(source, importer) {
+        if (importer === queueActions && source === "./queueRecovery") return resolve(webRoot, "checkedPrompt.ts");
         if (importer === turnSend && (source === "./queueActions" || source === "./queueRecovery"))
           return steerQueue;
         return null;

@@ -95,6 +95,15 @@ export function watchPrompt(
   canSteer: () => boolean,
 ): void {
   watchNextTap();
+  // The original phone Stop button remains mounted and becomes disabled
+  // at turn end. Dismiss only its own confirmation via the cancel action.
+  new MutationObserver((changes) => {
+    if (!changes.some(({ target }) => target instanceof HTMLButtonElement &&
+        target.matches('button[aria-label="cancel"]:disabled') && target.getClientRects().length)) return;
+    const dialog = visible('[role="dialog"]');
+    if (!dialog?.textContent?.includes("Stop the running turn?")) return;
+    [...dialog.querySelectorAll("button")].find(b => b.textContent?.startsWith("Keep running"))?.click();
+  }).observe(document.body, { attributes: true, attributeFilter: ["disabled"], subtree: true });
   const relevant = [reader, mobile, desktop, send, "[data-desktop-stage-pane]", "[data-ui-tab]", "[data-inline-agent-tab]", "[data-cockpit-prompt-session]", "[data-desktop-prompt-session]"].join(",");
   const touches = (node: Node) => node instanceof Element &&
     (node.matches(relevant) || node.querySelector(relevant) !== null);
