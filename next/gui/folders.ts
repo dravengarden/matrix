@@ -8,6 +8,7 @@ import {
   Refusal,
   type T_FolderAsk,
   type T_Folders,
+  type T_FolderPlan,
 } from "../crates/service/contract.generated.ts";
 import type { Service } from "./service.ts";
 import { LATER } from "./held.ts";
@@ -211,10 +212,24 @@ export class Folders {
     return new Response(null, { status: 204 });
   }
 
+  /** A committed plan is evidence even if the following GET fails. Never
+   * hide a newer move or invent a service revision. */
+  erased(plan: T_FolderPlan): void {
+    const known = this.#known;
+    if (!known || known.revision !== plan.revision) return;
+    const ids = new Set(plan.items.map(item => item.id));
+    const next = { ...known, folders: known.folders.filter(f => !ids.has(f.id)),
+      places: known.places.filter(p => !p.folder || !ids.has(p.folder)) };
+    this.#known = next;
+    for (const patch of patches(next, undefined, true)) if (patch.state === "folders") this.#send(patch);
+  }
+
   /** What another device changed. */
   async read(): Promise<void> {
     if (!this.#offered) return;
+    const before = this.#known;
     const now = await this.#service.folders();
+    if (this.#known !== before && now && this.#known && now.revision <= this.#known.revision) return;
     // The first answer of this line, and one from an earlier copy of the ledger, replace all.
     if (now === undefined || now.revision === this.#known?.revision) return;
     const older = this.#known === undefined || now.revision < this.#known.revision;

@@ -16,6 +16,8 @@ import { automationRequest } from "./automations.ts";
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
+import { CheckoutReport } from "./checkouts.ts";
+import { TrashClock } from "./trashClock.ts";
 import { Library } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
 import { stopCall, stopPath } from "./callStop.ts";
@@ -107,6 +109,11 @@ const earlier = new EarlierText({
   tell: (message) => active?.tell(message),
 });
 const library = new Library(call);
+const checkoutReport = new CheckoutReport(call);
+Object.assign(globalThis, { matrixCheckoutReport: checkoutReport });
+const trashClock = new TrashClock();
+const timingTrash = () => !migrating && record(choice) &&
+  (choice["delete_permanently"] === true || choice["empty_trash"] === true);
 let origins = new Origins();
 Object.assign(globalThis, {
   // The page then keeps every function in its place and holds what is missing.
@@ -153,6 +160,7 @@ function signedOut(): void {
   publish("signed-out");
 }
 function publish(next: Access, finishReply = false): void {
+  if (next === "signed-out") trashClock.clear();
   if (next === state) return;
   state = next;
   Object.assign(globalThis, { matrixNewAccess: state });
@@ -241,6 +249,7 @@ let chosenAt = 0;
 function offerRead(list: unknown): void {
   movedAccounts(list, call);
   choice = list;
+  checkoutReport.enable(timingTrash());
   chosenAt = list === undefined ? 0 : Date.now();
 }
 async function waitForList(signal: AbortSignal): Promise<void> {
@@ -295,7 +304,7 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
       return Response.json(options(choice, active?.connected()?.told() ?? []));
     case "POST /api/trash/purge-plan": {
       const matrix = active?.connected();
-      return matrix === undefined ? no(away("new")) : matrix.purge(await req.json());
+      return matrix === undefined ? no(away("new")) : matrix.purge(trashClock.original(await req.json()));
     }
     case "GET /api/preferences/trash":
       return active?.connected()?.trashWaits(descriptor?.["dataset_id"]);
@@ -379,7 +388,18 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   if (report !== undefined) return report;
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
     if (choice === undefined) await readChoice(req.signal);
-    return library.request(req, choice);
+    if (!timingTrash()) return library.request(req, choice);
+    if (path === "/api/drafts/purge" && req.method === "POST") {
+      return library.request(await trashClock.purgeRequest(req), choice);
+    }
+    const reply = await library.request(req, choice);
+    if (!reply.ok || (path !== "/api/drafts" && path !== "/api/drafts/mutations")) return reply;
+    const data: unknown = await reply.clone().json().catch(() => undefined);
+    if (!record(data)) return reply;
+    const entries = data["entries"];
+    return Response.json(Array.isArray(entries)
+      ? { ...data, entries: entries.map(row => trashClock.display(row)) }
+      : trashClock.display(data), {status:reply.status});
   }
   if (path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
     if (choice === undefined) await readChoice(req.signal).catch(() => false);
@@ -522,7 +542,11 @@ async function call(path: string, init: RequestInit): Promise<Response> {
     return no(away("new"));
   if (state !== "ready" || Date.now() >= expires)
     return no("New service unavailable.", state === "away" ? 503 : 401);
-  return outgoing ? outgoing.call(path,init) : direct(path,init);
+  const reply = await (outgoing ? outgoing.call(path, init) : direct(path, init));
+  if (reply.ok && path === "/v1/trash" && init.method === "POST") checkoutReport.refresh();
+  if (reply.ok && timingTrash() && (path === "/v1/folders" || path === "/v1/drafts/library") &&
+      (await reply.clone().text()).includes('"trashed_')) await trashClock.read(call);
+  return reply;
 }
 
 async function stopChecking(session: string, signal: AbortSignal): Promise<boolean> {
@@ -756,7 +780,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const session = parts[3] ?? "";
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
-      if (parts[2] === "trash") return matrix.purge(await req.json());
+      if (parts[2] === "trash") return matrix.purge(trashClock.original(await req.json()));
       if (parts[4] === "hibernate") {
         if (!record(choice) || choice["hibernate"] !== true) return no(LATER, 409);
         const result = await matrix.manage(session, { kind: "hibernate" });
@@ -967,6 +991,7 @@ class Line extends EventTarget {
   }
 
   #emit(message: Json): void {
+    if (timingTrash()) message = trashClock.patch(message);
     if (this.readyState === Line.CONNECTING) {
       this.readyState = Line.OPEN;
       this.onopen?.(new Event("open"));

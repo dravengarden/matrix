@@ -747,7 +747,7 @@ export class Matrix {
       view: this.#trash,
       title: (session) => this.#actions.row(session)?.title || session,
       removed: (items) => this.#removed(items),
-      refreshFolders: () => this.#folders.read(),
+      refreshFolders: (plan) => { this.#folders.erased(plan); return this.#folders.read(); },
       again: (sessions) => {
         for (const session of sessions) void this.changed(session).catch(() => undefined);
       },

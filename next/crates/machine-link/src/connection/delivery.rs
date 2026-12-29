@@ -686,6 +686,34 @@ impl<L: Ledger> Link<L> {
     }
 
     /// The answer comes back to the caller of `receive` as it is.
+    pub fn retire_checkout(
+        &self,
+        conn: Connection,
+        request_id: String,
+        request: machine_wire::RetireCheckout,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            if !request_id.starts_with(crate::CLEANUP_PREFIX)
+                || i.ledger.view(&request.retire)?.is_some()
+            {
+                return Err(Error::Conflict);
+            }
+            i.send(machine_wire::MachineFrame::Command {
+                command: machine_wire::MachineCommand::AdapterRequest {
+                    request_id,
+                    adapter: machine_wire::WorkspaceAdapter::Workspace,
+                    payload: machine_wire::AdapterPayload::Retire(request),
+                },
+            })
+        })
+    }
+
     pub fn clean_checkout(
         &self,
         conn: Connection,

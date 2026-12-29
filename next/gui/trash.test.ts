@@ -836,3 +836,28 @@ test("ordinary Trash without deletion never polls the retention endpoint", async
   for (let i = 0; i < 2; i++) expect(await line.trashWaits("d")).toBeUndefined();
   expect(asked).toEqual([]);
 });
+
+test("a closed purge says so before checking the draft revision", async () => {
+  const library = new Library(() => { throw new Error("no purge"); });
+  await library.bind("person","set");
+  const answer = await library.request(new Request("https://fixture.invalid/api/drafts/purge", {
+    method:"POST",headers:{"x-cowboy-dataset":"set"},body:JSON.stringify({targets:[]}),
+  }), {draft_library:true});
+  expect(answer.status).toBe(409);
+  expect(await answer.text()).toContain("switched off");
+});
+
+test("confirmed erasure drops only the named folder if the follow-up read is lost", async () => {
+  learnDrafts({entries:[], purged:[]});
+  let cutRead = false;
+  const f = { id:"f", name:"Work", trashed_ms:5, trash_batch:"one" };
+  const shelf = () => {
+    if (cutRead) throw new Error("offline");
+    return { revision:3, folders:[f,{id:"safe",name:"Keep"}], places:[], sessions:[], rows:[] };
+  };
+  const it = world([], [() => {cutRead = true; return state({done:true});}], FOLDERS, [], shelf);
+  await it.connect();
+  it.opens("item");
+  expect((await it.yes({...it.plan(), folders:[{id:"f",expected_trashed_at_ms:5,expected_sessions:[],expected_subfolders:[]}]})).status).toBe(200);
+  expect(it.told.filter(p=>p["state"]==="folders").at(-1)?.["value"]).toMatchObject({folders:[{id:"safe"}]});
+});

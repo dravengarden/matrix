@@ -45,6 +45,8 @@ export class Library {
     const change = req.method === "POST" && (path === "/mutations" || path === "/purge");
     if (url.search || (!read && !change)) return new Response(null, { status: 404 });
     const sent = change ? await req.text() : undefined;
+    if (path === "/purge" && offers["delete_permanently"] !== true && offers["empty_trash"] !== true)
+      return Response.json({ error: "Deleting permanently is switched off here. Nothing was deleted." }, { status: 409 });
     if (path === "/purge" && !draftConfirmed(parsed(sent)))
       return Response.json({ error: CHANGED }, { status: 409 });
     this.#active = true;
