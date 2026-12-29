@@ -54,6 +54,7 @@ async function open() {
     () => recover.promise,
   );
   const line = new Matrix(new Service((p, i) => delivery.call(p, i)));
+  delivery.resends.session = id => line.sessionProvider(id);
   line.ledger = () => mark;
   await line.connect(
     (m) => {

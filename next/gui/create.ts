@@ -1,5 +1,6 @@
 import { selectProfile } from "./profiles.ts";
-import { agents } from "./placements.ts";
+import { mayRepeat } from "./resend.ts";
+import { agents, accountProvider } from "./placements.ts";
 // A saved operation has exactly one destination. Without a ledger mark
 // a lost answer permits receipt reads only.
 import {
@@ -142,7 +143,10 @@ export class Creation {
         return refuse(entry["refusal"]);
       const request = decodeRequest(entry["request"]);
       const resume = !!this.#ports.ledger && entry["ledger"] === this.#ports.ledger &&
-        !(request instanceof Refusal) && request.tag === "create" && request.operation === operation && request.session === session;
+        !(request instanceof Refusal) && request.tag === "create" && request.operation === operation && request.session === session &&
+        mayRepeat("/v1/commands", request, {
+          account: accountProvider(await this.#projects(req.signal).catch(() => undefined), entry["account"]),
+        });
       return this.#send(key, entry, session, operation, !resume, req.signal);
     }
     // A receipt from before the adapter was installed can only be

@@ -321,6 +321,7 @@ async fn claude_safety_tests_handoff_carries_its_grant() -> Result<()> {
             "node",
             "/demo",
             &dest,
+            None,
             Ok(("/work".into(), true)),
         )?;
         let candidate = p.service.reserve(&dest)?.expect("Claude start");

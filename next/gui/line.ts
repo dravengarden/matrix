@@ -1,3 +1,4 @@
+import { mayRepeat } from "./resend.ts";
 import { follows } from "./holds.ts";
 import { questionPages, type PageRequest } from "./pages.ts";
 import { ANSWER_LIMIT, decisionId } from "./questions.ts";
@@ -812,8 +813,11 @@ export class Matrix {
       (name === "pulls" && row.pulls === true && row.extensions === true) ||
       (name === "explain" && this.#actions.explain);
   }
+  sessionProvider(session: string): string | undefined {
+    return this.#actions.row(session)?.provider;
+  }
   isCodex(session: string): boolean {
-    return this.#actions.row(session)?.provider === "codex";
+    return this.sessionProvider(session) === "codex";
   }
   // The activity reader resolves a Machine through service_projects. An
   // available worker alone cannot establish that binding or ownership.
@@ -1771,7 +1775,8 @@ export class Matrix {
       return result;
     };
     let result = await resume();
-    for (let i = 0; !this.ledger?.() && i < 10 && result.state === "refused" && result.reason === BUSY; i++) {
+    const repeat = mayRepeat("/v1/commands", {tag:"resume"}, {source:original.summary.provider});
+    for (let i = 0; repeat && !this.ledger?.() && i < 10 && result.state === "refused" && result.reason === BUSY; i++) {
       if (superseded()) break;
       await new Promise(resolve => setTimeout(resolve, this.busyMs));
       if (superseded()) break;

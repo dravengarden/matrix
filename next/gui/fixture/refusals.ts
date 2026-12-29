@@ -31,6 +31,7 @@ type Page = { d: Delivery; j: Memory; stop: () => void; s: Service };
 const page = (j = new Memory(), lock = locks(), owner = "me", m = mark): Page => {
   let live = true;
   const d = new Delivery(owner, m, j, net, () => live, t => says.push(t), lock, ms => Bun.sleep(Math.min(ms, 60)));
+  d.resends.session = () => "codex";
   return { d, j, stop: () => { live = false; }, s: new Service((p, i) => d.call(p, i)) };
 };
 let n = 0; const op = (p = "x") => p + "-" + ++n;
