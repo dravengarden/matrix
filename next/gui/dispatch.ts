@@ -20,6 +20,8 @@ const allowed = new Set(["content-type", "matrix-session", "matrix-reads", "x-ma
 type Data = string | Uint8Array<ArrayBuffer>;
 type Write = { path: string; method: string; headers: [string,string][]; body: Data };
 export interface Entry extends Write {
+  fromRestore?: boolean;
+  check?: string;
   busy?: number;
   refusal?: { status: number; text: string };
   id: string; lane: string; mark: string; owner: string;
@@ -153,7 +155,57 @@ async function settleRefusal(call: Call, row: Entry, journal: Journal): Promise<
   return;
 }
 
+export interface Decision {
+  id: string; session: string; operation: string; text: string; files: number;
+  reason?: string;
+  decide(send: boolean): Promise<void>;
+}
+
 export class Delivery {
+  onRestore?: () => void;
+  onDecision?: (decision?: Decision) => void;
+
+  async showPrevious(): Promise<void> {
+    const rows = await this.#journal.pending(this.owner);
+    if (!this.#active() || this.#changed) return;
+    for (const row of rows) {
+      if (row.mark === this.mark && !row.check) continue;
+      const {session,operation,tag,text,content} = message(row.body);
+      if (!command(row.path) || tag !== "prompt" || typeof session !== "string" ||
+        typeof operation !== "string" || typeof text !== "string") continue;
+      this.onDecision?.({
+        id:row.id,session,operation,text,files:Array.isArray(content)?content.length:0,
+        ...(row.check ? {reason:row.check}:{}),
+        decide: send => this.#decide(row,send),
+      });
+      return;
+    }
+    this.onDecision?.();
+  }
+
+  async #decide(old: Entry, send: boolean): Promise<void> {
+    // Another tab may have already acted on this exact copy. Replace the
+    // journal row in place under its existing lock before releasing a POST.
+    const lane = await this.#lock.request(old.id,async()=>{
+      const row = (await this.#journal.pending(this.owner)).find(r=>r.id===old.id);
+      if (!this.#active() || this.#changed) throw new Error("Check sign-in first.");
+      if (!row || row.mark !== old.mark || row.body !== old.body) return;
+      if (!send) {
+        await this.#journal.remove(old.id);
+        this.#tell("Discarded the waiting copy on this device.");
+        return;
+      }
+      const q = message(row.body);
+      const lane = JSON.stringify([this.owner,this.mark,q["session"]]);
+      const body = JSON.stringify({...q,operation:"p-"+crypto.randomUUID()});
+      const {id,owner,method,path,headers}=row;
+      await this.#journal.update({id,owner,method,path,headers,mark:this.mark,body,lane,fromRestore:true});
+      return lane;
+    });
+    if (lane) void this.#recover(lane).catch(()=>this.#tell("Check device storage. Sending is waiting."));
+    await this.showPrevious();
+  }
+
   readonly #journal: Journal;
   readonly #call: Call;
   readonly #active: () => boolean;
@@ -203,7 +255,7 @@ export class Delivery {
         const pending = (await this.#journal.pending(this.owner)).find(row => command(row.path) &&
           message(row.body)["session"] === q["session"] && message(row.body)["operation"] === q["operation"]);
         if (!pending) break;
-        if (pending.mark !== this.mark) return problem(restored);
+        if (pending.check || pending.mark !== this.mark) return problem(restored);
         await this.#recover(pending.lane);
         await this.#wait(250);
       }
@@ -227,8 +279,9 @@ export class Delivery {
     this.#previous = reading.then(rows => new Set(rows.filter(row => row.mark !== this.mark)
       .map(row => message(row.body)["operation"])));
     if ((await this.#previous).size) this.#tell(restored);
+    if (this.onDecision) await this.showPrevious();
     const pending = await reading;
-    for (const lane of new Set(pending.filter(row => row.mark === this.mark).map(row => row.lane)))
+    for (const lane of new Set(pending.filter(row => row.mark === this.mark && !row.check).map(row => row.lane)))
       void this.#recover(lane).catch(() => this.#tell("Check device storage. Sending is waiting."));
   }
 
@@ -260,6 +313,12 @@ export class Delivery {
         if (result.status === 409 && (await result.clone().json().catch(() => undefined))?.rule === restored) {
           this.#changed = true;
           this.#tell(restored);
+          this.onRestore?.();
+        } else if (row.fromRestore && !result.ok) {
+          row.check = "Could not confirm the new send. Check this session first.";
+          row.lane = JSON.stringify([this.owner,this.mark,"check:"+row.id]);
+          await this.#journal.update(row);
+          await this.showPrevious();
         } else await this.#journal.remove(row.id);
         if (result.status === 409 && (await result.clone().json().catch(() => undefined))?.rule?.startsWith("Session deleted"))
           this.#tell("Session deleted or unavailable. Check earlier delivery before sending again.");
@@ -344,6 +403,8 @@ function valid(value: unknown): value is Entry {
     !Array.isArray(headers) || !headers.every(h=>Array.isArray(h) && h.length===2 &&
       typeof h[0]==="string" && allowed.has(h[0]) && typeof h[1]==="string")) return false;
   const name = group({path,method,headers,body:typeof body==="string"?body:new Uint8Array(body)});
+  if (value["check"]) return value["fromRestore"] === true && typeof value["check"] === "string" &&
+    lane === JSON.stringify([owner,mark,"check:"+id]);
   return !!name && (lane === JSON.stringify([owner,mark,name]) ||
     (name.startsWith("provider:") && lane === JSON.stringify([owner,mark,name.slice(9)])));
 }
