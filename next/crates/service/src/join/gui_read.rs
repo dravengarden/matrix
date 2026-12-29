@@ -506,6 +506,16 @@ async fn add(s: &Joined, seq: u64, update: Value) -> Result<()> {
     s.follow("n-0", "z", seq + 1).await?;
     Ok(())
 }
+/// As the command does it, in a stream of its own.
+async fn clear(s: &Joined) -> Result<()> {
+    let marker = json!({"sessionUpdate":"context_cleared","at":1});
+    let marker = said(1, marker).replace("\"z\"", "\"cleared:c\"");
+    s.db.write_with(|tx| {
+        Ok(transcript::Stream::new("n-0", "cleared:c")?.receive(tx, marker)?)
+    })?;
+    s.follow("n-0", "cleared:c", 2).await?;
+    Ok(())
+}
 fn chunk(kind: &str, message: &str, text: &str) -> Value {
     json!({"sessionUpdate":kind,"messageId":message,"content":{"type":"text","text":text}})
 }
@@ -611,9 +621,95 @@ async fn a_whole_conversation_is_searched() -> Result<()> {
         );
     }
     // What came before a clear is not shown, so it is not found either.
-    add(&s, 609, json!({"sessionUpdate":"context_cleared","at":1})).await?;
+    clear(&s).await?;
     let none = ask(&s, json!({"session":"n-0","text":"pelican"})).await?;
     assert!(none.found.is_empty() && none.before.is_none());
+    // Nor by a question that goes on from before the clear.
+    let on = ask(&s, json!({"session":"n-0","text":"pelican","before":500})).await?;
+    assert!(on.found.is_empty() && on.before.is_none());
+    add(&s, 609, chunk("agent_message_chunk", "n", "a pelican")).await?;
+    let new = ask(&s, json!({"session":"n-0","text":"pelican"})).await?;
+    assert_eq!(new.found.len(), 1);
+    // A copy may still show the beginning of a deleted session. Its own number
+    // finds nothing.
+    s.db.write_with(|tx| {
+        tx.execute("DELETE FROM service_sessions", [])?;
+        tx.execute(
+            "INSERT INTO service_deletions(session,archive,cleaned) VALUES('n-0',610,1)",
+            [],
+        )?;
+        Ok(())
+    })?;
+    assert!(s.db.read_with(|tx| purge::archive(tx, "n-0"))?.is_some());
+    let gone = json!({"session":"n-0","text":"pelican"});
+    let gone = post(&s, "/v1/transcript/search", gone, true).await;
+    assert_eq!(gone.status(), 409);
+    Ok(())
+}
+
+/// The clear between two reads of one question.
+#[tokio::test]
+async fn a_clear_during_a_search_takes_back_what_was_found() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    for seq in 1..=300 {
+        let text = if seq == 299 { "a needle" } else { "nothing" };
+        add(
+            &s,
+            seq,
+            chunk("agent_message_chunk", &format!("m{seq}"), text),
+        )
+        .await?;
+    }
+    let q = serde_json::from_value(json!({"session":"n-0","text":"needle"}))?;
+    let mut found = search::Search::new(&q);
+    s.db.read_with(|tx| found.read(tx, "n-0"))?;
+    assert_eq!(found.found.len(), 1);
+    clear(&s).await?;
+    s.db.read_with(|tx| found.read(tx, "n-0"))?;
+    assert!(found.end && found.found.is_empty());
+    Ok(())
+}
+
+/// A page compares states by their numbers. One with a higher number than a
+/// notice has what the notice is about.
+#[tokio::test]
+async fn states_and_notices_have_one_order() -> Result<()> {
+    let (_root, mut s) = fixture(1)?;
+    s.offers.transcript_follow = true;
+    let app = s.clone().read_routes().layer(Extension(Caller::Person {
+        subject: "reader".into(),
+    }));
+    let open = async |path: &str, body: Value| -> Result<_> {
+        let request = HttpRequest::post(path)
+            .header("matrix-reads", "order")
+            .body(Body::from(body.to_string()))?;
+        let reply = app.clone().oneshot(request).await?;
+        assert_eq!(reply.status(), 200);
+        Ok(reply.into_body().into_data_stream())
+    };
+    let mut watch = open("/v1/watch", json!({})).await?;
+    let mut lines = open("/v1/transcript/follow", json!({"session":"n-0","after":0})).await?;
+    assert_eq!(&watch.next().await.unwrap()?[..], b"{}\n");
+    let first: Followed = serde_json::from_slice(&lines.next().await.unwrap()?)?;
+    let shown = first.record.unwrap().summary.order.unwrap();
+    assert!(shown > first.order.unwrap());
+    // Nothing that is shown changed. The line still says that it looked.
+    for _ in 0..3 {
+        s.changed("n-0");
+        let notice: Notice = serde_json::from_slice(&watch.next().await.unwrap()?)?;
+        let line: Followed = serde_json::from_slice(&lines.next().await.unwrap()?)?;
+        assert!(line.page.events.is_empty() && line.record.is_none());
+        assert!(line.order.unwrap() > notice.order.unwrap() && notice.order.unwrap() > shown);
+    }
+    let list = Request::ListSessions(serde_json::from_value(json!({"tag":"list"}))?);
+    let Response::Listing(list) = s.read(&Principal::Person("reader".into()), &list)? else {
+        bail!("no list")
+    };
+    assert!(list.sessions[0].order.unwrap() > shown);
+    // A reader that does not know the number must not meet it.
+    let mut old = Response::Listing(list);
+    crate::http::readable(&mut old, &axum::http::HeaderMap::new());
+    assert!(!serde_json::to_string(&old)?.contains("order"));
     Ok(())
 }
 
