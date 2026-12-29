@@ -24,7 +24,7 @@ export function contextProviders(choice: unknown): readonly unknown[] {
       logic: { schema_version: 1, state: [], messages: [], reducers: [], effects: [] },
       configuration: { schema_version: 1, presets: [], options: [] },
       authentication: { schema_version: 1, required: false, methods: [] },
-      host: { schema_version: 2, features: [], tool_presentations: [],
+      host: { schema_version: 1, features: [], tool_presentations: [],
         conversation_compaction: { aliases: ["compact"], fallback_command: "compact" } },
     },
   }];

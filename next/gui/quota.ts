@@ -7,7 +7,7 @@ function windowReport(m: T_Meter | undefined, minutes: number) {
   return { windowDurationMins: minutes, usedPercent: m.used, resetsAt: m.reset };
 }
 
-export function limits(q: T_Quota | undefined) {
+export function limits(q: T_Quota | undefined): Record<string, unknown> | undefined {
   if (!q || (!q.short && !q.week)) return undefined;
   return {
     provider: "openai",
@@ -20,7 +20,7 @@ export function limits(q: T_Quota | undefined) {
   };
 }
 
-export const emptyUsage = {
+export const emptyUsage: Record<string, unknown> = {
   providers: [],
   refreshed_at_ms: 0,
   next_refresh_at_ms: 0,
