@@ -134,6 +134,66 @@ fn a_commit_between_pages_is_copied_whole() {
 }
 
 #[test]
+fn commits_during_a_copy_never_start_it_again() {
+    let (dir, _, db) = fixture();
+    let output = dir.path().join("copies");
+    fs::create_dir(&output).unwrap();
+    db.write_with(|tx| {
+        tx.execute_batch(
+            "CREATE TABLE large(data BLOB); INSERT INTO large VALUES(randomblob(10485760));
+             CREATE TABLE rows(n INTEGER PRIMARY KEY, data BLOB);",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let mut steps = 0;
+    let file = db
+        .backup_with(&output, || {
+            steps += 1;
+            assert!(steps < 100, "the copy started again");
+            db.write_with(|tx| {
+                tx.execute(
+                    "INSERT INTO rows VALUES(?,randomblob(20000))",
+                    [i64::from(steps)],
+                )?;
+                // Pages at the front of the file, copied long before.
+                tx.execute("UPDATE rows SET data=randomblob(20000) WHERE n=1", [])?;
+                Ok(())
+            })
+            .unwrap();
+            // Also a change that went to the file and was taken back.
+            let refused = db.write_with(|tx| -> anyhow::Result<()> {
+                tx.execute_batch("PRAGMA cache_size=5; DELETE FROM rows; DELETE FROM large;")?;
+                anyhow::bail!("refused")
+            });
+            assert!(refused.is_err());
+        })
+        .unwrap();
+    assert!(steps > 9, "{steps}");
+    let all = |db: &rusqlite::Connection| -> Vec<(i64, Vec<u8>)> {
+        let mut rows = db
+            .prepare("SELECT n,data FROM rows UNION ALL SELECT 0,data FROM large ORDER BY n")
+            .unwrap();
+        rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let copy = rusqlite::Connection::open(file).unwrap();
+    let whole: String = copy
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(whole, "ok");
+    let kept = all(&copy);
+    assert_eq!(kept.len(), usize::try_from(steps).unwrap() + 1);
+    db.read_with(|tx| {
+        assert!(kept == all(tx));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_restore_on_a_new_host_opens_for_review() {
     let (old, _, mut db) = fixture();
     prepared(&mut db);

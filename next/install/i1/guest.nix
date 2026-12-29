@@ -12,6 +12,8 @@ in pkgs.testers.runNixOSTest {
   nodes.guest = {
     virtualisation.memorySize = 2048;
     virtualisation.cores = 2;
+    # A disk with less than 1 GiB free makes the service skip its copies.
+    virtualisation.diskSize = 4096;
     networking.hosts."127.0.0.1" = [ "service.invalid" ];
     systemd.packages = [ installation ];
     environment.systemPackages = [ pkgs.openssh pkgs.openssl ];

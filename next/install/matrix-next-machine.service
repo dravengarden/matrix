@@ -20,6 +20,10 @@ RestartSec=15s
 RestartPreventExitStatus=78
 KillMode=control-group
 TimeoutStopSec=45s
+# The workers run in units of their own and outlive a restart of this one.
+MemoryMax=3G
+MemorySwapMax=512M
+TasksMax=1024
 
 [Install]
 WantedBy=default.target

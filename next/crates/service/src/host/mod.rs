@@ -9,6 +9,7 @@ mod config;
 pub(crate) mod extension;
 mod files;
 mod folders;
+mod limits;
 mod link;
 mod reviews;
 mod side;
@@ -62,6 +63,7 @@ pub async fn initialize(cfg: &Config) -> Result<()> {
 }
 
 async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> Result<Router> {
+    let room = limits::Room::new(&cfg.ledger);
     let auth =
         signin::SignIn::open(cfg.signin.clone())?.with_origins(cfg.additional_origins.clone())?;
     let catalog = Arc::new(cfg.catalog().await?);
@@ -91,6 +93,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let pins = extension::Catalog::prepare(cfg, &db);
     let (service, peers, account) =
         storage::connect(push.clone(), cfg, db.clone(), catalog, stop.clone(), &pins)?;
+    let full = room.clone();
+    let service = service.with_storage(move || full.low());
     let notifications = if let Some(sender) = push {
         let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone());
         tokio::spawn(sender.run(stop.clone()));
@@ -134,11 +138,14 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         } else {
             StatusCode::OK
         };
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "blocked": blocked,
             "machine_away_since_ms": peers.away(),
             "last_backup_ms": backup.ok().flatten()
         });
+        if room.low() {
+            body["storage_low"] = true.into();
+        }
         (status, Json(body))
     };
     let person = service.clone();
@@ -197,13 +204,13 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         cfg_uploads,
         move |headers| hosts.accepts_host(headers),
     );
-    Ok(if cfg.link.is_some() {
-        transfers::limit(app, move |req| {
-            auth.identify(req.method(), req.headers()).ok()
-        })
+    let identify = move |req: &Request| auth.identify(req.method(), req.headers()).ok();
+    let app = if cfg.link.is_some() {
+        transfers::limit(app, identify.clone())
     } else {
         app
-    })
+    };
+    Ok(limits::Places::new().guard(app, move |req| identify(req).is_some()))
 }
 
 fn requests(
@@ -273,6 +280,7 @@ pub async fn serve(cfg: Config) -> Result<()> {
     let mut stopping = stop;
     tokio::spawn(async move {
         let directory = cfg.backup;
+        let room = limits::Room::new(&cfg.ledger);
         let mut hourly = backup_schedule();
         loop {
             tokio::select! {
@@ -281,7 +289,9 @@ pub async fn serve(cfg: Config) -> Result<()> {
                 _ = request.recv() => {},
                 _ = hourly.tick() => {},
             }
-            if !db.needs_review() {
+            if !room.copies() {
+                eprintln!("local ledger backup skipped, storage is almost full");
+            } else if !db.needs_review() {
                 let journal = db.clone();
                 let path = directory.clone();
                 if !matches!(
@@ -294,13 +304,14 @@ pub async fn serve(cfg: Config) -> Result<()> {
         }
     });
     println!("{}", listener.local_addr()?);
+    let mut newest = limits::Newest::default();
     loop {
         let (tcp, _) = tokio::select! {
             biased;
             _=term.recv()=>break,
             accepted=axum::serve::Listener::accept(&mut listener)=>accepted,
         };
-        tokio::spawn(connection(tcp, app.clone(), shutdown.subscribe()));
+        tokio::spawn(newest.serve(connection(tcp, app.clone(), shutdown.subscribe())));
     }
     drop(listener);
     drop(app);

@@ -71,6 +71,27 @@ test("a confirmed upload survives reconnect only in the same enabled page cache"
   await expect(connect(true).attachment("n-a", file.part)).rejects.toThrow("Signed out");
 });
 
+test("an upload refused for lack of space is not repeated and says why", async () => {
+  const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
+  if (file === undefined) throw new Error("missing image");
+  for (const offers of [{}, { link_v2: table }]) {
+    let puts = 0;
+    let full = true;
+    const service = new Service(async () => {
+      puts++;
+      return full
+        ? new Response("not accepted: storage is almost full", { status: 507 })
+        : Response.json({ digest: file.part.digest, bytes: 3, media: file.media });
+    });
+    service.configure(offers);
+    expect(await service.upload("n-a", file)).toBe(false);
+    expect([puts, service.storageFull]).toEqual([1, true]);
+    full = false;
+    expect(await service.upload("n-a", file)).toBe(true);
+    expect(service.storageFull).toBe(false);
+  }
+});
+
 test("bad offers stay off, fixed limits only shrink the initial window", async () => {
   const limits: number[] = [];
   const service = new Service(async (_, init) => {

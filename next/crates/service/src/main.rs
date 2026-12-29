@@ -6,6 +6,8 @@ use std::path::Path;
 fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
+        // The unit allows 512 tasks. Further work waits instead of failing.
+        .max_blocking_threads(256)
         .build()?;
     let result = runtime.block_on(run());
     // A blocking task cannot extend the HTTP drain indefinitely.

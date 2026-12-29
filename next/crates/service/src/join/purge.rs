@@ -2018,7 +2018,7 @@ pub(crate) mod tests {
                 "expected_revision":expected,"change":change}))?;
             let now = i64::try_from((self.joined.now)())?;
             let (code, said) =
-                (self.joined.db).write_with(|tx| library::mutate(tx, "owner", m, now))?;
+                (self.joined.db).write_with(|tx| library::mutate(tx, "owner", m, now, false))?;
             ensure!(code.is_success(), "{said}");
             Ok(said)
         }

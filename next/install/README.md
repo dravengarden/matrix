@@ -22,11 +22,31 @@ handover is finished and the operator admits the account. Rehearse it with
 `next/tests/claude/whole/run.sh` first. The Claude package itself is made from
 `next/plugins/claude-code/source.py`, which removes the automatic repeats.
 
-The service has a 1,536 MiB hard memory limit and restarts automatically
-after a cgroup OOM kill. Leave MemoryHigh at infinity. Remove any old
+The service, the upload and the edge share `matrixnext.slice`. The
+service has a 1 GiB hard memory limit and restarts automatically after a cgroup
+OOM kill. Leave MemoryHigh at infinity. Remove any old
 throttling override and check the effective limits and restart count with
 `systemctl show matrix-next -p MemoryHigh -p MemoryMax -p NRestarts`.
 Investigate repeated restarts and check health after recovery.
+
+The program refuses work before a limit of the host ends it.
+
+| Reached | Answer | Goes on |
+| --- | --- | --- |
+| 416 connections with a request | 503 with `Retry-After` for callers that are not signed in | signed-in callers up to 480, Machines and `/healthz` up to 512 |
+| 1,024 newer connections while one has not sent a request | that silent one is closed | every connection that sends its request |
+| under 1 GiB free, or 2 GiB of ledger | prompts, new sessions, copies and steers: "not accepted: storage is almost full"; new uploads and saved drafts: 507 with the same reason; local copies: skipped, one journal line | running turns, stop, approvals, reading, receipts of everything that arrived before |
+| under 64 MiB free, no descriptor left | every change fails before the witness changes | reading, and all of it again without a restart once there is room |
+
+The refusal comes after the receipt check, so it is final for its operation. While
+another copy of the same operation is under way the answer is "still in progress".
+
+The service itself writes the local copy, page by page beside its own work: 1 MiB,
+then a pause, at most 25 MiB a second and about 3 MiB of memory. It therefore counts
+as the service in every limit. `matrix-next-backup.service` only asks for a copy.
+
+`/healthz` then also holds `"storage_low": true` and still answers 200, because a
+restart does not help. The limits are constants, so no setting closes a way back.
 
 ## Before first start
 
@@ -234,8 +254,12 @@ To recover after a clock error, follow these steps in order.
    `systemctl show matrix-next-upload.service -p Result` reports `Result=success`.
 
 Both copies must pass full read-back verification before local cleanup. Keep the
-newest 48 completed copies. Remove older copies only after a newer copy is
-verified. The same rule applies to abandoned temporary files, which must
+newest dozen completed copies and before them the last one of each hour, at most
+48 and at most 2 GiB, but never fewer than three. An older copy goes only after
+that very file passed its own read-back. One that is surplus and was never sent is
+sent first. If that fails, for example for lack of staging space, it stays, the
+journal names it and the unit fails. `/var/lib/matrix-next-upload/remote-*` holds
+the proofs. A similar rule applies to abandoned temporary files, which must
 also be over two hours old. A failed transfer
 or verification leaves them in place and fails the unit. Check the journal,
 free space elsewhere if necessary, then start the upload unit again.

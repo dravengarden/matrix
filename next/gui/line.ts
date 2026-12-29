@@ -2226,7 +2226,8 @@ export class Matrix {
   }
 
   #lies(session: string): string | undefined {
-    return this.#actions.row(session)?.trashed_ms === undefined ? undefined : TRASHED;
+    if (this.#actions.row(session)?.trashed_ms !== undefined) return TRASHED;
+    return this.#service.storageFull ? "Storage is almost full. Keep the text and attachments and try again when there is room." : undefined;
   }
   #error(session: string, message: string): void {
     this.#send?.({ type: "error", session_id: session, message });

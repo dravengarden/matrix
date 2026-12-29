@@ -40,6 +40,7 @@ in runCommand "matrix-next-install" {
   echo 'u matrix-next - "Matrix session service" /var/lib/matrix-next' > "$out/lib/sysusers.d/matrix-next.conf"
   substituteAll ${./matrix-next.service} "$units/matrix-next.service"
   substituteAll ${./matrix-next-backup.service} "$units/matrix-next-backup.service"
+  cp ${./matrixnext.slice} "$units/matrixnext.slice"
   cp ${./matrix-next-backup.timer} "$units/matrix-next-backup.timer"
   cp ${uploadUnits}/lib/systemd/system/matrix-next-upload.{service,timer} "$units/"
   ln -s ${uploadUnits}/upload "$share/upload"
