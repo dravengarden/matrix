@@ -4,7 +4,6 @@ import { fileLink } from "./fileLinks.ts";
 import { ReplyRanges } from "./documents.ts";
 import { ReviewState } from "./reviewState.ts";
 import { branches } from "./branches.ts";
-import { neverRan } from "./neverRan.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
 import { reload } from "./reload.ts";
@@ -1057,9 +1056,6 @@ export class Matrix {
       const update = completionUpdate(result.envelope.update, position !== undefined && event.position >= position);
       return { ...result, envelope: { ...result.envelope, update } };
     }
-    if (result.tag === "envelope" && result.envelope.kind === "update" &&
-        neverRan(this.#sessions.get(session)?.record?.summary.provider, result.envelope.update))
-      return { ...result, envelope: { ...result.envelope, update: { ...result.envelope.update, status: "failed" } } };
     if (result.tag === "envelope") this.replies.observe(result.envelope);
     if (result.tag === "envelope" && result.envelope.kind === "update" &&
         result.envelope.update["sessionUpdate"] === "cowboy_subagent") {

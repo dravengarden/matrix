@@ -1511,9 +1511,9 @@ test("an accepted text stays with the page until the conversation shows it", asy
   }
 });
 
-test("only a command of Antigravity that never started is shown as failed", async () => {
+test("the status of a command stays as its program reported it", async () => {
   const failure = "Command failed to run: connecting to sandbox server: exit status 1 (sandbox setup: exec /proc/self/exe: no such file or directory).";
-  for (const [provider, status] of [["antigravity", "failed"], ["codex", "completed"]]) {
+  for (const [provider, status] of [["antigravity", "completed"], ["codex", "completed"]]) {
     const events: unknown[] = [];
     const row = { ...summary, provider };
     const line = new Matrix(new Service(async (path, init) => {
