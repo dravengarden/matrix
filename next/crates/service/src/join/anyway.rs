@@ -44,6 +44,19 @@ pub(super) fn delivery_reason(v: &View) -> &'static str {
     }
 }
 
+// A reconnect can miss the launch before even its first snapshot. Preserve
+// the reservation and attempt for late evidence. Absence is not an exit.
+fn missing_start(tx: &Transaction<'_>, v: &View) -> Result<bool> {
+    let b = &v.binding;
+    if b.launch.provider == "codex"
+        && let Some(id) = machine::start_id(tx, b)?
+        && let Some(r) = machine::receipt(tx, &b.account, &id)?
+    {
+        return Ok(!r.reviewed && matches!(r.outcome, a::Outcome::Unknown(_)));
+    }
+    Ok(false)
+}
+
 impl Joined {
     pub(super) fn check_end_provider(&self, reg: &Registration, v: &View) -> Result<()> {
         self.check_provider(reg)?;
@@ -86,7 +99,8 @@ impl Joined {
                     if let Some(v) = machine::view(tx, &s)?
                         && !workers.iter().any(|w| w.session_id == s && !v.outruns(w))
                         && v.binding.account == self.scope
-                        && v.binding.worker.is_some()
+                        && (v.binding.worker.is_some()
+                            || missing_start(tx, &v)?)
                         && !v.exited
                         && !v.unreachable
                     {
@@ -262,6 +276,9 @@ impl Joined {
                     }
                     if v.unreachable {
                         let id=latest(tx,s,&v)?.unwrap_or_else(|| format!("worker:{}",v.binding.epoch));
+                        if v.binding.worker.is_none() {
+                            return Ok(held(id,"Worker start unconfirmed. Wait for the original worker or check its status and choose End. Do not resend."));
+                        }
                         return Ok(held(id,"Worker is not reachable. Waiting for the Machine to confirm worker exit."));
                     }
                 } else if let Some((target,effect)) = end {

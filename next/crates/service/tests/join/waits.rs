@@ -279,9 +279,18 @@ async fn lost_start_is_visible_until_the_original_worker_returns() -> Result<()>
     drop(ws);
     let lost = wait_start(&host, "n-a", "unknown").await?;
     host.child.kill().await?;
-    let host = Process::start(&cfg).await?;
+    let mut host = Process::start(&cfg).await?;
     let mut ws = online(&host, &key, &enc).await?;
-    let page = wait_start(&host, "n-a", "unknown").await?;
+    let page = timeout(Duration::from_secs(3), async {
+        loop {
+            let page = history(&host, "n-a").await?;
+            if page["summary"]["issue"]["reason"].as_str().is_some_and(|r| r.contains("unconfirmed")) {
+                return Ok::<_, anyhow::Error>(page);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await??;
+    assert_eq!(page["summary"]["start"]["tag"], "unknown");
     assert_eq!(page["summary"]["start"]["attempt_id"],lost["summary"]["start"]["attempt_id"]);
     assert_eq!(page["items"][0]["text"], "hello");
     assert_eq!(page["items"][0]["state"]["tag"], "held", "{page}");
