@@ -279,7 +279,7 @@ class Tab {
   async send(cmid: string, pause: boolean) {
     await this.quiet();
     const truth: Truth = { held: pause, knows: new Set(this.knows), before: [...this.browser.holds] };
-    const press = this.presses.press(session);
+    const press = { ...this.presses.press(session), ledger: mark! };
     if (pause) {
       const told = Promise.withResolvers<boolean>();
       const { line } = this;

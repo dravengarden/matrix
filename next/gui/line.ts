@@ -1,6 +1,6 @@
 import { mayRepeat } from "./resend.ts";
 import { follows } from "./holds.ts";
-import { pressed, Presses } from "./pressed.ts";
+import { NEVER_READ, pressed, pressedAt, Presses } from "./pressed.ts";
 import { questionPages, type PageRequest } from "./pages.ts";
 import { ANSWER_LIMIT, decisionId } from "./questions.ts";
 import { fileLink } from "./fileLinks.ts";
@@ -435,6 +435,9 @@ export class Matrix {
   }
 
   loginOwner: () => unknown = () => undefined;
+  /** The ledger behind every answer of this line. */
+  origin?: () => string | undefined;
+  #here(): string | undefined { return (this.origin ?? this.ledger)?.(); }
   /** A row read together with the holds. The page says when it shows them. */
   #read(history: T_RecordPage): Json {
     return { ...this.#meta(history.summary), ...(history.pause_mark ? { matrix_hold: history.pause_mark } : {}) };
@@ -525,6 +528,7 @@ export class Matrix {
       ...commands,
       ...this.#actions.conversation(summary, commands["next_commands"]),
       id: summary.session,
+      ...(this.#here() ? { matrix_ledger: this.#here() } : {}),
       provider: summary.provider,
       ...updateMeta(this.#updates ? summary.update : undefined,this.#automatic && summary.automatic?.enabled===true),
       ...(summary.login_scope === undefined ? {} : {
@@ -1190,7 +1194,8 @@ export class Matrix {
           },
         } : {}),
         messages: [
-          { type: "snapshot", session_id: session, events, reached_start: reached },
+          { type: "snapshot", session_id: session, events, reached_start: reached,
+            ...(this.#here() ? { matrix_ledger: this.#here() } : {}) },
           ...(options === undefined
             ? []
             : [{ type: "config_options", session_id: session, options }]),
@@ -2010,6 +2015,9 @@ export class Matrix {
       if (!posted && this.#actions.row(session)?.holds?.length &&
           (message["type"] === "activate_draft" || message["type"] === "request_send_queued"))
         return reject("Account on hold. Check the account before retrying.");
+      const from = pressedAt(message["press"]);
+      if (!posted && message["type"] === "activate_draft" && from && this.#here() && from !== this.#here())
+        return reject("The service was restored. Check the draft before sending.");
       const edit = posted ? { kind: "check" as const, operation } :
         await pageEdit(message, record, drafts.items, this.#actions);
       if ((edit?.kind === "send_draft" || edit?.kind === "send_now") && this.canSubmit?.(session) === false)
@@ -2150,10 +2158,15 @@ export class Matrix {
     // A rejection parks the row in Drafts on reload. A posted operation
     // needs its own lookup even when an earlier receipt is missing.
     const original = storage?.getItem(key);
-    if (original?.startsWith("waiting:") && original.slice(8) !== this.ledger?.()) {
-      if (!this.ledger?.()) return this.#error(session,"Check the connection before sending.");
+    // The conversation the person wrote to. A restore can put another one in
+    // its place under the same ID, so only its own ledger takes the text by
+    // itself. Without one a person decides.
+    const from = original === "1" || original === "2" ? undefined : pressedAt(message["press"], original);
+    if (from !== undefined && from !== this.#here() && (from !== NEVER_READ || this.#here())) {
+      if (!this.#here()) return this.#error(session,"Check the connection before sending.");
       if (this.keepPrevious) {
-        await this.keepPrevious(original.slice(8),{tag:"prompt",session,operation,text:message["text"],
+        storage?.setItem(key, "waiting:" + from);
+        await this.keepPrevious(from,{tag:"prompt",session,operation,text:message["text"],
           ...(front?{front}:{}),...(wrap?{wrap}:{}),...pressed(message["press"])},content??[]);
         return async()=>undefined;
       }

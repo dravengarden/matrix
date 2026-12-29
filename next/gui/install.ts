@@ -102,7 +102,8 @@ if (!migrating && main !== undefined)
   Object.assign(globalThis, {
     matrixPress: (session: string) => {
       if (!newSession(session)) return;
-      return presses.press(session);
+      const ledger = active?.connected()?.origin?.();
+      return { ...presses.press(session), ...(ledger ? { ledger } : {}) };
     },
     // Called once a row stands in the state of the page.
     matrixShown: (session: string, hold: unknown) => presses.see(session, hold),
@@ -918,6 +919,7 @@ class Line extends EventTarget {
   readonly #matrix = new Matrix(
     new Service(async (path, init) => {
       const reply = await call(path, init);
+      this.#same(reply);
       if (reply.ok) this.#answered();
       return reply;
     }, uploads),
@@ -929,6 +931,14 @@ class Line extends EventTarget {
   #silence: ReturnType<typeof setTimeout> | undefined;
   readonly #alive: ReturnType<typeof setInterval> | undefined;
   readonly #lostSides = new Set<Side>();
+  #ledger: string | undefined;
+  /** One line belongs to one ledger. What it hands to the page does too. */
+  #same(reply: Response): void {
+    const mark = ledger(reply);
+    if (!mark || mark === (this.#ledger ??= mark)) return;
+    this.#finish(1012, false);
+    throw new Error("The service was restored.");
+  }
   connected(): Matrix | undefined {
     return this.#both.up.has("new") && state === "ready" ? this.#matrix : undefined;
   }
@@ -947,6 +957,7 @@ class Line extends EventTarget {
         if (active === this) await outgoing?.keepPrevious(mark,prompt,content);
       };
       this.#matrix.ledger = () => outgoing?.mark;
+      this.#matrix.origin = () => this.#ledger;
       this.#matrix.waitForSelection = (id, op) => targetScreen.waitForSelection(id, op);
       this.#matrix.steerOnly = (id, op, text) => targetScreen.steerOnly(id, op, text);
       this.#matrix.canSubmit = (id, op) => active === this && targetScreen.permits(id, op);
@@ -1109,7 +1120,7 @@ class Line extends EventTarget {
           AbortSignal.timeout(migrating ? 2500 : ANSWER_MS),
         ]),
       })
-        .then(async (r): Promise<unknown> => { if (!this.#end.signal.aborted) enableDelivery(r); return r.ok ? await r.json() : undefined; })
+        .then(async (r): Promise<unknown> => { this.#same(r); if (!this.#end.signal.aborted) enableDelivery(r); return r.ok ? await r.json() : undefined; })
         .catch(() => undefined)
         .then((list) => {
           if (this.#end.signal.aborted) return list;

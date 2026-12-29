@@ -1,7 +1,9 @@
 // Fixes what the person knew when they pressed Send, before the store waits
 // for anything. pressedCore writes it into the same durable row as the text.
 import * as queue from "./src/store/queueActions";
+import { rt } from "./src/store/state";
 import { newCmid } from "./src/store/types";
+import { shownLedger } from "./shownLedger";
 
 export * from "./src/store/queueActions";
 
@@ -9,6 +11,9 @@ export interface Press {
   readonly held?: true;
   readonly pause_mark: string;
   readonly own_holds?: readonly string[];
+  /** The service state the conversation on the screen came from. A text for a
+   *  conversation that nobody can place waits for a decision. */
+  readonly ledger?: string;
 }
 interface Waiting {
   readonly session: string;
@@ -24,7 +29,14 @@ let paused: { readonly session: string; readonly press: Press } | undefined;
 /** The adapter answers for its own sessions only. */
 function now(session: string): Press | undefined {
   const ask: unknown = Reflect.get(globalThis, "matrixPress");
-  return typeof ask === "function" ? ask(session) as Press | undefined : undefined;
+  const press = typeof ask === "function" ? ask(session) as Press | undefined : undefined;
+  if (!press) return;
+  const { ledger: line, ...rest } = press;
+  // A row without a mark came with the answer to an action on this line.
+  const row = rt.rawSessions.find(it => it.id === session) as { matrix_ledger?: string } | undefined;
+  const ledger = shownLedger(session, row?.matrix_ledger ?? line, rt.state.transcriptSources.get(session)?.source,
+    (rt.state.timelines.get(session)?.length ?? 0) > 0);
+  return { ...rest, ...(ledger ? { ledger } : {}) };
 }
 function take(session: string): Press | undefined {
   if (paused?.session !== session) return now(session);
