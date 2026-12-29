@@ -1,7 +1,38 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part6.generated.ts";
-import { Refusal, array, type T_LiftedDraft, decodeLiftedDraft, record, refusal, newer, type T_PlacedSessions, decodePlacedSessions, type T_Count, decodeCount, type T_FolderList, decodeFolderList, type T_FolderPlaces, decodeFolderPlaces, type T_RowKeys, decodeRowKeys, type T_Id, decodeId, type T_CallFlag, decodeCallFlag, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_Detail, decodeDetail, brand, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_DraftMark, decodeDraftMark, type T_PinMeta, decodePinMeta, type T_PinRows, decodePinRows, type T_DeliveryPolicy, decodeDeliveryPolicy, type T_ResourceNumber, decodeResourceNumber, type T_ResourceName, decodeResourceName, type T_ExtensionResource, decodeExtensionResource, type T_Editing, decodeEditing, type T_Body, decodeBody } from "./contract.part6.generated.ts";
+import { Refusal, brand, record, refusal, newer, type T_Count, decodeCount, array, type T_PlacedSessions, decodePlacedSessions, type T_FolderList, decodeFolderList, type T_FolderPlaces, decodeFolderPlaces, type T_RowKeys, decodeRowKeys, type T_Id, decodeId, type T_CallFlag, decodeCallFlag, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_Detail, decodeDetail, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_DraftMark, decodeDraftMark, type T_PinMeta, decodePinMeta, type T_PinRows, decodePinRows, type T_DeliveryPolicy, decodeDeliveryPolicy, type T_ResourceNumber, decodeResourceNumber, type T_ResourceName, decodeResourceName, type T_ExtensionResource, decodeExtensionResource, type T_Editing, decodeEditing } from "./contract.part6.generated.ts";
 
+
+export type T_LibraryDraftId = string & { readonly [brand]: "Service.LibraryDraftId" };
+
+export function isLibraryDraftId(raw: unknown): raw is T_LibraryDraftId {
+  return typeof raw === "string" && raw.length > 0 && raw.length <= 128 && "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".includes(raw.charAt(0)) && Array.from(raw.slice(1)).every(c => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".includes(c));
+}
+export function makeLibraryDraftId(raw: unknown): T_LibraryDraftId | Refusal {
+  return isLibraryDraftId(raw) ? raw : new Refusal("", "LibraryDraftId", raw);
+}
+
+export function decodeLibraryDraftId(raw: unknown): T_LibraryDraftId | Refusal {
+  return makeLibraryDraftId(raw);
+}
+
+export type T_LiftedDraft = { readonly id: T_LibraryDraftId; readonly revision: T_Count; readonly metadata_revision: T_Count };
+
+export function decodeLiftedDraft(raw: unknown): T_LiftedDraft | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["id", "revision", "metadata_revision"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
+  const v_id = decodeLibraryDraftId(raw["id"]);
+  if (v_id instanceof Refusal) return v_id.at("id");
+  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
+  const v_revision = decodeCount(raw["revision"]);
+  if (v_revision instanceof Refusal) return v_revision.at("revision");
+  if (!Object.hasOwn(raw, "metadata_revision")) return new Refusal("metadata_revision", "required");
+  const v_metadata_revision = decodeCount(raw["metadata_revision"]);
+  if (v_metadata_revision instanceof Refusal) return v_metadata_revision.at("metadata_revision");
+  return { id: v_id, revision: v_revision, metadata_revision: v_metadata_revision };
+}
 
 export type T_LiftedDrafts = readonly T_LiftedDraft[];
 
@@ -757,31 +788,4 @@ export function decodeRetention(raw: unknown): T_Retention | Refusal {
   const v_days = decodeCount(raw["days"]);
   if (v_days instanceof Refusal) return v_days.at("days");
   return { revision: v_revision, days: v_days };
-}
-
-export type T_ReviewFinding = { readonly severity: T_Id; readonly file: T_FileName; readonly line_start: T_Count; readonly line_end: T_Count; readonly title: T_Detail; readonly body: T_Body };
-
-export function decodeReviewFinding(raw: unknown): T_ReviewFinding | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["severity", "file", "line_start", "line_end", "title", "body"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "severity")) return new Refusal("severity", "required");
-  const v_severity = decodeId(raw["severity"]);
-  if (v_severity instanceof Refusal) return v_severity.at("severity");
-  if (!Object.hasOwn(raw, "file")) return new Refusal("file", "required");
-  const v_file = decodeFileName(raw["file"]);
-  if (v_file instanceof Refusal) return v_file.at("file");
-  if (!Object.hasOwn(raw, "line_start")) return new Refusal("line_start", "required");
-  const v_line_start = decodeCount(raw["line_start"]);
-  if (v_line_start instanceof Refusal) return v_line_start.at("line_start");
-  if (!Object.hasOwn(raw, "line_end")) return new Refusal("line_end", "required");
-  const v_line_end = decodeCount(raw["line_end"]);
-  if (v_line_end instanceof Refusal) return v_line_end.at("line_end");
-  if (!Object.hasOwn(raw, "title")) return new Refusal("title", "required");
-  const v_title = decodeDetail(raw["title"]);
-  if (v_title instanceof Refusal) return v_title.at("title");
-  if (!Object.hasOwn(raw, "body")) return new Refusal("body", "required");
-  const v_body = decodeBody(raw["body"]);
-  if (v_body instanceof Refusal) return v_body.at("body");
-  return { severity: v_severity, file: v_file, line_start: v_line_start, line_end: v_line_end, title: v_title, body: v_body };
 }

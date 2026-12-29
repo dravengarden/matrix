@@ -48,6 +48,7 @@ pub(super) fn install(
     for id in cfg.machines.keys() {
         let root = root.clone();
         let peers = std::sync::Arc::downgrade(machines);
+        let docs = cfg.message_pins && cfg.file_view.contains(id) && policy.mode != Mode::List;
         let enabled = cfg.selection_review.contains(id);
         machines
             .link(id)
@@ -70,7 +71,8 @@ pub(super) fn install(
                         if action["kind"] == "agent_read"
                             && action["code"].as_str().is_some_and(names_review)
                         {
-                            let mut reply = handle(&root, policy, binding, action).await;
+                            let mut reply =
+                                handle(&root, policy, binding, action, docs, peers).await;
                             if let Some(text) = reply["value"].as_str() {
                                 reply["value"] = json!(format!("{text} {SELECTION_HELP}"));
                             }
@@ -80,7 +82,7 @@ pub(super) fn install(
                             return selection(&root, policy, peers, binding, action).await;
                         }
                     }
-                    handle(&root, policy, binding, action).await
+                    handle(&root, policy, binding, action, docs, peers).await
                 }
             })
             .map_err(|_| anyhow::anyhow!("call gateway unavailable"))?;
@@ -435,11 +437,83 @@ pub(super) fn check(
     good.then_some(()).ok_or("invalid_argument")
 }
 
+async fn present(
+    root: Joined,
+    peers: std::sync::Weak<Machines>,
+    binding: machine_link::Session,
+    op: String,
+    args: Option<Value>,
+) -> Result<Value> {
+    use crate::join::present::Prepared;
+    use anyhow::ensure;
+    let session = binding.launch.session_id.clone();
+    let reader = root.clone();
+    let capture =
+        match tokio::task::spawn_blocking(move || reader.prepare_document(binding, op, args))
+            .await??
+        {
+            Prepared::Found(done) => return Ok(done),
+            Prepared::Read(c) => c,
+        };
+    let peers = peers.upgrade().ok_or_else(|| anyhow::anyhow!("offline"))?;
+    let mut text = String::new();
+    let mut revision = None;
+    for _ in 0..32 {
+        let view = machine_wire::CheckoutView::File {
+            path: capture.path.clone(),
+            root: capture.place.root.clone(),
+            offset: text.len() as u64,
+            revision: revision.clone(),
+        };
+        let raw = peers
+            .clone()
+            .view(capture.place.machine.clone(), session.clone(), view)
+            .await
+            .map_err(|_| anyhow::anyhow!("file unavailable"))?;
+        let part: FilePart = serde_json::from_value(raw)?;
+        ensure!(
+            part.binary != Some(true)
+                && part.limited != Some(true)
+                && part.media.is_none()
+                && !part.text.is_empty()
+                && !part.text.contains('\0')
+                && part.size <= 1048576
+                && revision.as_ref().is_none_or(|r| r == &part.revision),
+            "incomplete file"
+        );
+        revision = Some(part.revision);
+        text.push_str(&part.text);
+        let offset = text.len() as u64;
+        if part.next.is_none() {
+            ensure!(offset == part.size, "file changed");
+            // After entering the transaction, a lost answer is not proof
+            // that nothing was stored. Only this number can settle it.
+            return Ok(
+                match tokio::task::spawn_blocking(move || root.save_document(*capture, text)).await
+                {
+                    Ok(Ok(answer)) => answer,
+                    _ => json!({"schema":1,"state":"error","error":{
+                        "code":"check_original_receipt","admission":"unknown",
+                        "message":"Check matrix_receipt with domain docs and the original operation."
+                    }}),
+                },
+            );
+        }
+        ensure!(
+            part.next == Some(offset) && offset < part.size,
+            "wrong offset"
+        );
+    }
+    anyhow::bail!("too many parts")
+}
+
 async fn handle(
     root: &Joined,
     policy: Policy,
     binding: machine_link::Session,
     raw: Value,
+    docs: bool,
+    peers: std::sync::Weak<Machines>,
 ) -> Value {
     if !matches!(binding.launch.provider.as_str(), "codex" | "antigravity")
         || root.person_only_account(&binding.launch.provider)
@@ -452,6 +526,29 @@ async fn handle(
     let Ok(action) = serde_json::from_value::<Action>(raw) else {
         return no("unsupported_action");
     };
+    if docs
+        && let Action::AgentInvoke {
+            action,
+            arguments,
+            operation,
+        } = &action
+        && (action == "docs.present" || (action == "receipts.get" && arguments["domain"] == "docs"))
+    {
+        let (op, args) = if action == "docs.present" {
+            (operation.clone(), Some(arguments.clone()))
+        } else if operation.is_none() && arguments.as_object().is_some_and(|a| a.len() == 2) {
+            (arguments["operation"].as_str().map(str::to_owned), None)
+        } else {
+            return no("invalid_argument");
+        };
+        let Some(op) = op else {
+            return no("invalid_operation");
+        };
+        return present(root.clone(), peers, binding, op, args).await.unwrap_or_else(|_| {
+            refused("document_unavailable",
+                "Check the operation and relative path of a readable text file. Check the docs receipt before trying again.")
+        });
+    }
     let caller = Caller::AgentSession {
         session: binding.launch.session_id,
     };
@@ -505,7 +602,14 @@ async fn handle(
                     _ => " Reviews are disabled.",
                 };
                 text.push_str(reviews);
-                text.push_str(" General read programs and docs.present are unavailable. Use skills/list for enabled skills.");
+                text.push_str(
+                    " General read programs are unavailable. Use skills/list for enabled skills.",
+                );
+                if docs {
+                    text.push_str(" docs.present takes {source:{kind:workspace_file,path,revision_label?},title?,summary?,request_feedback?}. Use a relative path in this session's readable checkout. Presents an immutable snapshot with Open Review and Bilingual. Check matrix_receipt with domain docs and the same operation.");
+                } else {
+                    text.push_str(" docs.present is unavailable.");
+                }
                 if code == r#"return await cowboy.api.help("review.start");"# {
                     text.push_str(" Selection review.start is unavailable here.");
                 }

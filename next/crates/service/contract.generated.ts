@@ -1,7 +1,34 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part7.generated.ts";
-import { Refusal, array, type T_ReviewFinding, decodeReviewFinding, record, refusal, newer, type T_CallFlag, decodeCallFlag, type T_Id, decodeId, type T_Body, decodeBody, type T_Count, decodeCount, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_FileName, decodeFileName, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_DraftMark, decodeDraftMark, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_Events, decodeEvents, type T_TranscriptLimit, decodeTranscriptLimit, type T_Erase, decodeErase, type T_Erased, decodeErased, type T_KeepFor, decodeKeepFor, type T_Gone, decodeGone, type T_GoneItems, decodeGoneItems, type T_DraftsGone, decodeDraftsGone, type T_KeptItems, decodeKeptItems, type T_Retention, decodeRetention, type T_FilePath, decodeFilePath, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part7.generated.ts";
+import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_FileName, decodeFileName, type T_Count, decodeCount, type T_Detail, decodeDetail, type T_Body, decodeBody, array, type T_CallFlag, decodeCallFlag, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_UploadDigest, decodeUploadDigest, type T_PromptText, decodePromptText, type T_DraftMark, decodeDraftMark, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_Events, decodeEvents, type T_TranscriptLimit, decodeTranscriptLimit, type T_Erase, decodeErase, type T_Erased, decodeErased, type T_KeepFor, decodeKeepFor, type T_Gone, decodeGone, type T_GoneItems, decodeGoneItems, type T_DraftsGone, decodeDraftsGone, type T_KeptItems, decodeKeptItems, type T_Retention, decodeRetention, type T_FilePath, decodeFilePath, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part7.generated.ts";
 
+
+export type T_ReviewFinding = { readonly severity: T_Id; readonly file: T_FileName; readonly line_start: T_Count; readonly line_end: T_Count; readonly title: T_Detail; readonly body: T_Body };
+
+export function decodeReviewFinding(raw: unknown): T_ReviewFinding | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["severity", "file", "line_start", "line_end", "title", "body"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "severity")) return new Refusal("severity", "required");
+  const v_severity = decodeId(raw["severity"]);
+  if (v_severity instanceof Refusal) return v_severity.at("severity");
+  if (!Object.hasOwn(raw, "file")) return new Refusal("file", "required");
+  const v_file = decodeFileName(raw["file"]);
+  if (v_file instanceof Refusal) return v_file.at("file");
+  if (!Object.hasOwn(raw, "line_start")) return new Refusal("line_start", "required");
+  const v_line_start = decodeCount(raw["line_start"]);
+  if (v_line_start instanceof Refusal) return v_line_start.at("line_start");
+  if (!Object.hasOwn(raw, "line_end")) return new Refusal("line_end", "required");
+  const v_line_end = decodeCount(raw["line_end"]);
+  if (v_line_end instanceof Refusal) return v_line_end.at("line_end");
+  if (!Object.hasOwn(raw, "title")) return new Refusal("title", "required");
+  const v_title = decodeDetail(raw["title"]);
+  if (v_title instanceof Refusal) return v_title.at("title");
+  if (!Object.hasOwn(raw, "body")) return new Refusal("body", "required");
+  const v_body = decodeBody(raw["body"]);
+  if (v_body instanceof Refusal) return v_body.at("body");
+  return { severity: v_severity, file: v_file, line_start: v_line_start, line_end: v_line_end, title: v_title, body: v_body };
+}
 
 export type T_ReviewFindings = readonly T_ReviewFinding[];
 

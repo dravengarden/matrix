@@ -144,6 +144,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("execution_sessions", SESSION),
     ("link_views", SESSION),
     ("message_pins", SESSION),
+    ("presented_files", SESSION),
     ("queue_edit_wakes", SESSION),
     ("queue_leases", SESSION),
     ("service_activity", SESSION),

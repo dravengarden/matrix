@@ -1,7 +1,33 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part5.generated.ts";
-import { Refusal, brand, record, refusal, newer, type T_ResourceName, decodeResourceName, type T_ResourceNumber, decodeResourceNumber, type T_ResourceFilter, decodeResourceFilter, type T_Id, decodeId, type T_FileName, decodeFileName, type T_Count, decodeCount, type T_Detail, decodeDetail, type T_UploadDigest, decodeUploadDigest, type T_CallFlag, decodeCallFlag, array, type T_DefaultField, decodeDefaultField, type T_DefaultText, decodeDefaultText } from "./contract.part5.generated.ts";
+import { Refusal, brand, record, refusal, newer, type T_ResourceName, decodeResourceName, type T_Id, decodeId, type T_FileName, decodeFileName, type T_Count, decodeCount, type T_Detail, decodeDetail, type T_UploadDigest, decodeUploadDigest, type T_CallFlag, decodeCallFlag, array, type T_DefaultField, decodeDefaultField, type T_DefaultText, decodeDefaultText } from "./contract.part5.generated.ts";
 
+
+export type T_ResourceNumber = string & { readonly [brand]: "Service.ResourceNumber" };
+
+export function isResourceNumber(raw: unknown): raw is T_ResourceNumber {
+  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 24;
+}
+export function makeResourceNumber(raw: unknown): T_ResourceNumber | Refusal {
+  return isResourceNumber(raw) ? raw : new Refusal("", "ResourceNumber", raw);
+}
+
+export function decodeResourceNumber(raw: unknown): T_ResourceNumber | Refusal {
+  return makeResourceNumber(raw);
+}
+
+export type T_ResourceFilter = string & { readonly [brand]: "Service.ResourceFilter" };
+
+export function isResourceFilter(raw: unknown): raw is T_ResourceFilter {
+  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 64;
+}
+export function makeResourceFilter(raw: unknown): T_ResourceFilter | Refusal {
+  return isResourceFilter(raw) ? raw : new Refusal("", "ResourceFilter", raw);
+}
+
+export function decodeResourceFilter(raw: unknown): T_ResourceFilter | Refusal {
+  return makeResourceFilter(raw);
+}
 
 export type T_ResourcePage = number & { readonly [brand]: "Service.ResourcePage" };
 
@@ -758,35 +784,4 @@ export function decodeFolderPlaces(raw: unknown): T_FolderPlaces | Refusal {
     values.push(value);
   }
   return values;
-}
-
-export type T_LibraryDraftId = string & { readonly [brand]: "Service.LibraryDraftId" };
-
-export function isLibraryDraftId(raw: unknown): raw is T_LibraryDraftId {
-  return typeof raw === "string" && raw.length > 0 && raw.length <= 128 && "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".includes(raw.charAt(0)) && Array.from(raw.slice(1)).every(c => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".includes(c));
-}
-export function makeLibraryDraftId(raw: unknown): T_LibraryDraftId | Refusal {
-  return isLibraryDraftId(raw) ? raw : new Refusal("", "LibraryDraftId", raw);
-}
-
-export function decodeLibraryDraftId(raw: unknown): T_LibraryDraftId | Refusal {
-  return makeLibraryDraftId(raw);
-}
-
-export type T_LiftedDraft = { readonly id: T_LibraryDraftId; readonly revision: T_Count; readonly metadata_revision: T_Count };
-
-export function decodeLiftedDraft(raw: unknown): T_LiftedDraft | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["id", "revision", "metadata_revision"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
-  const v_id = decodeLibraryDraftId(raw["id"]);
-  if (v_id instanceof Refusal) return v_id.at("id");
-  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
-  const v_revision = decodeCount(raw["revision"]);
-  if (v_revision instanceof Refusal) return v_revision.at("revision");
-  if (!Object.hasOwn(raw, "metadata_revision")) return new Refusal("metadata_revision", "required");
-  const v_metadata_revision = decodeCount(raw["metadata_revision"]);
-  if (v_metadata_revision instanceof Refusal) return v_metadata_revision.at("metadata_revision");
-  return { id: v_id, revision: v_revision, metadata_revision: v_metadata_revision };
 }

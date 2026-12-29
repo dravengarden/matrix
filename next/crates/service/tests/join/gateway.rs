@@ -83,6 +83,11 @@ async fn agent_list_does_not_admit_tasks() -> Result<()> {
     let (host, mut ws, g) = parent(root.path(), "list").await?;
     let answer = ask(&mut ws, &g, invoke("calls.start", task())).await?;
     assert_eq!(answer["state"], "error");
+    let present = invoke(
+        "docs.present",
+        json!({"source":{"kind":"workspace_file","path":"a.md"}}),
+    );
+    assert_eq!(ask(&mut ws, &g, present).await?["state"], "error");
     let list = ask(&mut ws, &g, invoke("calls.list", json!({}))).await?;
     assert_eq!(list["value"]["calls"], json!([]), "{list}");
     host.stop().await
@@ -107,6 +112,7 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
         "control.apply",
         "queue.submit",
         "review.start",
+        "docs.present",
         "calls.start_extra",
     ] {
         assert_eq!(
@@ -1217,4 +1223,129 @@ async fn preset_withdrawn_offer_and_agent() -> Result<()> {
         json!([])
     );
     host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn docs_present_uses_only_the_granted_checkout_and_one_durable_card() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["agent_calls"] = json!({"mode":"tasks"});
+    data["file_view"] = json!(["fixture"]);
+    data["message_pins"] = json!(true);
+    fs::write(&cfg, data.to_string())?;
+    let mut host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let id = request(&mut ws, "n-a").await?;
+    reply(&mut ws, id, "/worktrees/n-a", true).await?;
+    let g = grant(&mut ws).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    workers::ready(&mut ws, &start, "w").await?;
+    let help=ask(&mut ws,&g,json!({"kind":"agent_read","language":"js","code":r#"return await cowboy.api.help("docs");"#})).await?;
+    assert!(help["value"].as_str().unwrap().contains("workspace_file"));
+    let action = invoke(
+        "docs.present",
+        json!({"source":{"kind":"workspace_file","path":"notes/a.md"},"title":"Plan","summary":"Review","request_feedback":true}),
+    );
+    for path in ["/other", "../n-b/x", "a/../b", "a\\b"] {
+        let mut bad = action.clone();
+        bad["arguments"]["source"]["path"] = json!(path);
+        assert_eq!(ask(&mut ws, &g, bad).await?["state"], "error");
+    }
+    let mut other = action.clone();
+    other["arguments"]["session"] = json!("n-b");
+    assert_eq!(ask(&mut ws, &g, other).await?["state"], "error");
+    let present = |a: &Value| {
+        Message::Text(json!({"type":"event","event":{"event":"managed_call","request_id":"doc","grant":g,"action":a}}).to_string().into())
+    };
+    let payload = json!({"type":"file","root":"/worktrees/n-a","path":"notes/a.md","offset":0});
+    ws.send(present(&action)).await?;
+    let id = files::asked_for(&mut ws, payload.clone()).await?;
+    files::answer(
+        &mut ws,
+        &id,
+        false,
+        json!("a file named like a secret stays closed"),
+    )
+    .await?;
+    assert_eq!(control(&mut ws).await?["response"]["state"], "error");
+    let second = json!({"type":"file","root":"/worktrees/n-a","path":"notes/a.md","offset":2,"revision":"v1"});
+    for revision in ["changed", "v1"] {
+        ws.send(present(&action)).await?;
+        let id = files::asked_for(&mut ws, payload.clone()).await?;
+        files::answer(
+            &mut ws,
+            &id,
+            true,
+            json!({"size":6,"revision":"v1","text":"# ","next":2}),
+        )
+        .await?;
+        let id = files::asked_for(&mut ws, second.clone()).await?;
+        files::answer(
+            &mut ws,
+            &id,
+            true,
+            json!({"size":6,"revision":revision,"text":"Plan"}),
+        )
+        .await?;
+        if revision == "changed" {
+            assert_eq!(control(&mut ws).await?["response"]["state"], "error");
+        }
+    }
+    let done = control(&mut ws).await?["response"].clone();
+    assert_eq!(done["state"], "ok", "{done}");
+    let pin = &done["value"]["doc_id"];
+    assert!(pin.as_str().unwrap().starts_with("n-pin-"));
+    assert_eq!(ask(&mut ws, &g, action.clone()).await?, done);
+    let mut conflict = action.clone();
+    conflict["arguments"]["title"] = json!("Changed");
+    assert_eq!(ask(&mut ws, &g, conflict).await?["state"], "error");
+    let receipt = json!({"kind":"agent_invoke","action":"receipts.get","arguments":{"domain":"docs","operation":"op"}});
+    assert_eq!(ask(&mut ws, &g, receipt).await?["value"]["result"], done);
+    host.child.kill().await?;
+    let host = Process::start(&cfg).await?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (status, page) = host
+        .request("/v1/transcript", Some(r#"{"session":"n-a"}"#), &headers)
+        .await?;
+    assert_eq!(status, 200, "{page}");
+    let page: Value = serde_json::from_str(&page)?;
+    let cards: Vec<_> = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e.get("card"))
+        .collect();
+    assert_eq!(cards.len(), 1, "{page}");
+    assert_eq!(cards[0]["id"], *pin);
+    assert_eq!(cards[0]["session"], "n-a");
+    assert_eq!(cards[0]["presentation"]["path"], "notes/a.md");
+    let q = json!({"id":pin}).to_string();
+    let (status, detail) = host.request("/v1/pins/read", Some(&q), &headers).await?;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(serde_json::from_str::<Value>(&detail)?["text"], "# Plan");
+    assert_eq!(
+        host.request("/v1/pins/remove", Some(&q), &headers).await?.0,
+        200
+    );
+    assert_ne!(
+        host.request("/v1/pins/read", Some(&q), &headers).await?.0,
+        200
+    );
+    let (_, page) = host
+        .request("/v1/transcript", Some(r#"{"session":"n-a"}"#), &headers)
+        .await?;
+    let after: Value = serde_json::from_str(&page)?;
+    assert!(
+        after["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e.get("card").is_none())
+    );
+    assert!(!page.contains("notes/a.md"));
+    Ok(())
 }
