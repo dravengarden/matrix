@@ -532,31 +532,46 @@ impl<L: Ledger> Link<L> {
         ) {
             return Err(Error::Protocol);
         }
-        self.login_when(conn, command, |send| send())
+        self.login_when(conn, command, |i, command| {
+            i.send(machine_wire::MachineFrame::Command { command })
+        })
     }
 
-    /// The question for the limits of a Google account. `gate` is the last
-    /// look: it runs when everything else is right, and only its call of
-    /// `send` puts the command on the line.
+    /// The question for the limits of a Google account: one attempt, never
+    /// queued. `gate` is the last look, it runs when everything else is right.
+    /// It calls `send` at most once and returns its result, or none to refuse.
+    /// A failed line is closed only after `gate` let go of whatever it held.
     pub fn read_limits(
         &self,
         conn: Connection,
         request_id: String,
         profile: Box<machine_wire::NativeProfileReceipt>,
-        gate: impl FnOnce(&mut dyn FnMut() -> Result<(), Error>) -> Result<(), Error>,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<bool, Error>) -> Option<Result<bool, Error>>,
     ) -> Result<(), Error> {
         let command = machine_wire::MachineCommand::CollectNativeUsage {
             request_id,
             profile,
         };
-        self.login_when(conn, command, gate)
+        self.login_when(conn, command, |i, command| {
+            let text = wire::encode(&machine_wire::MachineFrame::Command { command })?;
+            let socket = i.socket.as_mut().ok_or(Error::Closed)?;
+            match gate(&mut || socket.attempt(&text)) {
+                None => Err(Error::Conflict),
+                Some(Ok(true)) => Ok(()),
+                Some(Ok(false)) => Err(Error::Busy),
+                Some(Err(error)) => {
+                    i.close()?;
+                    Err(error)
+                }
+            }
+        })
     }
 
     fn login_when(
         &self,
         conn: Connection,
         command: machine_wire::MachineCommand,
-        gate: impl FnOnce(&mut dyn FnMut() -> Result<(), Error>) -> Result<(), Error>,
+        send: impl FnOnce(&mut Inner<L>, machine_wire::MachineCommand) -> Result<(), Error>,
     ) -> Result<(), Error> {
         use machine_wire::MachineCommand::*;
         let allowed = match &command {
@@ -651,11 +666,7 @@ impl<L: Ledger> Link<L> {
             if i.phase != Phase::Online || i.pending.is_some() {
                 return Err(Error::Busy);
             }
-            let mut command = Some(command);
-            gate(&mut || {
-                let command = command.take().ok_or(Error::Conflict)?;
-                i.send(machine_wire::MachineFrame::Command { command })
-            })
+            send(i, command)
         })
     }
 }

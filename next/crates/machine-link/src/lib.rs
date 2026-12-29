@@ -38,6 +38,11 @@ pub trait Channel: account_authority::Stream + Send {
         false
     }
     fn control(&mut self, text: &str) -> Result<(), Error>;
+    /// Begins the frame now or not at all. False: no byte of it left, nothing
+    /// is kept for later.
+    fn attempt(&mut self, _text: &str) -> Result<bool, Error> {
+        Ok(false)
+    }
 }
 
 /// A nonblocking last look at the session admission. Held through the last byte.

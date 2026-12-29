@@ -587,7 +587,8 @@ impl<S: Store, C: Clock> Authority<S, C> {
 
     /// Runs `send` only while the account has no hold. A hold that arrives
     /// meanwhile counts after it, never between the look and the send. `send`
-    /// must not wait and must not ask this authority.
+    /// must not wait and must not ask this authority. It returns its failure:
+    /// whoever recovers the account needs the same lock.
     ///
     /// # Errors
     /// The account is not open.

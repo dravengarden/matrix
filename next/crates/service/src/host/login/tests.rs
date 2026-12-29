@@ -818,9 +818,45 @@ fn a_held_account_puts_no_question_for_limits_on_the_line() -> Result<()> {
             .release("scope", hold.id, ac::By::Person)
             .unwrap();
     }
+    // A line that takes nothing now gets nothing later, with or without a hold.
+    peer.stall_after(0);
+    assert!(!route.send_login(&link, conn, question()));
+    peer.resume();
+    assert_eq!(peer.sent().len(), before);
     assert!(route.send_login(&link, conn, question()));
     assert_eq!(peer.sent().len(), before + 1);
     Ok(())
+}
+
+// Closing the line recovers its accounts, which takes the lock of the look.
+#[test]
+fn a_failed_question_for_limits_does_not_block_recovery() {
+    use machine_link::Ledger as _;
+    let store = machine_fake::Store::default();
+    let (link, peer, conn) = line_of(&store, true, "first");
+    let link = std::sync::Arc::new(link);
+    let account = store.accounts("node").unwrap().remove(0);
+    peer.cut_next();
+    let (told, ended) = std::sync::mpsc::channel();
+    let (failing, accounts) = (link.clone(), store.authority());
+    std::thread::spawn(move || {
+        let profile = Box::new(google_profile("antigravity", "google-subscription"));
+        let result = failing.read_limits(conn, "read".into(), profile, |send| {
+            accounts.unheld(&account, send).unwrap()
+        });
+        told.send(result).unwrap();
+    });
+    let result = ended.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(
+        result.expect("recovery hangs"),
+        Err(machine_link::Error::Closed)
+    );
+    let (peer, conn) = join_line(&link, &store, true, "second");
+    let before = peer.sent().len();
+    let profile = Box::new(google_profile("antigravity", "google-subscription"));
+    link.read_limits(conn, "again".into(), profile, |send| Some(send()))
+        .unwrap();
+    assert_eq!(peer.sent().len(), before + 1);
 }
 
 #[test]
@@ -1310,21 +1346,40 @@ fn google_line(
     machine_fake::Machine,
     machine_link::Connection,
 ) {
-    let store = machine_fake::Store::default();
+    line_of(&machine_fake::Store::default(), google, "test")
+}
+fn line_of(
+    store: &machine_fake::Store,
+    google: bool,
+    id: &str,
+) -> (
+    machine_link::Link<machine_fake::Store>,
+    machine_fake::Machine,
+    machine_link::Connection,
+) {
     let link = store.link();
-    let peer = machine_fake::Machine::new(&store, None);
-    if google {
-        peer.allow_google();
-    }
     link.enroll(machine_wire::MachineEnrollRequest {
         token: "ticket".into(),
         public_key: "public".into(),
         encryption_public_key: "box".into(),
     })
     .unwrap();
+    let (peer, conn) = join_line(&link, store, google, id);
+    (link, peer, conn)
+}
+fn join_line(
+    link: &machine_link::Link<machine_fake::Store>,
+    store: &machine_fake::Store,
+    google: bool,
+    id: &str,
+) -> (machine_fake::Machine, machine_link::Connection) {
+    let peer = machine_fake::Machine::new(store, None);
+    if google {
+        peer.allow_google();
+    }
     let challenge = machine_link::Challenge {
-        id: "test".into(),
-        nonce: "test".into(),
+        id: id.into(),
+        nonce: id.into(),
         expires_at_ms: 100,
     };
     let conn = link.connect(peer.clone(), challenge, 0).unwrap();
@@ -1334,15 +1389,14 @@ fn google_line(
         "components":[],"plugins":[],"workspace_identities":[],"workspaces":[],
         "capacity":{"max_sessions":2,"draining":false},
         "min_runtime_protocol":1,"max_runtime_protocol":13,"host_build":"0.1.0",
-        "challenge_id":"test","challenge_signature":"fake-test","encryption_public_key":"box"
+        "challenge_id":id,"challenge_signature":format!("fake-{id}"),"encryption_public_key":"box"
     }});
     let inventory = json!({"type":"runtime","frame":{
         "type":"welcome","protocol":13,"controller_epoch":1,"workers":[]
     }});
-    peer.deliver(&link, conn, &hello.to_string(), 1).unwrap();
-    peer.deliver(&link, conn, &inventory.to_string(), 2)
-        .unwrap();
-    (link, peer, conn)
+    peer.deliver(link, conn, &hello.to_string(), 1).unwrap();
+    peer.deliver(link, conn, &inventory.to_string(), 2).unwrap();
+    (peer, conn)
 }
 fn delivery(google: bool) -> impl Fn(Out) -> Value {
     let (link, peer, conn) = google_line(google);
@@ -1352,7 +1406,7 @@ fn delivery(google: bool) -> impl Fn(Out) -> Value {
             Out::CollectNativeUsage {
                 request_id,
                 profile,
-            } => link.read_limits(conn, request_id, profile, |send| send()),
+            } => link.read_limits(conn, request_id, profile, |send| Some(send())),
             command => link.login(conn, command),
         }
         .unwrap();

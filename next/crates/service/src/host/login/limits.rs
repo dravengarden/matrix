@@ -78,8 +78,8 @@ impl Route {
             .map_or(true, |state| !state.holds.is_empty())
     }
     /// The last place before a login command leaves. The question for the
-    /// limits goes on the line only while nothing holds the account, and a
-    /// hold cannot come between that look and the line.
+    /// limits goes on the line at once or never, and only while nothing holds
+    /// the account: a hold cannot come between that look and the line.
     pub(in crate::host) fn send_login<L: machine_link::Ledger>(
         &self,
         link: &machine_link::Link<L>,
@@ -92,14 +92,10 @@ impl Route {
                 profile,
             } => link
                 .read_limits(conn, request_id, profile, |send| {
-                    if !self.guard.valid() {
-                        return Err(machine_link::Error::Conflict);
-                    }
-                    self.authority
-                        .unheld(&self.scope, send)
-                        .ok()
+                    self.guard
+                        .valid()
+                        .then(|| self.authority.unheld(&self.scope, send).ok().flatten())
                         .flatten()
-                        .unwrap_or(Err(machine_link::Error::Conflict))
                 })
                 .is_ok(),
             command => link.login(conn, command).is_ok(),
