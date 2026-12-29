@@ -14,15 +14,25 @@ export interface Confirmed {
 }
 interface Watched {
   readonly shelf: () => Shelf;
+  /** When this folder went to Trash. The page counts what is filed in it as there. */
+  readonly folder?: (id: string) => number | undefined;
   /** The changes that the page takes back at the moment. */
   readonly undoing: () => readonly string[];
 }
+export interface Draft {
+  readonly id: string;
+  readonly revision: unknown;
+  readonly deleted: boolean;
+  readonly at: unknown;
+  readonly parent: string | undefined;
+}
+export const draftState = (revision: unknown, at: unknown): string => JSON.stringify([revision ?? null, null, at ?? null]);
 /** What the page asks for follows its button at once. No change of the clock counts. */
 const FRESH_MS = 10_000;
 const NEVER = Number.NEGATIVE_INFINITY;
 
 export class Question {
-  readonly #drafts = new Map<string, string>();
+  readonly #drafts = new Map<string, Draft>();
   #watched: Watched = { shelf: () => new Map(), undoing: () => [] };
   #open: { readonly kind: Kind; readonly seen: Shelf } | undefined;
   #confirmed = NEVER;
@@ -32,16 +42,19 @@ export class Question {
   watch(watched: Watched): void {
     this.#watched = watched;
   }
-  /** Drafts as the page was given them. The Trash holds the deleted ones. */
-  drafts(list: readonly { readonly id: string; readonly state: string | undefined }[], all: boolean): void {
+  /** Drafts as the page was given them. */
+  drafts(list: readonly Draft[], all: boolean): void {
     if (all) this.#drafts.clear();
-    for (const { id, state } of list)
-      if (state === undefined) this.#drafts.delete(id);
-      else this.#drafts.set(id, state);
+    for (const draft of list) this.#drafts.set(draft.id, draft);
   }
   #now(): Shelf {
     const now = new Map(this.#watched.shelf());
-    for (const [id, state] of this.#drafts) now.set("draft:" + id, state);
+    for (const [id, { revision, deleted, at, parent }] of this.#drafts) {
+      const folder = parent === undefined ? undefined : this.#watched.folder?.(parent);
+      // The page deletes a draft that is only filed there by the time of its folder.
+      if (deleted || folder !== undefined) now.set("draft:" + id, draftState(revision, deleted ? at : folder));
+      if (folder !== undefined && parent !== undefined) now.set("filed:" + id, parent);
+    }
     return now;
   }
 
