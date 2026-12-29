@@ -1,5 +1,5 @@
 //! The caller supplies no raw model or effort. Only a preset chosen in the
-//! person's session settings may override the child worker's initial values.
+//! person's settings can override the allowed child defaults.
 use super::*;
 use crate::preferences::{SessionPolicy, SessionRules};
 use rusqlite::Transaction;
@@ -35,6 +35,26 @@ impl Preset {
         map.insert("model".into(), json!(model));
         map.insert(key.into(), json!(value));
     }
+}
+
+pub(super) fn apply(
+    preset: Option<Preset>,
+    enabled: bool,
+    provider: Option<ProviderKind>,
+    initial: &mut serde_json::Map<String, Value>,
+) -> Result<()> {
+    if let Some(preset) = preset {
+        ensure!(
+            enabled && provider == Some(preset.kind()),
+            "target worker unavailable"
+        );
+        preset.apply(initial);
+    } else if enabled && provider == Some(ProviderKind::Antigravity) {
+        // A personal Antigravity session can default to Claude. An agent
+        // without a model choice gets a Gemini model at its lowest effort.
+        Preset::NeonLow.apply(initial);
+    }
+    Ok(())
 }
 
 fn choice(r: Option<&SessionRules>, target: &str) -> Result<Option<Preset>> {
@@ -178,6 +198,30 @@ pub(super) fn validate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_call_never_inherits_the_personal_claude_default() -> Result<()> {
+        let mut initial = serde_json::Map::new();
+        models::complete(&mut initial);
+        let worker = Some(ProviderKind::Antigravity);
+        apply(None, true, worker, &mut initial)?;
+        assert_eq!(initial["model"], "gemini-4-neon");
+        assert_eq!(initial["thought_level"], "low");
+        apply(Some(Preset::HeliumLow), true, worker, &mut initial)?;
+        assert_eq!(initial["model"], "gemini-helium");
+        assert!(apply(Some(Preset::LunaLow), true, worker, &mut initial).is_err());
+        assert!(apply(Some(Preset::HeliumLow), false, worker, &mut initial).is_err());
+        assert!(
+            apply(
+                Some(Preset::HeliumLow),
+                true,
+                Some(ProviderKind::Claude),
+                &mut initial
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
     #[test]
     fn explicit_tasks_recheck_owner_and_session_choices_together() -> Result<()> {
         let mut db = rusqlite::Connection::open_in_memory()?;

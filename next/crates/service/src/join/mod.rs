@@ -793,20 +793,13 @@ impl Joined {
         };
         let mut initial = if let Request::Create(c) = request {
             let mut initial = self.creation_options(&caller, reg, c)?;
-            if let Some(preset) = call.as_ref().and_then(|r| r.preset) {
-                ensure!(
-                    self.session_options
-                        && self.provider_kinds.get(&reg.digest) == Some(&preset.kind()),
-                    "target worker unavailable"
-                );
-                preset.apply(&mut initial);
-            } else if call.is_some()
-                && self.session_options
-                && self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Antigravity)
-            {
-                // The personal Antigravity default can be a Claude model.
-                // An automatic call stays on Gemini.
-                call_presets::Preset::NeonLow.apply(&mut initial);
+            if let Some(call) = call.as_ref() {
+                call_presets::apply(
+                    call.preset,
+                    self.session_options,
+                    self.provider_kinds.get(&reg.digest).copied(),
+                    &mut initial,
+                )?;
             }
             initial
         } else {
