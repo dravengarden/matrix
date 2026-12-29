@@ -265,3 +265,35 @@ pub(super) use idle_recovery::frames;
 pub(super) use trash::{refused, soon};
 #[path = "delivery_recovery.rs"]
 mod delivery_recovery;
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn lost_start_is_visible_until_the_original_worker_returns() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path(), None, 1)?;
+    let mut host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    drop(ws);
+    let lost = wait_start(&host, "n-a", "unknown").await?;
+    host.child.kill().await?;
+    let host = Process::start(&cfg).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    let page = wait_start(&host, "n-a", "unknown").await?;
+    assert_eq!(page["summary"]["start"]["attempt_id"],lost["summary"]["start"]["attempt_id"]);
+    assert_eq!(page["items"][0]["text"], "hello");
+    assert_eq!(page["items"][0]["state"]["tag"], "held", "{page}");
+    assert_eq!(lost["items"][0]["state"]["tag"], "held");
+    let prompt = workers::ready(&mut ws, &start, "w").await?;
+    assert_eq!(prompt["content"][0]["text"],"hello");
+    drop(ws);
+    host.child.kill().await?;
+    let host = Process::start(&cfg).await?;
+    let mut w = snapshot(&start);
+    w["generation"] = start["session"]["generation"].clone();
+    let mut ws = workers::inventory(&host,&key,&enc,w).await?;
+    assert!(timeout(Duration::from_millis(1500), workers::next(&mut ws,"prompt")).await.is_err());
+    host.stop().await
+}
