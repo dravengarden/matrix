@@ -5,8 +5,10 @@ function machineLabel(id: string): string {
 }
 
 /** Never infer a target from a legacy Matrix path or a session title. */
-export function sessionMachinePresentation(session: SessionMeta) {
+export function sessionMachinePresentation(session: SessionMeta & { machine_name?: string }) {
   const runtime = session.machine_id?.trim() || "local";
+  // Only a label. Every decision below compares the Machine ID.
+  const name = session.machine_name?.trim() || runtime;
   const execution = sessionExecution(session);
   // The persisted route describes where the files belong even when its
   // executor is unavailable. Keep launch validation in sessionExecution;
@@ -26,14 +28,14 @@ export function sessionMachinePresentation(session: SessionMeta) {
     visible: remote || runtime !== "local",
     remote,
     unavailable,
-    label: remote ? `${machineLabel(runtime)} → ${machineLabel(target as string)}` : runtime,
+    label: remote ? `${machineLabel(name)} → ${machineLabel(target as string)}` : name,
     description: remote
-      ? `Remote · AI runtime: ${machineLabel(runtime)} · Files and commands: ${machineLabel(
+      ? `Remote · AI runtime: ${machineLabel(name)} · Files and commands: ${machineLabel(
           target as string,
         )}${unavailable ? " · Execution environment unavailable" : ""}`
       : execution.state === "unavailable"
-        ? `AI runtime: ${machineLabel(runtime)} · Execution environment unavailable`
-        : `Machine: ${machineLabel(runtime)}`,
+        ? `AI runtime: ${machineLabel(name)} · Execution environment unavailable`
+        : `Machine: ${machineLabel(name)}`,
   };
 }
 

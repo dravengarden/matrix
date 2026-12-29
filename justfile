@@ -1286,6 +1286,7 @@ test-support: shellfmt-test
 
 test-web:
     cd web && bun run test
+    bun test ./tests/parity/page.test.ts
 
 # The main workspace's Rust test selections, which share its build directory.
 test-rust:
