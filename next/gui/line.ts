@@ -435,7 +435,7 @@ export class Matrix {
   }
 
   loginOwner: () => unknown = () => undefined;
-  /** The ledger behind every answer of this line. */
+  /** The ledger of the page. An answer of another one never gets here. */
   origin?: () => string | undefined;
   #here(): string | undefined { return (this.origin ?? this.ledger)?.(); }
   /** A row read together with the holds. The page says when it shows them. */
@@ -1204,8 +1204,7 @@ export class Matrix {
           },
         } : {}),
         messages: [
-          { type: "snapshot", session_id: session, events, reached_start: reached,
-            ...(this.#here() ? { matrix_ledger: this.#here() } : {}) },
+          { type: "snapshot", session_id: session, events, reached_start: reached },
           ...(options === undefined
             ? []
             : [{ type: "config_options", session_id: session, options }]),
