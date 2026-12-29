@@ -11,7 +11,7 @@ function presets(provider:unknown){
     {id:"luna-6-low",name:"Luna 6 · Low",detail:"GPT-6-Luna · Low reasoning",is_default:false,values:{model:"gpt-6-luna",reasoning_effort:"low"}}];
   if(provider==="antigravity")return ["neon","helium"].flatMap(id=>["High","Low"].map(level=>({
     id:"gemini-"+id+"-"+level.toLowerCase(),name:(id==="neon"?"Gemini 4 Neon":"Gemini Helium")+" · "+level,
-    detail:level+" thinking",is_default:id==="neon" && level==="High",
+    detail:level+" thinking",is_default:id==="neon" && level==="Low",
     values:{model:id==="neon"?"gemini-4-neon":"gemini-helium",thought_level:level.toLowerCase()},
   })));
   return [];
@@ -45,12 +45,17 @@ function view(row:T_SessionPolicy, raw:unknown):Response {
   const memory=record(defaults["memory"])?defaults["memory"]:{};
   const overrideMemory=rule?.memory_tools!==undefined || rule?.memory_recall!==undefined ? {tools:rule.memory_tools,recall:rule.memory_recall} : undefined;
   const target=(agent:unknown)=>({agent,preset:agent==="codex"?rule?.codex_preset:agent==="antigravity"?rule?.antigravity_preset:undefined});
+  const inherited = new Map(calls["targets"].filter(record).map(t=>[t["agent"],t["preset"]]));
   let catalog=list["catalog"];
   if(raw["session_tiers"]===true && record(catalog) && array(catalog["call_targets"])){
-    catalog={...catalog,call_targets:catalog["call_targets"].filter(record).map(t=>({...t,presets:presets(t["agent"])}))};
+    catalog={...catalog,call_targets:catalog["call_targets"].filter(record).map(t=>({...t,presets:presets(t["agent"]).filter(p=>!inherited.get(t["agent"]) || p.id===inherited.get(t["agent"]))}))};
   }
   const targets=calls["targets"].filter(record).filter(t=>typeof t["agent"]==="string" &&
-    (rule?.targets===undefined || rule.targets.some(a=>a===t["agent"])) && (rule?.self_calls!==false || t["agent"]!==row.provider)).map(t=>target(t["agent"]));
+    (rule?.targets===undefined || rule.targets.some(a=>a===t["agent"])) && (rule?.self_calls!==false || t["agent"]!==row.provider)).flatMap(t=>{
+      const local=target(t["agent"]);
+      if(t["preset"] && local.preset && local.preset!==t["preset"]) return [];
+      return [local.preset ? local : t];
+    });
   const preferred=rule?.preferred ?? calls["default"];
   const effective={...calls,enabled:calls["enabled"]===true && rule?.enabled!==false,
     default:targets.some(t=>t["agent"]===preferred)?preferred:"auto", targets,

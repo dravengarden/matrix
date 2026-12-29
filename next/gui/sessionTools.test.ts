@@ -83,10 +83,25 @@ test("both call targets offer low effort and preserve the owner's exact choice",
   };
   const url = "https://fixture.invalid/tools";
   const {catalog} = await (await tools.answer(new Request(url), session, call)).json();
+  expect(catalog.call_targets[0].presets.find((p:{is_default:boolean})=>p.is_default).id).toBe("gemini-neon-low");
   for (const {agent,preset} of targets) {
     const option = catalog.call_targets.find((t:{agent:string})=>t.agent===agent).presets.find((p:{id:string})=>p.id===preset);
     expect(option?.values).toEqual(agent==="codex" ? {model:"gpt-6-luna",reasoning_effort:"low"} : {model:"gemini-helium",thought_level:"low"});
   }
   const result = await tools.answer(new Request(url,{method:"PUT",body:JSON.stringify({schema:1,calls:{targets}})}),session,call);
   expect((await result.json()).override.calls.targets).toEqual(targets);
+});
+
+test("the effective session choice inherits an owner pin and cannot advertise a conflicting model",async()=>{
+  const tools=new SessionTools();
+  const pinned="luna-6-low";
+  const call:Call=async path=>Response.json(path==="/v1/projects" ? {settings_agents:true,session_tiers:true,
+    agent_catalog:{open:2,enabled:true,policies:[{provider:"codex",revision:1,settings:{
+      enabled:true,targets:["codex"],preferred:"auto",concurrent:1,per_turn:4,codex_preset:pinned,
+    }}]}} : {session:"n-1",provider:"codex",base:1,revision:0});
+  const result=await tools.answer(new Request("https://fixture.invalid/tools"),"n-1",call);
+  expect(result.ok).toBe(true);
+  const view=await result.json();
+  expect(view.effective.calls.targets).toEqual([{agent:"codex",preset:pinned}]);
+  expect(view.catalog.call_targets[0].presets.map((p:{id:string})=>p.id)).toEqual([pinned]);
 });
