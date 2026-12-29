@@ -48,11 +48,13 @@ fn reading(root: &std::path::Path, port: u16) -> Result<(Reading, Stop)> {
     shelf.run(
         "UPDATE service_sessions SET registration=CAST(json_set(CAST(registration AS TEXT),
            '$.owner',json('{\"Agent\":\"n-1\"}')) AS BLOB) WHERE session<>'n-owned';
-         INSERT INTO message_pins VALUES('n-pin-1','n-secret',1,1,'{}');",
+         INSERT INTO message_pins SELECT 'n-pin-'||value,'n-secret',value,value,
+           json_object('id','n-pin-'||value,'session','n-secret','first',value,'last',value,
+             'digest',printf('%064d',0),'title','','created',0) FROM json_each('[1,2]');",
     )?;
     let db = shelf.db();
     let (stop, stopped) = watch::channel(false);
-    let client = Client::open(&settings, stopped)?.expect("a token");
+    let client = Client::open(&settings, stopped)?;
     let reading = Reading {
         settings,
         service: "svc-fixture".into(),
@@ -627,7 +629,7 @@ async fn wrong_requests_stay_here() -> Result<()> {
 }
 
 #[test]
-fn without_a_usable_token_there_is_no_client_and_no_error() -> Result<()> {
+fn without_a_usable_token_there_is_no_client() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir()?;
     let path = root.path().join("token");
@@ -636,8 +638,8 @@ fn without_a_usable_token_there_is_no_client_and_no_error() -> Result<()> {
         interface: None,
         token_file: path.clone(),
     };
-    let open = || Client::open(&settings, watch::channel(false).1).map(|c| c.is_some());
-    assert!(!open()?);
+    let open = || Client::open(&settings, watch::channel(false).1).is_ok();
+    assert!(!open());
     // The unit hands over this word when there is no file.
     for wrong in [
         "missing",
@@ -648,19 +650,19 @@ fn without_a_usable_token_there_is_no_client_and_no_error() -> Result<()> {
         &format!("{TOKEN} x"),
     ] {
         secret(&path, wrong)?;
-        assert!(!open()?, "{wrong}");
+        assert!(!open(), "{wrong}");
     }
     for right in [TOKEN.to_owned(), format!("{TOKEN}\n")] {
         secret(&path, &right)?;
-        assert!(open()?);
+        assert!(open());
     }
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o440))?;
-    assert!(open()?);
+    assert!(open());
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
-    assert!(!open()?);
+    assert!(!open());
     std::fs::remove_file(&path)?;
     std::fs::create_dir(&path)?;
-    assert!(!open()?);
+    assert!(!open());
     Ok(())
 }
 
@@ -672,7 +674,7 @@ fn only_a_plain_private_address_is_one() {
             interface: interface.map(Into::into),
             token_file: "/run/credentials/unit/token".into(),
         };
-        settings.validate().is_ok()
+        client::check(&settings).is_ok()
     };
     let net = Some("overlay0");
     assert!(check("http://translator.invalid:8799", net));
@@ -712,7 +714,7 @@ async fn a_name_that_leads_elsewhere_gets_no_connection() -> Result<()> {
     reading.settings.address = format!("http://localhost:{}", listener.local_addr()?.port());
     reading.settings.interface = Some("lo".into());
     let (_stop, stopped) = watch::channel(false);
-    reading.client = Client::open(&reading.settings, stopped)?.expect("a token");
+    reading.client = Client::open(&reading.settings, stopped)?;
     turn(&reading, "a", true)?;
     let (answer, visit) = tokio::join!(
         ask(&reading, "a", "POST", "", sent(TEXT)),
@@ -771,7 +773,7 @@ fn open_erases(reading: &Reading) -> Result<u64> {
 }
 
 #[tokio::test]
-async fn one_library_is_one_session_and_nothing_else_is_sent() -> Result<()> {
+async fn one_library_is_one_document_and_nothing_else_is_sent() -> Result<()> {
     let lab = lab(|_| opened(json!({}))).await?;
     lab.turn("a", true)?;
     let mut sent_as = Vec::new();
@@ -779,6 +781,7 @@ async fn one_library_is_one_session_and_nothing_else_is_sent() -> Result<()> {
         ("session:n-secret", "a.md"),
         ("session:n-secret", "b.md"),
         ("doc:n-pin-1", "a.md"),
+        ("doc:n-pin-2", "a.md"),
         ("session:n-other", "a.md"),
     ] {
         let mut document = sent(TEXT);
@@ -788,10 +791,15 @@ async fn one_library_is_one_session_and_nothing_else_is_sent() -> Result<()> {
         let body = lab.seen.lock().unwrap().pop().unwrap().body;
         sent_as.push((body["library"].clone(), body["path"].clone()));
     }
-    assert!(sent_as[0].0 == sent_as[1].0 && sent_as[0].0 == sent_as[2].0);
-    assert_ne!(sent_as[0].0, sent_as[3].0);
-    let paths: std::collections::HashSet<_> = sent_as.iter().map(|s| s.1.to_string()).collect();
-    assert_eq!(paths.len(), 4);
+    let libraries: std::collections::HashSet<_> = sent_as.iter().map(|s| s.0.to_string()).collect();
+    assert_eq!(libraries.len(), 5);
+    // Whatever path the page gives a pin, one erase finds it.
+    let mut document = sent(TEXT);
+    document["library"] = json!("doc:n-pin-1");
+    document["path"] = json!("b.md");
+    assert_eq!(lab.ask("a", "POST", "", document).await.status(), 200);
+    let body = lab.seen.lock().unwrap().pop().unwrap().body;
+    assert_eq!(body["library"], sent_as[2].0);
     for library in [
         "session:none",
         "doc:n-pin-9",
@@ -897,6 +905,104 @@ async fn an_erase_is_repeated_until_it_is_done_also_after_a_restart() -> Result<
     tokio::time::sleep(Duration::from_secs(7200)).await;
     assert_eq!(kept()?, 0);
     Ok(())
+}
+
+/// The page deletes a pinned document. Only that one is erased there, for every
+/// person who read it. The session, its files and its other pins stay.
+#[tokio::test]
+async fn a_deleted_pin_is_erased_there_and_nothing_beside_it() -> Result<()> {
+    let lab = lab(|seen| {
+        if seen.line.starts_with("DELETE ") {
+            status(204)
+        } else {
+            opened(json!({}))
+        }
+    })
+    .await?;
+    lab.turn("a", true)?;
+    lab.turn("b", true)?;
+    let mut wanted = Vec::new();
+    for (who, library) in [
+        ("a", "doc:n-pin-1"),
+        ("b", "doc:n-pin-1"),
+        ("a", "doc:n-pin-2"),
+        ("a", "session:n-secret"),
+        ("a", "session:n-other"),
+    ] {
+        let mut document = sent(TEXT);
+        document["library"] = json!(library);
+        assert_eq!(lab.ask(who, "POST", "", document).await.status(), 200);
+        let seen = lab.seen.lock().unwrap().pop().unwrap();
+        let name = seen.body["library"].as_str().unwrap().to_owned();
+        wanted.push((format!("DELETE /v1/documents?library={name}"), seen.owner));
+    }
+    let request = Request::post("/v1/pins/remove")
+        .header("content-type", "application/json")
+        .extension(Caller::Person {
+            subject: "a".into(),
+        })
+        .body(Body::from(json!({"id":"n-pin-1"}).to_string()))?;
+    let pins = lab._stop.1.service().pin_routes(true);
+    assert_eq!(pins.oneshot(request).await?.status(), 200);
+    assert_eq!(open_erases(&lab.reading)?, 2);
+    let mut late = sent(TEXT);
+    late["library"] = json!("doc:n-pin-1");
+    assert_eq!(lab.ask("a", "POST", "", late).await.status(), 422);
+
+    let asked = || -> std::collections::BTreeSet<_> {
+        let mut seen = lab.seen.lock().unwrap();
+        seen.drain(..).map(|s| (s.line, s.owner)).collect()
+    };
+    tokio::time::pause();
+    let (_stop, stopped) = watch::channel(false);
+    tokio::spawn(lab.reading.clone().erase_all(stopped));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(asked(), wanted[..2].iter().cloned().collect());
+    // The rest goes with the session, the other session stays.
+    delete(&lab.reading, "n-secret")?;
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(asked(), wanted[2..4].iter().cloned().collect());
+    Ok(())
+}
+
+#[test]
+fn a_fault_in_the_settings_is_named_without_its_content() {
+    let good = json!({"address":"http://127.0.0.1:9","token_file":"/t"});
+    assert!(Settings::read(&good).is_ok());
+    let said = |raw: &serde_json::Value| Settings::read(raw).err().unwrap().to_string();
+    for (field, value, why) in [
+        (
+            "address",
+            json!(null),
+            "settings_translation.address is missing",
+        ),
+        (
+            "address",
+            json!(["hush"]),
+            "settings_translation.address is no text",
+        ),
+        (
+            "address",
+            json!("http://hush"),
+            "invalid translator address",
+        ),
+        ("token_file", json!("hush"), "invalid translator token file"),
+        (
+            "interface",
+            json!(7),
+            "settings_translation.interface is no text",
+        ),
+        (
+            "hush",
+            json!(1),
+            "settings_translation has an unknown field",
+        ),
+    ] {
+        let mut bad = good.clone();
+        bad[field] = value;
+        assert_eq!(said(&bad), why);
+    }
+    assert_eq!(said(&json!("hush")), "settings_translation is no object");
 }
 
 /// As Torres 8a94bd3 answers: 204 also when nothing is there, the streams of the

@@ -19,7 +19,7 @@ pub use access::credential;
 #[cfg(any(test, feature = "claude-open"))]
 pub use access::protect;
 pub use config::Config;
-pub(crate) use translation::{forget_session, install_reader_schema};
+pub(crate) use translation::{forget_pin, forget_session, install_reader_schema};
 mod machine;
 mod page;
 mod proof;

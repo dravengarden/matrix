@@ -198,20 +198,29 @@ The other side needs an entry with `namesOwners`.
 
 Put the token alone in `/etc/matrix-next/torres-token` (root, 0600). To change
 it, replace the file by a rename and restart the service. Without a usable
-file the service runs, writes one journal line and offers no translation.
+file, or with a fault in these settings, the service runs, writes one journal
+line and offers no translation. So before a switch, let the new installation
+read the new configuration. This names such a fault too, but not one of the
+token file:
 
-A session deleted for good is erased there too, with
-`DELETE /v1/documents?library=` (Torres `8a94bd3` or later). The deletion here
-does not wait for it. The ledger notes in `reader_sent` which sessions sent
-text, by hashes once they are deleted. An erase goes out after a minute and is
+```sh
+"$installation/bin/service" --check-config service.json
+```
+
+A pinned document that is deleted, and every document of a session deleted for
+good, is erased there too, with `DELETE /v1/documents?library=` (Torres
+`8a94bd3` or later). Each document is a library of its own there. The deletion
+here does not wait for it. The ledger notes in `reader_sent` which documents of
+which session were sent, by hashes only once they are deleted. An erase goes out after a minute and is
 repeated until it answers 204. A copy of the translator's disk can still have
 the text, so each erase is sent again every day for a week, and at every start:
 **after restoring that disk, restart this service**. Erases need translation
 configured with the same address, so finish them before changing either
 (`SELECT count(*) FROM reader_sent WHERE session IS NULL AND erased IS NULL`).
 
-To switch it off, remove the setting and restart. A release from before this
-one refuses a ledger with notes in `reader_sent`.
+To switch it off, remove the setting and restart. Open erases then wait. A
+release from before this one refuses a ledger with notes in `reader_sent`, also
+with those of finished erases, which stay for a week.
 
 ## Encrypted off-site copies
 

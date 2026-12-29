@@ -183,7 +183,8 @@ pub struct Config {
     pub(super) review_routing: bool,
     #[serde(default)]
     pub(super) settings_integration: bool,
-    pub(super) settings_translation: Option<super::translation::Settings>,
+    /// Read apart: a fault in here only turns translation off.
+    pub(super) settings_translation: Option<serde_json::Value>,
     #[serde(default)]
     pub(super) settings_capacity: bool,
     #[serde(default)]
@@ -361,15 +362,21 @@ impl Config {
         }
     }
 
+    /// For the operator, before an installation: names also what a start would
+    /// only report and go on without.
+    pub fn check(path: &Path) -> Result<()> {
+        if let Some(raw) = &Self::read(path)?.settings_translation {
+            super::translation::Settings::read(raw)?;
+        }
+        Ok(())
+    }
+
     pub fn read(path: &Path) -> Result<Self> {
         let mut cfg: Self = serde_json::from_slice(&fs::read(path)?)
             .map_err(|_| anyhow::anyhow!("missing or invalid configuration field"))?;
         if let Some(bounds) = &cfg.link {
             let policy = super::link::table(bounds);
             ensure!(policy.min <= policy.max, "invalid link bounds");
-        }
-        if let Some(settings) = &cfg.settings_translation {
-            settings.validate()?;
         }
         ensure!(
             !cfg.pi_anthropic,

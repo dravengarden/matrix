@@ -6,12 +6,12 @@ mod answer;
 mod client;
 mod erase;
 mod settings;
-pub(crate) use erase::forget as forget_session;
+pub(crate) use erase::{forget as forget_session, forget_pin};
 pub(crate) use settings::install as install_reader_schema;
 #[cfg(test)]
 mod tests;
 use crate::{http::Caller, preferences::*};
-use anyhow::Result;
+use anyhow::{Result, anyhow, ensure};
 use axum::{
     Extension, Json, Router,
     body::{Body, Bytes},
@@ -36,8 +36,7 @@ const SOURCE_LIMIT: usize = 1024 * 1024;
 /// JSON escapes can double ordinary text.
 pub(super) const DOCUMENT_LIMIT: usize = 2 * SOURCE_LIMIT + 65536;
 
-#[derive(Clone, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone)]
 pub(super) struct Settings {
     address: String,
     /// The private network's interface. Only an address of this host has none.
@@ -45,8 +44,30 @@ pub(super) struct Settings {
     token_file: PathBuf,
 }
 impl Settings {
-    pub(super) fn validate(&self) -> Result<()> {
-        client::check(self)
+    /// A fault is named by its field, never by what somebody wrote there.
+    pub(super) fn read(raw: &serde_json::Value) -> Result<Self> {
+        const FIELDS: [&str; 3] = ["address", "interface", "token_file"];
+        let given = raw.as_object();
+        let given = given.ok_or_else(|| anyhow!("settings_translation is no object"))?;
+        ensure!(
+            given.keys().all(|name| FIELDS.contains(&name.as_str())),
+            "settings_translation has an unknown field"
+        );
+        let text = |name: &str| match given.get(name) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(anyhow!("settings_translation.{name} is no text")),
+        };
+        let needed = |name: &str| {
+            text(name)?.ok_or_else(|| anyhow!("settings_translation.{name} is missing"))
+        };
+        let settings = Self {
+            address: needed("address")?,
+            interface: text("interface")?,
+            token_file: needed("token_file")?.into(),
+        };
+        client::check(&settings)?;
+        Ok(settings)
     }
 }
 
@@ -71,24 +92,32 @@ struct Reading {
     on: Arc<Mutex<BTreeMap<String, bool>>>,
 }
 
-/// None when translation is off, also for want of a usable token.
+/// None when translation is off, also for want of usable settings or a token.
 pub(super) fn routes(
     cfg: &super::Config,
     db: Journal,
     stop: watch::Receiver<bool>,
 ) -> Result<Option<Router>> {
-    let Some(settings) = &cfg.settings_translation else {
+    let Some(raw) = &cfg.settings_translation else {
         return Ok(None);
     };
     if db.needs_review() {
         return Ok(None);
     }
-    let Some(client) = Client::open(settings, stop.clone())? else {
-        return Ok(None);
+    let opened = Settings::read(raw).and_then(|settings| {
+        let client = Client::open(&settings, stop.clone())?;
+        Ok((settings, client))
+    });
+    let (settings, client) = match opened {
+        Ok(opened) => opened,
+        Err(why) => {
+            eprintln!("translation is off: {why}");
+            return Ok(None);
+        }
     };
     db.write_with(settings::install)?;
     let reading = Reading {
-        settings: settings.clone(),
+        settings,
         service: cfg.service_id.clone(),
         db,
         client,
@@ -244,8 +273,7 @@ async fn document(
         if !matches!(q.mode.as_str(), "progressive" | "lazy") || reader(&q.focus.reader).is_err() {
             return Ok(Err(wrong));
         }
-        // A session's files and replies are one library, so one erase finds all.
-        let Some(library) = hide.library(&owner, &q.library)? else {
+        let Some(library) = hide.library(&owner, &q.library, &q.path)? else {
             return Ok(Err(wrong));
         };
         let path = json!([q.library, q.path]).to_string();

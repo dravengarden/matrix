@@ -68,6 +68,18 @@ async fn a_missing_token_a_restart_and_a_silent_translator_leave_the_service_alo
         json!({"address":format!("http://127.0.0.1:{port}"),"token_file":token});
     fs::write(&cfg, settings.to_string())?;
 
+    // A fault in these settings costs translation and nothing else.
+    let good = settings["settings_translation"].clone();
+    for (field, wrong) in [("address", json!(null)), ("token_file", json!("relative"))] {
+        settings["settings_translation"][field] = wrong;
+        fs::write(&cfg, settings.to_string())?;
+        let host = begin(&cfg).await?;
+        assert!(!offered(&host).await?);
+        host.stop().await?;
+        settings["settings_translation"] = good.clone();
+    }
+    fs::write(&cfg, settings.to_string())?;
+
     // The unit hands over this word when there is no file.
     for missing in [None, Some("missing")] {
         if let Some(text) = missing {

@@ -184,16 +184,8 @@ pub(super) enum Work {
 }
 
 impl Client {
-    /// None without a usable token: translation is off and the service runs.
-    pub(super) fn open(cfg: &Settings, stop: watch::Receiver<bool>) -> Result<Option<Self>> {
-        check(cfg)?;
-        let token = match token(&cfg.token_file) {
-            Ok(token) => token,
-            Err(why) => {
-                eprintln!("translation is off: {why}");
-                return Ok(None);
-            }
-        };
+    pub(super) fn open(cfg: &Settings, stop: watch::Receiver<bool>) -> Result<Self> {
+        let token = token(&cfg.token_file).map_err(anyhow::Error::msg)?;
         let mut http = reqwest::Client::builder()
             .no_proxy()
             .http1_only()
@@ -207,7 +199,7 @@ impl Client {
         if let Some(name) = &cfg.interface {
             http = http.interface(name);
         }
-        Ok(Some(Self(Arc::new(Inner {
+        Ok(Self(Arc::new(Inner {
             http: http.build()?,
             address: cfg.address.clone(),
             token,
@@ -216,7 +208,7 @@ impl Client {
             small: Arc::new(Semaphore::new(SMALL)),
             health: Mutex::default(),
             stop,
-        }))))
+        })))
     }
 
     #[cfg(test)]

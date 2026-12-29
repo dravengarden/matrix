@@ -72,11 +72,22 @@ pkgs.testers.runNixOSTest {
     guest.succeed("systemctl restart matrix-next.service")
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
     assert guest.succeed(off).strip() == "1"
+    # A fault in its settings costs no more, and the check before a switch names it.
+    checked = "${installation}/bin/service --check-config /etc/matrix-next/service.json"
+    guest.succeed(checked)
+    guest.succeed("cp -p /etc/matrix-next/service.json /run/with.json")
+    guest.succeed("jq 'del(.settings_translation.address)' /run/with.json >/etc/matrix-next/service.json")
+    guest.fail(f"{checked} 2>/run/named")
+    guest.succeed("grep -F 'settings_translation.address is missing' /run/named")
+    guest.succeed("systemctl restart matrix-next.service")
+    guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
+    assert guest.succeed(off).strip() == "2"
+    guest.succeed("cp -p /run/with.json /etc/matrix-next/service.json")
     guest.succeed("umask 077; openssl rand -hex 32 >/etc/matrix-next/torres-token")
     guest.succeed("systemctl restart matrix-next.service")
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
     guest.succeed(f"cmp {given} /etc/matrix-next/torres-token")
-    assert guest.succeed(off).strip() == "1"
+    assert guest.succeed(off).strip() == "2"
     guest.fail("journalctl -b | grep -F -f /etc/matrix-next/torres-token")
     guest.succeed("cp -p /run/without.json /etc/matrix-next/service.json && systemctl restart matrix-next.service")
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")

@@ -1849,8 +1849,8 @@ pub(crate) mod tests {
         let shown = shelf.plan(&["a"])?;
         // Reading a translation is no change of the session.
         shelf.run(
-            "INSERT INTO reader_sent VALUES(1,'p','la','here','a',NULL),(2,'q','la','here','a',NULL),
-             (3,'p','lb','here','b',NULL)",
+            "INSERT INTO reader_sent VALUES(1,'p','la','here','a','pin',NULL),(2,'q','la','here','a',NULL,NULL),
+             (3,'p','lb','here','b',NULL,NULL)",
         )?;
         assert_eq!(shelf.erase_as("one", &shown)?.gone.len(), 1);
         assert_eq!(

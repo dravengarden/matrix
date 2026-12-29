@@ -1,10 +1,12 @@
-//! Which sessions' text went to the translator, and what is still to be erased
-//! there. A deleted session never waits for the translator: its commit only
-//! turns its rows here into open erases, which are repeated until they are done.
+//! Which documents went to the translator, and what is still to be erased there.
+//! It erases whole libraries, so each document is a library of its own. Deleting
+//! a pin or a session never waits for the translator: the commit only turns the
+//! rows here into open erases, which are repeated until they are done.
 use super::{Reading, blocking, digest};
 use crate::join::Joined;
 use anyhow::Result;
 use rusqlite::{OptionalExtension, Transaction};
+use serde_json::json;
 use std::{
     collections::HashMap,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -29,34 +31,67 @@ const WEEK_MS: u64 = 7 * 86_400_000;
 /// is the translator's address: another one cannot erase what this one has.
 pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS reader_sent(
   id INTEGER PRIMARY KEY,person TEXT NOT NULL,library TEXT NOT NULL,place TEXT NOT NULL,
-  session TEXT,erased INTEGER,UNIQUE(person,library,place)) STRICT;";
+  session TEXT,pin TEXT,erased INTEGER,UNIQUE(person,library,place)) STRICT;";
 
 fn has(tx: &Transaction<'_>, table: &str) -> Result<bool> {
     let sql = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)";
     Ok(tx.query_row(sql, [table], |r| r.get(0))?)
 }
 
-/// The session that a document of the page belongs to, if this person can read it.
-fn session(tx: &Transaction<'_>, subject: &str, library: &str) -> Result<Option<String>> {
-    let name: Option<String> = match library.split_once(':') {
-        Some(("session", name)) => Some(name.to_owned()),
-        Some(("doc", pin)) if has(tx, "message_pins")? => tx
+/// A document of the page: its session, and its pin or the file's path there.
+struct Document {
+    session: String,
+    pin: Option<String>,
+    path: Option<String>,
+}
+/// None unless a session has it and this person can read that.
+fn document(
+    tx: &Transaction<'_>,
+    subject: &str,
+    library: &str,
+    path: &str,
+) -> Result<Option<Document>> {
+    let (kind, name) = library.split_once(':').unwrap_or_default();
+    let session: Option<String> = match (kind, name) {
+        ("session", name) => Some(name.to_owned()),
+        ("doc", pin) if has(tx, "message_pins")? => tx
             .query_row("SELECT session FROM message_pins WHERE id=?", [pin], |r| {
                 r.get(0)
             })
             .optional()?,
         _ => None,
     };
-    let Some(name) = name else { return Ok(None) };
-    Ok(Joined::may_read(tx, subject, &name)?.then_some(name))
+    let Some(session) = session else {
+        return Ok(None);
+    };
+    if !Joined::may_read(tx, subject, &session)? {
+        return Ok(None);
+    }
+    // A pin is one document, whatever path the page gives it.
+    let (pin, path) = match kind {
+        "doc" => (Some(name.to_owned()), None),
+        _ => (None, Some(path.to_owned())),
+    };
+    Ok(Some(Document { session, pin, path }))
 }
 
 /// The deleted session's name goes. What was sent stays known until it is gone.
 pub(crate) fn forget(tx: &Transaction<'_>, session: &str) -> Result<()> {
     if has(tx, "reader_sent")? {
         tx.execute(
-            "UPDATE reader_sent SET session=NULL WHERE session=?",
+            "UPDATE reader_sent SET session=NULL,pin=NULL WHERE session=?",
             [session],
+        )?;
+    }
+    Ok(())
+}
+
+/// The same for one pinned document. Its session and the others stay.
+pub(crate) fn forget_pin(tx: &Transaction<'_>, pin: &str) -> Result<()> {
+    if has(tx, "reader_sent")? {
+        tx.execute(
+            "UPDATE reader_sent SET session=NULL,pin=NULL WHERE pin=?",
+            [pin],
         )?;
     }
     Ok(())
@@ -67,22 +102,28 @@ impl Reading {
         digest(&self.settings.address)
     }
 
-    /// The library of this session, noted before its first text leaves. None
+    /// The library of this document, noted before its first text leaves. None
     /// when no session has the document: nobody could ever erase it.
-    pub(super) fn library(&self, subject: &str, library: &str) -> Result<Option<String>> {
+    pub(super) fn library(
+        &self,
+        subject: &str,
+        library: &str,
+        path: &str,
+    ) -> Result<Option<String>> {
         let person = &self.hidden("person", subject);
         let place = self.place();
         let find = |tx: &Transaction<'_>| -> Result<_> {
-            let Some(session) = session(tx, subject, library)? else {
+            let Some(document) = document(tx, subject, library, path)? else {
                 return Ok(None);
             };
-            let hidden = self.hidden("session", &session);
+            let name = json!([document.session, document.pin, document.path]);
+            let hidden = self.hidden("document", &name.to_string());
             let known: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM reader_sent WHERE person=? AND library=? AND place=?)",
                 (person, &hidden, &place),
                 |r| r.get(0),
             )?;
-            Ok(Some((session, hidden, known)))
+            Ok(Some((document, hidden, known)))
         };
         match self.db.read_with(find)? {
             Some((_, hidden, true)) => return Ok(Some(hidden)),
@@ -90,13 +131,13 @@ impl Reading {
             Some(_) => {}
         }
         self.db.write_with(|tx| {
-            let Some((session, hidden, known)) = find(tx)? else {
+            let Some((document, hidden, known)) = find(tx)? else {
                 return Ok(None);
             };
             if !known {
                 tx.execute(
-                    "INSERT INTO reader_sent(person,library,place,session) VALUES(?,?,?,?)",
-                    (person, &hidden, &place, session),
+                    "INSERT INTO reader_sent(person,library,place,session,pin) VALUES(?,?,?,?,?)",
+                    (person, &hidden, &place, document.session, document.pin),
                 )?;
             }
             Ok(Some(hidden))
@@ -174,7 +215,7 @@ impl Reading {
             }
             if !done {
                 if pause.is_zero() {
-                    eprintln!("translation: a deleted session is not erased there yet");
+                    eprintln!("translation: a deleted text is not erased there yet");
                 }
                 known.entry(id).and_modify(|(_, failed)| *failed += 1);
                 return (pause * 2).clamp(PAUSE, LONGEST);
