@@ -167,13 +167,18 @@ mod tests {
                 super::super::requests(Router::new().fallback(|| async { "ok" }), uploads, |_| {
                     true
                 });
-            for path in [crate::PATH, "/v1/commands/retry"] {
-                for len in [70_000, crate::http::COMMAND_LIMIT + 1] {
+            // A receipt replay can have a large body even with uploads off.
+            for (path, limit) in [
+                (crate::PATH, crate::http::COMMAND_LIMIT),
+                ("/v1/commands/retry", crate::http::COMMAND_LIMIT),
+                ("/v1/ordinary", 65536),
+            ] {
+                for len in [70_000, limit, limit + 1] {
                     let request = Request::post(path)
                         .body(Body::from("x".repeat(len)))
                         .unwrap();
                     let status = app.clone().oneshot(request).await.unwrap().status();
-                    let allowed = uploads && len <= crate::http::COMMAND_LIMIT;
+                    let allowed = len <= limit;
                     assert_eq!(status, if allowed { 200 } else { 413 }, "{path} {len}");
                 }
             }
