@@ -1,7 +1,35 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, type T_Id, decodeId, type T_Flag, decodeFlag, type T_Count, decodeCount, type T_Reasons, decodeReasons, type T_Holds, decodeHolds, array, type T_AccountReading, decodeAccountReading, type T_Detail, decodeDetail, type T_CapacityRows, decodeCapacityRows, type T_MachineRows, decodeMachineRows } from "./contract.part1.generated.ts";
+import { Refusal, array, type T_MachineRow, decodeMachineRow, type T_Detail, decodeDetail, record, refusal, type T_Id, decodeId, type T_Flag, decodeFlag, type T_Count, decodeCount, type T_Holds, decodeHolds, type T_AccountReading, decodeAccountReading, type T_CapacityRows, decodeCapacityRows } from "./contract.part1.generated.ts";
 
+
+export type T_MachineRows = readonly T_MachineRow[];
+
+export function decodeMachineRows(raw: unknown): T_MachineRows | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 1024) return new Refusal("", "length <= 1024", raw.length);
+  const values = new Array<T_MachineRow>();
+  for (const item of raw) {
+    const value = decodeMachineRow(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_Reasons = readonly T_Detail[];
+
+export function decodeReasons(raw: unknown): T_Reasons | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 1024) return new Refusal("", "length <= 1024", raw.length);
+  const values = new Array<T_Detail>();
+  for (const item of raw) {
+    const value = decodeDetail(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
 
 export type T_ProviderRow = { readonly label: T_Id; readonly provider: T_Id; readonly primary: T_Flag; readonly signed_in: T_Flag; readonly generation: T_Count; readonly holds: T_Reasons; readonly release?: T_Holds; readonly pending: T_Flag; readonly can_login: T_Flag; readonly can_logout: T_Flag; readonly uncertain: T_Flag };
 

@@ -591,6 +591,165 @@ fn google_code_once_and_only_profile_completes() -> Result<()> {
     }
     Ok(())
 }
+// One press asks the Machine for the profile and then for its reader, once.
+#[test]
+fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (route, db) = provider_fixture(root.path(), "antigravity")?;
+    db.write_with(crate::join::quota::install)?;
+    let login = route.login().unwrap();
+    let frames = RefCell::new(Vec::new());
+    let send = |f: Out| {
+        frames.borrow_mut().push(serde_json::to_value(f).unwrap());
+        true
+    };
+    let yes = || Ok(true);
+    assert!(login.read_limits(&yes, &|_| panic!("not signed in")).is_err());
+    let mut proof = profile(&route);
+    proof["provider_id"] = json!("antigravity");
+    proof["method"] = json!("google-subscription");
+    op(&route, begin(), &|_| true)?;
+    assert!(login.read_limits(&yes, &|_| panic!("pending")).is_err());
+    event(
+        &route,
+        json!({"event":"native_profile_completed","profile":proof}),
+    )?;
+    assert_eq!(login.current(), Some(1));
+    let feed = |value: Value| {
+        let raw = json!({"type":"event","event":value}).to_string();
+        let MachineFrame::Event { event } = machine_wire::decode(&raw).unwrap() else {
+            panic!("no event")
+        };
+        login.receive(&route, &event, &raw, &send)
+    };
+    let last = || frames.borrow().last().cloned().unwrap();
+    let observed = |p: &Value| {
+        feed(json!({"event":"native_profile_observed","request_id":last()["request_id"],"profile":p}))
+    };
+
+    // The minute belongs to a question that went out. Without it Google is not asked.
+    assert!(
+        login
+            .read_limits(&|| panic!("reserved without a Machine"), &|_| false)
+            .is_err()
+    );
+    assert!(login.read_limits(&|| Ok(false), &send)?.is_none());
+    observed(&proof)?;
+    assert_eq!(frames.borrow().len(), 1);
+
+    // Another subscription, generation or sign-in is never read.
+    for (field, value) in [
+        ("generation", json!(2)),
+        ("request_id", json!("second")),
+        (
+            "identity",
+            json!({"authority":"example","subject":"someone-else","tenant":null}),
+        ),
+    ] {
+        let mut answer = login.read_limits(&yes, &send)?.unwrap();
+        let mut wrong = proof.clone();
+        wrong[field] = value;
+        observed(&wrong)?;
+        assert_eq!(answer.try_recv()?.err(), Some("sign_in_changed"));
+        assert_eq!(last()["command"], "query_native_profile");
+    }
+
+    let mut answer = login.read_limits(&yes, &send)?.unwrap();
+    observed(&proof)?;
+    let count = frames.borrow().len();
+    let ask = last();
+    assert_eq!(ask["command"], "collect_native_usage");
+    assert_eq!(ask["profile"], proof);
+    let reply = json!({"event":"plugin_host_response","request_id":ask["request_id"],"accepted":true,
+        "started":true,"payload":{"status":"available","rate_limits":{"rateLimitsByLimitId":{
+            "0000-gemini-models":{"limitName":"Gemini models","primary":{"usedPercent":12.5,"resetsAt":1798550000,"windowDurationMins":300}},
+            "0001-gemini-models":{"limitName":"Gemini models","primary":{"usedPercent":0.0,"windowDurationMins":10080}}}}}});
+    let mut other = reply.clone();
+    other["request_id"] = json!("other");
+    feed(other)?;
+    assert!(answer.try_recv().is_err());
+    feed(reply.clone())?;
+    let quota = answer.try_recv()?.unwrap();
+    assert_eq!(
+        serde_json::to_value(&quota)?["limits"],
+        json!([
+            {"id":"0000-gemini-models","name":"Gemini models","used":12,"reset":1798550000,"minutes":300},
+            {"id":"0001-gemini-models","name":"Gemini models","used":0,"minutes":10080}
+        ])
+    );
+    feed(reply)?;
+    assert_eq!(frames.borrow().len(), count);
+    crate::join::quota::record_limits(&db, "scope", 1, &quota)?;
+    let kept = |g| db.read_with(|tx| crate::join::quota::latest(tx, "scope", g));
+    assert_eq!(kept(1)?.unwrap().limits.unwrap().len(), 2);
+    assert!(kept(2)?.is_none());
+
+    // A refusal shows a fixed word. The Machine's own text goes nowhere.
+    for (detail, word) in [
+        ("native_usage_throttled", "throttled"),
+        ("private text", "no_reading"),
+    ] {
+        let mut answer = login.read_limits(&yes, &send)?.unwrap();
+        observed(&proof)?;
+        feed(json!({"event":"plugin_host_response","request_id":last()["request_id"],
+            "accepted":false,"detail":detail}))?;
+        assert_eq!(answer.try_recv()?.err(), Some(word));
+    }
+    // A figure nobody understands leaves everything unknown.
+    let mut answer = login.read_limits(&yes, &send)?.unwrap();
+    observed(&proof)?;
+    feed(json!({"event":"plugin_host_response","request_id":last()["request_id"],"accepted":true,
+        "payload":{"status":"available","rate_limits":{"rateLimitsByLimitId":{"a":{"limitName":"A","primary":{"usedPercent":400}}}}}}))?;
+    assert_eq!(answer.try_recv()?.err(), Some("no_reading"));
+
+    // A lost line or a person who left ends it. The new line asks nothing.
+    let mut answer = login.read_limits(&yes, &send)?.unwrap();
+    let before = frames.borrow().len();
+    login.disconnected();
+    login.reconnect(&send)?;
+    observed(&proof)?;
+    assert!(answer.try_recv().is_err());
+    login.inventory(&[serde_json::from_value(json!({"plugin_id":"antigravity",
+        "plugin_version":route.account.as_ref().unwrap().provider_version,"plugin_kind":"agent_provider",
+        "generation_digest":route.account.as_ref().unwrap().provider_generation_digest,
+        "contract_fingerprint":"contract","state":"active","active_session_leases":0,
+        "replica_state":"absent","materialization_state":"not_installed"}))?]);
+    drop(login.read_limits(&yes, &send)?.unwrap());
+    observed(&proof)?;
+    assert_eq!(frames.borrow().len(), before + 1);
+    Ok(())
+}
+
+#[test]
+fn only_a_google_profile_reaches_the_reader_on_the_link() {
+    let profile = |provider: &str, method: &str| -> machine_wire::NativeProfileReceipt {
+        serde_json::from_value(json!({"provider_id":provider,"account_id":UUID,"generation":1,
+            "request_id":"first","provider_version":"1","generation_digest":"a","method":method,
+            "auth_contract_fingerprint":"native",
+            "identity":{"authority":"example","subject":"someone","tenant":null}}))
+        .unwrap()
+    };
+    // The second line has no proof of the network path to Google.
+    for (google, provider, method, sent) in [
+        (true, "antigravity", "google-subscription", true),
+        (false, "antigravity", "google-subscription", false),
+        (true, "claude-code", "claude-subscription", false),
+        (true, "codex", "chatgpt-subscription", false),
+    ] {
+        let deliver = delivery(google);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            deliver(Out::CollectNativeUsage {
+                request_id: "read".into(),
+                profile: Box::new(profile(provider, method)),
+            })
+        }));
+        assert_eq!(result.is_ok(), sent, "{provider}");
+        if let Ok(frame) = result {
+            assert_eq!(frame["command"], "collect_native_usage");
+        }
+    }
+}
+
 #[test]
 fn google_input_ends_with_the_line_or_challenge() -> Result<()> {
     for edge in ["expired", "cancel", "disconnect", "uncertain", "refused"] {
@@ -1022,9 +1181,15 @@ fn gateway_launch_pins_the_worker_cache_policy() -> Result<()> {
 // Observe the command after the Machine link has checked and encoded it.
 // A sender that only serializes the enum misses provider admission failures.
 fn login_delivery() -> impl Fn(Out) -> Value {
+    delivery(false)
+}
+fn delivery(google: bool) -> impl Fn(Out) -> Value {
     let store = machine_fake::Store::default();
     let link = store.link();
     let peer = machine_fake::Machine::new(&store, None);
+    if google {
+        peer.allow_google();
+    }
     link.enroll(machine_wire::MachineEnrollRequest {
         token: "ticket".into(),
         public_key: "public".into(),

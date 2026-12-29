@@ -368,6 +368,11 @@ mod tests {
         (Else, "/v1/settings/skills", "host/skills.rs"),
         (Else, "/v1/settings/translation", "host/translation.rs"),
         (Else, "/v1/settings/upgrades", "host/storage/fleet.rs"),
+        (
+            Else,
+            "/v1/settings/limits/{label}",
+            "host/storage/dashboard.rs",
+        ),
         (Else, "/v1/settings/usage", "host/storage/dashboard.rs"),
         (
             Else,

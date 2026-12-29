@@ -786,6 +786,83 @@ pub type Holds = Vec<AccountHold>;
 
 pub type Id = String;
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Limit {
+    pub id: Id,
+    pub name: Detail,
+    pub used: Percentage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<Count>,
+}
+impl<'de> serde::Deserialize<'de> for Limit {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            id: Id,
+            name: Detail,
+            used: Percentage,
+            #[serde(default, deserialize_with = "present")]
+            reset: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            minutes: Option<Count>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.id.len() > 128
+            || !wire.id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Limit.id: expected Id token up to 128, got {:?}",
+                wire.id
+            )));
+        }
+        if wire.name.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "Limit.name: expected length <= 512, got {:?}",
+                wire.name.chars().count()
+            )));
+        }
+        if !(0..=100).contains(&wire.used) {
+            return Err(serde::de::Error::custom(format!(
+                "Limit.used: expected 0..=100, got {:?}",
+                wire.used
+            )));
+        }
+        for value in wire.reset.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Limit.reset: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.minutes.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Limit.minutes: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            id: wire.id,
+            name: wire.name,
+            used: wire.used,
+            reset: wire.reset,
+            minutes: wire.minutes,
+        })
+    }
+}
+
+pub type Limits = Vec<Limit>;
+
 pub type LoginCode = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -1452,6 +1529,8 @@ pub struct Quota {
     pub short: Option<Meter>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub week: Option<Meter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Limits>,
 }
 impl<'de> serde::Deserialize<'de> for Quota {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1463,6 +1542,8 @@ impl<'de> serde::Deserialize<'de> for Quota {
             short: Option<Meter>,
             #[serde(default, deserialize_with = "present")]
             week: Option<Meter>,
+            #[serde(default, deserialize_with = "present")]
+            limits: Option<Limits>,
         }
         let wire: Wire = object(d)?;
         if !(0..=9007199254740991).contains(&wire.read_ms) {
@@ -1472,10 +1553,19 @@ impl<'de> serde::Deserialize<'de> for Quota {
             )));
         }
 
+        for value in wire.limits.as_slice() {
+            if value.len() > 64 {
+                return Err(serde::de::Error::custom(format!(
+                    "Quota.limits: expected length <= 64, got {:?}",
+                    value.len()
+                )));
+            }
+        }
         Ok(Self {
             read_ms: wire.read_ms,
             short: wire.short,
             week: wire.week,
+            limits: wire.limits,
         })
     }
 }

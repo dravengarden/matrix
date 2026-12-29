@@ -220,6 +220,24 @@ impl Machines {
             active.is_some_and(|id| peer.link.login(id, c).is_ok())
         })
     }
+    /// Ask the Machine of a Google account for its limits, once. `None` says
+    /// that the minute of this account is not over.
+    pub(super) fn read_limits(
+        &self,
+        route: &Route,
+        reserve: &dyn Fn() -> Result<bool>,
+    ) -> Result<Option<tokio::sync::oneshot::Receiver<super::storage::login::Answer>>> {
+        let peer = self.peers.get(&route.machine).context("unknown Machine")?;
+        let state = peer.presence.lock().unwrap();
+        let active = state
+            .active
+            .filter(|_| state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review())
+            .context("Machine offline")?;
+        route
+            .login()
+            .context("login unavailable")?
+            .read_limits(reserve, &|c| peer.link.login(active, c).is_ok())
+    }
     pub(super) fn inventory(&self, generation: bool) -> Vec<crate::account_contract::MachineRow> {
         self.peers
             .iter()

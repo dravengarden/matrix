@@ -556,6 +556,12 @@ impl<L: Ledger> Link<L> {
                     && !account_id.is_default()
                     && *generation > 0
             }
+            CollectNativeUsage { profile, .. } => {
+                profile.provider_id == "antigravity"
+                    && profile.method == "google-subscription"
+                    && !profile.account_id.is_default()
+                    && profile.generation > 0
+            }
             BeginLogin {
                 provider,
                 account_id,
@@ -597,6 +603,7 @@ impl<L: Ledger> Link<L> {
                 BeginNativeLogin { provider, .. } | QueryNativeProfile { provider, .. } => {
                     super::vendor(provider)
                 }
+                CollectNativeUsage { profile, .. } => super::vendor(&profile.provider_id),
                 SubmitLoginCode { .. } => Some(crate::Vendor::Google),
                 _ => None,
             };

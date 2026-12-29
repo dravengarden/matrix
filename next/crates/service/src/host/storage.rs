@@ -434,6 +434,7 @@ fn choices(
         list["settings_usage"] = json!(true);
         if cfg.settings_quota {
             list["settings_quota"] = json!(true);
+            list["settings_limits"] = json!(true);
         }
     }
     if cfg.message_document {

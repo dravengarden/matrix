@@ -1,5 +1,7 @@
 //! Only a verified profile can open the start gate. A missing answer to any
 //! write is recoverable by observation, never by another automatic begin.
+#[path = "login/limits.rs"]
+mod limits;
 #[path = "login/portable.rs"]
 mod portable;
 #[path = "login/records.rs"]
@@ -12,6 +14,7 @@ use machine_wire::{
     AuthState, MachineCommand as Out, MachineEvent as Event, MachineFrame, PluginInventory,
 };
 use provider_plugins::{Package, Policy, ProfileCheck};
+pub(in crate::host) use limits::Answer;
 pub(crate) use records::Binding;
 use records::{Records, Row};
 use sha2::{Digest, Sha256};
@@ -45,6 +48,7 @@ pub(in crate::host) struct Login {
     signer: Option<portable::SigningKey>,
     generation: AtomicU64,
     live: Mutex<Live>,
+    limits: Mutex<Option<limits::Reading>>,
 }
 fn nonce() -> Result<String> {
     let mut id = [0; 16];
@@ -115,6 +119,7 @@ impl Login {
             binding: b,
             generation,
             live: Mutex::default(),
+            limits: Mutex::default(),
         })
     }
     pub fn store<'a>(db: Journal, logins: impl Iterator<Item = &'a Self>) -> Journal {
@@ -140,7 +145,9 @@ impl Login {
         });
     }
     pub fn disconnected(&self) {
-        *self.live.lock().unwrap() = Live::default()
+        *self.live.lock().unwrap() = Live::default();
+        // A lost line ends the reading. It is never repeated on the next one.
+        *self.limits.lock().unwrap() = None;
     }
     fn native(&self, row: &Row) -> Result<provider_plugins::Native> {
         let mut expected = self.binding.clone();
@@ -415,7 +422,7 @@ impl Login {
         {
             return self.confirm_logout(request_id, observation);
         }
-        if !event.private_reply() {
+        if !event.private_reply() || self.limits_event(event, send) {
             return Ok(());
         }
         let mut live = self.live.lock().unwrap();
