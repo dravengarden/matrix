@@ -4,7 +4,7 @@ import { Service } from "./service.ts";
 
 const session = "n-1";
 const busy = "not accepted: session busy, retry with the same operation ID";
-type Race = "Pause" | "direct edit" | "Send & pause" | "other device" | "full Stop" | "in flight" | "reading";
+type Race = "Claude" | "Pause" | "direct edit" | "Send & pause" | "other device" | "full Stop" | "in flight" | "reading";
 
 async function race(stop: boolean, mode: Race) {
   let paused = !stop, stopped = stop, resumes = 0, stops = 0;
@@ -17,7 +17,7 @@ async function race(stop: boolean, mode: Race) {
   const line = new Matrix(new Service(async (_, init) => {
     const q = JSON.parse(String(init.body));
     const summary = { session, title: "t", created_ms: 1, changed_ms: 1, last: 3, activity: "idle",
-      approvals: 0, questions: 0, queued: prompts.length, start: { tag: "ready" }, provider: "codex" };
+      approvals: 0, questions: 0, queued: prompts.length, start: { tag: "ready" }, provider: mode==="Claude"?"claude-code":"codex" };
     const receipt = { session, operation: q.operation };
     if (q.tag === "list") return Response.json({ tag: "listing", sessions: [{ ...summary, paused: true }] });
     if (q.tag === "history") {
@@ -54,7 +54,9 @@ async function race(stop: boolean, mode: Race) {
   const press = (paused: boolean) => line.receive({ type: "set_paused", session_id: session, paused });
   const resume = press(false);
   await entered.promise;
-  if (mode === "other device") {
+  if (mode === "Claude") {
+    await resume;
+  } else if (mode === "other device") {
     paused = false;
     mark = "b".repeat(64);
     paused = true;
@@ -76,6 +78,6 @@ async function race(stop: boolean, mode: Race) {
 }
 
 for (const stop of [false, true]) {
-  for (const mode of ["Pause", "other device", "direct edit", "Send & pause", "reading", "in flight", "full Stop"] as const)
+  for (const mode of ["Claude", "Pause", "other device", "direct edit", "Send & pause", "reading", "in flight", "full Stop"] as const)
     test(`${stop ? "Stop" : "Pause"} hold, Resume interrupted by ${mode}`, () => race(stop, mode));
 }

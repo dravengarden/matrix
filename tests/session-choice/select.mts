@@ -578,7 +578,7 @@ const noteTime = (id: unknown): number | undefined =>
 
 const activityTimes: number[] = [];
 async function serve(path: string, body: string, reply: ServerResponse): Promise<void> {
-  if (offers.has("slowReceipt") && path.startsWith("/v1/")) reply.setHeader("matrix-ledger","a".repeat(24));
+  if ((offers.has("slowReceipt") || offers.has("claudeJournal")) && path.startsWith("/v1/")) reply.setHeader("matrix-ledger","a".repeat(24));
   if (offers.has("priorPause") && path.startsWith("/v1/")) reply.setHeader("matrix-ledger","c".repeat(24));
   const json = (value: unknown, status = 200): void => {
     const body = record(value) && status === 200 ? { ...value, ...later() } : value;
@@ -1066,6 +1066,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({ entries, truncated: false });
   }
   if (path.endsWith("/v1/commands")) {
+    if (offers.has("cutRetry") && asked["tag"] === "reevaluate") {
+      cuts.push(asked);
+      return void reply.destroy();
+    }
     if (dropped && asked["tag"] === "prompt") {
       cuts.push(asked);
       return void reply.destroy();
@@ -3455,6 +3459,33 @@ const cases: Readonly<
     assert.deepEqual(changes(), [{ tag: "release", id: "1", reason: "account_on_hold" }]);
   },
   // A send that the service holds back leaves by one press, never by itself.
+  async claudeJournal(context, url, phone) {
+    const page = await opened(context, url, phone, ["claudeJournal", "cutRetry"]);
+    const address = url + "?session=n-second";
+    unsent.set("n-second", "first");
+    commands = [];
+    cuts.length = 0;
+    await page.goto(address);
+    const bar = page.locator("[data-service-unsent]");
+    await bar.getByRole("button", { name: "Retry" }).click();
+    await until("cut before Retry admission", async () => cuts.length > 0);
+    // WebKit can hold the severed request until the 15 s delivery deadline.
+    await bar.getByText(/Retry unconfirmed/).waitFor({timeout:20000});
+    const second = await context.newPage();
+    offers.delete("cutRetry");
+    await Promise.all([page.reload(), second.goto(address)]);
+    const other = second.locator("[data-service-unsent]");
+    await Promise.all([bar.waitFor(), other.waitFor()]);
+    await pause(1000);
+    const retries = () => commands.filter(q=>q["tag"]==="reevaluate");
+    assert.equal(cuts.length, 1);
+    assert.deepEqual(retries(), []);
+    await other.getByRole("button", { name: "Retry" }).click();
+    await other.waitFor({state:"detached"});
+    assert.equal(retries().length, 1);
+    assert.equal(retries()[0]?.["input_id"], "unsent:first");
+    assert.notEqual(retries()[0]?.["operation"], cuts[0]?.["operation"]);
+  },
   async claudeRetry(context, url, phone) {
     const page = await opened(context, url, phone);
     unsent.set("n-second", "first");

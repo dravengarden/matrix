@@ -500,3 +500,21 @@ test("a long title names the limit before any Create", async () => {
   expect(await reply.text()).toMatch(/title.*160/i);
   expect(sent).toEqual([]);
 });
+
+test("receipt recovery cannot recreate Claude or use an unverified account",async()=>{
+  const ledger="a".repeat(24);
+  for(const [provider,actual] of [["claude-code","claude-code"],["codex","claude-code"],["codex",undefined],["antigravity","antigravity"]] as const){
+    const sent:string[]=[];
+    const session="n-one",operation="operation";
+    const request={tag:"create",session,operation,provider};
+    const saved={operation,session,account:"a",request,ledger,side:"new"};
+    const creation=new Creation({
+      ledger,read:()=>JSON.stringify(saved),write:()=>{},side:()=>"new",
+      old:async()=>{throw Error("old");},
+      projects:{projects:[],accounts:[{scope:"a",provider:actual,machine:"m"}]},
+      call:async(_,init)=>{sent.push(JSON.parse(String(init.body)).tag);throw Error("cut");}
+    });
+    await creation.handle(post("",true));
+    expect(sent).toEqual([provider==="antigravity"?"create":"lookup"]);
+  }
+});
