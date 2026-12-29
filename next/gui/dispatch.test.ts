@@ -1,5 +1,5 @@
 import {expect,test} from "bun:test";
-import {confirmedTakeBack, Delivery, restored, type Entry, type Decision} from "./dispatch.ts";
+import {BrowserJournal, confirmedTakeBack, Delivery, openWaiting, restored, type Entry, type Decision} from "./dispatch.ts";
 import {Memory,locks} from "./fixture/journal.ts";
 import type {Call} from "./service.ts";
 import {Service} from "./service.ts";
@@ -510,4 +510,33 @@ test("only a matched Take back close lets the page return the composer text",asy
   expect(await sending).toMatchObject({tag:"refused",takenBack:true});
   const lookalike=new Service(async()=>fail("not accepted: Taken back. It can never run."));
   expect(await lookalike.command(prompt)).not.toHaveProperty("takenBack");
+});
+
+test("a database that never opens is given up, and one that opens late is closed",async()=>{
+  const before=globalThis.indexedDB;
+  const asked:Record<string,unknown>[]=[];
+  let answer=(_:Record<string,unknown>):void=>undefined;
+  Object.defineProperty(globalThis,"indexedDB",{configurable:true,value:{open:()=>{
+    const request:Record<string,unknown>={}; asked.push(request); queueMicrotask(()=>answer(request)); return request;
+  }}});
+  try {
+    expect(await openWaiting(20).then(()=>"open",String)).toContain("does not answer");
+    let closed=0;
+    const late=asked[0]??{};
+    late["result"]={close:()=>{closed++;}};
+    (late["onsuccess"] as ()=>void)();
+    expect(closed).toBe(1);
+    // The first open fails, the second one brings the rows.
+    answer=request=>{
+      if(asked.length===2)return (request["onerror"] as ()=>void)();
+      const read={result:[]};
+      const tx:Record<string,unknown>={objectStore:()=>({index:()=>({getAll:()=>{queueMicrotask(()=>(tx["oncomplete"] as ()=>void)());return read;}})})};
+      request["result"]={transaction:()=>tx,close:()=>undefined};
+      (request["onsuccess"] as ()=>void)();
+    };
+    expect(await new BrowserJournal().pending("owner")).toEqual([]);
+    expect(asked.length).toBe(3);
+  } finally {
+    Object.defineProperty(globalThis,"indexedDB",{configurable:true,value:before});
+  }
 });

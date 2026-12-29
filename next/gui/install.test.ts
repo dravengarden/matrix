@@ -68,7 +68,7 @@ test("old line stays usable after sign-out, no automatic create or draft replay 
     Object.assign(globalThis, globals);
     Object.defineProperty(globalThis, "navigator", {
       configurable: true,
-      value: { locks: { request: (_key: string, run: () => Promise<Response>) => run() } },
+      value: { locks: { request: (_key: string, _wait: unknown, run: () => Promise<Response>) => run() } },
     });
     await import("./install.ts");
     await fetch("/api/sync/dataset");
