@@ -24,13 +24,22 @@ module.exports = async ({ N, U, u, p, c, m, e, oid, at, signedIn, make, step, ch
       if (m) {
         await u.btn(/^Options/i).click();
         const expand = u.btn(/^Expand queue and view/);
-        await expand.click();
-        const toggle = p.getByLabel("pause queue", { exact: true }).last();
+        await pause(900);
+        await expand.scrollIntoViewIfNeeded();
+        await expand.tap();
+        await u.btn(/^Collapse queue and view/).waitFor();
+        await pause(500);
+        const row = p.getByText("Pause queue", { exact: true }).filter({ visible: true }).last().locator("../..");
+        const toggle = row.locator("input[type=checkbox]");
         await toggle.waitFor();
         assert(await toggle.isChecked(), "queue shown paused");
-        await toggle.click();
+        await toggle.scrollIntoViewIfNeeded();
+        await toggle.tap();
       } else {
-        if (!await u.btn(/^Resume drain$/).isVisible()) await u.btn(/^Queue · /).click();
+        const queue = u.btn(/^Queue · automatic drain paused/);
+        await queue.waitFor();
+        if (await queue.getAttribute("aria-expanded") !== "true") await queue.click();
+        await until(async () => (await queue.getAttribute("aria-expanded")) === "true", "queue expanded");
         await u.btn(/^Resume drain$/).click();
       }
     };
