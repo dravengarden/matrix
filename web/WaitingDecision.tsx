@@ -40,6 +40,15 @@ function slowMessages() {
   return (window as Window & { matrixSlowMessages?: SlowMessage[] }).matrixSlowMessages;
 }
 
+// Keep the session list and task Stop reachable. Return the same notice
+// when the person closes the drawer or task inspector.
+const noticeStyle = {
+  "body:has([data-mobile-drawer-presented='true'], [data-background-tasks-inspector]) &": {
+    display: "none",
+  },
+  zIndex: (theme: import("@mui/material").Theme) => theme.zIndex.modal - 1,
+};
+
 export function WaitingDecision() {
   const item = useSyncExternalStore(listen, current);
   const slow = useSyncExternalStore(listen, slowMessages);
@@ -73,6 +82,7 @@ function WorkerWait({ id }: { id: string }) {
     <Snackbar
       open
       anchorOrigin={{ vertical: "top", horizontal: "center" }}
+      sx={noticeStyle}
       message={session.resource_wait}
       action={
         check ? undefined : (
@@ -105,6 +115,7 @@ function SlowDelivery({ item }: { item: SlowMessage }) {
       <Snackbar
         open
         anchorOrigin={{ vertical: "top", horizontal: "center" }}
+        sx={noticeStyle}
         message={title + " · " + message}
         action={
           <Button color="inherit" onClick={() => show(true)}>

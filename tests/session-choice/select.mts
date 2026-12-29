@@ -51,6 +51,7 @@ let slow: (() => number) | undefined;
 /** What this service offers. An older one offers nothing of it. */
 let offers = new Set<string>();
 const lostAttempt = "a".repeat(64);
+const queuedReason="End is queued. Your background work is still running. Let it finish or stop it yourself. If the worker stays stuck, ask the operator to check it. Do not resend the prompt.";
 let recovering: "lost" | "ended" | undefined;
 let installedExtension = false;
 /** Fields of a still newer service, which this page does not know. */
@@ -182,6 +183,8 @@ function summary(id: string): Json {
     } : recovering === "lost" ? {
       issue: { input_id: "worker:delivery:" + lostAttempt, state: "held", reason: "Prompt delivery unknown. Use Reload to end this worker." },
       worker: { state: "available", attempt_id: lostAttempt },
+    } : recovering === "ended" && offers.has("queuedEnd") ? {
+      issue:{input_id:"end:n-second:8",state:"held",reason:queuedReason},
     } : recovering === "ended" ? { again: "offered", worker: {state:"ended",attempt_id:lostAttempt} } : {}),
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
     last: id === failedStart?.id || copies.has(id) ? 3 * prompts.length : 1 + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
@@ -195,7 +198,7 @@ function summary(id: string): Json {
     ...(offers.has("calls") ? { calls: true } : {}),
     ...(called.has(id) ? { parent: "n-first", call: { id: "c-" + id, purpose: "task", state: called.get(id), notice: "none" } } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
-    activity: id === running ? "busy" : offers.has("preparing") ? "starting" : "idle",
+    activity: id==="n-second" && recovering==="ended" && offers.has("queuedEnd") ? "stopping" : id === running ? "busy" : offers.has("preparing") ? "starting" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id), trash_content: 1 + (contents.get(id) ?? 0) } : {}),
     ...(trashed.has(id) ? { trash_root: trashRoots.get(moves.get(id) ?? -1) } : {}),
     ...(trashed.has(id) && offers.has("empty_trash") ? { trash_waited_ms: Date.now() - (trashed.get(id) ?? 0) } : {}),
@@ -206,7 +209,7 @@ function summary(id: string): Json {
     queued: (id === running && offers.has("pending")) || (id === "n-second" && offers.has("manualPause")) ? 1 : 0,
     start: id === failedStart?.id ? failedStart.start : { tag: "ready" },
     ...(asleep.has(id) ? { worker: { attempt_id: "a", state: "ended" } } :
-      offers.has("activity") ? { worker: { attempt_id: "w", state: "available" } } : {}),
+      offers.has("activity") ? { worker: { attempt_id: offers.has("queuedEnd") ? lostAttempt : "w", state: offers.has("queuedEnd") && recovering==="ended" ? "ending" : "available" } } : {}),
     ...(muted.has(id) ? { muted: true } : {}),
     options: [{ id: "mode", name: "Mode", type: "select", currentValue: "agent-full-access", options: modes }],
     ...(offers.has("mode") ? { mode: chosenModes.get(id) ?? "agent-full-access" } : {}),
@@ -645,11 +648,13 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     activityTimes.push(Date.now());
     if (activityTimes.length < 3) return json({}, 503);
   }
+  if (offers.has("queuedEnd") && path === "/v1/activity/stop")
+    return json({},202);
   if (offers.has("activity") && path === "/v1/activity")
     return json({
       worker: "w", position: 2, truncated: false,
       rows: [{ kind: "terminal", title: "Worker build", status: "running",
-        slot: 0, changed: at, position: 2, fresh: true, stop: offers.has("retryTasks") }],
+        slot: 0, changed: at, position: 2, fresh: true, stop: offers.has("retryTasks") || offers.has("queuedEnd") }],
     });
   if (path === "/v1/projects") await projectsGate?.promise;
   if (path === "/v1/projects")
@@ -918,6 +923,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     commands.push(asked);
     if (offers.has("spaceShort") && asked["tag"]==="prompt")
       return json({error:"not accepted: storage is almost full"},507);
+    if (offers.has("closeOffline") && asked["tag"]==="close") return json({},503);
+    if (offers.has("twoTabs") && asked["tag"]==="lookup" && !offers.has("closeOffline"))
+      return json({tag:"error",field:"operation",rule:"operation closed",value:""},409);
     if (offers.has("slowReceipt") && asked["tag"]==="close")
       return json({tag:"closed",session:asked["session"],operation:asked["operation"]});
     if (offers.has("priorPause") && asked["tag"] === "pause" && asked["paused"])
@@ -2237,6 +2245,76 @@ const cases: Readonly<
       await page.getByRole("button",{name:"Reload session runtime",exact:true}).filter({visible:true}).last().click({timeout:5000});
       await page.getByRole("dialog").filter({hasText:"Reload this session?"}).last().waitFor({timeout:5000});
     } finally { recovering=undefined; }
+  },
+  async queuedEnd(context,url,phone) {
+    recovering="lost";
+    try {
+      const page=await openWorkSession(context,url,["queuedEnd","session_reload","activity"]);
+      await page.getByRole("button",{name:"Reload session runtime",exact:true}).filter({visible:true}).last().click({timeout:5000});
+      await page.getByRole("dialog").filter({hasText:"Reload this session?"}).last()
+        .getByRole("button",{name:/^Reload/}).click();
+      await until("End queued",()=>recovering==="ended");
+      await page.getByText(queuedReason,{exact:true}).filter({visible:true}).first().waitFor({timeout:5000});
+      assert.equal(await page.getByText("Thinking…").filter({visible:true}).count(),0);
+      if(phone) await page.locator("[data-mobile-session-activity]").filter({visible:true}).first().click({timeout:5000});
+      const panel=phone?page.getByRole("dialog"):page.locator("[data-background-line]");
+      await panel.getByText("Worker build").filter({visible:true}).first().click({timeout:8000});
+      await page.locator("[data-task-detail-stop]").filter({visible:true}).first().waitFor({timeout:5000});
+      await page.locator("[data-task-detail-stop]").filter({visible:true}).first().getByRole("button",{name:"Stop",exact:true})
+        .or(page.locator("button[data-task-detail-stop]")).filter({visible:true}).first().click({timeout:4000});
+      const confirm=page.locator("[data-subagent-stop-confirm]").filter({visible:true}).first();
+      await confirm.waitFor({timeout:4000});
+      assert(!requests.includes("/v1/activity/stop"));
+      await confirm.click();
+      await until("explicit task Stop",()=>requests.includes("/v1/activity/stop"),5000);
+      assert.equal(requests.filter(p=>p==="/v1/activity/stop").length,1);
+      assert.deepEqual(commands.map(c=>c["tag"]).filter(t=>["end_worker","resume","prompt","hibernate"].includes(String(t))),["end_worker"]);
+    } finally {recovering=undefined;}
+  },
+  async delayList(context,url,phone) {
+    const page=await openWorkSession(context,url,["slowReceipt","spaceShort"]);
+    await type(page,phone,"waiting here");
+    await send(page,phone,5000);
+    const notice=page.getByText(/Storage is full/).filter({visible:true}).first();
+    await notice.waitFor({timeout:15000});
+    for(const id of ["n-third","n-first","n-second"]){
+      if(phone) await page.getByRole("button",{name:"Open sessions",exact:true}).first().click({timeout:3000});
+      const row=page.getByText("Title "+id,{exact:true}).filter({visible:true}).first();
+      await row.click({timeout:3000});
+      await page.getByText(history(id)).filter({visible:true}).first().waitFor({timeout:5000});
+      await notice.waitFor({timeout:3000});
+    }
+    offers.delete("spaceShort");
+    await until("message accepted",()=>sessions.get("n-second")?.length===1,8000);
+  },
+  async takeBackTabs(context,url,phone) {
+    const a=await openWorkSession(context,url,["slowReceipt","spaceShort","closeOffline","twoTabs"]);
+    await type(a,phone,"withdraw before reload");
+    await send(a,phone,5000);
+    const check=a.getByRole("button",{name:/^Check message$/i});
+    await check.waitFor({timeout:15000});
+    const b=await context.newPage();
+    await b.goto(url+"?session=n-second");
+    await b.getByText(history("n-second")).filter({visible:true}).first().waitFor();
+    await until("another tab waiting on the entry",()=>b.evaluate(async()=>{
+      const {pending,held}=await navigator.locks.query();
+      return !!pending?.some(p=>held?.some(h=>h.name===p.name && h.clientId!==p.clientId));
+    }),8000);
+    await a.bringToFront();
+    await check.click({timeout:4000});
+    await a.getByRole("button",{name:/^Take back$/i}).click({timeout:4000});
+    const closes=()=>commands.filter(q=>q["tag"]==="close");
+    await until("offline close",()=>closes().length>0,8000);
+    const count=prompts().length;
+    await a.reload();
+    await b.bringToFront();
+    offers.delete("spaceShort");
+    offers.delete("closeOffline");
+    await until("takeover",()=>closes().length>1 || prompts().length>count,10000);
+    assert.equal(prompts().length,count);
+    assert(closes().every(c=>c["operation"]===prompts()[0]?.["operation"]));
+    assert.equal(sessions.get("n-second")?.length,0);
+    await b.getByText(/Taken back. It can never run/).filter({visible:true}).first().waitFor({timeout:5000});
   },
   async slowTakeBack(context,url,phone) {
     const page=await openWorkSession(context,url,["slowReceipt","spaceShort"]);

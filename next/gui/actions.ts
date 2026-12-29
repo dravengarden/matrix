@@ -240,6 +240,10 @@ function offered(option: Json, value: unknown): boolean {
   );
 }
 
+export function queuedEnd(summary: T_Summary): boolean {
+  return summary.issue?.input_id.startsWith("end:" + summary.session + ":") === true;
+}
+
 export function status(summary: T_Summary): string {
   switch (summary.start.tag) {
     case "refused":
@@ -250,7 +254,7 @@ export function status(summary: T_Summary): string {
     case "starting":
       return "starting";
     case "ready":
-      if (summary.activity === "busy" || summary.activity === "stopping") return "busy";
+      if (summary.activity === "busy" || (summary.activity === "stopping" && !queuedEnd(summary))) return "busy";
       if (summary.activity === "starting") return "starting";
       return summary.worker?.state === "ended" ? "exited" : "running";
   }

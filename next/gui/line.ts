@@ -8,7 +8,7 @@ import { branches } from "./branches.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
 import { deliveryAttempt, endDelivery, reload } from "./reload.ts";
-import { Actions, status, type Outcome } from "./actions.ts";
+import { Actions, queuedEnd, status, type Outcome } from "./actions.ts";
 import { answerCalls } from "./called.ts";
 import { Checkout } from "./checkout.ts";
 import { Commands, completionUpdate } from "./commands.ts";
@@ -472,7 +472,7 @@ export class Matrix {
         : approvals + questions === 0
           ? {}
           : { attention: { approvals, questions } }),
-      ...(summary.issue?.input_id?.startsWith("worker:check:") ? { next_delivery_check: true }
+      ...(queuedEnd(summary) || summary.issue?.input_id?.startsWith("worker:check:") ? { next_delivery_check: true }
         : (summary.again === "offered" || deliveryAttempt(summary)) && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
       ...(reasons.size === 0 ? {} : { resource_wait: [...reasons].join(deliveryAttempt(summary) ? " · " : "\n") }),
       ...(usage === undefined
@@ -767,7 +767,8 @@ export class Matrix {
   hasWorker(session: string): boolean {
     const row = this.#actions.row(session);
     const poll = this.#activity.get(session);
-    return row?.project !== undefined && row.start.tag === "ready" && row.worker?.state === "available" &&
+    return row?.project !== undefined && row.start.tag === "ready" &&
+      (row.worker?.state === "available" || (row.worker?.state === "ending" && queuedEnd(row))) &&
       !(poll?.attempt === row.worker.attempt_id && poll.until === Infinity);
   }
   reviewSessions(): readonly T_Summary[] {
@@ -1527,7 +1528,7 @@ export class Matrix {
   async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {
     const row = this.#actions.row(session);
     if (!row) return new Response(LATER, { status: 409 });
-    if (method === "POST" && row.issue?.input_id?.startsWith("worker:check:") && (!req || !new URL(req.url).search))
+    if (method === "POST" && row.issue && (queuedEnd(row) || row.issue.input_id.startsWith("worker:check:")) && (!req || !new URL(req.url).search))
       return new Response(row.issue.reason, { status: 409 });
     if (method === "POST" && !confirm && (!req || !new URL(req.url).search)) {
       if (row.trashed_ms !== undefined || row.holds?.length || row.again === "held" ||

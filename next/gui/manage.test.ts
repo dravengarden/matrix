@@ -569,3 +569,20 @@ test("a worker check explains the hold and offers no End or automatic recovery",
   expect(asked).toEqual([]);
   line.close();
 });
+
+test("a queued End leaves task controls available and does not claim a turn is running",async()=>{
+  const reason="End is queued. Your background work is still running.";
+  const {it,asked}=service([],()=>({...summary,activity:"stopping",worker:{state:"ending",attempt_id:"a"},
+    issue:{state:"held",input_id:"end:"+SESSION+":8",reason}}));
+  const messages:Json[]=[];
+  const line=new Matrix(it);
+  await line.connect(m=>messages.push(m),{session_reload:true});
+  await line.changed(SESSION);
+  const row=messages.findLast(m=>m["type"]==="session_updated")?.["session"];
+  expect(row).toMatchObject({resource_wait:reason,status:"running",next_delivery_check:true});
+  expect(row).not.toHaveProperty("resource_wait_action");
+  expect(line.hasWorker(SESSION)).toBe(true);
+  expect((await line.reload(SESSION,"POST",true)).status).toBe(409);
+  expect(asked).toEqual([]);
+  line.close();
+});

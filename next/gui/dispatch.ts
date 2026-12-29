@@ -382,9 +382,13 @@ export class Delivery {
       const first = await this.#journal.first(lane);
       if (!first || first.id === until) return;
       await this.#lock.request(first.id, async () => {
-        if ((await this.#journal.first(lane))?.id !== first.id) return;
-        const answer = await this.#run(first);
-        if (!answer.ok && !this.#changed && this.#active()) this.#tell("Check the session. A waiting change was refused.");
+        // Another tab can persist Take back without changing the entry ID.
+        const head = await this.#journal.first(lane);
+        if (head?.id !== first.id) return;
+        const answer = await this.#run(head);
+        if (!answer.ok && !this.#changed && this.#active() &&
+            (await answer.json().catch(() => undefined))?.rule !== takenBack)
+          this.#tell("Check the session. A waiting change was refused.");
       });
     }
   }
