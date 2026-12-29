@@ -510,9 +510,7 @@ async fn add(s: &Joined, seq: u64, update: Value) -> Result<()> {
 async fn clear(s: &Joined) -> Result<()> {
     let marker = json!({"sessionUpdate":"context_cleared","at":1});
     let marker = said(1, marker).replace("\"z\"", "\"cleared:c\"");
-    s.db.write_with(|tx| {
-        Ok(transcript::Stream::new("n-0", "cleared:c")?.receive(tx, marker)?)
-    })?;
+    s.db.write_with(|tx| Ok(transcript::Stream::new("n-0", "cleared:c")?.receive(tx, marker)?))?;
     s.follow("n-0", "cleared:c", 2).await?;
     Ok(())
 }
