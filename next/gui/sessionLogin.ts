@@ -57,6 +57,27 @@ async function send(call: Call, p: Placement, raw: unknown, snapshot = false): P
   return view.login;
 }
 
+// The signed-in project list already names each immutable binding. The
+// original page can display that identity while waiting for account controls.
+// This is only a first read. Never replace an existing controls snapshot.
+const started = new WeakSet<Json>();
+export function initialInventory(raw: unknown, dataset: Json): Response | undefined {
+  if (!record(raw) || raw["settings_providers"] !== true || started.has(dataset)) return undefined;
+  started.add(dataset);
+  const rows = placements(raw);
+  if (!rows.length || !array(raw["accounts"]) || rows.length !== raw["accounts"].length) return undefined;
+  return json({
+    dataset,
+    session_admission: "enabled",
+    registry: {
+      revision: 0,
+      defaults: {},
+      accounts: rows.map(p => ({ id: account(p), label: p.scope, provider_id: p.provider, enabled: true })),
+    },
+    account_controls: { loaded: false, accounts: [] },
+  });
+}
+
 export async function sessionLogin(req: Request, raw: unknown, dataset: Json, call: Call,
   storage: Pick<Storage, "getItem" | "setItem">): Promise<Response | undefined> {
   const url = new URL(req.url);

@@ -23,7 +23,7 @@ import { agentRequest } from "./agentCatalog.ts";
 import { resources } from "./resources.ts";
 import { dashboard, dashboardPath, snapshot } from "./dashboard.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
-import { sessionLogin } from "./sessionLogin.ts";
+import { initialInventory, sessionLogin } from "./sessionLogin.ts";
 import { handoff } from "./handoff.ts";
 import { linksOffered, linked } from "./linked.ts";
 import { tasks, taskMethod } from "./tasks.ts";
@@ -327,7 +327,24 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
         });
     }
   if (dashboardPath(path)) {
+    const principal = descriptor;
     if (choice === undefined) await readChoice(req.signal).catch(() => false);
+    if (descriptor !== principal || state !== "ready" || Date.now() >= expires) return no(away("new"));
+    if (path === "/api/provider-accounts" && req.method === "GET" && !migrating) {
+      const owner = descriptor;
+      const initial = initialInventory(choice, owner);
+      if (initial) {
+        // Ask the existing inventory reader for its normal full read.
+        // Its invalidation joins an in-flight load and runs once afterwards.
+        queueMicrotask(() => {
+          if (state === "ready" && descriptor === owner && Date.now() < expires)
+            globalThis.dispatchEvent(new CustomEvent("cowboy:preferences-changed", {
+              detail: { provider_accounts: 1 },
+            }));
+        });
+        return initial;
+      }
+    }
     const response = await dashboard(req, path, choice, descriptor, call).catch(() => no("Account status unavailable."));
     if (response) return response;
   }
