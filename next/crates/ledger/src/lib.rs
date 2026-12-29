@@ -3,6 +3,12 @@
 mod attached;
 mod attempts;
 mod backup;
+
+/// Minimum application support for the contents of a checked image.
+pub enum BackupReader {
+    Current,
+    NewerRelease,
+}
 mod database;
 mod erase;
 mod growth;

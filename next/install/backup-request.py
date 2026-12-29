@@ -15,12 +15,21 @@ def result(path):
         return None, None
 
 
+def recent(directory, cutoff):
+    for path in directory.glob("ledger-without-witness-*.checked2-*.sqlite"):
+        try:
+            if path.stat().st_mtime >= cutoff:
+                return True
+        except FileNotFoundError:
+            continue  # Pruned after the listing.
+    return False
+
+
 def request(directory, systemctl):
     note = directory / "backup-result"
     before, previous = result(note)
     cutoff = time.time() - 65 * 60
-    if previous == "ok" and any(p.stat().st_mtime >= cutoff for p in
-                                directory.glob("ledger-without-witness-*.checked2-*.sqlite")):
+    if previous == "ok" and recent(directory, cutoff):
         return
     subprocess.run([systemctl, "kill", "--kill-whom=main", "--signal=USR1",
                     "matrix-next.service"], check=True)

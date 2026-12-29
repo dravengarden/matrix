@@ -394,11 +394,21 @@ pub async fn serve(cfg: Config) -> Result<()> {
                         journal.backup_checked(
                             &path,
                             || during.copy_goes_on(),
-                            crate::join::restored::check,
+                            crate::join::restored::backup_reader,
                         )
                     };
                     match tokio::task::spawn_blocking(copy).await {
-                        Ok(Ok(_)) => "ok",
+                        Ok(Ok(path)) => {
+                            if path
+                                .file_name()
+                                .is_some_and(|n| n.to_string_lossy().contains(".needs-newer."))
+                            {
+                                eprintln!(
+                                    "This backup requires a newer Matrix release to restore."
+                                );
+                            }
+                            "ok"
+                        }
                         Ok(Err(e)) if e.to_string() == "backup stopped" => "low space",
                         _ => "could not publish a verified restorable copy",
                     }
@@ -494,13 +504,6 @@ async fn a_stuck_receiver_cannot_extend_the_drain() {
 
 fn write_backup_result(dir: &Path, result: &str) -> Result<()> {
     use std::io::Write;
-    // A subsequent space skip cannot clear a failed restore check.
-    let previous = std::fs::read_to_string(dir.join("backup-result")).unwrap_or_default();
-    let result = if result == "low space" && previous.starts_with("could not publish") {
-        previous.trim()
-    } else {
-        result
-    };
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     writeln!(file, "{result}")?;
     file.as_file().sync_all()?;
@@ -548,4 +551,16 @@ fn clear_push(journal: &Journal) -> bool {
             Ok(())
         })
         .is_ok()
+}
+
+#[test]
+fn backup_low_space_replaces_previous_failure_so_upload_can_make_room() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_backup_result(dir.path(), "could not publish a verified restorable copy")?;
+    write_backup_result(dir.path(), "low space")?;
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("backup-result"))?.trim(),
+        "low space"
+    );
+    Ok(())
 }

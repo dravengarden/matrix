@@ -1,6 +1,6 @@
 //! Online copies contain a single database. Always require review on restore.
-use crate::Journal;
 use crate::packed;
+use crate::{BackupReader, Journal};
 use anyhow::{Result, ensure};
 use rusqlite::{
     Connection, OpenFlags,
@@ -61,12 +61,12 @@ impl Journal {
         self.publish_copy(directory, go_on, true, None)
     }
 
-    /// Only the service can attest that the application knows every table.
+    /// Publish even when a newer service is needed to interpret some rows.
     pub fn backup_checked(
         &self,
         directory: &Path,
         go_on: impl FnMut() -> bool,
-        check: fn(&Connection) -> Result<()>,
+        check: fn(&Connection) -> Result<BackupReader>,
     ) -> Result<PathBuf> {
         self.publish_copy(directory, go_on, true, Some(check))
     }
@@ -76,7 +76,7 @@ impl Journal {
         directory: &Path,
         mut go_on: impl FnMut() -> bool,
         packed: bool,
-        check: Option<fn(&Connection) -> Result<()>>,
+        check: Option<fn(&Connection) -> Result<BackupReader>>,
     ) -> Result<PathBuf> {
         let directory = directory.canonicalize()?;
         let (copying, path) = {
@@ -122,7 +122,10 @@ impl Journal {
             file.close()?;
             let before = packed::digest(output.path())?;
             let expanded = packed::read_back(output.path(), &directory, expected, &mut go_on)?;
-            Self::check_backup(expanded.path(), check.unwrap_or(|_| Ok(())))?;
+            let reader = Self::check_image(
+                expanded.path(),
+                check.unwrap_or(|_| Ok(BackupReader::Current)),
+            )?;
             ensure!(
                 expected == packed::digest(expanded.path())?,
                 "expanded ledger changed during check"
@@ -136,7 +139,10 @@ impl Journal {
             }
             let proof = if check.is_some() {
                 use std::fmt::Write;
-                let mut name = String::from(".checked2-");
+                let mut name = String::from(match reader {
+                    BackupReader::Current => ".checked2-",
+                    BackupReader::NewerRelease => ".needs-newer.checked2-",
+                });
                 for byte in before {
                     write!(name, "{byte:02x}")?;
                 }

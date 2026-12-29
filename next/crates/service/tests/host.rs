@@ -763,7 +763,7 @@ async fn missing_registry_never_reopens_enrolment() -> Result<()> {
 }
 
 #[tokio::test]
-async fn failed_backup_protects_both_formats_and_reports_failure() -> Result<()> {
+async fn backup_after_return_preserves_empty_and_populated_unknown_tables() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = setup(root.path())?;
     ensure!(
@@ -796,34 +796,59 @@ async fn failed_backup_protects_both_formats_and_reports_failure() -> Result<()>
     let hash = format!("{:x}", Sha256::digest(fs::read(&packed)?));
     assert!(packed.to_string_lossy().contains(&hash));
 
-    // The ledger opens, but the service would refuse an unknown table at restore.
-    fs::remove_file(&result)?;
-    rusqlite::Connection::open(ledger.join("ledger.sqlite"))?
-        .execute_batch("CREATE TABLE service_new_queue(id)")?;
-    let host = Process::start(&cfg).await?;
-    timeout(Duration::from_secs(5), async {
-        while !result.exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
-    host.stop().await?;
-    assert!(fs::read_to_string(&result)?.contains("could not publish"));
+    // An empty newer table survives a return. Once populated it changes
+    // which reader is required, without stopping publication.
+    for sql in [
+        "CREATE TABLE service_new_queue(id)",
+        "INSERT INTO service_new_queue VALUES(23)",
+    ] {
+        fs::remove_file(&result)?;
+        rusqlite::Connection::open(ledger.join("ledger.sqlite"))?.execute_batch(sql)?;
+        let host = Process::start(&cfg).await?;
+        timeout(Duration::from_secs(5), async {
+            while !result.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        host.stop().await?;
+        assert_eq!(fs::read_to_string(&result)?.trim(), "ok");
+    }
+    let files: Vec<_> = fs::read_dir(&copies)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|v| v == "sqlite"))
+        .collect();
+    assert_eq!(files.len(), 4);
+    assert!(files.contains(&plain) && files.contains(&packed));
     assert_eq!(
-        fs::read_dir(&copies)?
-            .flatten()
-            .filter(|e| e.path().extension().is_some_and(|v| v == "sqlite"))
+        files
+            .iter()
+            .filter(|p| p.to_string_lossy().contains(".needs-newer."))
             .count(),
-        2
+        1
     );
-    for copy in [plain, packed] {
+    for copy in files {
         let fresh = tempfile::tempdir()?;
         let target = setup(fresh.path())?;
         let dir = fresh.path().join("ledger");
         use std::os::unix::fs::DirBuilderExt;
         fs::DirBuilder::new().mode(0o700).create(&dir)?;
-        fs::copy(copy, dir.join("ledger.sqlite"))?;
+        fs::copy(&copy, dir.join("ledger.sqlite"))?;
         let out = Command::new(BIN).arg("--restore").arg(target).output()?;
+        if copy.to_string_lossy().contains(".needs-newer.") {
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("newer Matrix release"));
+            let witness = fresh.path().join("witness");
+            assert!(!witness.exists());
+            let reader = Journal::restore_checked(&dir, &witness, |db| {
+                let id: i64 = db.query_row("SELECT id FROM service_new_queue", [], |r| r.get(0))?;
+                ensure!(id == 23);
+                Ok(())
+            })?;
+            assert!(reader.needs_review());
+            continue;
+        }
         ensure!(
             out.status.success(),
             "{}",

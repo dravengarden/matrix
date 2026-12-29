@@ -45,6 +45,20 @@ class Surplus(unittest.TestCase):
         self.assertEqual(self.left(rows), rows[:5])
 
 
+class ReaderMetadata(unittest.TestCase):
+    def test_newer_requirement_on_both_object_kinds(self):
+        with tempfile.TemporaryFile() as cipher, \
+                mock.patch.object(upload, "read_back", return_value=False), \
+                mock.patch.object(upload.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=b"200")) as put:
+            for daily in (False, True):
+                for newer in (False, True):
+                    upload.transfer(cipher, "https://example.invalid/key", "test", b"", "abc", 1,
+                                    daily=daily, newer=newer)
+                    args = put.call_args.args[0]
+                    self.assertEqual("x-amz-meta-matrix-restore: newer-release-required" in args, newer)
+                    self.assertIn("If-None-Match: *", args)
+
+
 class OnlyProvenCopiesGo(unittest.TestCase):
     """The real files and the real order of work. Only age and the network are fake."""
 
@@ -78,7 +92,11 @@ class OnlyProvenCopiesGo(unittest.TestCase):
             def kill(self):
                 self.returncode = -9
 
-        def transfer(_cipher, url, _region, _auth, _digest, _newest, daily=False):
+        self.marked = []
+
+        def transfer(_cipher, url, _region, _auth, _digest, _newest, daily=False, newer=False):
+            if newer:
+                self.marked.append(url)
             upload.check_timestamp(_newest)
             if any(f"-{path.name.split('-')[3]}-" in url for path in self.broken):
                 raise RuntimeError("conditional upload failed")
@@ -462,6 +480,58 @@ class OnlyProvenCopiesGo(unittest.TestCase):
         self.assertEqual(self.here(), {p.name for p in self.rows[:10]})
         self.assertIn("5 local copies were given up", said)
         self.assertIn("conditional upload failed", said)
+
+    def test_request_skips_disappeared_copy(self):
+        spec = importlib.util.spec_from_file_location("request", Path(__file__).with_name("backup-request.py"))
+        request = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(request)
+        (upload.BACKUPS / "backup-result").write_text("ok")
+        gone = upload.BACKUPS / "gone"
+        with mock.patch.object(Path, "glob", return_value=[gone, self.rows[0]]), \
+                mock.patch.object(request.subprocess, "run", side_effect=AssertionError):
+            request.request(upload.BACKUPS, "never")
+
+    def test_cleanup_abandoned_python_expansion(self):
+        old = upload.BACKUPS / ".tmpa_b9x"
+        old.touch()
+        os.utime(old, (1, 1))
+        self.assertEqual("", self.run_unit())
+        self.assertFalse(old.exists())
+
+    def test_held_old_copy_does_not_stop_reclaim_of_independent_surplus(self):
+        self.pressure(4)
+        real = upload.valid
+
+        def inspect(path):
+            if path == self.rows[3]:
+                raise OSError("storage unavailable")
+            return real(path)
+
+        with mock.patch.object(upload, "valid", inspect):
+            said = self.run_unit()
+        self.assertIn("cannot inspect", said)
+        self.assertIn("Given up " + self.rows[2].name, said)
+        self.assertTrue(all(self.rows[i].exists() for i in [0, 1, 3]))
+
+    def test_newer_reader_copies_upload_but_do_not_displace_current_pair(self):
+        import hashlib
+        raw = self.rows[0].read_bytes()
+        for row in self.rows:
+            row.unlink()
+        files = []
+        for number in range(1, 6):
+            path = self.packed(number, raw)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            label = ".needs-newer" if number > 3 else ""
+            files.append(path.rename(path.with_name(path.name.replace(".zst1", f"{label}.checked2-{digest}.zst1"))))
+        with mock.patch.object(upload, "SPACE", 1):
+            self.assertIn("too many local copies", self.run_unit())
+        self.assertEqual(self.here(), {p.name for p in files[1:]})
+        self.assertTrue(all(self.remote(p) for p in files[1:]))
+        self.assertEqual(len(self.marked), 3)  # two hourly, one daily
+        with mock.patch.object(upload, "KEEP", 3):
+            self.assertEqual("", self.run_unit())
+        self.assertEqual(self.here(), {p.name for p in files[1:]})
 
     def pressure(self, count=3):
         for path in self.rows[count:]:

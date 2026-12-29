@@ -292,16 +292,25 @@ of free space for running turns. The room estimate includes the raw snapshot,
 the container (raw size plus 2% and 8 MiB) and an overlapping encryption
 of a container that large (another 1% and 16 MiB on top of its size).
 It samples before starting, after each unfinished SQLite step and before
-each compression block. The uploader samples before encryption and before writing
+each compression and expansion block. The uploader samples before encryption and before writing
 each chunk. Concurrent writes or the last step can take free space below 1 GiB
 between checks. No disk space is reserved.
 
 After compression the writer releases the raw snapshot before expanding
 the finished container into a private file. Both stages use the same raw space
-allowance. On that expansion it applies the service table list, review block,
+allowance. The writer flushes each 1 MiB frame, asks the kernel to evict
+the synced pages and pauses for 12 ms before continuing. On that expansion it applies the service table list, review block,
 generation and full SQLite integrity check (including indexes) used by restore.
 It verifies both file digests again and publishes the container SHA-256 as
 `.checked2-<digest>.zst1` before the publication number.
+An unknown empty table is harmless on return and restore. Rows in an
+unknown table prevent both, but the writer still publishes the verified
+image with `.needs-newer` immediately before `.checked2-`. The journal
+reports the reader requirement and new uploads of that image carry
+`x-amz-meta-matrix-restore: newer-release-required`. Use a release that
+understands those rows. Keep the matching service and uploader together.
+Both pruning passes protect the two newest copies readable by this writer
+in addition to the usual protections. This can exceed the size targets.
 The uploader hashes each file against that proof before counting it. Keep
 the original names and the backup directory private. A digest is not a signature.
 
@@ -311,8 +320,8 @@ beside the copies for that check. Leave room for one original ledger there.
 A cached digest under `/var/cache/matrix-next-upload/checked2-*` avoids repeating
 the check. Losing that cache causes another check. Never construct a proof by hand.
 
-A failed writer check keeps older copies out of pruning until success. A space
-skip on its own still allows emergency retention. The journal names each
+A failed writer check protects older copies until the next attempt succeeds
+or reports low space. Low space lets the uploader make room again. The journal names each
 failed inspection as `Set apart`, including the newest copy. It counts toward
 neither retention nor transfer. Other transfers continue. Uncertain reads stay
 on disk. A damaged packed copy and its pending marker stay until free space
@@ -377,8 +386,8 @@ and 4 GiB. It gives priority to copies with their own remote proof. This emergen
 pass protects the two newest intact **numbered** copies by publication number.
 Legacy copies never count towards those two and can only go with their own
 remote proof and no pending daily transfer. Their presence alone does not stop
-emergency pruning of numbered copies. An inspection error stops emergency
-removal. Only a SQLite corruption or invalid database result proves damage.
+emergency pruning of numbered copies. An inspection error protects that file.
+Other, independently verified surplus can still make room.
 While space is short the service skips new copies. If even staging one
 encryption cannot fit, free space elsewhere.
 

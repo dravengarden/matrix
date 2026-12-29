@@ -1,12 +1,13 @@
 impl Ledger for Journal
 impl Store for Journal
 pub const ERASED: &str = "erased";
+pub enum BackupReader { Current, NewerRelease, }
 pub enum Cause { NotEvaluated, Failed, AnswerRefused, }
 pub enum Status { Waiting, Evaluated(Option<CommandAnswer>), Held(String), Possible(Attempt), Recorded(Attempt, Outcome), }
 pub fn accept(&self, actor: &str, input_id: &str, input: &Input) -> Result<bool>
 pub fn attempt(&self, key: &str) -> Result<Option<(String, Attempt, Option<Outcome>)>>
 pub fn backup(&self, directory: &Path) -> Result<PathBuf>
-pub fn backup_checked( &self, directory: &Path, go_on: impl FnMut() -> bool, check: fn(&Connection) -> Result<()>, ) -> Result<PathBuf>
+pub fn backup_checked( &self, directory: &Path, go_on: impl FnMut() -> bool, check: fn(&Connection) -> Result<BackupReader>, ) -> Result<PathBuf>
 pub fn backup_while(&self, directory: &Path, go_on: impl FnMut() -> bool) -> Result<PathBuf>
 pub fn backup_zstd_while( &self, directory: &Path, go_on: impl FnMut() -> bool, ) -> Result<PathBuf>
 pub fn blocked_message(&self) -> Option<&'static str>

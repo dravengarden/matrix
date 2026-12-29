@@ -376,7 +376,7 @@ fn incompressible_blocks_fit_and_interrupted_packing_publishes_nothing() -> anyh
             }
             true
         },
-        |_| Ok(()),
+        |_| Ok(crate::BackupReader::Current),
     );
     assert_eq!(stopped.unwrap_err().to_string(), "backup stopped");
     assert_eq!(samples, 2);
@@ -509,8 +509,8 @@ fn damage_at_compression_cannot_replace_checked_copies() -> anyhow::Result<()> {
     let out = tempdir()?;
     db.accept("reviewrecipient", "message", &input())?;
     let good = [
-        db.backup_checked(out.path(), || true, |_| Ok(()))?,
-        db.backup_checked(out.path(), || true, |_| Ok(()))?,
+        db.backup_checked(out.path(), || true, |_| Ok(crate::BackupReader::Current))?,
+        db.backup_checked(out.path(), || true, |_| Ok(crate::BackupReader::Current))?,
     ];
     let last = db.last_backup_ms()?;
     for _ in 0..2 {
@@ -535,7 +535,7 @@ fn damage_at_compression_cannot_replace_checked_copies() -> anyhow::Result<()> {
                 }
                 true
             },
-            |_| Ok(()),
+            |_| Ok(crate::BackupReader::Current),
         );
         assert!(flipped);
         assert_eq!(attempt.unwrap_err().to_string(), "damaged copy");
@@ -548,5 +548,19 @@ fn damage_at_compression_cannot_replace_checked_copies() -> anyhow::Result<()> {
         let witness = tempdir()?;
         assert!(Journal::restore(fresh.path(), &witness.path().join("stamp"))?.needs_review());
     }
+    Ok(())
+}
+
+#[test]
+fn packed_writer_and_expansion_yield_between_blocks() -> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let raw = dir.path().join("raw");
+    fs::write(&raw, vec![42; 6 << 20])?;
+    crate::packed::SYNCED.set(0);
+    let (packed, hash) = crate::packed::pack(&raw, dir.path(), &mut || true)?;
+    assert_eq!(crate::packed::SYNCED.get(), 6);
+    let expanded = crate::packed::read_back(packed.path(), dir.path(), hash, &mut || true)?;
+    assert_eq!(crate::packed::SYNCED.get(), 12);
+    assert_eq!(crate::packed::digest(expanded.path())?, hash);
     Ok(())
 }

@@ -101,6 +101,14 @@ pub(super) fn written() -> Result<std::collections::BTreeSet<String>> {
     Ok(written)
 }
 
+/// An unfamiliar structure left behind by a newer service matters only
+/// when there is state this reader would overlook.
+pub(super) fn unknown_has_rows(db: &Connection, name: &str) -> Result<bool> {
+    let quoted = name.replace('"', "\"\"");
+    let query = format!(r#"SELECT EXISTS(SELECT 1 FROM main."{quoted}")"#);
+    Ok(db.query_row(&query, [], |r| r.get(0))?)
+}
+
 /// List recognized tables on a stopped copy. Unknown empty structures can
 /// be left behind on return, but they must not count as recognized.
 pub fn schema(db: &Connection) -> Result<std::collections::BTreeSet<String>> {
@@ -124,10 +132,8 @@ fn schema_against(
         };
         let known = columns(expected)?;
         if known.is_empty() || !columns(db)?.is_subset(&known) {
-            let quoted = name.replace('"', "\"\"");
-            let query = format!(r#"SELECT EXISTS(SELECT 1 FROM "{quoted}")"#);
             ensure!(
-                !db.query_row(&query, [], |r| r.get::<_, bool>(0))?,
+                !unknown_has_rows(db, &name)?,
                 "unknown table or column in {name}"
             );
         } else {

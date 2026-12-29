@@ -1,6 +1,7 @@
 """Only completed ledger copies leave this directory, and only as ciphertext."""
 from contextlib import closing
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -16,8 +17,8 @@ from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
 
 BACKUPS = Path("/var/lib/matrix-next/backups")
-FINAL = re.compile(r"ledger-without-witness-([0-9]+)-\.tmp[A-Za-z0-9]+(?:(?:\.checked[12]-([0-9a-f]{64}))?\.zst1P[0-9]{20})?\.sqlite")
-TEMP = re.compile(r"\.tmp[A-Za-z0-9]*")
+FINAL = re.compile(r"ledger-without-witness-([0-9]+)-\.tmp[A-Za-z0-9]+(?:(?:(?:\.needs-newer)?\.checked[12]-([0-9a-f]{64}))?\.zst1P[0-9]{20})?\.sqlite")
+TEMP = re.compile(r"\.tmp[A-Za-z0-9_]*")
 KEEP = 48
 RECENT = 12
 ABANDONED = 7200 * 1_000_000_000
@@ -238,6 +239,13 @@ def writer_failure():
     return result not in ("ok", "low space")
 
 
+def current_pair(copies):
+    # An intact image requiring a newer reader can go off-site but must
+    # never displace the last two images this release could restore.
+    readable = (path for _, path, _ in copies if ".needs-newer." not in path.name)
+    return set(islice(readable, 2))
+
+
 def make_room(batch=None):
     """While the store does not answer, unsent copies pile up. Before they take the
     room of the next copy the oldest go, never the two newest good ones.
@@ -263,7 +271,7 @@ def make_room(batch=None):
                 remove(path, info)
     if not short() and not many():
         return []
-    good = copies[:2]
+    protected = current_pair(copies)
     state = Path(os.environ["STATE_DIRECTORY"])
 
     def sent(row):
@@ -276,7 +284,7 @@ def make_room(batch=None):
     surplus_rows = sorted(reversed(copies[2:]), key=lambda r: not sent(r))
     for row in list(reversed(damaged)) + surplus_rows:
         is_damaged = row in damaged
-        if is_damaged and (not short() or len(good) < 2):
+        if is_damaged and (not short() or len(protected) < 2):
             continue
         if not short() and not many():
             break
@@ -284,7 +292,9 @@ def make_room(batch=None):
         verified = sent(row)
         if not verified and not PUBLICATION.search(path.name):
             continue
-        if held and not verified and not (is_damaged and ".zst1P" in path.name):
+        if path in protected:
+            continue
+        if held and not verified and is_damaged and ".zst1P" not in path.name:
             continue
         if writer_failure() or not unchanged(info, path.lstat()):
             raise RuntimeError("backup failed or changed after inspection")
@@ -393,14 +403,15 @@ def read_back(common, auth, expected=None):
     return True
 
 
-def transfer(cipher, url, region, auth, digest, stamp, *, daily=False):
+def transfer(cipher, url, region, auth, digest, stamp, *, daily=False, newer=False):
     common = signed_request(url, region)
     if daily and read_back(common, auth):
         return
     cipher.seek(0)
     check_timestamp(stamp)
     fd = cipher.fileno()
-    put = subprocess.run(common + [
+    metadata = ["--header", "x-amz-meta-matrix-restore: newer-release-required"] if newer else []
+    put = subprocess.run(common + metadata + [
         "--header", "If-None-Match: *", "--header", "x-amz-content-sha256: " + digest,
         "--header", "x-amz-meta-sha256: " + digest,
         "--upload-file", f"/proc/self/fd/{fd}", "--output", "/dev/null",
@@ -444,6 +455,9 @@ def identity(info):
 
 def upload(stamp, path, info, *, newest, extra=False):
     recipients, bucket, prefix, daily, region, auth = settings()
+    newer = ".needs-newer." in path.name
+    if newer:
+        print(path.name, "requires a newer Matrix release to restore", flush=True)
     cache = os.environ["CACHE_DIRECTORY"]
 
     def space(size):
@@ -484,7 +498,7 @@ def upload(stamp, path, info, *, newest, extra=False):
         day = utc_day(stamp)
         daily_name = f"{daily}ledger-without-witness-{day}.sqlite.age"
         if stamp == newest or extra:
-            transfer(cipher, f"{bucket}/{name}", region, auth, digest, newest)
+            transfer(cipher, f"{bucket}/{name}", region, auth, digest, newest, newer=newer)
             print("Verified", name)
             proof(path).write_text(identity(info))
         if extra:
@@ -495,7 +509,7 @@ def upload(stamp, path, info, *, newest, extra=False):
             marker = Path(os.environ["STATE_DIRECTORY"]) / path.name
             marker.touch(exist_ok=True)
         check_timestamp(newest)
-        transfer(cipher, f"{bucket}/{daily_name}", region, auth, digest, newest, daily=True)
+        transfer(cipher, f"{bucket}/{daily_name}", region, auth, digest, newest, daily=True, newer=newer)
     print("Verified", daily_name)
 
 
@@ -554,7 +568,7 @@ def send(copies, partial, damaged, held):
         raise RuntimeError("backup changed during upload")
     cutoff = min(stamp * 1_000_000, time.time_ns() - ABANDONED)
     kept = 0
-    retire = {path for _, path, _ in surplus(copies)}
+    retire = {path for _, path, _ in surplus(copies)} - current_pair(copies)
     for old, path, info in copies[1:]:
         try:
             if not proven(path, info):

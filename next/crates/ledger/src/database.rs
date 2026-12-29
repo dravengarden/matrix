@@ -168,16 +168,20 @@ impl Journal {
 
     /// All prerequisites of restore that depend on the blocked image.
     pub fn check_backup(path: &Path, check: fn(&Connection) -> Result<()>) -> Result<()> {
+        Self::check_image(path, check)
+    }
+
+    pub(super) fn check_image<T>(path: &Path, check: fn(&Connection) -> Result<T>) -> Result<T> {
         let source = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
-        check(&source)?;
+        let reader = check(&source)?;
         ensure!(is_blocked(&source)?, "restore requires a blocked copy");
         generation(&source)?;
         let found: String = source.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
         ensure!(found == "ok", "damaged copy");
-        Ok(())
+        Ok(reader)
     }
 
     fn connect(path: &Path, witness: &Path, mode: Opening) -> Result<Self> {

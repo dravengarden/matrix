@@ -13,6 +13,17 @@ use tempfile::NamedTempFile;
 const FORMAT: &str = "Matrix zstd v1 (use a newer Matrix release to restore this backup)";
 const CHUNK: usize = 1 << 20;
 
+// Do not queue the entire image ahead of a live ledger commit on the
+// shared write-limited device. Only advise on private, already synced files.
+fn finish_block(file: &File) -> Result<()> {
+    file.sync_data()?;
+    #[cfg(test)]
+    SYNCED.set(SYNCED.get() + 1);
+    rustix::fs::fadvise(file, 0, None, rustix::fs::Advice::DontNeed)?;
+    std::thread::sleep(std::time::Duration::from_millis(12));
+    Ok(())
+}
+
 /// Level 1 with 1 MiB frames and SQLite overflow pages. Allow 2% for
 /// expansion and page overhead plus fixed slack. Enforced before publication.
 pub fn packed_bound(raw: u64) -> Option<u64> {
@@ -52,6 +63,9 @@ pub(super) fn pack(
         digest.update(&block[..n]);
         part += 1;
         insert.execute((part, encoder.compress(&block[..n])?))?;
+        // Flush SQLite's page cache as well as the kernel's dirty pages.
+        db.cache_flush()?;
+        finish_block(packed.as_file())?;
         remaining -= n as u64;
     }
     let expected: [u8; 32] = digest.finalize().into();
@@ -73,11 +87,7 @@ pub(super) fn digest(path: &Path) -> Result<[u8; 32]> {
     Ok(hash.finalize().into())
 }
 
-fn decode(
-    db: &Connection,
-    out: &mut dyn Write,
-    go_on: &mut dyn FnMut() -> bool,
-) -> Result<[u8; 32]> {
+fn decode(db: &Connection, out: &mut File, go_on: &mut dyn FnMut() -> bool) -> Result<[u8; 32]> {
     let check: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
     ensure!(check == "ok", "damaged backup");
     let mut stmt = db.prepare(&format!(
@@ -111,6 +121,7 @@ fn decode(
         digest.update(&bytes);
         ensure!(go_on(), "backup stopped");
         out.write_all(&bytes)?;
+        finish_block(out)?;
     }
     let actual: [u8; 32] = digest.finalize().into();
     ensure!(
@@ -167,3 +178,6 @@ fn expand(
     );
     Ok((file, actual))
 }
+
+#[cfg(test)]
+thread_local! { pub(crate) static SYNCED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }

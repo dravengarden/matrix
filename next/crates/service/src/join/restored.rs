@@ -1,7 +1,7 @@
 //! A copy of a lost service is closed as a whole before it works again. The
 //! service may have sent, answered or finished anything after the copy was
 //! made, so nothing here acts because the copy says that it waits. Every table
-//! is named in one of the two lists. One that is in neither refuses the copy.
+//! is named in one of the two lists. An unfamiliar table with rows requires a newer reader.
 use super::*;
 use rusqlite::{Connection, Transaction};
 
@@ -311,8 +311,7 @@ fn names() -> impl Iterator<Item = &'static str> {
         .chain(QUIET.iter().flat_map(|(_, names)| names.iter().copied()))
 }
 
-/// The tables of this copy, if each of them is named above.
-fn tables(db: &Connection) -> Result<Vec<String>> {
+fn inventory(db: &Connection) -> Result<(Vec<String>, Option<String>)> {
     let found = db
         .prepare(
             "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
@@ -320,9 +319,26 @@ fn tables(db: &Connection) -> Result<Vec<String>> {
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
     for name in &found {
-        ensure!(
-            names().any(|known| known == name),
-            "this version does not know what {name} may start in a restored copy"
+        if !names().any(|known| known == name) && super::return_check::unknown_has_rows(db, name)? {
+            let unknown = name.clone();
+            return Ok((found, Some(unknown)));
+        }
+    }
+    Ok((found, None))
+}
+
+pub(crate) fn backup_reader(db: &Connection) -> Result<ledger::BackupReader> {
+    Ok(match inventory(db)?.1 {
+        Some(_) => ledger::BackupReader::NewerRelease,
+        None => ledger::BackupReader::Current,
+    })
+}
+
+fn tables(db: &Connection) -> Result<Vec<String>> {
+    let (found, unknown) = inventory(db)?;
+    if let Some(name) = unknown {
+        anyhow::bail!(
+            "{name} contains unknown rows. Use a newer Matrix release to restore this backup."
         );
     }
     Ok(found)
