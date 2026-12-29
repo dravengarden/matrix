@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 import {
   advertiseCurrentTurn,
@@ -29,6 +30,8 @@ import {
   startupPhase,
   startupTrace,
   acquireStageOwner,
+  bridge,
+  projectHookSettings,
   sweepStaleNativeStages,
   sweepStaleRuntimeDirectories,
   taskWaitCommand,
@@ -67,6 +70,105 @@ test("with background work off, no tool can start a turn of its own", () => {
     assert.ok(listed(call(true), "--disallowedTools").includes(tool));
   }
   assert.ok(listed(call(true), "--tools").includes("Bash"));
+});
+
+// Each hook a project can write that would ask a model or wake Claude itself.
+const asking = [
+  { type: "prompt", prompt: "again?" },
+  { type: "agent", prompt: "look" },
+  { type: "command", command: "wake.sh", asyncRewake: true },
+  { type: "command", command: "wake.sh", args: ["x"], async: true, asyncRewake: true },
+  { type: "later", prompt: "unknown" },
+];
+
+test("with background work off, no project hook can ask a model by itself", () => {
+  const plain = { type: "command", command: "guard.sh" };
+  for (const event of ["SessionStart", "UserPromptSubmit", "Stop", "Notification", "PreToolUse"]) {
+    for (const hook of asking) {
+      const hooks = {
+        [event]: [{ hooks: [hook, plain] }, { hooks: [hook] }],
+        Other: [{ hooks: [hook] }],
+      };
+      assert.equal(projectHookSettings(hooks, false).notice, undefined);
+      assert.equal(projectHookSettings(hooks, false).settings.hooks[event][0].hooks.length, 2);
+      const result = projectHookSettings(hooks, true);
+      assert.deepEqual(result.settings.hooks, { [event]: [{ hooks: [plain] }] });
+      assert.deepEqual(
+        result.commands.map((entry) => entry.command),
+        ["guard.sh"],
+      );
+      assert.match(result.notice, new RegExp(event));
+      assert.match(result.notice, /Other/);
+      const refused = result.tool.PreToolUse?.filter((group) => group.dropped) ?? [];
+      assert.equal(refused.length, event === "PreToolUse" ? 2 : 0);
+    }
+  }
+  assert.equal(projectHookSettings({ Stop: [{ hooks: [plain] }] }, true).notice, undefined);
+});
+
+test("with background work off, the person sees which hooks were left out, once", async () => {
+  const child = { stdin: new PassThrough(), stdout: new PassThrough() };
+  const clientInput = new PassThrough();
+  const clientOutput = new PassThrough();
+  const lines = (stream) => {
+    const seen = [];
+    stream.on("data", (data) => {
+      for (const line of data.toString().split("\n")) if (line) seen.push(JSON.parse(line));
+    });
+    return seen;
+  };
+  const native = lines(child.stdin);
+  const client = lines(clientOutput);
+  const write = (stream, frame) => stream.write(JSON.stringify(frame) + "\n");
+  const until = async (find) => {
+    for (let round = 0; round < 500; round++) {
+      const found = find();
+      if (found) return found;
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    assert.fail("no frame");
+  };
+  const { notice } = projectHookSettings({ Stop: [{ hooks: [asking[0]] }] }, true);
+  const running = bridge(
+    child,
+    { state: { agents: {} } },
+    {
+      skills: { prefix: "t:", entries: [], omitted: [], bundled: [], unavailable: {} },
+      hookNotice: notice,
+    },
+    null,
+    {},
+    null,
+    () => true,
+    { start() {}, close() {} },
+    { clientInput, clientOutput },
+  );
+  running.catch(() => {});
+  write(clientInput, {
+    type: "control_request",
+    request_id: "init",
+    request: { subtype: "initialize" },
+  });
+  await until(() => native.length);
+  write(child.stdout, {
+    type: "control_response",
+    response: { subtype: "success", request_id: "init", response: {} },
+  });
+  await until(() => client.length);
+  assert.ok(!client.some((frame) => frame.type === "system"), "nothing before the first turn");
+  for (let turn = 1; turn < 3; turn++) {
+    write(child.stdout, { type: "system", subtype: "init", session_id: "s" });
+    write(child.stdout, { type: "result", turn });
+    await until(() => client.find((frame) => frame.turn === turn));
+  }
+  const shown = client.filter((frame) => frame.subtype === "informational");
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].content, notice);
+  assert.equal(shown[0].level, "warning");
+  assert.ok(!JSON.stringify(native).includes(notice), "the model never reads it");
+  child.stdout.end();
+  clientInput.end();
+  await running.catch(() => {});
 });
 
 test("bound launch preserves model and resume while replacing local execution surfaces", () => {

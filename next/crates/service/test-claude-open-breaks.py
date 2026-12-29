@@ -14,18 +14,76 @@ HOST = "crates/service/src/host/"
 OPEN = ["--features", "claude-open"]
 LAB = ["--test", "joined", "--", "--ignored", "person_send::"]
 LIB = ["--lib", "--", "host::storage"]
+UNITS = ["--lib", "--"]
+RELAY = "crates/service/src/execution/network.rs"
+RULES = "crates/account-authority/src/rules.rs"
+AUTHORITY = ["--test", "rules", "--"]
+RUNTIME = "../plugins/claude-code/runtime/"
 SETTINGS = ["--test", "host", "--", "moved_account_config"]
 BREAKS = [
     ("a send stays open for ever", JOIN + "person_send.rs",
      "sent.at.elapsed() < self.person_window\n                    && ", "", OPEN, LAB, "an_old_send_expires"),
     ("a start needs no fresh send", JOIN + "person_send.rs",
-     "        self.fresh(session, source)\n    }\n\n    /// One send", "        true\n    }\n\n    /// One send",
+     "let fresh = self.fresh(session, source);", "let fresh = self.fresh(session, source) || true;",
      OPEN, LAB, "a_restart_before_the_start_sends_nothing"),
     ("a send survives the lost line", JOIN + "wait.rs",
-     "        *self.runtime.lock().unwrap() = Runtime::default();",
+     "        let ended = std::mem::take(&mut *self.runtime.lock().unwrap());",
      "        let mut rt = self.runtime.lock().unwrap();\n        let person = std::mem::take(&mut rt.person);\n"
-     "        *rt = Runtime { person, ..Default::default() };\n        drop(rt);",
+     "        let ended = std::mem::take(&mut *rt);\n        rt.person = person;\n        drop(rt);",
      OPEN, LAB, "a_lost_line_ends_the_send"),
+    ("a send survives the lost line of the code Machine", JOIN + "person_send.rs",
+     "                    && sent.lines == lines\n", "", OPEN, LAB, "a_lost_line_of_either_machine"),
+    ("a waiting prompt survives the lost line", JOIN + "person_send.rs",
+     "                    && sent.lines == lines\n", "", OPEN, LAB, "a_lost_code_line_ends_a_waiting_prompt"),
+    ("a lost line does not count", RELAY,
+     "            self.changes.fetch_add(1, Ordering::SeqCst);\n            t.lines", "            t.lines",
+     OPEN, UNITS, "every_line_that_comes_or_goes_counts"),
+    ("a line that returns does not count", RELAY,
+     "        self.changes.fetch_add(1, Ordering::SeqCst);\n        t.lines.0.insert", "        t.lines.0.insert",
+     OPEN, UNITS, "every_line_that_comes_or_goes_counts"),
+    ("a send while a Machine is away", JOIN + "person_send.rs",
+     "is_none_or(|r| r.lines().1)", "is_none_or(|_| true)", OPEN, LAB, "nothing_is_taken_while"),
+    ("a send survives the sign-out", JOIN + "person_send.rs",
+     "std::mem::take(&mut service.runtime.lock().unwrap().person)",
+     "service.runtime.lock().unwrap().person.keys().map(|k| (k.clone(), ())).collect::<BTreeMap<_, _>>()",
+     OPEN, LAB, "a_sign_out_ends"),
+    ("a sign-out is not told", HOST + "access.rs",
+     "                    left();\n", "                    let _ = left;\n", OPEN, UNITS, "revoked_and_signed_out"),
+    ("all-browser sign-out leaves a send", HOST + "mod.rs",
+     "    service.person_left();\n    clear_push(journal)", "    let _ = service;\n    clear_push(journal)",
+     OPEN, UNITS, "browser_sign_out_all_clears"),
+    ("revocation can dispatch before the next poll", JOIN + "person_send.rs",
+     "if !self.browser_present(browser.as_ref())", "if false",
+     OPEN, UNITS, "browser_revocation_blocks"),
+    ("expiry without a stream leaves a send", JOIN + "person_send.rs",
+     "if !pending || !service.browser_present(Some(&browser))", "if !pending",
+     OPEN, UNITS, "browser_expiry_without"),
+    ("the receipt of the handover before counts", HOST + "login.rs",
+     ".filter(|row| row.open() || !over)", ".filter(|row| row.open() || over || true)", OPEN, LIB,
+     "a_moved_account_opens_only"),
+    ("a later sign-in after a way back is refused", HOST + "login.rs",
+     "ensure!(over || self.current()", "ensure!(self.current()", OPEN, LIB, "a_moved_account_opens_only"),
+    *((f"the returned sign-in: {name}", RULES, old, new, [], AUTHORITY, "a_returned_sign_in_counts")
+      for name, old, new in [
+          ("before the last step", "            && self.steps.last() == Some(&Step::Enabled)\n", ""),
+          ("of an older handover", "it.number == self.handover\n                    && it.machine == login.machine",
+           "it.machine == login.machine"),
+          ("of another Machine", "                    && it.machine == login.machine\n", ""),
+          ("of another generation", "                    && it.generation == login.generation\n            })\n", "            })\n"),
+          ("after a log out", "                state.imported = None;\n            }\n            Ok(Answer::Done)",
+           "            }\n            Ok(Answer::Done)"),
+          ("made unknown", "            && !self.all_anew\n", ""),
+          ("maybe lost", "            && login.generation > self.lost\n            && self.imported", "            && self.imported"),
+          ("never at all", "&& !state.returned(login)", ""),
+      ]),
+    ("a project hook asks a model", RUNTIME + "one-turn.mjs",
+     '!["command", "http", "mcp_tool"].includes(hook?.type) || ', "", None, "launch", "no project hook can ask"),
+    ("a project hook wakes Claude", RUNTIME + "one-turn.mjs",
+     " || hook.asyncRewake === true", "", None, "launch", "no project hook can ask"),
+    ("nobody sees the hooks left out", RUNTIME + "launch.mjs",
+     "content: firstNotice,", 'content: "",', None, "launch", "the person sees which hooks"),
+    ("a tool runs without its review", RUNTIME + "context-mod.js",
+     "group.dropped && hookMatches", "false && hookMatches", None, "context-mod", "a tool whose review"),
     ("an opened gate continues an old send", JOIN + "dispatch.rs",
      "                    self.forget_send(session);\n", "", OPEN, LAB, "an_opened_gate_starts_nothing"),
     ("prompts queue behind a turn", JOIN + "person_send.rs",
@@ -126,8 +184,18 @@ def main(copy):
         path = copy / file
         text = path.read_text()
         path.write_text(text.replace(old, new))
+        if features is None:
+            # A case of the package's runtime. Each file runs alone.
+            ran = subprocess.run(["node", "--import", "./tools/register-memory-client.mjs", "--test", "--test-reporter=tap",
+                                  "plugins/claude-code/runtime/" + args + ".test.mjs"], cwd=copy.parent, capture_output=True, text=True)
+            path.write_text(text)
+            failed = [line for line in ran.stdout.splitlines() if line.startswith("not ok") and test in line]
+            print("CAUGHT" if failed else "MISSED", name, flush=True)
+            bad += not failed
+            continue
+        crate = "account-authority" if args is AUTHORITY else "service"
         cut = args.index("--")
-        build = ["cargo", "test", "--locked", "-p", "service", *features, *args[:cut]]
+        build = ["cargo", "test", "--locked", "-p", crate, *features, *args[:cut]]
         built = subprocess.run([*build, "--no-run"], cwd=copy, capture_output=True, text=True)
         assert built.returncode == 0, (name, built.stderr[-3000:])
         ran = subprocess.run([*build, *args[cut:]], cwd=copy, capture_output=True, text=True)

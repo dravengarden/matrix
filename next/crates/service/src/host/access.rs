@@ -34,18 +34,51 @@ impl Access {
     }
 }
 
-pub(super) fn protect(auth: SignIn, api: Router) -> Router {
+/// `left` runs after each completed sign-out.
+pub(crate) fn protect(
+    auth: SignIn,
+    api: Router,
+    left: impl Fn() + Clone + Send + Sync + 'static,
+) -> Router {
+    let on_loss = left.clone();
+    let doors = auth
+        .routes()
+        .layer(middleware::from_fn(move |request: Request, next: Next| {
+            let left = (request.uri().path() == signin::SIGN_OUT).then(|| left.clone());
+            async move {
+                let response = next.run(request).await;
+                if let Some(left) = left
+                    && response.status().is_success()
+                {
+                    left();
+                }
+                response
+            }
+        }));
     let guard = auth.clone();
     let api = api.layer(middleware::from_fn(
         move |mut request: Request, next: Next| {
             let auth = guard.clone();
+            let on_loss = on_loss.clone();
             async move {
                 let method = request.method().clone();
                 let headers = request.headers().clone();
                 let identity = request.extensions().get::<Caller>().cloned();
+                let person = matches!(identity, Some(Caller::Person { .. }));
+                if person && request.uri().path() == crate::PATH {
+                    let check = auth
+                        .browser_check(&headers)
+                        .unwrap_or_else(|_| Arc::new(|| false));
+                    request.extensions_mut().insert(crate::http::Browser(check));
+                }
                 let access = Access(Arc::new(move || {
-                    auth.identify(&method, &headers)
-                        .is_ok_and(|who| Some(&caller(who)) == identity.as_ref())
+                    let valid = auth
+                        .identify(&method, &headers)
+                        .is_ok_and(|who| Some(&caller(who)) == identity.as_ref());
+                    if person && !valid {
+                        on_loss();
+                    }
+                    valid
                 }));
                 request.extensions_mut().insert(access.clone());
                 let mut response = next.run(request).await;
@@ -69,7 +102,7 @@ pub(super) fn protect(auth: SignIn, api: Router) -> Router {
             }
         },
     ));
-    auth.protect(api, caller).merge(auth.routes())
+    auth.protect(api, caller).merge(doors)
 }
 
 pub async fn credential(config: signin::Config, issue: bool, kind: &str, name: &str) -> Result<()> {
@@ -134,6 +167,8 @@ mod tests {
         })?;
         let db = ledger::Journal::create(&root.join("db"), &root.join("stamp"))?;
         let reads = crate::join::Joined::new(db, Arc::default(), "fixture".into());
+        let left = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = left.clone();
         let app = protect(
             auth.clone(),
             Router::new()
@@ -163,7 +198,11 @@ mod tests {
                         )
                     }),
                 ),
+            move || {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            },
         );
+        let ended = || left.load(std::sync::atomic::Ordering::SeqCst);
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let addr = listener.local_addr()?;
         let router = app.clone();
@@ -215,11 +254,17 @@ mod tests {
                 assert_eq!(response.status(), 200);
                 let mut lines = response.into_body().into_data_stream();
                 assert_eq!(lines.next().await.unwrap()?, "{}\n");
+                let foreign = HttpRequest::post(signin::SIGN_OUT)
+                    .header("cookie", cookie)
+                    .body(Body::empty())?;
+                assert!(!app.clone().oneshot(foreign).await?.status().is_success());
+                assert_eq!(ended(), 0);
                 let end = HttpRequest::post(signin::SIGN_OUT)
                     .header("cookie", cookie)
                     .header("origin", origin)
                     .body(Body::empty())?;
                 assert_eq!(app.clone().oneshot(end).await?.status(), 204);
+                assert_eq!(ended(), 1, "what waited is not sent for them");
                 assert!(
                     tokio::time::timeout(Duration::from_secs(3), lines.next())
                         .await?

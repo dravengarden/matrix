@@ -270,6 +270,17 @@ impl Records {
             self.select(tx, Some(id), false)?.context("missing request")
         })
     }
+    /// The completed adoption of a handover that was given back.
+    pub fn forget_returned(&self, id: &str, generation: u64) -> Result<()> {
+        self.db.write_with(|tx| {
+            tx.execute(
+                "DELETE FROM native_logins
+                 WHERE scope=? AND request=? AND generation=? AND state='completed'",
+                params![self.scope, self.key(id, true), generation],
+            )?;
+            Ok(())
+        })
+    }
     // An adoption only queried a profile. Its proposed generation and ID
     // were never issued by this service, so neither reserves a login slot.
     pub fn cancel_adoption(&self, row: &Row) -> Result<()> {

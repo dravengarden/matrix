@@ -272,6 +272,14 @@ pub fn apply(state: &mut State, policy: &Policy, now: &Now, op: &Op) -> Result<A
                 return Ok(Answer::NoMatch);
             };
             login.usable = false;
+            // What was imported named this sign-in. See `State::returned`.
+            if state
+                .imported
+                .as_ref()
+                .is_some_and(|it| it.machine == *machine)
+            {
+                state.imported = None;
+            }
             Ok(Answer::Done)
         }
         Op::Admission { granted } => {
@@ -1112,7 +1120,7 @@ fn logged_in(
         if login.generation == known.generation && known.usable {
             return Ok(Answer::Same);
         }
-        if login.generation <= known.generation {
+        if login.generation <= known.generation && !state.returned(login) {
             return Ok(Answer::Late);
         }
     }
@@ -1299,6 +1307,27 @@ fn record(state: &mut State, policy: &Policy, now: &Now, carried: &Carried) -> R
 }
 
 impl State {
+    /// The sign-in that this account gave back, and that a complete later
+    /// handover imported once more. Only then may the same generation count
+    /// again. A lost, older or unknown one never does, and a hold that waits
+    /// for a newer sign-in stays.
+    #[must_use]
+    pub fn returned(&self, login: &Login) -> bool {
+        self.owner == Owner::New
+            && self.steps.last() == Some(&Step::Enabled)
+            && !self.all_anew
+            && login.generation > self.lost
+            && self.imported.as_ref().is_some_and(|it| {
+                it.number == self.handover
+                    && it.machine == login.machine
+                    && it.generation == login.generation
+            })
+            && self
+                .logins
+                .get(&login.machine)
+                .is_some_and(|it| it.generation == login.generation && !it.usable)
+    }
+
     /// The first hold in the way of something that draws on `groups`. If they
     /// are not known, every hold is.
     #[must_use]

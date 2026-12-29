@@ -19,7 +19,10 @@ pub(super) struct Runtime {
 impl Joined {
     /// The Machine line is gone. Nothing waits for the next one.
     pub fn disconnected(&self) {
-        *self.runtime.lock().unwrap() = Runtime::default();
+        let ended = std::mem::take(&mut *self.runtime.lock().unwrap());
+        for session in ended.person.keys() {
+            self.changed(session);
+        }
         if self.notices.receiver_count() == 0 {
             return;
         }

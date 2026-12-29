@@ -13,6 +13,13 @@ use axum::{
 };
 use std::sync::Arc;
 
+#[derive(Clone)]
+pub(crate) struct Browser(pub Arc<dyn Fn() -> bool + Send + Sync>);
+
+tokio::task_local! {
+    pub(crate) static BROWSER: Option<Browser>;
+}
+
 pub(crate) const COMMAND_LIMIT: usize = 2 * 1024 * 1024;
 /// The newer fields of a session row which the caller can read. An earlier page
 /// that is still open refuses a row with a field it does not know.
@@ -54,6 +61,7 @@ pub fn router<B: Backend>(backend: B) -> Router {
 async fn command<B: Backend>(
     State(backend): State<Arc<B>>,
     identity: Option<Extension<Caller>>,
+    browser: Option<Extension<Browser>>,
     slot: Option<Extension<Arc<tokio::sync::OwnedSemaphorePermit>>>,
     reserve: Option<Extension<ReceiptOnly>>,
     headers: HeaderMap,
@@ -108,7 +116,12 @@ async fn command<B: Backend>(
     let task = tokio::spawn(
         REASON.scope(std::cell::Cell::new("backend_error"), async move {
             let _slot = slot;
-            let outcome = backend.execute(caller, input).await;
+            let outcome = BROWSER
+                .scope(
+                    browser.map(|Extension(b)| b),
+                    backend.execute(caller, input),
+                )
+                .await;
             let reply = reply(request, headers, outcome);
             let reason = if reply.0 == StatusCode::INTERNAL_SERVER_ERROR {
                 REASON.with(std::cell::Cell::get)

@@ -95,7 +95,11 @@ impl Inner {
     }
 
     pub fn person(&self, origin: &str, token: &str) -> Result<Person, Refusal> {
-        let person = self.persons.read(self.scope(origin), token)?;
+        self.current_person(&browser_key(self.scope(origin), token))
+    }
+
+    fn current_person(&self, key: &str) -> Result<Person, Refusal> {
+        let person = self.persons.read_person(key)?;
         let now = (self.clock)();
         // The upper end makes a shorter configured lifetime count at once.
         let current = person.expires > now
@@ -377,6 +381,25 @@ fn private(mut response: Response) -> Response {
 }
 
 impl SignIn {
+    /// Recheck an already identified browser after the HTTP response ends.
+    /// Keep only the scoped store key, never the cookie or the request.
+    pub fn browser_check(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<Arc<dyn Fn() -> bool + Send + Sync>, Refusal> {
+        let tokens = cookies(headers, SESSION_COOKIE)?;
+        let [token] = tokens.as_slice() else {
+            return Err(Refusal::BadCredential);
+        };
+        let key = browser_key(self.0.scope(self.address(headers)?), token);
+        let inner = self.0.clone();
+        // An all-browser sign-out removes the current grant last. A
+        // pending send must not slip through during push cleanup.
+        Ok(Arc::new(move || {
+            inner.sign_out.available_permits() != 0 && inner.current_person(&key).is_ok()
+        }))
+    }
+
     /// Optional, owner-only. A restart requires fresh issuer approval.
     pub fn all_browsers(&self, clear: impl Fn() -> bool + Clone + Send + Sync + 'static) -> Router {
         let auth = self.clone();

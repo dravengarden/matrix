@@ -8,6 +8,7 @@ use std::time::Duration;
 
 struct Lab {
     root: tempfile::TempDir,
+    provider: &'static str,
     catalog: Arc<Catalog>,
     closed: Arc<AtomicBool>,
     db: Journal,
@@ -17,8 +18,8 @@ struct Lab {
     line: machine_link::Connection,
 }
 
-fn protected(db: &Journal, cat: &Arc<Catalog>, closed: &Arc<AtomicBool>) -> Joined {
-    let digest = cat.pin("fixture").unwrap().digest().to_owned();
+fn protected(db: &Journal, cat: &Arc<Catalog>, provider: &str, closed: &Arc<AtomicBool>) -> Joined {
+    let digest = cat.pin(provider).unwrap().digest().to_owned();
     let gate = closed.clone();
     fixture_service(db.clone(), cat.clone(), "fixture".into())
         .with_provider_kinds([(digest, service::join::ProviderKind::Claude)])
@@ -53,15 +54,19 @@ fn connect(
 
 impl Lab {
     async fn new() -> Result<Self> {
+        Self::with("fixture").await
+    }
+    async fn with(provider: &'static str) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
         Joined::install_events(&db)?;
-        let catalog = catalog().await?;
+        let catalog = catalog_for(provider).await?;
         let closed = Arc::new(AtomicBool::new(false));
-        let s = protected(&db, &catalog, &closed);
+        let s = protected(&db, &catalog, provider, &closed);
         let (link, peer, line) = connect(&db, &s);
         Ok(Self {
             root,
+            provider,
             catalog,
             closed,
             db,
@@ -75,6 +80,7 @@ impl Lab {
     fn restart(self) -> Result<Self> {
         let Self {
             root,
+            provider,
             catalog,
             closed,
             db,
@@ -84,10 +90,11 @@ impl Lab {
         } = self;
         drop((s, link, db));
         let db = Journal::open(&root.path().join("db"), &root.path().join("stamp"))?;
-        let s = protected(&db, &catalog, &closed);
+        let s = protected(&db, &catalog, provider, &closed);
         let (link, peer, line) = connect(&db, &s);
         Ok(Self {
             root,
+            provider,
             catalog,
             closed,
             db,
@@ -103,6 +110,7 @@ impl Lab {
         let link = self.link.clone();
         let bind = |r: &machine_link::Request| {
             let mut binding = session(&r.attempt.session, None);
+            binding.launch.provider = self.provider.into();
             binding.epoch = r.attempt.epoch;
             r.action != machine_link::Action::Start || link.bind(binding).is_ok()
         };
@@ -181,6 +189,157 @@ impl Lab {
         self.work(300).await;
     }
 }
+
+type Relay = Arc<dyn machine_link::Execution>;
+/// The code Machine speaks to the relay alone. The worker's line is the Link.
+const CODE: &str = "code";
+fn code_line(generation: u64) -> machine_link::Line {
+    machine_link::Line {
+        machine: CODE.into(),
+        generation,
+    }
+}
+impl Lab {
+    /// The two Machines that every such session of an installed service has.
+    async fn split() -> Result<(Self, Relay)> {
+        use machine_link::Ledger;
+        let mut lab = Self::with("claude-code").await?;
+        lab.s = lab.s.clone().with_execution(service::execution::Target {
+            service: "service".into(),
+            worker: "node".into(),
+            code: CODE.into(),
+            workspace: "project".into(),
+            source_path: "/source".into(),
+            executor_digest: format!("sha256:{}", "a".repeat(64)),
+            worker_service: None,
+        })?;
+        let store = Store::default();
+        let adapter = account::adapter(lab.db.clone(), lab.s.clone(), store.clone());
+        let relay = adapter.execution().unwrap();
+        let link = machine_link::Link::new("node".into(), adapter, store.clone());
+        lab.peer = Machine::new(&store, None);
+        link.enroll(enrollment()).unwrap();
+        lab.line = open(&link, &lab.peer, "one", vec![]);
+        lab.peer.allow_anthropic();
+        lab.link = Arc::new(link);
+        let mut launch = session(SESSION, None).launch;
+        launch.provider = lab.provider.into();
+        store.route(&launch);
+        code_back(&relay, 1);
+        Ok((lab, relay))
+    }
+    /// The worker Machine answers what the relay asked it, if anything.
+    fn worker_answers(&self) {
+        let asked: Vec<Value> = self
+            .peer
+            .sent()
+            .into_iter()
+            .filter(|f| f["command"]["command"] == "execution")
+            .collect();
+        for request in asked {
+            let id = &request["command"]["request_id"];
+            let reply = json!({"type":"event","event":{"event":"execution_response","request_id":id,
+                "response":{"kind":"runtime_prepared","runtime":{"machine_id":"node","cwd":"/runtime"}}}});
+            let _ = self
+                .peer
+                .deliver(&self.link, self.line, &reply.to_string(), 3);
+        }
+    }
+    /// Every pass of both Machines and of the dispatcher that a start needs.
+    async fn settle(&self, relay: &Relay, generation: u64) {
+        for _ in 0..6 {
+            self.work(150).await;
+            self.worker_answers();
+            code_answers(relay, generation);
+        }
+        self.work(1200).await;
+    }
+    /// The worker of the prepared workspace is up. Its prompt still waits.
+    fn worker_up(&self) {
+        let start = self.peer.commands()[0]["session"].clone();
+        let mut up: Value = serde_json::from_str(&snap("w", 0, "running")).unwrap();
+        up["frame"]["worker"]["launch"] = start;
+        self.peer
+            .deliver(&self.link, self.line, &up.to_string(), 4)
+            .unwrap();
+        let running = event(0, json!({"event":"status","state":"running"}));
+        self.peer
+            .deliver(&self.link, self.line, &running, 5)
+            .unwrap();
+    }
+}
+fn code_back(relay: &Relay, generation: u64) {
+    let (wake, woken) = std::sync::mpsc::sync_channel(8);
+    // Nobody reads it here, but a closed one would refuse every frame.
+    Box::leak(Box::new(woken));
+    relay.online(code_line(generation), wake).unwrap();
+}
+/// The code Machine prepares and verifies whatever it is asked to.
+fn code_answers(relay: &Relay, generation: u64) {
+    use machine_wire::execution::{self as ex, protocol as p};
+    let line = code_line(generation);
+    let mut asked = Vec::new();
+    let _ = relay.flush(&line, &mut |text| {
+        asked.push(ex::Frame::decode(machine_wire::FromPeer::Controller, text).unwrap());
+        Ok(())
+    });
+    for frame in asked {
+        let ex::Frame::Command {
+            command:
+                ex::Control::Execution {
+                    request_id,
+                    request,
+                },
+        } = frame
+        else {
+            continue;
+        };
+        let response = match request.action {
+            ex::Action::Prepare { runtime, .. } => ex::Response::Prepared {
+                binding: Box::new(ex::BindingV1 {
+                    schema: 1,
+                    id: "binding".into(),
+                    revision: 1,
+                    runtime,
+                    environment: ex::EnvironmentLocation {
+                        machine_id: CODE.into(),
+                        id: "env".into(),
+                        incarnation: "inc".into(),
+                        executor_digest: format!("sha256:{}", "a".repeat(64)),
+                        protocol: 1,
+                    },
+                    workspace: ex::WorkspaceLocation {
+                        id: "project".into(),
+                        worktree_id: SESSION.into(),
+                        source_path: "/source".into(),
+                        cwd: "/work".into(),
+                    },
+                    access: ex::ExecutionAccess::Project,
+                }),
+            },
+            ex::Action::Call { binding, .. } => ex::Response::Call {
+                response: p::Response::Ready {
+                    scope: p::Scope::from_binding(&binding),
+                    initialization: json!({}),
+                    event_cursor: 0,
+                },
+            },
+            _ => continue,
+        };
+        let event = ex::Event::ExecutionResponse {
+            request_id,
+            response: Box::new(response),
+        };
+        relay.accept(&line, ex::Frame::Event { event }).unwrap();
+    }
+}
+
+/// A split session has the one provider that a relay places as protected.
+fn create_split() -> Value {
+    let mut body = create();
+    body["provider"] = json!("claude-code");
+    body
+}
 fn create() -> Value {
     json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})
 }
@@ -258,6 +417,112 @@ async fn a_lost_line_ends_the_send() -> Result<()> {
     let lab = Lab::new().await?;
     lab.person(create()).await.unwrap();
     lab.s.disconnected();
+    lab.work(1300).await;
+    assert!(lab.sent().is_empty());
+    assert_eq!(lab.issue().await?["input_id"], "unsent:command:one");
+    Ok(())
+}
+
+/// Which line goes, and at which moment of the start.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_lost_line_of_either_machine_ends_a_waiting_start() -> Result<()> {
+    for lost in ["none", CODE, "node"] {
+        for prepared in [false, true] {
+            let (lab, relay) = Lab::split().await?;
+            lab.person(create_split()).await.unwrap();
+            // The relay asks for the workspace. The start waits for it.
+            lab.work(20).await;
+            if prepared {
+                lab.worker_answers();
+            }
+            assert!(lab.sent().is_empty(), "{lost} {prepared}");
+            match lost {
+                CODE => {
+                    relay.offline(&code_line(1));
+                    lab.work(20).await;
+                    code_back(&relay, 2);
+                }
+                "node" => {
+                    // As the host does for the account's own Machine.
+                    lab.link.disconnect(lab.line).unwrap();
+                    lab.s.disconnected();
+                }
+                _ => {}
+            }
+            let mut lab = lab;
+            if lost == "node" {
+                lab.line = open(&lab.link, &lab.peer, "two", vec![]);
+                lab.peer.allow_anthropic();
+            }
+            let generation = if lost == CODE { 2 } else { 1 };
+            lab.settle(&relay, generation).await;
+            if lost == "none" {
+                assert_eq!(lab.sent(), ["ensure_session"]);
+                continue;
+            }
+            assert!(lab.sent().is_empty(), "{lost} {prepared}: {:?}", lab.sent());
+            assert_eq!(lab.issue().await?["input_id"], "unsent:command:one");
+            lab.person(retry("again", "unsent:command:one"))
+                .await
+                .unwrap();
+            lab.settle(&relay, generation).await;
+            assert_eq!(lab.sent(), ["ensure_session"], "{lost} {prepared}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_lost_code_line_ends_a_waiting_prompt() -> Result<()> {
+    for lost in [false, true] {
+        let (lab, relay) = Lab::split().await?;
+        lab.person(create_split()).await.unwrap();
+        lab.settle(&relay, 1).await;
+        assert_eq!(lab.sent(), ["ensure_session"]);
+        lab.worker_up();
+        if lost {
+            relay.offline(&code_line(1));
+            code_back(&relay, 2);
+        }
+        let generation = if lost { 2 } else { 1 };
+        lab.settle(&relay, generation).await;
+        if !lost {
+            assert_eq!(lab.sent(), ["ensure_session", "prompt"]);
+            continue;
+        }
+        assert_eq!(lab.sent(), ["ensure_session"]);
+        assert_eq!(lab.issue().await?["input_id"], "unsent:command:one");
+        lab.person(retry("again", "unsent:command:one"))
+            .await
+            .unwrap();
+        lab.settle(&relay, generation).await;
+        assert_eq!(lab.sent(), ["ensure_session", "prompt"]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn nothing_is_taken_while_a_machine_is_away() -> Result<()> {
+    let (lab, relay) = Lab::split().await?;
+    relay.offline(&code_line(1));
+    let error = lab.person(create_split()).await.unwrap_err();
+    assert!(error.rule.contains("Machine offline"), "{error:?}");
+    assert!(lab.db.item("session:n-a", "command:one")?.is_none());
+    code_back(&relay, 2);
+    lab.settle(&relay, 2).await;
+    assert!(lab.sent().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_sign_out_ends_the_send() -> Result<()> {
+    let lab = Lab::new().await?;
+    lab.person(create()).await.unwrap();
+    lab.s.person_left();
     lab.work(1300).await;
     assert!(lab.sent().is_empty());
     assert_eq!(lab.issue().await?["input_id"], "unsent:command:one");

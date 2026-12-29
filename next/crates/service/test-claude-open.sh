@@ -14,6 +14,8 @@ if [ "${1-}" = --breaks ]; then
 fi
 python3 plugins/claude-code/source_test.py
 run() { cargo test --locked -p service --features claude-open "$@"; }
+cargo test --locked -p account-authority
+(cd .. && node --import ./tools/register-memory-client.mjs --test --test-name-pattern "background work off" plugins/claude-code/runtime/{launch,context-mod,native-cycle,tools}.test.mjs)
 run --lib
 run --test host
 run --test joined -- --ignored --skip recovery

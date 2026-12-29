@@ -1,7 +1,8 @@
 //! A person's own send opens the one start and the one prompt it asked for.
-//! It lives in memory only. After a restart, a lost Machine line, a closed
-//! gate or a long wait the command stays readable and unsent, and only the
-//! same kind of act by a person opens it again. No queue ever forms.
+//! It lives in memory only. After a restart, a lost line of either Machine, a
+//! sign-out, a closed gate or a long wait the command stays readable and
+//! unsent, and only the same kind of act by a person opens it again. No queue
+//! ever forms.
 use super::*;
 use machine_link::Action;
 use std::time::{Duration, Instant};
@@ -14,6 +15,9 @@ pub(super) struct Sent {
     at: Instant,
     /// `None` after Resume, which names no command of its own.
     source: Option<String>,
+    /// The lines of both Machines at that moment.
+    lines: u64,
+    browser: Option<crate::http::Browser>,
 }
 
 /// The command behind a start or a prompt, whatever input let it go.
@@ -50,6 +54,10 @@ impl Joined {
         ensure!(
             self.floor_reason(reg).is_none(),
             "not accepted: Machine route not confirmed"
+        );
+        ensure!(
+            self.execution.as_ref().is_none_or(|r| r.lines().1),
+            "not accepted: Machine offline"
         );
         let now = Instant::now();
         let asked = self
@@ -175,20 +183,87 @@ impl Joined {
     }
 
     fn mark_person_send(&self, session: &str, source: Option<String>) {
+        let lines = self.line_changes();
+        let browser = crate::http::BROWSER.try_with(Clone::clone).ok().flatten();
         self.runtime.lock().unwrap().person.insert(
             session.into(),
             Sent {
                 at: Instant::now(),
                 source,
+                lines,
+                browser: browser.clone(),
             },
         );
+        if let Some(browser) = browser {
+            let service = self.clone();
+            let session = session.to_owned();
+            tokio::spawn(async move {
+                // An idle browser need not have any stream left to close.
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let pending = service
+                        .runtime
+                        .lock()
+                        .unwrap()
+                        .person
+                        .get(&session)
+                        .is_some_and(|s| {
+                            s.at.elapsed() < service.person_window
+                                && s.browser
+                                    .as_ref()
+                                    .is_some_and(|b| Arc::ptr_eq(&b.0, &browser.0))
+                        });
+                    if !pending || !service.browser_present(Some(&browser)) {
+                        return;
+                    }
+                }
+            });
+        }
     }
 
     pub(super) fn forget_send(&self, session: &str) {
         self.runtime.lock().unwrap().person.remove(session);
     }
 
+    fn line_changes(&self) -> u64 {
+        self.execution.as_ref().map_or(0, |r| r.lines().0)
+    }
+
+    /// The person signed out. What still waits here is not sent for them.
+    pub fn person_left(&self) {
+        for service in self.members.values().map(|(_, s)| s).chain([self]) {
+            let sent = std::mem::take(&mut service.runtime.lock().unwrap().person);
+            for session in sent.keys() {
+                service.changed(session);
+            }
+        }
+    }
+
+    // MachineJournal also reserves again at claim. Recheck synchronously,
+    // including between polls, without holding the runtime lock during I/O.
+    fn browser_present(&self, browser: Option<&crate::http::Browser>) -> bool {
+        if browser.is_some_and(|b| !(b.0)()) {
+            self.person_left();
+            return false;
+        }
+        true
+    }
+
     fn fresh(&self, session: &str, source: &str) -> bool {
+        let Some(browser) = self
+            .runtime
+            .lock()
+            .unwrap()
+            .person
+            .get(session)
+            .map(|s| s.browser.clone())
+        else {
+            return false;
+        };
+        if !self.browser_present(browser.as_ref()) {
+            return false;
+        }
+        let lines = self.line_changes();
         self.runtime
             .lock()
             .unwrap()
@@ -196,7 +271,13 @@ impl Joined {
             .get(session)
             .is_some_and(|sent| {
                 sent.at.elapsed() < self.person_window
+                    && sent.lines == lines
                     && sent.source.as_deref().is_none_or(|s| s == source)
+                    && match (&sent.browser, &browser) {
+                        (Some(a), Some(b)) => Arc::ptr_eq(&a.0, &b.0),
+                        (None, None) => true,
+                        _ => false,
+                    }
             })
     }
 
@@ -216,7 +297,21 @@ impl Joined {
             self.forget_send(session);
             return false;
         }
-        self.fresh(session, source)
+        let fresh = self.fresh(session, source);
+        if !fresh && self.outdated(session) {
+            self.changed(session);
+        }
+        fresh
+    }
+
+    /// Drops a send that time or a line has ended, so the page hears of it once.
+    fn outdated(&self, session: &str) -> bool {
+        let lines = self.line_changes();
+        let person = &mut self.runtime.lock().unwrap().person;
+        let ended = person
+            .get(session)
+            .is_some_and(|sent| sent.lines != lines || sent.at.elapsed() >= self.person_window);
+        ended && person.remove(session).is_some()
     }
 
     /// One send is one use. What follows it needs another act of a person.
@@ -309,3 +404,6 @@ impl Joined {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod browser_tests;
