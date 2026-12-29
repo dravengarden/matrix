@@ -1,3 +1,4 @@
+import { guardLoginBrowser } from "../install/login-guard.ts";
 import { phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
@@ -1114,6 +1115,7 @@ if (!migrating) {
     phoneEdit(() => enabled("queue_control"));
     if (!ended) phonePin(() => enabled("message_pins"));
     openMain(main, integrity);
+    guardLoginBrowser();
     watchSessionMenus(() => record(choice) ? choice : undefined, LATER);
     // After the GUI's own handlers, which allow the next attempt to start at once.
     const back = (): void => {
