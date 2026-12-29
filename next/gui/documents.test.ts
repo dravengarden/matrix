@@ -107,3 +107,12 @@ test("old pin requests resolve only observed assistant chunks and send no caller
   expect((await ask(pin, "DELETE"))?.status).toBe(204);
   expect(sent.at(-1)).toEqual(["/v1/pins/remove", { id: doc.id }]);
 });
+
+test("the reader opens the presented snapshot without reinterpreting it as a reply",async()=>{
+  const doc={id:"n-pin-test",session:"n-source",first:3,last:3,created:5,digest:"a".repeat(64),title:"Plan",
+    presentation:{path:"demo/plan.md",revision:"v1",agent_title:true,summary:"Read",feedback:false}};
+  const result=await documentRequest(new Request("https://example.invalid/api/pinned-docs/n-pin-test"),
+    async()=>Response.json({doc,text:"# Source"}),{message_pins:true});
+  expect(await result?.json()).toMatchObject({text:"# Source",doc:{source_kind:"workspace_file",workspace_path:"demo/plan.md",
+    session_id:"n-source",presented_by:"agent",message_id:null,revision_label:"v1",title_source:"agent",summary:"Read"}});
+});
