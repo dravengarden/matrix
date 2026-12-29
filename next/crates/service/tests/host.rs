@@ -623,7 +623,36 @@ async fn a_lost_service_comes_back_from_its_copy_alone() -> Result<()> {
     fs::DirBuilder::new()
         .mode(0o700)
         .create(new.path().join("ledger"))?;
-    fs::copy(copy, new.path().join("ledger/ledger.sqlite"))?;
+    let ledger = new.path().join("ledger/ledger.sqlite");
+    // Each refusal writes nothing, so the good copy still comes back after it.
+    let refused = |why: &str| -> Result<()> {
+        let out = run("--restore", &cfg)?;
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        ensure!(
+            !out.status.success() && error.contains(why),
+            "{why}: {error}"
+        );
+        for name in ["witness", "witness.machines", "witness.spent", "key"] {
+            ensure!(!new.path().join(name).exists(), "{why} left {name}");
+        }
+        Ok(())
+    };
+    fs::copy(&copy, &ledger)?;
+    rusqlite::Connection::open(&ledger)?
+        .execute_batch("PRAGMA journal_mode=DELETE; CREATE TABLE service_new_queue(id)")?;
+    refused("service_new_queue")?;
+    let mut bytes = fs::read(&copy)?;
+    // The first page has the header and the schema, it stays readable.
+    let half = bytes.len() / 2;
+    bytes[half..].fill(0x5a);
+    fs::write(&ledger, bytes)?;
+    refused("damaged")?;
+    fs::copy(&copy, &ledger)?;
+    let session = new.path().join("auth/sessions/old");
+    fs::create_dir_all(session.parent().unwrap())?;
+    fs::write(&session, "from the lost host")?;
+    refused("sign-in")?;
+    fs::remove_dir_all(new.path().join("auth"))?;
     let out = run("--restore", &cfg)?;
     ensure!(
         out.status.success(),
