@@ -46,7 +46,7 @@ test("only the named worker reading crosses the old account boundary", async () 
       {
         account_id: "bound-personal",
         signed_in: true,
-        message: "On hold · Usage limit · 24 tokens · 12 cached · Read 1970-01-01T00:00:01.000Z",
+        message: "On hold · Usage limit · 24 tokens · 12 cached · Read 1970-01-01T00:00:01.000Z · Only turns recorded since accounting began for this sign-in · Today uses UTC",
       },
     ],
   });
@@ -279,7 +279,7 @@ test("catalog and project refreshes preserve the last capacity report until the 
   expect(latest).toMatchObject([{ active_sessions: 2, capacity: { max_sessions: 4 } }]);
   matrix.offer({ ...raw, settings_machines: false });
   matrix.offer(raw);
-  expect(latest).toMatchObject([{ active_sessions: 0 }]);
+  expect(latest).toMatchObject([{ active_sessions: "—", capacity: { max_sessions: "—" } }]);
 });
 
 test("account totals distinguish an absent cache counter from a measured zero", async () => {
@@ -335,4 +335,35 @@ test("only manual Codex refresh asks a worker and a missing window stays unknown
   expect(posts).toEqual([]);
   expect(await (await read("/api/usage","POST"))?.text()).toContain("No compatible Codex worker");
   expect(posts).toEqual(["/v1/settings/usage/personal"]);
+});
+
+test("a transient activity failure holds off other readers, but a refusal ends the attempt", async () => {
+  const session = "n-task";
+  const summary = {
+    session, title: "test", created_ms: 1, changed_ms: 2, activity: "idle", approvals: 0,
+    questions: 0, queued: 0, last: 0, provider: "codex", project: "demo", start: { tag: "ready" },
+    worker: { state: "available", attempt_id: "first" },
+  };
+  const matrix = new Matrix(new Service(async (_, init) => Response.json(
+    JSON.parse(String(init.body)).tag === "list" ? { tag: "listing", sessions: [summary] }
+      : { tag: "record", summary, items: [], queue: { prompts: [] } },
+  )));
+  await matrix.connect(() => {});
+  let reads = 0;
+  const poll = () => matrix.activityRead(session, async () => {
+    reads++;
+    if (reads === 1) throw new TypeError("offline");
+    return new Response(null, { status: 403 });
+  })("/v1/activity", {});
+  await expect(poll()).rejects.toThrow("offline");
+  await poll();
+  expect(reads).toBe(1);
+  expect(matrix.hasWorker(session)).toBe(true);
+  summary.worker.attempt_id = "replacement";
+  await matrix.changed(session);
+  await poll();
+  expect(matrix.hasWorker(session)).toBe(false);
+  await poll();
+  expect(reads).toBe(2);
+  matrix.close();
 });

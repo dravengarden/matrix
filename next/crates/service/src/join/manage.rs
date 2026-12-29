@@ -201,10 +201,14 @@ impl Joined {
         }))
     }
 
-    /// Also a session created by another one: it has no person of its own.
+    /// Agent sessions have no personal owner. Automation runs retain their approver.
+    pub(super) fn person_matches(caller: &Principal, reg: &Registration) -> bool {
+        reg.owner.managed_by(caller)
+    }
+
     pub(super) fn check_person(&self, caller: &Principal, session: &str) -> Result<()> {
         let reg = self.registration(session)?;
-        ensure!(reg.owner.managed_by(caller), "person required");
+        ensure!(Self::person_matches(caller, &reg), "person required");
         Ok(())
     }
 

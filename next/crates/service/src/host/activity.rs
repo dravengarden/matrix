@@ -36,9 +36,7 @@ pub(super) fn routes(cfg: &Config, root: Joined, machines: Arc<Machines>) -> Rou
                         Code::CONFLICT
                     };
                     tokio::task::spawn_blocking(move || {
-                        let machine = reader
-                            .worker_machine(who, &q.session)
-                            .map_err(|_| Code::FORBIDDEN)?;
+                        let machine = read_machine(&reader, who, &q.session)?;
                         let worker = peers
                             .active_link(&machine)
                             .ok_or(Code::CONFLICT)?
@@ -49,7 +47,7 @@ pub(super) fn routes(cfg: &Config, root: Joined, machines: Arc<Machines>) -> Rou
                             })?;
                         reader
                             .work_list(&worker)
-                            .map_err(|_| Code::CONFLICT)?
+                            .map_err(|_| Code::SERVICE_UNAVAILABLE)?
                             .map(Json)
                             .ok_or(absent)
                     })
@@ -91,4 +89,56 @@ pub(super) fn routes(cfg: &Config, root: Joined, machines: Arc<Machines>) -> Rou
             },
         ),
     )
+}
+
+fn read_machine(reader: &Joined, who: Caller, session: &str) -> Result<String, Code> {
+    reader
+        .activity_machine(who, session)
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+        .ok_or(Code::FORBIDDEN)
+}
+
+#[test]
+fn activity_storage_failure_is_retryable_but_foreign_session_is_final() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = ledger::Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    let reader = Joined::new(db.clone(), Arc::default(), "fixture".into());
+    let user = |subject: &str| Caller::Person {
+        subject: subject.into(),
+    };
+    assert_eq!(
+        read_machine(&reader, user("reader"), "n-a"),
+        Err(Code::SERVICE_UNAVAILABLE)
+    );
+    db.write_with(|tx| {
+        tx.execute_batch("CREATE TABLE service_sessions(session TEXT PRIMARY KEY,registration BLOB NOT NULL) STRICT;")?;
+        let reg = serde_json::json!({"owner":{"Person":"reader"},"provider":"fixture","digest":"digest","creation":"one"});
+        tx.execute("INSERT INTO service_sessions VALUES(?,?)",("n-a",serde_json::to_vec(&reg)?))?;
+        Ok(())
+    })?;
+    assert_eq!(
+        read_machine(&reader, user("other"), "n-a"),
+        Err(Code::FORBIDDEN)
+    );
+    assert_eq!(
+        read_machine(&reader, user("reader"), "n-a"),
+        Err(Code::SERVICE_UNAVAILABLE)
+    );
+    Joined::install_events(&db)?;
+    assert_eq!(
+        read_machine(&reader, user("reader"), "n-a"),
+        Err(Code::FORBIDDEN)
+    );
+    db.write_with(|tx| {
+        tx.execute(
+            "INSERT INTO service_projects(session,machine,root) VALUES('n-a','work','test')",
+            [],
+        )?;
+        Ok(())
+    })?;
+    assert_eq!(
+        read_machine(&reader, user("reader"), "n-a"),
+        Ok("work".into())
+    );
+    Ok(())
 }

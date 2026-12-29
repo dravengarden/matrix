@@ -77,7 +77,15 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
                         )
                         .optional()?)
                 })?;
+                // A separate opt-in preserves both older strict decoders and
+                // the existing observed/window requests on an older service.
+                let since_ms = generation
+                    .filter(|_| headers.get("matrix-coverage").is_some_and(|v| v == "since"))
+                    .map(|g| db.read_with(|tx| crate::join::usage_totals::first(tx, label, g, at)))
+                    .transpose()?
+                    .flatten();
                 usage.push(AccountReading {
+                    since_ms,
                     quota: if quota
                         && headers
                             .get(crate::http::READS)

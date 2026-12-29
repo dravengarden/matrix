@@ -23,6 +23,7 @@ import { translationRequest } from "./translation.ts";
 import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
 import { resources } from "./resources.ts";
+import { followMachines } from "./occupancy.ts";
 import { dashboard, dashboardPath, snapshot } from "./dashboard.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 import { initialInventory, sessionLogin } from "./sessionLogin.ts";
@@ -138,6 +139,7 @@ function signedOut(): void {
   publish("signed-out");
 }
 function publish(next: Access, finishReply = false): void {
+  if (next !== "ready") for (const checks of promptChecks.values()) checks.never = 0;
   if (next === state) return;
   state = next;
   Object.assign(globalThis, { matrixNewAccess: state });
@@ -1033,12 +1035,11 @@ class Line extends EventTarget {
       );
       this.#connected();
       if (targetScreen && active === this) reviewSubmit.recover();
-      const current = choice;
-      if (!migrating && record(current) && current["settings_machines"] === true) {
-        void snapshot("machines", call, this.#end.signal).then(rows => {
-          if (this.#end.signal.aborted || state !== "ready" || !record(choice) || choice["settings_machines"] !== true) return;
-          this.#matrix.offer({ ...choice, machine_rows: rows });
-        }).catch(() => undefined);
+      if (!migrating) {
+        this.#matrix.refreshMachines = followMachines(this.#end.signal,
+          () => state === "ready" && record(choice) && choice["settings_machines"] === true,
+          signal => snapshot("machines", call, signal),
+          rows => this.#matrix.capacity(rows));
       }
       const draftsChanged = () => library.announce((message) => this.#both.receive("new", message), this.#end.signal).catch(() => undefined);
       if (!migrating) void draftsChanged();
@@ -1063,6 +1064,7 @@ class Line extends EventTarget {
     if (this.readyState === Line.CLOSED) return;
     // Resolve any open side panel as unconfirmed while the page still
     // accepts its matched event. A new connection must not resend it.
+    if (!wasClean && active === this) for (const checks of promptChecks.values()) checks.never = 0;
     this.#matrix.close();
     this.readyState = Line.CLOSED;
     clearTimeout(this.#limit);

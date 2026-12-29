@@ -289,7 +289,13 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
   const operation = String(asked["operation"]);
   if (asked["tag"] === "list") {
     // Read before the wait: a held answer is also an old one.
-    const rows = [...sessions.keys()].map(summary);
+    const rows = [...sessions.keys()].map(id => {
+      const row = summary(id);
+      // Activity and occupancy must also work with the service's compact list.
+      if (!offers.has("retryTasks") && !offers.has("changing")) return row;
+      const { worker: _worker, ...compact } = row;
+      return compact;
+    });
     await Promise.all([listGate?.promise, pause(held)]);
     return [200, { tag: "listing", sessions: rows }];
   }
@@ -426,6 +432,7 @@ const types: Readonly<Record<string, string>> = {
 let libraryText = "Notes for later";
 let libraryRevision = 1;
 
+const activityTimes: number[] = [];
 async function serve(path: string, body: string, reply: ServerResponse): Promise<void> {
   const json = (value: unknown, status = 200): void => {
     const body = record(value) && status === 200 ? { ...value, ...later() } : value;
@@ -543,11 +550,17 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       week:{used:requests.includes("/v1/settings/usage/fixture") ? 11 : 10,reset:Math.floor(at/1000)+86400}} : undefined;
     const totals = { turns: 2, measured: 2, hits_known: 2, input: 200, output: 40, covered_input: 200, cached: 50 };
     const observed = { at, today: totals, day: totals, week: totals, month: totals };
+    const changing = offers.has("changing");
+    if (path.endsWith("/machines") && offers.has("occupancyOutage")) {
+      offers.add("occupancyFailed");
+      return json({}, 503);
+    }
+    const since_ms = reply.req.headers["matrix-coverage"] === "since" ? at - 120000 : undefined;
     const settings: Json = {
       providers: [{ label, provider: "codex", primary: true, signed_in: true, generation: 1, holds: ["Usage limit"], pending: false, can_login: false, can_logout: false, uncertain: false }],
-      machines: [{ machine, connected: true, since_ms: at, version: "1.2.3", maximum: 4, used: 1 }],
+      machines: [{ machine, connected: true, since_ms: at, version: "1.2.3", maximum: changing ? 5 : 4, used: changing ? 3 - asleep.size : 1 }],
       capacity: [{ machine, label, maximum: 4, holders: ["n-first"] }],
-      usage: [{ label, observed, quota, turn: { read_ms: at, total: 125, input: 105, output: 20 } }, { label: "second", turn: { read_ms: at, total: 91, context_size: 500 } }],
+      usage: [{ label, observed, quota, since_ms, turn: { read_ms: at, total: 125, input: 105, output: 20 } }, { label: "second", turn: { read_ms: at, total: 91, context_size: 500 } }],
       about: "4.5.6",
     };
     const name = path.slice("/v1/settings/".length);
@@ -576,11 +589,15 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     if (path === "/v1/pins/list") return json({ docs: [doc] });
     if (["/v1/pins/read","/v1/pins/unpin","/v1/pins/repin"].includes(path)) return json({ doc, text: "Pinned evidence" });
   }
+  if (offers.has("retryTasks") && path === "/v1/activity" && activityTimes.length < 3) {
+    activityTimes.push(Date.now());
+    if (activityTimes.length < 3) return json({}, 503);
+  }
   if (offers.has("activity") && path === "/v1/activity")
     return json({
       worker: "w", position: 2, truncated: false,
       rows: [{ kind: "terminal", title: "Worker build", status: "running",
-        slot: 0, changed: at, position: 2, fresh: true, stop: false }],
+        slot: 0, changed: at, position: 2, fresh: true, stop: offers.has("retryTasks") }],
     });
   if (path === "/v1/projects") await projectsGate?.promise;
   if (path === "/v1/projects")
@@ -1903,11 +1920,65 @@ const cases: Readonly<
     const toggle=account.locator("[data-settings-card-toggle]");
     if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
     await account.locator('[aria-label="Weekly remaining"][aria-valuenow="90"]').first().waitFor();
+    await account.getByText("Counting since " + new Date(at - 120000).toISOString() + " · Today uses UTC").first().waitFor({timeout:3000});
     const reads=()=>requests.filter(p=>p.startsWith("/v1/settings/usage/"));
     assert.deepEqual(reads(),[]);
     await page.getByRole("button",{name:"Refresh usage",exact:true}).first().click();
     await account.locator('[aria-label="Weekly remaining"][aria-valuenow="89"]').first().waitFor();
     assert.deepEqual(reads(),["/v1/settings/usage/fixture"]);
+  },
+  async liveOccupancy(context, url, phone) {
+    const page = await openWorkSession(context, url, ["settings", "changing", "activity"]);
+    await until("first reading", () => requests.includes("/v1/settings/machines"));
+    // A browser may also request a snapshot on becoming visible. Fail the
+    // read on entry to Machines, independent of the boot request count.
+    offers.add("occupancyOutage");
+    if (phone) {
+      await page.getByRole("button", {name:"Open sessions",exact:true}).first().tap();
+      await page.getByRole("button", {name:"Settings",exact:true}).last().click();
+      await page.locator("[data-mobile-settings-route=machines]").click();
+    } else {
+      await page.locator("[data-desktop-global-action=settings]").click();
+      await page.locator('[data-settings-section="6"]').click();
+    }
+    await page.getByText("—/— sessions", {exact:false}).filter({visible:true}).first().waitFor({timeout:3000});
+    assert(offers.has("occupancyFailed"));
+    offers.delete("occupancyOutage");
+    const occupancy = (used: number) => page.getByText(used + "/5 sessions").filter({visible:true}).first();
+    await occupancy(1).waitFor({timeout:9000});
+    const change = (session: string, running: boolean) => {
+      if (running) asleep.delete(session);
+      else asleep.add(session);
+      for (const watcher of pages) watcher.write(JSON.stringify({session}) + "\n");
+    };
+    change("n-first", true);
+    change("n-third", true);
+    await occupancy(3).waitFor({timeout:4000});
+    change("n-first", false);
+    await occupancy(2).waitFor({timeout:4000});
+    if (!phone) {
+      // A worker outside the watched list changed while Machines was closed.
+      const usage = page.locator('[data-settings-section="7"]');
+      await usage.click();
+      await occupancy(2).waitFor({state:"hidden"});
+      asleep.add("n-third");
+      await usage.press("6");
+      await occupancy(1).waitFor({timeout:4000});
+    }
+  },
+  async liveActivity(context, url, phone) {
+    activityTimes.length = 0;
+    const page = await opened(context, url, phone, ["calls", "activity", "retryTasks"]);
+    if (phone) await page.locator("[data-mobile-session-activity]").filter({visible:true}).first().click();
+    const panel = phone ? page.getByRole("dialog") : page.locator("[data-background-line]");
+    await panel.getByText("Worker build").filter({visible:true}).first().waitFor({timeout:24000});
+    const [a,b,c] = activityTimes;
+    assert(a && b && c && b-a >= 3800 && c-b >= 7800, JSON.stringify(activityTimes));
+    const tasks = await page.evaluate(async () => (await fetch("/api/sessions/n-second/tasks")).json());
+    assert.equal(tasks.items[0].stop_capability, "supported");
+    await panel.getByText("Worker build").filter({visible:true}).first().click();
+    await page.locator("[data-task-detail-stop]").filter({visible:true}).first().waitFor({timeout:5000});
+    assert(!requests.includes("/v1/activity/stop"));
   },
   async livePages(context, url, phone) {
     const page = await openWorkSession(context, url, ["settings", "manageExtensions", "activity", "unplaced"]);
@@ -1924,6 +1995,8 @@ const cases: Readonly<
     });
     assert.equal(result.totals.all.days_7.turns, 2);
     assert.equal(result.cache.totals.cached_input_share, 0.25);
+    assert.equal(result.cache.coverage.backfill_complete, false);
+    assert.equal(result.cache.coverage.oldest_fact_ms, at - 120000);
     assert.equal(result.supply.accounts[0].ready, false);
     assert(!requests.some(p => p === "/v1/trash" || p === "/v1/activity"));
     if (phone) {
@@ -5131,6 +5204,10 @@ function start(offered: readonly string[]): void {
   retention = { revision: 0, days: 30 };
   loseErase = false;
   asleep.clear();
+  if (offers.has("changing")) {
+    asleep.add("n-first");
+    asleep.add("n-third");
+  }
   pushRefuses = false;
   muted.clear();
   drafted.clear();

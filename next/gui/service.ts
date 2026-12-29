@@ -1,3 +1,4 @@
+import { observed } from "./resubmit.ts";
 import { SideQuestions } from "./side.ts";
 import { Children } from "./children.ts";
 // Calls to the new service. A change is sent once per call and never repeated here.
@@ -35,7 +36,7 @@ import type { Page } from "./wire.ts";
 export type Call = (path: string, init: RequestInit) => Promise<Response>;
 export type Answer =
   | { readonly tag: "ok"; readonly response: T_Response }
-  | { readonly tag: "refused"; readonly reason: string }
+  | { readonly tag: "refused"; readonly reason: string; readonly fence?: string }
   | { readonly tag: "signed_out" }
   /** No evidence either way. The caller keeps the text and shows it as unconfirmed. */
   | { readonly tag: "unknown"; readonly canStopChecking?: boolean };
@@ -199,14 +200,22 @@ export class Service {
       answer.response.operation === operation && answer.response.record.summary.session === session;
   }
 
-  async command(raw: unknown): Promise<Answer> {
+  async command(raw: unknown, fence?: string): Promise<Answer> {
     const request = decodeRequest(raw);
     if (request instanceof Refusal)
       return { tag: "refused", reason: `${request.field}: ${request.rule}` };
     try {
       const measured = this.#link && (request.tag === "history" || request.tag === "list" || request.tag === "drafts" || request.tag === "lookup")
         ? await this.#readBody("/v1/commands", request) : undefined;
-      const reply = measured?.reply ?? await this.#call("/v1/commands", post(request));
+      const init = post(request);
+      if (fence) {
+        const headers = new Headers(init.headers);
+        headers.set("matrix-prompt-fence", fence);
+        init.headers = headers;
+      }
+      const reply = measured?.reply ?? await this.#call(fence ? "/v1/commands/retry" : "/v1/commands", init);
+      if (request.tag === "history" && reply.ok) observed(request.session, reply.headers.get("matrix-prompt-fence"));
+      if (fence && reply.status === 412) return { tag: "refused", reason: "Check the session and retry manually." };
       if (reply.status === 401) return { tag: "signed_out" };
       const rawReply = strictJson(measured?.text ?? await reply.text(), 8_388_608, 64);
       const body = fromService(() => decodeResponse(rawReply));
@@ -238,7 +247,10 @@ export class Service {
             body.rule === "expected an existing session" &&
             String(body.value) === request.session)
         )
-          return { tag: "refused", reason: "never accepted" };
+          {
+            const fence = body.field === "operation" && reply.headers.get("matrix-prompt-fence");
+            return { tag: "refused", reason: "never accepted", ...(fence ? { fence } : {}) };
+          }
       }
       return request.tag !== "lookup" && (reply.status === 409 || reply.status === 422) &&
         body.rule.startsWith("not accepted: ")

@@ -91,7 +91,7 @@ export function watchPrompt(
   refused: () => void,
   change: () => void,
   select: () => void,
-  author: (session: string, text: string | undefined, steer: boolean) => void,
+  author: (session: string, text: string | undefined, steer: boolean, ordinary: boolean) => void,
   canSteer: () => boolean,
 ): void {
   watchNextTap();
@@ -120,7 +120,9 @@ export function watchPrompt(
     if (blocked(event) && !window.dispatchEvent(new Event("matrix-steer-refused", { cancelable: true }))) return;
     refused();
   }
-  function capture(id: string, target: EventTarget | null): void {
+  function capture(id: string, event: Event): void {
+    const target = event.target;
+    const choice = target instanceof Element ? target.closest("[data-delivery-command]") : null;
     const editor = visible("[data-mobile-primary-composer] textarea[data-mobile-native-textarea]") ??
       visible("[data-mobile-primary-composer] [data-mobile-editor-area] [contenteditable=true]") ??
       visible("[data-desktop-region='prompt.composer'] [contenteditable=true]");
@@ -131,7 +133,8 @@ export function watchPrompt(
     }) | undefined;
     const text = editor instanceof HTMLTextAreaElement ? editor.value : content?.cmTile?.root?.view?.state.doc.toString();
     author(id, text?.trimEnd(), target instanceof Element &&
-      !!target.closest('[data-delivery-command="steer"],[data-delivery-command="checkpoint"]'));
+      !!target.closest('[data-delivery-command="steer"],[data-delivery-command="checkpoint"]'),
+      event.isTrusted && (!choice || choice.getAttribute("data-delivery-command") === "next"));
   }
   let starting: Element | null = null;
   let pressed: string | null | undefined;
@@ -139,7 +142,7 @@ export function watchPrompt(
     starting = event.target instanceof Element ? event.target.closest('button[aria-label="Enqueue message"]') : null;
     pressed = blocked(event) ? null : action(event) ? ready() ?? null : undefined;
     if (pressed === null) { stop(event); refuse(event); }
-    else if (pressed !== undefined) capture(pressed, event.target);
+    else if (pressed !== undefined) capture(pressed, event);
   }, true);
   // Mobile commits on pointerup, before a click is synthesized.
   window.addEventListener("pointerup", event => {
@@ -158,7 +161,7 @@ export function watchPrompt(
     pressed = undefined;
     if (!action(event)) return;
     const now = blocked(event) ? undefined : ready();
-    if (now && event.detail === 0) capture(now, event.target);
+    if (now && event.detail === 0) capture(now, event);
     if (now === undefined || (event.detail !== 0 && before !== undefined && before !== now)) {
       stop(event);
       if (before !== null) refuse(event);
@@ -172,7 +175,7 @@ export function watchPrompt(
     if (((event.ctrlKey || event.metaKey) && event.key === "Enter") ||
         (action(event) && (event.key === "Enter" || event.key === "l"))) {
       const id = ready();
-      if (id) capture(id, event.target);
+      if (id) capture(id, event);
     }
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter" &&
       ready() === undefined && document.querySelector(send) !== null &&
