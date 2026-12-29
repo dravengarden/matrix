@@ -1082,6 +1082,8 @@ mod slow;
 
 #[path = "gui_guest.rs"]
 mod gui_guest;
+#[path = "translation.rs"]
+mod translation;
 
 #[tokio::test]
 #[ignore = "staged Pack"]

@@ -18,7 +18,6 @@ import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
 import { documents, documentRequest } from "./documents.ts";
 import { SessionTools } from "./sessionTools.ts";
-import { Origins } from "./origins.ts";
 import { translationRequest } from "./translation.ts";
 import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
@@ -103,7 +102,6 @@ const earlier = new EarlierText({
   tell: (message) => active?.tell(message),
 });
 const library = new Library(call);
-let origins = new Origins();
 Object.assign(globalThis, {
   // The page then keeps every function in its place and holds what is missing.
   matrixOnlyNew: !migrating,
@@ -163,7 +161,6 @@ function publish(next: Access, finishReply = false): void {
     offerRead(undefined);
     reviewState = new ReviewState();
     promptChecks = new Map();
-    origins = new Origins();
     extensionManager.clear();
     confirmed = 0;
     if (!migrating) localStorage.removeItem(IDENTITY);
@@ -381,7 +378,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     const login = await sessionLogin(req,choice,descriptor,call,sessionStorage,showLoginSteps);
     if (login) return login;
   }
-  const translation = await translationRequest(req, path, choice, call, descriptor, origins);
+  // A document can open before the first list.
+  if (path.startsWith("/api/doc-translation/") && choice === undefined)
+    await readChoice(req.signal).catch(() => false);
+  const translation = await translationRequest(req, path, choice, call, descriptor);
   if (translation) return translation;
   const skill = await skillRequest(req, path, choice, call);
   if (skill) return skill;
@@ -575,7 +575,6 @@ async function write(req: Request, scope: Saved, fresh: boolean, text?: string):
   return navigator.locks.request("matrix.create." + String(operation), () => writer.handle(req));
 }
 
-const translates = (): boolean => record(choice) && choice["settings_translation"] === true;
 const folderTrashEnabled = () => !migrating && record(choice) && choice["folder_trash"] === true &&
   choice["folders"] === true && choice["trash"] === true;
 
@@ -638,10 +637,9 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
   }
   const document = await documentRequest(req,call,choice,active?.connected()?.replies);
-  if (document) {
-    if (translates()) await origins.observe(document);
-    return document;
-  }
+  if (document) return document;
+  // A file name in a text to translate can look like a session of ours.
+  if (!migrating && url.pathname.startsWith("/api/doc-translation/documents")) return old(req);
   const allowLinks = !migrating && linksOffered(choice);
   if (!migrating && !url.search && ["GET", "PUT"].includes(req.method) &&
       /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/tools$/.test(url.pathname)) {
@@ -703,9 +701,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return projectChecks(req, read.session, choice, call);
       }
       if (read !== undefined) {
-        const answer = await matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
-        if (translates()) await origins.observe(answer, read.session);
-        return answer;
+        return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
       }
       if (dismissPath(path)) return clearOffered ? dismissCalls(call, req) : no("Call dismissal unavailable", 409);
       if (called !== undefined && clearOffered)

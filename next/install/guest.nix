@@ -62,6 +62,24 @@ pkgs.testers.runNixOSTest {
     guest.succeed(f"test $(ls {copies} | wc -l) = 2")
     guest.succeed("systemctl restart matrix-next.service")
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
+    # Without the translator's token the service runs and offers none.
+    given = "/run/credentials/matrix-next.service/torres-token"
+    guest.succeed(f'test "$(cat {given})" = missing')
+    guest.succeed("cp -p /etc/matrix-next/service.json /run/without.json")
+    guest.succeed(f"""jq '.settings_translation = {{address: "http://127.0.0.1:9", token_file: "{given}"}}' """
+                  "/run/without.json >/etc/matrix-next/service.json")
+    off = "journalctl -b -u matrix-next.service | grep -c 'translation is off'"
+    guest.succeed("systemctl restart matrix-next.service")
+    guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
+    assert guest.succeed(off).strip() == "1"
+    guest.succeed("umask 077; openssl rand -hex 32 >/etc/matrix-next/torres-token")
+    guest.succeed("systemctl restart matrix-next.service")
+    guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
+    guest.succeed(f"cmp {given} /etc/matrix-next/torres-token")
+    assert guest.succeed(off).strip() == "1"
+    guest.fail("journalctl -b | grep -F -f /etc/matrix-next/torres-token")
+    guest.succeed("cp -p /run/without.json /etc/matrix-next/service.json && systemctl restart matrix-next.service")
+    guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
     rollback = f"{share}/rollback /run/saved.json"
     guest.succeed("cp /etc/matrix-next/service.json /run/saved.json && echo >> /run/saved.json")
     guest.fail(rollback)

@@ -226,9 +226,6 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("transcript_numbers", Apart(HERE)),
     ("transcript_opaque", Apart(HERE)),
     ("transcript_streams", Apart(HERE)),
-    // Rows of the session go through `reader_sources`, before these links do.
-    ("reader_cache", Apart("SELECT session FROM reader_sources WHERE owner=row.owner AND key=row.key")),
-    ("reader_sources", SESSION),
     // The drafts of a person belong to no session.
     ("library_documents", Not),
     ("library_history", Not),
@@ -244,9 +241,9 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("push_seen", Not),
     ("reader_dataset", Not),
     ("reader_receipts", Not),
-    ("reader_retries", Not),
+    // What the translator has of it, see `forget_session`.
+    ("reader_sent", Not),
     ("reader_settings", Not),
-    ("reader_usage", Not),
     ("service_agent_defaults", Not),
     // Profiles of an account. The one of a session is in its own row.
     ("service_agent_receipts", Not),
@@ -508,6 +505,7 @@ fn remove(tx: &Transaction<'_>, tables: &[ledger::Table], session: &str) -> Resu
     if has("automation_runs") {
         automations::forget(tx, session)?;
     }
+    crate::host::forget_session(tx, session)?;
     for (name, rule) in TABLES.iter().filter(|(name, _)| has(name)) {
         let sql = match rule {
             Apart(_) | Not => continue,
@@ -533,27 +531,6 @@ fn remove(tx: &Transaction<'_>, tables: &[ledger::Table], session: &str) -> Resu
         )?;
     }
     Ok(())
-}
-
-/// The person of a session, or of the one that started it.
-fn person_of(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
-    let mut found = vec![session.to_owned()];
-    let mut next = 0;
-    while let Some(one) = found.get(next).cloned() {
-        next += 1;
-        if let Some(reg) = Joined::registration_in(tx, &one)?
-            && let Some(subject) = reg.owner.manager()
-        {
-            return Ok(Some(subject.to_owned()));
-        }
-        add(
-            tx,
-            "SELECT caller FROM agent_calls WHERE child=? ORDER BY caller",
-            &one,
-            &mut found,
-        )?;
-    }
-    Ok(None)
 }
 
 /// Keep only what is before this position. Zero keeps nothing.
@@ -1027,7 +1004,6 @@ impl Joined {
                     gone
                 }
             };
-            Self::forget_texts(tx, tables, plan, who.map(|(who, _)| who))?;
             let mut uploads = BTreeSet::new();
             for s in plan.keys() {
                 self.own_uploads(tx, tables, s, &mut uploads)?;
@@ -1104,39 +1080,6 @@ impl Joined {
             for digest in rows.query_map([s], |r| r.get(0))? {
                 found.insert(digest?);
             }
-        }
-        Ok(())
-    }
-
-    /// The translations of these sessions, made for the person they belong to. One
-    /// that is still on its way finds no row any more and is not stored. A text
-    /// that this person also read in another session stays.
-    fn forget_texts(
-        tx: &Transaction<'_>,
-        tables: &[ledger::Table],
-        plan: &Plan,
-        who: Option<&Principal>,
-    ) -> Result<()> {
-        if !tables.iter().any(|t| t.name == "reader_sources") {
-            return Ok(());
-        }
-        let mut owners = BTreeMap::new();
-        for s in plan.keys() {
-            let asks = match who {
-                Some(Principal::Person(subject)) => Some(subject.clone()),
-                _ => None,
-            };
-            owners.insert(s, person_of(tx, s)?.or(asks));
-        }
-        let all = serde_json::to_string(&plan.keys().collect::<Vec<_>>())?;
-        for (s, owner) in owners {
-            tx.execute(
-                "DELETE FROM reader_cache WHERE owner=?1
-                 AND key IN (SELECT key FROM reader_sources WHERE owner=?1 AND session=?2)
-                 AND NOT EXISTS(SELECT 1 FROM reader_sources o WHERE o.owner=?1 AND o.key=reader_cache.key
-                 AND o.session NOT IN (SELECT value FROM json_each(?3)))",
-                (owner, s, &all),
-            )?;
         }
         Ok(())
     }
@@ -1895,6 +1838,26 @@ pub(crate) mod tests {
                     .collect::<rusqlite::Result<_>>()?)
             })
         }
+    }
+
+    #[test]
+    fn what_the_translator_has_of_a_deleted_session_is_still_to_be_erased() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["a", "b"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        let shown = shelf.plan(&["a"])?;
+        // Reading a translation is no change of the session.
+        shelf.run(
+            "INSERT INTO reader_sent VALUES(1,'p','la','here','a',NULL),(2,'q','la','here','a',NULL),
+             (3,'p','lb','here','b',NULL)",
+        )?;
+        assert_eq!(shelf.erase_as("one", &shown)?.gone.len(), 1);
+        assert_eq!(
+            shelf.texts("SELECT person||' '||library||' '||ifnull(session,'open') FROM reader_sent ORDER BY id")?,
+            ["p la open", "q la open", "p lb b"]
+        );
+        Ok(())
     }
 
     #[test]
@@ -2690,59 +2653,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_translations_of_the_deleted_sessions_go() -> Result<()> {
-        let shelf = Shelf::new()?;
-        for s in ["a", "b", "agent"] {
-            shelf.add(s, &json!([]), &json!([]))?;
-        }
-        shelf.call("a", "agent", "dropped")?;
-        let mut reg = shelf.joined.registration("agent")?;
-        reg.owner = Principal::Agent("a".into());
-        let reg = serde_json::to_vec(&reg)?;
-        shelf.joined.db.write_with(|tx| {
-            tx.execute(
-                "UPDATE service_sessions SET registration=? WHERE session='agent'",
-                [reg],
-            )?;
-            for (owner, key, text, sessions) in [
-                ("owner", "mine", Some("x"), vec!["a"]),
-                ("owner", "sent", None, vec!["a"]),
-                ("owner", "child", Some("x"), vec!["agent", "a"]),
-                ("owner", "both", None, vec!["a", "b"]),
-                ("owner", "loose", Some("x"), vec![]),
-                ("owner", "other", Some("x"), vec!["b"]),
-                ("stranger", "mine", Some("x"), vec!["agent"]),
-                ("stranger", "child", None, vec!["b"]),
-            ] {
-                tx.execute(
-                    "INSERT INTO reader_cache VALUES(?,?,'r',?)",
-                    (owner, key, text),
-                )?;
-                for s in sessions {
-                    tx.execute("INSERT INTO reader_sources VALUES(?,?,?)", (owner, key, s))?;
-                }
-            }
-            Ok(())
-        })?;
-        shelf.erase(&["a", "agent"])?;
-        assert_eq!(
-            shelf.texts("SELECT owner||' '||key FROM reader_cache ORDER BY 1")?,
-            [
-                "owner both",
-                "owner loose",
-                "owner other",
-                "stranger child",
-                "stranger mine"
-            ]
-        );
-        assert_eq!(
-            shelf.texts("SELECT DISTINCT session FROM reader_sources")?,
-            ["b"]
-        );
-        Ok(())
-    }
-
-    #[test]
     fn a_wrong_clock_makes_nothing_due() -> Result<()> {
         let shelf = Shelf::new()?;
         shelf.add("a", &json!([]), &json!([]))?;
@@ -2921,7 +2831,9 @@ pub(crate) mod tests {
             "backup_history",
         ];
         // They mean something else in these tables.
-        const OTHER: [(&str, &str); 10] = [
+        const OTHER: [(&str, &str); 11] = [
+            // Goes with `forget_session`, and reading is no change of the session.
+            ("reader_sent", "session"),
             ("steer_sources", "source"),
             ("service_reloads", "caller"),
             ("service_again", "caller"),
@@ -3111,9 +3023,7 @@ pub(crate) mod tests {
              INSERT INTO service_handoff_receipts VALUES('b','1','x',x'',x''),('c','2','b',x'',x''),('c','3','x',x'',x'');
              INSERT INTO service_links VALUES('c','b',1,NULL),('b','c',1,NULL),('c','x',1,NULL);
              INSERT INTO child_positions VALUES('c','b',1,1),('b','x',1,1),('c','x',1,1);
-             INSERT INTO selection_reviews VALUES('a-b','a','t','c',x''),('c-b','c','t','c',x'');
-             INSERT INTO reader_cache VALUES('owner','k','r','of b'),('other','k','r','x');
-             INSERT INTO reader_sources VALUES('owner','k','b');",
+             INSERT INTO selection_reviews VALUES('a-b','a','t','c',x''),('c-b','c','t','c',x'');",
         )?;
         assert!(shelf.refusal("a")?.contains("was not named"));
         shelf.erase(&["b"])?;
@@ -3126,23 +3036,14 @@ pub(crate) mod tests {
                      UNION ALL SELECT 'receipt '||operation FROM service_handoff_receipts
                      UNION ALL SELECT session||' '||source FROM service_links
                      UNION ALL SELECT session||' '||child FROM child_positions
-                     UNION ALL SELECT 'review '||call FROM selection_reviews
-                     UNION ALL SELECT owner||' '||key FROM reader_cache",
+                     UNION ALL SELECT 'review '||call FROM selection_reviews",
                 )?
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<Vec<String>>>()?)
         })?;
         assert_eq!(
             left,
-            [
-                "x a",
-                "handoff a",
-                "handoff x",
-                "receipt 3",
-                "c x",
-                "c x",
-                "other k"
-            ]
+            ["x a", "handoff a", "handoff x", "receipt 3", "c x", "c x"]
         );
         assert_eq!(shelf.left()?, ["a", "c"]);
         Ok(())

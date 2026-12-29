@@ -177,6 +177,42 @@ space can leave `blocked=true` and 503. Free space and restart the service.
 This case needs no restore review. If the block persists or the cause is
 unclear, keep sends blocked and investigate before any release.
 
+## Translation
+
+Off unless `service.json` has `settings_translation`. English text of an
+opened document then goes to the [Torres](https://github.com/dravengarden/torres)
+service named there, for each person who turned translation on, and from there
+to its model provider. Nothing is translated here.
+
+```json
+"settings_translation": {
+  "address": "http://<private-name>:<port>",
+  "interface": "<private-network-interface>",
+  "token_file": "/run/credentials/matrix-next.service/torres-token"
+}
+```
+
+The connection is plain HTTP. The service therefore reaches only addresses in
+100.64.0.0/10 through that interface, follows no redirect and uses no proxy.
+The other side needs an entry with `namesOwners`.
+
+Put the token alone in `/etc/matrix-next/torres-token` (root, 0600). To change
+it, replace the file by a rename and restart the service. Without a usable
+file the service runs, writes one journal line and offers no translation.
+
+A session deleted for good is erased there too, with
+`DELETE /v1/documents?library=` (Torres `8a94bd3` or later). The deletion here
+does not wait for it. The ledger notes in `reader_sent` which sessions sent
+text, by hashes once they are deleted. An erase goes out after a minute and is
+repeated until it answers 204. A copy of the translator's disk can still have
+the text, so each erase is sent again every day for a week, and at every start:
+**after restoring that disk, restart this service**. Erases need translation
+configured with the same address, so finish them before changing either
+(`SELECT count(*) FROM reader_sent WHERE session IS NULL AND erased IS NULL`).
+
+To switch it off, remove the setting and restart. A release from before this
+one refuses a ledger with notes in `reader_sent`.
+
 ## Encrypted off-site copies
 
 Provision two additional root-only files (0600) under `/etc/matrix-next`.

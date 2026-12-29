@@ -1,42 +1,81 @@
 import { record } from "../crates/service/contract.generated.ts";
 import {
-  decodeDocumentReply,
-  decodeDocuments,
+  decodeReaderAgain,
+  decodeReaderDocument,
+  decodeReaderFocus,
   decodeReaderView,
   decodeReaderWrite,
   Refusal,
   type T_ReaderView,
 } from "../crates/service/preferences/contract.generated.ts";
-import type { Origins } from "./origins.ts";
 import type { Json } from "./wire.ts";
 const scope = "doc_translation";
 const page = "/v1/settings/translation";
-const provider = "openai-compatible";
-const unavailable = () =>
-  Response.json(
-    { error: { code: "Only the installed local translation model is available." } },
-    { status: 422 },
-  );
-const invalid = () =>
-  Response.json({ error: { code: "Translation status unconfirmed." } }, { status: 503 });
+const documents = "/api/doc-translation/documents";
+// The page's settings know models and providers. This service has one
+// translator, which its release names, and nothing of it can be chosen here.
+const fixed = {
+  target_lang: "zh-CN",
+  provider: "openai-compatible",
+  model: "torres",
+  reasoning_effort: "none",
+  base_url: null,
+  account_id: null,
+  machine_id: null,
+} as const;
+const provider_model = fixed.provider + "/" + fixed.model;
+const error = (code: string, status: number) =>
+  Response.json({ error: { code } }, { status });
+const unavailable = () => error("Only the translator of this service is available.", 422);
+const invalid = () => error("Translation status unconfirmed.", 503);
 
 function prefs(view: T_ReaderView) {
-  const { model_name, ...rest } = view.values;
-  return {
-    scope,
-    revision: view.revision,
-    values: {
-      ...rest,
-      provider,
-      model: model_name,
-      base_url: null,
-      account_id: null,
-      machine_id: null,
-    },
-  };
+  return { scope, revision: view.revision, values: { ...fixed, ...view.values } };
 }
-function stats(view: T_ReaderView) {
-  return { total_rows: view.total_rows, total_bytes: view.total_bytes };
+
+/** A document's requests go on as they are, once they have the known form. */
+async function reading(
+  req: Request,
+  path: string,
+  call: (path: string, init: RequestInit) => Promise<Response>,
+): Promise<Response> {
+  const rest = path.slice(documents.length);
+  const [, id, action = ""] = /^\/([0-9a-f]{32})(?:\/(events|focus|retranslate))?$/.exec(rest) ?? [];
+  if (rest !== "" && id === undefined) return unavailable();
+  const query = new URL(req.url).searchParams;
+  const reader = query.get("reader");
+  const init: RequestInit = { method: req.method, signal: req.signal };
+  let suffix = "";
+  switch (req.method + " " + (id === undefined ? "new" : action)) {
+    case "GET events":
+    case "DELETE ":
+      if (query.size !== 1 || !reader) return unavailable();
+      suffix = "?" + new URLSearchParams({ reader }).toString();
+      break;
+    case "POST new":
+    case "PUT focus":
+    case "POST retranslate": {
+      const raw: unknown = await req.json().catch(() => undefined);
+      const body =
+        id === undefined
+          ? decodeReaderDocument(raw)
+          : action === "focus"
+            ? decodeReaderFocus(raw)
+            : decodeReaderAgain(raw);
+      if (query.size !== 0 || body instanceof Refusal) return unavailable();
+      init.headers = { "content-type": "application/json" };
+      init.body = JSON.stringify(body);
+      break;
+    }
+    default:
+      return unavailable();
+  }
+  const reply = await call("/v1/translation/documents" + rest + suffix, init);
+  if (reply.ok) return reply;
+  // The page drops this body unwatched. In WebKit that fails loudly once the
+  // reader is closed, so there is none.
+  void reply.body?.cancel().catch(() => undefined);
+  return new Response(null, { status: reply.status });
 }
 
 export async function translationRequest(
@@ -45,60 +84,24 @@ export async function translationRequest(
   choice: unknown,
   call: (path: string, init: RequestInit) => Promise<Response>,
   descriptor: Json,
-  origins?: Origins,
 ): Promise<Response | undefined> {
   if (!record(choice) || choice["settings_translation"] !== true) return undefined;
-  if (
-    !path.startsWith("/api/doc-translation/") &&
-    path !== "/api/preferences/doc_translation" &&
-    path !== "/api/preferences"
-  )
-    return undefined;
-  const signal = req.signal;
-  const send = (url: string, body: unknown, method: string) =>
-    call(url, {
-      signal,
-      method,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+  if (path === documents || path.startsWith(documents + "/")) return reading(req, path, call);
+  // The page asks for blocks when it could not learn in time that there is a
+  // translator. Its next document learns it. No second way translates.
+  if (req.method === "POST" && path === "/api/doc-translation/cached")
+    return Response.json({ provider_model, results: [] });
+  if (req.method === "POST" && path === "/api/doc-translation/blocks") {
+    const degraded_message = "The document translator could not be asked. Open the document again";
+    return Response.json({
+      provider_model,
+      degraded_reason: "translator_unavailable",
+      degraded_message,
+      results: [],
     });
-  if (
-    req.method === "POST" &&
-    (path === "/api/doc-translation/cached" || path === "/api/doc-translation/blocks")
-  ) {
-    const body: unknown = await req.json();
-    if (!record(body) || Object.hasOwn(body, "retry")) return unavailable();
-    const retry = req.headers.get("x-matrix-translation-retry");
-    if (retry !== null && path.endsWith("/cached")) return unavailable();
-    const named = origins?.name(body) ?? body;
-    const q = decodeDocuments(retry === null ? named : { ...named, retry });
-    if (q instanceof Refusal) return unavailable();
-    const response = await send(
-      path.endsWith("/cached") ? "/v1/translation/cached" : "/v1/translation/blocks",
-      q,
-      "POST",
-    );
-    if (!response.ok) return response;
-    const data = decodeDocumentReply(await response.json());
-    return data instanceof Refusal ? invalid() : Response.json(data);
-  }
-  if (req.method === "DELETE" && path === "/api/doc-translation/cache") {
-    const query = new URL(req.url).searchParams;
-    const hash = query.get("route_hash");
-    if (query.size !== 0 && (query.size !== 1 || !hash || !/^sha256:[0-9a-f]{64}$/.test(hash)))
-      return unavailable();
-    const response = await call("/v1/translation/cache/" + (hash ?? "all"), {
-      method: "DELETE",
-      signal,
-    });
-    if (!response.ok) return response;
-    const data = decodeReaderView(await response.json());
-    return data instanceof Refusal || data.deleted_rows === undefined
-      ? invalid()
-      : Response.json({ deleted_rows: data.deleted_rows, stats: stats(data) });
   }
   if (path === "/api/doc-translation/translator" && req.method === "GET")
-    return Response.json({ plugin: null, connected: false });
+    return Response.json({ plugin: null, connected: true });
   const save = path === "/api/preferences" && req.method === "PUT";
   const raw: unknown = save
     ? await req
@@ -113,6 +116,7 @@ export async function translationRequest(
       !["/api/preferences/doc_translation", "/api/doc-translation/stats"].includes(path))
   )
     return undefined;
+  const signal = req.signal;
   const response = await call(page, { signal });
   if (!response.ok) return response;
   const v = decodeReaderView(await response.json());
@@ -125,32 +129,24 @@ export async function translationRequest(
       Object.keys(changes).some((k) => !Object.hasOwn(prefs(v).values, k))
     )
       return unavailable();
-    const {
-      model,
-      provider: next,
-      base_url,
-      account_id,
-      machine_id,
-      ...rest
-    } = { ...prefs(v).values, ...changes };
-    if (
-      next !== provider ||
-      model !== v.values.model_name ||
-      base_url !== null ||
-      account_id !== null ||
-      machine_id !== null
-    )
+    const { enabled, default_mode, ...rest } = { ...prefs(v).values, ...changes };
+    if (Object.entries(fixed).some(([key, value]) => rest[key as keyof typeof fixed] !== value))
       return unavailable();
     const edit = decodeReaderWrite({
       dataset: req.headers.get("x-cowboy-dataset"),
       operation: raw["operation"],
       expected_revision: raw["expected_revision"],
-      values: { ...rest, model_name: model },
+      values: { enabled, default_mode },
     });
     if (edit instanceof Refusal) return unavailable();
-    const reply = await send(page, edit, "PUT");
+    const reply = await call(page, {
+      signal,
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(edit),
+    });
     if (reply.status === 428)
-      return Response.json({ error: { code: "step_up_required" } }, { status: 428 });
+      return error("step_up_required", 428);
     if (!reply.ok && reply.status !== 409) return reply.status === 422 ? unavailable() : invalid();
     const result = decodeReaderView(await reply.json().catch(() => undefined));
     if (result instanceof Refusal) return invalid();
@@ -161,14 +157,15 @@ export async function translationRequest(
           { status: 409 },
         );
   }
+  // The translator keeps its own counts and tells nobody here.
   if (path.endsWith("/stats"))
     return Response.json({
       enabled: v.values.enabled,
-      provider_model: provider + "/" + v.values.model_name + ":" + v.values.reasoning_effort,
-      route_hash: v.route_hash,
-      daily_tokens_used: v.daily_tokens_used,
-      daily_token_budget: v.daily_token_budget,
-      stats: stats(v),
+      provider_model,
+      route_hash: "",
+      daily_tokens_used: 0,
+      daily_token_budget: 0,
+      stats: null,
     });
   return Response.json({
     preferences: prefs(v),

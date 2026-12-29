@@ -62,24 +62,22 @@ alias Digest = Text<80>;
 alias Markdown = Text<4096>;
 alias EffortName = Text<16>;
 
-alias Source = NonBlankText<65536>;
-alias SourceBlocks = List<BlockInput, 512>;
-alias BlockSessions = List<Id, 16>;
-model BlockInput { id: Id; block_hash: Id; en_markdown: Source; sessions?: BlockSessions; }
-model Documents { retry?: Id; target_lang: Id; blocks: SourceBlocks; }
-model Reader { enabled: Flag; default_mode: Id; target_lang: Id; reasoning_effort: Id; model_name: Id; }
+model Reader { enabled: Flag; default_mode: Id; }
 model ReaderWrite { dataset: Id; operation: Id; expected_revision: Count; values: Reader; }
-model ReaderView {
-    dataset: Id;
-    revision: Count;
-    values: Reader;
-    route_hash: Id;
-    daily_tokens_used: Count;
-    daily_token_budget: Count;
-    total_rows: Count;
-    total_bytes: Count;
-    deleted_rows?: Count;
+model ReaderView { dataset: Id; revision: Count; values: Reader; }
+
+alias Place = Text<4096>;
+alias Original = Text<1048576>;
+alias Indexes = List<Count, 1000>;
+model ReaderFocus { reader: Id; seq: Count; visible: Indexes; nearby: Indexes; }
+model ReaderAgain { units: Indexes; }
+model ReaderDocument {
+  library: Place;
+  path: Place;
+  lineage: Id;
+  revision: Count;
+  source: Original;
+  frontmatter?: Flag;
+  mode: Id;
+  focus: ReaderFocus;
 }
-model BlockResult { id: Id; block_hash: Id; status: Id; translated_md?: Source; unverified_reason?: Description; }
-alias BlockResults = List<BlockResult, 512>;
-model DocumentReply { provider_model: Description; degraded_reason?: Id; degraded_message?: Description; results: BlockResults; }
