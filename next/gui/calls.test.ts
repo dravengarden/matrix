@@ -116,6 +116,18 @@ test("a held child shows the owed notice, a foreign parent never becomes a link"
   expect(list[1]?.["resource_wait"]).toContain("kept for people");
   expect(list[2]?.["parent_session_id"]).toBeUndefined();
 });
+test("a queued notice says why it waits, and nothing while it is on its way", async () => {
+  const f = fixture();
+  const queued = { ...call, state: "finished", notice: "queued" };
+  f.data.sessions = [
+    parent,
+    { ...child, call: { ...queued, notice_reason: "It could not be sent and is tried again by itself." } },
+    { ...child, session: "n-other", call: queued },
+  ];
+  const list = await f.connect();
+  expect(list[1]?.["resource_wait"]).toContain("Call notice pending. It could not be sent");
+  expect(JSON.stringify(list[2])).not.toMatch(/notice/i);
+});
 function checkNotice(envelope: unknown) {
   const row = obj(envelope);
   expect(row["cmid"]).toBeUndefined();
