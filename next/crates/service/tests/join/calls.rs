@@ -688,20 +688,19 @@ async fn calls_idle_and_ended_parent() -> Result<()> {
         s.recover(5).await?;
         if idle {
             assert_eq!(state(&db)?.1, "queued");
-            assert_eq!(
-                s.reserve("n-a")?.unwrap().by(),
-                account_authority::By::Unasked
-            );
-            // A person who writes meanwhile never waits for a start of notices.
+            let notice = s.reserve("n-a")?.unwrap();
+            assert_eq!(notice.by(), account_authority::By::Unasked);
+            // A selected notice cannot borrow a later person's permission.
+            // Only a new wake after proven refusal can belong to that person.
             call(
                 &s,
                 json!({"tag":"prompt","session":"n-a","operation":"person","text":"go on"}),
             )
             .await?;
-            assert_eq!(
-                s.reserve("n-a")?.unwrap().by(),
-                account_authority::By::Person
-            );
+            let selected = s.reserve("n-a")?.unwrap();
+            assert_eq!(selected.by(), account_authority::By::Unasked);
+            assert!(selected.request() == notice.request());
+            assert!(db.item("session:n-a", "command:person")?.is_some());
         } else {
             assert_eq!(state(&db)?.1, "owed");
             assert!(s.reserve("n-a")?.is_none());
