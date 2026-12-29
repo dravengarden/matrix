@@ -1,5 +1,5 @@
 import {expect,test} from "bun:test";
-import {Delivery, restored, type Entry} from "./dispatch.ts";
+import {Delivery, restored, type Entry, type Decision} from "./dispatch.ts";
 import {Memory,locks} from "./fixture/journal.ts";
 import type {Call} from "./service.ts";
 import {Service} from "./service.ts";
@@ -315,4 +315,82 @@ test("large uploads get the slow-line budget",async()=>{
     await box(async()=>reply({})).call("/v1/uploads/"+"b".repeat(64),{method:"PUT",body:new Uint8Array(8_000_000)});
     expect(ms).toBe(350000);
   } finally { AbortSignal.timeout=timeout; }
+});
+
+for(const again of [true,false]) test("restore decision survives reload and belongs to one tab: "+again,async()=>{
+  const journal=new Memory(), lock=locks();
+  const fresh="e".repeat(24);
+  const sent:string[]=[];
+  const endpoint:Call=async(_,init)=>{
+    const q=JSON.parse(String(init.body));
+    if(new Headers(init.headers).get("matrix-ledger")===mark)
+      return reply({tag:"error",field:"ledger",rule:"restored, check first",value:""},409,fresh);
+    sent.push(String(init.body));
+    return reply({...ok,operation:q.operation},200,fresh);
+  };
+  await box(endpoint,journal).call(path,post(prompt));
+  const tab=async(owner="me")=>{
+    const page=new Delivery(owner,fresh,journal,endpoint,()=>true,()=>undefined,lock,wait);
+    let item:Decision|undefined;
+    page.onDecision=d=>{item=d;};
+    await page.resume();
+    return item;
+  };
+  expect(await tab("someone else")).toBeUndefined();
+  const a=await tab(), b=await tab();
+  expect(a?.text).toBe(prompt.text);
+  expect(b?.session).toBe(session);
+  expect(sent).toHaveLength(0);
+  if(!a||!b)throw new Error("Missing restore choices");
+  await Promise.all([a.decide(again),b.decide(true)]);
+  await Bun.sleep(20);
+  expect(await tab()).toBeUndefined();
+  expect(journal.rows).toHaveLength(0);
+  expect(sent).toHaveLength(Number(again));
+  if(again){
+    const q=JSON.parse(String(sent[0]));
+    expect(q.operation).not.toBe(operation);
+    expect({...q,operation}).toEqual(prompt);
+  }
+});
+
+test("120 waiting sessions share three slots and reserve one for Stop",async()=>{
+  const journal=new Memory(), release=Promise.withResolvers<void>();
+  let open=0,peak=0;
+  const sender=box(async(_,init)=>{
+    const q=JSON.parse(String(init.body));
+    peak=Math.max(peak,++open);
+    if(q.tag!=="stop")await release.promise;
+    open--;
+    return reply({tag:"stored",operation:q.operation,session:q.session});
+  },journal);
+  const writing=Array.from({length:120},(_,i)=>sender.call(path,post({tag:"rename",title:"one",session:"n-"+i,operation:"edit-"+i})));
+  await Bun.sleep(20);
+  expect(open).toBe(3);
+  expect(journal.rows.length).toBe(120);
+  await sender.call(path,post({tag:"stop",session,operation:"stop",prompt:operation}));
+  expect(peak).toBe(4);
+  release.resolve();
+  await Promise.all(writing);
+  expect(journal.rows).toHaveLength(0);
+});
+
+test("a cut before the request journal commit also has a restore decision",async()=>{
+  const old=Object.getOwnPropertyDescriptor(globalThis,"localStorage");
+  const journal=new Memory();
+  const delivery=box(async()=>{throw new Error("unexpected network");},journal);
+  const prior="d".repeat(24);
+  let decision:Decision|undefined;
+  delivery.onDecision=d=>{decision=d;};
+  try {
+    Object.defineProperty(globalThis,"localStorage",{configurable:true,value:{getItem:()=>"waiting:"+prior}});
+    await delivery.keepPrevious(prior,prompt,[]);
+    expect(decision?.text).toBe(prompt.text);
+    expect(journal.rows[0]?.mark).toBe(prior);
+    await decision?.decide(false);
+    expect(journal.rows).toHaveLength(0);
+  } finally {
+    if(old)Object.defineProperty(globalThis,"localStorage",old);
+    else Reflect.deleteProperty(globalThis,"localStorage");
+  }
 });
