@@ -424,7 +424,7 @@ const answers = {
     revision,
   },
 };
-export function serve(dist, modern, earlier = false) {
+export function serve(dist, modern, earlier = false, delayMs = 0) {
   return Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -460,6 +460,7 @@ export function serve(dist, modern, earlier = false) {
       },
     },
     async fetch(req, server) {
+      if (delayMs) await Bun.sleep(delayMs);
       const p = new URL(req.url).pathname,
         json = Response.json;
       if (!modern && p === "/device-proof.js")
