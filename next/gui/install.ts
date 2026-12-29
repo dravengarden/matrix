@@ -994,8 +994,8 @@ class Line extends EventTarget {
       const current = choice;
       if (!migrating && record(current) && current["settings_machines"] === true) {
         void snapshot("machines", call, this.#end.signal).then(rows => {
-          if (choice !== current || this.#end.signal.aborted || state !== "ready") return;
-          this.#matrix.offer({ ...current, machine_rows: rows });
+          if (this.#end.signal.aborted || state !== "ready" || !record(choice) || choice["settings_machines"] !== true) return;
+          this.#matrix.offer({ ...choice, machine_rows: rows });
         }).catch(() => undefined);
       }
       const draftsChanged = () => library.announce((message) => this.#both.receive("new", message), this.#end.signal).catch(() => undefined);
