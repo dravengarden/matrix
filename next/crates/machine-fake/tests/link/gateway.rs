@@ -181,11 +181,16 @@ fn reply_overflow_keeps_partial_prompt_on_the_line() {
             let c = open(&link, &m, "a", vec![worker(0)]).unwrap();
             let g = ack(&link, c, &installed(&m, "n-a"), true);
             let a = commit(&store, "prompt", Action::Prompt("hello".into()));
-            m.stall_after(m.bytes() + 5);
-            let mut write = Box::pin(link.write(&a, "hello"));
-            for _ in 0..5 {
-                let _ = tokio::time::timeout(Duration::from_millis(2), &mut write).await;
-            }
+            let partial = m.bytes() + 5;
+            m.stall_after(partial);
+            let mut write = std::pin::pin!(link.write(&a, "hello"));
+            // Observe the stalled frame directly, without racing the write deadline.
+            std::future::poll_fn(|cx| {
+                assert!(write.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            assert_eq!(m.bytes(), partial);
             let mut failed = None;
             for k in 0..n {
                 if let Err(e) = ask(&link, c, &g, &format!("q{k}")) {
