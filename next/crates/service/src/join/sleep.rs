@@ -47,12 +47,17 @@ impl Joined {
                 .values()
                 .find(|(_, _, holders)| !holders.is_empty())
                 .map(|(_, _, holders)| holders.clone())
-                .unwrap_or_default()
+                // Starts that were accepted already go first.
+                .unwrap_or_else(|| runtime.notice.clone())
         };
         // They end at once, those in Trash also with waiting prompts or after a stop.
         let mut leaving = self.leaving_workers().unwrap_or_default();
         leaving.extend(self.clearing_workers().unwrap_or_default());
-        if self.idle_delay.is_none() && owners.is_empty() && leaving.is_empty() {
+        if !self.offers.automations
+            && self.idle_delay.is_none()
+            && owners.is_empty()
+            && leaving.is_empty()
+        {
             return;
         }
         let candidates = link.idle_workers();
@@ -79,8 +84,19 @@ impl Joined {
                 }
             }
         }
+        let mut candidates = candidates;
+        if pressure {
+            candidates.sort_by_cached_key(|(s, _)| self.last_used(s).unwrap_or((true, u64::MAX)));
+        }
         for (s, w) in candidates {
             let leaving = leaving.contains(&s);
+            if !leaving
+                && self.offers.automations
+                && s.starts_with("n-auto-")
+                && self.end_unused(&s, &w).unwrap_or(true)
+            {
+                continue;
+            }
             if !leaving && self.idle_delay.is_none() && (!pressure || !owners.contains(&s)) {
                 continue;
             }
@@ -92,6 +108,21 @@ impl Joined {
                 }
             }
         }
+    }
+
+    /// Who was idle for longest gives its place first, and a caller with a
+    /// call that runs or has yet to be told of its end after all others.
+    /// Otherwise a caller and its child would take the place from each other
+    /// while a third session does not need its own.
+    fn last_used(&self, s: &str) -> Result<(bool, u64)> {
+        self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=?1 AND (state='open' OR notice='owed')),
+                 coalesce((SELECT changed FROM service_activity WHERE session=?1),0)",
+                [s],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
     }
 
     fn sleep_one(&self, s: &str, w: &str, pressure: bool, leaving: bool) -> Result<bool> {

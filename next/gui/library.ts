@@ -2,8 +2,16 @@
 // in-memory editor. Never forward credentials supplied by a document.
 import { array, record } from "../crates/service/contract.generated.ts";
 import type { Call } from "./service.ts";
-import { learnDrafts } from "./trash.ts";
+import { CHANGED, draftConfirmed, learnDrafts } from "./trash.ts";
 import type { Json } from "./wire.ts";
+
+function parsed(text: string | undefined): unknown {
+  try {
+    return JSON.parse(text ?? "");
+  } catch {
+    return undefined;
+  }
+}
 
 export class Library {
   #binding = "";
@@ -36,12 +44,15 @@ export class Library {
     const read = req.method === "GET" && /^(?:\/[a-zA-Z0-9_-]{1,128}(?:\/history\/(?:index|[0-9]+))?)?$/.test(path);
     const change = req.method === "POST" && (path === "/mutations" || path === "/purge");
     if (url.search || (!read && !change)) return new Response(null, { status: 404 });
+    const sent = change ? await req.text() : undefined;
+    if (path === "/purge" && !draftConfirmed(parsed(sent)))
+      return Response.json({ error: CHANGED }, { status: 409 });
     this.#active = true;
     const reply = await this.#call("/v1/drafts/library" + path, {
       headers: { "matrix-library": this.#binding, "content-type": "application/json" },
       method: req.method,
       signal: req.signal,
-      ...(change ? { body: await req.text() } : {}),
+      ...(sent !== undefined ? { body: sent } : {}),
     });
     if (reply.ok && (path === "" || path === "/mutations"))
       learnDrafts(await reply.clone().json().catch(() => undefined));

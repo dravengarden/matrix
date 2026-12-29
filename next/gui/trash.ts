@@ -15,7 +15,7 @@ import {
   type T_TrashItems,
   type T_TrashState,
 } from "../crates/service/contract.generated.ts";
-import { question as asked, type Question, type Shelf } from "./question.ts";
+import { draftState, question as asked, type Question, type Shelf } from "./question.ts";
 import type { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
@@ -31,7 +31,7 @@ const PATIENCE_MS = 8000;
 const no = (error: string, status: number): Response => Response.json({ error }, { status });
 const CANNOT = (what: string): string =>
   `Trash holds ${what} that cannot be deleted here. Nothing was deleted.`;
-const CHANGED = "The list changed since this question was opened. Nothing was deleted. Close it and look at Trash again.";
+export const CHANGED = "The list changed since this question was opened. Nothing was deleted. Close it and look at Trash again.";
 
 function chunks<T>(list: readonly T[], size: number): T[][] {
   const parts: T[][] = [];
@@ -142,6 +142,7 @@ export class TrashView {
             shelf.set("folder:" + f.id, JSON.stringify([snapshot?.revision, f.trash_batch, f.trashed_ms, f.parent]));
         return shelf;
       },
+      folder: (id) => this.folders()?.folders.find((f) => f.id === id)?.trashed_ms,
       undoing: () => this.#history().flatMap(({ id, undoing }) => (undoing ? [id] : [])),
     });
   }
@@ -232,39 +233,61 @@ export class TrashView {
 
   /**
    * The moves that the person saw when the confirmation opened, also of those
-   * that go along. Undefined: something of it is different now, or nobody knows.
+   * that go along. Otherwise why nothing goes: something of it is different now,
+   * or nobody knows.
    */
   plan(
     wanted: readonly { readonly id: string; readonly at: unknown }[],
     drafts: readonly { readonly id: unknown; readonly state: string }[] = [],
     folders?: T_FolderPlan,
-  ): T_TrashItems | undefined {
+    roots = 0,
+  ): T_TrashItems | string {
     const yes = this.#question.confirmed();
-    if (yes === undefined) return undefined;
+    if (yes === undefined) return CHANGED;
     const { kind, seen, now } = yes;
-    if (folders !== undefined && (kind !== "all" || !this.empty ||
-      folders.items.some((f) => !seen.has("folder:" + f.id)))) return undefined;
-    if (kind === "item" && wanted.length + drafts.length !== 1) return undefined;
-    if (drafts.some(({ id, state }) => typeof id !== "string" || seen.get("draft:" + id) !== state)) return undefined;
+    const trees = new Set<string>(folders?.items.map((f) => f.id));
+    const filed = (shelf: Shelf): string[] =>
+      [...shelf].flatMap(([key, folder]) => (key.startsWith("filed:") && trees.has(folder) ? [key.slice(6)] : []));
+    if ([...trees].some((id) => !seen.has("folder:" + id))) return CHANGED;
+    if (kind === "all" && trees.size > 0 && !this.empty) return CHANGED;
+    if (kind === "item") {
+      // One folder with all that is in it, or one other item.
+      if (roots > 0) {
+        const inside = new Set<string>(this.folders()?.places.flatMap((p) => (trees.has(p.folder ?? "") ? [p.session] : [])));
+        if (roots !== 1 || wanted.some(({ id }) => !inside.has(id))) return CHANGED;
+        if (drafts.length !== filed(seen).length) return CHANGED;
+      } else if (wanted.length + drafts.length !== 1) return CHANGED;
+    }
+    if (drafts.some(({ id, state }) => typeof id !== "string" || seen.get("draft:" + id) !== state)) return CHANGED;
+    const named = new Set(drafts.map(({ id }) => id));
+    // Whatever is in a folder goes with it, so the page has to name it.
+    if (named.size !== drafts.length || filed(seen).some((id) => !named.has(id))) return CHANGED;
     const plan = new Map<string, { version: number; content: number }>();
     for (const { id, at } of wanted) {
       const told = this.#told.get(id);
-      if (told?.version === undefined || told.content === undefined || told.at !== at) return undefined;
+      if (told?.version === undefined || told.content === undefined || told.at !== at) return CHANGED;
       plan.set(id, { version: told.version, content: told.content });
     }
     for (const [session, { version, content, root }] of this.#told)
       if (root !== undefined && plan.has(root)) {
-        if (version === undefined || content === undefined) return undefined;
+        if (version === undefined || content === undefined) return CHANGED;
+        // Beside a folder the question counts only what is in it.
+        if (trees.size > 0 && !plan.has(session)) return outside(this.#titles.get(root) || "Session");
         plan.set(session, { version, content });
       }
     // One item with all that belongs to it. For the whole Trash, all of it.
     const part = (shelf: Shelf): string =>
       JSON.stringify(
-        [...shelf].filter(([id, state]) => kind === "all" || plan.has(id) || wanted.some((it) => goes(state, it.id))).sort(),
+        [...shelf].filter(([key, state]) => {
+          if (kind === "all" || plan.has(key)) return true;
+          const [, about, id] = /^(folder|draft|filed):(.*)$/s.exec(key) ?? [];
+          if (about === undefined) return wanted.some((it) => goes(state, it.id));
+          return about === "folder" ? trees.has(id ?? "") : about === "draft" ? named.has(id) : trees.has(state);
+        }).sort(),
       );
-    if (part(seen) !== part(now)) return undefined;
+    if (part(seen) !== part(now)) return CHANGED;
     const items = decodeTrashItems([...plan].map(([session, seen]) => ({ session, ...seen })));
-    return items instanceof Refusal ? undefined : items;
+    return items instanceof Refusal ? CHANGED : items;
   }
 
   /** This device moved it. Its Undo means this move and no later one. */
@@ -325,19 +348,28 @@ function goes(state: string, root: string): boolean {
   return array(told) && told[1] === root;
 }
 
-export const draftState = (revision: unknown, at: unknown): string => JSON.stringify([revision ?? null, null, at ?? null]);
-/** Tells of the drafts in Trash that go to the page. */
+/** Tells of the drafts that go to the page. */
 export function learnDrafts(raw: unknown, question: Question = asked): void {
   const all = record(raw) && array(raw["entries"]);
   const list = all && array(raw["entries"]) ? raw["entries"] : [raw];
   question.drafts(
-    list.flatMap((it) =>
-      record(it) && typeof it["id"] === "string" && it["revision"] !== undefined
-        ? [{ id: it["id"], state: it["deleted"] === true ? draftState(it["revision"], it["trashed_at_ms"]) : undefined }]
-        : [],
-    ),
+    list.flatMap((it) => {
+      if (!record(it) || typeof it["id"] !== "string" || it["revision"] === undefined) return [];
+      const { id, revision, deleted, trashed_at_ms: at, parent_id: parent } = it;
+      return [{ id, revision, deleted: deleted === true, at, parent: typeof parent === "string" ? parent : undefined }];
+    }),
     all,
   );
+}
+/** Whether this deletes the one draft that the open question showed, as it still is. */
+export function draftConfirmed(body: unknown, question: Question = asked): boolean {
+  const yes = question.confirmed();
+  const targets = record(body) && array(body["targets"]) ? body["targets"] : [];
+  const [target] = targets;
+  if (yes?.kind !== "item" || targets.length !== 1 || !record(target)) return false;
+  const key = `draft:${String(target["id"])}`;
+  const state = draftState(target["expected_revision"], target["expected_trashed_at_ms"]);
+  return yes.seen.get(key) === state && yes.now.get(key) === state;
 }
 
 export interface Rows {
@@ -350,6 +382,8 @@ export interface Rows {
   readonly library: boolean;
   readonly view: TrashView;
 }
+const outside = (title: string): string =>
+  `"${title}" has sub-sessions outside this folder. Delete "${title}" permanently on its own first. Nothing was deleted.`;
 const UNCLEAR = "Not confirmed. Look at the Trash before you try again.";
 
 /** Asks once. A lost answer is asked for by the receipt, and nothing goes twice. */
@@ -420,8 +454,10 @@ export async function purge(service: Service, body: unknown, rows: Rows): Promis
         : { id: undefined, state: "" },
     ),
     tree,
+    folders.length,
   );
-  if (sessions === undefined || (folders.length && !tree)) return no(CHANGED, 409);
+  if (typeof sessions === "string") return no(sessions, 409);
+  if (folders.length && !tree) return no(CHANGED, 409);
   const drafts = wishes.map((it) =>
     record(it) ? { id: it["id"], revision: it["expected_revision"], trashed_ms: it["expected_trashed_at_ms"] } : it,
   );

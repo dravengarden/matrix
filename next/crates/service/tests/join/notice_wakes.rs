@@ -1,0 +1,241 @@
+// A caller that gave its place away still hears of the end of its call.
+use super::*;
+
+/// Its worker gives the place to the child as soon as its turn is over.
+async fn asleep(root: &Path, tweak: impl Fn(&mut Value)) -> Result<(Rig, String)> {
+    let mut r = ready(root, |v| {
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(1);
+        tweak(v);
+    })
+    .await?;
+    let child = r.child("one", "child work").await?;
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the child did not start", |r| !r.texts(&child).is_empty())
+        .await?;
+    ensure!(r.slept == ["n-a"], "{:?}", r.slept);
+    Ok((r, child))
+}
+
+impl Rig {
+    async fn child(&mut self, op: &str, text: &str) -> Result<String> {
+        let a = self.ask("n-a", op, "calls.start", job(text)).await?;
+        ensure!(a["state"] == "ok", "{a}");
+        Ok(a["value"]["child"].as_str().context("no child")?.to_owned())
+    }
+    async fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) -> Result<()> {
+        for _ in 0..200 {
+            if done(self) {
+                return Ok(());
+            }
+            self.pump(50).await?;
+        }
+        anyhow::bail!(
+            "{what}: started {:?}, slept {:?}, told {:?}",
+            self.launched(),
+            self.slept,
+            self.prompts
+        )
+    }
+    fn notices(&self) -> usize {
+        self.texts("n-a")
+            .iter()
+            .filter(|t| t.starts_with("Call "))
+            .count()
+    }
+    async fn say(&mut self, s: &str, op: &str) -> Result<()> {
+        self.person(json!({"tag":"prompt","session":s,"operation":op,"text":op}))
+            .await?;
+        Ok(())
+    }
+    /// The call has ended, its child works on for the person.
+    async fn busy_child(&mut self, child: &str) -> Result<()> {
+        self.say(child, "stay").await?;
+        self.finish(child, "EndTurn").await?;
+        self.until("the child did not go on", |r| r.texts(child).len() == 2)
+            .await
+    }
+    /// Nobody was started or put to sleep for a notice.
+    async fn still(&mut self, child: &str) -> Result<()> {
+        let started = ["n-a", child];
+        self.pump(2500).await?;
+        ensure!(
+            self.launched() == started && self.slept == ["n-a"] && self.notices() == 0,
+            "started {:?}, slept {:?}, told {:?}",
+            self.launched(),
+            self.slept,
+            self.prompts
+        );
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_sleeping_caller_and_its_children_take_turns_once_each() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut r, one) = asleep(root.path(), |_| {}).await?;
+    r.finish(&one, "EndTurn").await?;
+    r.until("the caller was not told", |r| r.notices() == 1)
+        .await?;
+    // The caller goes on with another call from the turn of the notice.
+    let two = r.child("two", "more work").await?;
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the second child did not start", |r| {
+        !r.texts(&two).is_empty()
+    })
+    .await?;
+    r.finish(&two, "EndTurn").await?;
+    r.until("the caller was not told again", |r| r.notices() == 2)
+        .await?;
+    r.finish("n-a", "EndTurn").await?;
+    // With nothing left to say nobody takes a place from anybody.
+    r.pump(3000).await?;
+    ensure!(
+        r.launched() == ["n-a", &one, "n-a", &two, "n-a"]
+            && r.slept == ["n-a", &one, "n-a", &two]
+            && r.notices() == 2,
+        "started {:?}, slept {:?}, told {:?}",
+        r.launched(),
+        r.slept,
+        r.prompts
+    );
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_notice_waits_for_who_is_at_work_also_across_a_restart() -> Result<()> {
+    for kill in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (mut r, child) = asleep(root.path(), |_| {}).await?;
+        r.busy_child(&child).await?;
+        r.still(&child).await?;
+        if kill {
+            r.host.child.kill().await?;
+            r.host = Process::start(&r.cfg).await?;
+            let alive = r.worker(&child)?;
+            r.ws = workers::inventory(&r.host, &r.line.0, &r.line.1, alive).await?;
+            r.still(&child).await?;
+        }
+        r.finish(&child, "EndTurn").await?;
+        r.until("the caller was not told", |r| r.notices() == 1)
+            .await?;
+        r.pump(1500).await?;
+        ensure!(r.notices() == 1 && r.launched() == ["n-a", &child, "n-a"]);
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_message_that_waits_with_the_caller_goes_before_the_notice() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut r, child) = asleep(root.path(), |_| {}).await?;
+    r.busy_child(&child).await?;
+    r.say("n-a", "first").await?;
+    r.finish(&child, "EndTurn").await?;
+    r.until("the message did not arrive", |r| r.texts("n-a").len() == 2)
+        .await?;
+    ensure!(r.texts("n-a")[1] == "first" && r.notices() == 0);
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the caller was not told", |r| r.notices() == 1)
+        .await?;
+    ensure!(r.launched() == ["n-a", &child, "n-a"]);
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_held_caller_takes_no_place_for_its_notice() -> Result<()> {
+    let pause =
+        |on: bool| json!({"tag":"pause","session":"n-a","operation":format!("p-{on}"),"paused":on});
+    let trash = |tag: &str| json!({"tag":tag,"session":"n-a","operation":tag});
+    for (hold, release) in [
+        (pause(true), pause(false)),
+        (trash("trash"), trash("restore_shown")),
+    ] {
+        let root = tempfile::tempdir()?;
+        let (mut r, child) = asleep(root.path(), |v| {
+            for offer in ["queue_control", "trash"] {
+                v[offer] = json!(true);
+            }
+        })
+        .await?;
+        r.busy_child(&child).await?;
+        r.person(hold).await?;
+        r.finish(&child, "EndTurn").await?;
+        r.still(&child).await?;
+        r.person(release).await?;
+        r.until("the caller was not told", |r| r.notices() == 1)
+            .await?;
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_notice_takes_no_place_it_may_not_start_in() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut r, child) = asleep(root.path(), |v| {
+        v["account"]["policy"]["limits"]["starts_per_hour"] = json!(2);
+    })
+    .await?;
+    r.finish(&child, "EndTurn").await?;
+    r.still(&child).await?;
+    r.host.stop().await
+}
+
+async fn two_idle(root: &Path, places: u64) -> Result<Rig> {
+    let mut r = Rig::new(root, tasks(), |v| {
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(places);
+    })
+    .await?;
+    for s in ["n-b", "n-a"] {
+        r.person(create(s)).await?;
+        r.until("no first turn", |r| r.texts(s).len() == 1).await?;
+        r.finish(s, "EndTurn").await?;
+        r.pump(300).await?;
+    }
+    Ok(r)
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_child_takes_the_place_of_the_longest_idle() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = two_idle(root.path(), 2).await?;
+    let child = r.child("one", "child work").await?;
+    r.until("the child did not start", |r| !r.texts(&child).is_empty())
+        .await?;
+    // The caller comes first by name, but it was at work a moment ago.
+    ensure!(r.slept == ["n-b"], "{:?}", r.slept);
+    r.finish(&child, "EndTurn").await?;
+    r.until("the caller was not told", |r| r.notices() == 1)
+        .await?;
+    ensure!(r.slept == ["n-b"] && r.launched() == ["n-b", "n-a", &child]);
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_caller_that_waits_for_its_child_sleeps_last() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = two_idle(root.path(), 3).await?;
+    let child = r.child("one", "child work").await?;
+    r.until("the child did not start", |r| !r.texts(&child).is_empty())
+        .await?;
+    r.say("n-b", "again").await?;
+    r.until("no second turn", |r| r.texts("n-b").len() == 2)
+        .await?;
+    r.finish("n-b", "EndTurn").await?;
+    r.pump(300).await?;
+    r.person(create("n-c")).await?;
+    r.until("the new session did not start", |r| {
+        !r.texts("n-c").is_empty()
+    })
+    .await?;
+    ensure!(r.slept == ["n-b"], "{:?}", r.slept);
+    r.host.stop().await
+}

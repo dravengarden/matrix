@@ -307,7 +307,11 @@ export class Matrix {
       (session, query) => this.files(session, query),
     );
     this.#folders = new Folders(service, (message) => this.#send?.(message));
-    this.#trash.folders = () => this.#folders.trashSnapshot();
+    this.#trash.folders = () => {
+      const shelf = this.#folders.trashSnapshot();
+      // A deleted session leaves its folder with no news of the folder itself.
+      return shelf && { ...shelf, places: shelf.places.filter((p) => !this.#deleted.has(p.session)) };
+    };
     this.#commands = new Commands(service, (session) => {
       const summary = this.#sessions.get(session)?.record?.summary;
       if (summary !== undefined)
@@ -516,6 +520,13 @@ export class Matrix {
       ...this.#trash.show(summary, title),
       status: status(summary),
       origin: "web",
+      ...(summary.automation === undefined ? {} : {
+        title: summary.automation + " · " + title,
+        trigger: { kind: "automation", source: summary.automation, correlation_key: summary.session, outcome: approvals + questions > 0 ? "needs_approval"
+            : summary.automation_state === "completed" ? "resolved"
+            : summary.automation_state === "unknown" ? "escalated"
+            : summary.automation_state === "running" || summary.automation_state === "starting" ? "running" : "failed" },
+      }),
       ...(needsPerson
         ? { attention: { approvals, questions, other: 1 } }
         : approvals + questions === 0

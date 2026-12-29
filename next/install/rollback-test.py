@@ -73,6 +73,55 @@ class WayBack(unittest.TestCase):
         """)
         self.refused("n-a", "n-live")
 
+    def test_automation_run(self):
+        self.execute("""
+            DELETE FROM service_replacements;
+            CREATE TABLE automation_runs(session,state);
+            INSERT INTO automation_runs VALUES ('n-run','completed');
+            CREATE TABLE service_sessions(session,registration);
+        """)
+        self.refused("automation run")
+        self.execute("""
+            DELETE FROM automation_runs;
+            INSERT INTO service_sessions VALUES ('n-run','{"owner":{"Automation":{"run":"n-run"}}}');
+        """)
+        self.refused("automation run")
+        self.execute("""
+            DELETE FROM service_sessions;
+            CREATE TABLE automation_spent(id);
+            INSERT INTO automation_spent VALUES ('old');
+        """)
+        self.refused("automation run")
+
+    def test_target_reader(self):
+        self.execute("""
+            CREATE TABLE automation_runs(session,state);
+            INSERT INTO automation_runs VALUES ('n-run','completed');
+        """)
+        root = self.db.parent
+        target = root / "installation"
+        package = root / "package"
+        (package / "bin").mkdir(parents=True)
+        (package / "bin/service").write_bytes(b"fixture")
+        target.mkdir()
+        (target / "bin").symlink_to(package / "bin")
+        marker = package / "share/matrix-next/automation-reader"
+        marker.parent.mkdir(parents=True)
+        for value in (None, "different-version"):
+            if value:
+                marker.write_text(value)
+            with self.assertRaisesRegex(rollback.Refused, "automation run"):
+                rollback.restore(self.current, self.saved, target)
+            self.assertEqual(self.current.read_text(), self.original)
+        marker.write_text("automation-owner-v1\n")
+        # Reader compatibility cannot waive a pending replacement.
+        with self.assertRaisesRegex(rollback.Refused, "pending replacement in n-a"):
+            rollback.restore(self.current, self.saved, target)
+        self.assertEqual(self.current.read_text(), self.original)
+        self.execute("DELETE FROM service_replacements")
+        rollback.restore(self.current, self.saved, target)
+        self.assertEqual(self.current.read_bytes(), self.saved.read_bytes())
+
     def test_safe(self):
         self.execute("""
             INSERT INTO attempts VALUES ('first','n-a',1,'{"tag":"written"}');

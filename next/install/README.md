@@ -95,6 +95,10 @@ Never overwrite files inside a running release.
 
 ## Upgrade and return
 
+After the first automation run, keep a service that understands automation
+sessions. The older service cannot list them or start work on the account.
+Ending the worker or removing the run from history does not restore compatibility.
+
 Keep the previous installation and its private configuration together.
 The existing single-account configuration can start without `projects`.
 Adding projects requires the Machine to allow each configured source.
@@ -113,8 +117,14 @@ Keep the unit stopped throughout the change.
 
 ```sh
 systemctl stop matrix-next.service &&
-  "$installation/share/matrix-next/rollback" "$saved_service_json"
+  "$installation/share/matrix-next/rollback" "$saved_service_json" "$previous_installation"
 ```
+
+Use the exact pinned installation you will switch to. The command checks
+the automation reader marker in that installation's service package. After
+the first run a missing target, missing marker or unknown marker blocks
+the return. The offer can be off on a compatible reader. The separate
+`--check-call-rollback` check is for legacy releases without these features.
 
 Continue only on success. The command checks the stopped unit, locks the
 ledger directory and reads a single snapshot. It names sessions with pending

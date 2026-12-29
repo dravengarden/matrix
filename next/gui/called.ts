@@ -100,7 +100,10 @@ export async function answerCalls(
   if (row.call.selection && row.call.state === "finished") {
     try {
       const result = await selectionResult(service, session, row.call.id, row.call.selection.captured.path);
-      return Response.json({call:{...shown(row),result}});
+      // The person reads as text what cannot mark lines.
+      const error = result["structured"] === undefined
+        ? {error:{code:"review_incomplete",detail:"Its answer could not be read as findings. It is shown as text."}} : {};
+      return Response.json({call:{...shown(row),...error,result}});
     } catch {
       return refuse(503, "Review result unavailable");
     }

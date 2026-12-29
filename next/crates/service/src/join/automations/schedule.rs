@@ -1,0 +1,343 @@
+use super::*;
+
+// Consume the whole backlog, retaining at most its newest slot. The old
+// scheduler treats a dispatch up to a minute late as on time even for skip.
+fn advance(due: u64, every: u64, window: u64, now: u64) -> Option<(u64, Option<u64>)> {
+    if due > now || every == 0 {
+        return None;
+    }
+    let latest = now - (now - due) % every;
+    Some((
+        latest.checked_add(every)?,
+        (now - latest <= window.max(60_000)).then_some(latest),
+    ))
+}
+
+pub(super) fn enqueue(
+    tx: &Transaction<'_>,
+    owner: &str,
+    id: &str,
+    now: u64,
+    due: Option<u64>,
+) -> Result<bool> {
+    // One outstanding start, at most 24 attempts in a rolling day. A clock
+    // step backwards cannot clear the budget or reuse a consumed due time.
+    let session = format!("n-auto-{}", random()?);
+    Ok(tx.execute("INSERT INTO automation_runs(owner,id,session,title,account,revision,created,due,state,plan,binding)
+        SELECT owner,id,?3,title,account,revision,?4,?5,'queued',plan,binding FROM automations
+        WHERE owner=?1 AND id=?2 AND state='active'
+        AND NOT EXISTS(SELECT 1 FROM automation_runs WHERE owner=?1 AND id=?2 AND state IN ('queued','starting','running','unknown'))
+        AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM automation_runs WHERE owner=?1 AND id=?2 AND due IS NOT NULL AND created>?4-60000))
+        AND NOT EXISTS(SELECT 1 FROM automation_spent WHERE owner=?1 AND id=?2 AND due=?5)
+        AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM automation_spent WHERE owner=?1 AND id=?2 AND due IS NOT NULL AND created>?4-60000))
+        AND (SELECT count(*) FROM automation_runs WHERE owner=?1 AND id=?2 AND created>?4-86400000)
+          + (SELECT count(*) FROM automation_spent WHERE owner=?1 AND id=?2 AND created>?4-86400000)<24
+        ON CONFLICT(owner,id,due) DO NOTHING",(owner,id,session,now,due))?==1)
+}
+
+pub(super) fn tick(tx: &Transaction<'_>, account: &str, now: u64) -> Result<()> {
+    let mut stmt=tx.prepare("SELECT owner,id,due,every_ms,window_ms FROM automations WHERE account=? AND state='active' AND due<=? ORDER BY due LIMIT 4")?;
+    let due = stmt
+        .query_map((account, now), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (owner, id, at, every, window) in due {
+        let (next, slot) = advance(at, every, window, now).context("invalid cursor")?;
+        if let Some(slot) = slot {
+            enqueue(tx, &owner, &id, now, Some(slot))?;
+        }
+        tx.execute(
+            "UPDATE automations SET due=? WHERE owner=? AND id=?",
+            (next, owner, id),
+        )?;
+    }
+    Ok(())
+}
+
+// The definition can change while a worker or checkout is pending. The
+// prompt claim is the point of no return. After that, only delivery evidence
+// may close this run, even if the person has changed the next revision.
+pub(super) struct Approval {
+    pub(super) plan: AutomationPlan,
+    pub(super) refusal: Option<&'static str>,
+}
+
+impl Joined {
+    pub(super) fn automation_approval(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+    ) -> Result<Approval> {
+        let (bytes, pin, due, current) = tx
+            .query_row(
+                "SELECT r.plan,r.binding,r.due,a.state='active' AND a.revision=r.revision
+             FROM automation_runs r JOIN automations a USING(owner,id)
+             WHERE r.session=? AND r.account=? AND r.state IN ('starting','running')",
+                (session, &self.scope),
+                |r| {
+                    Ok((
+                        r.get::<_, Vec<u8>>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<u64>>(2)?,
+                        r.get::<_, bool>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+            .context("automation no longer active")?;
+        let plan: AutomationPlan = serde_json::from_slice(&bytes)?;
+        let now = (self.now)();
+        let refusal = if !current {
+            Some("cancelled")
+        } else if due.is_some_and(|at| {
+            now.saturating_sub(at)
+                .saturating_sub(self.automation_wait_ms(session))
+                > plan.window_ms.max(60_000)
+        }) {
+            Some("skipped")
+        } else if self.binding(&plan).ok().as_ref() != Some(&pin) {
+            Some("blocked")
+        } else {
+            None
+        };
+        Ok(Approval { plan, refusal })
+    }
+
+    pub(in crate::join) fn automation_input(
+        &self,
+        session: &str,
+        reg: &Registration,
+        item: &str,
+        action: &machine_link::Action,
+    ) -> Result<()> {
+        let Approval { plan, refusal } = self
+            .db
+            .read_with(|tx| self.automation_approval(tx, session))?;
+        ensure!(
+            self.offers.automations
+                && matches!(&reg.owner, Principal::Automation {run,..} if run == session)
+                && reg.provider == "codex"
+                && reg.project() == Some(plan.project.as_str())
+                && reg.account() == Some(plan.account.as_str())
+                && session.strip_prefix("n-") == Some(reg.creation.as_str())
+                && item == command(&reg.creation)
+                && matches!((self.gate)(session), StartGate::Open)
+                && refusal.is_none(),
+            "automation unavailable"
+        );
+        if let machine_link::Action::Prompt(prompt) = action {
+            ensure!(
+                prompt == &machine_link::Prompt::Text(plan.text),
+                "automation input changed"
+            );
+        }
+        Ok(())
+    }
+
+    // The bounded account dispatcher is the only consumer. A crash between
+    // claiming a run and normal intake leaves an unknown receipt, never a
+    // second create. A later tick reconciles the original operation only.
+    pub(in crate::join) async fn automation_tick(&self) -> Result<()> {
+        let now = (self.now)();
+        let pending=self.db.read_with(|tx|Ok(tx.query_row("SELECT EXISTS(SELECT 1 FROM automations WHERE account=?1 AND due<=?2) OR EXISTS(SELECT 1 FROM automation_runs WHERE account=?1 AND state IN ('queued','starting','running','unknown'))",(&self.scope,now),|r|r.get::<_,bool>(0))?))?;
+        if !pending {
+            return Ok(());
+        }
+        let rows=self.db.read_with(|tx|{
+            let mut stmt=tx.prepare("SELECT session,state FROM automation_runs WHERE account=? AND state IN ('starting','running','unknown')")?;
+            Ok(stmt.query_map([&self.scope],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        for (session, state) in rows {
+            let next = self.run_status(&session)?;
+            if next != state {
+                self.set_run(&session, &state, next)?
+            }
+        }
+        let job = self.db.write_with(|tx| {
+            tick(tx, &self.scope, now)?;
+            let row = tx
+                .query_row(
+                    "SELECT owner,session FROM automation_runs
+                 WHERE account=? AND state='queued' ORDER BY rowid LIMIT 1",
+                    [&self.scope],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?;
+            let Some((owner, s)) = row else {
+                return Ok(None);
+            };
+            let taken = tx.execute(
+                "UPDATE automation_runs SET state='starting' WHERE session=? AND state='queued'",
+                [&s],
+            )?;
+            ensure!(taken == 1, "already taken");
+            let approval = self.automation_approval(tx, &s)?;
+            if let Some(reason) = approval.refusal {
+                tx.execute(
+                    "UPDATE automation_runs SET state=? WHERE session=?",
+                    (reason, &s),
+                )?;
+                return Ok(None);
+            }
+            Ok(Some((owner, s, approval.plan)))
+        })?;
+        if let Some((owner, s, plan)) = job {
+            if self
+                .automation_account
+                .as_ref()
+                .is_none_or(|(who, _)| who != &owner)
+                || !matches!((self.gate)(&s), StartGate::Open)
+            {
+                self.set_run(&s, "starting", "blocked")?;
+                return Ok(());
+            }
+            let request = Request::Create(Create {
+                tag: CreateTag::Create,
+                agent: None,
+                title: None,
+                sources: None,
+                operation: s[2..].into(),
+                session: s.clone(),
+                provider: "codex".into(),
+                project: Some(plan.project),
+                first: Some(plan.text),
+                model: None,
+                effort: None,
+                mode: Some("read-only".into()),
+            });
+            let state = if request.validate().is_err() {
+                "blocked"
+            } else if Box::pin(self.execute_here(
+                Principal::Automation {
+                    run: s.clone(),
+                    approver: owner,
+                },
+                request,
+            ))
+            .await
+            .is_ok()
+            {
+                "starting"
+            } else {
+                self.run_status(&s)?
+            };
+            self.set_run(&s, "starting", state)?;
+        }
+        Ok(())
+    }
+    fn set_run(&self, s: &str, old: &str, new: &str) -> Result<()> {
+        self.db.write_with(|tx| {
+            tx.execute(
+                "UPDATE automation_runs SET state=? WHERE session=? AND state=?",
+                (new, s, old),
+            )?;
+            Ok(())
+        })?;
+        if new != "starting" {
+            self.runtime.lock().unwrap().automation_wait.remove(s);
+        }
+        self.changed(s);
+        Ok(())
+    }
+    fn run_status(&self, s: &str) -> Result<&'static str> {
+        // A crash before intake has no registration and must never recreate it.
+        let Some(reg) = self.find_registration(s)? else {
+            return Ok("launch_unknown");
+        };
+        use a::Outcome;
+        use ledger::Status;
+        Ok(match self.prompt_status(s, &command(&reg.creation))? {
+            Status::Recorded(_, Outcome::NotWritten(_)) => "failed",
+            Status::Recorded(attempt, Outcome::Unknown(_)) => {
+                // Exiting releases capacity. It proves nothing about delivery:
+                // retain the original unknown prompt receipt indefinitely.
+                let gone = self.db.read_with(|tx| {
+                    Ok(machine::view(tx, s)?
+                        .is_some_and(|v| v.binding.epoch == attempt.epoch && v.exited))
+                })?;
+                if gone { "ended" } else { "unknown" }
+            }
+            Status::Recorded(attempt, Outcome::Written(_)) => {
+                let id = &attempt.attempt_id;
+                let ended = self.db.read_with(|tx| {
+                    Ok(tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_end WHERE session=? AND attempt=?)",
+                        (s, id),
+                        |r| r.get::<_, bool>(0),
+                    )?)
+                })?;
+                if !ended {
+                    "running"
+                } else if self.answer(s, id, 0)?.is_some() {
+                    "completed"
+                } else {
+                    "ended"
+                }
+            }
+            Status::Waiting => self.launch_status(s)?,
+            _ => "running",
+        })
+    }
+
+    // The prompt gets its own attempt only after the worker is ready.
+    // A lost start is terminal for this slot. A lost prompt might be running
+    // and keeps the existing single-run fence until its outcome is known.
+    fn launch_status(&self, s: &str) -> Result<&'static str> {
+        if matches!(self.checkout(s)?, project::Checkout::Failed(_)) {
+            return Ok("failed");
+        }
+        let Some(first) = self.db.read(&key(s), Some(1))? else {
+            return Ok("launch_unknown");
+        };
+        let Some(start) = first.proposal.effects.first() else {
+            return Ok("blocked");
+        };
+        ensure!(start.kind == "start_worker", "unexpected automation effect");
+        let id = &start.effect_id;
+        if let Some((scope, attempt, outcome)) = self.db.attempt(id)? {
+            ensure!(scope == self.scope && attempt.session == s, "foreign start");
+            match outcome {
+                Some(a::Outcome::NotWritten(_)) => return Ok("failed"),
+                Some(a::Outcome::Unknown(_)) if !self.live_start(s, id) => {
+                    return Ok("launch_unknown");
+                }
+                _ => {}
+            }
+        }
+        if self
+            .db
+            .read_with(|tx| Ok(machine::view(tx, s)?.is_some_and(|v| v.exited)))?
+        {
+            // A prompt could have been linked while reading the worker.
+            return Ok(
+                if matches!(
+                    self.prompt_status(s, &command(&self.registration(s)?.creation))?,
+                    ledger::Status::Waiting
+                ) {
+                    "failed"
+                } else {
+                    "running"
+                },
+            );
+        }
+        if let Some(reason) = self
+            .db
+            .read_with(|tx| Ok(self.automation_approval(tx, s)?.refusal))?
+        {
+            return Ok(reason);
+        }
+        // A refused worker event remains parked even if the hold is lifted
+        // before this dispatcher wakes up. Re-evaluation is never automatic.
+        if self.blocked(s)? || !matches!((self.gate)(s), StartGate::Open) {
+            return Ok("blocked");
+        }
+        Ok("starting")
+    }
+}

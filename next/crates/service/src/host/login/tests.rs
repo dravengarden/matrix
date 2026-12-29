@@ -1386,3 +1386,29 @@ fn device_login_requires_person_matching_code_cleanup_and_application() -> Resul
     assert!(login.records.check_identity("different").is_err());
     Ok(())
 }
+
+#[test]
+fn automation_requires_both_codex_and_subscription() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (route, _) = fixture(root.path())?;
+    let login = route.login().unwrap();
+    assert!(login.automation_subscription());
+    let mut binding = login.binding.clone();
+    for provider in [
+        "codex",
+        "claude-code",
+        "matrix-pi-openai",
+        "codex-deepseek",
+        "unknown",
+    ] {
+        for method in ["chatgpt-subscription", "api-key", ""] {
+            binding.provider = provider.into();
+            binding.method = method.into();
+            assert_eq!(
+                binding.automation_subscription(),
+                provider == "codex" && method == "chatgpt-subscription"
+            );
+        }
+    }
+    Ok(())
+}

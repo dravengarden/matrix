@@ -10,7 +10,7 @@ fn configure(root: &Path) -> Result<PathBuf> {
     fs::write(&path, cfg.to_string())?;
     Ok(path)
 }
-async fn connect(
+pub(super) async fn connect(
     host: &Process,
     key: &Path,
     enc: &str,

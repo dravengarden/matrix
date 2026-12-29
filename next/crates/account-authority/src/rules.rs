@@ -1310,17 +1310,41 @@ impl State {
     /// Read-only queue preview, including while a worker is asleep. Admission
     /// and the last look still check identity, worker, holds and every limit.
     pub fn notice_fits(&self, policy: &Policy, now: &Now, attempt: &Attempt) -> bool {
+        self.notice(policy, now, attempt)
+            .is_some_and(|holders| holders.is_empty())
+    }
+
+    /// The sessions of which one would have to end first, if a place is all
+    /// that the start for this notice lacks. Otherwise none.
+    #[must_use]
+    pub fn notice_waits_for(&self, policy: &Policy, now: &Now, attempt: &Attempt) -> Vec<String> {
+        self.notice(policy, now, attempt).unwrap_or_default()
+    }
+
+    fn notice(&self, policy: &Policy, now: &Now, attempt: &Attempt) -> Option<Vec<String>> {
         let known = self.sessions.get(&attempt.session);
+        let mut holders = Vec::new();
         if known.is_none_or(|s| s.start.is_none()) {
             let mut start = attempt.clone();
             start.kind = Kind::Start;
-            if limits(self, policy, now, &start).is_err()
-                || pace(self, policy, now, &start).is_err()
-            {
-                return false;
+            if let Err(refusal) = limits(self, policy, now, &start) {
+                if refusal.why != Reason::SessionsAtOnce {
+                    return None;
+                }
+                // The starts of this hour count behind the places.
+                let mut roomy = policy.clone();
+                roomy.limits.sessions_at_once = u32::MAX;
+                limits(self, &roomy, now, &start).ok()?;
+                holders = self
+                    .sessions
+                    .iter()
+                    .filter(|(_, it)| it.start.is_some())
+                    .map(|(id, _)| id.clone())
+                    .collect();
             }
+            pace(self, policy, now, &start).ok()?;
         }
-        attempt.kind == Kind::Turn
+        let fits = attempt.kind == Kind::Turn
             && attempt.by == By::Unasked
             && self.leaving.is_none()
             && crash_loop(
@@ -1333,6 +1357,7 @@ impl State {
             .is_ok()
             && alone(self, policy, now, known, attempt).is_ok()
             && limits(self, policy, now, attempt).is_ok()
-            && pace(self, policy, now, attempt).is_ok()
+            && pace(self, policy, now, attempt).is_ok();
+        fits.then_some(holders)
     }
 }

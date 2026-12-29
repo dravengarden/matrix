@@ -447,6 +447,12 @@ const types: Readonly<Record<string, string>> = {
 };
 let libraryText = "Notes for later";
 let libraryRevision = 1;
+/** Drafts by ID, in place of the only one, for the cases of the Trash. */
+const notes = new Map<string, { revision: number; parent: string | null }>();
+const purged: Json[] = [];
+/** The time by which the service knows this draft in Trash. */
+const noteTime = (id: unknown): number | undefined =>
+  arranged.folders.find((f) => f.id === notes.get(String(id))?.parent)?.trashed_ms;
 
 const activityTimes: number[] = [];
 async function serve(path: string, body: string, reply: ServerResponse): Promise<void> {
@@ -546,6 +552,23 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       assert(record(edit) && edit["type"] === "write" && typeof edit["body"] === "string");
       libraryText = edit["body"];
       libraryRevision++;
+    }
+    if (path.endsWith("/purge")) {
+      const asked: unknown = JSON.parse(body);
+      assert(record(asked) && Array.isArray(asked["targets"]));
+      purged.push(asked);
+      const targets = asked["targets"].filter(record);
+      if (targets.some((it) => it["expected_revision"] !== notes.get(String(it["id"]))?.revision || it["expected_trashed_at_ms"] !== noteTime(it["id"])))
+        return json({ error: "Draft changed since Trash was opened" }, 409);
+      for (const it of targets) notes.delete(String(it["id"]));
+      return json({ entries: targets.map((it) => ({ id: it["id"], revision: Number(it["expected_revision"]) + 1, purged: true })) });
+    }
+    if (notes.size > 0 || purged.length > 0) {
+      const entries = [...notes].map(([id, { revision, parent }]) => ({ id, title: "Note " + id, kind: "document", parent_id: parent, revision,
+        body_revision: revision, metadata_revision: 1, updated_at_ms: at, deleted: false }));
+      if (path.endsWith("/library")) return json({ entries, purged: [] });
+      const one = entries.find((it) => path.endsWith("/" + it.id));
+      return one ? json({ ...one, body: "Text", attachments: [] }) : json({}, 404);
     }
     const metadata = { id: "memo", title: "Trip", kind: "document", parent_id: null, revision: libraryRevision,
       body_revision: libraryRevision, metadata_revision: 1, updated_at_ms: at, deleted: false };
@@ -649,6 +672,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("lostPolicy") ? { delivery_policy: true } : {}),
       ...(offers.has("liveTurn") ? { send_first: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
+      ...(offers.has("automations") ? { settings_automations:true } : {}),
       ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
       ...(offers.has("quota") ? { settings_quota:true, context_display:contextDisplay(), compact:true, slash_commands:true } : {}),
       ...(offers.has("settings") ? { settings_security:true, settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
@@ -699,6 +723,17 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     pushChoices = asked["choices"];
     return json({ tag: "stored", operation: asked["operation"] });
   }
+  if (offers.has("automations") && path === "/v1/automations") {
+    const action = asked["action"];
+    if (action !== "list") assert.equal(asked["id"],"morning");
+    const plan = {title:"Morning", account:"fixture", project:"demo", machine:"fixture", text:"Morning report", every_ms:3600000, window_ms:0};
+    if (action === "stage") assert.deepEqual(asked["plan"], plan);
+    if (action === "approve") assert.equal(asked["token"], "proof");
+    return json({rows:[{id:"morning",title:"Morning",state:"pending",revision:1}],fresh:true,
+      plan, digest:"a".repeat(64), ...(action === "challenge" ? {token:"proof"} : {}),
+      runs:[{session:"n-second",revision:2,title:"Morning",created:1,state:"completed",position:1,
+        ...(asked["action"]==="seen"?{seen:2}:{})}]});
+  }
   if (offers.has("reviews") && path === "/v1/repository/explain") {
     assert(sessions.has(String(asked["session"])));
     return json({message:"m-2"});
@@ -732,7 +767,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         if (reason !== undefined) stays.push({ session: id, reason });
       }
       done = stays.length === 0;
+      const papers = Array.isArray(asked["drafts"]) ? asked["drafts"].filter(record) : [];
+      for (const it of papers)
+        assert.deepEqual(it, { id: it["id"], revision: notes.get(String(it["id"]))?.revision, trashed_ms: noteTime(it["id"]) });
       if (done) {
+        for (const it of papers) notes.delete(String(it["id"]));
         const tree = asked["folders"];
         if (tree !== undefined) {
           assert(record(tree) && Array.isArray(tree["items"]));
@@ -750,6 +789,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         for (const item of items) {
           const id = String(item["session"]);
           erased.add(id);
+          arranged.places.delete(id);
           sessions.delete(id);
           trashed.delete(id);
           for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
@@ -4005,6 +4045,53 @@ const cases: Readonly<
   reviewWaitAfter: (context, url, phone) => reviewWait(context, url, phone, "after"),
   reviewWaitRefused: (context, url, phone) => reviewWait(context, url, phone, "refused"),
   reviewWaitTimeout: (context, url, phone) => reviewWait(context, url, phone, "timeout"),
+  async automations(context, url, phone) {
+    const page = await opened(context, url, phone, ["automations"]);
+    const settings = async (id:string, section:number) => {
+      if (phone) {
+        await page.getByRole("button",{name:"Open sessions",exact:true}).first().tap();
+        await page.getByRole("button",{name:"Settings",exact:true}).last().click();
+        await page.locator("[data-mobile-settings-route="+id+"]").first().click();
+      } else {
+        await page.locator("[data-desktop-global-action=settings]").click();
+        await page.locator('[data-settings-section="'+section+'"]').click();
+      }
+    };
+    await settings("automations",12);
+    await page.getByText("Morning",{exact:true}).filter({visible:true}).first().click();
+    await page.goto(url);
+    await editorOf(page, phone).waitFor();
+    await settings("agent",4);
+    await page.getByRole("button",{name:"Edit or replace Agents"}).click();
+    await page.getByText("Stage automation",{exact:true}).click();
+    const form = page.locator("details").filter({hasText:"Stage automation"});
+    await form.getByLabel("Automation ID or slug").fill("morning");
+    await form.getByRole("combobox").click();
+    await page.getByRole("option").first().click();
+    await form.getByLabel("Automation folder").evaluate(el => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([JSON.stringify({ schema:"cowboy.automation/v1",slug:"morning",title:"Morning",
+        agent:{provider:"codex", execution_profile:"read_only_offline"},
+        target:{machine:"fixture",workspace:{mode:"isolated_worktree",project:"demo"}},
+        prompt:{file:"prompt"}, trigger:{kind:"interval",every:"1h"} })],"automation.jsonc"));
+      transfer.items.add(new File(["Morning report"],"prompt"));
+      (el as HTMLInputElement).files = transfer.files;
+      el.dispatchEvent(new Event("change",{bubbles:true}));
+    });
+    await form.getByRole("button",{name:"Stage for approval"}).click();
+    await page.getByText("Revision 1 staged for approval.").waitFor();
+    await page.goto(url + "?automation=morning&approval_intent=approve-1");
+    await page.getByRole("button",{name:"Approve & Activate Revision"}).click();
+    await page.getByText("Confirmed: Approve & Activate Revision").waitFor();
+    await page.goto(url + "?automation=morning&run=n-second");
+    await page.getByText("Automation Run · Morning",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Mark Seen"}).click();
+    await page.getByText("Run marked as seen.").waitFor();
+    await page.getByRole("button",{name:"Continue in Session"}).click();
+    await page.waitForURL(/session=n-second/);
+    await editorOf(page,phone).waitFor();
+    assert.equal(commands.filter(c=>c["tag"]==="create").length,0);
+  },
   reviews: (context, url, phone) => askAboutSelection(context, url, phone, true),
   explain: (context, url, phone) => askAboutSelection(context, url, phone, false),
   async pulls(context, url, phone) {
@@ -4275,6 +4362,77 @@ const cases: Readonly<
     assert.deepEqual([...erased], ["n-second"]);
     assert.equal(commands.filter((c) => c["tag"] === "erase").length, 1);
     assert.equal(commands.filter((c) => c["tag"] === "erased").length, 1);
+  },
+  // A folder, a draft in it and a session in it can each go alone, by what was shown.
+  async oneFolder(context, url, phone) {
+    start(["trash", "empty_trash", "delete_permanently", "folders", "folder_trash", "draft_library"]);
+    for (const id of ["work", "other"]) arranged.change("make-" + id, { tag: "create", id, name: id });
+    arranged.places.set("n-second", "work");
+    arranged.places.set("n-third", "other");
+    for (const [id, parent] of [["one", "work"], ["two", "work"], ["three", "other"], ["else", null]] as const)
+      notes.set(id, { revision: 1, parent });
+    for (const id of ["work", "other"]) arranged.change("move-" + id, { tag: "folder_trash", id });
+    for (const id of ["n-second", "n-third"]) move(id, Date.now());
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await openTrash(page, phone);
+    const row = (kind: string, id: string) => rowOf(page, `trash:${kind}:${id}`);
+    const button = (name: RegExp) => page.getByRole("dialog").getByRole("button", { name }).filter({ visible: true });
+    const edit = async (id: string) => {
+      const note = notes.get(id);
+      assert(note);
+      note.revision++;
+      for (const watcher of pages) watcher.write(JSON.stringify({ library: true }) + "\n");
+      await pause(1500);
+    };
+    const changed = page.getByText(/^The list changed since this question was opened\. Nothing was deleted\./);
+    /** First behind a change that the question does not show, then as it is. */
+    const remove = async (at: Locator, words: RegExp, id: string) => {
+      await at.getByRole("button", { name: /^Trash item actions/ }).click();
+      await button(/^Delete permanently…/).click();
+      await page.getByRole("dialog").getByText(words).waitFor();
+      const before = [notes.size, trashed.size, arranged.folders.length];
+      await edit(id);
+      await button(/^Delete permanently/).click();
+      await changed.first().waitFor();
+      assert.deepEqual([notes.size, trashed.size, arranged.folders.length], before);
+      await button(/^Back/).click();
+      await button(/^Close/).click();
+      await at.getByRole("button", { name: /^Trash item actions/ }).click();
+      await button(/^Delete permanently…/).click();
+      if (phone) await button(/^Delete permanently/).click();
+      else await shortcut(page, "Enter");
+      await at.waitFor({ state: "detached" });
+    };
+    commands = [];
+    await row("folder", "work").click();
+    await remove(row("draft", "one"), /^The draft and its recovery history/, "one");
+    assert.deepEqual(purged.map((it) => it["targets"]), [[{ id: "one", expected_revision: 2, expected_trashed_at_ms: noteTime("two") }]]);
+    await row("session", "n-second").waitFor();
+    // Two things are left in it.
+    await remove(row("folder", "work"), /^The folder, its subfolders and the 2 items inside/, "two");
+    assert.deepEqual([...notes.keys()], ["three", "else"]);
+    assert.deepEqual(arranged.folders.map((f) => f.id), ["other"]);
+    assert.deepEqual([...erased], ["n-second"]);
+    await row("folder", "other").click();
+    const member = row("session", "n-third");
+    await member.getByRole("button", { name: /^Trash item actions/ }).click();
+    await button(/^Delete permanently…/).click();
+    await button(/^Delete permanently/).click();
+    await member.waitFor({ state: "detached" });
+    await row("folder", "other").waitFor();
+    // Empty Trash takes the folder with the draft that is only filed in it.
+    await page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true }).click();
+    await button(/^Empty Trash/).click();
+    await page.getByText(/^0 sessions, 1 drafts, .* 1 folders /).waitFor();
+    await button(/^Delete permanently/).click();
+    await row("folder", "other").waitFor({ state: "detached" });
+    assert.deepEqual([...notes.keys()], ["else"]);
+    assert.deepEqual(arranged.folders, []);
+    assert.equal(commands.filter((c) => c["tag"] === "erase").length, 3);
+    if (results !== undefined) await page.screenshot({ path: join(results, `oneFolder-${phone ? "phone" : "desktop"}.png`) });
   },
   async empties(context, url, phone) {
     const page = await opened(context, url, phone, ["trash", "delete_permanently", "empty_trash"]);
@@ -5303,6 +5461,8 @@ function start(offered: readonly string[]): void {
   trashed.clear();
   contents.clear();
   erased.clear();
+  notes.clear();
+  purged.length = 0;
   kept.clear();
   retention = { revision: 0, days: 30 };
   loseErase = false;

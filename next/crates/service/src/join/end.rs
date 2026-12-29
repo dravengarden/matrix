@@ -267,7 +267,11 @@ impl Joined {
         let (input_id, id) = if input_id.starts_with("idle:") {
             (
                 format!("{input_id}:{}", rev + 1),
-                format!("end:idle:{s}:{}", rev + 1),
+                if input_id.starts_with("idle:unused:") {
+                    format!("{}{s}:{}", automations::UNUSED, rev + 1)
+                } else {
+                    format!("end:idle:{s}:{}", rev + 1)
+                },
             )
         } else {
             (input_id, format!("end:{s}:{}", rev + 1))

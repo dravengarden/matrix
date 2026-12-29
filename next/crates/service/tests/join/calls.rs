@@ -359,6 +359,53 @@ async fn end_as(db: &Journal, s: &Joined, child: &str, reason: &str) -> Result<(
         ),
     )
 }
+/// An agent that says what it does before it answers, as Codex does.
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_result_is_only_the_last_message() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (db, s, child, id) = pending(root.path(), catalog().await?).await?;
+    let prompt = delivered(&db, &s, &child)?;
+    s.step(&child, 3).await?;
+    receive(&db, &child, 1, started(0, &prompt))?;
+    s.follow(&child, "w", 4).await?;
+    let answer = format!("{{{}}}", "é".repeat(9000));
+    let (first, second) = answer.split_at(3001);
+    let says = |id: &str, text: &str| {
+        json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","messageId":id,
+            "content":{"type":"text","text":text}}})
+    };
+    let tool = json!({"event":"update","update":{"sessionUpdate":"tool_call","toolCallId":"t",
+        "title":"Read","status":"completed"}});
+    let end = json!({"event":"turn_ended","turn_id":prompt,"stop_reason":"EndTurn"});
+    for (n, body) in [
+        says("m-1", "I'll read the file."),
+        tool,
+        says("m-2", first),
+        says("m-2", second),
+        end,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        receive(&db, &child, n as u64 + 2, event(n as u64 + 1, body))?;
+    }
+    s.follow(&child, "w", 5).await?;
+    let read = |args| ask(&s, "n-a", "calls.result", args, "", Limits::default());
+    // The size that the instructions of the worker tell every agent to use.
+    let page = read(json!({"call":id,"chars":12000})).await?;
+    let next = read(json!({"call":id,"chars":12000,"offset":page["next"]})).await?;
+    assert_eq!(next["next"], 0);
+    let whole = [&page, &next].map(|p| p["text"].as_str().unwrap()).concat();
+    assert_eq!(whole, answer);
+    let small = read(json!({"call":id,"chars":2})).await?;
+    assert_eq!(small, json!({"text":"{é","next":2}));
+    for chars in [0, 12001] {
+        assert!(read(json!({"call":id,"chars":chars})).await.is_err());
+    }
+    Ok(())
+}
+
 // The words of the installed worker and those of the protocol below it.
 #[tokio::test]
 #[ignore = "staged session"]
@@ -540,6 +587,51 @@ async fn calls_kill_fixture() -> Result<()> {
     Ok(())
 }
 
+/// A finished call of a Codex caller, whose worker sleeps or still runs.
+async fn ended_call(db: &Journal, cat: &Arc<Catalog>, idle: bool) -> Result<Joined> {
+    Joined::install_events(db)?;
+    let s = fixture_service(db.clone(), cat.clone(), "fixture".into())
+        .with_idle_plugins([cat.pin("codex")?.digest().to_owned()]);
+    call(
+        &s,
+        json!({"tag":"create","provider":"codex","session":"n-a","operation":"parent"}),
+    )
+    .await?;
+    delivered(db, &s, "n-a")?;
+    s.step("n-a", 1).await?;
+    receive(
+        db,
+        "n-a",
+        1,
+        event(0, json!({"event":"status","state":"running"})),
+    )?;
+    s.follow("n-a", "w", 2).await?;
+    let mut args = task("private");
+    args["provider"] = json!("codex");
+    let row = ask(&s, "n-a", "calls.start", args, "a", Limits::default()).await?;
+    if idle {
+        let raw = event(
+            1,
+            json!({"event":"status","state":"exited","detail":"idle"}),
+        );
+        let source = machine_link::Source {
+            session: "n-a",
+            epoch: "w",
+            position: 2,
+            raw: &raw,
+            event: None,
+        };
+        Joined::receive_idle_exit(db, &source, 1)?;
+        s.recover(3).await?;
+    }
+    let child = row["child"].as_str().unwrap();
+    delivered(db, &s, child)?;
+    s.step(child, 4).await?;
+    end_event(db, &s, child).await?;
+    s.follow(child, "w", 5).await?;
+    Ok(s)
+}
+
 #[tokio::test]
 #[ignore = "staged session"]
 async fn calls_idle_and_ended_parent() -> Result<()> {
@@ -599,6 +691,48 @@ async fn calls_idle_and_ended_parent() -> Result<()> {
             assert_eq!(state(&db)?.1, "owed");
             assert!(s.reserve("n-a")?.is_none());
         }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_never_start_or_wake_a_claude_parent() -> Result<()> {
+    use service::join::ProviderKind;
+    let cat = catalog_for("codex").await?;
+    let digest = cat.pin("codex")?.digest().to_owned();
+    // A sleeping caller and one whose worker still runs.
+    for idle in [true, false] {
+        let root = tempfile::tempdir()?;
+        let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
+        let s = ended_call(&db, &cat, idle).await?;
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let full = |s: &Joined| {
+            let asked = asked.clone();
+            s.clone()
+                .with_notice_gate(|_| false)
+                .with_notice_places(move |parent| {
+                    asked.lock().unwrap().push(parent.to_owned());
+                    vec!["n-other".into()]
+                })
+        };
+        let claude = |s: Joined| s.with_provider_kinds([(digest.clone(), ProviderKind::Claude)]);
+        for places in [claude(full(&s)), claude(s.clone())] {
+            places.recover(5).await?;
+            places.recover(6).await?;
+            assert_eq!(state(&db)?, ("finished".into(), "owed".into()));
+            assert!(places.reserve("n-a")?.is_none());
+        }
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "a Claude session asked for a place"
+        );
+        // The same caller of another provider does ask, and is told.
+        full(&s).recover(7).await?;
+        assert_eq!(asked.lock().unwrap().len(), usize::from(idle));
+        assert_eq!(state(&db)?.1, "owed");
+        s.recover(8).await?;
+        assert_eq!(state(&db)?.1, "queued");
     }
     Ok(())
 }

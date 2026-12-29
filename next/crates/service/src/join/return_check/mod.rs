@@ -240,8 +240,71 @@ pub fn actor_records(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn contents(db: &Connection) -> Result<()> {
+fn has(db: &Connection, table: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
+        [table],
+        |r| r.get(0),
+    )?)
+}
+
+/// Exercise the same decoders on stopped host fixtures as on a return copy.
+/// Older ledgers can predate any of the optional tables.
+pub fn records(db: &Connection) -> Result<()> {
     actor_records(db)?;
+    for table in ["automations", "automation_runs", "automation_revisions"] {
+        if has(db, table)? {
+            scan(db, &format!("SELECT id,plan FROM {table}"), |r| {
+                serde_json::from_slice::<crate::generated::AutomationPlan>(
+                    r.get_ref(1)?.as_blob()?,
+                )?;
+                Ok(())
+            })?;
+        }
+    }
+    if has(db, "automation_ops")? {
+        scan(db, "SELECT operation,result FROM automation_ops", |r| {
+            serde_json::from_slice::<crate::generated::AutomationResult>(r.get_ref(1)?.as_blob()?)?;
+            Ok(())
+        })?;
+    }
+    for (table, column, kinds) in [
+        (
+            "automations",
+            "state",
+            &["pending", "active", "paused", "rejected", "archived"][..],
+        ),
+        (
+            "automation_runs",
+            "state",
+            &[
+                "queued",
+                "starting",
+                "running",
+                "unknown",
+                "ended",
+                "completed",
+                "cancelled",
+                "skipped",
+                "blocked",
+                "failed",
+                "launch_unknown",
+            ],
+        ),
+        ("service_trash_waits", "kind", &["last", "draft", "folder"]),
+    ] {
+        if has(db, table)? {
+            scan(db, &format!("SELECT DISTINCT {column} FROM {table}"), |r| {
+                ensure!(kinds.contains(&r.get_ref(0)?.as_str()?), "unknown {column}");
+                Ok(())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn contents(db: &Connection) -> Result<()> {
+    records(db)?;
     scan(db, "SELECT scope,state FROM snapshots", |r| {
         account_authority::State::read(r.get_ref(1)?.as_blob()?).map_err(anyhow::Error::msg)?;
         Ok(())
@@ -328,26 +391,19 @@ pub(super) fn contents(db: &Connection) -> Result<()> {
         "SELECT scope,binding FROM native_logins",
         crate::host::Binding
     );
-    let has = |table: &str| -> Result<bool> {
-        Ok(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
-            [table],
-            |r| r.get(0),
-        )?)
-    };
-    if has("push_devices")? {
+    if has(db, "push_devices")? {
         decode!(
             "SELECT generation,keys FROM push_devices",
             session_push::Keys
         );
     }
-    if has("push_queue")? {
+    if has(db, "push_queue")? {
         decode!(
             "SELECT generation,body FROM push_queue",
             session_push::Notice
         );
     }
-    if has("execution_sessions")? {
+    if has(db, "execution_sessions")? {
         decode!(
             "SELECT session,state FROM execution_sessions",
             crate::execution::State
@@ -402,6 +458,39 @@ fn decode_state_columns(db: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn return_checks_automation_and_trash_records_even_when_off() -> Result<()> {
+        let (_tmp, db) = reference()?;
+        let plan = br#"{"account":"fixture","machine":"fixture","title":"Daily","project":"demo","text":"report","every_ms":3600000,"window_ms":0}"#;
+        db.execute("INSERT INTO automations(owner,id,title,revision,state,account,plan,every_ms,window_ms,binding)
+            VALUES('u','job','Daily',1,'active','fixture',?,3600000,0,'binding')", [plan.as_slice()])?;
+        db.execute("INSERT INTO automation_runs(owner,id,session,title,account,revision,created,state,plan,binding)
+            VALUES('u','job','n-run','Daily','fixture',1,0,'launch_unknown',?,'binding')", [plan.as_slice()])?;
+        db.execute(
+            "INSERT INTO automation_revisions VALUES('u','job',1,?,'binding')",
+            [plan.as_slice()],
+        )?;
+        db.execute_batch(r#"INSERT INTO automation_ops VALUES('u','op','digest',CAST('{"rows":[],"runs":[],"fresh":true}' AS BLOB));
+            INSERT INTO service_trash_waits VALUES('folder','u','id','f','m',1)"#)?;
+        contents(&db)?;
+        for (table, change) in [
+            ("automations", "state='future'"),
+            ("automation_runs", "state='future'"),
+            ("service_trash_waits", "kind='future'"),
+            ("automations", "plan=x'00'"),
+            ("automation_runs", "plan=x'00'"),
+            ("automation_revisions", "plan=x'00'"),
+            ("automation_ops", "result=x'00'"),
+        ] {
+            let tx = db.unchecked_transaction()?;
+            tx.execute(&format!("UPDATE {table} SET {change}"), [])?;
+            let err = contents(&tx).expect_err(table);
+            assert!(err.to_string().contains(table), "{err:#}");
+            tx.rollback()?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn native_inputs_still_require_a_known_shape() -> Result<()> {
         use serde_json::json;

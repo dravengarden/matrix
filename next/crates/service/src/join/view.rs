@@ -181,6 +181,8 @@ impl Joined {
             trash_version: None,
             trash_waited_ms: None,
             trash_content: seen,
+            automation: None,
+            automation_state: None,
             login_scope: None,
             update: None,
             agent: if self.agent_profiles {
@@ -702,7 +704,7 @@ impl Joined {
             .map(|(_, session, reg)| {
                 let service = self.reader(&reg);
                 let mut summary = service.read_summary(&session, &reg, owner.signed_in())?;
-                if !owner.signed_in() || (reg.owner.signed_in() && owner != &reg.owner) {
+                if !reg.owner.managed_by(owner) {
                     summary.worktree = None;
                     if let Some(call) = &mut summary.call {
                         call.selection = None;
@@ -848,7 +850,7 @@ impl Joined {
                 worker.state = WorkerState::Ending;
             }
         }
-        if !owner.signed_in() || (reg.owner.signed_in() && owner != &reg.owner) {
+        if !reg.owner.managed_by(owner) {
             page.summary.worktree = None;
             if let Some(call) = &mut page.summary.call {
                 call.selection = None;

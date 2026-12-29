@@ -112,6 +112,24 @@ fn check_call_rollback(path: &Path) -> Result<()> {
         path.join("ledger.sqlite"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
+    for table in ["automation_runs", "automation_spent", "service_sessions"] {
+        if !db.table_exists(None, table)? {
+            continue;
+        }
+        let query = match table {
+            "service_sessions" => {
+                "SELECT EXISTS(SELECT 1 FROM service_sessions
+                WHERE json_type(CAST(registration AS TEXT),'$.owner.Automation') IS NOT NULL)"
+            }
+            "automation_runs" => "SELECT EXISTS(SELECT 1 FROM automation_runs)",
+            _ => "SELECT EXISTS(SELECT 1 FROM automation_spent)",
+        };
+        if db.query_row(query, [], |r| r.get::<_, bool>(0))? {
+            bail!(
+                "An automation run exists. The older service cannot read these sessions. Keep a version that supports automations."
+            );
+        }
+    }
     let mut q = db.prepare(
         "SELECT DISTINCT c.caller FROM agent_calls c
         LEFT JOIN service_ops o ON o.session=c.caller AND o.id='command:notice:'||c.call

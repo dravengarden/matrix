@@ -111,7 +111,12 @@ fn snapshot(tx: &Transaction<'_>, owner: &str, d: &DraftDocument, now: i64) -> R
     Ok(())
 }
 
-fn mutate(tx: &Transaction<'_>, owner: &str, m: DraftMutation, now: i64) -> Result<(Code, Value)> {
+pub(super) fn mutate(
+    tx: &Transaction<'_>,
+    owner: &str,
+    m: DraftMutation,
+    now: i64,
+) -> Result<(Code, Value)> {
     let id = &m.document_id;
     let key = (owner, id);
     if let Some(revision) = tx
@@ -205,8 +210,15 @@ pub(super) struct Target {
     pub(super) expected_trashed_at_ms: i64,
 }
 
-/// Also part of a deletion of sessions, in the same commit.
-pub(super) fn purge(tx: &Transaction<'_>, owner: &str, p: Purge) -> Result<(Code, Value)> {
+/// Also part of a deletion of sessions, in the same commit. With `filed` also a
+/// draft that is in Trash only because its folder is, named by the time of that
+/// move. Any edit, a restored folder and another move refuse it.
+pub(super) fn purge(
+    tx: &Transaction<'_>,
+    owner: &str,
+    p: Purge,
+    filed: bool,
+) -> Result<(Code, Value)> {
     ensure!(
         !p.targets.is_empty() && p.targets.len() <= 500,
         "invalid batch"
@@ -216,11 +228,17 @@ pub(super) fn purge(tx: &Transaction<'_>, owner: &str, p: Purge) -> Result<(Code
     // Validate the entire batch before deleting anything.
     for t in &p.targets {
         let current = document(tx, owner, &t.id)?;
-        if !current.is_some_and(|doc| {
-            doc.deleted
-                && doc.revision == t.expected_revision
-                && doc.trashed_at_ms == Some(t.expected_trashed_at_ms)
-        }) {
+        let since = match &current {
+            Some(doc) if doc.deleted => doc.trashed_at_ms,
+            Some(DraftDocument {
+                parent_id: Some(folder),
+                ..
+            }) if filed => trash_waits::since(tx, folder)?,
+            _ => None,
+        };
+        if since != Some(t.expected_trashed_at_ms)
+            || current.is_none_or(|doc| doc.revision != t.expected_revision)
+        {
             return Ok((
                 Code::CONFLICT,
                 json!({"error":"Draft changed since Trash was opened"}),
@@ -321,7 +339,9 @@ async fn run(
             Action::Change(m) => service
                 .db
                 .secure_write_with(|tx| mutate(tx, &subject, m, now))?,
-            Action::Purge(p) => service.db.secure_write_with(|tx| purge(tx, &subject, p))?,
+            Action::Purge(p) => service
+                .db
+                .secure_write_with(|tx| purge(tx, &subject, p, service.erases()))?,
             other => return service.db.read_with(|tx| read(tx, &subject, other)),
         };
         if reply.0.is_success() {

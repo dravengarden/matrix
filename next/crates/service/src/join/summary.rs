@@ -113,6 +113,13 @@ impl Joined {
     ) -> Result<()> {
         self.db.read_with(|tx| {
             calls::describe(tx, row)?;
+            if self.offers.automations
+                && row.session.starts_with("n-auto-")
+                && let Some((title, state)) = automations::listed(tx, &row.session)?
+            {
+                row.automation = Some(title);
+                row.automation_state = Some(state);
+            }
             row.update = self.update_plan(tx, &row.session, reg)?;
             row.automatic = self.auto_policy(tx, &row.session, reg)?;
             row.memory_notice = self.memory_notice(tx, &row.session, reg)?;
@@ -138,14 +145,16 @@ impl Joined {
                 row.folder = place.folder(&row.session);
             }
             row.changes = Self::place_in(tx, &row.session, changes)?.map(|_| true);
-            row.pulls = Self::place_in(tx, &row.session, &self.offers.pulls)?.map(|_| true);
-            row.extensions =
-                Self::place_in(tx, &row.session, &self.offers.extensions)?.map(|_| true);
+            if !reg.owner.automated() {
+                row.pulls = Self::place_in(tx, &row.session, &self.offers.pulls)?.map(|_| true);
+                row.extensions =
+                    Self::place_in(tx, &row.session, &self.offers.extensions)?.map(|_| true);
+                row.calls = self.offers.calls.then_some(true);
+            }
             row.repository =
                 Self::place_in(tx, &row.session, &self.offers.repository)?.map(|_| true);
             row.worktree =
                 Self::place_in(tx, &row.session, &self.offers.worktrees)?.map(|p| p.root);
-            row.calls = self.offers.calls.then_some(true);
             self.describe_commands(tx, row, reg)?;
             self.describe_mode(tx, row, reg)
         })?;

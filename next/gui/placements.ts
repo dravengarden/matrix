@@ -3,7 +3,7 @@ import { extensionInventory } from "./extensionManagement.ts";
 // The creation form of the present GUI asks its server for agents, projects and
 // a placement. These answers come from the choices of the service. An agent
 // here is one account of one provider.
-import {accountId, profiles, selectProfile} from "./profiles.ts";
+import {accountId, pageBackend, profiles, selectProfile} from "./profiles.ts";
 import { array, decodeId, record, Refusal } from "../crates/service/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
 import type { Json } from "./wire.ts";
@@ -148,7 +148,7 @@ export function agents(raw: unknown): Json[] {
         revision: REVISION,
         name: NAMES[provider] ?? provider,
         runtime: provider,
-        backend: provider,
+        backend: pageBackend(raw, provider),
         account_id: accountId(raw, a.scope),
         account_label: a.scope,
         model: null,
@@ -162,7 +162,7 @@ export function agents(raw: unknown): Json[] {
   if(!saved)return base;
   return saved.map(p=>{
     const live=base.find(a=>a.runtime===p["runtime"]&&a.account_label===p["account_id"]);
-    return {...p, account_id:accountId(raw,String(p["account_id"])), account_label:live?.account_label??null, usable:!!live&&!p["archived"],
+    return {...p, backend: pageBackend(raw, String(p["runtime"])), account_id:accountId(raw,String(p["account_id"])), account_label:live?.account_label??null, usable:!!live&&!p["archived"],
         ...(live?.access_modes===undefined?{}:{access_modes:live.access_modes}),
         ...(!live?{unusable_reason:"Account unavailable"}:{})};
   });
@@ -272,7 +272,7 @@ export function options(raw: unknown, told: readonly Told[]): Json {
               rows.push({ model: model.now, effort: value });
         }
         const available=profiles(raw)?accounts.filter(a=>a.provider===provider).map(a=>({id:accountId(raw,a.scope),label:a.scope})):[];
-        return { id: provider, backends: [{ id: provider, accounts: available, choices: rows }] };
+        return { id: provider, backends: [{ id: pageBackend(raw, provider), accounts: available, choices: rows }] };
       }),
   };
 }

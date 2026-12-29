@@ -9,6 +9,13 @@ export function accountId(raw: unknown, scope: string): string {
   return record(raw) && raw["session_login"] === true ? "bound-" + scope : scope;
 }
 
+// Only the original staging picker needs the native subscription backend name.
+// The service catalog continues to use its runtime key.
+export function pageBackend(raw: unknown, provider: string): string {
+  return record(raw) && raw["settings_automations"] === true && provider === "codex"
+    ? "codex.openai" : provider;
+}
+
 export function profiles(raw: unknown): Json[] | undefined {
   if (!record(raw) || raw["settings_agents"] !== true || !array(raw["agent_profiles"]))
     return undefined;
@@ -79,6 +86,8 @@ export async function profileRequest(
   if (!record(input)) return error("Invalid agent", 422);
   const { expected_revision, step_up: _, ...fields } = input;
   const draft = { ...fields };
+  if (draft["runtime"] === "codex" && draft["backend"] === pageBackend(raw, "codex"))
+    draft["backend"] = "codex";
   if (verb === "slug" && input["slug"] === undefined) {
     if (expected_revision !== source?.["revision"]) return error("Agent changed. Reload the list.");
     const slug = String(source?.["name"])
@@ -125,6 +134,7 @@ export async function profileRequest(
   update({ ...raw, agent_profiles: next });
   return Response.json({
     ...saved,
+    backend: pageBackend(raw, String(saved["runtime"])),
     usable: !saved["archived"],
     account_id: accountId(raw, String(saved["account_id"])),
     account_label: saved["account_id"],

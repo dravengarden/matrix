@@ -101,7 +101,8 @@ impl Joined {
         let reg = self.registration(s)?;
         self.check_provider(&reg)?;
         ensure!(
-            !self.db.needs_review()
+            !reg.owner.automated()
+                && !self.db.needs_review()
                 && matches!((self.gate)(s), StartGate::Open)
                 && self.login_block(s, &reg)?.is_none()
                 && !self.blocked(s)?
