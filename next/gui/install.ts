@@ -3,7 +3,7 @@ import { showLoginSteps } from "../install/login-guard.ts";
 import { phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
-import { transcriptLink } from "./fileLinks.ts";
+import { linkTarget, transcriptLink } from "./fileLinks.ts";
 import { ReviewState } from "./reviewState.ts";
 import { projectChecks } from "./checks.ts";
 import { ExtensionManagement } from "./extensionManagement.ts";
@@ -1173,8 +1173,11 @@ if (!migrating) {
       event.stopImmediatePropagation();
       active?.tell(LATER);
     }, true);
-    document.addEventListener("click", event => transcriptLink(event,
-      (session,href) => active?.connected()?.followFile(session,href) ?? false), true);
+    for (const press of ["click", "auxclick"] as const)
+      document.addEventListener(press, event => transcriptLink(event,
+        (session,href) => active?.connected()?.followFile(session,href) ?? false,
+        notice => active?.tell(notice)), true);
+    for (const look of ["pointerover", "focusin"]) document.addEventListener(look, linkTarget, { passive: true });
     globalThis.addEventListener("online", back);
     globalThis.addEventListener("pageshow", back);
     document.addEventListener("visibilitychange", () => {

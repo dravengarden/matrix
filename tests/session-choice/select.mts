@@ -175,7 +175,7 @@ function summary(id: string): Json {
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
-    last: id === failedStart?.id || copies.has(id) ? 3 * prompts.length : 1 + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
+    last: id === failedStart?.id || copies.has(id) ? 3 * prompts.length : 1 + (offers.has("addresses") ? 6 : 0) + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
     ...(offers.has("drafts") || drafted.has(id) ? { drafts: draftTexts(id).length } : {}),
     ...(offers.has("files") ? { files: true } : {}),
@@ -249,6 +249,28 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
     });
   if (offers.has("links"))
     put(say("agent_message_chunk", `\n\nSee [the code](/srv/trees/${id}/src/main.rs:12), [the guide](README.md) and [the host](/etc/hosts).`));
+  if (offers.has("addresses")) {
+    put(say("agent_message_chunk", "\n\n" + [
+      "Plain https://docs.example.invalid/" + "long-part/".repeat(24) + "end?with=" + "value".repeat(20),
+      "Named [the manual](https://docs.example.invalid/manual)",
+      "Masked [https://bank.example.invalid](https://other.example.invalid/take)",
+      "Script [run this](javascript:document.title='ran')",
+      "Editor [open in editor](vscode://file/etc/hosts)",
+      "Data [a page](data:text/html,hello)",
+      "Section [below](#details)",
+      "Clone git@code.example.invalid:team/tool.git",
+      "Mail someone@example.invalid",
+      "File [the code](src/main.rs:12)",
+    ].join("\n\n") + "\n"));
+    put({ event: "turn_started", turn_id: "tool", command_id: "tool" });
+    put(say("user_message_chunk", "Look at https://docs.example.invalid/" + "long-part/".repeat(12)), "tool");
+    const command = { command: "curl https://docs.example.invalid/" + "long-part/".repeat(12), cwd: "/work" };
+    const call = { toolCallId: "address-tool", title: command.command, kind: "execute", rawInput: command };
+    put({ event: "update", update: { sessionUpdate: "tool_call", status: "pending", ...call } });
+    put({ event: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "address-tool", status: "completed",
+      rawOutput: { formatted_output: "See https://docs.example.invalid/" + "long-part/".repeat(12) + "\n/work/src/main.rs:12:3 error\n", exit_code: 0 } } });
+    put({ event: "turn_ended", turn_id: "tool", stop_reason: "end_turn" });
+  }
   if (id === asking) asks.play(put);
   for (const { operation, text } of sessions.get(id) ?? []) {
     put({ event: "turn_started", turn_id: operation, command_id: operation });
@@ -4003,6 +4025,50 @@ const cases: Readonly<
     }
     assert.equal(context.pages().length, 1, "no other window");
   },
+  /** Every kind of address an answer can name. */
+  async linkKinds(context, url, phone) {
+    const page = await openWorkSession(context, url, ["addresses", "tree"]);
+    const link = (name: string) => page.getByRole("link", { name, exact: true }).filter({ visible: true }).first();
+    await link("the manual").waitFor();
+    if (process.env["PICTURES"] !== undefined) {
+      const rows = await page.locator("[data-transcript-session] a").evaluateAll((all) => all.map((a) => {
+        const box = a.getBoundingClientRect();
+        return [a.textContent.slice(0, 40), a.getAttribute("href")?.slice(0, 60), a.getAttribute("target"), a.getAttribute("rel"),
+          a.getAttribute("title"), Math.round(box.height), box.right <= innerWidth, (a as HTMLElement).tabIndex];
+      }));
+      console.log(JSON.stringify(rows));
+      await link("the manual").scrollIntoViewIfNeeded();
+      await pictures(page, phone, "conversation");
+    }
+    assert(await fits(page.locator("[data-md-root]").filter({ visible: true }).first()), "a long address stays inside the page");
+    // An address of a kind that is not allowed lost its target. It opens nothing.
+    for (const name of ["run this", "open in editor", "a page", "below"]) {
+      await tapping(page, phone, link(name));
+      await pause(500);
+      assert.equal(context.pages().length, 1, name + " opened another window");
+      assert.notEqual(await page.title(), "ran");
+    }
+    await page.getByText("This link has no address that Matrix opens.").filter({ visible: true }).first().waitFor();
+    await tapping(page, phone, link("git@code.example.invalid"));
+    await page.getByText(/is a repository address/).filter({ visible: true }).first().waitFor();
+    // A text that names another host is told first and opens on a second press.
+    const masked = link("https://bank.example.invalid");
+    await tapping(page, phone, masked);
+    await page.getByText(/shows bank\.example\.invalid but leads to other\.example\.invalid/).filter({ visible: true }).first().waitFor();
+    await pictures(page, phone, "masked");
+    assert.equal(context.pages().length, 1, "opened without a word");
+    assert.equal(await masked.getAttribute("title"), "https://other.example.invalid/take");
+    const opening: string[] = [];
+    await context.route("https://*.example.invalid/**", (route) => {
+      opening.push(route.request().url());
+      return route.fulfill({ body: "elsewhere" });
+    });
+    await tapping(page, phone, masked);
+    await until("second press", () => opening.includes("https://other.example.invalid/take"));
+    await page.bringToFront();
+    await tapping(page, phone, link("the manual"));
+    await until("ordinary link", () => opening.includes("https://docs.example.invalid/manual"));
+  },
   async sideQuestion(context, url, phone) {
     const page = await opened(context, url, phone, ["side_questions"]);
     await page.getByRole("button", { name: /side question/i }).filter({ visible: true }).first().click();
@@ -5605,7 +5671,7 @@ try {
           context.on("request", (asked) => {
             const { protocol, host, pathname } = new URL(asked.url());
             if (bundle && [remote, missing].includes(new URL(asked.url()).origin)) return;
-            if (/^https?:$/.test(protocol) && host !== new URL(url).host && pathname !== "/issuer") foreign.push(asked.url());
+            if (/^https?:$/.test(protocol) && host !== new URL(url).host && pathname !== "/issuer" && !(name === "linkKinds" && host.endsWith(".example.invalid"))) foreign.push(asked.url());
           });
           try {
             await run(context, url, phone);

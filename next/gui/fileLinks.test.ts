@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { fileLink } from "./fileLinks.ts";
+import { fileLink, linkDoubt } from "./fileLinks.ts";
 
 const top = "/srv/trees/n-one/";
 test("a file of the checkout, with its line", () => {
@@ -46,4 +46,28 @@ test("an advertised worktree takes precedence over a session-shaped path", () =>
     line: 3,
   });
   expect(fileLink("n-one", "", "%2e%2e/x")).toBe("outside");
+});
+
+test("a link says when it leads nowhere or elsewhere than its text", () => {
+  const web = "https://docs.example.invalid/a";
+  for (const [text, href] of [
+    ["the manual", web],
+    [web, web],
+    ["www.example.invalid", "https://example.invalid/"],
+    ["https://example.invalid", "http://www.example.invalid/x"],
+    ["src/main.rs", "https://code.example.invalid/x"],
+    ["https://example.invalid/x", "src/x.md"],
+    ["request", "#approval=one"],
+    ["note", "#pinned-docs/one"],
+    ["a@example.invalid", "mailto:a@example.invalid"],
+  ] as const) expect(linkDoubt(text, href)).toBeUndefined();
+  for (const [text, href] of [["run", ""], ["below", "#details"], ["git@code.invalid", "mailto:git@code.invalid"]] as const) {
+    expect(linkDoubt(text, href)).toBeDefined();
+    expect(linkDoubt(text, href)?.again).toBeUndefined();
+  }
+  for (const [text, href] of [
+    ["https://bank.invalid", "https://other.invalid"],
+    ["https://bank.invalid", "https://bank.invalid@other.invalid/"],
+    ["www.bank.invalid/login", "https://bank.invalid.other.invalid/"],
+  ] as const) expect(linkDoubt(text, href)?.again).toBe(true);
 });
