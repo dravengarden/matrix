@@ -6718,29 +6718,29 @@ async function settledControl(control: Locator): Promise<void> {
 }
 
 async function rowMenu(page: Page, phone: boolean, id: string) {
+  const menu = page.getByRole("menu");
+  const press = async () => {
+    if (phone) return page.getByRole("button", { name: `row actions ${id}`, exact: true }).click();
+    await rowOf(page, id).focus();
+    await page.keyboard.press("s");
+  };
   if (phone) {
     const drawer = page.getByRole("button", { name: /^Open sessions$/ });
     if (await drawer.isVisible()) await drawer.click();
-    await page.getByRole("button", { name: `row actions ${id}`, exact: true }).click();
-  } else {
-    await rowOf(page, id).focus();
-    await page.keyboard.press("s");
   }
-  const menu = page.getByRole("menu");
+  await press();
   // A page that has just opened can still move the focus once.
-  if (!phone && !(await menu.waitFor({ timeout: 2000 }).then(() => true, () => false))) {
-    await rowOf(page, id).focus();
-    await page.keyboard.press("s");
-  }
+  if (!phone && !(await menu.waitFor({ timeout: 2000 }).then(() => true, () => false))) await press();
   await menu.waitFor();
-  // The menu of this very row. A moved focus opens that of a neighbour.
+  // Only the desktop menu names its row.
+  if (phone) return menu;
+  // A list that still settles opens the menu of a neighbour.
   const label = `${titles.get(id) ?? "Title " + id} actions`;
   const own = async () => await menu.getAttribute("aria-label") === label;
-  if (!phone && !(await until(label, own, 2000).then(() => true, () => false))) {
+  if (!(await until(label, own, 2000).then(() => true, () => false))) {
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
-    await rowOf(page, id).focus();
-    await page.keyboard.press("s");
+    await press();
     await menu.waitFor();
   }
   await until(label, own);
