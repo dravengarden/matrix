@@ -9,6 +9,14 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// The owner's connection opens the ledger with the same cache flag.
+const SOURCE: OpenFlags = OpenFlags::SQLITE_OPEN_READ_ONLY
+    .union(OpenFlags::SQLITE_OPEN_NOFOLLOW)
+    .union(OpenFlags::SQLITE_OPEN_SHARED_CACHE);
+/// 1 MiB, then a pause: at most 25 MiB a second.
+const PAGES: std::ffi::c_int = 256;
+const PAUSE: Duration = Duration::from_millis(40);
+
 const BLOCKED: &str = "Ledger blocked. Nothing will be sent. A person must review the restored data, verify the previous service cannot send and release the ledger.";
 
 impl Journal {
@@ -57,13 +65,15 @@ impl Journal {
         let _guard = copying
             .try_lock()
             .map_err(|_| anyhow::anyhow!("backup already running"))?;
-        let source = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
+        // One cache with the owner's connection. Its commits then also reach the
+        // pages that are copied already. Beside a foreign connection every
+        // commit starts the copy again, and a slow one would never end.
+        let source = Connection::open_with_flags(path, SOURCE)?;
         let file = tempfile::NamedTempFile::new_in(&directory)?;
         let mut target = Connection::open(file.path())?;
-        copy_pages(&source, &mut target, progress)?;
+        // A cut copy keeps its temporary name. Only the whole one is synced and named.
+        target.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF")?;
+        self.copy_pages(&source, &mut target, file.as_file(), progress)?;
         // Even the newest copy may replace the original before its next write.
         ensure!(
             target.execute(
@@ -98,6 +108,38 @@ impl Journal {
         })?;
         Ok(path)
     }
+
+    /// Slow on purpose: a large copy shares the disk with other services and
+    /// the ledger with the running one. Neither waits for more than one step.
+    fn copy_pages(
+        &self,
+        source: &Connection,
+        target: &mut Connection,
+        file: &File,
+        mut progress: impl FnMut(),
+    ) -> Result<()> {
+        let copy = Backup::new(source, target)?;
+        let start = Instant::now();
+        loop {
+            let step = {
+                let _writer = self.lock()?;
+                copy.step(PAGES)?
+            };
+            match step {
+                StepResult::Done => return Ok(()),
+                StepResult::More => {
+                    progress();
+                    file.sync_data()?;
+                    std::thread::sleep(PAUSE);
+                }
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(1200),
+                "backup timed out"
+            );
+        }
+    }
 }
 
 fn now_ms() -> Result<u64> {
@@ -105,27 +147,4 @@ fn now_ms() -> Result<u64> {
         .duration_since(UNIX_EPOCH)?
         .as_millis()
         .try_into()?)
-}
-
-fn copy_pages(
-    source: &Connection,
-    target: &mut Connection,
-    mut progress: impl FnMut(),
-) -> Result<()> {
-    let copy = Backup::new(source, target)?;
-    let start = Instant::now();
-    loop {
-        match copy.step(256)? {
-            StepResult::Done => return Ok(()),
-            StepResult::More => {
-                progress();
-                std::thread::yield_now();
-            }
-            _ => std::thread::sleep(Duration::from_millis(10)),
-        }
-        ensure!(
-            start.elapsed() < Duration::from_secs(300),
-            "backup timed out"
-        );
-    }
 }

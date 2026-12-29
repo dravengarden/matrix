@@ -163,7 +163,10 @@ impl Journal {
             generation(&source)?;
         }
         let witness = Witness::outside(path, witness, create || restore)?;
-        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        // Shared only with the source of a backup.
+        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW
+            | OpenFlags::SQLITE_OPEN_SHARED_CACHE;
         if create {
             flags |= OpenFlags::SQLITE_OPEN_CREATE;
         }
