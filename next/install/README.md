@@ -258,8 +258,22 @@ service user, with the unit stopped.
 2. A person makes sure that the lost service cannot come back. Then
    `service --release-restored FILE` lets it work. What was waiting in the
    copy is not sent, and no number of the lost service is used again.
-3. Start the unit, sign in, enrol every Machine again and admit each
-   account again. What happened after the copy was made is lost.
+3. Start the unit, sign in and enrol every Machine again.
+4. Each account waits with the hold `older_copy` and belongs to nobody. Take
+   it with the five steps of a handover, in this order, through
+   `service account FILE handover NUMBER STEP`. NUMBER is one more than
+   the id of the hold, STEP is
+   `{"step":"disabled","proof":"host lost"}`, the same with `turns_ended`,
+   `{"step":"uncertain","items":[]}`,
+   `{"step":"recorded","carried":{"holds":[],"usage_limits":[],"verification_open":false,"admitted":true,"stops_open":false,"logins":[],"starts_last_hour":0,"points_used":0,"asides_last_hour":0,"aside_unclear":false,"sessions":{}}}`
+   and `{"step":"enabled"}`.
+   Whatever is left out of `recorded` counts as the worst that could be true.
+5. A signed-in person releases the hold and signs in to each account again.
+   The sign-in from before the loss is not accepted.
+
+New sessions work then. The old conversations stay readable, but because the
+sign-in changed they are not continued. What happened after the copy was made
+is lost.
 
 ## A second provider
 
