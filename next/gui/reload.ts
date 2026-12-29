@@ -86,7 +86,7 @@ const RETURNED = "worker:returned:";
 export function launchAction(row: Summary): "End" | "End again" | "End anyway" | "Resume" | undefined {
   if (row.trashed_ms !== undefined || row.holds?.length ||
       (row.provider !== "codex" && row.provider !== "antigravity")) return;
-  const key = row.issue?.input_id;
+  const key: string | undefined = row.issue?.input_id;
   if (row.start.tag === "unknown" && row.again === "offered" && !row.worker && !key)
     return "Resume";
   if (row.again || !key || !row.worker) return;
@@ -97,6 +97,7 @@ export function launchAction(row: Summary): "End" | "End again" | "End anyway" |
       row.worker.attempt_id !== row.start.attempt_id) return;
   if (key === row.start.attempt_id) return "End";
   if (key.startsWith(FORCE + effect)) return "End anyway";
+  return undefined;
 }
 
 export async function recoverLaunch(
