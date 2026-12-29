@@ -280,10 +280,6 @@ const QUIET: &[(&str, &[&str])] = &[
     (
         "Counts and readings that only ever refuse something",
         &[
-            "reader_cache",
-            "reader_retries",
-            "reader_sources",
-            "reader_usage",
             "service_auto_hold",
             "service_direct_turns",
             "service_extension_operations",
