@@ -142,7 +142,9 @@ and may refuse its history while it is active.
 
 Stop the newer service and **restore the old service.json first** using
 the newer installation's guarded command. Keep a private copy of the newer
-configuration for recovery. The old binary refuses `additional_origins`.
+configuration for recovery. Use the saved target settings without
+`additional_origins`, `transcript_follow` or `transcript_search`. Remove these
+keys entirely, even if disabled.
 Keep the unit stopped throughout the change.
 
 ```sh
@@ -151,7 +153,15 @@ systemctl stop matrix-next.service &&
 ```
 
 Use the exact pinned installation you will switch to. The command checks
-the automation reader marker in that installation's service package. After
+both services with `--check-return` on independent private copies of the
+locked snapshot, each with its own settings. Allow disk space for a ledger
+copy. The target program supplies its own supported tables and formats.
+A missing reader or incompatible data blocks return. In particular, after
+the first taken-back operation (`service_closed`), returning to a release
+that ignores it could run that message. Keep the newer installation and
+never remove rows to get past this check.
+
+The command also checks the automation reader marker in that installation's service package. After
 the first run a missing target, missing marker or unknown marker blocks
 the return. The offer can be off on a compatible reader. The separate
 `--check-call-rollback` check is for legacy releases without these features.

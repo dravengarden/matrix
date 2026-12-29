@@ -12,7 +12,7 @@ let
       echo "Rollback refused. Stop matrix-next.service first." >&2
       exit 1
     fi
-    exec ${python3}/bin/python3 -I ${./rollback.py} "$@"
+    exec ${python3}/bin/python3 -I ${./rollback.py} ${package}/bin/service "$@"
   '';
   overdue = writeShellScript "matrix-next-backup-due" ''
     set -eu
