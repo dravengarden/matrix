@@ -731,3 +731,5 @@ mod replacement;
 mod command_outcomes;
 #[path = "join/delivery_probe.rs"]
 mod delivery_probe;
+#[path = "join/storage_full.rs"]
+mod storage_full;

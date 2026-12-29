@@ -79,6 +79,8 @@ export class Service {
   #link: Link | undefined;
   readonly #cache: Attachments;
   progress?: () => void;
+  /** The last upload was refused for lack of space. */
+  storageFull = false;
 
   configure(offers: unknown): void {
     this.#link = policy(offers);
@@ -88,9 +90,11 @@ export class Service {
     return this.#link !== undefined;
   }
   upload(session: string, item: Parameters<typeof put>[1]): ReturnType<typeof put> {
-    if (!this.#link) return put(this.#call, item);
+    this.storageFull = false;
+    const full = (): void => { this.storageFull = true; };
+    if (!this.#link) return put(this.#call, item, undefined, undefined, full);
     return this.#cache.run(async () => {
-      const accepted = await put(this.#call, item, session, this.#cache);
+      const accepted = await put(this.#call, item, session, this.#cache, full);
       if (accepted) this.#cache.remember(session, item);
       return accepted;
     });

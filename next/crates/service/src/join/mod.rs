@@ -950,10 +950,7 @@ impl Joined {
 impl Joined {
     /// Whether new texts and files are refused for lack of space. Everything
     /// that ends, answers or takes back work stays possible.
-    pub(crate) fn with_storage(
-        mut self,
-        full: impl Fn() -> bool + Send + Sync + 'static,
-    ) -> Self {
+    pub fn with_storage(mut self, full: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         self.full = Arc::new(full);
         self
     }

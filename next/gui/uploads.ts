@@ -94,7 +94,7 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
   return result;
 }
 
-export async function put(call: Call, { part, bytes, media }: Upload, session?: string, cache?: Attachments): Promise<boolean> {
+export async function put(call: Call, { part, bytes, media }: Upload, session?: string, cache?: Attachments, full?: () => void): Promise<boolean> {
   // The only repeat is the immutable PUT. Never advance on a missing receipt.
   for (let n = 0; n < (session === undefined ? 2 : 3); n++) {
     if (session !== undefined && n > 0)
@@ -108,6 +108,8 @@ export async function put(call: Call, { part, bytes, media }: Upload, session?: 
         body: bytes,
       });
       if (!reply.ok) {
+        // A definite refusal. A copy that arrived before gets its receipt instead.
+        if (reply.status === 507) return full?.(), false;
         if (reply.status === 408 || reply.status >= 500) continue;
         return false;
       }

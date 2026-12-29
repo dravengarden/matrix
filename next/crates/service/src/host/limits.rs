@@ -35,10 +35,10 @@ pub(super) struct Places(Arc<Semaphore>);
 pub(super) struct Newest(VecDeque<oneshot::Sender<()>>);
 
 impl Newest {
-    pub(super) fn serve(
+    pub(super) fn serve<C: Future<Output = ()>>(
         &mut self,
-        connection: impl Future<Output = ()>,
-    ) -> impl Future<Output = ()> {
+        connection: C,
+    ) -> impl Future<Output = ()> + use<C> {
         let (entry, older) = oneshot::channel();
         self.0.push_back(entry);
         if self.0.len() > SILENT {
@@ -233,8 +233,7 @@ mod tests {
 
         fn open(&mut self) -> DuplexStream {
             let (client, server) = tokio::io::duplex(4096);
-            let serving =
-                super::super::connection(server, self.app.clone(), self.closing.clone());
+            let serving = super::super::connection(server, self.app.clone(), self.closing.clone());
             tokio::spawn(self.newest.serve(serving));
             client
         }
@@ -294,7 +293,10 @@ mod tests {
         for _ in 0..200 {
             for (path, more) in [("/", person), ("/healthz", ""), ("/api/machine/a", "")] {
                 let (client, answer) = host.ask(path, more).await;
-                assert!(good(&answer) && answer.contains("connection: close"), "{answer}");
+                assert!(
+                    good(&answer) && answer.contains("connection: close"),
+                    "{answer}"
+                );
                 held.push(client);
             }
         }
@@ -307,6 +309,9 @@ mod tests {
         drop(held);
         tokio::time::sleep(Duration::from_secs(1)).await;
         let (_, answer) = host.ask("/", "").await;
-        assert!(good(&answer) && !answer.contains("connection: close"), "{answer}");
+        assert!(
+            good(&answer) && !answer.contains("connection: close"),
+            "{answer}"
+        );
     }
 }
