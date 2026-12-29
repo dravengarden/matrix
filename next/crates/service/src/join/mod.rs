@@ -715,7 +715,14 @@ impl Joined {
                 body
             }
             Request::Clear(c) => json!({"tag":"clear","by":by,"expected":c.expected}),
-            Request::Stop(c) => json!({"tag":"stop","prompt":c.prompt}),
+            Request::Stop(c) => {
+                let mut body = json!({"tag":"stop","prompt":c.prompt});
+                if c.turn_only == Some(true) {
+                    ensure!(caller.signed_in(), "person required");
+                    body["turn_only"] = json!(true);
+                }
+                body
+            }
             _ => bail!("not a command"),
         };
         let mut initial = if let Request::Create(c) = request {

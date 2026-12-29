@@ -11474,6 +11474,8 @@ pub struct Stop {
     pub operation: Id,
     pub session: Id,
     pub prompt: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_only: Option<CallFlag>,
 }
 impl<'de> serde::Deserialize<'de> for Stop {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -11484,6 +11486,8 @@ impl<'de> serde::Deserialize<'de> for Stop {
             operation: Id,
             session: Id,
             prompt: Id,
+            #[serde(default, deserialize_with = "present")]
+            turn_only: Option<CallFlag>,
         }
         let wire: Wire = object(d)?;
 
@@ -11531,6 +11535,7 @@ impl<'de> serde::Deserialize<'de> for Stop {
             operation: wire.operation,
             session: wire.session,
             prompt: wire.prompt,
+            turn_only: wire.turn_only,
         })
     }
 }

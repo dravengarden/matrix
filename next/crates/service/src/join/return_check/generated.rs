@@ -2477,6 +2477,8 @@ impl<'de> serde::Deserialize<'de> for Step {
 pub struct Stop {
     pub tag: StopTag,
     pub prompt: Key,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_only: Option<Flag>,
 }
 impl<'de> serde::Deserialize<'de> for Stop {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -2485,6 +2487,8 @@ impl<'de> serde::Deserialize<'de> for Stop {
         struct Wire {
             tag: StopTag,
             prompt: Key,
+            #[serde(default, deserialize_with = "present")]
+            turn_only: Option<Flag>,
         }
         let wire: Wire = object(d)?;
 
@@ -2504,6 +2508,7 @@ impl<'de> serde::Deserialize<'de> for Stop {
         Ok(Self {
             tag: wire.tag,
             prompt: wire.prompt,
+            turn_only: wire.turn_only,
         })
     }
 }

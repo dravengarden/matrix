@@ -65,7 +65,7 @@ model Drafts { tag: DraftsTag; session: Id; after?: PageCursor; expected?: Count
 model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; schedule?: DraftSchedule; }
 alias DraftRows = List<Draft, 32>;
 model DraftPage { tag: DraftsTag; session: Id; items: DraftRows; next?: PageCursor; }
-model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; }
+model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; turn_only?: CallFlag; }
 model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; answer?: AnswerInput; }
 model Lookup { tag: LookupTag; session: Id; operation: Id; }
 model ListSessions { tag: ListTag; after?: PageCursor; }

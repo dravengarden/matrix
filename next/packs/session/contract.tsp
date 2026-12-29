@@ -35,7 +35,7 @@ alias SendNowTag = "send_now";
 model SendNow { tag: SendNowTag; by: Sender; prompt: Key; }
 alias ClearTag = "clear";
 model Clear { tag: ClearTag; by: Sender; expected: Keys; }
-model Stop { tag: StopTag; prompt: Key; }
+model Stop { tag: StopTag; prompt: Key; turn_only?: Flag; }
 alias ResumeTag = "resume";
 model Resume { tag: ResumeTag; by: Sender; }
 alias AnswerTag = "approve";
