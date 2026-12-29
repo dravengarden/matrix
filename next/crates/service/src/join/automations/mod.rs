@@ -10,6 +10,10 @@ use axum::{
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 mod schedule;
+mod spacing;
+mod unused;
+pub(super) use spacing::StartWait;
+pub(super) use unused::UNUSED;
 #[cfg(test)]
 mod tests;
 
@@ -407,6 +411,13 @@ pub(super) fn claim(
     binding: &machine_link::Session,
 ) -> Result<()> {
     use machine_link::Action;
+    if request.attempt.attempt_id.starts_with(UNUSED) {
+        ensure!(
+            matches!(request.action, Action::Hibernate) && service.offers.automations,
+            "invalid cleanup"
+        );
+        return unused::claim(tx, reg, binding, &request.attempt.attempt_id);
+    }
     if !reg.owner.automated()
         || matches!(
             request.action,

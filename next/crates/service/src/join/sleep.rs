@@ -52,7 +52,11 @@ impl Joined {
         // They end at once, those in Trash also with waiting prompts or after a stop.
         let mut leaving = self.leaving_workers().unwrap_or_default();
         leaving.extend(self.clearing_workers().unwrap_or_default());
-        if self.idle_delay.is_none() && owners.is_empty() && leaving.is_empty() {
+        if !self.offers.automations
+            && self.idle_delay.is_none()
+            && owners.is_empty()
+            && leaving.is_empty()
+        {
             return;
         }
         let candidates = link.idle_workers();
@@ -81,6 +85,13 @@ impl Joined {
         }
         for (s, w) in candidates {
             let leaving = leaving.contains(&s);
+            if !leaving
+                && self.offers.automations
+                && s.starts_with("n-auto-")
+                && self.end_unused(&s, &w).unwrap_or(true)
+            {
+                continue;
+            }
             if !leaving && self.idle_delay.is_none() && (!pressure || !owners.contains(&s)) {
                 continue;
             }

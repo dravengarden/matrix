@@ -73,6 +73,26 @@ class WayBack(unittest.TestCase):
         """)
         self.refused("n-a", "n-live")
 
+    def test_automation_run(self):
+        self.execute("""
+            DELETE FROM service_replacements;
+            CREATE TABLE automation_runs(session,state);
+            INSERT INTO automation_runs VALUES ('n-run','completed');
+            CREATE TABLE service_sessions(session,registration);
+        """)
+        self.refused("automation run")
+        self.execute("""
+            DELETE FROM automation_runs;
+            INSERT INTO service_sessions VALUES ('n-run','{"owner":{"Automation":{"run":"n-run"}}}');
+        """)
+        self.refused("automation run")
+        self.execute("""
+            DELETE FROM service_sessions;
+            CREATE TABLE automation_spent(id);
+            INSERT INTO automation_spent VALUES ('old');
+        """)
+        self.refused("automation run")
+
     def test_safe(self):
         self.execute("""
             INSERT INTO attempts VALUES ('first','n-a',1,'{"tag":"written"}');

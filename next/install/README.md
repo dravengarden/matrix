@@ -95,6 +95,10 @@ Never overwrite files inside a running release.
 
 ## Upgrade and return
 
+After the first automation run, keep a service that understands automation
+sessions. The older service cannot list them or start work on the account.
+Ending the worker or removing the run from history does not restore compatibility.
+
 Keep the previous installation and its private configuration together.
 The existing single-account configuration can start without `projects`.
 Adding projects requires the Machine to allow each configured source.

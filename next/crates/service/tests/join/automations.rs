@@ -548,6 +548,8 @@ async fn pause_after_start_before_prompt() -> Result<()> {
     let start = workers::next(&mut ws, "ensure_session").await?;
     pause(&host).await?;
     boot(&mut ws, &s, &start).await?;
+    let end = workers::next(&mut ws, "hibernate_session").await?;
+    assert_eq!(end["session_id"], s);
     assert!(
         timeout(
             Duration::from_millis(1300),
@@ -591,6 +593,8 @@ async fn hold_after_start_never_replays_after_release() -> Result<()> {
         )
         .await?;
     }
+    let end = workers::next(&mut ws, "hibernate_session").await?;
+    assert_eq!(end["session_id"], s);
     assert!(
         timeout(
             Duration::from_millis(1500),
@@ -703,3 +707,6 @@ async fn several_definitions_share_account_limit() -> Result<()> {
     }
     host.stop().await
 }
+
+#[path = "automation_workers.rs"]
+mod capacity;

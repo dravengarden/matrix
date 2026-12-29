@@ -75,25 +75,32 @@ impl Joined {
         tx: &Transaction<'_>,
         session: &str,
     ) -> Result<Approval> {
-        let (bytes, pin, due, current) = tx.query_row(
-            "SELECT r.plan,r.binding,r.due,a.state='active' AND a.revision=r.revision
+        let (bytes, pin, due, current) = tx
+            .query_row(
+                "SELECT r.plan,r.binding,r.due,a.state='active' AND a.revision=r.revision
              FROM automation_runs r JOIN automations a USING(owner,id)
              WHERE r.session=? AND r.account=? AND r.state IN ('starting','running')",
-            (session, &self.scope),
-            |r| {
-                Ok((
-                    r.get::<_, Vec<u8>>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<u64>>(2)?,
-                    r.get::<_, bool>(3)?,
-                ))
-            },
-        )?;
+                (session, &self.scope),
+                |r| {
+                    Ok((
+                        r.get::<_, Vec<u8>>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<u64>>(2)?,
+                        r.get::<_, bool>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+            .context("automation no longer active")?;
         let plan: AutomationPlan = serde_json::from_slice(&bytes)?;
         let now = (self.now)();
         let refusal = if !current {
             Some("cancelled")
-        } else if due.is_some_and(|at| now.saturating_sub(at) > plan.window_ms.max(60_000)) {
+        } else if due.is_some_and(|at| {
+            now.saturating_sub(at)
+                .saturating_sub(self.automation_wait_ms(session))
+                > plan.window_ms.max(60_000)
+        }) {
             Some("skipped")
         } else if self.binding(&plan).ok().as_ref() != Some(&pin) {
             Some("blocked")
@@ -233,6 +240,9 @@ impl Joined {
             )?;
             Ok(())
         })?;
+        if new != "starting" {
+            self.runtime.lock().unwrap().automation_wait.remove(s);
+        }
         self.changed(s);
         Ok(())
     }

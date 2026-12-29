@@ -15,6 +15,18 @@ class Refused(Exception):
 
 def check(db):
     db.execute("BEGIN")
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    # Purging a run keeps its spent slot. A session owner can also outlive
+    # the visible history. Either is enough to rule out the older reader.
+    if (any(name in tables and db.execute(f"SELECT 1 FROM {name} LIMIT 1").fetchone()
+            for name in ("automation_runs", "automation_spent"))
+            or ("service_sessions" in tables and db.execute("""
+                SELECT 1 FROM service_sessions
+                WHERE json_type(CAST(registration AS TEXT), '$.owner.Automation') IS NOT NULL
+                LIMIT 1
+            """).fetchone())):
+        raise Refused("An automation run exists. The older service cannot read these sessions. "
+                      "Keep a version that supports automations.")
     # Return the names behind the review's count, with the same two exclusions.
     pending = db.execute("""
         SELECT DISTINCT r.session FROM service_replacements r JOIN service_ops o USING(session,id)

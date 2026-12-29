@@ -440,6 +440,11 @@ impl Joined {
             return Ok(None);
         }
         let ending = self.pending_end(session)?;
+        if let Some((_, id, _)) = &ending
+            && self.withdraw_unused(session, id)?
+        {
+            return Ok(None);
+        }
         if ending.is_none()
             && self.db.read_with(|tx| {
                 Ok(machine::view(tx, session)?.is_some_and(|v| v.crashed && !v.exited))
@@ -582,7 +587,11 @@ impl Joined {
                 "wrong control"
             );
             Checked {
-                by: account_authority::By::Person,
+                by: if id.starts_with(automations::UNUSED) {
+                    account_authority::By::Program
+                } else {
+                    account_authority::By::Person
+                },
                 reference: AttemptRef {
                     session: session.into(),
                     epoch: *epoch,

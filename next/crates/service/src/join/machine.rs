@@ -759,6 +759,8 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         );
         if attempt.kind == ac::Kind::Start {
             self.service
+                .observe_automation_wait(&attempt.session, answer.as_ref().err());
+            self.service
                 .runtime
                 .lock()
                 .unwrap()
