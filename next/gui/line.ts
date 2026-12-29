@@ -1,5 +1,7 @@
 import type { Hits } from "../install/find-guard.ts";
+import { mayRepeat } from "./resend.ts";
 import { follows } from "./holds.ts";
+import { pressed, Presses } from "./pressed.ts";
 import { questionPages, type PageRequest } from "./pages.ts";
 import { ANSWER_LIMIT, decisionId } from "./questions.ts";
 import { fileLink } from "./fileLinks.ts";
@@ -318,6 +320,7 @@ export class Matrix {
   readonly sendingMs: number;
   readonly busyMs: number;
   readonly review: ReviewState;
+  readonly #presses: Presses | undefined;
 
   constructor(
     service: Service,
@@ -326,7 +329,10 @@ export class Matrix {
     busyMs = 300,
     review: ReviewState = new ReviewState(),
     sendingMs = 10_000,
+    presses?: Presses,
   ) {
+    this.#presses = presses;
+    if (presses) service.onHold = (session, operation) => presses.hold(session, operation);
     this.settleMs = settleMs;
     // A lookup tick is not a deadline for worker evidence.
     this.sendingMs = sendingMs;
@@ -465,6 +471,8 @@ export class Matrix {
     const known = this.#known(session);
     this.#observeDispatch(known, complete);
     known.record = complete;
+    // Only here: an answer nobody took yet is a Stop nobody saw.
+    this.#presses?.see(session, complete.pause_mark);
     for (const item of complete.items)
       if (item.origin !== undefined) known.notices.set(item.prompt, item);
     return complete;
@@ -908,8 +916,11 @@ export class Matrix {
       (name === "pulls" && row.pulls === true && row.extensions === true) ||
       (name === "explain" && this.#actions.explain);
   }
+  sessionProvider(session: string): string | undefined {
+    return this.#actions.row(session)?.provider;
+  }
   isCodex(session: string): boolean {
-    return this.#actions.row(session)?.provider === "codex";
+    return this.sessionProvider(session) === "codex";
   }
   // The activity reader resolves a Machine through service_projects. An
   // available worker alone cannot establish that binding or ownership.
@@ -1123,9 +1134,12 @@ export class Matrix {
       // its history below. The service still checks the exact worker and turn.
       const steer = this.#opened.has(row.session) && row.activity === "busy"
         ? this.#sessions.get(row.session)?.record?.summary.steer : undefined;
-      // List tells the worker only of a session that a person can start again.
-      // For another one the last detail read stays valid.
-      const worker = row.worker ?? (row.again === undefined ? this.#actions.row(row.session)?.worker : undefined);
+      // List tells the worker only of a session that a person can start again,
+      // and of one that sleeps. For another one the last detail read stays
+      // valid, but an ended worker behind new work is gone.
+      const prior = this.#actions.row(row.session);
+      const woke = prior?.worker?.state === "ended" && (row.last !== prior.last || row.activity === "busy");
+      const worker = row.worker ?? (row.again === undefined && !woke ? prior?.worker : undefined);
       return this.#meta({ ...row, ...(worker ? { worker } : {}), ...(steer && !row.steer ? { steer } : {}) });
     }) });
     this.#models(rows);
@@ -1979,8 +1993,15 @@ export class Matrix {
     }
     if ((edit.kind === "send_draft" || edit.kind === "send_now") && this.canSubmit?.(session) === false)
       return { state: "refused", reason: WRONG_TARGET };
+    const before = known.record?.pause_mark;
     const run = () => editQueue(this.#service, session, known.record, edit, known.drafts.items);
     const result = await (edit.kind === "pause" && !known.record?.pause_mark ? this.#control(known, run) : run());
+    // "Send & pause" waits ten seconds for this mark, then keeps the text.
+    // The answer proves the pause at that time. A slow read of the session
+    // must not cost the text, but a read which already came knows better.
+    const row = this.#actions.row(session);
+    if (edit.kind === "pause" && edit.paused && result.state === "done" && row && before && known.record?.pause_mark === before)
+      this.#send?.({ type: "session_updated", session: this.#meta({ ...row, paused: true }) });
     await this.changed(session).catch(() => undefined);
     return result;
   }
@@ -2085,7 +2106,8 @@ export class Matrix {
       return result;
     };
     let result = await resume();
-    for (let i = 0; !this.ledger?.() && i < 10 && result.state === "refused" && result.reason === BUSY; i++) {
+    const repeat = mayRepeat("/v1/commands", {tag:"resume"}, {source:original.summary.provider});
+    for (let i = 0; repeat && !this.ledger?.() && i < 10 && result.state === "refused" && result.reason === BUSY; i++) {
       if (superseded()) break;
       await new Promise(resolve => setTimeout(resolve, this.busyMs));
       if (superseded()) break;
@@ -2111,6 +2133,7 @@ export class Matrix {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
     let move = wish.kind === "restore" ? this.#trash.restores(session) : wish;
     if (typeof move === "string") return { state: "refused", reason: move };
+    const known = wish.kind === "trash" ? this.#trash.before(session) : undefined;
     if (move.kind === "resume") {
       const page = this.#known(session).record ?? await this.#history(session).catch(() => undefined);
       if (!page) return {state:"refused", reason:LATER};
@@ -2119,8 +2142,13 @@ export class Matrix {
         move = { ...move, pause_mark: local && follows(local,page.pause_mark) ? local.mark : page.pause_mark };
       }
     }
+    // The page's list shows at once what its own person takes back.
+    const back = (wanted: boolean) => typeof window === "undefined" ||
+      window.dispatchEvent(new CustomEvent("matrix-session-return", { detail: { id: session, wanted } }));
+    if (wish.kind === "restore" || wish.kind === "trash") back(wish.kind === "restore");
     const { trashed, ...result } = await change(this.#service, session, move, operation);
-    if (wish.kind === "trash" && result.state === "done") this.#trash.moved(session, trashed);
+    if (wish.kind === "restore" && result.state === "refused") back(false);
+    if (known && result.state === "done") this.#trash.moved(session, trashed, known);
     if (wish.kind === "restore" && result.state === "done") await this.#folders.read().catch(() => undefined);
     await this.changed(session).catch(() => undefined);
     return result;
@@ -2296,7 +2324,7 @@ export class Matrix {
           storage?.setItem(key, "1");
           this.#posted.add(key);
         }
-      });
+      }, pressed(message["press"]));
       if (edit.kind === "replace" && result.state === "unclear") {
         // A matching row alone could be another device's edit. Ask only
         // for this operation's receipt, never repeat the replacement.
@@ -2430,7 +2458,7 @@ export class Matrix {
       if (!this.ledger?.()) return this.#error(session,"Check the connection before sending.");
       if (this.keepPrevious) {
         await this.keepPrevious(original.slice(8),{tag:"prompt",session,operation,text:message["text"],
-          ...(front?{front}:{}),...(wrap?{wrap}:{})},content??[]);
+          ...(front?{front}:{}),...(wrap?{wrap}:{}),...pressed(message["press"])},content??[]);
         return async()=>undefined;
       }
       return this.#error(session,"The service was restored. Check first.");
@@ -2534,6 +2562,7 @@ export class Matrix {
       ...(refs.length > 0 ? { content: refs } : {}),
       ...(front ? { front } : {}),
       ...(wrap ? { wrap } : {}),
+      ...pressed(message["press"]),
     };
     const request = already ? { tag: "lookup", operation, session } : prompt;
     let answer = await this.#service.command(request);

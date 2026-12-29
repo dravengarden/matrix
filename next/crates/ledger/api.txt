@@ -17,6 +17,8 @@ pub fn create(path: &Path, witness: &Path) -> Result<Self>
 pub fn dismiss_with( &self, actor: &str, input_id: &str, apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<()>
 pub fn due(&self, now_ms: u64, after_actor: &str, limit: u32) -> Result<Vec<String>>
 pub fn erase_with<T>( &self, actors: &[String], apply: impl FnOnce(&Transaction<'_>, &[Table]) -> Result<T>, ) -> Result<T>
+pub fn highest(&self) -> Result<u64>
+pub fn holds(&self, actor: &str) -> Result<bool>
 pub fn item(&self, actor: &str, input_id: &str) -> Result<Option<Item>>
 pub fn items(&self, actor: &str, after: i64, limit: u32) -> Result<Vec<Entry>>
 pub fn last_backup_ms(&self) -> Result<Option<u64>>
@@ -28,12 +30,14 @@ pub fn read(&self, actor: &str, revision: Option<u64>) -> Result<Option<Turn>>
 pub fn read_in( db: &rusqlite::Connection, actor: &str, revision: Option<u64>, ) -> Result<Option<Turn>>
 pub fn read_with<T>(&self, read: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T>
 pub fn release(&self, reviewer: &str, floor: u64) -> Result<()>
+pub fn release_with( &self, reviewer: &str, floor: u64, close: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<()>
 pub fn restore(path: &Path, witness: &Path) -> Result<Self>
 pub fn resume(&self, actor: &str, input_id: &str) -> Result<()>
 pub fn secure_write_with<T>( &self, write: impl FnOnce(&Transaction<'_>) -> Result<T>, ) -> Result<T>
 pub fn set_aside( &self, actor: &str, input_id: &str, expected_rev: u64, cause: Cause, reason: &str, answer: Option<&[u8]>, ) -> Result<()>
 pub fn settle(&self, scope: &str, attempt: &Attempt, outcome: &Outcome) -> Result<()>
 pub fn settle_with( &self, scope: &str, attempt: &Attempt, outcome: &Outcome, apply: impl FnOnce(&rusqlite::Transaction, &Attempt) -> Result<()>, ) -> Result<()>
+pub fn troubled(&self, actor: &str) -> Result<Vec<Entry>>
 pub fn unclaimed(&self, after: i64, limit: u32) -> Result<Vec<Pending>>
 pub fn unresolved(&self, after: i64, limit: u32) -> Result<Vec<Unresolved>>
 pub fn watch(&self, watch: Watch) -> Result<()>

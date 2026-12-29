@@ -8487,6 +8487,8 @@ pub type OptionValue = serde_json::Value;
 
 pub type Options = Vec<Id>;
 
+pub type OwnHolds = Vec<Id>;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PageCursor {
     pub position: Count,
@@ -9189,6 +9191,12 @@ pub struct Prompt {
     pub wrap: Option<DeliveryTarget>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft: Option<DraftMark>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pause_mark: Option<UploadDigest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_holds: Option<OwnHolds>,
 }
 impl<'de> serde::Deserialize<'de> for Prompt {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -9209,6 +9217,12 @@ impl<'de> serde::Deserialize<'de> for Prompt {
             wrap: Option<DeliveryTarget>,
             #[serde(default, deserialize_with = "present")]
             draft: Option<DraftMark>,
+            #[serde(default, deserialize_with = "present")]
+            held: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            pause_mark: Option<UploadDigest>,
+            #[serde(default, deserialize_with = "present")]
+            own_holds: Option<OwnHolds>,
         }
         let wire: Wire = object(d)?;
 
@@ -9253,6 +9267,44 @@ impl<'de> serde::Deserialize<'de> for Prompt {
             }
         }
 
+        for value in wire.pause_mark.as_slice() {
+            if value.len() > 64
+                || !value.starts_with(|c: char| "0123456789abcdef".contains(c))
+                || !value
+                    .chars()
+                    .skip(1)
+                    .all(|c| "0123456789abcdef".contains(c))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Prompt.pause_mark: expected UploadDigest token up to 64, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.own_holds.as_slice() {
+            if value.len() > 8 {
+                return Err(serde::de::Error::custom(format!(
+                    "Prompt.own_holds: expected length <= 8, got {:?}",
+                    value.len()
+                )));
+            }
+            for item in value {
+                if item.len() > 128
+                    || !item.starts_with(|c: char| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                    })
+                    || !item.chars().skip(1).all(|c| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-"
+                            .contains(c)
+                    })
+                {
+                    return Err(serde::de::Error::custom(format!(
+                        "Prompt.own_holds[]: expected Id token up to 128, got {:?}",
+                        item
+                    )));
+                }
+            }
+        }
         Ok(Self {
             tag: wire.tag,
             operation: wire.operation,
@@ -9263,6 +9315,9 @@ impl<'de> serde::Deserialize<'de> for Prompt {
             front: wire.front,
             wrap: wire.wrap,
             draft: wire.draft,
+            held: wire.held,
+            pause_mark: wire.pause_mark,
+            own_holds: wire.own_holds,
         })
     }
 }

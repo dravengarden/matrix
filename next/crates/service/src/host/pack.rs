@@ -172,7 +172,7 @@ mod tests {
         }
         for path in [
             "/v1/watch",
-            "/v1/me",
+            "/v1/tree",
             "/v1/account",
             "/v1/uploads/a",
             "/v1/projects",

@@ -204,6 +204,53 @@ mod tests {
         assert!(!step(&a, &own_state, &own));
     }
 
+    /// The lost service could have given the account back, or lost it.
+    #[test]
+    fn no_account_is_open_after_a_restore() -> Result<()> {
+        for provider in ["claude-code", "codex", "antigravity"] {
+            let a = account(provider);
+            let mut before = state(steps(), Some(import(&a)));
+            before.owner = ac::Owner::New;
+            before.logins.insert(
+                a.place.machine.clone(),
+                ac::SignedIn {
+                    generation: 4,
+                    usable: true,
+                },
+            );
+            assert!(moved(&a, &before));
+            let (_dir, db) = crate::join::restored::tests::returned(provider, &before)?;
+            let floor = db.older("scope")?.unwrap();
+            assert!(floor > 1_000);
+            let authority =
+                account_authority::Authority::new(db.clone(), super::super::Time::new());
+            authority
+                .open("scope", a.policy.clone(), &[], Some(floor))
+                .unwrap();
+            let after = authority.state("scope").unwrap();
+            assert_eq!(after.owner, ac::Owner::Unknown, "{provider}");
+            assert!(after.steps.is_empty() && after.imported.is_none());
+            assert_eq!(after.import_gate, None);
+            assert!(after.logins.values().all(|login| !login.usable));
+            assert!(
+                after
+                    .holds
+                    .iter()
+                    .any(|h| h.reason == "older_copy" && h.lift == ac::Lift::Person)
+            );
+            // Above every number of the lost service, so the next one counts.
+            assert!(after.handover >= floor && after.next_hold > floor);
+            if covers(provider) {
+                // Neither the old configuration nor the steps alone open it.
+                assert!(!moved(&a, &after));
+                let mut again = after.clone();
+                again.steps = steps()[..3].to_vec();
+                assert!(!step(&a, &again, &steps()[3]) && !step(&a, &again, &steps()[4]));
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_step_names_the_evidence_and_tells_no_restriction_away() {
         let a = account("claude-code");

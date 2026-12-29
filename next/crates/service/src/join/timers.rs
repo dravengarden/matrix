@@ -178,6 +178,9 @@ impl Joined {
             let reg = self.registration(&session)?;
             let request = Request::Prompt(Prompt {
                 wrap: None,
+                held: None,
+                pause_mark: None,
+                own_holds: None,
                 tag: PromptTag::Prompt,
                 session: session.clone(),
                 operation,
@@ -226,6 +229,21 @@ pub(super) fn restored(tx: &Transaction<'_>, session: &str, now: u64) -> Result<
         (i64::MAX, session, now),
     )?;
     ensure!(missed == parked, "scheduled draft changed");
+    Ok(())
+}
+
+/// In a copy of a lost service, which can have sent any of them. The time stays
+/// on the draft and is over. A person sends it or sets another one.
+pub(super) fn park(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute(
+        "UPDATE service_drafts SET revision=revision+1 WHERE EXISTS(SELECT 1 FROM draft_timers t
+         WHERE t.session=service_drafts.session AND t.id=service_drafts.id AND t.revision=service_drafts.revision)",
+        [],
+    )?;
+    tx.execute(
+        "UPDATE draft_timers SET due=?,revision=revision+1",
+        [i64::MAX],
+    )?;
     Ok(())
 }
 

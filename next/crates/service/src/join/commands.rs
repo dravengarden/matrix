@@ -6,15 +6,25 @@ use rusqlite::Transaction;
 pub(super) const KIND: &str = "available_commands";
 
 /// An older release leaves these frames unmarked. A worker reports its list
-/// while it starts, so the first frames of the newest worker are enough.
+/// while it starts, so the first frames of the newest worker are enough. What
+/// was looked at is remembered beside the scan for work, under a name of its
+/// own, so a start does not read the beginning of every old session again.
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute(
-        "UPDATE service_frames AS f SET kind=?1 WHERE kind IS NULL AND seq<=64
- AND epoch=(SELECT epoch FROM transcript_streams s WHERE s.session=f.session ORDER BY ordinal DESC LIMIT 1)
- AND EXISTS(SELECT 1 FROM transcript_events e WHERE e.session=f.session AND e.epoch=f.epoch AND e.seq=f.seq
- AND json_valid(e.frame) AND json_extract(e.frame,'$.frame.event.update.sessionUpdate')='available_commands_update')",
-        [KIND],
-    )?;
+    let fresh = format!(
+        "WITH fresh AS MATERIALIZED (SELECT * FROM (
+          SELECT n.session,n.epoch,coalesce(w.seq,0) AS seen,
+           (SELECT max(seq) FROM service_frames f WHERE f.session=n.session AND f.epoch=n.epoch AND f.seq<=64) AS last
+          FROM (SELECT session,epoch,max(ordinal) FROM transcript_streams GROUP BY session) n
+          LEFT JOIN work_scan w ON w.session=n.session AND w.epoch='{KIND}/'||n.epoch) WHERE last>seen)"
+    );
+    tx.execute_batch(&format!(
+        "{fresh} UPDATE service_frames SET kind='{KIND}' WHERE kind IS NULL AND (session,position) IN (
+          SELECT f.session,f.position FROM fresh n
+          CROSS JOIN service_frames f ON f.session=n.session AND f.epoch=n.epoch AND f.seq>n.seen AND f.seq<=n.last
+          CROSS JOIN transcript_events e ON e.session=f.session AND e.epoch=f.epoch AND e.seq=f.seq
+          WHERE CASE WHEN json_valid(e.frame) THEN json_extract(e.frame,'$.frame.event.update.sessionUpdate') END='available_commands_update');
+         {fresh} INSERT OR REPLACE INTO work_scan SELECT session,'{KIND}/'||epoch,last FROM fresh;"
+    ))?;
     Ok(())
 }
 
@@ -103,4 +113,45 @@ fn reads_a_command_like_the_worker() {
     ] {
         assert!(!changes_sign_in(text), "{text:?}");
     }
+}
+
+#[test]
+fn a_start_reads_the_beginning_of_a_session_once() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = ledger::Journal::create(&tmp.path().join("ledger"), &tmp.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    // What an older release leaves: frames without a mark.
+    let add = |seq: u64| {
+        let frame = serde_json::json!({"frame":{"event":{"event":"update","update":{"sessionUpdate":"available_commands_update"}}}});
+        db.write_with(|tx| {
+            tx.execute("INSERT INTO transcript_heads VALUES('n-a','w',0,?1,?1,0) ON CONFLICT DO UPDATE SET received=?1,observed=?1", [seq])?;
+            tx.execute("INSERT OR IGNORE INTO transcript_streams(session,epoch) VALUES('n-a','w')", [])?;
+            tx.execute("INSERT INTO transcript_events VALUES('n-a','w',?,?)", (seq, frame.to_string()))?;
+            tx.execute("INSERT INTO service_frames VALUES('n-a',?1,'w',?1,0,NULL)", [seq])?;
+            Ok(())
+        })
+    };
+    let marked = || {
+        db.read_with(|tx| {
+            Ok(tx
+                .prepare(
+                    "SELECT seq FROM service_frames WHERE kind='available_commands' ORDER BY seq",
+                )?
+                .query_map([], |r| r.get::<_, u64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    };
+    add(1)?;
+    add(2)?;
+    Joined::install_events(&db)?;
+    assert_eq!(marked()?, [1, 2]);
+    // A frame that was looked at is not read again. A later one still is.
+    db.write_with(|tx| Ok(tx.execute("UPDATE service_frames SET kind=NULL WHERE seq=1", [])?))?;
+    add(3)?;
+    add(65)?;
+    Joined::install_events(&db)?;
+    assert_eq!(marked()?, [2, 3]);
+    Joined::install_events(&db)?;
+    assert_eq!(marked()?, [2, 3]);
+    Ok(())
 }

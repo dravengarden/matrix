@@ -38,7 +38,7 @@ import { tasks, taskMethod } from "./tasks.ts";
 import { reviews } from "./reviews.ts";
 // Installed before the GUI bundle. Keep the original signed line and request
 // bytes for the old service. The second login never authorizes that line.
-import { record } from "../crates/service/contract.generated.ts";
+import { array, record } from "../crates/service/contract.generated.ts";
 import { away, Both, route, type Side, sides } from "./both.ts";
 import { Creation, destination, refuse } from "./create.ts";
 import { noneYet } from "./none.ts";
@@ -50,15 +50,16 @@ import { findInConversation } from "../install/find-guard.ts";
 import { Following } from "./following.ts";
 import { Matrix, Pages } from "./line.ts";
 import { Attachments } from "./uploads.ts";
-import { Service } from "./service.ts";
+import { newSession, Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
-import { agents, duplicateOptions, options, placement, supported } from "./placements.ts";
+import { agents, duplicateOptions, accountProvider, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
 import { screen } from "../install/prompt-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
+import { Presses } from "./pressed.ts";
 import { Waiting } from "./waiting.ts";
 import { ReviewSubmit } from "./reviewSubmit.ts";
 import { EarlierText } from "./earlierText.ts";
@@ -99,7 +100,24 @@ if (!migrating) Object.assign(globalThis, {
     Reflect.deleteProperty(globalThis, "matrixPromptRecovery");
   },
 });
+// The page asks at each press and stores the answer with the text.
+const presses = new Presses();
+if (!migrating && main !== undefined)
+  Object.assign(globalThis, { matrixPress: (session: string) => newSession(session) ? presses.press(session) : undefined });
 const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"], () => outgoing?.mark);
+if (targetScreen) targetScreen.kept = () => {
+  // Only the person this device can still open without a network.
+  if (state === "signed-out" || (state !== "away" && navigator.onLine)) return;
+  try {
+    if (principal() === undefined) return;
+    const rows = saved().read("new") ?? [];
+    const names: unknown = JSON.parse(identity ?? "null");
+    const dataset = array(names) ? names[1] : undefined;
+    return typeof dataset === "string" ? { dataset, rows } : undefined;
+  } catch {
+    return undefined;
+  }
+};
 const waiting = new Waiting();
 const reviewSubmit = new ReviewSubmit({
   identity: () => identity,
@@ -136,6 +154,11 @@ Object.assign(globalThis, {
       : matrix.steer(session, prompt, text, operation);
   },
 });
+/** A closed line carries no notice. Then the page shows the same words itself. */
+function say(message: string): void {
+  if (active?.readyState === Native.OPEN) return active.tell(message);
+  globalThis.dispatchEvent(new CustomEvent("matrix-notice", { detail: message }));
+}
 function activate(line: Line): void {
   active = line;
   targetScreen?.reset();
@@ -157,6 +180,7 @@ function signedOut(): void {
   preparedProjects = undefined;
   targetScreen?.reset(true);
   earlier.signedOut();
+  presses.forget();
   clearTimeout(timer);
   expires = 0;
   descriptor = undefined;
@@ -520,7 +544,10 @@ function enableDelivery(reply: Response): void {
     const sender: Delivery = new Delivery(identity,mark,new BrowserJournal(), direct,
       () => outgoing === sender && state === "ready" && identity === sender.owner,
       text => active?.tell(text));
+    sender.resends.session = id => active?.connected()?.sessionProvider(id);
+    sender.resends.account = scope => accountProvider(choice, scope);
     sender.onSlow = (id,item) => { if (outgoing===sender) showSlow(id,item); };
+    sender.press = session => presses.press(session);
     sender.onDecision = decision => { if (outgoing === sender) present(decision); };
     sender.onRestore = () => {
       void direct("/v1/projects",{cache:"no-store",signal:AbortSignal.timeout(15000)}).then(fresh=>{
@@ -748,9 +775,11 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return stopCall(call, path, req.signal);
       }
       const called = callRead(path);
-      // A cached selection can ask for its snapshot before the first live list.
+      // A cached selection can ask for its snapshot before the first live list,
+      // and for what stands above it. A refusal there offers a needless retry.
       const bootstrap = /^\/api\/sessions\/n-[\w.:-]+\/bootstrap$/.test(path);
-      if (req.method === "GET" && (bootstrap || called || taskMethod(path) || path.split("/")[4] === "lineage" || pageRequest(path, url.searchParams))) {
+      const older = /^\/api\/history\/n-[\w.:-]+$/.test(path);
+      if (req.method === "GET" && (bootstrap || older || called || taskMethod(path) || path.split("/")[4] === "lineage" || pageRequest(path, url.searchParams))) {
         const generation = signOutGeneration;
         if (bootstrap && !migrating) active?.prepare(path.split("/")[3] ?? "");
         await waitForList(req.signal);
@@ -898,7 +927,7 @@ class Line extends EventTarget {
       if (reply.ok) this.#answered();
       return reply;
     }, uploads),
-    undefined, undefined, undefined, reviewState,
+    undefined, undefined, undefined, reviewState, undefined, presses,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
   /** The last sign of life of the watch. */
@@ -1291,7 +1320,7 @@ if (!migrating) {
     if (ended || principal() === undefined) localStorage.removeItem(IDENTITY);
     opening = open();
     if (!ended) prepare();
-    targetScreen?.start(() => active?.tell("Check the open conversation. Nothing was sent."));
+    targetScreen?.start(() => say("Check the open conversation. Nothing was sent."));
     // Before the page reads them.
     earlier.start();
     const enabled = (key: string) => state === "ready" && !!active?.connected() && record(choice) && choice[key] === true;

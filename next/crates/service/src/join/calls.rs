@@ -619,6 +619,9 @@ async fn invoke_as(
             }
             let req = Request::Prompt(Prompt {
                 wrap: None,
+                held: None,
+                pause_mark: None,
+                own_holds: None,
                 content: None,
                 tag: PromptTag::Prompt,
                 operation: id.clone(),

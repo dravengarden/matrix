@@ -117,6 +117,10 @@ function offer(raw: unknown): Offer {
   return { projects: [...projects.values()], accounts: [...accounts.values()].filter((a) => a.ready) };
 }
 
+export function accountProvider(raw: unknown, scope: unknown): string | undefined {
+  return offer(raw).accounts.find(a => a.scope === scope)?.provider;
+}
+
 /** Every pair of an account and a project on the same Machine. */
 export function choices(raw: unknown, provider: string): Choice[] {
   const { accounts, projects } = offer(raw);
