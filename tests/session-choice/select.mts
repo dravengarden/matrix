@@ -596,6 +596,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("uploads") ? { uploads: true } : {}),
       ...(offers.has("drafts") ? { drafts: true } : {}),
     });
+  if (path.startsWith("/v1/uploads/") && offers.has("uploads")) {
+    assert.equal(body, "sample text");
+    return json({ digest: path.split("/").at(-1), bytes: Buffer.byteLength(body), media: "text/plain" });
+  }
   if (path === "/v1/watch") {
     reply.writeHead(200, { "content-type": "application/x-ndjson" }).write(JSON.stringify(later()) + "\n");
     pages.add(reply);
@@ -2094,6 +2098,51 @@ const cases: Readonly<
     assert.equal(draftTexts(id).length, 1);
     assert.match(draftTexts(id)[0]!, phone ? /Explain this code/ : /review\.start/);
     assert.match(draftTexts(id)[0]!, /src\/main\.rs/);
+  },
+  async offlineForms(context, url, phone) {
+    const page = await opened(context, url, phone, ["uploads"]);
+    const other = await open(page);
+    const id = other === "n-first" ? "n-second" : "n-first";
+    await page.goto(url + "?session=" + id);
+    await destination(page, phone, id);
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    await context.setOffline(true);
+    await page.waitForFunction(() => !navigator.onLine);
+    await pause(1200);
+    const texts = ["hello ", "first line\nsecond line", "/matrix:perf check this", ""];
+    for (const text of texts) {
+      if (text) await type(page, phone, text);
+      else {
+        const [picker] = await Promise.all([page.waitForEvent("filechooser"),
+          page.getByRole("button", {name:/attach image or file/i}).first().click()]);
+        await picker.setFiles({name:"sample.txt",mimeType:"text/plain",buffer:Buffer.from("sample text")});
+        await pause(900);
+      }
+      if (phone) {
+        await page.getByRole("button", { name: /^(send|choose delivery|enqueue message)$/i }).first().click();
+        await pause(900);
+        const next = page.locator("[data-delivery-command=next]").filter({visible:true}).first();
+        if (await next.isVisible()) await next.click();
+      } else await send(page, phone, 5000);
+      if (text) await until("composer clear", async () => !(await read(page, phone))?.includes(text.split(" ")[0]!));
+      await pause(500);
+    }
+    if (phone) {
+      await page.getByRole("button", {name:/^Open sessions$/}).click();
+      await page.getByText("Title " + other, {exact:true}).filter({visible:true}).first().click();
+    } else await rowOf(page, other).click();
+    await page.getByText(history(other)).filter({visible:true}).first().waitFor();
+    unreachable = false;
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await until("all forms delivered", () => prompts().length >= 4);
+    await pause(700);
+    assert.deepEqual(prompts().map(p => p["session"]), Array(4).fill(id));
+    assert.equal(new Set(prompts().map(p => p["operation"])).size, 4);
+    assert.deepEqual(prompts().slice(0,2).map(p => p["text"]), ["hello",texts[1]]);
+    assert.match(String(prompts()[2]?.["text"]), /^Use Matrix MCP skill "perf".*\n\ncheck this$/);
+    assert.match(JSON.stringify(prompts()[3]?.["content"]), /sample\.txt/);
   },
   async staleSteer(context, url, phone) {
     start(["liveTurn"]);

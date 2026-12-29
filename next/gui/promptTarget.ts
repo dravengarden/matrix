@@ -58,7 +58,7 @@ export class PromptTarget {
       // The desktop editor renders only a window of the text. Bind the
       // choice to this tab's delivery gesture, never to rendered text.
       this.#steer = steer ? id : undefined;
-      if (steer || !text) return;
+      if (steer || text === undefined) return;
       const dataset = this.#dataset();
       if ((!this.#received || !navigator.onLine) && typeof dataset === "string")
         void capture(dataset, id, text, () => this.#dataset() === dataset).catch(() => undefined);
