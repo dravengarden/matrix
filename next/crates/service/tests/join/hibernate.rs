@@ -26,6 +26,10 @@ async fn turn(l: &mut Lab, worker: &str, prompt: &Value) -> Result<()> {
     Ok(())
 }
 
+async fn listed(host: &Process) -> Result<Value> {
+    Ok(api(host, &json!({"tag":"list"})).await?["sessions"][0].clone())
+}
+
 /// The worker ends once and the next prompt starts the same conversation,
 /// with a kill before one step.
 async fn asleep(kill: usize) -> Result<()> {
@@ -52,6 +56,10 @@ async fn asleep(kill: usize) -> Result<()> {
     })
     .await??;
     again(&mut l, kill == 2, gone).await?;
+    // The list alone tells that it sleeps. The page opens few sessions.
+    let row = listed(&l.host).await?;
+    assert_eq!(row["worker"]["state"], "ended", "{row}");
+    assert!(row.get("again").is_none(), "{row}");
     refused(&l.host, &change("hibernate", "twice"), "not running").await?;
     assert_eq!(older(l.root())?, "");
     soon(&l.host, &more("later")).await?;
@@ -65,6 +73,7 @@ async fn asleep(kill: usize) -> Result<()> {
     }
     let prompt = workers::ready(&mut l.ws, &next, "w2").await?;
     assert_eq!(prompt["content"][0]["text"], "later");
+    assert_eq!(listed(&l.host).await?["worker"]["state"], "available");
     // Neither the old wish nor its late copy ends the new worker.
     assert_eq!(api(&l.host, &change("hibernate", "rest")).await?, receipt);
     turn(&mut l, "w2", &prompt).await?;

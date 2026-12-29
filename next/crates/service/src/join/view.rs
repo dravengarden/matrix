@@ -713,6 +713,11 @@ impl Joined {
                     summary.extensions = None;
                     summary.pulls = None;
                 }
+                // Also of a sleeping worker, so that its session reads right
+                // before anybody opens it.
+                if matches!(owner, Principal::Person(_)) {
+                    summary.worker = service.shown_worker(&session)?;
+                }
                 service.describe_handoff(owner, &reg, &mut summary)?;
                 Self::private_issue(owner, &mut summary);
                 Ok(summary)
@@ -838,16 +843,10 @@ impl Joined {
                     }
                 }
             }
-            page.summary.worker = self.worker_view(session)?;
+            page.summary.worker = self.shown_worker(session)?;
             if page.summary.activity == Activity::Busy {
                 page.summary.steer = self.steer_target(session, &reg)?;
                 page.summary.wrap = self.wrap_target(session, &reg)?;
-            }
-            if let Some(worker) = &mut page.summary.worker
-                && worker.state == WorkerState::Ended
-                && self.finishing_end(session)?
-            {
-                worker.state = WorkerState::Ending;
             }
         }
         if !reg.owner.managed_by(owner) {
@@ -893,6 +892,17 @@ impl Joined {
 impl Joined {
     // Use the same target check as End. A prompt ID from the page alone
     // cannot identify a worker. The command checks again inside its commit.
+    fn shown_worker(&self, s: &str) -> Result<Option<WorkerView>> {
+        let mut worker = self.worker_view(s)?;
+        if let Some(worker) = &mut worker
+            && worker.state == WorkerState::Ended
+            && self.finishing_end(s)?
+        {
+            worker.state = WorkerState::Ending;
+        }
+        Ok(worker)
+    }
+
     pub(super) fn worker_view(&self, s: &str) -> Result<Option<WorkerView>> {
         if self.db.needs_review() {
             return Ok(None);
