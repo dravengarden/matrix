@@ -3,13 +3,16 @@
 import type { Call } from "./service.ts";
 import type { Json } from "./wire.ts";
 
-export async function endHere(call: Call): Promise<boolean> {
+/** `leaving` is the push address the service forgets with the sign-in. */
+export async function endHere(call: Call, leaving?: string): Promise<boolean> {
   try {
     const reply = await call("/auth/sign-out", {
       method: "POST",
       credentials: "same-origin",
       redirect: "error",
       cache: "no-store",
+      signal: AbortSignal.timeout(15000),
+      ...(leaving === undefined ? {} : { headers: { "content-type": "application/json" }, body: leaving }),
     });
     return reply.status === 204;
   } catch {
@@ -108,7 +111,8 @@ export async function logout(
   const all = await endEverywhere(network, req, allBrowsers);
   if (all !== undefined) {
     if (!all.ok && !all.headers.has("x-matrix-unresolved")) return all;
-    notices.signedOut();
+    // The service forgets every device with all sign-ins.
+    notices.signedOut(true);
     waiting.clear().catch(() => undefined);
     signedOut();
     if (!all.ok) return all;
@@ -117,12 +121,10 @@ export async function logout(
       revoked_sessions: count !== null && /^\d{1,15}$/.test(count) ? Number(count) : undefined });
   }
   // Its address can be taken back only with the sign-in that is still there.
-  await notices.forget();
-  if (!(await endHere(network)) && !ended()) {
-    notices.renew().catch(() => undefined);
+  const told = await endHere(network, notices.leaving());
+  if (!told && !ended())
     return new Response("Sign-out could not be confirmed. Check your connection and try again.", { status: 503 });
-  }
-  notices.signedOut();
+  notices.signedOut(told);
   waiting.clear().catch(() => undefined);
   signedOut();
   return Response.json({ ok: true });

@@ -2,8 +2,10 @@
 use crate::http::Caller;
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, State},
+    body::{Body, to_bytes},
+    extract::{DefaultBodyLimit, Request as HttpRequest, State},
     http::{HeaderMap, Method, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -20,6 +22,45 @@ pub(super) fn routes(push: Push, choices: bool, auth: signin::SignIn) -> Router 
         )
         .layer(DefaultBodyLimit::max(4096))
         .with_state(push)
+}
+
+/// A sign-out can name the push address of its browser. The page cannot remove
+/// it afterwards, and it must not wait for a browser that never tells it.
+pub(super) fn forget_on_sign_out(push: Push, auth: signin::SignIn, router: Router) -> Router {
+    router.layer(middleware::from_fn(
+        move |request: HttpRequest, next: Next| {
+            let (push, auth) = (push.clone(), auth.clone());
+            async move {
+                if request.method() != Method::POST || request.uri().path() != signin::SIGN_OUT {
+                    return next.run(request).await;
+                }
+                let (parts, body) = request.into_parts();
+                let named = to_bytes(body, 4096)
+                    .await
+                    .ok()
+                    .and_then(|body| serde_json::from_slice(&body).ok())
+                    .filter(|named| matches!(named, Request::Remove(_)));
+                // Only the person whose sign-in ends here speaks for the device.
+                let named = named.filter(|_| {
+                    matches!(
+                        auth.identify(&Method::POST, &parts.headers),
+                        Ok(signin::Who::Person { .. })
+                    )
+                });
+                let response = next
+                    .run(HttpRequest::from_parts(parts, Body::empty()))
+                    .await;
+                if let Some(named) = named
+                    && response.status().is_success()
+                {
+                    // A failed write never brings the sign-in back. The page drops
+                    // the address in its browser as well.
+                    let _ = tokio::task::spawn_blocking(move || push.edit(named)).await;
+                }
+                response
+            }
+        },
+    ))
 }
 
 fn person(caller: Caller) -> Result<(), StatusCode> {

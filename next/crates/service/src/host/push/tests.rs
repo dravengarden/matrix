@@ -7,12 +7,15 @@ use sha2::{Digest, Sha256};
 use std::{fs, os::unix::fs::PermissionsExt};
 use tower::ServiceExt;
 
-// Hold the only blocking thread so the request can be dropped exactly
-// between admission and the write, without sleeps or a proof bypass.
-#[test]
-fn rv_end_everywhere() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let dir = root.path();
+struct Fixture {
+    auth: signin::SignIn,
+    db: Journal,
+    push: Push,
+    persons: std::path::PathBuf,
+    grant: std::path::PathBuf,
+}
+/// One person of the owner, signed in with the cookie `synthetic`.
+fn fixture(dir: &std::path::Path) -> Result<Fixture> {
     let key = dir.join("private");
     let client = dir.join("client");
     fs::write(
@@ -44,7 +47,32 @@ fn rv_end_everywhere() -> Result<()> {
         )?,
         "person",
     )?;
-    let subscribe = |op: &str| json!({"tag":"subscribe","operation":op,"endpoint":"https://push.invalid/device","keys":{"p256dh":push.key().public_key,"auth":"AAAAAAAAAAAAAAAAAAAAAA"}});
+    Ok(Fixture {
+        auth,
+        db,
+        push,
+        persons,
+        grant,
+    })
+}
+fn subscription(push: &Push, op: &str) -> serde_json::Value {
+    json!({"tag":"subscribe","operation":op,"endpoint":"https://push.invalid/device","keys":{"p256dh":push.key().public_key,"auth":"AAAAAAAAAAAAAAAAAAAAAA"}})
+}
+
+// Hold the only blocking thread so the request can be dropped exactly
+// between admission and the write, without sleeps or a proof bypass.
+#[test]
+fn rv_end_everywhere() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    let Fixture {
+        auth,
+        db,
+        push,
+        persons,
+        grant,
+    } = fixture(dir)?;
+    let subscribe = |op: &str| subscription(&push, op);
     let devices = || {
         db.read_with(|tx| {
             Ok(tx.query_row("SELECT count(*) FROM push_devices", [], |r| {
@@ -120,4 +148,59 @@ fn rv_end_everywhere() -> Result<()> {
             assert_eq!(devices()?, 0);
             Ok(())
         })
+}
+
+#[tokio::test]
+async fn a_sign_out_forgets_the_device_it_names() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let Fixture {
+        auth,
+        db,
+        push,
+        grant,
+        ..
+    } = fixture(root.path())?;
+    push.edit(serde_json::from_value(subscription(&push, "on"))?)?;
+    let devices = || {
+        db.read_with(|tx| {
+            Ok(tx.query_row("SELECT count(*) FROM push_devices", [], |r| {
+                r.get::<_, u64>(0)
+            })?)
+        })
+    };
+    let app = forget_on_sign_out(push.clone(), auth.clone(), auth.routes());
+    let leave = |token: &str, origin: &str, body: String| {
+        Request::post(signin::SIGN_OUT)
+            .header("host", "service.test")
+            .header("origin", origin)
+            .header("cookie", format!("__Host-session={token}"))
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let here = "https://service.test";
+    let named = json!({"tag":"remove","operation":"out","endpoint":"https://push.invalid/device"})
+        .to_string();
+    // Neither a stranger, another page nor another change removes it.
+    let other = subscription(&push, "again").to_string();
+    for (token, origin, body) in [
+        ("stranger", here, named.clone()),
+        ("synthetic", "https://other.test", named.clone()),
+    ] {
+        let _ = app.clone().oneshot(leave(token, origin, body)).await?;
+        assert_eq!(devices()?, 1);
+        assert!(grant.exists());
+    }
+    let sign_in = fs::read(&grant)?;
+    for body in [String::new(), "{".into(), other] {
+        let reply = app.clone().oneshot(leave("synthetic", here, body)).await?;
+        assert_eq!(reply.status(), StatusCode::NO_CONTENT);
+        assert_eq!(devices()?, 1);
+        assert!(!grant.exists());
+        fs::write(&grant, &sign_in)?;
+    }
+    let reply = app.oneshot(leave("synthetic", here, named)).await?;
+    assert_eq!(reply.status(), StatusCode::NO_CONTENT);
+    assert_eq!(devices()?, 0);
+    assert!(!grant.exists());
+    Ok(())
 }

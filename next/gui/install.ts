@@ -782,7 +782,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   }
   if (!migrating && !url.search && url.pathname === "/api/notifications/presence" &&
       (req.method === "PUT" || req.method === "DELETE")) {
-    await waiting.show().catch(() => undefined);
+    // Never waits for the browser to list its notices.
+    waiting.show().catch(() => undefined);
     return new Response(null, { status: 204 });
   }
   const folderOnly = /^\/api\/folders\/([A-Za-z0-9_.:-]+)\/(undo-)?trash-only$/.exec(url.pathname);
@@ -1447,6 +1448,8 @@ if (!migrating) {
     if (drop) void Promise.race([drop, new Promise(resolve => setTimeout(resolve, 5000))]).catch(() => undefined).then(run);
     else run();
     watchSessionMenus(() => record(choice) ? choice : undefined, LATER);
+    // A sign-out reloads the page before a slow browser has dropped its address.
+    notices.finishLeaving().catch(() => undefined);
     // After the GUI's own handlers, which allow the next attempt to start at once.
     const back = (): void => {
       if (document.visibilityState === "hidden") return;
