@@ -30,10 +30,18 @@ pub(super) fn latest(tx: &Transaction<'_>, s: &str, v: &View) -> Result<Option<S
     Ok(None)
 }
 
-// Snapshot progress can precede the event that proves the particular
-// prompt started. It suppresses the offer without settling the prompt.
-pub(super) fn reporting_work(v: &View) -> bool {
-    v.turn.is_some() || v.end_refusal.as_deref() == Some("session has queued prompts")
+pub(super) fn delivery_reason(v: &View) -> &'static str {
+    match v.end_refusal.as_deref() {
+        Some("session has background work in progress") => {
+            "Prompt delivery unknown. Do not resend. Reload queues End without stopping background work. Let that work finish or stop it yourself. After the worker exits, Reload again to resume waiting messages."
+        }
+        Some("session has queued prompts" | "session is busy" | "session is starting") => {
+            "Prompt delivery unknown. Do not resend. Reload queues End until the worker is idle. If the worker stays stuck, ask the operator to check it. After exit, Reload again to resume waiting messages."
+        }
+        _ => {
+            "Prompt delivery unknown. Check the conversation and workspace. Do not resend. Reload requests End when the worker is idle. After it exits, Reload again to resume waiting messages."
+        }
+    }
 }
 
 impl Joined {
@@ -125,10 +133,10 @@ impl Joined {
     ) -> Result<Option<InputIssue>> {
         if v.exited
             || v.worker_fault
-            || reporting_work(v)
+            || v.turn.is_some()
             || v.binding.worker.is_none()
             || v.uncertain_effect
-            || (!v.unreachable && (v.end_refusal.is_some() || !v.permissions.is_empty()))
+            || (!v.unreachable && !v.permissions.is_empty())
         {
             return Ok(None);
         }
@@ -138,7 +146,9 @@ impl Joined {
         let Some(prompt) = machine::receipt(tx, &self.scope, &id)? else {
             return Ok(None);
         };
-        if (!v.unreachable && self.runtime.lock().unwrap().prompts.get(s) == Some(&id))
+        if (!v.unreachable
+            && (self.delivery_wait(s, &id)
+                || (v.end_refusal.is_some() && !self.defer_end(tx, v, &id)?)))
             || !matches!(prompt.request.action, Action::Prompt(_))
             || !matches!(prompt.outcome, a::Outcome::Unknown(_))
             || prompt.worker != v.binding.worker
@@ -148,7 +158,13 @@ impl Joined {
         let rev = if let Some((target, effect)) = end {
             if target != &id
                 || !effect.starts_with(&format!("end:{s}:"))
-                || self.runtime.lock().unwrap().ending.get(s) == Some(effect)
+                || self
+                    .runtime
+                    .lock()
+                    .unwrap()
+                    .ending
+                    .get(s)
+                    .is_some_and(|f| f.quiet(effect))
                 || !machine::receipt(tx, &self.scope, effect)?.is_some_and(|r| {
                     r.request.action == Action::Hibernate
                         && r.worker == v.binding.worker
@@ -164,7 +180,15 @@ impl Joined {
                 return Ok(Some(InputIssue {
                     input_id: format!("worker:missing:{id}"),
                     state: IssueState::Held,
-                    reason: "Worker is not reachable. Exit is unconfirmed. Check the worker with the operator. The queue stays held. Do not resend the prompt.".into(),
+                    reason: if Self::registration_in(tx, s)?
+                        .is_some_and(|reg| self.allows_forced_end(&reg))
+                    {
+                        format!(
+                            "Exit is unconfirmed. Do not resend. Ask the operator to reconnect the Machine and verify the old process has stopped. Only then can a signed-in person request End anyway through the API with end_id {effect}, after the missing-worker reply, 60 seconds and a fresh inventory."
+                        )
+                    } else {
+                        "Exit is unconfirmed. Do not resend. Ask the operator to reconnect the Machine and check the old process. If exit is never reported, keep the account held, save the logs and contact the owner for a reviewed recovery. Do not start a replacement.".into()
+                    },
                 }));
             }
             effect
@@ -183,9 +207,7 @@ impl Joined {
         Ok(Some(InputIssue {
             input_id: format!("worker:end:{id}:{rev}"),
             state: IssueState::Held,
-            reason: format!(
-                "{state} Prompt delivery unknown. Do not resend. Use Reload to request End. Waiting messages can resume only after confirmed exit."
-            ),
+            reason: format!("{state} {}", delivery_reason(v)),
         }))
     }
 
@@ -203,13 +225,19 @@ impl Joined {
                 let suspended=super::end::suspended(tx,&self.scope)?;
                 if !v.unreachable && let Some(n)=v.uncertain_sequence
                     && !v.drain_ack.as_ref().is_some_and(|(effect,seq)|effect==&id && *seq==n) {
-                    let option=if suspended {"Account suspension requires End."} else {"Dismiss to withdraw this End request."};
+                    let option=if suspended {"Account suspension requires End."} else {"Ask the operator for help if you cannot acknowledge this action."};
                     return Ok(held(id,&format!("Action {n} has an uncertain outcome. Check the workspace, then choose End to acknowledge it. {option}")));
                 }
                 return Ok(held(id,if suspended {
                     "Account suspended. Waiting for the worker to end."
                 }else{
-                    "End has not been sent. Dismiss it to withdraw the request and allow queued prompts."
+                    match v.end_refusal.as_deref() {
+                        Some("session has background work in progress") =>
+                            "End is queued. Your background work is still running. Let it finish or stop it yourself. If the worker stays stuck, ask the operator to check it. Do not resend the prompt.",
+                        Some("session is waiting for a permission decision") =>
+                            "End is queued. Check the open question before continuing. Do not resend the prompt.",
+                        _ => "End is queued until the worker is idle. Do not resend the prompt. If the worker stays stuck, ask the operator to check it. Waiting messages can resume only after confirmed exit.",
+                    }
                 }));
             }
             if let Some(v) = machine::view(tx,s)?.filter(|v| !v.exited) {

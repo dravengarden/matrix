@@ -102,6 +102,9 @@ impl Ledger for Placed {
         }
         Ok(())
     }
+    fn worker_activity(&self, v: &View, working: bool) -> Result<(), Error> {
+        self.target(&v.binding)?.worker_activity(v, working)
+    }
     fn inventory(&self, workers: &[WorkerSnapshot]) -> Result<(), Error> {
         for r in self.routes.values() {
             r.journal().inventory(workers)?

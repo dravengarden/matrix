@@ -568,6 +568,16 @@ impl<L: Ledger> Inner<L> {
             self.ledger.observe(&bound, worker.last_runtime_seq)?;
             return self.replay(&id, worker.worker_epoch, bound.cursor());
         }
+        if worker.last_runtime_seq >= bound.position {
+            self.ledger.worker_activity(
+                &bound,
+                worker.current_turn_id.is_some()
+                    || worker.pending_prompt_count > 0
+                    || worker.state != machine_wire::WorkerState::Running
+                    || worker.native_cycle_active
+                    || worker.native_cycle_id.is_some(),
+            )?;
+        }
         self.starting.remove(&id);
         self.workers.insert(id.clone(), worker);
         self.install_calls(&bound)?;

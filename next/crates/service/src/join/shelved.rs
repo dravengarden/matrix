@@ -337,6 +337,7 @@ mod tests {
         (Else, "/v1/chat/completions", "host/translation.rs"),
         // Runs only beside a live worker, which such a session has not.
         (Stays, "/v1/checks/{session}", "host/checks.rs"),
+        (Adds, "/v1/commands/retry", "join/actor.rs"),
         (Reads, "/v1/children/lookup", "join/observations.rs"),
         (Reads, "/v1/children/read", "join/observations.rs"),
         (Else, "/v1/context", "host/machine/memory.rs"),

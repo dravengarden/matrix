@@ -36,7 +36,36 @@ impl Caller {
     }
 }
 
+tokio::task_local! {
+    pub(crate) static RETRY: Option<String>;
+}
+const MARK: &str = "matrix-prompt-fence";
+#[derive(Clone)]
+struct Retry;
+
+// The browser receives only a domain-separated digest. It is neither a
+// credential nor accepted in place of the host's normal authentication.
+fn browser_mark(headers: &HeaderMap, fence: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"matrix-prompt-fence-v1");
+    hash.update(fence);
+    let mut cookies = headers
+        .get_all(axum::http::header::COOKIE)
+        .iter()
+        .peekable();
+    cookies.peek()?;
+    for value in cookies {
+        hash.update(value.as_bytes());
+        hash.update([0]);
+    }
+    Some(format!("{:x}", hash.finalize()))
+}
+
 pub trait Backend: Send + Sync + 'static {
+    fn retry_fence(&self, _: &Request) -> Option<String> {
+        None
+    }
     fn ledger_mark(&self) -> Option<String> {
         None
     }
@@ -62,6 +91,11 @@ pub fn router<B: Backend>(backend: B) -> Router {
 pub(crate) fn commands<B: Backend>(backend: B) -> Router {
     Router::new()
         .route(PATH, post(command::<B>))
+        // A predecessor must never mistake a conditional send for a plain one.
+        .route(
+            "/v1/commands/retry",
+            post(command::<B>).layer(Extension(Retry)),
+        )
         .layer(DefaultBodyLimit::max(COMMAND_LIMIT))
         .with_state(Arc::new(backend))
 }
@@ -116,6 +150,7 @@ pub(crate) fn marked(routes: Router, mark: String) -> Router {
 async fn command<B: Backend>(
     State(backend): State<Arc<B>>,
     identity: Option<Extension<Caller>>,
+    retry: Option<Extension<Retry>>,
     slot: Option<Extension<Arc<tokio::sync::OwnedSemaphorePermit>>>,
     reserve: Option<Extension<ReceiptOnly>>,
     headers: HeaderMap,
@@ -135,6 +170,9 @@ async fn command<B: Backend>(
     let request = match body {
         Ok(Json(Exchange::Command(request))) => *request,
         Ok(Json(Exchange::Close(q))) => {
+            if retry.is_some() {
+                return StatusCode::PRECONDITION_FAILED.into_response();
+            }
             if reserve.is_some() {
                 return StatusCode::TOO_MANY_REQUESTS.into_response();
             }
@@ -183,14 +221,42 @@ async fn command<B: Backend>(
     let task = tokio::spawn(
         REASON.scope(std::cell::Cell::new("backend_error"), async move {
             let _slot = slot;
-            let outcome = backend.execute(caller, input).await;
+            let fence = if matches!(caller, Caller::Person { .. })
+                && (matches!(input, Request::History(_) | Request::Lookup(_)) || retry.is_some())
+            {
+                backend.retry_fence(&input)
+            } else {
+                None
+            };
+            let mark = fence.as_deref().and_then(|f| browser_mark(&headers, f));
+            if retry.is_some()
+                && (!matches!(input, Request::Prompt(_))
+                    || mark.is_none()
+                    || headers.get(MARK).and_then(|h| h.to_str().ok()) != mark.as_deref())
+            {
+                return (
+                    StatusCode::PRECONDITION_FAILED.into_response(),
+                    "manual_retry",
+                );
+            }
+            let outcome = RETRY
+                .scope(retry.and(fence), backend.execute(caller, input))
+                .await;
+            let absent =
+                kind == "lookup" && matches!(&outcome, Err(p) if p.rule == "never accepted");
             let reply = reply(request, headers, outcome);
             let reason = if reply.0 == StatusCode::INTERNAL_SERVER_ERROR {
                 REASON.with(std::cell::Cell::get)
             } else {
                 "response_encoding"
             };
-            (reply.into_response(), reason)
+            let mut response = reply.into_response();
+            if (absent || (kind == "read" && response.status().is_success()))
+                && let Some(value) = mark.and_then(|v| v.parse().ok())
+            {
+                response.headers_mut().insert(MARK, value);
+            }
+            (response, reason)
         }),
     );
     let (response, reason) = match task.await {

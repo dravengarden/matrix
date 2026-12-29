@@ -206,12 +206,10 @@ async fn recover_end(case: &str) -> Result<()> {
         let row = summary(&l.host).await?;
         assert_ne!(row["again"], "offered", "{row}");
         assert_eq!(row["issue"]["input_id"], format!("worker:missing:{id}"));
-        assert!(
-            !row["issue"]["reason"]
-                .as_str()
-                .unwrap()
-                .contains("End anyway")
-        );
+        let reason = row["issue"]["reason"].as_str().unwrap();
+        assert!(reason.contains("verify the old process has stopped"));
+        assert!(reason.contains("End anyway through the API"));
+        assert!(reason.contains("Do not resend"));
         assert_eq!(
             raw(
                 &l.host,
@@ -341,15 +339,7 @@ async fn before_started(current: bool) -> Result<()> {
 async fn delivery_slow_on_healthy_line() -> Result<()> {
     let mut l = sent().await?;
     let p = workers::next(&mut l.ws, "prompt").await?;
-    for _ in 0..32 {
-        l.ws.send(Message::Text(
-            json!({"type":"heartbeat","sent_at_ms":Time.now().day_ms})
-                .to_string()
-                .into(),
-        ))
-        .await?;
-        assert!(frames(&mut l.ws, 1000).await?.is_empty());
-    }
+    beat(&mut l, 32).await?;
     let row = summary(&l.host).await?;
     assert!(row["issue"].is_null(), "{row}");
     begins(&mut l.ws, "w", 5, &p).await?;
@@ -361,4 +351,171 @@ async fn delivery_slow_on_healthy_line() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn delivery_ack_then_cut() -> Result<()> {
     recover_end("ack_cut").await
+}
+
+// delivery-4: keep the transport open with heartbeats, independently of
+// snapshots. A command acknowledgement is not proof of a started turn.
+async fn beat(l: &mut Lab, seconds: u64) -> Result<()> {
+    for _ in 0..seconds {
+        l.ws.send(Message::Text(
+            json!({"type":"heartbeat","sent_at_ms":Time.now().day_ms})
+                .to_string()
+                .into(),
+        ))
+        .await?;
+        assert!(frames(&mut l.ws, 1000).await?.is_empty());
+    }
+    Ok(())
+}
+
+async fn idle(l: &mut Lab) -> Result<()> {
+    send(
+        &mut l.ws,
+        json!({"type":"snapshot","worker":worker(&l.start,4)}),
+    )
+    .await
+}
+
+async fn lost() -> Result<(Lab, Value)> {
+    let mut l = sent().await?;
+    let p = workers::next(&mut l.ws, "prompt").await?;
+    soon(&l.host, &more("third")).await?;
+    Ok((l, p))
+}
+
+async fn lost_on_line(ack: bool, returned: bool) -> Result<()> {
+    let (mut l, p) = lost().await?;
+    let id = p["command_id"].as_str().unwrap();
+    if ack {
+        send(
+            &mut l.ws,
+            json!({"type":"command_ack","command_id":id,"session_id":"n-a","accepted":true}),
+        )
+        .await?;
+    }
+    if returned {
+        let mut w = worker(&l.start, 4);
+        w["state"] = json!("busy");
+        w["current_turn_id"] = json!("native-turn");
+        l.ws = line(&l.host, &l.key, &l.enc, vec![w]).await?;
+        beat(&mut l, 1).await?;
+    } else {
+        idle(&mut l).await?;
+    }
+    assert!(summary(&l.host).await?["issue"].is_null());
+    beat(&mut l, 15).await?;
+    idle(&mut l).await?;
+    beat(&mut l, 15).await?;
+    idle(&mut l).await?;
+    let row = settled(&l.host, |r| {
+        r["issue"]["input_id"] == format!("worker:delivery:{id}")
+    })
+    .await?;
+    assert_eq!(row["worker"]["state"], "available");
+    api(&l.host,&json!({"tag":"end_worker","session":"n-a","operation":format!("end-{id}"),"attempt_id":id})).await?;
+    workers::next(&mut l.ws, "hibernate_session").await?;
+    quiet(&mut l.ws).await?;
+    prove_exit(l).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn d4_lost_on_a_line_that_stays() -> Result<()> {
+    lost_on_line(false, false).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn d4_acknowledged_but_lost() -> Result<()> {
+    lost_on_line(true, false).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn d4_quiet_then_idle() -> Result<()> {
+    lost_on_line(false, true).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn d4_short_cut() -> Result<()> {
+    let (mut l, p) = lost().await?;
+    l.ws.close(None).await?;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let row = summary(&l.host).await?;
+    assert!(row["issue"].is_null(), "{row}");
+    l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 4)]).await?;
+    begins(&mut l.ws, "w", 5, &p).await?;
+    running(&l, "second").await?;
+    l.host.stop().await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn d4_lost_end_on_live_line() -> Result<()> {
+    let (mut l, p) = lost().await?;
+    let id = p["command_id"].as_str().unwrap();
+    l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 4)]).await?;
+    settled(&l.host, |r| {
+        r["issue"]["input_id"] == format!("worker:delivery:{id}")
+    })
+    .await?;
+    api(&l.host,&json!({"tag":"end_worker","session":"n-a","operation":format!("end-{id}"),"attempt_id":id})).await?;
+    workers::next(&mut l.ws, "hibernate_session").await?;
+    beat(&mut l, 15).await?;
+    idle(&mut l).await?;
+    beat(&mut l, 15).await?;
+    idle(&mut l).await?;
+    recovery_end(&mut l, id, 1).await?;
+    prove_exit(l).await
+}
+
+// Delivery-5: a background task can outlive the conversation. A lost
+// handoff must still be visible and accept an End without killing it.
+async fn lost_with_background(cut: bool) -> Result<()> {
+    let (mut l, p) = lost().await?;
+    let id = p["command_id"].as_str().unwrap();
+    let mut w = worker(&l.start, 4);
+    w["background_tasks"] = json!(1);
+    if cut {
+        l.ws = line(&l.host, &l.key, &l.enc, vec![w.clone()]).await?;
+    }
+    for _ in 0..7 {
+        beat(&mut l, 5).await?;
+        send(&mut l.ws, json!({"type":"snapshot","worker":w})).await?;
+    }
+    let row = settled(&l.host, |r| {
+        r["issue"]["input_id"] == format!("worker:delivery:{id}")
+    })
+    .await?;
+    assert_eq!(row["worker"]["state"], "available", "{row}");
+    let reason = row["issue"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("Reload") && reason.contains("background"),
+        "{reason}"
+    );
+    let q =
+        json!({"tag":"end_worker","session":"n-a","operation":format!("end-{id}"),"attempt_id":id});
+    let accepted = api(&l.host, &q).await?;
+    assert_eq!(accepted, api(&l.host, &q).await?);
+    let row = settled(&l.host, |r| r["worker"]["state"] == "ending").await?;
+    let reason = row["issue"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("queued") && reason.contains("background") && !reason.contains("Dismiss"),
+        "{reason}"
+    );
+    assert_ne!(row["again"], "offered");
+    send(&mut l.ws, json!({"type":"snapshot","worker":w})).await?;
+    quiet(&mut l.ws).await?;
+    idle(&mut l).await?;
+    let end = workers::next(&mut l.ws, "hibernate_session").await?;
+    assert_eq!(end["expected_worker_epoch"], "w");
+    quiet(&mut l.ws).await?;
+    prove_exit(l).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn d5_lost_with_background_work() -> Result<()> {
+    lost_with_background(false).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn d5_lost_background_on_return() -> Result<()> {
+    lost_with_background(true).await
 }
