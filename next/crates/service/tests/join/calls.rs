@@ -752,6 +752,72 @@ async fn calls_never_start_or_wake_a_claude_parent() -> Result<()> {
     Ok(())
 }
 
+/// A start and a prompt for a notice that surely did not happen.
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_never_try_a_claude_parent_again() -> Result<()> {
+    use machine_link::Ledger as _;
+    use service::join::ProviderKind;
+    let cat = catalog_for("codex").await?;
+    let digest = cat.pin("codex")?.digest().to_owned();
+    let refused = Outcome::NotWritten(a::NotWritten {
+        tag: a::NotWrittenTag::NotWritten,
+        proof: "refused".into(),
+    });
+    for (start, kind) in [
+        (true, ProviderKind::Claude),
+        (true, ProviderKind::Codex),
+        (false, ProviderKind::Claude),
+        (false, ProviderKind::Codex),
+    ] {
+        let claude = matches!(kind, ProviderKind::Claude);
+        let root = tempfile::tempdir()?;
+        let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
+        let s = ended_call(&db, &cat, start).await?;
+        s.recover(6).await?;
+        assert_eq!(state(&db)?.1, "queued");
+        let sent = fixture_claim(&db, &s, "n-a")?;
+        let request = sent.request();
+        let s = s.with_provider_kinds([(digest.clone(), kind)]);
+        let mut link = account::adapter(db.clone(), s.clone(), Store::default());
+        db.write_with(|tx| {
+            tx.execute(
+                "INSERT INTO link_targets(id,worker,action) VALUES(?,?,?)",
+                (
+                    &request.attempt.attempt_id,
+                    (!start).then_some("w"),
+                    serde_json::to_vec(&request.action)?,
+                ),
+            )?;
+            Ok(())
+        })?;
+        link.settle(&request.attempt, &refused, "refused", None)
+            .unwrap();
+        s.step("n-a", 7).await?;
+        s.recover(7).await?;
+        let waits = if start || claude { "queued" } else { "owed" };
+        assert_eq!(state(&db)?.1, waits, "start {start}");
+        assert!(s.reserve("n-a")?.is_none());
+        for now in [6_000, 700_000] {
+            s.recover(now).await?;
+        }
+        assert_eq!(state(&db)?.1, "queued");
+        let again = s.reserve("n-a")?.map(|r| r.by());
+        // Only a real host starts again, see notice_wakes. It needs the record.
+        let expected = (!claude && !start).then_some(account_authority::By::Unasked);
+        assert_eq!(again, expected, "start {start}");
+        let tries: u32 = db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT count(*) FROM service_retired JOIN agent_call_wait ON attempt=effect",
+                [],
+                |r| r.get(0),
+            )?)
+        })?;
+        assert_eq!(tries, u32::from(!claude), "start {start}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "staged session"]
 async fn calls_stopped_parent_waits_for_person() -> Result<()> {

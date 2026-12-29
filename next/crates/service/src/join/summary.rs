@@ -114,7 +114,7 @@ impl Joined {
         self.db.read_with(|tx| {
             calls::describe(tx, row)?;
             if let (Some(parent), Some(call)) = (&row.parent, &mut row.call)
-                && call.notice == CallNotice::Owed
+                && matches!(call.notice, CallNotice::Owed | CallNotice::Queued)
             {
                 let rt = self.runtime.lock().unwrap();
                 call.notice_reason = rt.notice_why.get(parent).map(|why| (*why).into());

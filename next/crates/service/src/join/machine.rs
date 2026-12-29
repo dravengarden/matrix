@@ -1082,9 +1082,17 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         proof: &str,
         report: Option<PendingReport>,
     ) -> Result<(), Error> {
+        let again = self.service.owed_again(a, outcome).map_err(storage)?;
+        let outcome = again.as_ref().unwrap_or(outcome);
+        let person_only = self.service.registration(&a.session).map_or(true, |reg| {
+            self.service.person_only(&reg.provider, Some(&reg.digest))
+        });
         self.db()
             .settle_with(&self.service.scope, a, outcome, |tx, _| {
                 super::calls_notice::outcome(tx, a, outcome, (self.service.now)())?;
+                if again.is_some() {
+                    Joined::owe_again(tx, a, (self.service.now)())?;
+                }
                 if matches!(outcome, a::Outcome::NotWritten(_)) {
                     super::steer::refused(tx, &a.attempt_id)?;
                     super::side::refused(tx, &a.attempt_id)?;
@@ -1097,15 +1105,20 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 if matches!(outcome, a::Outcome::NotWritten(_))
                     && let Some(r) = receipt(tx, &self.service.scope, &a.attempt_id)?
                     && r.request.action == Action::Start
-                    && let Some(old) = view(tx, &a.session)?
-                    && old.binding.epoch == a.epoch
-                    && old.binding.worker.is_none()
-                    && !old.exited
                 {
-                    let mut next = old.clone();
-                    next.exited = true;
-                    next.held = true;
-                    save(tx, Some(&old), &next)?;
+                    if !person_only {
+                        Joined::start_unsent(tx, a, (self.service.now)())?;
+                    }
+                    if let Some(old) = view(tx, &a.session)?
+                        && old.binding.epoch == a.epoch
+                        && old.binding.worker.is_none()
+                        && !old.exited
+                    {
+                        let mut next = old.clone();
+                        next.exited = true;
+                        next.held = true;
+                        save(tx, Some(&old), &next)?;
+                    }
                 }
                 // The first proof and report commit together. The authority
                 // may already have consumed the report when settlement repeats.
@@ -1254,9 +1267,14 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 tag: a::NotWrittenTag::NotWritten,
                 proof: UNDELIVERED.into(),
             });
+            let again = self.service.owed_again(a, &outcome).map_err(storage)?;
+            let outcome = again.clone().unwrap_or(outcome);
             self.db()
                 .settle_with(&self.service.scope, a, &outcome, |tx, _| {
                     super::calls_notice::outcome(tx, a, &outcome, (self.service.now)())?;
+                    if again.is_some() {
+                        Joined::owe_again(tx, a, (self.service.now)())?;
+                    }
                     apply(tx)
                 })
                 .map_err(storage)

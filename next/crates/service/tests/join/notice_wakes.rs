@@ -264,3 +264,245 @@ async fn a_caller_that_waits_for_its_child_sleeps_last() -> Result<()> {
     ensure!(r.slept == ["n-b"], "{:?}", r.slept);
     r.host.stop().await
 }
+
+/// The Machine says that this prompt was handed to nobody.
+const NOT_SENT: &str = "unhanded: Machine is busy; retry shortly";
+
+/// The caller is awake and idle when its child ends.
+async fn awake(root: &Path) -> Result<(Rig, String)> {
+    let mut r = ready(root, |v| {
+        for offer in ["queue_control", "trash"] {
+            v[offer] = json!(true);
+        }
+        v["account"]["policy"]["alone"]["unasked_in_row"] = json!(10);
+    })
+    .await?;
+    let child = r.child("one", "child work").await?;
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the child did not start", |r| !r.texts(&child).is_empty())
+        .await?;
+    Ok((r, child))
+}
+
+impl Rig {
+    fn gaps(&self) -> Vec<u64> {
+        let at = self.refused.iter().map(|(at, _)| *at);
+        let pairs = at.clone().zip(at.skip(1));
+        pairs.map(|(a, b)| (b - a).as_secs()).collect()
+    }
+    async fn reason(&self, child: &str) -> Result<Value> {
+        Ok(self.call_of(child).await?["notice_reason"].clone())
+    }
+    async fn call_of(&self, child: &str) -> Result<Value> {
+        let ask = json!({"tag":"list"});
+        let list = api_reading(&self.host, &ask, "calls,call_notes").await?;
+        let rows = list["sessions"].as_array().context("no list")?;
+        let row = rows.iter().find(|row| row["session"] == child);
+        Ok(row.context("no child")?["call"].clone())
+    }
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_notice_that_surely_was_not_sent_is_sent_again() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut r, child) = awake(root.path()).await?;
+    r.refuse = vec![NOT_SENT; 3];
+    r.finish(&child, "EndTurn").await?;
+    r.until("no first try", |r| r.refused.len() == 1).await?;
+    r.pump(1500).await?;
+    let why = json!("It could not be sent and is tried again by itself.");
+    ensure!(r.reason(&child).await? == why);
+    // Nobody waits for the next try, and no person has to release the caller.
+    r.say("n-a", "person").await?;
+    r.until("the person waited", |r| r.texts("n-a").len() == 2)
+        .await?;
+    ensure!(r.refused.len() == 1);
+    r.finish("n-a", "EndTurn").await?;
+    r.until("no second try", |r| r.refused.len() == 2).await?;
+    // The pause outlives the service.
+    r.host.child.kill().await?;
+    r.host = Process::start(&r.cfg).await?;
+    let alive = r.worker("n-a")?;
+    r.ws = workers::inventory(&r.host, &r.line.0, &r.line.1, alive).await?;
+    r.pump(5000).await?;
+    r.until("no third try", |r| r.refused.len() == 3).await?;
+    let gaps = r.gaps();
+    ensure!(gaps[0] >= 4 && gaps[1] >= 9, "{gaps:?}");
+    for _ in 0..3 {
+        r.pump(8000).await?;
+    }
+    ensure!(r.notices() == 1, "{:?}", r.prompts);
+    r.finish("n-a", "EndTurn").await?;
+    r.pump(1500).await?;
+    let history = r.hist("n-a").await?;
+    let items = history["items"].as_array().context("no items")?;
+    let notices = items.iter().filter(|item| {
+        let id = item["prompt"].as_str().unwrap_or_default();
+        id.starts_with("notice")
+    });
+    ensure!(notices.count() == 1 && r.notices() == 1, "{history}");
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_notice_with_an_uncertain_end_is_not_sent_again() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut r, child) = awake(root.path()).await?;
+    r.refuse = vec!["provider package missing"];
+    r.finish(&child, "EndTurn").await?;
+    r.until("no first try", |r| r.refused.len() == 1).await?;
+    r.pump(9000).await?;
+    ensure!(r.refused.len() == 1 && r.notices() == 0);
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_held_caller_is_not_tried_again() -> Result<()> {
+    let trash = |tag: &str| json!({"tag":tag,"session":"n-a","operation":tag});
+    let pause =
+        |on: bool| json!({"tag":"pause","session":"n-a","operation":format!("p-{on}"),"paused":on});
+    for (hold, release) in [
+        (pause(true), Some(pause(false))),
+        (trash("trash"), Some(trash("restore_shown"))),
+        // Its worker is gone. Only a person starts it again.
+        (Value::Null, None),
+    ] {
+        let root = tempfile::tempdir()?;
+        let (mut r, child) = awake(root.path()).await?;
+        r.refuse = vec![NOT_SENT];
+        r.finish(&child, "EndTurn").await?;
+        r.until("no first try", |r| r.refused.len() == 1).await?;
+        r.pump(500).await?;
+        if hold.is_null() {
+            r.ev("n-a", json!({"event":"status","state":"exited"}))
+                .await?;
+            let mut gone = r.worker("n-a")?;
+            gone["state"] = json!("exited");
+            send(&mut r.ws, json!({"type":"snapshot","worker":gone})).await?;
+        } else {
+            r.person(hold).await?;
+        }
+        r.pump(7500).await?;
+        ensure!(
+            r.notices() == 0 && r.launched() == ["n-a", &child],
+            "{:?} {:?} {}",
+            release,
+            r.launched(),
+            r.notices()
+        );
+        // It is not even queued for a caller that may not have it.
+        let call = r.call_of(&child).await?;
+        ensure!(call["notice"] == "owed", "{call}");
+        if let Some(release) = release {
+            r.person(release).await?;
+            r.until("not sent again", |r| r.notices() == 1).await?;
+        }
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_start_that_surely_did_not_happen_is_tried_again() -> Result<()> {
+    for person in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (mut r, child) = asleep(root.path(), |_| {}).await?;
+        r.refuse_start = 2;
+        r.finish(&child, "EndTurn").await?;
+        r.until("no first try", |r| r.refused.len() == 1).await?;
+        r.pump(1500).await?;
+        let why = json!("It could not be sent and is tried again by itself.");
+        let shown = r.reason(&child).await?;
+        ensure!(shown == why, "{shown} {}", r.hist("n-a").await?);
+        ensure!(r.refused.len() == 1, "{:?}", r.gaps());
+        if person {
+            // Then the start is his, and nobody waits for the pause.
+            r.refuse_start = 0;
+            r.say("n-a", "person").await?;
+            r.until("the person waited", |r| r.launched().len() == 3)
+                .await?;
+            ensure!(r.refused[0].0.elapsed() < Duration::from_secs(5));
+        } else {
+            r.until("no second try", |r| r.refused.len() == 2).await?;
+            ensure!(r.gaps()[0] >= 4, "{:?}", r.gaps());
+            r.pump(8000).await?;
+        }
+        r.until("the caller was not told", |r| r.notices() == 1)
+            .await?;
+        r.finish("n-a", "EndTurn").await?;
+        r.pump(1500).await?;
+        ensure!(r.notices() == 1 && r.launched() == ["n-a", &child, "n-a"]);
+        ensure!(r.texts("n-a").len() == 2 + usize::from(person));
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_start_tried_again_leaves_the_last_five_for_people() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    // The caller, its child and the first try use the three for everyone.
+    let (mut r, child) = asleep(root.path(), |v| {
+        v["account"]["policy"]["limits"]["starts_per_hour"] = json!(8);
+    })
+    .await?;
+    r.refuse_start = 9;
+    r.finish(&child, "EndTurn").await?;
+    r.until("no first try", |r| r.refused.len() == 1).await?;
+    r.pump(8000).await?;
+    ensure!(r.refused.len() == 1, "{:?}", r.gaps());
+    let shown = r.reason(&child).await?;
+    ensure!(
+        shown
+            .as_str()
+            .is_some_and(|t| t.contains("last 5 are kept")),
+        "{shown}"
+    );
+    r.refuse_start = 0;
+    r.say("n-a", "person").await?;
+    r.until("the caller was not told", |r| r.notices() == 1)
+        .await?;
+    ensure!(r.launched() == ["n-a", &child, "n-a"]);
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_held_caller_is_not_started_again() -> Result<()> {
+    let trash = |tag: &str| json!({"tag":tag,"session":"n-a","operation":tag});
+    let pause =
+        |on: bool| json!({"tag":"pause","session":"n-a","operation":format!("p-{on}"),"paused":on});
+    for (hold, release) in [
+        (pause(true), pause(false)),
+        (trash("trash"), trash("restore_shown")),
+    ] {
+        let root = tempfile::tempdir()?;
+        let (mut r, child) = asleep(root.path(), |v| {
+            for offer in ["queue_control", "trash"] {
+                v[offer] = json!(true);
+            }
+        })
+        .await?;
+        r.refuse_start = 1;
+        r.finish(&child, "EndTurn").await?;
+        r.until("no first try", |r| r.refused.len() == 1).await?;
+        r.pump(500).await?;
+        r.person(hold).await?;
+        r.pump(7500).await?;
+        ensure!(
+            r.notices() == 0 && r.launched() == ["n-a", &child],
+            "{release} {:?} {}",
+            r.launched(),
+            r.notices()
+        );
+        r.person(release).await?;
+        r.until("not started again", |r| r.notices() == 1).await?;
+        r.host.stop().await?;
+    }
+    Ok(())
+}

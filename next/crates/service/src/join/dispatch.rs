@@ -125,7 +125,7 @@ impl Joined {
         })
     }
 
-    fn person_waits(&self, session: &str) -> Result<bool> {
+    pub(super) fn person_waits(&self, session: &str) -> Result<bool> {
         let state = self.latest(session)?.1;
         for id in state["cursor"]["queue"].as_array().into_iter().flatten() {
             let id = command(id.as_str().context("invalid queue")?);
