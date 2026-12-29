@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { inspect } from "./paths.ts";
 import { change, offered } from "./manage.ts";
 import { Actions } from "./actions.ts";
-import type { T_Summary } from "../crates/service/contract.generated.ts";
+import type { T_Summary, T_RecordPage } from "../crates/service/contract.generated.ts";
+import { launchAction, recoverLaunch } from "./reload.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
@@ -585,4 +586,119 @@ test("a queued End leaves task controls available and does not claim a turn is r
   expect((await line.reload(SESSION,"POST",true)).status).toBe(409);
   expect(asked).toEqual([]);
   line.close();
+});
+
+test("Reload of a lost start needs separate, current End, End anyway and Resume decisions", async () => {
+  const attempt = "a".repeat(64);
+  const end = "end:" + SESSION + ":1";
+  const previous = globalThis.matrixLaunchAsk;
+  const labels: string[] = [];
+  let yes = false;
+  globalThis.matrixLaunchAsk = async q => { labels.push(q.confirm); return yes; };
+  try {
+    for (const provider of ["codex", "antigravity"]) {
+      const lost = { ...summary, provider, queued:1, start:{tag:"unknown",attempt_id:attempt,link:"/"},
+        worker:{state:"unknown",attempt_id:attempt}, issue:{state:"held",input_id:attempt,reason:"Start unconfirmed."} };
+      let row: Json = lost;
+      const ok = (q:Json) => Response.json({tag:"accepted",session:SESSION,operation:q["operation"]});
+      const {it,asked} = service([ok,ok,ok],()=>row);
+      const line=new Matrix(it);
+      const refresh = () => line.connect(()=>undefined,{session_reload:true});
+      const press = () => line.reload(SESSION,"POST",false);
+      await refresh();
+      yes=false;
+      expect((await press()).ok).toBeFalse();
+      expect(labels.at(-1)).toBe("End");
+      yes=true;
+      expect((await press()).status).toBe(202);
+      expect(asked[0]).toMatchObject({tag:"end_worker", attempt_id:attempt});
+      row={...lost,issue:{state:"held", input_id:end,reason:"Waiting for reply"}};
+      await refresh();
+      expect((await press()).ok).toBeFalse();
+      row={...lost,issue:{state:"held",input_id:"worker:force:"+end,reason:"Check worker"}};
+      await refresh();
+      const saved=row;
+      row=summary;
+      expect((await press()).ok).toBeFalse();
+      row=saved;
+      await refresh();
+      expect((await press()).status).toBe(202);
+      expect(labels.at(-1)).toBe("End anyway");
+      expect(asked[1]).toMatchObject({tag:"end_anyway",end_id:end});
+      row={...summary,provider,start:lost.start,again:"offered",queued:1};
+      await refresh();
+      expect((await press()).status).toBe(202);
+      expect(labels.at(-1)).toBe("Resume");
+      expect(asked.map(q=>q["tag"])).toEqual(["end_worker","end_anyway","resume"]);
+      line.close();
+    }
+  } finally {
+    globalThis.matrixLaunchAsk=previous;
+  }
+});
+
+test("Reload after the worker returns targets End again, never Stop or Resume", async () => {
+  const previous = globalThis.matrixLaunchAsk;
+  const choices: string[] = [];
+  globalThis.matrixLaunchAsk = async q => { choices.push(q.confirm); return true; };
+  try {
+    for (const state of ["available","unknown"]) {
+      const attempt = "a".repeat(64);
+      const row = { ...summary, activity:"busy", worker:{state,attempt_id:attempt},
+        issue:{state:"held", input_id:"worker:returned:end:"+SESSION+":1",reason:"Worker returned."} };
+      const ok = (q:Json) => Response.json({tag:"accepted",session:SESSION,operation:q["operation"]});
+      const {it,asked} = service([ok],()=>row);
+      const line = new Matrix(it);
+      await line.connect(()=>undefined,{session_reload:true});
+      const req = new Request("https://example.invalid/api/sessions/"+SESSION+"/reload?confirm_active_turn=true",{method:"POST"});
+      expect((await line.reload(SESSION,"POST",true,req)).status).toBe(202);
+      expect(choices).toEqual(["End again"]);
+      expect(asked).toEqual([expect.objectContaining({tag:"end_worker",attempt_id:attempt})]);
+      line.close();
+      choices.length = 0;
+    }
+  } finally {
+    globalThis.matrixLaunchAsk = previous;
+  }
+});
+
+test("Reload rechecks each condition after confirmation", async () => {
+  const previous = globalThis.matrixLaunchAsk;
+  const {it, asked} = service([]);
+  const attempt_id = "a".repeat(64);
+  const worker = {state:"unknown",attempt_id};
+  const issue = {state:"held", input_id:"worker:returned:end:"+SESSION+":1", reason:"Worker returned."};
+  const row = {...summary, worker, issue};
+  const resume = {...summary, start:{tag:"unknown",attempt_id},again:"offered"};
+  const action = (r: Json) => launchAction(r as unknown as T_Summary);
+  for (const state of ["ended","ending"])
+    expect(action({...row,worker:{...worker,state}})).toBeUndefined();
+  expect(action({...row,holds:["account"]})).toBeUndefined();
+  expect(action({...row,start:{tag:"unknown",attempt_id:"b"},
+    issue:{...issue,input_id:"b"}})).toBeUndefined();
+  try {
+    async function stale(before: Json, after: Json, abort = false) {
+      const controller = new AbortController();
+      let confirmed = false;
+      globalThis.matrixLaunchAsk = async () => {
+        confirmed = true;
+        if (abort) controller.abort();
+        return true;
+      };
+      const response = await recoverLaunch(it, before as unknown as T_Summary,
+        async () => ({summary:after} as unknown as T_RecordPage),
+        async () => { throw Error("unexpected Resume"); }, controller.signal);
+      expect(confirmed).toBeTrue();
+      expect(response.status).toBe(409);
+    }
+    await stale(row,row,true);
+    await stale(row,{...row,worker:{...worker,state:"ending"}});
+    await stale(row,{...row,issue:{...issue,input_id:issue.input_id+"2"}});
+    await stale(row,{...row,worker:{...worker,attempt_id:"b"}});
+    await stale(resume,{...resume,start:{tag:"unknown",attempt_id:"b"}});
+    await stale(resume,{...resume,session:"n-other"});
+    expect(asked).toEqual([]);
+  } finally {
+    globalThis.matrixLaunchAsk = previous;
+  }
 });

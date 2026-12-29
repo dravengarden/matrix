@@ -112,7 +112,7 @@ async fn said(ws: &mut Socket, id: &str, seq: u64, body: Value) -> Result<()> {
 }
 /// Names the account only when there are two. A busy session is asked again
 /// with the same operation.
-async fn ask(host: &Process, command: &Value) -> Result<Value> {
+pub(super) async fn ask(host: &Process, command: &Value) -> Result<Value> {
     let mut last = Ok(Value::Null);
     for _ in 0..20 {
         last = api(host, command).await;

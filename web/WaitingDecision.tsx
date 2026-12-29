@@ -50,7 +50,68 @@ const noticeStyle = {
   zIndex: (theme: import("@mui/material").Theme) => theme.zIndex.modal - 1,
 };
 
+interface LaunchChoice {
+  session: string;
+  title: string;
+  text: string;
+  confirm: string;
+  cancel: string;
+  signal: AbortSignal;
+}
+
+// Keep the underlying Reload dialog mounted. Closing either dialog
+// must never consent to ending a worker or starting a replacement.
+function LaunchDecision() {
+  const [current, show] = useState<{ choice: LaunchChoice; decide: (yes: boolean) => void }>();
+  const session = useActiveSessionId();
+  useEffect(() => {
+    const host = window as Window & {
+      matrixLaunchAsk?: (choice: LaunchChoice) => Promise<boolean>;
+    };
+    let pending: (() => void) | undefined;
+    host.matrixLaunchAsk = (choice) => new Promise<boolean>((resolve) => {
+      if (session !== choice.session || pending || choice.signal.aborted) return resolve(false);
+      const finish = (yes: boolean) => {
+        if (pending !== cancel) return;
+        pending = undefined;
+        choice.signal.removeEventListener("abort", cancel);
+        show(undefined);
+        resolve(yes);
+      };
+      const cancel = () => finish(false);
+      pending = cancel;
+      choice.signal.addEventListener("abort", cancel);
+      show({ choice, decide: finish });
+    });
+    return () => {
+      delete host.matrixLaunchAsk;
+      pending?.();
+    };
+  }, [session]);
+  if (!current) return null;
+  const { choice, decide } = current;
+  return (
+    <ConfirmSheet
+      open
+      title={choice.title}
+      onClose={() => decide(false)}
+      actions={
+        <>
+          <Button onClick={() => decide(false)}>{choice.cancel}</Button>
+          <Button color="warning" onClick={() => decide(true)}>{choice.confirm}</Button>
+        </>
+      }
+    >
+      <Typography>{choice.text}</Typography>
+    </ConfirmSheet>
+  );
+}
+
 export function WaitingDecision() {
+  return <><LaunchDecision /><MessageDecision /></>;
+}
+
+function MessageDecision() {
   const item = useSyncExternalStore(listen, current);
   const slow = useSyncExternalStore(listen, slowMessages);
   const session = useActiveSessionId();

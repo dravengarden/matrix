@@ -71,3 +71,66 @@ export async function endDelivery(
     return new Response(null, { status: 202 });
   return new Response("End unconfirmed. Check the worker before continuing.", { status: 503 });
 }
+
+declare global {
+  var matrixLaunchAsk: ((question: Parameters<NonNullable<typeof globalThis.matrixAsk>>[0] & {
+    readonly session: string;
+  }) => Promise<boolean>) | undefined;
+}
+
+type Summary = T_RecordPage["summary"];
+const FORCE = "worker:force:";
+const RETURNED = "worker:returned:";
+
+/** Reload is only the entry point. Each action requires a separate decision. */
+export function launchAction(row: Summary): "End" | "End again" | "End anyway" | "Resume" | undefined {
+  if (row.trashed_ms !== undefined || row.holds?.length ||
+      (row.provider !== "codex" && row.provider !== "antigravity")) return;
+  const key = row.issue?.input_id;
+  if (row.start.tag === "unknown" && row.again === "offered" && !row.worker && !key)
+    return "Resume";
+  if (row.again || !key || !row.worker) return;
+  const effect = "end:" + row.session + ":";
+  if (key.startsWith(RETURNED + effect) &&
+      (row.worker.state === "available" || row.worker.state === "unknown")) return "End again";
+  if (row.start.tag !== "unknown" || row.worker.state !== "unknown" ||
+      row.worker.attempt_id !== row.start.attempt_id) return;
+  if (key === row.start.attempt_id) return "End";
+  if (key.startsWith(FORCE + effect)) return "End anyway";
+}
+
+export async function recoverLaunch(
+  service: Service,
+  row: Summary,
+  history: () => Promise<T_RecordPage>,
+  resume: () => Promise<Response>,
+  signal: AbortSignal,
+): Promise<Response> {
+  const action = launchAction(row);
+  if (!action) return conflict("Check the worker before continuing.");
+  const { session, issue, start, worker } = row;
+  const text = action === "End anyway"
+    ? "Check that the original process has stopped. Its exit is unconfirmed and it may still be running. End anyway releases its place. The saved message needs a separate Resume."
+    : action === "Resume"
+    ? "Start a new worker and continue the saved queue. Do not send the message again."
+    : "Ask this worker to end. Your saved message will wait for a separate Resume.";
+  if (!await globalThis.matrixLaunchAsk?.({
+    session, title: action + " · " + (row.title || session), text, confirm: action, cancel: "Cancel", signal,
+  })) return conflict("Cancelled. Nothing changed.");
+  const { summary: now } = await history();
+  if (signal.aborted || now.session !== session || launchAction(now) !== action ||
+      now.issue?.input_id !== issue?.input_id || now.worker?.attempt_id !== worker?.attempt_id ||
+      (start.tag === "unknown" && (now.start.tag !== "unknown" || now.start.attempt_id !== start.attempt_id)))
+    return conflict("The worker changed. Check the conversation before continuing.");
+  if (action === "Resume") return resume();
+  if (!worker || !issue) return conflict("Check the worker.");
+  const operation = "c-" + crypto.randomUUID();
+  const result = await service.command(action === "End anyway"
+    ? { tag: "end_anyway", session, operation, end_id: issue.input_id.slice(FORCE.length) }
+    : { tag: "end_worker", session, operation, attempt_id: worker.attempt_id });
+  if (result.tag === "refused") return conflict(result.reason);
+  if (result.tag === "ok" && result.response.tag === "accepted" &&
+      result.response.session === session && result.response.operation === operation)
+    return new Response(null, { status: 202 });
+  return new Response("End unconfirmed. Check the conversation.", { status: 503 });
+}

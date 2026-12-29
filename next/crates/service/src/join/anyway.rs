@@ -48,7 +48,7 @@ pub(super) fn delivery_reason(v: &View) -> &'static str {
 // the reservation and attempt for late evidence. Absence is not an exit.
 fn missing_start(tx: &Transaction<'_>, v: &View) -> Result<bool> {
     let b = &v.binding;
-    if b.launch.provider == "codex"
+    if matches!(b.launch.provider.as_str(), "codex" | "antigravity")
         && let Some(id) = machine::start_id(tx, b)?
         && let Some(r) = machine::receipt(tx, &b.account, &id)?
     {
@@ -291,6 +291,17 @@ impl Joined {
                     "SELECT target,effect FROM service_ends WHERE session=? AND epoch=? AND worker=?",
                     (s,v.binding.epoch,v.end_epoch()), |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)),
                 ).optional()?;
+                // The missing-worker reply named the synthetic epoch. It
+                // cannot authorize stopping a worker that has since bound.
+                if v.binding.worker.is_some() && end.is_none()
+                    && let Some(effect) = tx.query_row(
+                        "SELECT effect FROM service_ends WHERE session=? AND epoch=?
+                         AND worker='unbound-start-'||epoch",
+                        (s,v.binding.epoch), |r|r.get::<_,String>(0),
+                    ).optional()? {
+                    return Ok(held(format!("worker:returned:{effect}"),
+                        "The worker returned after End. The message is saved. Check the worker, then choose End again through Reload. Do not resend."));
+                }
                 if (v.unreachable || end.is_some())
                     && let Some(issue) = self.recovery_end(tx,s,&v,end.as_ref())? {
                     return Ok(Some(issue));
@@ -302,6 +313,10 @@ impl Joined {
                         } else if let Some(control) = self.missing_control(tx,s,&id)? {
                             return Ok(Some(control));
                         } else if Self::registration_in(tx,s)?.is_some_and(|reg|self.allows_forced_end(&reg)) {
+                            if v.binding.worker.is_none() {
+                                return Ok(held(format!("worker:force:{id}"),
+                                    "The Machine found no live worker. After 60 seconds, use Reload to choose End anyway only after checking the worker has stopped. A fresh inventory is required. Do not resend."));
+                            }
                             "Worker is not reachable. After 60 seconds and a fresh Machine inventory, choose End anyway only if you accept that the worker may still be running. Unknown prompts stay unknown."
                         } else {
                             "Worker is not reachable. Waiting for confirmed exit. Check the worker with the operator."
@@ -311,7 +326,7 @@ impl Joined {
                     if v.unreachable {
                         let id=latest(tx,s,&v)?.unwrap_or_else(|| format!("worker:{}",v.binding.epoch));
                         if v.binding.worker.is_none() {
-                            return Ok(held(id,"Worker start unconfirmed. Wait for the original worker or check its status and choose End. Do not resend."));
+                            return Ok(held(id,"Worker start unconfirmed. Wait for the original worker or check its status and choose End through Reload. Do not resend."));
                         }
                         return Ok(held(id,"Worker is not reachable. Waiting for the Machine to confirm worker exit."));
                     }

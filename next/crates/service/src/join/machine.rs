@@ -1012,6 +1012,20 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 {
                     return Err(transcript::Error::Conflict.into());
                 }
+                // Resolve the queued End with its own Start, including on
+                // reconnect from an older ledger. A claimed End belongs to
+                // the synthetic epoch and requires a fresh decision.
+                if let Some(worker) = &next.binding.worker {
+                    tx.execute(
+                        "UPDATE service_ends SET worker=? WHERE session=? AND epoch=?
+                         AND worker='unbound-start-'||epoch AND reported=0
+                         AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)
+                         AND EXISTS(SELECT 1 FROM attempts JOIN link_targets ON id=attempt_id
+                             WHERE id=service_ends.target AND scope=? AND destination=service_ends.session
+                             AND attempts.epoch=service_ends.epoch AND action=?)",
+                        (worker,&next.binding.launch.session_id,next.binding.epoch,&next.binding.account,serde_json::to_vec(&Action::Start)?),
+                    )?;
+                }
                 save(tx, prior, next)?;
                 queue(tx, report)
             })
