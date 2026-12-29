@@ -48,6 +48,8 @@ let uploadRefusal: PromiseWithResolvers<void> | undefined;
 let unpinned = false;
 let listGate: PromiseWithResolvers<void> | undefined;
 let projectsGate: PromiseWithResolvers<void> | undefined;
+/** The edge alone answers for the list of offers. It counts from one. */
+let projectsBad = 0;
 /** How long the next answer of the service takes, like on a slow mobile line. */
 let slow: (() => number) | undefined;
 /** What this service offers. An older one offers nothing of it. */
@@ -828,6 +830,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         slot: 0, changed: at, position: 2, fresh: true, stop: offers.has("retryTasks") || offers.has("queuedEnd") }],
     });
   if (path === "/v1/projects") await projectsGate?.promise;
+  if (path === "/v1/projects" && projectsBad > 0) {
+    projectsBad++;
+    return void reply.writeHead(projectsBad % 2 ? 502 : 503, { "content-type": "text/html" }).end("<html>starting</html>");
+  }
   if (path === "/v1/projects")
     return json({
       accounts: [
@@ -849,6 +855,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("noHolds") ? {} : { prompt_holds: true }),
       ...(offers.has("translation") ? { settings_translation: true } : {}),
       ...(offers.has("manageExtensions") ? { settings_extension_management: true } : {}),
       ...(offers.has("experiments") ? { settings_experiments: true } : {}),
@@ -1131,6 +1138,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       return void reply.destroy();
     }
     commands.push(asked);
+    // The release before these fields and before the closed numbers.
+    if (offers.has("noHolds") && (asked["tag"] === "close" || ["held", "pause_mark", "own_holds"].some((name) => name in asked)))
+      return void reply.writeHead(422, { "content-type": "text/plain" }).end("unknown field");
     if (offers.has("spaceShort") && asked["tag"]==="prompt")
       return json({error:"not accepted: storage is almost full"},507);
     if (offers.has("closeOffline") && asked["tag"]==="close") return json({},503);
@@ -5103,13 +5113,19 @@ const cases: Readonly<
   commandBefore: (...args) => commandOutcome(...args, "before"),
   commandAfter: (...args) => commandOutcome(...args, "after"),
   commandRefused: (...args) => commandOutcome(...args, "refused"),
-  // Without a live list the page says so and sends nothing.
+  // Without a live list the page says so and sends nothing. The text waits in
+  // sight, and goes once when the service answers again.
   async unanswered(context, url, phone) {
-    const page = await opened(context, url, phone);
+    const page = await opened(context, url, phone, ["holdMarks"]);
+    const text = "to a silent service";
     held = 60_000;
     commands = [];
     await page.goto(url + "?session=n-second");
-    await type(page, phone, "to a silent service");
+    await type(page, phone, text);
+    assert.equal(await read(page, phone), text);
+    await send(page, phone, 5000);
+    await until("in the outbox", async () => !(await read(page, phone))?.includes(text));
+    const waits = page.getByText(text, { exact: true }).filter({ visible: true }).first();
     for (const end = Date.now() + 25_000; Date.now() < end; ) {
       await pause(1500);
       await page
@@ -5117,10 +5133,94 @@ const cases: Readonly<
         .filter({ visible: true })
         .first()
         .waitFor();
+      assert(await waits.isVisible(), "the waiting text is in sight");
+      assert.deepEqual(prompts(), [], "sent without a live list");
     }
-    assert.equal(await read(page, phone), "to a silent service");
-    assert.deepEqual(prompts(), [], "sent without a live list");
     assert(commands.filter(row => row["tag"] === "list").length > 1, "it asks for the list again");
+    held = 0;
+    await until("sent by itself", () => prompts().length > 0, 45_000);
+    await waits.waitFor();
+    await page.reload();
+    await waits.waitFor();
+    await pause(3000);
+    assert.deepEqual(sessions.get("n-second"), [{ operation: prompts()[0]?.["operation"], text }]);
+    assert.equal(new Set(prompts().map(row => row["operation"])).size, 1, "one number");
+  },
+  // A restarting service lets the edge answer for the list of offers. The line
+  // is whole only with the list itself, at a load and at a reconnect.
+  async offersLate(context, url, phone) {
+    const page = await opened(context, url, phone, ["holdMarks", "uploads", "info"]);
+    for (const [round, reload] of [true, false].entries()) {
+      const text = `while it starts ${round}`;
+      projectsBad = 1;
+      commands = [];
+      requests = [];
+      if (reload) await page.goto(url + "?session=n-second");
+      else for (const line of lines) line.destroy();
+      await until("asked again", () => projectsBad > 2, 30_000);
+      await type(page, phone, text);
+      await send(page, phone, 5000);
+      const waits = page.getByText(text, { exact: true }).filter({ visible: true }).first();
+      await waits.waitFor();
+      await pause(2000);
+      assert.deepEqual(prompts(), [], "sent on half a line");
+      const lined = requests.filter(path => path === "/v1/watch").length;
+      projectsBad = 0;
+      await until("sent by itself", () => prompts().length > 0, 30_000);
+      assert.equal(requests.filter(path => path === "/v1/watch").length, lined, "the same line");
+      await waits.waitFor();
+      await page.waitForFunction(() => Reflect.get(globalThis, "matrixOffers")?.info === true);
+      // What the list offers works at once, and a cut is repeated under its number.
+      dropped = true;
+      cuts.length = 0;
+      await type(page, phone, `cut ${round}`);
+      await addFile(page);
+      await send(page, phone, 5000);
+      await until("upload", () => requests.some(path => path.startsWith("/v1/uploads/")));
+      await until("cut twice", () => cuts.length > 1, 30_000);
+      dropped = false;
+      await until("repeated", () => prompts().length > 1, 30_000);
+      assert.equal(new Set([...cuts, prompts()[1]!].map(row => row["operation"])).size, 1);
+      await pause(1500);
+      assert.equal(prompts().length, 2);
+    }
+    assert.deepEqual(sessions.get("n-second")?.map(row => row["text"]).filter(text => /starts|cut/.test(String(text))).length, 4);
+  },
+  // An open page meets the release before the hold fields, after a way back.
+  async wayBack(context, url, phone) {
+    const page = await opened(context, url, phone, ["holdMarks"]);
+    await page.goto(url + "?session=n-second");
+    await destination(page, phone, "n-second");
+    commands = [];
+    cuts.length = 0;
+    dropped = true;
+    await type(page, phone, "before the way back");
+    await send(page, phone, 5000);
+    await until("on its way", () => cuts.length > 0);
+    assert("pause_mark" in cuts[0]!, "this service takes the holds");
+    offers.add("noHolds");
+    dropped = false;
+    for (const line of lines) line.destroy();
+    await until("delivered", async () => (sessions.get("n-second") ?? []).length > 0, 45_000);
+    await pause(1500);
+    commands = [];
+    await type(page, phone, "after the way back");
+    await send(page, phone, 5000);
+    await until("sent", () => prompts().length > 0);
+    await pause(3000);
+    assert.equal(prompts().length, 1, "sent once");
+    assert(!("pause_mark" in prompts()[0]!) && !("own_holds" in prompts()[0]!));
+    assert.deepEqual(sessions.get("n-second")?.map(row => [row["operation"], row["text"]]),
+      [[cuts[0]!["operation"], "before the way back"], [prompts()[0]!["operation"], "after the way back"]]);
+    // The new service again: the same page goes on with the marks.
+    offers.delete("noHolds");
+    for (const line of lines) line.destroy();
+    await pause(3000);
+    commands = [];
+    await type(page, phone, "forward again");
+    await send(page, phone, 5000);
+    await until("sent again", () => prompts().length > 0);
+    assert("pause_mark" in prompts()[0]!);
   },
   // Chosen at creation, changed for the next turn, and disabled on an older service.
   async access(context, url, phone) {
@@ -7387,6 +7487,8 @@ async function stored(page: Page, id: string, text: string): Promise<boolean> {
 }
 /** What the service holds when a case begins. */
 function start(offered: readonly string[]): void {
+  uploadRefusal = undefined;
+  projectsBad = 0;
   unsent.clear();
   ledgerMark = "a".repeat(24);
   keptBack.clear();
