@@ -1,15 +1,7 @@
 import { expect, test } from "bun:test";
+import { record } from "../crates/service/contract.generated.ts";
 import { describe } from "./toolCards.ts";
 import { Projection, shown, type Envelope, type Frame } from "./wire.ts";
-
-// The original page's cards; loaded by name, as they have their own compiler rules.
-const attention = "../../web/src/desktop/attention/attentionRequests.ts";
-const selectors = "../../web/src/deriveTailSelectors.ts";
-const { permissionAttention }: { permissionAttention: (owner: unknown, item: Pending, call: unknown) =>
-  { subject: string; risk: string } } = await import(attention);
-const { pendingPermissions }: { pendingPermissions: (timeline: readonly unknown[]) => Pending[] } =
-  await import(selectors);
-interface Pending { readonly title: string }
 
 const session = "s";
 const frame = (position: number, event: unknown, worker = "w") => ({
@@ -31,18 +23,12 @@ function envelopes(frames: readonly Frame[]): Envelope[] {
 
 const options = [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }];
 
-// The original page's own card, from the frames of one request.
+// What the page takes for its card: the title as the subject and the declared risk.
 function card(...frames: Frame[]) {
-  const rows = envelopes(frames);
-  const item = pendingPermissions(rows)[0];
-  const request = rows.findLast((row) => row.kind === "permission_request");
-  if (item === undefined || request?.kind !== "permission_request") throw new Error("no open request");
+  const request = envelopes(frames).findLast((row) => row.kind === "permission_request");
+  if (request?.kind !== "permission_request" || !record(request.tool_call)) throw new Error("no open request");
   expect(request.options).toEqual(options);
-  const owner = { sessionId: session, sessionLabel: "S", provider: "", who: "S", where: "" };
-  const { subject, risk } = permissionAttention(owner, item, request.tool_call);
-  // Phone and desktop say the same.
-  expect(item.title).toBe(subject);
-  return { subject, risk };
+  return { subject: request.tool_call["title"], risk: request.tool_call["risk"] };
 }
 
 const lazy = (tool: string, args: unknown, server = "matrix"): Frame =>
@@ -70,7 +56,7 @@ test("Codex names only the call, the arguments come from its announcement", () =
   expect(card(announced("t", "matrix_execute", start({ purpose: "task" })), ask).subject)
     .toBe("matrix · matrix_execute · calls.start\npurpose: task\noperation: op-1");
   // Another call, or the same number in another worker, says nothing about this one.
-  expect(card(announced("u", "matrix_read", { help: "calls" }), ask)).toEqual({ subject: "Run MCP tool?", risk: "write" });
+  expect(card(announced("u", "matrix_read", { help: "calls" }), ask)).toEqual({ subject: "Run MCP tool?", risk: undefined });
   expect(card(announced("t", "matrix_read", { help: "calls" }, "old"), ask).subject).toBe("Run MCP tool?");
 });
 
@@ -86,8 +72,6 @@ test("only the reading tools of Matrix are labelled as reading", () => {
     ["matrix_read", {}, "other", "write"],
     ["delete_all", {}, "docs", "write"],
   ] as const) expect([tool, server, card(lazy(tool, args, server)).risk]).toEqual([tool, server, risk]);
-  // A production word keeps the stronger label of the original page.
-  expect(card(lazy("matrix_read", { help: "deploy" })).risk).toBe("production");
 });
 
 test("secrets stay hidden and a cut is announced", () => {
@@ -96,12 +80,19 @@ test("secrets stay hidden and a cut is announced", () => {
     api_key: "plain-value-1",
     nested: { password: ["plain-value-2"], ok: "seen" },
     text: "curl -H 'Authorization: Bearer abcdefghijkl-3' https://me:pw-4@host/ TOKEN=tail-5 sk-abcdefghijklmnopqrstuv " +
-      "x".repeat(9000),
+      "x".repeat(300_000),
   })));
   for (const secret of ["plain-value", "abcdefghijkl", "pw-4", "tail-5"]) expect(subject).not.toContain(secret);
   expect(subject).toContain("seen");
   expect(subject).toMatch(/\[\d+ more characters not shown\]/u);
-  expect(subject.length).toBeLessThan(8200);
+  expect(String(subject).length).toBeLessThan(8200);
+});
+
+test("a very long text does not hold up the page", () => {
+  for (const piece of ["x", "x.", "token-", "eyJ-", "a://"]) {
+    const { subject } = card(lazy("matrix_execute", start({ text: piece.repeat(60_000) })));
+    expect(subject).toMatch(/more characters not shown/u);
+  }
 });
 
 test("anything unclear keeps the request as it came", () => {

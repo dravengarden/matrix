@@ -41,12 +41,14 @@ function mcpCall(input: unknown): Call | undefined {
 }
 
 const SECRET_NAME = /secret|token|passw|credential|cookie|authorization|api[_-]?key|private[_-]?key|signature/iu;
+// No pattern starts with an open repeat: a long text is read once, not once
+// per letter, and the page does not stand still.
 const SECRETS: readonly (readonly [RegExp, string])[] = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gu, "[hidden]"],
   [/\b(Bearer|Basic)\s+[\w.~+/=-]{8,}/giu, "$1 [hidden]"],
-  [/\b(?:sk|pk|rk)-[\w-]{16,}|\bgh[a-z]_\w{16,}|\bgithub_pat_\w{16,}|\bglpat-[\w-]{16,}|\bxox[a-z]-[\w-]{10,}|\bAIza[\w-]{20,}|\bya29\.[\w.-]{10,}|\bAKIA[A-Z0-9]{12,}|\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*/gu, "[hidden]"],
-  [/([\w-]*(?:secret|token|passw|credential|cookie|authorization|api[_-]?key|private[_-]?key)[\w-]*["']?\s*[:=]\s*)(?!\[hidden\]|(?:Bearer|Basic) \[hidden\])(?:"[^"\n]*"|'[^'\n]*'|[^\s"',;&]+)/giu, "$1[hidden]"],
-  [/(\b[a-z][a-z\d+.-]*:\/\/)[^\s/@]+@/giu, "$1[hidden]@"],
+  [/\b(?:sk|pk|rk)-[\w-]{16,}|\bgh[a-z]_\w{16,}|\bgithub_pat_\w{16,}|\bglpat-[\w-]{16,}|\bxox[a-z]-[\w-]{10,}|\bAIza[\w-]{20,}|\bya29\.[\w.-]{10,}|\bAKIA[A-Z0-9]{12,}|(?<![\w-])eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*/gu, "[hidden]"],
+  [/((?:secret|token|passw|credential|cookie|authorization|api[_-]?key|private[_-]?key)[\w-]{0,64}["']?\s*[:=]\s*)(?!\[hidden\]|(?:Bearer|Basic) \[hidden\])(?:"[^"\n]*"|'[^'\n]*'|[^\s"',;&]+)/giu, "$1[hidden]"],
+  [/(:\/\/)[^\s/@]+@/gu, "$1[hidden]@"],
 ];
 
 function clean(value: unknown, name = "", depth = 0): unknown {
