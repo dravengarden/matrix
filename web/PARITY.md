@@ -13,10 +13,12 @@ Compared with main at 68e580ad7a. Paths are relative to web/src.
 | `auth/nativeOidcFlow.ts` | Keep the service sign-in in its current browser. |
 | `auth/probeLater.ts` | Resume delayed authentication probes and consume sign-in errors once. |
 | `auth/sessionProtection.ts` | Only show confirmed sign-in deadlines for Cardea. |
+| `desktop/attention/attentionRequests.ts` | Draw the name of a Machine on an approval or question, not its ID. |
 | `desktop/tiling/useCockpitCommands.ts` | Use the review switcher fallback to prevent Alt+K F crashes in Plan and Artifacts. |
 | `sessionExecution.ts` | Draw the name of a Machine beside its unchanged ID. |
 | `storeTimeline.ts` | Preserve raw sequence positions to deduplicate overlapping replies on reconnect. |
 | `authNavigation.ts` | Coordinate sign-in navigation with the controlling worker. |
+| `backgroundWorkModel.ts` | Tell the name of a Machine in the hint of a call, not its ID. |
 | `bootSnapshot.ts` | Preserve readable content during the first load. |
 | `bundleRecovery.ts` | Recover a failed application bundle. |
 | `clientUpdateLifecycle.test.ts` | Check delayed startup and the worker update listener. |

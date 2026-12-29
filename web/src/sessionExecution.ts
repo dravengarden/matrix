@@ -4,11 +4,18 @@ function machineLabel(id: string): string {
   return id.toLowerCase() === "ovh" ? "OVH" : id.charAt(0).toUpperCase() + id.slice(1);
 }
 
+/** What a person reads for the Machine of a session. Only a label: every
+ * decision compares the Machine ID. */
+export function sessionMachineName(
+  session: (Pick<SessionMeta, "machine_id"> & { machine_name?: string }) | undefined,
+): string | undefined {
+  return session?.machine_name?.trim() || session?.machine_id?.trim() || undefined;
+}
+
 /** Never infer a target from a legacy Matrix path or a session title. */
-export function sessionMachinePresentation(session: SessionMeta & { machine_name?: string }) {
+export function sessionMachinePresentation(session: SessionMeta) {
   const runtime = session.machine_id?.trim() || "local";
-  // Only a label. Every decision below compares the Machine ID.
-  const name = session.machine_name?.trim() || runtime;
+  const name = sessionMachineName(session) ?? runtime;
   const execution = sessionExecution(session);
   // The persisted route describes where the files belong even when its
   // executor is unavailable. Keep launch validation in sessionExecution;
