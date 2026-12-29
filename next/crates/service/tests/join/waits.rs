@@ -338,6 +338,16 @@ async fn wait_for_issue(host: &Process, expected: &str) -> Result<Value> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn lost_start_returns_after_end() -> Result<()> {
+    answered_end(false).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn lost_start_lost_again_after_answered_end() -> Result<()> {
+    answered_end(true).await
+}
+
+async fn answered_end(lost_again: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let host = Process::start(&prepare(root.path())?).await?;
     let (key, enc) = enroll(&host, root.path()).await?;
@@ -376,6 +386,21 @@ async fn lost_start_returns_after_end() -> Result<()> {
     assert_eq!(page["items"][0]["text"], "hello");
     assert_eq!(page["items"][0]["state"]["tag"], "held", "{page}");
     assert_eq!(page["summary"]["worker"]["attempt_id"], *id, "{page}");
+    if lost_again {
+        drop(ws);
+        ws = online(&host, &key, &enc).await?;
+        timeout(Duration::from_secs(4), async {
+            loop {
+                let page = history(&host, "n-a").await?;
+                if page["summary"]["worker"]["state"] == "unknown" {
+                    assert_eq!(page["summary"]["issue"]["input_id"], "worker:returned:end:n-a:1");
+                    assert_eq!(page["summary"]["worker"]["attempt_id"], *id);
+                    return Ok::<_, anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await??;
+    }
     api(
         &host,
         &json!({"tag":"end_worker","operation":"again","session":"n-a","attempt_id":id}),
@@ -383,6 +408,7 @@ async fn lost_start_returns_after_end() -> Result<()> {
     .await?;
     let second = workers::next(&mut ws, "hibernate_session").await?;
     assert_ne!(end["command_id"], second["command_id"]);
+    assert_eq!(second["expected_worker_epoch"], "w");
     host.stop().await
 }
 
@@ -413,7 +439,11 @@ async fn queued_end(restart: bool) -> Result<()> {
     wait_for_issue(&host, id.as_str().unwrap()).await?;
     drop(ws);
     tokio::time::sleep(Duration::from_millis(200)).await;
-    api(&host,&json!({"tag":"end_worker","operation":"end","session":"n-a","attempt_id":id})).await?;
+    api(
+        &host,
+        &json!({"tag":"end_worker","operation":"end","session":"n-a","attempt_id":id}),
+    )
+    .await?;
     wait_for_issue(&host, "end:n-a:1").await?;
     if restart {
         host.child.kill().await?;
@@ -422,10 +452,14 @@ async fn queued_end(restart: bool) -> Result<()> {
     let mut w = snapshot(&start);
     w["generation"] = start["session"]["generation"].clone();
     let mut ws = workers::inventory(&host, &key, &enc, w).await?;
-    event(&mut ws,1,json!({"event":"status","state":"running"})).await?;
-    let end = timeout(Duration::from_secs(4),workers::next(&mut ws,"hibernate_session")).await??;
-    assert_eq!(end["command_id"],"end:n-a:1");
-    assert_eq!(end["expected_worker_epoch"],"w");
+    event(&mut ws, 1, json!({"event":"status","state":"running"})).await?;
+    let end = timeout(
+        Duration::from_secs(4),
+        workers::next(&mut ws, "hibernate_session"),
+    )
+    .await??;
+    assert_eq!(end["command_id"], "end:n-a:1");
+    assert_eq!(end["expected_worker_epoch"], "w");
     let mut ended = snapshot(&start);
     ended["generation"] = start["session"]["generation"].clone();
     ended["state"] = json!("exited");
@@ -433,20 +467,27 @@ async fn queued_end(restart: bool) -> Result<()> {
     send(&mut ws, json!({"type":"snapshot","worker":ended})).await?;
     timeout(Duration::from_secs(4), async {
         loop {
-            let page = history(&host,"n-a").await?;
-            if page["summary"]["worker"]["state"]=="ended" || page["summary"]["again"]=="offered" {
+            let page = history(&host, "n-a").await?;
+            if page["summary"]["worker"]["state"] == "ended"
+                || page["summary"]["again"] == "offered"
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        Ok::<_,anyhow::Error>(())
-    }).await??;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
     let resume = json!({"tag":"resume","operation":"resume","session":"n-a"});
-    slow::ask(&host,&resume).await?;
-    let next = workers::next(&mut ws,"ensure_session").await?;
-    let sent = workers::ready(&mut ws,&next,"w2").await?;
-    assert_eq!(sent["content"][0]["text"],"hello");
-    slow::ask(&host,&resume).await?;
-    assert!(timeout(Duration::from_secs(1),workers::next(&mut ws,"prompt")).await.is_err());
+    slow::ask(&host, &resume).await?;
+    let next = workers::next(&mut ws, "ensure_session").await?;
+    let sent = workers::ready(&mut ws, &next, "w2").await?;
+    assert_eq!(sent["content"][0]["text"], "hello");
+    slow::ask(&host, &resume).await?;
+    assert!(
+        timeout(Duration::from_secs(1), workers::next(&mut ws, "prompt"))
+            .await
+            .is_err()
+    );
     host.stop().await
 }
