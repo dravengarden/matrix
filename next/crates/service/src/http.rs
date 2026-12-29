@@ -37,6 +37,9 @@ impl Caller {
 }
 
 pub trait Backend: Send + Sync + 'static {
+    fn ledger_mark(&self) -> Option<String> {
+        None
+    }
     fn execute(
         &self,
         caller: Caller,
@@ -45,10 +48,53 @@ pub trait Backend: Send + Sync + 'static {
 }
 
 pub fn router<B: Backend>(backend: B) -> Router {
-    Router::new()
+    let mark = backend.ledger_mark();
+    let routes = Router::new()
         .route(PATH, post(command::<B>))
         .layer(DefaultBodyLimit::max(COMMAND_LIMIT))
-        .with_state(Arc::new(backend))
+        .with_state(Arc::new(backend));
+    match mark {
+        Some(value) => marked(routes, value),
+        None => routes,
+    }
+}
+
+// Installed inside the sign-in boundary. A release runs offline, so the
+// mark cannot change for the lifetime of the router. Old clients omit it.
+pub(crate) fn marked(routes: Router, mark: String) -> Router {
+    use axum::{
+        extract::Request as HttpRequest,
+        middleware::{self, Next},
+    };
+    const NAME: &str = "matrix-ledger";
+    routes.layer(middleware::from_fn(move |req: HttpRequest, next: Next| {
+        let mark = mark.clone();
+        async move {
+            let mut response = if !req.method().is_safe()
+                && req
+                    .headers()
+                    .get_all(NAME)
+                    .iter()
+                    .any(|v| v != mark.as_str())
+            {
+                (
+                    StatusCode::CONFLICT,
+                    Json(Response::Problem(problem(
+                        "ledger",
+                        "restored, check first",
+                        "",
+                    ))),
+                )
+                    .into_response()
+            } else {
+                next.run(req).await
+            };
+            response
+                .headers_mut()
+                .insert(NAME, mark.parse().expect("ledger digest"));
+            response
+        }
+    }))
 }
 
 async fn command<B: Backend>(
@@ -162,7 +208,12 @@ fn reply(
         {
             (StatusCode::OK, Json(response))
         }
-        Err(error) if error.rule == IN_PROGRESS => {
+        Err(error)
+            if matches!(
+                error.rule.as_str(),
+                IN_PROGRESS | "operation closed" | "operation conflict"
+            ) =>
+        {
             (StatusCode::CONFLICT, Json(Response::Problem(error)))
         }
         Err(error) if request.key().is_some() && !error.rule.starts_with("not accepted: ") => {

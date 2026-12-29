@@ -80,7 +80,7 @@ async fn folders_are_kept_once() -> Result<()> {
         (
             "one",
             json!({"tag":"rename","id":"f1","name":"Other"}),
-            "another change",
+            "operation conflict",
         ),
         ("bad", one.clone(), "exists already"),
         (

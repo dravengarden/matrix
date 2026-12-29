@@ -1,7 +1,56 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part7.generated.ts";
-import { Refusal, array, type T_TreeEntry, decodeTreeEntry, record, refusal, newer, type T_CallFlag, decodeCallFlag, type T_Id, decodeId, type T_FilePath, decodeFilePath, type T_UploadDigest, decodeUploadDigest, type T_Count, decodeCount, type T_Detail, decodeDetail, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part7.generated.ts";
+import { Refusal, record, refusal, type T_Erase, decodeErase, type T_Erased, decodeErased, type T_KeepFor, decodeKeepFor, type T_Gone, decodeGone, newer, type T_CallFlag, decodeCallFlag, type T_GoneItems, decodeGoneItems, type T_DraftsGone, decodeDraftsGone, type T_KeptItems, decodeKeptItems, type T_Retention, decodeRetention, type T_FileName, decodeFileName, array, type T_Id, decodeId, type T_FilePath, decodeFilePath, type T_UploadDigest, decodeUploadDigest, type T_Count, decodeCount, type T_Detail, decodeDetail, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part7.generated.ts";
 
+
+export type T_TrashAsk = T_Erase | T_Erased | T_KeepFor | T_Gone;
+
+export function decodeTrashAsk(raw: unknown): T_TrashAsk | Refusal {
+  if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
+  switch (raw["tag"]) {
+    case "erase": return decodeErase(raw);
+    case "erased": return decodeErased(raw);
+    case "keep_for": return decodeKeepFor(raw);
+    case "gone": return decodeGone(raw);
+    default: return new Refusal("tag", "known variant", raw["tag"]);
+  }
+}
+
+export type T_TrashState = { readonly done?: T_CallFlag; readonly gone: T_GoneItems; readonly drafts?: T_DraftsGone; readonly kept: T_KeptItems; readonly retention?: T_Retention };
+
+export function decodeTrashState(raw: unknown): T_TrashState | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["done", "gone", "drafts", "kept", "retention"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_done = Object.hasOwn(raw, "done") ? decodeCallFlag(raw["done"]) : undefined;
+  if (v_done instanceof Refusal) return v_done.at("done");
+  if (!Object.hasOwn(raw, "gone")) return new Refusal("gone", "required");
+  const v_gone = decodeGoneItems(raw["gone"]);
+  if (v_gone instanceof Refusal) return v_gone.at("gone");
+  const v_drafts = Object.hasOwn(raw, "drafts") ? decodeDraftsGone(raw["drafts"]) : undefined;
+  if (v_drafts instanceof Refusal) return v_drafts.at("drafts");
+  if (!Object.hasOwn(raw, "kept")) return new Refusal("kept", "required");
+  const v_kept = decodeKeptItems(raw["kept"]);
+  if (v_kept instanceof Refusal) return v_kept.at("kept");
+  const v_retention = Object.hasOwn(raw, "retention") ? decodeRetention(raw["retention"]) : undefined;
+  if (v_retention instanceof Refusal) return v_retention.at("retention");
+  return { ...(v_done === undefined ? {} : { done: v_done }), gone: v_gone, ...(v_drafts === undefined ? {} : { drafts: v_drafts }), kept: v_kept, ...(v_retention === undefined ? {} : { retention: v_retention }) };
+}
+
+export type T_TreeEntry = { readonly name: T_FileName; readonly directory: T_CallFlag };
+
+export function decodeTreeEntry(raw: unknown): T_TreeEntry | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["name", "directory"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "name")) return new Refusal("name", "required");
+  const v_name = decodeFileName(raw["name"]);
+  if (v_name instanceof Refusal) return v_name.at("name");
+  if (!Object.hasOwn(raw, "directory")) return new Refusal("directory", "required");
+  const v_directory = decodeCallFlag(raw["directory"]);
+  if (v_directory instanceof Refusal) return v_directory.at("directory");
+  return { name: v_name, directory: v_directory };
+}
 
 export type T_TreeEntries = readonly T_TreeEntry[];
 

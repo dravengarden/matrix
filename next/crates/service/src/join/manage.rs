@@ -496,6 +496,19 @@ impl Joined {
             version: None,
         };
         self.store_once(caller, ("restore", operation, session), &plain, |tx| {
+            let intent = if let Some(version) = wanted {
+                Request::Restore(Restore {
+                    version: Some(version),
+                    ..plain.clone()
+                })
+            } else {
+                Request::RestoreShown(RestoreShown {
+                    tag: RestoreShownTag::RestoreShown,
+                    operation: operation.clone(),
+                    session: session.clone(),
+                })
+            };
+            delivery::bind(tx, session, operation, &delivery::digest(&intent)?, caller)?;
             // Remember this operation so its replay cannot restore a later
             // move. Only a session actually in Trash has anything to undo.
             if trashed(tx, session)?.is_none() {

@@ -43,8 +43,14 @@ pub(crate) fn conflict(error: anyhow::Error) -> Refused {
     said(StatusCode::CONFLICT, &error)
 }
 pub(super) fn said(status: StatusCode, error: &anyhow::Error) -> Refused {
-    let trash = error.to_string() == RESTORE;
-    Refused(status, if trash { RESTORE } else { "" })
+    Refused(
+        status,
+        match error.to_string().as_str() {
+            RESTORE => RESTORE,
+            "operation conflict" => "operation conflict",
+            _ => "",
+        },
+    )
 }
 impl From<StatusCode> for Refused {
     fn from(status: StatusCode) -> Self {
@@ -112,6 +118,7 @@ mod tests {
                 json!({"epoch":1,"sequence":1,"request":"r","option":"o"}),
             ),
             (Adds, "fork", json!({"source":"n-a","session":"n-copy"})),
+            (Stays, "close", json!({})),
             (Stays, "trash", json!({})),
             (Stays, "restore", json!({})),
             (Stays, "restore_shown", json!({})),
@@ -227,6 +234,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dp_management_receipts_survive_disabling_the_offers() -> Result<()> {
+        let shelf = shelf()?;
+        let off = shelf
+            .service()
+            .clone()
+            .with_offers(manage::Offers::default());
+        for (i, mut raw) in [
+            json!({"tag":"save_draft","text":"keep"}),
+            json!({"tag":"drop_draft","draft":{"id":"kept","revision":1}}),
+            json!({"tag":"mute","muted":true}),
+            json!({"tag":"rename","title":"name"}),
+            json!({"tag":"pause","paused":true}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            raw["session"] = json!("n-b");
+            raw["operation"] = json!(format!("saved{i}"));
+            let req: Request = serde_json::from_value(raw.clone())?;
+            let first = shelf
+                .service()
+                .execute(person(), req.clone())
+                .await
+                .unwrap();
+            let before = holds(&shelf, "n-b")?;
+            let again = off.execute(person(), req.clone()).await.unwrap();
+            assert_eq!(first, again);
+            assert_eq!(holds(&shelf, "n-b")?, before);
+            assert!(
+                off.execute(
+                    Caller::AgentSession {
+                        session: "n-a".into()
+                    },
+                    req
+                )
+                .await
+                .is_err()
+            );
+            raw["operation"] = json!("other");
+            assert!(
+                off.execute(person(), serde_json::from_value(raw)?)
+                    .await
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+    #[tokio::test]
     async fn what_was_accepted_before_the_move_stays_accepted() -> Result<()> {
         let shelf = shelf()?;
         let save = |text: &str| {
@@ -254,7 +309,7 @@ mod tests {
         let other = shelf.service().execute(person(), save("other")?).await;
         assert_eq!(
             other.err().map(|p| p.rule).as_deref(),
-            Some("not accepted: operation conflict")
+            Some("operation conflict")
         );
         assert_eq!(holds(&shelf, "n-b")?, before);
         // The early answer leaves a repeated one to its receipt as well.

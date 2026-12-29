@@ -18,6 +18,8 @@ alias CreateTag = "create";
 alias PromptTag = "prompt";
 alias StopTag = "stop";
 alias ApproveTag = "approve";
+alias CloseTag = "close";
+alias ClosedTag = "closed";
 alias LookupTag = "lookup";
 alias ListTag = "list";
 alias HistoryTag = "history";
@@ -67,6 +69,8 @@ alias DraftRows = List<Draft, 32>;
 model DraftPage { tag: DraftsTag; session: Id; items: DraftRows; next?: PageCursor; }
 model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; turn_only?: CallFlag; }
 model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; answer?: AnswerInput; }
+model Close { tag: CloseTag; session: Id; operation: Id; }
+model Closed { tag: ClosedTag; session: Id; operation: Id; }
 model Lookup { tag: LookupTag; session: Id; operation: Id; }
 model ListSessions { tag: ListTag; after?: PageCursor; }
 model History { tag: HistoryTag; session: Id; after?: PageCursor; }
@@ -111,7 +115,7 @@ alias ForkTag = "fork";
 model Fork { tag: ForkTag; operation: Id; session: Id; source: Id; message?: Detail; target?: ForkTarget; }
 model ForkTarget { agent?: AgentRef; before?: Count; provider?: Id; account?: Id; project?: Id; linked?: CallFlag; inherit?: CallFlag; `model`?: Detail; effort?: Detail; }
 model Forked { session: Id; before: Count; }
-union Request { Fork, ClearConversation, SaveDraft, DropDraft, Drafts, SendNow, Clear, Pause, Mute, Hibernate, Info, Trash, Restore, RestoreShown, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
+union Request { Close, Fork, ClearConversation, SaveDraft, DropDraft, Drafts, SendNow, Clear, Pause, Mute, Hibernate, Info, Trash, Restore, RestoreShown, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";
@@ -366,7 +370,7 @@ alias LookupResultTag = "lookup_result";
 model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; not_written?: Detail; }
 alias StoredTag = "stored";
 model Stored { tag: StoredTag; session: Id; operation: Id; trash_version?: Count; }
-union Response { SessionInfo, DraftPage, Stored, ReplyPage, Accepted, LookupResult, Listing, RecordPage, Problem }
+union Response { Closed, SessionInfo, DraftPage, Stored, ReplyPage, Accepted, LookupResult, Listing, RecordPage, Problem }
 model Contract { command: Request; state: Response; }
 model PinMessage { session: Id; first: Count; last: Count; }
 model PinRead { id: Id; }

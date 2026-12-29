@@ -186,9 +186,6 @@ pub(crate) fn write(
     q: SkillWrite,
     recent: bool,
 ) -> Result<Option<&'static str>> {
-    if q.dataset != dataset(tx, owner)? {
-        return Ok(Some("dataset_changed"));
-    }
     let hash = Sha256::digest(serde_json::to_vec(&q)?).to_vec();
     let prior: Option<Vec<u8>> = tx
         .query_row(
@@ -199,6 +196,9 @@ pub(crate) fn write(
         .optional()?;
     if let Some(old) = prior {
         return Ok((old != hash).then_some("operation_conflict"));
+    }
+    if q.dataset != dataset(tx, owner)? {
+        return Ok(Some("dataset_changed"));
     }
     let (rev, mut c) = read(tx, owner)?;
     if q.expected_revision != rev {

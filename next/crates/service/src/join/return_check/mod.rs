@@ -69,8 +69,14 @@ pub(super) fn reference() -> Result<(tempfile::TempDir, Connection)> {
 /// List recognized tables on a stopped copy. Unknown empty structures can
 /// be left behind on return, but they must not count as recognized.
 pub fn schema(db: &Connection) -> Result<std::collections::BTreeSet<String>> {
-    let mut recognized = std::collections::BTreeSet::new();
     let (_tmp, expected) = reference()?;
+    schema_against(db, &expected)
+}
+fn schema_against(
+    db: &Connection,
+    expected: &Connection,
+) -> Result<std::collections::BTreeSet<String>> {
+    let mut recognized = std::collections::BTreeSet::new();
     let mut stmt = db.prepare("SELECT name FROM sqlite_schema WHERE type='table'")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
@@ -81,7 +87,7 @@ pub fn schema(db: &Connection) -> Result<std::collections::BTreeSet<String>> {
                 .query_map([&name], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?)
         };
-        let known = columns(&expected)?;
+        let known = columns(expected)?;
         if known.is_empty() || !columns(db)?.is_subset(&known) {
             let quoted = name.replace('"', "\"\"");
             let query = format!(r#"SELECT EXISTS(SELECT 1 FROM "{quoted}")"#);
@@ -381,6 +387,33 @@ fn decode_state_columns(db: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rollback_floor_is_the_first_closed_number() -> Result<()> {
+        let (_old, previous) = reference()?;
+        previous.execute("DROP TABLE service_closed", [])?;
+        let (_new, mut current) = reference()?;
+        let tx = current.transaction()?;
+        super::super::delivery::bind(
+            &tx,
+            "n-test",
+            "msg",
+            "hash",
+            &Principal::Person("reader".into()),
+        )?;
+        tx.commit()?;
+        schema_against(&current, &previous)?;
+        contents(&current)?;
+        current.execute("INSERT INTO service_closed VALUES('n-test','gone')", [])?;
+        assert!(
+            schema_against(&current, &previous)
+                .unwrap_err()
+                .to_string()
+                .contains("service_closed")
+        );
+        schema(&current)?;
+        contents(&current)?;
+        Ok(())
+    }
     #[test]
     fn return_reads_real_commits_and_refuses_unknown_actions() -> Result<()> {
         let tmp = tempfile::tempdir()?;

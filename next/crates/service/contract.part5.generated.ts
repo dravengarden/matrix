@@ -1,7 +1,44 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part4.generated.ts";
-import { Refusal, record, refusal, newer, type T_ErrorTag, decodeErrorTag, type T_Detail, decodeDetail, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_LookupResult, decodeLookupResult, type T_Listing, decodeListing, type T_RecordPage, decodeRecordPage, type T_Request, decodeRequest, brand, type T_Count, decodeCount, type T_Id, decodeId, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_UploadDigest, decodeUploadDigest, array, type T_AnswerInput, decodeAnswerInput, type T_FrameText, decodeFrameText } from "./contract.part4.generated.ts";
+import { Refusal, array, type T_Summary, decodeSummary, record, refusal, newer, type T_ListingTag, decodeListingTag, type T_PageCursor, decodePageCursor, type T_Detail, decodeDetail, type T_Closed, decodeClosed, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_LookupResult, decodeLookupResult, type T_RecordPage, decodeRecordPage, type T_Request, decodeRequest, brand, type T_Count, decodeCount, type T_Id, decodeId, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_UploadDigest, decodeUploadDigest, type T_AnswerInput, decodeAnswerInput, type T_FrameText, decodeFrameText } from "./contract.part4.generated.ts";
 
+
+export type T_Sessions = readonly T_Summary[];
+
+export function decodeSessions(raw: unknown): T_Sessions | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 200) return new Refusal("", "length <= 200", raw.length);
+  const values = new Array<T_Summary>();
+  for (const item of raw) {
+    const value = decodeSummary(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_Listing = { readonly tag: T_ListingTag; readonly sessions: T_Sessions; readonly next?: T_PageCursor };
+
+export function decodeListing(raw: unknown): T_Listing | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "sessions", "next"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeListingTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "sessions")) return new Refusal("sessions", "required");
+  const v_sessions = decodeSessions(raw["sessions"]);
+  if (v_sessions instanceof Refusal) return v_sessions.at("sessions");
+  const v_next = Object.hasOwn(raw, "next") ? decodePageCursor(raw["next"]) : undefined;
+  if (v_next instanceof Refusal) return v_next.at("next");
+  return { tag: v_tag, sessions: v_sessions, ...(v_next === undefined ? {} : { next: v_next }) };
+}
+
+export type T_ErrorTag = "error";
+
+export function decodeErrorTag(raw: unknown): T_ErrorTag | Refusal {
+  return raw === "error" ? raw : refusal;
+}
 
 export type T_Problem = { readonly tag: T_ErrorTag; readonly field: T_Detail; readonly rule: T_Detail; readonly value: T_Detail };
 
@@ -24,11 +61,12 @@ export function decodeProblem(raw: unknown): T_Problem | Refusal {
   return { tag: v_tag, field: v_field, rule: v_rule, value: v_value };
 }
 
-export type T_Response = T_SessionInfo | T_DraftPage | T_Stored | T_ReplyPage | T_Accepted | T_LookupResult | T_Listing | T_RecordPage | T_Problem;
+export type T_Response = T_Closed | T_SessionInfo | T_DraftPage | T_Stored | T_ReplyPage | T_Accepted | T_LookupResult | T_Listing | T_RecordPage | T_Problem;
 
 export function decodeResponse(raw: unknown): T_Response | Refusal {
   if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
   switch (raw["tag"]) {
+    case "closed": return decodeClosed(raw);
     case "info": return decodeSessionInfo(raw);
     case "drafts": return decodeDraftPage(raw);
     case "stored": return decodeStored(raw);
@@ -744,45 +782,4 @@ export function makeFolderName(raw: unknown): T_FolderName | Refusal {
 
 export function decodeFolderName(raw: unknown): T_FolderName | Refusal {
   return makeFolderName(raw);
-}
-
-export type T_FolderProject = string & { readonly [brand]: "Service.FolderProject" };
-
-export function isFolderProject(raw: unknown): raw is T_FolderProject {
-  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 255;
-}
-export function makeFolderProject(raw: unknown): T_FolderProject | Refusal {
-  return isFolderProject(raw) ? raw : new Refusal("", "FolderProject", raw);
-}
-
-export function decodeFolderProject(raw: unknown): T_FolderProject | Refusal {
-  return makeFolderProject(raw);
-}
-
-export type T_FolderSetting = { readonly field: T_DefaultField; readonly value?: T_DefaultText };
-
-export function decodeFolderSetting(raw: unknown): T_FolderSetting | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["field", "value"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "field")) return new Refusal("field", "required");
-  const v_field = decodeDefaultField(raw["field"]);
-  if (v_field instanceof Refusal) return v_field.at("field");
-  const v_value = Object.hasOwn(raw, "value") ? decodeDefaultText(raw["value"]) : undefined;
-  if (v_value instanceof Refusal) return v_value.at("value");
-  return { field: v_field, ...(v_value === undefined ? {} : { value: v_value }) };
-}
-
-export type T_FolderSettings = readonly T_FolderSetting[];
-
-export function decodeFolderSettings(raw: unknown): T_FolderSettings | Refusal {
-  if (!array(raw)) return new Refusal("", "array", raw);
-  if (raw.length > 8) return new Refusal("", "length <= 8", raw.length);
-  const values = new Array<T_FolderSetting>();
-  for (const item of raw) {
-    const value = decodeFolderSetting(item);
-    if (value instanceof Refusal) return value.at(String(values.length));
-    values.push(value);
-  }
-  return values;
 }

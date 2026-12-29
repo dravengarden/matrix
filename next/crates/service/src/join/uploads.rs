@@ -17,7 +17,7 @@ const PREFIX: &str = "prompt-sha256:";
 fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
-fn reference(text: &str) -> bool {
+pub(super) fn reference(text: &str) -> bool {
     text.strip_prefix(PREFIX)
         .is_some_and(|d| d.len() == 64 && d.bytes().all(|c| c.is_ascii_hexdigit()))
 }

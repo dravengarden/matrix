@@ -1,7 +1,46 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part6.generated.ts";
-import { Refusal, record, refusal, newer, type T_TranscriptLimit, decodeTranscriptLimit, type T_LinkTimeout, decodeLinkTimeout, type T_LinkLevel, decodeLinkLevel, type T_Count, decodeCount, type T_Id, decodeId, type T_CallFlag, decodeCallFlag, array, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_DraftMark, decodeDraftMark, type T_PinMeta, decodePinMeta, type T_PromptText, decodePromptText, type T_PinRows, decodePinRows, type T_DeliveryPolicy, decodeDeliveryPolicy, brand, type T_ResourceNumber, decodeResourceNumber, type T_ResourceName, decodeResourceName, type T_ExtensionResource, decodeExtensionResource, type T_Editing, decodeEditing, type T_LeaseAction, decodeLeaseAction, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_Events, decodeEvents, type T_Erase, decodeErase, type T_Erased, decodeErased, type T_KeepFor, decodeKeepFor, type T_Gone, decodeGone, type T_GoneItems, decodeGoneItems, type T_DraftsGone, decodeDraftsGone, type T_KeptItems, decodeKeptItems } from "./contract.part6.generated.ts";
+import { Refusal, record, refusal, newer, type T_LinkLevel, decodeLinkLevel, brand, type T_Count, decodeCount, type T_Id, decodeId, type T_CallFlag, decodeCallFlag, array, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_DraftMark, decodeDraftMark, type T_PinMeta, decodePinMeta, type T_PromptText, decodePromptText, type T_PinRows, decodePinRows, type T_DeliveryPolicy, decodeDeliveryPolicy, type T_ResourceNumber, decodeResourceNumber, type T_ResourceName, decodeResourceName, type T_ExtensionResource, decodeExtensionResource, type T_Editing, decodeEditing, type T_LeaseAction, decodeLeaseAction, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_Events, decodeEvents } from "./contract.part6.generated.ts";
 
+
+export type T_LinkBounds = { readonly min?: T_LinkLevel; readonly max?: T_LinkLevel };
+
+export function decodeLinkBounds(raw: unknown): T_LinkBounds | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["min", "max"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_min = Object.hasOwn(raw, "min") ? decodeLinkLevel(raw["min"]) : undefined;
+  if (v_min instanceof Refusal) return v_min.at("min");
+  const v_max = Object.hasOwn(raw, "max") ? decodeLinkLevel(raw["max"]) : undefined;
+  if (v_max instanceof Refusal) return v_max.at("max");
+  return { ...(v_min === undefined ? {} : { min: v_min }), ...(v_max === undefined ? {} : { max: v_max }) };
+}
+
+export type T_TranscriptLimit = number & { readonly [brand]: "Service.TranscriptLimit" };
+
+export function isTranscriptLimit(raw: unknown): raw is T_TranscriptLimit {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= 128;
+}
+export function makeTranscriptLimit(raw: unknown): T_TranscriptLimit | Refusal {
+  return isTranscriptLimit(raw) ? raw : new Refusal("", "TranscriptLimit", raw);
+}
+
+export function decodeTranscriptLimit(raw: unknown): T_TranscriptLimit | Refusal {
+  return makeTranscriptLimit(raw);
+}
+
+export type T_LinkTimeout = number & { readonly [brand]: "Service.LinkTimeout" };
+
+export function isLinkTimeout(raw: unknown): raw is T_LinkTimeout {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1000 && raw <= 60000;
+}
+export function makeLinkTimeout(raw: unknown): T_LinkTimeout | Refusal {
+  return isLinkTimeout(raw) ? raw : new Refusal("", "LinkTimeout", raw);
+}
+
+export function decodeLinkTimeout(raw: unknown): T_LinkTimeout | Refusal {
+  return makeLinkTimeout(raw);
+}
 
 export type T_LinkStep = { readonly frames: T_TranscriptLimit; readonly timeout_ms: T_LinkTimeout };
 
@@ -742,53 +781,4 @@ export function decodeTranscriptAsk(raw: unknown): T_TranscriptAsk | Refusal {
   const v_limit = Object.hasOwn(raw, "limit") ? decodeTranscriptLimit(raw["limit"]) : undefined;
   if (v_limit instanceof Refusal) return v_limit.at("limit");
   return { session: v_session, ...(v_before === undefined ? {} : { before: v_before }), ...(v_after === undefined ? {} : { after: v_after }), ...(v_limit === undefined ? {} : { limit: v_limit }) };
-}
-
-export type T_TrashAsk = T_Erase | T_Erased | T_KeepFor | T_Gone;
-
-export function decodeTrashAsk(raw: unknown): T_TrashAsk | Refusal {
-  if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
-  switch (raw["tag"]) {
-    case "erase": return decodeErase(raw);
-    case "erased": return decodeErased(raw);
-    case "keep_for": return decodeKeepFor(raw);
-    case "gone": return decodeGone(raw);
-    default: return new Refusal("tag", "known variant", raw["tag"]);
-  }
-}
-
-export type T_TrashState = { readonly done?: T_CallFlag; readonly gone: T_GoneItems; readonly drafts?: T_DraftsGone; readonly kept: T_KeptItems; readonly retention?: T_Retention };
-
-export function decodeTrashState(raw: unknown): T_TrashState | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["done", "gone", "drafts", "kept", "retention"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  const v_done = Object.hasOwn(raw, "done") ? decodeCallFlag(raw["done"]) : undefined;
-  if (v_done instanceof Refusal) return v_done.at("done");
-  if (!Object.hasOwn(raw, "gone")) return new Refusal("gone", "required");
-  const v_gone = decodeGoneItems(raw["gone"]);
-  if (v_gone instanceof Refusal) return v_gone.at("gone");
-  const v_drafts = Object.hasOwn(raw, "drafts") ? decodeDraftsGone(raw["drafts"]) : undefined;
-  if (v_drafts instanceof Refusal) return v_drafts.at("drafts");
-  if (!Object.hasOwn(raw, "kept")) return new Refusal("kept", "required");
-  const v_kept = decodeKeptItems(raw["kept"]);
-  if (v_kept instanceof Refusal) return v_kept.at("kept");
-  const v_retention = Object.hasOwn(raw, "retention") ? decodeRetention(raw["retention"]) : undefined;
-  if (v_retention instanceof Refusal) return v_retention.at("retention");
-  return { ...(v_done === undefined ? {} : { done: v_done }), gone: v_gone, ...(v_drafts === undefined ? {} : { drafts: v_drafts }), kept: v_kept, ...(v_retention === undefined ? {} : { retention: v_retention }) };
-}
-
-export type T_TreeEntry = { readonly name: T_FileName; readonly directory: T_CallFlag };
-
-export function decodeTreeEntry(raw: unknown): T_TreeEntry | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["name", "directory"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "name")) return new Refusal("name", "required");
-  const v_name = decodeFileName(raw["name"]);
-  if (v_name instanceof Refusal) return v_name.at("name");
-  if (!Object.hasOwn(raw, "directory")) return new Refusal("directory", "required");
-  const v_directory = decodeCallFlag(raw["directory"]);
-  if (v_directory instanceof Refusal) return v_directory.at("directory");
-  return { name: v_name, directory: v_directory };
 }

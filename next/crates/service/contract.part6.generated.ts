@@ -1,7 +1,48 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part5.generated.ts";
-import { Refusal, record, refusal, newer, type T_Count, decodeCount, type T_Id, decodeId, type T_FolderName, decodeFolderName, type T_FolderProject, decodeFolderProject, type T_FolderSettings, decodeFolderSettings, type T_CallFlag, decodeCallFlag, array, type T_DefaultField, decodeDefaultField, brand, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_Detail, decodeDetail } from "./contract.part5.generated.ts";
+import { Refusal, brand, record, refusal, newer, type T_DefaultField, decodeDefaultField, type T_DefaultText, decodeDefaultText, array, type T_Count, decodeCount, type T_Id, decodeId, type T_FolderName, decodeFolderName, type T_CallFlag, decodeCallFlag, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_Detail, decodeDetail } from "./contract.part5.generated.ts";
 
+
+export type T_FolderProject = string & { readonly [brand]: "Service.FolderProject" };
+
+export function isFolderProject(raw: unknown): raw is T_FolderProject {
+  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 255;
+}
+export function makeFolderProject(raw: unknown): T_FolderProject | Refusal {
+  return isFolderProject(raw) ? raw : new Refusal("", "FolderProject", raw);
+}
+
+export function decodeFolderProject(raw: unknown): T_FolderProject | Refusal {
+  return makeFolderProject(raw);
+}
+
+export type T_FolderSetting = { readonly field: T_DefaultField; readonly value?: T_DefaultText };
+
+export function decodeFolderSetting(raw: unknown): T_FolderSetting | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["field", "value"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "field")) return new Refusal("field", "required");
+  const v_field = decodeDefaultField(raw["field"]);
+  if (v_field instanceof Refusal) return v_field.at("field");
+  const v_value = Object.hasOwn(raw, "value") ? decodeDefaultText(raw["value"]) : undefined;
+  if (v_value instanceof Refusal) return v_value.at("value");
+  return { field: v_field, ...(v_value === undefined ? {} : { value: v_value }) };
+}
+
+export type T_FolderSettings = readonly T_FolderSetting[];
+
+export function decodeFolderSettings(raw: unknown): T_FolderSettings | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 8) return new Refusal("", "length <= 8", raw.length);
+  const values = new Array<T_FolderSetting>();
+  for (const item of raw) {
+    const value = decodeFolderSetting(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
 
 export type T_Folder = { readonly trashed_ms?: T_Count; readonly trash_batch?: T_Id; readonly id: T_Id; readonly name: T_FolderName; readonly parent?: T_Id; readonly project?: T_FolderProject; readonly defaults?: T_FolderSettings };
 
@@ -751,43 +792,4 @@ export function makeLinkLevel(raw: unknown): T_LinkLevel | Refusal {
 
 export function decodeLinkLevel(raw: unknown): T_LinkLevel | Refusal {
   return makeLinkLevel(raw);
-}
-
-export type T_LinkBounds = { readonly min?: T_LinkLevel; readonly max?: T_LinkLevel };
-
-export function decodeLinkBounds(raw: unknown): T_LinkBounds | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["min", "max"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  const v_min = Object.hasOwn(raw, "min") ? decodeLinkLevel(raw["min"]) : undefined;
-  if (v_min instanceof Refusal) return v_min.at("min");
-  const v_max = Object.hasOwn(raw, "max") ? decodeLinkLevel(raw["max"]) : undefined;
-  if (v_max instanceof Refusal) return v_max.at("max");
-  return { ...(v_min === undefined ? {} : { min: v_min }), ...(v_max === undefined ? {} : { max: v_max }) };
-}
-
-export type T_TranscriptLimit = number & { readonly [brand]: "Service.TranscriptLimit" };
-
-export function isTranscriptLimit(raw: unknown): raw is T_TranscriptLimit {
-  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= 128;
-}
-export function makeTranscriptLimit(raw: unknown): T_TranscriptLimit | Refusal {
-  return isTranscriptLimit(raw) ? raw : new Refusal("", "TranscriptLimit", raw);
-}
-
-export function decodeTranscriptLimit(raw: unknown): T_TranscriptLimit | Refusal {
-  return makeTranscriptLimit(raw);
-}
-
-export type T_LinkTimeout = number & { readonly [brand]: "Service.LinkTimeout" };
-
-export function isLinkTimeout(raw: unknown): raw is T_LinkTimeout {
-  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1000 && raw <= 60000;
-}
-export function makeLinkTimeout(raw: unknown): T_LinkTimeout | Refusal {
-  return isLinkTimeout(raw) ? raw : new Refusal("", "LinkTimeout", raw);
-}
-
-export function decodeLinkTimeout(raw: unknown): T_LinkTimeout | Refusal {
-  return makeLinkTimeout(raw);
 }
