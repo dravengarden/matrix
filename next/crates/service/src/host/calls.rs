@@ -167,6 +167,10 @@ fn uncertain() -> Value {
     json!({"schema":1,"state":"error","error":{"code":"check_original_receipt","admission":"unknown","message":r#"Check matrix_receipt with the original operation and domain calls before retrying. See matrix_read({help:"actions"})."#}})
 }
 fn no(code: &str) -> Value {
+    if code == "invalid_review_range" {
+        return json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted",
+            "message":"Provide base and commit as two distinct, nonzero full commit IDs, both 40 or both 64 hexadecimal characters long."}});
+    }
     json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted","message":r#"Check matrix_read({help:"actions"}) for the available operations and arguments."#}})
 }
 fn ok(value: Value) -> Value {
@@ -256,8 +260,14 @@ pub(super) fn check(
             }
             match q.purpose {
                 CallPurpose::Review if mode != Mode::Reviews => return Err("reviews_disabled"),
-                CallPurpose::Review if q.commit.is_none() || q.base.is_none() => {
-                    return Err("commit_and_base_required");
+                CallPurpose::Review => {
+                    let (Some(base), Some(commit)) = (q.base.as_deref(), q.commit.as_deref())
+                    else {
+                        return Err("commit_and_base_required");
+                    };
+                    if !calls::full_range(base, commit) {
+                        return Err("invalid_review_range");
+                    }
                 }
                 CallPurpose::Task if q.commit.is_some() || q.base.is_some() => {
                     return Err("unexpected_range");
@@ -550,6 +560,38 @@ mod tests {
             assert_eq!(ask(chars), Err("invalid_argument"));
         }
         assert!(HELP.contains(&format!("chars may be 1 to {}", calls::MOST_CHARS)));
+    }
+
+    #[test]
+    fn short_review_ids_are_explained_before_submission() {
+        let ask = |base: String, commit: String| {
+            check(
+                Mode::Reviews,
+                "calls.start",
+                &json!({"provider":"codex","purpose":"review","title":"Review",
+                    "text":"Check ordering","base":base,"commit":commit}),
+                Some("review-one"),
+            )
+        };
+        for (base, commit) in [
+            ("abc1234".into(), "def5678".into()),
+            ("a".repeat(40), "B".repeat(64)),
+            ("a".repeat(40), "A".repeat(40)),
+            ("0".repeat(64), "b".repeat(64)),
+            ("a".repeat(40), "g".repeat(40)),
+        ] {
+            let reply = no(ask(base, commit).unwrap_err());
+            assert_eq!(reply["error"]["admission"], "not_submitted");
+            let message = reply["error"]["message"].as_str().unwrap();
+            for word in [
+                "base", "commit", "distinct", "nonzero", "full", "hex", "both 40", "both 64",
+            ] {
+                assert!(message.contains(word), "{message}");
+            }
+        }
+        for length in [40, 64] {
+            assert_eq!(ask("a".repeat(length), "B".repeat(length)), Ok(()));
+        }
     }
 
     #[test]

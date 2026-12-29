@@ -728,6 +728,15 @@ async fn invoke_as(
     bail!("call receipt unavailable")
 }
 
+pub(crate) fn full_range(base: &str, commit: &str) -> bool {
+    matches!(base.len(), 40 | 64)
+        && base.len() == commit.len()
+        && !base.eq_ignore_ascii_case(commit)
+        && [base, commit]
+            .iter()
+            .all(|id| id.bytes().all(|b| b.is_ascii_hexdigit()) && id.bytes().any(|b| b != b'0'))
+}
+
 fn instruction(q: &CallStart, project: Option<&str>) -> Result<(&'static str, String)> {
     if q.purpose == CallPurpose::Task {
         ensure!(
@@ -743,15 +752,7 @@ fn instruction(q: &CallStart, project: Option<&str>) -> Result<(&'static str, St
     );
     let base = q.base.as_deref().context("missing base")?;
     let commit = q.commit.as_deref().context("missing commit")?;
-    ensure!(
-        matches!(base.len(), 40 | 64)
-            && base.len() == commit.len()
-            && !base.eq_ignore_ascii_case(commit)
-            && [base, commit].iter().all(
-                |id| id.bytes().all(|b| b.is_ascii_hexdigit()) && id.bytes().any(|b| b != b'0')
-            ),
-        "expected full commit IDs"
-    );
+    ensure!(full_range(base, commit), "expected full commit IDs");
     ensure!(!q.text.trim().is_empty(), "empty review notes");
     Ok((
         "review",
