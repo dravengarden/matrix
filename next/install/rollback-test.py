@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import sys
 import tempfile
 import unittest
 
@@ -18,6 +19,13 @@ class WayBack(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
+        self.target = root / "target"
+        self.present = root / "present"
+        (self.target / "bin").mkdir(parents=True)
+        (root / "generation").write_bytes(b"generation")
+        (root / "generation.lock").touch()
+        self.reader(self.present)
+        self.reader(self.target / "bin/service")
         self.current = root / "service.json"
         self.saved = root / "previous.json"
         self.db = root / "ledger.sqlite"
@@ -38,6 +46,39 @@ class WayBack(unittest.TestCase):
             INSERT INTO service_runs VALUES ('legacy',1,'active',0);
         """)
 
+    def reader(self, path):
+        path.write_text(f"#!{sys.executable}\n" + """
+import json, sqlite3, sys
+from pathlib import Path
+assert sys.argv[1] == "--check-return"
+root = Path(sys.argv[2])
+assert (root / "generation").read_bytes() == b"generation"
+assert (root / "generation.lock").is_file()
+current = Path(sys.argv[0]).name == "present"
+assert ("additional_origins" in json.loads((root / "config").read_bytes())) == current
+db = sqlite3.connect(root / "ledger/ledger.sqlite")
+db.execute("CREATE TABLE private_copy(id)")
+for (name,) in db.execute("SELECT name FROM sqlite_schema WHERE type='table'"):
+    if name == "bad_current" or (not current and name.startswith(("service_closed", "agent_call_models", "service_trash_waits", "service_checkout_cleanup"))):
+        if db.execute("SELECT 1 FROM " + name).fetchone():
+            sys.exit(1)
+print("project-ledger-v2 readable")
+""")
+        path.chmod(0o700)
+
+    def test_target_contents(self):
+        self.execute("DELETE FROM service_replacements")
+        for table in ("service_closed", "agent_call_models", "service_trash_waits",
+                      "service_checkout_cleanup", "bad_current"):
+            with self.subTest(table=table):
+                self.execute(f"CREATE TABLE {table}(id); INSERT INTO {table} VALUES(1)")
+                self.refused("current" if table == "bad_current" else "target")
+                self.execute(f"DELETE FROM {table}")
+        with self.assertRaises(rollback.Refused):
+            rollback.restore(self.current, self.saved, None, self.present)
+        self.assertEqual(self.current.read_text(), self.original)
+        rollback.restore(self.current, self.saved, self.target, self.present)
+
     def execute(self, sql):
         db = sqlite3.connect(self.db)
         try:
@@ -47,7 +88,7 @@ class WayBack(unittest.TestCase):
 
     def refused(self, *sessions):
         with self.assertRaises(rollback.Refused) as failure:
-            rollback.restore(self.current, self.saved)
+            rollback.restore(self.current, self.saved, self.target, self.present)
         for session in sessions:
             self.assertIn(session, str(failure.exception))
         self.assertNotIn("n-b", str(failure.exception))
@@ -102,7 +143,7 @@ class WayBack(unittest.TestCase):
         target = root / "installation"
         package = root / "package"
         (package / "bin").mkdir(parents=True)
-        (package / "bin/service").write_bytes(b"fixture")
+        self.reader(package / "bin/service")
         target.mkdir()
         (target / "bin").symlink_to(package / "bin")
         marker = package / "share/matrix-next/automation-reader"
@@ -111,15 +152,15 @@ class WayBack(unittest.TestCase):
             if value:
                 marker.write_text(value)
             with self.assertRaisesRegex(rollback.Refused, "automation run"):
-                rollback.restore(self.current, self.saved, target)
+                rollback.restore(self.current, self.saved, target, self.present)
             self.assertEqual(self.current.read_text(), self.original)
         marker.write_text("automation-owner-v1\n")
         # Reader compatibility cannot waive a pending replacement.
         with self.assertRaisesRegex(rollback.Refused, "pending replacement in n-a"):
-            rollback.restore(self.current, self.saved, target)
+            rollback.restore(self.current, self.saved, target, self.present)
         self.assertEqual(self.current.read_text(), self.original)
         self.execute("DELETE FROM service_replacements")
-        rollback.restore(self.current, self.saved, target)
+        rollback.restore(self.current, self.saved, target, self.present)
         self.assertEqual(self.current.read_bytes(), self.saved.read_bytes())
 
     def test_safe(self):
@@ -131,7 +172,7 @@ class WayBack(unittest.TestCase):
                 ('no','refused',2,'{"tag":"not_written","proof":"refused"}');
         """)
         before = self.db.read_bytes()
-        rollback.restore(self.current, self.saved)
+        rollback.restore(self.current, self.saved, self.target, self.present)
         self.assertEqual(self.current.read_bytes(), self.saved.read_bytes())
         self.assertEqual(self.current.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.db.read_bytes(), before)

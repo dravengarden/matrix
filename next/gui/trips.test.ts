@@ -57,12 +57,19 @@ class Far {
     let done = false;
     let failed: unknown;
     run.then(() => { done = true; }, (error: unknown) => { done = true; failed = error; });
-    for (let count = 0; ; count++) {
+    const deadline = performance.now() + 4000;
+    for (let count = 0; ; ) {
       this.#way = count;
       for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
       if (failed !== undefined) throw failed;
       if (done) return count;
-      if (count > 200) throw new Error("no end");
+      if (count > 200 || performance.now() >= deadline) throw new Error("no end");
+      // Idle ticks are timer waits, not network trips.
+      if (!this.#open.length) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        continue;
+      }
+      count++;
       for (const answer of this.#open.splice(0)) answer();
     }
   }
