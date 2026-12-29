@@ -355,6 +355,12 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       return [200, { tag: "accepted", session: id, operation }];
     case "pause":
       assert.equal(id, "n-second");
+      if (offers.has("priorPause")) {
+        if (asked["paused"]) offers.add("newPause");
+        else offers.delete("manualPause");
+        changed();
+        return [200,{tag:"stored",session:id,operation}];
+      }
       assert.equal(asked["paused"], false);
       assert(offers.has("manualPause"));
       if (offers.has("pauseMark") && !offers.has("newPause")) {
@@ -723,14 +729,6 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity)));
   if (path === "/v1/trash") {
     commands.push(asked);
-    if (offers.has("priorPause") && asked["tag"] === "pause") {
-      if (asked["paused"]) {
-        offers.add("newPause");
-        reply.setHeader("matrix-pause-mark","b".repeat(64));
-      } else offers.delete("manualPause");
-      changed();
-      return json({tag:"stored",session:asked["session"],operation:asked["operation"]});
-    }
     if (createArrival && asked["tag"] === "create") await createArrival.promise;
     if (createArrival && asked["tag"] === "lookup" && !sessions.has(String(asked["session"])))
       return json({tag:"error",field:"operation",rule:"never accepted",value:""},409);
@@ -909,6 +907,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       return void reply.destroy();
     }
     commands.push(asked);
+    if (offers.has("priorPause") && asked["tag"] === "pause" && asked["paused"])
+      reply.setHeader("matrix-pause-mark","b".repeat(64));
     if (createArrival && asked["tag"] === "create") await createArrival.promise;
     if (createArrival && asked["tag"] === "lookup" && !sessions.has(String(asked["session"])))
       return json({tag:"error",field:"operation",rule:"never accepted",value:""},409);
