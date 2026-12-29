@@ -67,9 +67,12 @@ export class PromptTarget {
   }
 
   reset(signedOut = false): void {
-    this.#expected.clear();
+    // Reading the fork response can outlive its line. Keep the receipt
+    // for the matching question, but revoke its permission to post.
+    for (const forks of this.#expected.values()) for (const fork of forks) fork.live = false;
     this.#bound.clear();
     if (signedOut) {
+      this.#expected.clear();
       this.#listed.clear();
       this.#steer = undefined;
       forgetTargets();

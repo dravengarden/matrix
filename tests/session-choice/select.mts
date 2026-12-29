@@ -2058,6 +2058,43 @@ const cases: Readonly<
     await said(page, phone, text);
     assert.deepEqual(prompts().map(row => row["session"]), [id]);
   },
+  async forkReconnect(context, url, phone) {
+    const page = await selection(context, url, phone);
+    // Hold the page's read of the successful fork answer across a line replacement.
+    await page.evaluate(() => {
+      const original = window.fetch;
+      window.fetch = async (...args) => {
+        const response = await original(...args);
+        const request = args[0];
+        if (response.ok && String(request instanceof Request ? request.url : request).endsWith("/fork")) {
+          const text = response.text.bind(response);
+          response.text = async () => {
+            const answer = await text();
+            await new Promise<void>(resolve => window.addEventListener("release-answer", () => resolve(), {once:true}));
+            return answer;
+          };
+          Reflect.set(window, "forkAnswered", true);
+        }
+        return response;
+      };
+    });
+    await page.locator(phone ? "[data-review-explain]" : "[data-review-delegate]").filter({visible:true}).first().click();
+    await page.waitForFunction(() => "forkAnswered" in window, undefined, {timeout:6000});
+    assert.equal(copies.size, 1);
+    const id = String([...copies.keys()][0]);
+    commands = [];
+    for (const watcher of pages) watcher.end();
+    await until("replacement line", () => pages.size > 0 && commands.some(c => c["tag"] === "list"));
+    await page.waitForFunction(() => Reflect.get(window, "matrixNewAccess") === "ready");
+    await page.evaluate(() => window.dispatchEvent(new Event("release-answer")));
+    await until("question in the fork's drafts", () => draftTexts(id).length === 1, 9000);
+    await page.getByText(/saved to .*drafts/i).filter({visible:true}).first().waitFor({timeout:10000});
+    assert.deepEqual(prompts(), []);
+    assert.deepEqual(draftTexts("n-second"), []);
+    assert.equal(draftTexts(id).length, 1);
+    assert.match(draftTexts(id)[0]!, phone ? /Explain this code/ : /review\.start/);
+    assert.match(draftTexts(id)[0]!, /src\/main\.rs/);
+  },
   async staleSteer(context, url, phone) {
     start(["liveTurn"]);
     const id = "n-first";
