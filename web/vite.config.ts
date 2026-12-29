@@ -17,6 +17,8 @@ const groups = new Map<string, string>();
 const queueActions = resolve(webRoot, "src/store/queueActions.ts");
 const turnSend = resolve(webRoot, "src/store/currentTurnSend.ts");
 const steerQueue = resolve(webRoot, "steerQueue.ts");
+const listOrdering = resolve(webRoot, "src/sessions/useSessionListOrdering.ts");
+const sidebarArrivals = resolve(webRoot, "sidebarArrivals.ts");
 const workbenchEditor = "/ui/workbench/DraftEditor.tsx";
 const shellEntries = [
   ["auth/passkeyExternalPage.ts", "shared-auth"],
@@ -124,6 +126,18 @@ export default defineConfig({
         const bypass = imports.some((id) => /\/store\/queue(Actions|Recovery)\.ts$/.test(id));
         if (bypass || !imports.includes(steerQueue))
           this.error("Current-turn fallback bypasses the Steer queue guard");
+      },
+    },
+    {
+      name: "matrix-sidebar-arrivals",
+      enforce: "pre",
+      resolveId(source, importer) {
+        return importer === listOrdering && source === "./useDeferredSidebarOrder" ? sidebarArrivals : null;
+      },
+      generateBundle() {
+        const imports = this.getModuleInfo(listOrdering)?.importedIds;
+        if (imports && !imports.includes(sidebarArrivals))
+          this.error("The session list bypasses the return from Trash");
       },
     },
     {

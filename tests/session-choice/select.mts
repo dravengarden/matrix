@@ -5226,12 +5226,68 @@ const cases: Readonly<
     await (phone ? page.locator(".MuiSnackbar-root") : page).getByRole("button", { name: /^Undo/ }).filter({ visible: true }).first().evaluate((button: HTMLElement) => button.click());
     await until("restored", () => !trashed.has("n-second"));
     assert.equal(commands.findLast((row) => row["tag"] === "restore")?.["version"], moves.get("n-second"));
-    // The original list holds arrivals back while it is being read, on the
-    // phone for as long as its drawer is open.
-    if (phone) return;
-    await page.mouse.move(900, 400);
-    await editorOf(page, phone).click();
-    await rowOf(page, "n-second").waitFor({ timeout: 6000 });
+    // At once, while the list is still being read.
+    await rowOf(page, "n-second").waitFor({ timeout: 4000 });
+  },
+  // A session taken back is shown while the list is read. One that arrives
+  // from elsewhere waits, but only until the reading ends.
+  async returnShown(context, url, phone) {
+    const page = await opened(context, url, phone, ["trash", "undo"]);
+    const menu = await rowMenu(page, phone, "n-second");
+    await menu.getByRole("menuitem", { name: /^Move to Trash/ }).click();
+    if (!phone) await page.locator("[data-session-trash-confirm]").click();
+    await rowOf(page, "n-second").waitFor({ state: "detached" });
+    await until("trash", () => trashed.has("n-second"));
+    await openTrash(page, phone);
+    const item = page.locator('[data-desktop-item="trash:session:n-second"]').filter({ visible: true });
+    await item.click();
+    await page.getByRole("button", { name: /^Restore(?! and)/ }).click();
+    await until("restore", () => !trashed.has("n-second"));
+    if (!phone) {
+      await page.getByRole("button", { name: /^Navigator/ }).click();
+      await page.getByRole("menuitemradio", { name: /^Workspaces/ }).click();
+    }
+    await rowOf(page, "n-second").waitFor({ timeout: 4000 });
+  },
+  async arrivalReleased(context, url, phone) {
+    const page = await opened(context, url, phone, ["trash", "undo"]);
+    const menu = await rowMenu(page, phone, "n-third");
+    // The row with the focus goes away. WebKit does not tell the list.
+    await menu.getByRole("menuitem", { name: /^Move to Trash/ }).click();
+    if (!phone) await page.locator("[data-session-trash-confirm]").click();
+    await rowOf(page, "n-third").waitFor({ state: "detached" });
+    await until("trash", () => trashed.has("n-third"));
+    const close = async () => {
+      if (phone) await page.locator('[data-mobile-drawer-close="left"]').first().press("Enter");
+      else {
+        await page.mouse.move(900, 400);
+        await editorOf(page, phone).click();
+      }
+    };
+    const open = async () => {
+      if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).tap();
+    };
+    const arrive = (id: string) => {
+      sessions.set(id, []);
+      for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    };
+    // The phone reads the list for as long as its drawer is open.
+    arrive("n-meanwhile");
+    if (phone) {
+      await pause(1500);
+      assert.equal(await rowOf(page, "n-meanwhile").count(), 0);
+    }
+    await close();
+    await pause(500);
+    await open();
+    await rowOf(page, "n-meanwhile").waitFor({ timeout: 4000 });
+    // Also one that arrives after the list was closed.
+    await close();
+    await pause(500);
+    arrive("n-later");
+    await pause(500);
+    await open();
+    await rowOf(page, "n-later").waitFor({ timeout: 4000 });
   },
   // This device takes back its own change, once. What another device did first stays.
   async undo(context, url, phone) {
