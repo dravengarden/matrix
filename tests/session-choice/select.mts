@@ -791,7 +791,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
         ...(moved.size > 0 || unsent.size > 0 ? [{ machine: "fixture", provider: "claude-code", scope: "moved" }] : []),
       ],
-      ...(offers.has("session_tools") ? {session_tiers:offers.has("session_tiers"),session_memory:offers.has("session_memory"),session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0,memory_tools:offers.has("session_memory")}]}} : {}),
+      ...(offers.has("session_tools") ? {session_tiers:offers.has("session_tiers"),session_memory:offers.has("session_memory"),session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0,memory_tools:offers.has("session_memory")},...(offers.has("geminiTarget")?[{provider:"antigravity",revision:0}]:[])]}} : {}),
       ...(offers.has("session_reload") ? { session_reload: true } : {}),
       ...(offers.has("automatic_updates") ? {automatic_updates:true,session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
@@ -2810,6 +2810,20 @@ const cases: Readonly<
     await until("preset policy",()=>commands.some(c=>record(c["change"])));
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{targets:["codex"],codex_preset:"astra-6-3-medium"}]);
   },
+  async heliumTools(context,url,phone){
+    const page=await opened(context,url,phone,["session_tools","session_tiers","geminiTarget"]);
+    await settings(page,phone);
+    const card=page.locator("[data-session-tools] [data-call-target=antigravity]").filter({visible:true}).first();
+    await card.locator("button[aria-expanded]").click({timeout:6000});
+    await card.getByText("Gemini Helium · Low",{exact:true}).click({timeout:4000});
+    await until("helium policy",()=>commands.some(c=>record(c["change"])));
+    const writes=commands.filter(c=>record(c["change"]));
+    assert.equal(writes.length,1);
+    const change=writes[0]?.["change"];
+    assert(record(change) && record(change["rules"]));
+    assert.equal(change["rules"]["antigravity_preset"],"gemini-helium-low");
+    assert.deepEqual(change["rules"]["targets"],["codex","antigravity"]);
+  },
   async lunaTools(context,url,phone){
     const page=await opened(context,url,phone,["session_tools","session_tiers"]);
     await settings(page,phone);
@@ -3386,7 +3400,7 @@ const cases: Readonly<
     assert.deepEqual(commands.filter(q => q["tag"] === "steer" || q["tag"] === "prompt"), []);
   },
   async steerWait(context, url, phone) {
-    start(["steeringNow"]);
+    start(["steeringNow","settings","quota"]);
     running = "n-first";
     const page = context.pages()[0] ?? await context.newPage();
     await page.goto(url + "?session=n-first");
@@ -3394,7 +3408,7 @@ const cases: Readonly<
     assert.doesNotMatch(await page.locator("body").innerText(), /Steer · taken/);
   },
   async holderTitle(context, url, phone) {
-    start([]);
+    start(["settings","quota"]);
     titles.set("n-second","Build index");
     failedStart = {id:"n-first",start:{tag:"waiting",reason:"Waiting for a free start place. Occupied by n-second"}};
     const page = context.pages()[0] ?? await context.newPage();
