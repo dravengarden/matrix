@@ -289,7 +289,7 @@ unit and remains untouched. Investigate it before retrying.
 
 The newest copy must have a filename timestamp between three hours ago
 and now, inclusive. A future or stale timestamp fails the unit before upload
-and prevents cleanup. Check the clock and local backup schedule. A copy
+and prevents cleanup, except for the room that the next copy needs (see below). Check the clock and local backup schedule. A copy
 dated in the future keeps blocking uploads even after a service restart.
 
 To recover after a clock error, follow these steps in order.

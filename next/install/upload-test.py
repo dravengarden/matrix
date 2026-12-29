@@ -314,11 +314,11 @@ def exercise():
     assert fresh.exists()
     recent.unlink()
 
-    # A fast clock leaves one future copy. Even after 60 subsequent hourly
+    # A fast clock leaves one future copy. Even after 42 subsequent hourly
     # copies, that one would keep winning and displace real backups.
     future = backups / f"ledger-without-witness-{stamp + 30 * 86400000}-.tmpFuture.sqlite"
     shutil.copyfile(old, future)
-    for hour in range(62, 2, -1):
+    for hour in range(44, 2, -1):
         path = backups / f"ledger-without-witness-{stamp - hour * 3600000}-.tmpLater.sqlite"
         shutil.copyfile(old, path)
     os.utime(fresh, (time.time() - 86400,) * 2)
