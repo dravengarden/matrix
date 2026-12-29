@@ -96,19 +96,26 @@ fn desired(
 }
 
 // Check both the receipt and the actual launch map in the same snapshot.
-// Ordinary sessions can change model and have no call pin.
+// Children admitted before model checks have no row. Keep the exact saved
+// options for them even if their rules omit or disagree with the model.
 pub(super) fn launch_options(tx: &Transaction<'_>, s: &str) -> Result<Map<String, Value>> {
     let options = desired(tx, s, false, "service_options")?;
-    let reg = Joined::registration_in(tx, s)?.context("missing session")?;
-    if let Principal::Agent(parent) = &reg.owner
-        && tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=? AND child=?)",
-            (parent, s),
-            |r| r.get::<_, bool>(0),
-        )?
-    {
+    let contract: Option<Option<String>> = tx
+        .query_row(
+            "SELECT preset FROM agent_call_models WHERE session=?",
+            [s],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(admitted) = contract {
+        let reg = Joined::registration_in(tx, s)?.context("missing child")?;
+        let pin = call_presets::read(tx, s, &reg.provider)?;
+        ensure!(
+            admitted.as_deref() == pin.map(|p| p.id),
+            calls::PresetDenied
+        );
         let initial = desired(tx, s, true, "service_options")?;
-        if let Some(pin) = call_presets::read(tx, s, &reg.provider)? {
+        if let Some(pin) = pin {
             for map in [&initial, &options] {
                 ensure!(
                     map.get("model") == Some(&json!(pin.model))

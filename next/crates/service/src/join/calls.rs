@@ -239,6 +239,10 @@ impl Record {
         tx.execute("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?1,?8,?9)",
             (&id,caller,&self.operation,&self.input_digest,&self.purpose,scope,child,&self.text_digest,now))?;
         if create {
+            tx.execute(
+                "INSERT INTO agent_call_models(session,preset) VALUES(?,?)",
+                (child, self.preset.map(|p| p.id)),
+            )?;
             options::launch_options(tx, child)?;
         }
         if let Some(plan) = &self.selected {

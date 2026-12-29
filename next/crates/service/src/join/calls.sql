@@ -25,3 +25,9 @@ CREATE INDEX IF NOT EXISTS agent_call_due ON agent_calls(notice) WHERE notice='o
 CREATE TABLE IF NOT EXISTS agent_call_wait(
  attempt TEXT PRIMARY KEY REFERENCES attempts(attempt_id), since_ms INTEGER NOT NULL
 ) STRICT;
+
+-- Only a new child's creation receipt fixes its launch contract.
+-- A continuation never changes it. Earlier children have no row.
+CREATE TABLE IF NOT EXISTS agent_call_models(
+ session TEXT PRIMARY KEY REFERENCES service_sessions(session), preset TEXT
+) STRICT;

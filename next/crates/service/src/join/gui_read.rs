@@ -520,6 +520,7 @@ fn call_start_refuses_drift_from_the_saved_child_rule() -> Result<()> {
             tx.execute("UPDATE service_sessions SET registration=? WHERE session='n-1'",[serde_json::to_vec(&reg)?])?;
             tx.execute("INSERT INTO agent_calls(call,caller,child,operation,input_digest,purpose,account,prompt,text_digest,created_ms)
              VALUES('c','n-0','n-1','op','hash','review','a','p','text',1)",[])?;
+            tx.execute("INSERT INTO agent_call_models VALUES('n-1',?)",[preset])?;
             tx.execute("INSERT INTO service_session_tools VALUES('n-1',?)",[rule.to_string()])?;
             options::create(tx,"n-1",json!({"model":model,(key):effort}).as_object().unwrap())
         })?;
@@ -541,6 +542,13 @@ fn call_start_refuses_drift_from_the_saved_child_rule() -> Result<()> {
         }
         service.db.write_with(|tx| {
             tx.execute("DELETE FROM service_session_tools WHERE session='n-1'", [])?;
+            Ok(())
+        })?;
+        assert!(start().is_err());
+        // A lost rule and missing options together cannot turn a new
+        // child into an older one or silently select the worker default.
+        service.db.write_with(|tx| {
+            tx.execute("DELETE FROM service_options WHERE session='n-1'", [])?;
             Ok(())
         })?;
         assert!(start().is_err());
