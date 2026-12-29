@@ -128,6 +128,9 @@ export const within = <T>(answer: PromiseLike<T>, ms: number): Promise<T> => {
 };
 const granted = (): boolean =>
   typeof Notification !== "undefined" && Notification.permission === "granted";
+/** Without the permission a browser holds no subscription. A WebKit without a
+ *  push service stops the whole page at the question, so it is not asked. */
+const mayHold = (): boolean => typeof Notification === "undefined" || granted();
 
 /** The notices of this browser. Never replaces the subscription of another
  *  sender. The browser asks for its permission only after an explicit press. */
@@ -286,6 +289,7 @@ export class Subscription {
     localStorage.removeItem(WANTED);
     localStorage.removeItem(ADDRESS);
     if (!("serviceWorker" in navigator)) return;
+    if (endpoint === "" && !mayHold()) return;
     localStorage.setItem(LEAVING, told ? "" : endpoint);
     void this.finishLeaving().catch(() => undefined);
   }
@@ -299,8 +303,8 @@ export class Subscription {
     const told = endpoint === "" ||
       await updateSubscription(this.#call, "remove", { endpoint }, crypto.randomUUID());
     if (told && localStorage.getItem(LEAVING) === endpoint) localStorage.setItem(LEAVING, "");
-    const worker = await navigator.serviceWorker?.getRegistration();
-    const sub = await worker?.pushManager?.getSubscription();
+    const sub = !mayHold() ? null : await within((async () =>
+      (await navigator.serviceWorker?.getRegistration())?.pushManager?.getSubscription())(), this.#browserMs);
     // The browser may answer after another sign-in and a new wish.
     if (localStorage.getItem(LEAVING) === null) return;
     if (sub && !(await sub.unsubscribe())) return;
