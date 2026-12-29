@@ -904,6 +904,19 @@ All four settings default to false. The page discovers each from the project lis
 * `message_pins` records up to 128 completed reply ranges per session.
   The service reads the original text from the transcript for each open.
   Removing a pin leaves the reply in place.
+* `transcript_search` lets a signed-in person search the words of a whole
+  conversation (`/v1/transcript/search`). One request looks at a bounded part
+  and says where the next one goes on.
+* `transcript_follow` sends the open conversation as it grows
+  (`/v1/transcript/follow`), so that the page need not ask after every notice.
+  The page reads as before whenever the stream ends.
+* `pack_reads` packs the answers of the transcript and of the commands for a
+  signed-in person who accepts gzip. It needs `link`. The text of a conversation
+  and text from outside then share one packed stream, so its length says a
+  little about both. Decide that before you set it.
+
+  A release without these three refuses a configuration that names them. Remove
+  them before you go back.
 * `extension_catalog` is empty by default. Each entry pins `plugin_id`,
   `artifact_digest`, `publisher_public_key` (OpenSSH Ed25519) and `file`,
   the absolute path to a local `DesiredPlugin` JSON envelope. Only signed,

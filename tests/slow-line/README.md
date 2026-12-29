@@ -29,3 +29,9 @@ their headers. `report.py` makes a table of two result files.
 
 The numbers depend on the load of the machine. Compare two builds in one run,
 one after the other, and look at the round trips first: they do not depend on it.
+
+`read` and `send` have to be among the cases before `stream`, `stop` and
+`approve`: they open and wake the session that the later cases use.
+`SLOW_CONFIG='{"transcript_follow":true}'` adds settings to the service, and
+`EDGE_RTO_MAX_MS` limits how long the edge waits before it repeats a lost
+segment (Linux 6.15 or later).
