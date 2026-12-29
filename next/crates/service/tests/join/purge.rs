@@ -631,20 +631,17 @@ async fn stopped(ws: &mut Socket) -> Result<Value> {
 async fn told(ws: &mut Socket) -> Result<Value> {
     loop {
         let frame = read_any(ws).await?;
-        if frame["command"]["command"] == "execution" {
-            assert_eq!(
-                frame["command"]["request"]["action"]["kind"],
-                "worktree_cleanup"
-            );
+        if frame["command"]["command"] == "adapter_request" || frame["command"]["command"] == "execution" {
             return Ok(frame["command"].clone());
         }
     }
 }
 async fn respond(ws: &mut Socket, ask: &Value, response: Value) -> Result<()> {
-    let frame = json!({"type":"event","event":{"event":"execution_response","request_id":ask["request_id"],"response":response}});
+    let frame = json!({"type":"event","event":{"event":"adapter_response","request_id":ask["request_id"],"accepted":true,"payload":response}});
     ws.send(Message::Text(frame.to_string().into())).await?;
     Ok(())
 }
+
 async fn copy_of(host: &Process, ws: &mut Socket, s: &str) -> Result<Value> {
     soon(
         host,
@@ -690,7 +687,10 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     let mut ws = online(&host, &key, &enc).await?;
     api(&host, &projects::create("n-a")).await?;
     let id = projects::request(&mut ws, "n-a").await?;
-    reply(&mut ws, id, "/worktrees/n-a", true).await?;
+    let prepared = json!({"type":"event","event":{"event":"adapter_response","request_id":id,"accepted":true,
+        "payload":{"source_path":"/source","path":"/worktrees/n-a","created":true,"revision":"abc",
+        "isolated":true,"checkout_proof":"creation-identity"}}});
+    ws.send(Message::Text(prepared.to_string().into())).await?;
     let start = workers::next(&mut ws, "ensure_session").await?;
     let prompt = workers::ready(&mut ws, &start, "w").await?;
     let id = &prompt["command_id"];
@@ -756,29 +756,14 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     );
     assert!(text.contains(r#""last":5"#), "{text}");
 
-    // Only the checkout of the deleted session is asked for. This one has
-    // work in it: the Machine keeps it, and nothing else is tried.
+    // A linked copy forbids even asking for removal, including after restart.
     let stop = stopped(&mut ws).await?;
     assert_eq!(stop["session_id"], "n-a");
     send(&mut ws, json!({"type":"command_ack","command_id":stop["command_id"],"session_id":"n-a","accepted":true})).await?;
-    let ask = told(&mut ws).await?;
-    assert_eq!(
-        ask["request"]["action"]["operation"],
-        json!({"kind":"inspect","session_id":"n-a"})
-    );
-    let candidate = |s: &str| json!({"session_id":s,"runtime":"fixture","incarnation":"i","root_identity":"r","journaled":true});
-    respond(
-        &mut ws,
-        &ask,
-        json!({"kind":"worktrees","candidates":[candidate("n-a")]}),
-    )
-    .await?;
-    let ask = told(&mut ws).await?;
-    assert_eq!(
-        ask["request"]["action"]["operation"],
-        json!({"kind":"reclaim","candidate":candidate("n-a")})
-    );
-    respond(&mut ws, &ask, json!({"kind":"cleanup_accepted"})).await?;
+    assert!(told(&mut ws).await.is_err());
+    let (status, report) = host.request("/v1/trash/checkouts",None,&person()).await?;
+    assert_eq!(status,200);
+    assert!(report.contains("linked copy"),"{report}");
     host.child.kill().await?;
     host = Process::start(&path).await?;
     born["agent_session_id"] = json!("copy");
@@ -787,13 +772,6 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     // After a restart it is asked again. A stranger's checkout is not removed.
     let stop = stopped(&mut ws).await?;
     send(&mut ws, json!({"type":"command_ack","command_id":stop["command_id"],"session_id":"n-a","accepted":true})).await?;
-    let ask = told(&mut ws).await?;
-    respond(
-        &mut ws,
-        &ask,
-        json!({"kind":"worktrees","candidates":[candidate("n-b")]}),
-    )
-    .await?;
     assert!(told(&mut ws).await.is_err());
     assert_eq!(rows(root.path())?["service_deletions"].len(), 1);
     assert!(read_source(&host).await?.contains("shown in the copy"));
@@ -815,6 +793,29 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     erased(&host, "n-b").await?;
     assert!(!mentions(root.path(), "shown in the copy")?);
     assert!(read_source(&host).await?.starts_with("HTTP/1.1 409"));
+    // Only the original proven workspace is eligible. The other Machine
+    // response carried no identity. A lost reply is checked again on restart.
+    let ask = told(&mut ws).await?;
+    assert_eq!(ask["payload"],json!({"retire":"n-a","project":"/source","checkout":"/worktrees/n-a","proof":"creation-identity"}));
+    host.child.kill().await?;
+    host = Process::start(&path).await?;
+    ws = line(&host, &key, &enc, vec![]).await?;
+    let stop = stopped(&mut ws).await?;
+    assert_eq!(stop["session_id"],"n-a");
+    send(&mut ws,json!({"type":"command_ack","command_id":stop["command_id"],"session_id":"n-a","accepted":true})).await?;
+    let again = told(&mut ws).await?;
+    assert_eq!(again["payload"],ask["payload"]);
+    assert_ne!(again["request_id"],ask["request_id"]);
+    respond(&mut ws,&ask,json!({"retire":"n-a","outcome":"absent"})).await?;
+    if link {
+        respond(&mut ws,&again,json!({"retire":"n-b","outcome":"absent"})).await?;
+        assert!(told(&mut ws).await.is_err());
+        assert_eq!(rows(root.path())?["service_deletions"].len(),2);
+    } else {
+        respond(&mut ws,&again,json!({"retire":"n-a","outcome":"absent"})).await?;
+        wait_for(root.path(),"service_deletions",1).await?;
+        assert!(!naming(root.path(),"n-a")?.contains(&"service_checkout_cleanup".to_owned()));
+    }
     host.stop().await
 }
 
