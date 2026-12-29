@@ -64,6 +64,10 @@ async fn delivery_reload() -> Result<()> {
     assert_eq!(api(&l.host, &end).await?, result);
     workers::next(&mut l.ws, "hibernate_session").await?;
     quiet(&mut l.ws).await?;
+    prove_exit(l).await
+}
+
+async fn prove_exit(mut l: Lab) -> Result<()> {
     send(
         &mut l.ws,
         json!({"type":"snapshot","worker":slept(&l.start,4)}),
@@ -151,4 +155,210 @@ async fn delivery_move_first() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn delivery_close_first() -> Result<()> {
     movement(true).await
+}
+
+async fn recovery_end(l: &mut Lab, id: &str, rev: u64) -> Result<Value> {
+    let row = settled(&l.host, |s| {
+        s["issue"]["input_id"] == format!("worker:end:{id}:{rev}")
+    })
+    .await?;
+    assert_eq!(row["worker"]["attempt_id"], id);
+    assert!(matches!(
+        row["worker"]["state"].as_str(),
+        Some("unknown" | "ending")
+    ));
+    assert_ne!(row["again"], "offered");
+    let operation = if rev == 0 {
+        format!("end-{id}")
+    } else {
+        format!("end-{id}-{rev}")
+    };
+    let q = json!({"tag":"end_worker","session":"n-a","operation":operation,"attempt_id":id});
+    let accepted = api(&l.host, &q).await?;
+    assert_eq!(accepted, api(&l.host, &q).await?);
+    let end = workers::next(&mut l.ws, "hibernate_session").await?;
+    quiet(&mut l.ws).await?;
+    Ok(end)
+}
+
+async fn recover_end(case: &str) -> Result<()> {
+    let mut l = sent().await?;
+    let p = workers::next(&mut l.ws, "prompt").await?;
+    let id = p["command_id"].as_str().unwrap();
+    soon(&l.host, &more("third")).await?;
+    let mut w = worker(&l.start, 4);
+    if case == "exited" {
+        w["state"] = json!("exited");
+        w["exit_detail"] = json!("process exited with code 1");
+    }
+    let missing = matches!(case, "missing" | "exited");
+    l.ws = line(
+        &l.host,
+        &l.key,
+        &l.enc,
+        if case == "missing" { vec![] } else { vec![w] },
+    )
+    .await?;
+    let previous = if missing {
+        let e = recovery_end(&mut l, id, 0).await?;
+        send(&mut l.ws,json!({"type":"command_ack","command_id":e["command_id"],"session_id":"n-a","accepted":false,"reason":"session has no live worker"})).await?;
+        quiet(&mut l.ws).await?;
+        let row = summary(&l.host).await?;
+        assert_ne!(row["again"], "offered", "{row}");
+        assert_eq!(row["issue"]["input_id"], format!("worker:missing:{id}"));
+        assert!(
+            !row["issue"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("End anyway")
+        );
+        assert_eq!(
+            raw(
+                &l.host,
+                service::PATH,
+                &change("resume", "early"),
+                &person()
+            )
+            .await?
+            .0,
+            409
+        );
+        quiet(&mut l.ws).await?;
+        // The same worker can return. Absence never released its slot.
+        l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 4)]).await?;
+        e
+    } else {
+        settled(&l.host, |s| {
+            s["issue"]["input_id"] == format!("worker:delivery:{id}")
+        })
+        .await?;
+        api(&l.host,&json!({"tag":"end_worker","session":"n-a","operation":format!("end-{id}"),"attempt_id":id})).await?;
+        let e = workers::next(&mut l.ws, "hibernate_session").await?;
+        quiet(&mut l.ws).await?;
+        assert!(
+            !summary(&l.host).await?["issue"]["input_id"]
+                .as_str()
+                .unwrap()
+                .starts_with("worker:end:")
+        );
+        if case == "ack_cut" {
+            send(&mut l.ws,json!({"type":"command_ack","command_id":e["command_id"],"session_id":"n-a","accepted":true})).await?;
+            quiet(&mut l.ws).await?;
+            assert_ne!(summary(&l.host).await?["again"], "offered");
+        }
+        if case == "cut" || case == "ack_cut" {
+            l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 4)]).await?;
+        } else {
+            send(&mut l.ws,json!({"type":"command_ack","command_id":e["command_id"],"session_id":"n-a","accepted":false,"reason":"session is busy"})).await?;
+        }
+        e
+    };
+    quiet(&mut l.ws).await?;
+    let retry = recovery_end(&mut l, id, 1).await?;
+    assert_ne!(retry["command_id"], previous["command_id"]);
+    // A delayed refusal for the first End cannot offer a third one.
+    send(
+        &mut l.ws,
+        json!({
+            "type":"command_ack","command_id":previous["command_id"],"session_id":"n-a",
+            "accepted":false,"reason":"session is busy"
+        }),
+    )
+    .await?;
+    quiet(&mut l.ws).await?;
+    let row = summary(&l.host).await?;
+    assert!(
+        !row["issue"]["input_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("worker:end:"),
+        "{row}"
+    );
+    assert_eq!(
+        raw(
+            &l.host,
+            service::PATH,
+            &change("resume", "early2"),
+            &person()
+        )
+        .await?
+        .0,
+        409
+    );
+    quiet(&mut l.ws).await?;
+    prove_exit(l).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn delivery_missing() -> Result<()> {
+    recover_end("missing").await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn delivery_exited_without_event() -> Result<()> {
+    recover_end("exited").await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn delivery_refused_end() -> Result<()> {
+    recover_end("refused").await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn delivery_cut_end() -> Result<()> {
+    recover_end("cut").await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn delivery_pending_on_return() -> Result<()> {
+    before_started(false).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn delivery_current_on_return() -> Result<()> {
+    before_started(true).await
+}
+async fn before_started(current: bool) -> Result<()> {
+    let mut l = sent().await?;
+    let p = workers::next(&mut l.ws, "prompt").await?;
+    let mut w = worker(&l.start, 4);
+    if current {
+        w["state"] = json!("busy");
+        w["current_turn_id"] = p["command_id"].clone();
+    } else {
+        w["pending_prompt_count"] = json!(1);
+    }
+    l.ws = line(&l.host, &l.key, &l.enc, vec![w]).await?;
+    quiet(&mut l.ws).await?;
+    let row = summary(&l.host).await?;
+    assert!(row["issue"].is_null(), "{row}");
+    begins(&mut l.ws, "w", 5, &p).await?;
+    running(&l, "second").await?;
+    l.host.stop().await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn delivery_slow_on_healthy_line() -> Result<()> {
+    let mut l = sent().await?;
+    let p = workers::next(&mut l.ws, "prompt").await?;
+    for _ in 0..32 {
+        l.ws.send(Message::Text(
+            json!({"type":"heartbeat","sent_at_ms":Time.now().day_ms})
+                .to_string()
+                .into(),
+        ))
+        .await?;
+        assert!(frames(&mut l.ws, 1000).await?.is_empty());
+    }
+    let row = summary(&l.host).await?;
+    assert!(row["issue"].is_null(), "{row}");
+    begins(&mut l.ws, "w", 5, &p).await?;
+    running(&l, "second").await?;
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn delivery_ack_then_cut() -> Result<()> {
+    recover_end("ack_cut").await
 }

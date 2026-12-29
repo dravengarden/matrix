@@ -217,8 +217,8 @@ impl Joined {
         if row.trashed_ms.is_none() || !self.erases() {
             row.trash_content = None;
         }
-        // Only report loss after a reconnect without a turn or the prompt
-        // deadline. The worker: prefix keeps this out of call settlement.
+        // Time alone says nothing about delivery. Keep a healthy handoff
+        // quiet, including a worker that reports its queue on reconnect.
         if row.issue.is_none()
             && cursor["phase"] == "uncertain"
             && cursor["current"].is_string()
@@ -229,7 +229,12 @@ impl Joined {
                 .unwrap()
                 .prompts
                 .get(session)
-                .is_some_and(|(sent, _, t)| sent == id && t.elapsed() < super::wait::START_TIMEOUT)
+                .is_some_and(|sent| sent == id)
+            && !self.db.read_with(|tx| {
+                Ok(machine::view(tx, session)?
+                    .as_ref()
+                    .is_some_and(anyway::reporting_work))
+            })?
             && matches!(
                 self.db.attempt(id)?,
                 Some((_, _, Some(a::Outcome::Unknown(_))))
