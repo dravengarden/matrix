@@ -495,7 +495,6 @@ export class Service {
     return page;
   }
 
-  /** Names of sessions, `library`, `beat` for a sign of life, null for the rest. */
   /** Words in a whole conversation, newest first. */
   async search(session: string, text: string, before: number | undefined, signal: AbortSignal): Promise<Hits> {
     const ask = decodeTranscriptSearch({ session, text, ...(before === undefined ? {} : { before }) });
@@ -537,6 +536,7 @@ export class Service {
     }
   }
 
+  /** Names of sessions, `library`, `beat` for a sign of life, null for the rest. */
   async *watch(signal: AbortSignal): AsyncGenerator<string | null> {
     const reply = await this.#call("/v1/watch", post({}, signal, READS + ",beat"));
     if (!reply.ok || reply.body === null) throw new Error(`watch ${String(reply.status)}`);

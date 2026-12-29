@@ -64,6 +64,10 @@ class Far {
       for (const answer of this.#open.splice(0)) answer();
     }
   }
+  /** Lets the page go on until this is so, or for as long as nothing comes. */
+  async until(ready: () => boolean): Promise<void> {
+    for (let i = 0; i < 300 && !ready(); i++) await this.trips(new Promise((resolve) => setTimeout(resolve, 5)));
+  }
   /** Lets what is under way end, so that it does not count for the next. */
   async rest(): Promise<void> {
     await this.trips(new Promise((resolve) => setTimeout(resolve, 20)));
@@ -108,6 +112,7 @@ class Far {
       const next = cursor + page.length;
       return Response.json({ tag: "listing", sessions: page, ...(next < rows.length ? { next: { position: next } } : {}) });
     }
+    if (body["tag"] === "stop") return Response.json({ tag: "accepted", session, operation: body["operation"] });
     if (body["tag"] === "history") return Response.json(this.history(cursor));
     return Response.json({ tag: "error", field: "", rule: "unexpected " + String(body["tag"]), value: "" }, { status: 400 });
   }
@@ -206,17 +211,46 @@ test("an answer that grows and a message that was taken ask nothing", async () =
   far.items = [{ prompt: "p", text: "hello", state: { tag: "running" } }];
   far.grow({ page: far.page(1, 0), record: far.history() });
   await far.trips(line.follow(session, signal));
-  await far.trips(new Promise((resolve) => setTimeout(resolve, 5)));
+  const count = () => messages.filter((message) => record(message["envelope"])).length;
+  await far.until(() => count() >= 10);
   expect(kinds(far)).toEqual([]);
   const seen = messages.flatMap((message) => record(message["envelope"]) ? [message["envelope"]["seq"]] : []);
   expect(seen).toEqual([51, 52, 53, 54, 55, 56, 57, 58, 59, 60]);
   // A line that does not fit is never shown. The page reads instead.
   far.length = 70;
   far.grow({ page: far.page(65, 70) });
-  await far.trips(new Promise((resolve) => setTimeout(resolve, 5)));
+  const all = () => messages.flatMap((message) => record(message["envelope"]) ? [message["envelope"]["seq"]] : []);
+  await far.until(() => all().length >= 20);
   expect(kinds(far)).toContain("transcript");
-  const all = messages.flatMap((message) => record(message["envelope"]) ? [message["envelope"]["seq"]] : []);
-  expect(all).toEqual(Array.from({ length: 20 }, (_, i) => 51 + i));
+  expect(all()).toEqual(Array.from({ length: 20 }, (_, i) => 51 + i));
+  line.close();
+});
+
+test("Stop is one way while the stream shows what came of it", async () => {
+  const far = new Far();
+  far.length = 10;
+  const running = { prompt: "p", text: "hello", state: { tag: "running" } };
+  far.items = [running];
+  const line = new Matrix(new Service(far.call));
+  line.looking = () => session;
+  line.grows = true;
+  await far.trips(line.connect(() => undefined));
+  await far.trips(line.bootstrap(session));
+  await far.rest();
+  const stop = () => far.trips(line.receive({ type: "cancel", session_id: session }));
+  const pressed = stop();
+  far.items = [{ ...running, state: { tag: "delivered", reply: "" } }];
+  far.grow({ page: far.page(1, 0), record: far.history() });
+  expect(await pressed).toBe(1);
+  expect(kinds(far)).toEqual(["commands stop"]);
+  // A stream that says nothing is not believed: the page reads.
+  far.items = [running];
+  far.grow({ page: far.page(1, 0), record: far.history() });
+  await far.rest();
+  const silent = line.receive({ type: "cancel", session_id: session });
+  for (let i = 0; i < 30; i++) await far.trips(new Promise((resolve) => setTimeout(resolve, 20)));
+  await silent;
+  expect(kinds(far)).toContain("commands history");
   line.close();
 });
 
@@ -231,7 +265,7 @@ test("an answer read ahead is a Stop nobody saw until the page takes it", async 
   const known = () => presses.press(session).pause_mark;
   const nothing = known();
   line.earlyConversation(session);
-  await far.trips(new Promise((resolve) => setTimeout(resolve, 5)));
+  await far.until(() => kinds(far).length >= 2);
   expect(kinds(far)).toContain("commands history");
   expect(known()).toBe(nothing);
   await far.trips(line.connect(() => undefined));
@@ -241,7 +275,7 @@ test("an answer read ahead is a Stop nobody saw until the page takes it", async 
   // The stream hands over the state of the messages, and with it the Stop.
   far.mark = "b".repeat(64);
   far.grow({ page: far.page(1, 0), record: far.history() });
-  await far.trips(new Promise((resolve) => setTimeout(resolve, 5)));
+  await far.until(() => known() !== "a".repeat(64));
   expect(known()).toBe("b".repeat(64));
   line.close();
 });

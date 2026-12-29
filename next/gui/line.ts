@@ -1097,10 +1097,13 @@ export class Matrix {
   }
   /** The state that has this message, if the stream has brought it or is about
    *  to: the service sends it when it takes the message. */
-  async #streamed(session: string, operation: string): Promise<T_RecordPage | undefined> {
+  #streamed(session: string, operation: string): Promise<T_RecordPage | undefined> {
+    return this.#brought(session, (record) => record.items.some((item) => item.prompt === operation));
+  }
+  async #brought(session: string, wanted: (record: T_RecordPage) => boolean): Promise<T_RecordPage | undefined> {
     const has = () => {
       const record = this.#growing?.session === session ? this.#known(session).record : undefined;
-      return record?.items.some((item) => item.prompt === operation) ? record : undefined;
+      return record !== undefined && wanted(record) ? record : undefined;
     };
     if (this.#growing?.session !== session || has()) return has();
     await new Promise<void>((resolve) => {
@@ -2675,10 +2678,13 @@ export class Matrix {
   }
 
   async #act(session: string, request: Json): Promise<void> {
+    const before = this.#known(session).record;
     const answer = await this.#service.command(request);
     if (answer.tag === "refused") return this.#error(session, answer.reason);
     if (!acknowledged(answer, "accepted", session, request["operation"]))
       return this.#error(session, "Unconfirmed. Check the conversation first.");
+    // A newer state than at the press came by the stream, and so will the next.
+    if (await this.#brought(session, (record) => record !== before)) return;
     await this.changed(session);
   }
 
