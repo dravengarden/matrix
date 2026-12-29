@@ -285,6 +285,29 @@ async fn awake(root: &Path) -> Result<(Rig, String)> {
 }
 
 impl Rig {
+    // The fake Machine has answered, but only a committed refusal survives a crash.
+    async fn stored_refusals(&mut self, root: &Path, child: &str, expected: usize) -> Result<()> {
+        let db = rusqlite::Connection::open_with_flags(
+            root.join("ledger/ledger.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        for _ in 0..200 {
+            let count: usize = db.query_row(
+                "SELECT count(*) FROM agent_calls c
+                 JOIN service_retired r ON r.session=c.caller AND r.item='command:notice:'||c.call
+                 JOIN agent_call_wait w ON w.attempt=r.effect
+                 WHERE c.child=? AND c.notice='owed'",
+                [child],
+                |row| row.get(0),
+            )?;
+            if count == expected {
+                return Ok(());
+            }
+            self.pump(50).await?;
+        }
+        anyhow::bail!("notice refusal {expected} was not stored for {child}")
+    }
+
     fn gaps(&self) -> Vec<u64> {
         let at = self.refused.iter().map(|(at, _)| *at);
         let pairs = at.clone().zip(at.skip(1));
@@ -310,7 +333,7 @@ async fn a_notice_that_surely_was_not_sent_is_sent_again() -> Result<()> {
     r.refuse = vec![NOT_SENT; 3];
     r.finish(&child, "EndTurn").await?;
     r.until("no first try", |r| r.refused.len() == 1).await?;
-    r.pump(1500).await?;
+    r.stored_refusals(root.path(), &child, 1).await?;
     let why = json!("It could not be sent and is tried again by itself.");
     ensure!(r.reason(&child).await? == why);
     // Nobody waits for the next try, and no person has to release the caller.
@@ -320,6 +343,7 @@ async fn a_notice_that_surely_was_not_sent_is_sent_again() -> Result<()> {
     ensure!(r.refused.len() == 1);
     r.finish("n-a", "EndTurn").await?;
     r.until("no second try", |r| r.refused.len() == 2).await?;
+    r.stored_refusals(root.path(), &child, 2).await?;
     // The pause outlives the service.
     r.host.child.kill().await?;
     r.host = Process::start(&r.cfg).await?;

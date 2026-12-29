@@ -183,10 +183,11 @@ async fn concurrent(s: Joined, caller: Caller, prompt: Value) -> Result<()> {
         }
     });
     let lookup = json!({"tag":"lookup","operation":"two","session":"n-a"});
+    // Keep the three simultaneous execute futures out of every idle scenario stack frame.
     let (first, second, read) = tokio::join!(biased;
-        s.execute(caller.clone(), serde_json::from_value(prompt.clone())?),
-        s.execute(caller.clone(), serde_json::from_value(prompt.clone())?),
-        s.execute(caller, serde_json::from_value(lookup.clone())?));
+        Box::pin(s.execute(caller.clone(), serde_json::from_value(prompt.clone())?)),
+        Box::pin(s.execute(caller.clone(), serde_json::from_value(prompt.clone())?)),
+        Box::pin(s.execute(caller, serde_json::from_value(lookup.clone())?)));
     assert!(matches!(first, Ok(Response::Accepted(_))));
     assert!(
         matches!(&second, Err(e) if e.rule == "still in progress")
