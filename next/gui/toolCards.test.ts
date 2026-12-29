@@ -118,7 +118,7 @@ test("Codex names only the call, the arguments come from its announcement", () =
     toolCallId: "t", kind: "execute", status: "pending", title: "Run MCP tool?",
   } });
   expect(card(announced("t", "matrix_execute", start({ purpose: "task" })), ask).subject)
-    .toBe('matrix · matrix_execute · calls.start\noperation: "op-1"\narguments:\n  purpose: "task"');
+    .toBe('⟦Input from the tool announcement.⟧\nmatrix · matrix_execute · calls.start\noperation: "op-1"\narguments:\n  purpose: "task"');
   // Another call, or the same number in another worker, says nothing about this one.
   const unknown = 'Run MCP tool?\n⟦The arguments of call "t" are not known here.⟧';
   expect(card(announced("u", "matrix_read", { help: "calls" }), ask)).toEqual({ subject: unknown, risk: undefined });
@@ -195,4 +195,59 @@ test("a call that cannot be summed up is shown as it came", () => {
     const title = record(told) ? told["title"] : undefined;
     for (const line of wanted) expect(title).toContain(line);
   }
+});
+
+test("phone and desktop see the entire command, even when only the matching tool update carries it", () => {
+  for (const rawInput of [
+    {command: "echo first\n" + "x".repeat(320) + "\nEND\u200b", cwd: "/tmp"},
+    {CommandLine: "echo first\nEND\u200b", Cwd: "/tmp"},
+    {cmd: ["sh", "-c", "echo END\u200b"], cwd: "/tmp"},
+  ]) {
+    const tool = {toolCallId:"t", kind:"execute",title:"Run command?"};
+    const request = (fields: unknown) => frame(2, {event:"permission_request",request_id:"r",options,tool_call:{...tool,rawInput:fields}});
+    const prior = frame(1, {event:"update",update:{sessionUpdate:"tool_call", status:"in_progress", ...tool,rawInput}});
+    for (const {subject} of [card(request(rawInput)),card(prior,request(undefined))]) {
+      expect(subject).toContain("END⟦U+200B⟧");
+      expect(subject).toContain("/tmp");
+    }
+  }
+});
+
+test("only an open announcement for this worker, session and call can explain a command", () => {
+  const tool = { toolCallId:"x", kind:"execute", title:"Run command?" };
+  const input = { command:"ls -la" };
+  const update = (fields:object) => frame(2,{event:"update",update:{sessionUpdate:"tool_call_update",toolCallId:"x",...fields}});
+  const open = update({...tool, sessionUpdate:"tool_call",rawInput:input});
+  const child = {_cowboy:{subagent:{sessionId:"child"}}};
+  const ask = (fields:object={}) => frame(3,{event:"permission_request",request_id:"r",options,tool_call:{...tool,...fields}});
+  for (const last of [
+    update({status:"completed"}), update({status:"failed"}), update({sessionUpdate:"tool_call"}),
+    update({rawInput:"other"}), update({rawInput:null}), update({rawInput:[]}),
+    frame(2,{event:"turn_ended",stop_reason:"EndTurn"}),
+  ]) {
+    const {subject}=card(open,last,ask());
+    expect(subject).not.toContain("ls -la");
+    expect(subject).toContain("command is not known");
+  }
+  for (const request of [ask(child),ask({rawInput:{cwd:"here"}}),ask({rawInput:"other"})]) {
+    expect(card(open,request).subject).toContain("command is not known");
+    expect(card(open,request).subject).not.toContain("ls -la");
+  }
+  const childOpen = update({...tool,sessionUpdate:"tool_call",...child,rawInput:input});
+  expect(card(childOpen,ask()).subject).not.toContain("ls -la");
+  expect(card(childOpen,ask(child)).subject).toContain("ls -la");
+  const done = frame(2,{event:"update",update:{sessionUpdate:"cowboy_subagent",sessionId:"child",
+    activity:[{kind:"tool",id:"x",status:"completed"}]}});
+  expect(card(childOpen,done,ask(child)).subject).toContain("command is not known");
+  expect(card(open,ask({title:"Allow network access?"})).subject).toBe("Allow network access?");
+  expect(card(open,update({status:"in_progress"}),ask()).subject).toContain("announcement");
+  expect(card(open,update({status:"completed"}),update({rawInput:input}),ask()).subject).not.toContain("ls -la");
+});
+
+test("judge risk before folding a command or adding its working directory", () => {
+  const risk = (command:string) => card(frame(1,{event:"permission_request",request_id:"r",options,
+    tool_call:{title:"Run command?",kind:"execute",rawInput:{command,cwd:"/tmp"}}})).risk;
+  expect(risk("echo " + "x".repeat(90) + " production")).toBe("production");
+  expect(risk("git status")).toBe("read");
+  expect(risk("ls; echo other")).toBe("write");
 });

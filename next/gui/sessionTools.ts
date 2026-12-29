@@ -9,7 +9,11 @@ function presets(provider:unknown){
   if(provider==="codex")return [{id:"astra-6-3-medium",name:"Astra 6.3 · Medium",detail:"GPT-6.3-Astra · Medium reasoning",is_default:true,values:{model:"gpt-6.3-astra",reasoning_effort:"medium"}},
     {id:"astra-6-3-low",name:"Astra 6.3 · Low",detail:"GPT-6.3-Astra · Low reasoning",is_default:false,values:{model:"gpt-6.3-astra",reasoning_effort:"low"}},
     {id:"luna-6-low",name:"Luna 6 · Low",detail:"GPT-6-Luna · Low reasoning",is_default:false,values:{model:"gpt-6-luna",reasoning_effort:"low"}}];
-  if(provider==="antigravity")return ["neon","helium"].map(id=>({id:"gemini-"+id+"-high",name:(id==="neon"?"Gemini 4 Neon":"Gemini Helium")+" · High",detail:"High thinking",is_default:id==="neon",values:{model:id==="neon"?"gemini-4-neon":"gemini-helium",thought_level:"high"}}));
+  if(provider==="antigravity")return ["neon","helium"].flatMap(id=>["High","Low"].map(level=>({
+    id:"gemini-"+id+"-"+level.toLowerCase(),name:(id==="neon"?"Gemini 4 Neon":"Gemini Helium")+" · "+level,
+    detail:level+" thinking",is_default:id==="neon" && level==="Low",
+    values:{model:id==="neon"?"gemini-4-neon":"gemini-helium",thought_level:level.toLowerCase()},
+  })));
   return [];
 }
 
@@ -41,18 +45,23 @@ function view(row:T_SessionPolicy, raw:unknown):Response {
   const memory=record(defaults["memory"])?defaults["memory"]:{};
   const overrideMemory=rule?.memory_tools!==undefined || rule?.memory_recall!==undefined ? {tools:rule.memory_tools,recall:rule.memory_recall} : undefined;
   const target=(agent:unknown)=>({agent,preset:agent==="codex"?rule?.codex_preset:agent==="antigravity"?rule?.antigravity_preset:undefined});
+  // The page saves the entire targets array when even one switch changes.
+  // Compare local choices against "Agent default" on both sides, so an
+  // inherited model is never serialized as a session choice.
+  const available = calls["targets"].filter(record).map(t=>({agent:t["agent"]}));
+  const sessionDefaults = {...defaults,calls:{...calls,targets:available}};
   let catalog=list["catalog"];
   if(raw["session_tiers"]===true && record(catalog) && array(catalog["call_targets"])){
     catalog={...catalog,call_targets:catalog["call_targets"].filter(record).map(t=>({...t,presets:presets(t["agent"])}))};
   }
-  const targets=calls["targets"].filter(record).filter(t=>typeof t["agent"]==="string" &&
-    (rule?.targets===undefined || rule.targets.some(a=>a===t["agent"])) && (rule?.self_calls!==false || t["agent"]!==row.provider)).map(t=>target(t["agent"]));
+  const targets=available.filter(t=>typeof t.agent==="string" &&
+    (rule?.targets===undefined || rule.targets.some(a=>a===t.agent)) && (rule?.self_calls!==false || t.agent!==row.provider)).map(t=>target(t.agent));
   const preferred=rule?.preferred ?? calls["default"];
   const effective={...calls,enabled:calls["enabled"]===true && rule?.enabled!==false,
     default:targets.some(t=>t["agent"]===preferred)?preferred:"auto", targets,
     self_calls:targets.some(t=>t["agent"]===row.provider),
     max_per_turn:Math.min(calls["max_per_turn"],rule?.per_turn??Infinity)};
-  return Response.json({session_id:row.session,agent:row.provider,defaults,defaults_customized:base["customized"],
+  return Response.json({session_id:row.session,agent:row.provider,defaults:sessionDefaults,defaults_customized:base["customized"],
     catalog,effective:{...defaults,memory:{tools:rule?.memory_tools??memory["tools"],recall:rule?.memory_recall??memory["recall"]},calls:effective},override:{schema:1,memory:overrideMemory,...(rule?{calls:{
       enabled:rule.enabled,targets:rule.targets?.map(target),default:rule.preferred,
       self_calls:rule.self_calls,max_per_turn:rule.per_turn}}:{})}});

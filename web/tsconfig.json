@@ -38,6 +38,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "steerQueue.ts", "promptRecovery.ts", "checkedPrompt.ts"],
+  "include": ["src", "steerQueue.ts", "steerDraft.ts", "promptRecovery.ts", "checkedPrompt.ts"],
   "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/**/*.isolated.ts"]
 }

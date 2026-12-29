@@ -316,6 +316,11 @@ function page(id: string): Json {
     items.push({prompt:"later",text:"third",state:{tag:"waiting",reason:{tag:"queued"}}});
     return {tag:"record",summary:{...summary(id),queued:1},items,queue:{prompts:["later"]}};
   }
+  if (offers.has("returnedSteers") && id==="n-first")
+    items.push({prompt:"p",text:"start",state:{tag:"ended",reason:"done"},steers:[
+      {operation:"no",text:"First",state:"not_delivered"},
+      {operation:"maybe",text:"Second",state:"unclear"},
+    ]});
   if (offers.has("withdrawnFixture")) {
     items.push({ prompt:"gone", moved:false, text:"Removed", state:{tag:"kept",reason:"Removed from the queue by a person."} });
     items.push({ prompt:"saved", text:"Recoverable", state:{tag:"kept",reason:"Machine full"} });
@@ -328,7 +333,12 @@ function page(id: string): Json {
     return { tag:"record", summary:{...summary(id),queued:1}, items, queue:{prompts:["q-two"]} };
   }
   if (id === running)
-    items.push({ prompt: "p-running", text: "Work", state: { tag: "running" } });
+    items.push({ prompt: "p-running", text: "Work", state: { tag: "running" },
+      ...(offers.has("steeringNow") ? {steers: [
+        {operation:"apple",state:"taken",text:"old hint"},
+        {operation:"banana",state:"sending",text:"current hint"},
+      ]} : {}),
+    });
   if ((id === running && offers.has("pending")) || (id === "n-second" && offers.has("manualPause"))) {
     items.push({ prompt: "q-one", text: "Queued original", state: { tag: "waiting", reason: { tag: "queued" } } });
     const mark = offers.has("newPause") ? "b" : "a";
@@ -513,6 +523,9 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       unsent.delete(id);
       changed();
       return [200, { tag: "accepted", session: id, operation }];
+    case "steer":
+      if (offers.has("slowSteer")) await pause(3800);
+      return [409,{ tag:"error",field:"target",rule:"not accepted: turn ended",value:"" }];
     case "history":
       if (forkList && copies.has(id)) {
         if (forkRead.has(id)) await forkList.promise;
@@ -720,7 +733,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     }
     const since_ms = reply.req.headers["matrix-coverage"] === "since" ? at - 120000 : undefined;
     const settings: Json = {
-      providers: [{ label, provider: "codex", primary: true, signed_in: true, generation: 1, holds: ["Usage limit"], pending: false, can_login: false, can_logout: false, uncertain: false }],
+      providers: [{ label, provider: "codex", primary: true, signed_in: true, generation: 1, holds: offers.has("admitted") ? [] : ["Usage limit"], pending: false, can_login: false, can_logout: false, uncertain: false }],
       machines: [{ machine, connected: true, since_ms: at, version: "1.2.3", maximum: changing ? 5 : 4, used: changing ? 3 - asleep.size : 1 }],
       capacity: [{ machine, label, maximum: 4, holders: ["n-first"] }],
       usage: [{ label, observed, quota, since_ms, turn: { read_ms: at, total: 125, input: 105, output: 20 } }, { label: "second", turn: { read_ms: at, total: 91, context_size: 500 } }],
@@ -786,7 +799,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
         ...(moved.size > 0 || unsent.size > 0 ? [{ machine: "fixture", provider: "claude-code", scope: "moved" }] : []),
       ],
-      ...(offers.has("session_tools") ? {session_tiers:offers.has("session_tiers"),session_memory:offers.has("session_memory"),session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0,memory_tools:offers.has("session_memory")}]}} : {}),
+      ...(offers.has("session_tools") ? {session_tiers:offers.has("session_tiers"),session_memory:offers.has("session_memory"),session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0,memory_tools:offers.has("session_memory"),
+        ...(offers.has("inheritedTools") ? {settings:{enabled:true,targets:["codex","antigravity"],preferred:"auto",concurrent:1,per_turn:4,codex_preset:"astra-6-3-medium"}} : {})},...(offers.has("geminiTarget")?[{provider:"antigravity",revision:0}]:[])]}} : {}),
       ...(offers.has("session_reload") ? { session_reload: true } : {}),
       ...(offers.has("automatic_updates") ? {automatic_updates:true,session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
@@ -2725,6 +2739,11 @@ const cases: Readonly<
     assert.equal(close["operation"],prompts()[0]?.["operation"]);
     assert.equal(close["session"],"n-second");
     assert.equal(sessions.get("n-second")?.length,0);
+    await until("taken back into the editor",async()=>await originalText(page,phone)==="keep this message",5000);
+    await pause(700);
+    assert.doesNotMatch(await page.locator("body").innerText(),/HOLD UNCONFIRMED|Retry send/i);
+    assert.equal(await page.locator('[data-transcript-session="n-second"]').getByText("keep this message").count(),0);
+    assert.equal(sessions.get("n-second")?.length,0);
   },
   async slowReceipt(context,url,phone) {
     const page=await openWorkSession(context,url,["slowReceipt","spaceShort"]);
@@ -2804,6 +2823,28 @@ const cases: Readonly<
     await card.getByText("Astra 6.3 · Medium",{exact:true}).click();
     await until("preset policy",()=>commands.some(c=>record(c["change"])));
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{targets:["codex"],codex_preset:"astra-6-3-medium"}]);
+  },
+  async inheritedTools(context,url,phone){
+    const page=await opened(context,url,phone,["session_tools","session_tiers","geminiTarget","inheritedTools"]);
+    await settings(page,phone);
+    const card=page.locator("[data-session-tools] [data-call-target=antigravity]").filter({visible:true}).first();
+    await card.locator("input[aria-label^='Allow calls to']").click({timeout:6000});
+    await until("target removed",()=>commands.some(c=>record(c["change"])));
+    assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"])?c["change"]["rules"]:null),[{targets:["codex"]}]);
+  },
+  async heliumTools(context,url,phone){
+    const page=await opened(context,url,phone,["session_tools","session_tiers","geminiTarget"]);
+    await settings(page,phone);
+    const card=page.locator("[data-session-tools] [data-call-target=antigravity]").filter({visible:true}).first();
+    await card.locator("button[aria-expanded]").click({timeout:6000});
+    await card.getByText("Gemini Helium · Low",{exact:true}).click({timeout:4000});
+    await until("helium policy",()=>commands.some(c=>record(c["change"])));
+    const writes=commands.filter(c=>record(c["change"]));
+    assert.equal(writes.length,1);
+    const change=writes[0]?.["change"];
+    assert(record(change) && record(change["rules"]));
+    assert.equal(change["rules"]["antigravity_preset"],"gemini-helium-low");
+    assert.deepEqual(change["rules"]["targets"],["codex","antigravity"]);
   },
   async lunaTools(context,url,phone){
     const page=await opened(context,url,phone,["session_tools","session_tiers"]);
@@ -3367,6 +3408,99 @@ const cases: Readonly<
     assert.deepEqual(commands.filter(q => q["tag"] === "prompt" || q["tag"] === "steer"), []);
     assert.equal(await read(page, phone), text);
     await page.getByText(/Not delivered to the selected turn/i).first().waitFor({ timeout: 3000 });
+  },
+  async newlySteerable(context, url, phone) {
+    start([]);
+    running = "n-first";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, "n-first");
+    await type(page, phone, "for this turn");
+    offers.add("liveTurn");
+    await sendControl(page, phone).click();
+    await page.locator('[data-delivery-picker][aria-busy=false] [data-delivery-command=steer]').waitFor({timeout:5000});
+    assert.deepEqual(commands.filter(q => q["tag"] === "steer" || q["tag"] === "prompt"), []);
+  },
+  async slowSteerPress(context, url, phone) {
+    start(["liveTurn","slowSteer"]);
+    running="n-first";
+    const page=context.pages()[0] ?? await context.newPage();
+    await page.goto(url+"?session=n-first");
+    await destination(page,phone,"n-first");
+    await type(page,phone,"apple");
+    await sendControl(page,phone).click();
+    await page.locator('[data-delivery-picker][aria-busy=false] [data-delivery-command=steer]').click();
+    await until("first Steer",()=>commands.some(q=>q["tag"]==="steer"));
+    await pause(900);
+    const notice = page.getByText(/Sending Steer. Wait for it/).filter({visible:true}).first();
+    await notice.waitFor({timeout:1200});
+    await fresh(page,phone,"banana");
+    const box=await sendControl(page,phone).boundingBox();
+    assert(box);
+    if(phone) await page.touchscreen.tap(box.x+box.width/2,box.y+box.height/2);
+    else await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+    // Phone can already open the picker. Desktop serializes editor commits.
+    await notice.or(page.locator('[data-delivery-picker] [data-delivery-command=steer]')).first().waitFor({timeout:1200});
+    assert.equal(await originalText(page,phone),"banana");
+    assert.deepEqual(commands.filter(q=>q["tag"]==="steer" || q["tag"]==="prompt").map(q=>q["text"]),["apple"]);
+  },
+  async steerWait(context, url, phone) {
+    start(["steeringNow","settings","quota","admitted"]);
+    running = "n-first";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(/Wait for this Steer/).filter({visible:true}).first().waitFor({timeout:10000});
+    assert.doesNotMatch(await page.locator("body").innerText(), /Steer · taken/);
+  },
+  async holderTitle(context, url, phone) {
+    start(["settings","quota","admitted"]);
+    titles.set("n-second","Build index");
+    failedStart = {id:"n-first",start:{tag:"waiting",reason:"Waiting for a free start place. Occupied by n-second"}};
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(/Occupied by Build index/).filter({visible:true}).first().waitFor({timeout:10000});
+  },
+  async returnedSteers(context, url, phone) {
+    start(["drafts","returnedSteers"]);
+    drafted.set("n-first",new Map([["recovery-no","First"],["recovery-maybe","Second"]]));
+    const page=context.pages()[0] ?? await context.newPage();
+    await page.goto(url+"?session=n-first");
+    await destination(page,phone,"n-first");
+    const openDrafts=page.getByRole("button",{name:phone ? /^Expand drafts/ : "Drafts · saved prompts"}).first();
+    if (!phone || await openDrafts.isVisible()) await openDrafts.click({timeout:5000});
+    if (phone) {
+      await page.getByText(/original Steer was not delivered/i).filter({visible:true}).first().waitFor({timeout:5000});
+      assert.equal(await page.getByText(/This may already be running/i).filter({visible:true}).count(),1);
+    } else {
+      // The original desktop only draws badges on queued rows or held widgets.
+      for (const key of ["no","maybe"])
+        await page.locator('[data-desktop-item="recovery-'+key+'"]').waitFor({timeout:5000});
+      assert.doesNotMatch(await page.locator("body").innerText(), /This may already be running/i);
+      const drafts = await page.evaluate(async()=>{
+        const {messages}=await (await fetch("/api/sessions/n-first/bootstrap")).json();
+        return messages.find((m:Json)=>m["type"]==="sync_patch").value.drafts;
+      });
+      assert.deepEqual(drafts.map((d:Json)=>d["refusedSteer"]), ["no",undefined]);
+    }
+    assert.deepEqual(commands.filter(q=>q["tag"]==="prompt" || q["tag"]==="steer"),[]);
+  },
+  async attachmentSteer(context, url, phone) {
+    start(["liveTurn", "uploads"]);
+    const id = "n-first";
+    running = id;
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=" + id);
+    await destination(page, phone, id);
+    await type(page, phone, "keep my attachment");
+    await addFile(page);
+    const before = await originalText(page, phone);
+    await sendControl(page, phone).click();
+    await page.locator('[data-delivery-picker][aria-busy=false] [data-delivery-command=steer]').click();
+    await page.getByText(/Steer accepts text only/i).first().waitFor({timeout:5000});
+    assert.equal(await originalText(page, phone), before);
+    assert(await page.getByRole("button", {name:"remove sample.txt"}).first().isVisible());
+    assert.deepEqual(commands.filter(q => q["tag"] === "steer" || q["tag"] === "prompt"), []);
+    assert.doesNotMatch(await page.locator("body").innerText(), /already be running|HOLD UNCONFIRMED/i);
   },
   async staleSteer(context, url, phone) {
     start(["liveTurn"]);
