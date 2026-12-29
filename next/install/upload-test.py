@@ -23,6 +23,7 @@ metadata = {}
 requests = []
 selected = "hourly/archive/ledger-without-witness-20-" + "a" * 64 + ".sqlite.age"
 mode = "offline"
+newest_name = "none"
 access = secrets.token_hex(12)
 
 
@@ -56,6 +57,8 @@ class Bucket(BaseHTTPRequestHandler):
         if self.path.startswith("/fixture/daily/"):
             if mode == "daily-down":
                 return self.reply(503)
+        elif mode == "surplus-down" and newest_name not in self.path:
+            return self.reply(503)
         metadata[self.path] = self.headers["x-amz-meta-sha256"]
         assert metadata[self.path] == hashlib.sha256(body).hexdigest()
         objects[self.path] = body[:len(body) // 2] if mode == "half" else body
@@ -140,7 +143,7 @@ def setup():
 
 
 def exercise():
-    global mode
+    global mode, newest_name
     identities = setup()
     config = private / "upload.json"
     valid = json.loads(config.read_text())
@@ -166,6 +169,7 @@ def exercise():
     actual = sorted(backups.glob("ledger-without-witness-*.sqlite"))
     newest = actual[-1]
     stamp = int(newest.name.split("-")[3])
+    newest_name = f"-{stamp}-"
     original = newest.read_bytes()
     # Use a different SQLite image for earlier copies to prove newest selection.
     old = scratch / "old"
@@ -190,7 +194,7 @@ def exercise():
     assert len(requests) == 24 and not objects, requests
     print("24 missed uploads retained every copy", flush=True)
 
-    damaged = backups / f"ledger-without-witness-{stamp + 1}-.tmpBroken.sqlite"
+    damaged = backups / f"ledger-without-witness-{stamp + 1}-.tmpBrokenP00000000000000999999.sqlite"
     damaged.write_bytes(b"truncated")
     mode = "ok"
     failed()
@@ -236,9 +240,23 @@ def exercise():
     first = objects[daily]
     name = next(path for verb, path in reversed(requests) if verb == "put" and path != daily)
     assert first == objects[name]
+    # Some copies are over and none of them ever reached the store.
+    backlog = len(copies + actual) - 1
+    everything = set(backups.iterdir())
+    mode = "surplus-down"
+    failed()
+    run("journalctl", "--sync")
+    said = run("journalctl", "-u", unit, "-n", "12")
+    assert f"{backlog} local copies are not in remote storage" in said, said
     mode = "ok"
     run("systemctl", "start", unit)
-    assert requests[-1] == ("get", daily) and objects[daily] == first
+    for gone in everything - set(backups.iterdir()) - {stale}:
+        verified = f"/fixture/hourly/ledger-without-witness-{gone.name.split('-')[3]}-"
+        assert any(p.startswith(verified) for p in objects), gone
+
+    def newest_requests():
+        return [row for row in requests if newest_name in row[1] or row[1] == daily]
+    assert newest_requests()[-1] == ("get", daily) and objects[daily] == first
     assert requests.count(("put", daily)) == 2
     del objects[daily], metadata[daily]
     run("systemctl", "start", unit)
@@ -250,7 +268,7 @@ def exercise():
     digest = hashlib.sha256(objects[name]).hexdigest()
     assert all(path.startswith("/fixture/hourly/") or path == daily for _, path in requests)
     assert name == f"/fixture/hourly/ledger-without-witness-{stamp}-{digest}.sqlite.age"
-    assert set(backups.iterdir()) == set((copies + actual)[-48:] + [fresh, unrelated])
+    assert set(backups.iterdir()) == set((copies + actual)[-48:] + [fresh, unrelated, backups / "room"])
     config.write_text(json.dumps({**valid, "prefix": "hourly/archive/"}))
     listing = run("systemd-run", "--pipe", "--wait", "--quiet", "--collect",
                   "-p", "User=matrix-next", "-p", f"Environment=CURL_CA_BUNDLE={scratch}/cert",
@@ -270,7 +288,7 @@ def exercise():
     print("48 retained, both recipients restored the exact blocked SQLite image", flush=True)
 
     # A failure before UTC midnight leaves the source pending on the next day.
-    assert not list(pending.iterdir())
+    assert not [p for p in pending.iterdir() if not p.name.startswith("remote-")]
     previous = next(p for p in copies if p.name.startswith(f"ledger-without-witness-{stamp - 86400000}-"))
     yesterday = time.strftime("%Y-%m-%d", time.gmtime(stamp // 1000 - 86400))
     marker = pending / previous.name
@@ -296,22 +314,64 @@ def exercise():
     assert fresh.exists()
     recent.unlink()
 
-    # A fast clock leaves one future copy. Even after 60 subsequent hourly
-    # copies, that one would keep winning and displace real backups.
-    future = backups / f"ledger-without-witness-{stamp + 30 * 86400000}-.tmpFuture.sqlite"
+    # A future numbered copy still stops transfer and cleanup.
+    future = backups / f"ledger-without-witness-{stamp + 30 * 86400000}-.tmpFutureP{1:020}.sqlite"
     shutil.copyfile(old, future)
-    for hour in range(62, 2, -1):
-        path = backups / f"ledger-without-witness-{stamp - hour * 3600000}-.tmpLater.sqlite"
-        shutil.copyfile(old, path)
-    os.utime(fresh, (time.time() - 86400,) * 2)
-    for problem in ("future", "stale"):
-        before = len(requests)
-        for _ in range(3):
-            failed()
-            assert len(requests) == before, problem
-        print(problem, "timestamp: three failures without requests or cleanup", flush=True)
-        if problem == "future":
-            future.unlink()
+    before = len(requests)
+    for _ in range(3):
+        failed()
+        assert len(requests) == before
+    future.unlink()
+    for path in backups.glob("ledger-without-witness-*.sqlite"):
+        path.unlink()
+
+    # One unverified legacy name alongside 42 numbered publications.
+    legacy = backups / f"ledger-without-witness-{stamp - 50 * 3600000}-.tmpLegacy.sqlite"
+    shutil.copyfile(old, legacy)
+    mode = "offline"
+    for number in range(1, 43):
+        made = stamp - (45 - number) * 3600000
+        shutil.copyfile(old, backups / f"ledger-without-witness-{made}-.tmpLater1P{number:020}.sqlite")
+
+    # The store stays away and the copies take the room of the next one. The
+    # newest is already stale. The uploader still tries the store.
+    piled = sorted(backups.glob("ledger-without-witness-*.tmpLater1P*.sqlite"))
+    size = old.stat().st_size
+    needed = shutil.disk_usage(backups).free + 5 * size
+    (backups / "room").write_text(str(needed))
+    assert subprocess.call(["systemctl", "start", unit], stderr=subprocess.DEVNULL) != 0
+    left = set(backups.glob("ledger-without-witness-*.sqlite"))
+    left.remove(legacy)
+    assert shutil.disk_usage(backups).free >= needed and set(piled[-2:]) <= left < set(piled)
+    assert left == set(piled[-len(left):])
+    run("journalctl", "--sync")
+    said = run("journalctl", "-u", unit, "-n", "40")
+    assert "local copies were given up before they were sent" in said, said
+    assert f"Removed {piled[0].name}" in said or f"Given up {piled[0].name}" in said, said
+    # There is never enough: the two newest stay, and the unit says why.
+    (backups / "room").write_text(str(1 << 50))
+    assert subprocess.call(["systemctl", "start", unit], stderr=subprocess.DEVNULL) != 0
+    assert set(backups.glob("ledger-without-witness-*.sqlite")) == set(piled[-2:] + [legacy])
+    run("journalctl", "--sync")
+    assert "no room for the next local copy" in run("journalctl", "-u", unit, "-n", "12")
+    # The store recovers before a fresh copy exists. The unit stays red
+    # but all three retained images have their own verified hourly PUT.
+    (backups / "room").write_text(str(needed))
+    mode = "ok"
+    before = len(requests)
+    failed()
+    sent = [key.split("-")[3] for verb, key in requests[before:]
+            if verb == "put" and "/hourly/" in key]
+    assert sent == [p.name.split("-")[3] for p in (piled[-1], piled[-2], legacy)], sent
+    run("journalctl", "--sync")
+    assert "over three hours old" in run("journalctl", "-u", unit, "-n", "12")
+    print("stale recovery uploaded every survivor newest first, legacy last", flush=True)
+    # The next copy of the service goes out by itself.
+    renewed = backups / f"ledger-without-witness-{time.time_ns() // 1000000}-.tmpNext01P00000000000000000043.sqlite"
+    shutil.copyfile(old, renewed)
+    run("systemctl", "start", unit)
+    assert any(f"-{renewed.name.split('-')[3]}-" in path for path in objects)
+    print("outage: old copies gave up their room, two stayed, the next one was sent", flush=True)
 
 
 if __name__ == "__main__":

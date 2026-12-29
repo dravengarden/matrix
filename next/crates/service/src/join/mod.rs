@@ -179,6 +179,7 @@ pub struct Joined {
     pub(crate) notices: tokio::sync::broadcast::Sender<String>,
     dispatch: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
+    full: Arc<dyn Fn() -> bool + Send + Sync>,
     erased: purge::Fresh,
     observed: purge::Observed,
     pub(crate) execution: Option<Arc<crate::execution::Network>>,
@@ -300,6 +301,7 @@ impl Joined {
             dispatch: Arc::default(),
             recovered: None,
             active: Arc::default(),
+            full: Arc::new(|| false),
             erased: Default::default(),
             observed: Default::default(),
             execution: None,
@@ -1023,6 +1025,15 @@ impl Joined {
     }
 }
 
+impl Joined {
+    /// Whether new texts and files are refused for lack of space. Everything
+    /// that ends, answers or takes back work stays possible.
+    pub fn with_storage(mut self, full: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.full = Arc::new(full);
+        self
+    }
+}
+
 impl Backend for Joined {
     fn hold_mark(&self, request: &Request) -> Option<String> {
         let (session, op) = match request {
@@ -1102,6 +1113,16 @@ impl Backend for Joined {
         let outcome = async {
             if let Some(receipt) = self.prior(&owner, &request)? {
                 return Ok(receipt);
+            }
+            // No receipt, and no other copy under way: this refusal is final.
+            // A blocked ledger cannot say that, so it answers for itself.
+            if matches!(
+                request,
+                Request::Prompt(_) | Request::Create(_) | Request::Fork(_) | Request::Steer(_)
+            ) && (self.full)()
+                && !self.db.needs_review()
+            {
+                bail!(shelved::FULL);
             }
             let service = self
                 .select_account(&request)

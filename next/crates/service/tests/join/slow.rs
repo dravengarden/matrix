@@ -161,6 +161,28 @@ async fn state(host: &Process) -> Result<String> {
     Ok(page["items"][0]["state"]["tag"].as_str().unwrap().into())
 }
 
+/// Sockets that never send a request, more than there are places.
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn silent_sockets_keep_nobody_out() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = prepare(root.path())?;
+    limits(&cfg, 15_000, 1)?;
+    let host = Process::start(&cfg).await?;
+    let mut silent = Vec::new();
+    for _ in 0..600 {
+        silent.push(TcpStream::connect(host.addr).await?);
+    }
+    assert_eq!(host.health().await?["blocked"], false);
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    let create = json!({"tag":"create","session":"n-a","operation":"one","provider":"codex"});
+    ask(&host, &create).await?;
+    workers::next(&mut ws, "ensure_session").await?;
+    drop(silent);
+    host.stop().await
+}
+
 /// More of the longest plain prompts than the kernel takes at once.
 #[tokio::test]
 #[ignore = "staged session Pack"]

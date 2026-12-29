@@ -289,6 +289,48 @@ fn missing_witness_blocks_unclaimed_work() {
     assert!(db.claim("s", "a", Some("i"), &reference("e")).is_err());
 }
 
+thread_local! {
+    pub static ROOM: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[test]
+fn a_full_disk_refuses_the_change_and_blocks_nothing() {
+    let (_dir, path, db) = fixture();
+    let stamp = fs::read(witness(&path)).unwrap();
+    ROOM.set(Some((64 << 20) - 1));
+    let refused = db.accept("a", "i", &input()).unwrap_err();
+    assert_eq!(refused.to_string(), "storage full");
+    assert!(!db.needs_review());
+    assert_eq!(fs::read(witness(&path)).unwrap(), stamp);
+    assert!(db.item("a", "i").unwrap().is_none());
+    ROOM.set(None);
+    db.accept("a", "i", &input()).unwrap();
+}
+
+#[test]
+fn a_witness_that_cannot_be_written_blocks_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, path, db) = fixture();
+    let aside = dir.path().join("aside");
+    fs::create_dir(&aside).unwrap();
+    drop(db);
+    let stamp = aside.join("stamp");
+    for name in ["stamp", "stamp.lock"] {
+        fs::rename(dir.path().join(name), aside.join(name)).unwrap();
+    }
+    let db = Journal::open(&path, &stamp).unwrap();
+    let mode = |bits| fs::set_permissions(&aside, fs::Permissions::from_mode(bits)).unwrap();
+    // Nobody but root can make the new file now. No descriptor left looks the same.
+    mode(0o500);
+    if fs::write(aside.join("probe"), "").is_ok() {
+        return;
+    }
+    assert!(db.accept("a", "i", &input()).is_err());
+    assert!(!db.needs_review());
+    mode(0o700);
+    db.accept("a", "i", &input()).unwrap();
+}
+
 pub fn cut(point: &str) {
     if std::env::var("TEST_CUT").as_deref() == Ok(point) {
         std::process::exit(91);

@@ -19,6 +19,12 @@ BACKUPS = Path("/var/lib/matrix-next/backups")
 FINAL = re.compile(r"ledger-without-witness-([0-9]+)-\.tmp[A-Za-z0-9]+\.sqlite")
 TEMP = re.compile(r"\.tmp[A-Za-z0-9]*")
 KEEP = 48
+RECENT = 12
+ABANDONED = 7200 * 1_000_000_000
+SPACE = 2 << 30
+# Sampled headroom for running turns. Other writers can race the check.
+RESERVE = 1 << 30
+CHUNK = 1 << 20
 
 
 def inventory():
@@ -36,10 +42,144 @@ def inventory():
                 copies.append((int(match[1]), path, info))
             else:
                 partial.append((path, info))
-    if not copies:
-        raise RuntimeError("no completed ledger backup")
     copies.sort(key=lambda row: (row[0], row[2].st_mtime_ns, row[1]), reverse=True)
-    return copies, partial
+    return publication_order(copies), partial
+
+
+def surplus(copies):
+    """Newest first: a dozen recent copies, before them the last one of each hour.
+
+    Restarts and updates ask for many copies in one hour. They must not push out
+    the days before. A large ledger keeps fewer copies, but never under three.
+    What is over goes only after this very copy is in remote storage."""
+    kept, size, hours, rest = 0, 0, set(), []
+    for copy in copies:
+        hour = copy[0] // 3_600_000
+        wanted = kept < RECENT or hour not in hours
+        fits = kept < KEEP and size + copy[2].st_size <= SPACE
+        if kept < 3 or wanted and fits:
+            kept, size = kept + 1, size + copy[2].st_size
+            hours.add(hour)
+        else:
+            rest.append(copy)
+    return rest
+
+
+def valid(path):
+    """False is reserved for corruption reported by SQLite itself."""
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+            if db.execute("SELECT blocked FROM home WHERE singleton=1").fetchone() != (1,):
+                raise RuntimeError("missing restore block")
+            if db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+                # A diagnostic string can also report a failed page read.
+                raise RuntimeError("inconclusive SQLite check")
+            return True
+    except sqlite3.DatabaseError as error:
+        code = getattr(error, "sqlite_errorcode", None)
+        if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            return False
+        raise
+
+
+PUBLICATION = re.compile(r"P([0-9]{20})\.sqlite$")
+
+
+def publication_order(copies):
+    """Require independent agreement before giving up any unsent file."""
+    ordered, legacy = [], []
+    for row in copies:
+        match = PUBLICATION.search(row[1].name)
+        if match:
+            ordered.append((int(match[1]), row))
+        else:
+            legacy.append(row)
+    ordered.sort(key=lambda item: item[0], reverse=True)
+    if ordered:
+        check_timestamp(max(row[0] for _, row in ordered))
+    for (number, newer), (previous, older) in zip(ordered, ordered[1:]):
+        if number == previous:
+            raise RuntimeError("duplicate backup publication number")
+        if newer[0] == older[0]:
+            raise RuntimeError("equal backup timestamps")
+        if newer[0] < older[0]:
+            raise RuntimeError("backup clock went back")
+    # A legacy clock cannot outrank a publication number. Within the
+    # legacy set timestamps are only a best-effort upload order.
+    return [row for _, row in ordered] + legacy
+
+
+def intact(row):
+    _, path, info = row
+    try:
+        good = valid(path)
+        if not unchanged(info, path.lstat()):
+            raise RuntimeError("changed during inspection")
+        return good
+    except (OSError, sqlite3.Error, RuntimeError) as error:
+        raise RuntimeError(f"cannot inspect {path.name} ({error})") from error
+
+
+def make_room():
+    """While the store does not answer, unsent copies pile up. Before they take the
+    room of the next copy the oldest go, never the two newest good ones.
+
+    Runs before the transfer: one that hangs until the unit is ended comes after it."""
+    copies, partial = inventory()
+    try:
+        needed = int((BACKUPS / "room").read_text())
+    except (FileNotFoundError, ValueError):  # An older service, or one that is writing it.
+        needed = 0
+
+    def short():
+        return shutil.disk_usage(BACKUPS).free < needed
+
+    def many():
+        return len(copies) > 2 * KEEP or sum(row[2].st_size for row in copies) > 2 * SPACE
+
+    if short():
+        for path, info in partial:
+            if info.st_mtime_ns < time.time_ns() - ABANDONED:
+                remove(path, info)
+    if not short() and not many():
+        return []
+    good = []
+    for row in copies:
+        if intact(row):
+            good.append(row)
+            if len(good) == 2:
+                break
+    state = Path(os.environ["STATE_DIRECTORY"])
+
+    def sent(row):
+        return proven(row[1], row[2]) and not (state / row[1].name).exists()
+
+    given_up = 0
+    for row in sorted((r for r in reversed(copies) if good and r not in good),
+                      key=lambda r: not sent(r)):
+        if not short() and not many():
+            break
+        _, path, info = row
+        verified = sent(row)
+        if not verified and not PUBLICATION.search(path.name):
+            continue
+        # An unreadable file is never a disposal candidate, even if older.
+        intact(row)
+        if verified:
+            print("Removed", path.name, "- it is in remote storage")
+        else:
+            print("Given up", path.name, "- it never fully reached remote storage", flush=True)
+            given_up += 1
+        remove(path, info)
+        copies.remove(row)
+        proof(path).unlink(missing_ok=True)
+        (state / path.name).unlink(missing_ok=True)
+    problems = [f"{given_up} local copies were given up before they were sent"] if given_up else []
+    if many():
+        problems.append("too many local copies remain")
+    if short():
+        problems.append("no room for the next local copy")
+    return problems
 
 
 def settings():
@@ -151,30 +291,43 @@ def unchanged(before, after):
 
 
 def check_timestamp(stamp):
-    # The writer names copies in Unix milliseconds. Never skip a bad newest
-    # timestamp and let an older upload authorize cleanup.
-    age_ms = time.time_ns() // 1_000_000 - stamp
-    if age_ms < 0:
+    # Never create a future key that would mask later backups on restore.
+    if stamp > time.time_ns() // 1_000_000:
         raise RuntimeError("newest ledger backup is dated in the future")
-    if age_ms > 3 * 60 * 60 * 1000:
-        raise RuntimeError("newest ledger backup is over three hours old")
 
 
 def utc_day(stamp):
     return time.strftime("%Y-%m-%d", time.gmtime(stamp // 1000))
 
 
-def upload(stamp, path, info, *, newest):
+def proof(path):
+    return Path(os.environ["STATE_DIRECTORY"]) / ("remote-" + path.name)
+
+
+def proven(path, info):
+    """This file passed its own read-back. Another one with its name did not."""
+    try:
+        return proof(path).read_text() == identity(info)
+    except FileNotFoundError:
+        return False
+
+
+def identity(info):
+    return f"{info.st_ino} {info.st_size} {info.st_mtime_ns}"
+
+
+def upload(stamp, path, info, *, newest, extra=False):
     recipients, bucket, prefix, daily, region, auth = settings()
     cache = os.environ["CACHE_DIRECTORY"]
-    # Leave headroom for the ledger even when staging on the same filesystem.
-    if shutil.disk_usage(cache).free < info.st_size + info.st_size // 100 + (16 << 20):
-        raise RuntimeError("insufficient space for encrypted backup")
+
+    def space(size):
+        if shutil.disk_usage(cache).free < size + RESERVE:
+            raise RuntimeError("insufficient space for encrypted backup")
+
+    space(info.st_size + info.st_size // 100 + (16 << 20))
     # A damaged newest copy must never authorize removal of older good ones.
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
-        if (db.execute("SELECT blocked FROM home WHERE singleton=1").fetchone() != (1,)
-                or db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",)):
-            raise RuntimeError("invalid ledger copy")
+    if not valid(path):
+        raise RuntimeError("invalid ledger copy")
     with tempfile.TemporaryFile(dir=cache) as cipher:
         args = ["age", "--encrypt"]
         for recipient in recipients:
@@ -182,8 +335,18 @@ def upload(stamp, path, info, *, newest):
         with path.open("rb") as source:
             if not unchanged(info, os.fstat(source.fileno())):
                 raise RuntimeError("backup changed before encryption")
-            result = subprocess.run(args, stdin=source, stdout=cipher, stderr=subprocess.DEVNULL)
-        if result.returncode:
+            with subprocess.Popen(args, stdin=source, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL) as age:
+                try:
+                    # Others write as well, so ask again before every piece.
+                    while piece := age.stdout.read(CHUNK):
+                        space(2 * CHUNK)
+                        cipher.write(piece)
+                        cipher.flush()
+                except BaseException:
+                    age.kill()
+                    raise
+        if age.returncode:
             raise RuntimeError("backup encryption failed")
         os.fsync(cipher.fileno())
         cipher.seek(0)
@@ -191,9 +354,13 @@ def upload(stamp, path, info, *, newest):
         name = f"{prefix}ledger-without-witness-{stamp}-{digest}.sqlite.age"
         day = utc_day(stamp)
         daily_name = f"{daily}ledger-without-witness-{day}.sqlite.age"
-        if stamp == newest:
+        if stamp == newest or extra:
             transfer(cipher, f"{bucket}/{name}", region, auth, digest, newest)
             print("Verified", name)
+            proof(path).write_text(identity(info))
+        if extra:
+            return
+        if stamp == newest:
             # Remember only the source filename. A failed daily transfer must
             # survive a restart even when the next backup is on a new UTC day.
             marker = Path(os.environ["STATE_DIRECTORY"]) / path.name
@@ -211,6 +378,8 @@ def finish_pending(copies, newest):
         match = FINAL.fullmatch(marker.name)
         if not match:
             continue
+        if int(match[1]) > time.time_ns() // 1_000_000:
+            continue  # Keep a future legacy marker with its source.
         day = utc_day(int(match[1]))
         if day not in verified:
             if marker.name not in sources:
@@ -221,24 +390,66 @@ def finish_pending(copies, newest):
 
 
 def main():
+    problems = make_room()
+    try:
+        send()
+    except RuntimeError as error:
+        problems.append(str(error))
+    if problems:
+        raise RuntimeError("; ".join(problems))
+
+
+def send():
     copies, partial = inventory()
+    if not copies:
+        raise RuntimeError("no completed ledger backup")
+    now = time.time_ns() // 1_000_000
+    # A future legacy name stays local without obstructing other copies.
+    eligible = [row for row in copies if row[0] <= now]
+    if len(eligible) != len(copies):
+        print("Kept future-dated legacy backups for clock review", flush=True)
+        if not eligible:
+            raise RuntimeError("all ledger backups are dated in the future")
+    copies = eligible
     stamp, latest, info = copies[0]
-    check_timestamp(stamp)
+    stale = "newest ledger backup is over three hours old"
+    if now - stamp > 3 * 60 * 60 * 1000:
+        print(stale, flush=True)
     upload(stamp, latest, info, newest=stamp)
     finish_pending(copies, stamp)
     check_timestamp(stamp)
     if not unchanged(info, latest.lstat()):
         raise RuntimeError("backup changed during upload")
-    cutoff = min(stamp * 1_000_000, time.time_ns() - 7200 * 1_000_000_000)
-    obsolete = [(p, s) for t, p, s in copies[KEEP:] if t < stamp]
-    obsolete.extend((p, s) for p, s in partial if s.st_mtime_ns < cutoff)
-    for path, old in obsolete:
+    cutoff = min(stamp * 1_000_000, time.time_ns() - ABANDONED)
+    kept = 0
+    retire = {path for _, path, _ in surplus(copies)}
+    for old, path, info in copies[1:]:
         try:
-            current = path.lstat()
-            if unchanged(old, current):
-                path.unlink()
-        except FileNotFoundError:
-            pass
+            if not proven(path, info):
+                upload(old, path, info, newest=stamp, extra=True)
+        except (RuntimeError, OSError, sqlite3.Error) as error:
+            reason = error if isinstance(error, RuntimeError) else type(error).__name__
+            print("Kept", path.name, "-", reason)
+            kept += 1
+            continue
+        if path in retire:
+            remove(path, info)
+            proof(path).unlink(missing_ok=True)
+    if kept:
+        raise RuntimeError(f"{kept} local copies are not in remote storage and were kept")
+    for path, info in partial:
+        if info.st_mtime_ns < cutoff:
+            remove(path, info)
+    if time.time_ns() // 1_000_000 - stamp > 3 * 60 * 60 * 1000:
+        raise RuntimeError(stale)
+
+
+def remove(path, old):
+    try:
+        if unchanged(old, path.lstat()):
+            path.unlink()
+    except FileNotFoundError:
+        pass
 
 
 if __name__ == "__main__":

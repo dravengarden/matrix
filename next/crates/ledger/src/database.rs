@@ -8,6 +8,18 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+/// SQLite still has to grow the file after the witness names both sides.
+const FLOOR: u64 = 64 << 20;
+
+fn room(at: &File) -> Result<u64> {
+    #[cfg(test)]
+    if let Some(bytes) = crate::tests::ROOM.get() {
+        return Ok(bytes);
+    }
+    let disk = rustix::fs::fstatvfs(at)?;
+    Ok(disk.f_bavail.saturating_mul(disk.f_frsize))
+}
+
 pub(crate) struct Database {
     pub(crate) db: Connection,
     pub(crate) access: crate::attached::Access,
@@ -75,10 +87,19 @@ impl Witness {
     }
 
     fn publish(&self, bytes: &[u8]) -> Result<()> {
+        self.replace(self.stage(bytes)?)
+    }
+
+    // Everything that needs space or a new descriptor. The witness is as before.
+    fn stage(&self, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
         let mut f = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
         f.write_all(bytes)?;
         f.as_file().sync_all()?;
-        f.persist(&self.path)?;
+        Ok(f)
+    }
+
+    fn replace(&self, staged: tempfile::NamedTempFile) -> Result<()> {
+        staged.persist(&self.path)?;
         self.parent.sync_all()?;
         Ok(())
     }
@@ -145,7 +166,10 @@ impl Journal {
             ensure!(found == "ok", "damaged copy");
         }
         let witness = Witness::outside(path, witness, create || restore)?;
-        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        // Shared only with the source of a backup.
+        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW
+            | OpenFlags::SQLITE_OPEN_SHARED_CACHE;
         if create {
             flags |= OpenFlags::SQLITE_OPEN_CREATE;
         }
@@ -354,16 +378,21 @@ impl Database {
         if force || tx.total_changes() != before {
             tx.execute("UPDATE home SET generation=randomblob(32)", [])?;
             let new = generation(&tx)?;
+            // A lack of space or descriptors has to refuse this change here. Once
+            // the pair is published, only a restart can tell which side survived.
+            let pair = self.witness.stage(&[old, new.clone()].concat())?;
+            let next = self.witness.stage(&new)?;
+            ensure!(room(&self.witness.parent)? >= FLOOR, "storage full");
             self.blocked = true;
             #[cfg(test)]
             crate::tests::cut("before");
-            self.witness.publish(&[old, new.clone()].concat())?;
+            self.witness.replace(pair)?;
             #[cfg(test)]
             crate::tests::cut("published");
             tx.commit()?;
             #[cfg(test)]
             crate::tests::cut("committed");
-            self.witness.publish(&new)?;
+            self.witness.replace(next)?;
             #[cfg(test)]
             crate::tests::cut("after");
             self.blocked = false;

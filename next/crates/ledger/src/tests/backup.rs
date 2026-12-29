@@ -111,12 +111,13 @@ fn a_commit_between_pages_is_copied_whole() {
     let mut writer = db.clone();
     let mut committed = false;
     let file = db
-        .backup_with(&output, || {
+        .backup_while(&output, || {
             if !committed {
                 assert!(db.backup(&output).is_err());
                 assert_eq!(writer.commit(turn()).unwrap(), Commit::Committed);
                 committed = true;
             }
+            true
         })
         .unwrap();
     assert!(committed);
@@ -131,6 +132,67 @@ fn a_commit_between_pages_is_copied_whole() {
         )
         .unwrap();
     assert_eq!(rows, (1, 1, 3145728));
+}
+
+#[test]
+fn commits_during_a_copy_never_start_it_again() {
+    let (dir, _, db) = fixture();
+    let output = dir.path().join("copies");
+    fs::create_dir(&output).unwrap();
+    db.write_with(|tx| {
+        tx.execute_batch(
+            "CREATE TABLE large(data BLOB); INSERT INTO large VALUES(randomblob(10485760));
+             CREATE TABLE rows(n INTEGER PRIMARY KEY, data BLOB);",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let mut steps = 0;
+    let file = db
+        .backup_while(&output, || {
+            steps += 1;
+            assert!(steps < 100, "the copy started again");
+            db.write_with(|tx| {
+                tx.execute(
+                    "INSERT INTO rows VALUES(?,randomblob(20000))",
+                    [i64::from(steps)],
+                )?;
+                // Pages at the front of the file, copied long before.
+                tx.execute("UPDATE rows SET data=randomblob(20000) WHERE n=1", [])?;
+                Ok(())
+            })
+            .unwrap();
+            // Also a change that went to the file and was taken back.
+            let refused = db.write_with(|tx| -> anyhow::Result<()> {
+                tx.execute_batch("PRAGMA cache_size=5; DELETE FROM rows; DELETE FROM large;")?;
+                anyhow::bail!("refused")
+            });
+            assert!(refused.is_err());
+            true
+        })
+        .unwrap();
+    assert!(steps > 9, "{steps}");
+    let all = |db: &rusqlite::Connection| -> Vec<(i64, Vec<u8>)> {
+        let mut rows = db
+            .prepare("SELECT n,data FROM rows UNION ALL SELECT 0,data FROM large ORDER BY n")
+            .unwrap();
+        rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let copy = rusqlite::Connection::open(file).unwrap();
+    let whole: String = copy
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(whole, "ok");
+    let kept = all(&copy);
+    assert_eq!(kept.len(), usize::try_from(steps).unwrap() + 1);
+    db.read_with(|tx| {
+        assert!(kept == all(tx));
+        Ok(())
+    })
+    .unwrap();
 }
 
 #[test]
@@ -197,4 +259,54 @@ fn restore_never_repairs_a_live_copy_or_replaces_external_files() {
     fs::remove_file(&stamp).unwrap();
     assert!(Journal::restore(&path, &stamp).is_err());
     assert_eq!(fs::read(&counter).unwrap(), b"kept");
+}
+
+#[test]
+fn a_copy_that_may_not_go_on_leaves_nothing() {
+    let (dir, _, db) = fixture();
+    let output = dir.path().join("copies");
+    fs::create_dir(&output).unwrap();
+    db.write_with(|tx| {
+        tx.execute_batch(
+            "CREATE TABLE large(data BLOB); INSERT INTO large VALUES(zeroblob(8388608));",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let mut steps = 0;
+    let stopped = db.backup_while(&output, || {
+        steps += 1;
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
+        steps < 3
+    });
+    assert_eq!(stopped.unwrap_err().to_string(), "backup stopped");
+    assert_eq!((steps, fs::read_dir(&output).unwrap().count()), (3, 0));
+    assert_eq!(db.last_backup_ms().unwrap(), None);
+    db.backup(&output).unwrap();
+}
+
+#[test]
+fn publication_order_survives_restart_and_gaps_without_using_clock_names() {
+    let (dir, path, db) = fixture();
+    let output = dir.path().join("copies");
+    fs::create_dir(&output).unwrap();
+    let first = db.backup(&output).unwrap();
+    let name = |file: &Path| file.file_name().unwrap().to_str().unwrap().to_owned();
+    assert!(name(&first).ends_with("P00000000000000000001.sqlite"));
+    drop(db);
+    let db = Journal::open(&path, &witness(&path)).unwrap();
+    let suffix = name(&first);
+    let (_, suffix) = suffix.split_once("-.tmp").unwrap();
+    let renamed = output.join(format!("ledger-without-witness-1-.tmp{suffix}"));
+    fs::rename(first, &renamed).unwrap();
+    fs::write(
+        output.join("ledger-without-witness-2-.tmpABCDEF.sqlite"),
+        [],
+    )
+    .unwrap();
+    let second = db.backup(&output).unwrap();
+    assert!(name(&second).ends_with("P00000000000000000002.sqlite"));
+    fs::remove_file(renamed).unwrap();
+    let third = db.backup(&output).unwrap();
+    assert!(name(&third).ends_with("P00000000000000000003.sqlite"));
 }
