@@ -2428,6 +2428,26 @@ export class Matrix {
     }
   }
 
+  /** Whether the service has every one of them. Two are on their way at once,
+   *  so that the next need not wait for the receipt of the one before. */
+  async #uploaded(session: string, parts: Awaited<ReturnType<typeof prepare>>): Promise<boolean> {
+    const under = new Map<string, Promise<boolean>>();
+    let next = 0;
+    let all = true;
+    const lane = async (): Promise<void> => {
+      for (let part = parts[next++]; all && part !== undefined; part = parts[next++]) {
+        const { digest } = part.part;
+        // The same file twice is one row of the service.
+        await under.get(digest);
+        const answer = this.#service.upload(session, part);
+        under.set(digest, answer);
+        if (!(await answer)) all = false;
+      }
+    };
+    await Promise.all([lane(), lane()]);
+    return all;
+  }
+
   async #submit(
     session: string, message: Json, operation: string,
     refuse: (reason: string) => void, current: () => boolean, ready: boolean, confirmedReview?: () => void,
@@ -2523,13 +2543,10 @@ export class Matrix {
       )
         return reject("Attachments changed. Nothing sent.");
       if (parts.length > 0) markPending(mark);
-      for (const part of parts)
-        if (!(await this.#service.upload(session, part))) {
-          if (sent()) break;
-          return reject(this.#lies(session) ??
-            "Attachment upload not confirmed. Nothing sent. Keep the attachments and try again.",
-          );
-        }
+      if (!(await this.#uploaded(session, parts)) && !sent())
+        return reject(this.#lies(session) ??
+          "Attachment upload not confirmed. Nothing sent. Keep the attachments and try again.",
+        );
     }
     // A live list can release this outbox while WebKit is replacing the page.
     // Leave an unposted operation in the durable outbox for the next document.

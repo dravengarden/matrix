@@ -25,7 +25,7 @@ const said = (position: number, text = "word ") => ({
   } }),
 });
 
-interface Ask { readonly path: string; readonly body: Json; readonly reads: string }
+interface Ask { readonly path: string; readonly body: Json; readonly reads: string; readonly way: number }
 
 /** A service whose answers all take one way there and back. */
 class Far {
@@ -34,13 +34,20 @@ class Far {
   asked: Ask[] = [];
   items: Json[] = [];
   mark: string | undefined;
+  refused = "";
+  #way = 0;
   readonly #open: (() => void)[] = [];
   #stream: ReadableStreamDefaultController<Uint8Array> | undefined;
   readonly call = async (path: string, init: RequestInit): Promise<Response> => {
     const body: unknown = typeof init.body === "string" ? JSON.parse(init.body) : {};
     if (!record(body)) throw new Error("body");
-    this.asked.push({ path, body, reads: new Headers(init.headers).get("matrix-reads") ?? "" });
+    this.asked.push({ path, body, reads: new Headers(init.headers).get("matrix-reads") ?? "", way: this.#way });
     await new Promise<void>((resolve) => this.#open.push(resolve));
+    if (init.method === "PUT") {
+      if (this.refused === path) return new Response(null, { status: 400 });
+      const bytes = init.body instanceof Uint8Array ? init.body.length : 0;
+      return Response.json({ digest: path.split("/").at(-1), bytes, media: new Headers(init.headers).get("content-type") });
+    }
     return this.#answer(path, body);
   };
   /** Runs it and counts how often everything had to wait for the service. */
@@ -49,6 +56,7 @@ class Far {
     let failed: unknown;
     run.then(() => { done = true; }, (error: unknown) => { done = true; failed = error; });
     for (let count = 0; ; count++) {
+      this.#way = count;
       for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
       if (failed !== undefined) throw failed;
       if (done) return count;
@@ -341,4 +349,30 @@ test("a search goes back until something is found, and never says so too early",
   const stuck = { ...finder, search: async () => ({ found: [], before: 900 }) };
   expect(searchAll(stuck, session, "x", 900, signal)).rejects.toThrow("advance");
   expect([wanted(" a  b "), wanted("#12"), wanted("7"), wanted("x")]).toEqual(["a b", undefined, undefined, undefined]);
+});
+
+test("four pictures take two ways, and the message waits for each of them", async () => {
+  const far = new Far();
+  const line = new Matrix(new Service(far.call), { getItem: () => null, setItem: () => undefined }, 10, 0);
+  const messages: Json[] = [];
+  await far.trips(line.connect((message) => messages.push(message), { uploads: true }));
+  const send = (...data: string[]) => {
+    far.asked = [];
+    return far.trips(line.receive({
+      type: "submit", session_id: session, cmid: data.join(""), text: "look",
+      content: data.map((data) => ({ type: "image", mimeType: "image/png", data })),
+    }));
+  };
+  const prompt = () => far.asked.findIndex(({ body }) => body["tag"] === "prompt");
+  await send("AQID", "AQIE", "AQIF", "AQIG");
+  expect(prompt()).toBe(4);
+  expect(far.asked.slice(0, 5).map(({ way }) => way)).toEqual([0, 0, 1, 1, 2]);
+  const [first, second] = far.asked;
+  // One of them is refused: nothing is sent.
+  far.refused = second?.path ?? "";
+  await send("AQID", "AQIE");
+  expect(first?.path).not.toBe(second?.path);
+  expect(prompt()).toBe(-1);
+  expect(messages.at(-1)).toMatchObject({ outcome: "rejected" });
+  line.close();
 });
