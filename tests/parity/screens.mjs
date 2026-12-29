@@ -66,10 +66,8 @@ async function complete(page) {
         svg.getAttribute("aria-label") === marked[id(row)] && [...svg.querySelectorAll("path")].some(seen)))
       .map((row) => `No ${marked[id(row)]} mark: ` + row.textContent.slice(0, 40));
     const words = [document.body.innerText];
-    // The hint of a call above the composer is known to tell the Machine ID. The
-    // original page has no label there. Its visible text is still checked.
     for (const el of document.querySelectorAll("[aria-label],[aria-description],[title]"))
-      if (!el.closest("[data-background-line-chip]")) for (const name of ["aria-label", "aria-description", "title"])
+      for (const name of ["aria-label", "aria-description", "title"])
         words.push(el.getAttribute(name) ?? "");
     const raw = internal
       .flatMap((id) => words.filter((text) => text.includes(id)).map((text) => {
