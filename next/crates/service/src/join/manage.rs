@@ -502,10 +502,11 @@ impl Joined {
                     "not accepted: it was moved to Trash again since then, restore it from there"
                 );
             }
-            trash_family::restore(tx, caller, session)?;
+            let now = (self.now)();
+            trash_family::restore(tx, caller, session, now)?;
             folder_trash::restore_one(tx, session)?;
             tx.execute("DELETE FROM service_trash WHERE session=?", [session])?;
-            purge::back(tx, session)
+            purge::back(tx, session, now)
         })
         .inspect(|_| self.changed(""))
     }

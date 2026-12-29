@@ -632,3 +632,26 @@ for (const loss of ["replace", "history", "wrong receipt"]) {
     }
   });
 }
+
+test("a restored draft says its scheduled time passed in Trash", async () => {
+  const messages: Json[] = [];
+  const schedule = { fire_at_ms: 1234567890000, delivery: "front" };
+  const line = new Matrix(new Service(async (path, init) => {
+    if (path === "/v1/transcript") return Response.json({ events: [], first: 0, last: 0 });
+    const q: unknown = JSON.parse(String(init.body));
+    if (!record(q)) throw new Error("object");
+    if (q["tag"] === "list") return Response.json({ tag: "listing", sessions: [summary] });
+    if (q["tag"] === "history") return Response.json({ tag: "record", summary: { ...summary, drafts: 2 }, items: [] });
+    return Response.json({ tag: "drafts", session, items: [
+      { id: "d", revision: 2, text: "body", schedule, missed_in_trash: true },
+    ] });
+  }));
+  await line.connect(m => messages.push(m), { drafts: true });
+  const bootstrap = await line.bootstrap(session);
+  expect(bootstrap).toMatchObject({ messages: expect.arrayContaining([
+    { type: "error", message: "Scheduled draft not sent. Its time passed in Trash. Check Drafts." },
+  ]) });
+  const next = await line.bootstrap(session);
+  expect(JSON.stringify(next)).not.toContain("not sent");
+  expect(messages.filter(m => m["type"] === "error")).toEqual([]);
+});

@@ -2782,6 +2782,8 @@ pub struct Draft {
     pub content: Option<Attachments>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schedule: Option<DraftSchedule>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missed_in_trash: Option<CallFlag>,
 }
 impl<'de> serde::Deserialize<'de> for Draft {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -2795,6 +2797,8 @@ impl<'de> serde::Deserialize<'de> for Draft {
             content: Option<Attachments>,
             #[serde(default, deserialize_with = "present")]
             schedule: Option<DraftSchedule>,
+            #[serde(default, deserialize_with = "present")]
+            missed_in_trash: Option<CallFlag>,
         }
         let wire: Wire = object(d)?;
         if wire.id.len() > 128
@@ -2830,12 +2834,14 @@ impl<'de> serde::Deserialize<'de> for Draft {
                 )));
             }
         }
+
         Ok(Self {
             id: wire.id,
             revision: wire.revision,
             text: wire.text,
             content: wire.content,
             schedule: wire.schedule,
+            missed_in_trash: wire.missed_in_trash,
         })
     }
 }

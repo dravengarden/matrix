@@ -62,7 +62,7 @@ export class PromptTarget {
       const dataset = this.#dataset();
       if ((!this.#received || !navigator.onLine) && typeof dataset === "string")
         void capture(dataset, id, text, () => this.#dataset() === dataset).catch(() => undefined);
-    });
+    }, () => this.#received && navigator.onLine);
     this.#schedule();
   }
 

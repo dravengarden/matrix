@@ -147,6 +147,7 @@ function publish(next: Access, finishReply = false): void {
     uploads = new Attachments();
     offerRead(undefined);
     reviewState = new ReviewState();
+    promptChecks = new Map();
     origins = new Origins();
     extensionManager.clear();
     confirmed = 0;
@@ -475,7 +476,12 @@ function recallCreation(): void {
 async function create(req: Request, text?: string): Promise<Response> {
   const scope = saved();
   const operation = req.headers.get("idempotency-key") ?? "";
-  const fresh = !req.headers.has("matrix-receipt-only") && (scope.load(OPEN) ?? "") === "";
+  const open = scope.load(OPEN) ?? "";
+  const submit = !req.headers.has("matrix-receipt-only");
+  // A form already open in a second tab may predate recallCreation().
+  if (!migrating && submit && open && open !== operation)
+    return refuse("Another creation is unconfirmed. Reload to check it before starting another.");
+  const fresh = submit && open === "";
   if (!migrating && operation !== "" && fresh) {
     try {
       scope.save(OPEN, operation);
@@ -739,6 +745,7 @@ const BEAT_MS = 15_000;
 const WAKE_MS = 3000;
 
 let reviewState = new ReviewState();
+let promptChecks = new Map<string, { never: number; due: number }>();
 class Line extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -762,7 +769,7 @@ class Line extends EventTarget {
       if (reply.ok) this.#answered();
       return reply;
     }, uploads),
-    undefined, undefined, undefined, reviewState,
+    undefined, undefined, undefined, reviewState, promptChecks,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
   /** The last sign of life of the watch. */
@@ -925,6 +932,7 @@ class Line extends EventTarget {
       const first = watchFirst && state === "ready" && Date.now() < expires
         ? await watch.next() : undefined;
       if (first?.done || this.#end.signal.aborted) return this.#lost("new");
+      if (first) this.#answered();
       // Normally both checks run in parallel. In either order the list
       // and the outbox still wait for both answers.
       const kept = !migrating && Date.now() < Math.min(expires, confirmed + KEPT_MS);
