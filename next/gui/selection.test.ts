@@ -20,14 +20,28 @@ test("only a complete structured result for the selected file can mark lines", (
     expect(reviewResult(text,file)).toEqual({text});
 });
 
-test("truncated worker replies keep their text and never produce findings", async () => {
-  const text = JSON.stringify(complete);
-  const client = new Service(async (path,init) => {
+const paged = (pages: readonly (readonly [number,string,number])[]) => {
+  const left = [...pages];
+  return new Service(async (path,init) => {
     expect(path).toBe("/v1/reviews/read");
-    expect(JSON.parse(String(init.body))).toEqual({session:"n-fork",result:{call:"c-one",offset:0}});
-    return Response.json({text,next:200});
+    const [offset,text,next] = left.shift() ?? [-1,"",0];
+    expect(JSON.parse(String(init.body))).toEqual({session:"n-fork",result:{call:"c-one",offset}});
+    return Response.json({text,next});
   });
-  expect(await selectionResult(client,"n-fork","c-one",file)).toEqual({text,truncated:true});
+};
+
+test("a long answer is read to its end before it is judged", async () => {
+  const text = JSON.stringify(complete);
+  const all = paged([[0,text.slice(0,50),50],[50,text.slice(50),0]]);
+  expect(await selectionResult(all,"n-fork","c-one",file)).toMatchObject({text,structured:complete});
+});
+
+test("an answer without an end keeps its text and never produces findings", async () => {
+  const text = JSON.stringify(complete);
+  const stuck = paged([[0,text,200],[200,"",200]]);
+  expect(await selectionResult(stuck,"n-fork","c-one",file)).toEqual({text,truncated:true});
+  const long = paged(Array.from({length:8},(_,n)=>[n*10,"0123456789",n*10+10] as const));
+  expect(await selectionResult(long,"n-fork","c-one",file)).toEqual({text:"0123456789".repeat(8),truncated:true});
 });
 
 test("the old call list and detail use the original task, file and exact attempt", async () => {
@@ -38,6 +52,7 @@ test("the old call list and detail use the original task, file and exact attempt
   const selection = {task:"desktop-review-one",captured};
   const call = {id:"c-review",purpose:"review",state:"finished",notice:"queued",selection};
   const sessions = [parent,{...parent,parent:parent.session,session:"n-reviewer",call}];
+  let answer = JSON.stringify(complete);
   const line = new Matrix(new Service(async (path, init) => {
     if (path === "/v1/commands") {
       expect(new Headers(init.headers).get("matrix-reads")?.split(",")).toContain("selection");
@@ -45,7 +60,7 @@ test("the old call list and detail use the original task, file and exact attempt
     }
     expect(path).toBe("/v1/reviews/read");
     expect(JSON.parse(String(init.body))).toEqual({session:parent.session,result:{call:call.id,offset:0}});
-    return Response.json({text:JSON.stringify(complete),next:0});
+    return Response.json({text:answer,next:0});
   }));
   const offers = {projects:[{name:"demo",machine:"device"}],accounts:[],fork:true,review_explain:true};
   await line.connect(()=>{},offers);
@@ -56,5 +71,9 @@ test("the old call list and detail use the original task, file and exact attempt
   expect(await list.json()).toMatchObject({calls:[{labels:{review_task:selection.task}}]});
   const detail = await line.calls({session:parent.session,call:call.id});
   expect(await detail.json()).toMatchObject({call:{input_files:[{path:file,blob:captured.blob}],result:{structured:complete}}});
+  // What cannot be read as findings stays readable for the person.
+  answer = "I could not read the file.";
+  const prose = await line.calls({session:parent.session,call:call.id});
+  expect(await prose.json()).toMatchObject({call:{error:{code:"review_incomplete"},result:{text:answer}}});
   expect((await line.calls({session:parent.session,call:"foreign"})).status).toBe(404);
 });
