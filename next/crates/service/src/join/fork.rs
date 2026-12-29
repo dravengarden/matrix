@@ -88,7 +88,13 @@ impl Joined {
 
     /// The same request answers with the session it made, however often it comes.
     pub(super) async fn fork(&self, caller: Principal, q: &Fork) -> Result<Response> {
-        self.copy_to(caller, q, None).await
+        self.copy_to(
+            caller,
+            q,
+            None,
+            crate::http::action(&Request::Fork(q.clone())),
+        )
+        .await
     }
 
     pub(super) async fn copy_to(
@@ -96,6 +102,7 @@ impl Joined {
         caller: Principal,
         q: &Fork,
         handoff: Option<Handoff>,
+        browser: Option<crate::http::Browser>,
     ) -> Result<Response> {
         self.check_person(&caller, &q.source)?;
         ensure!(self.offers.fork, "not accepted: forking is not available");
@@ -191,8 +198,12 @@ impl Joined {
             revision,
             cursor: state["cursor"].take(),
         };
-        let answer = self
-            .accept_with(caller, &create, None, None, Some(order))
+        // Only the copy explicitly requested by this browser inherits its grant.
+        let answer = crate::http::BROWSER
+            .scope(
+                browser.map(|b| (b, create.clone())),
+                self.accept_with(caller, &create, None, None, Some(order)),
+            )
             .await?;
         // The list of folders can have the new session as well.
         self.changed("");

@@ -272,9 +272,29 @@ pub fn apply(state: &mut State, policy: &Policy, now: &Now, op: &Op) -> Result<A
                 return Ok(Answer::NoMatch);
             };
             login.usable = false;
+            // What was imported named this sign-in. See `State::returned`.
+            if state
+                .imported
+                .as_ref()
+                .is_some_and(|it| it.machine == *machine)
+            {
+                state.imported = None;
+                state.import_gate = None;
+            }
             Ok(Answer::Done)
         }
         Op::Admission { granted } => {
+            // Opening the database clears transient admission. Only an explicit
+            // withdrawal seals the import, including across another restart.
+            use crate::ImportGate::{Open, Prepared, Sealed};
+            if state.imported.is_some() {
+                match (state.import_gate, *granted) {
+                    (Some(Prepared | Open), Some(true)) => state.import_gate = Some(Open),
+                    (Some(Open), _) => state.import_gate = Some(Sealed),
+                    (None | Some(Sealed), Some(true)) => return Err(Reason::Order.into()),
+                    _ => {}
+                }
+            }
             if *granted == Some(true) && state.admitted != Some(true) {
                 recover(state, now);
             }
@@ -413,6 +433,8 @@ fn open(
 fn lose(state: &mut State, now: &Now, number: u64) {
     state.owner = Owner::Unknown;
     state.steps.clear();
+    state.imported = None;
+    state.import_gate = None;
     state.handover = state.handover.max(number);
     state.floor = state.floor.max(number);
     state.lost = state.lost.max(number);
@@ -1111,7 +1133,7 @@ fn logged_in(
         if login.generation == known.generation && known.usable {
             return Ok(Answer::Same);
         }
-        if login.generation <= known.generation {
+        if login.generation <= known.generation && !state.returned(login) {
             return Ok(Answer::Late);
         }
     }
@@ -1179,7 +1201,7 @@ fn handover(
             policy.own_login_allowed && state.handover == 0
         }
         Step::GivenBack => {
-            if state.leaving.is_some() || !state.sessions.values().all(Session::empty) {
+            if state.leaving.is_some() || !state.sessions.values().all(Session::idle) {
                 return Err(Reason::Open.into());
             }
             if same && taken == 0 && state.owner == Owner::Old {
@@ -1196,6 +1218,8 @@ fn handover(
         Step::GivenBack => {
             state.owner = Owner::Old;
             state.steps.clear();
+            state.imported = None;
+            state.import_gate = None;
             // Two owners never use the same sign-in.
             for login in state.logins.values_mut() {
                 login.usable = false;
@@ -1297,6 +1321,27 @@ fn record(state: &mut State, policy: &Policy, now: &Now, carried: &Carried) -> R
 }
 
 impl State {
+    /// The sign-in that this account gave back, and that a complete later
+    /// handover imported once more. Only then may the same generation count
+    /// again. A lost, older or unknown one never does, and a hold that waits
+    /// for a newer sign-in stays.
+    #[must_use]
+    pub fn returned(&self, login: &Login) -> bool {
+        self.owner == Owner::New
+            && self.steps.last() == Some(&Step::Enabled)
+            && !self.all_anew
+            && login.generation > self.lost
+            && self.imported.as_ref().is_some_and(|it| {
+                it.number == self.handover
+                    && it.machine == login.machine
+                    && it.generation == login.generation
+            })
+            && self
+                .logins
+                .get(&login.machine)
+                .is_some_and(|it| it.generation == login.generation && !it.usable)
+    }
+
     /// The first hold in the way of something that draws on `groups`. If they
     /// are not known, every hold is.
     #[must_use]

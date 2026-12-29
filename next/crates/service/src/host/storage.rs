@@ -6,6 +6,8 @@ mod dashboard;
 mod layout;
 #[path = "login.rs"]
 pub(crate) mod login;
+#[path = "protected.rs"]
+mod protected;
 use super::{Config, machine::Machines, now};
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
 use account_authority::{self as ac, Clock};
@@ -32,6 +34,8 @@ pub(super) struct Account {
     #[serde(skip)]
     native: Option<Arc<login::Login>>,
     admitted: bool,
+    /// The one handover this operator approval is for.
+    claude_handover: Option<u64>,
     provider: String,
     provider_account_id: machine_wire::ProviderAccountId,
     provider_version: String,
@@ -108,6 +112,15 @@ impl Account {
                 super::config::anthropic_machine(&cfg.floors)? == Some(self.place.machine.as_str()),
                 "Anthropic Machine mismatch"
             );
+            ensure!(
+                !self.admitted || self.claude_handover.is_some_and(|n| n > 0),
+                "missing approved handover"
+            );
+            protected::policy(&self.policy)?;
+            ensure!(
+                cfg.execution.as_ref().is_some_and(|t| self.uses_relay(t)),
+                "Execution route required"
+            );
         }
         ensure!(
             cfg.execution
@@ -116,16 +129,15 @@ impl Account {
                 && cfg.machines.contains_key(&self.place.machine)
                 && self.effective()?.places.contains(&self.place)
                 && !self.provider_account_id.is_default()
-                && matches!(
+                && (matches!(
                     self.provider.as_str(),
-                    "matrix-pi-anthropic"
-                        | "matrix-pi-openai"
+                    "matrix-pi-openai"
                         | "codex-deepseek"
                         | "deepseek-harness"
                         | "grok"
                         | "codex"
                         | "antigravity"
-                )
+                ) || protected::admits(&self.provider))
                 && self.provider_directory.is_absolute()
                 && self.provider_policy.is_absolute()
                 && !self.auth_contract_fingerprint.trim().is_empty()
@@ -276,13 +288,16 @@ impl MachineRoute for Route {
         // The link serializes controls with signal handling. Starts and prompts
         // also pass the authority's last check at the writer.
         if !matches!(r.action, Action::Cancel | Action::Hibernate)
-            && (!a.admitted
-                || self
+            && (!a.admitted || {
+                let state = self
                     .authority
                     .state(&self.scope)
-                    .map_err(|_| Error::Account)?
+                    .map_err(|_| Error::Account)?;
+                state
                     .hold_for(self.groups(a, &r.attempt.session).as_ref())
-                    .is_some())
+                    .is_some()
+                    || !protected::moved(a, &state)
+            })
             && !self.service.is_denial(r).unwrap_or(false)
         {
             return Err(Error::Busy);
@@ -303,6 +318,9 @@ impl MachineRoute for Route {
         ) && (!matches!(ticket.by(), ac::By::Person) || !a.pi_ready())
         {
             return Err(Error::Account);
+        }
+        if protected::covers(&a.provider) && ticket.by() != ac::By::Person {
+            return Err(Error::Busy);
         }
         Ok(Admission {
             account: self.scope.clone(),
@@ -336,7 +354,9 @@ fn choices(
     let projects: Vec<_> = cfg
         .projects
         .iter()
-        .map(|p| json!({"name":p.name,"machine":p.machine}))
+        .map(|p| (&p.name, &p.machine))
+        .chain(cfg.execution.iter().map(|t| (&t.workspace, &t.worker)))
+        .map(|(name, machine)| json!({"name":name,"machine":machine}))
         .collect();
     let mut portable = Vec::new();
     let accounts: Vec<_> = routes
@@ -816,6 +836,7 @@ pub(super) fn connect(
                     || (a.provider == "matrix-pi-openai" && !a.pi_ready())
                     || state.admitted != Some(true)
                     || state.owner != ac::Owner::New
+                    || !protected::moved(a, &state)
                 {
                     return StartGate::Held;
                 }
@@ -1065,6 +1086,8 @@ fn prepare(
         join::ProviderKind::DeepSeek
     } else if matches!(a.provider.as_str(), "grok") {
         join::ProviderKind::Grok
+    } else if protected::covers(&a.provider) {
+        join::ProviderKind::Claude
     } else if a.provider == "codex" {
         join::ProviderKind::Codex
     } else {
@@ -1205,7 +1228,7 @@ fn person_release_reopens_the_same_route_without_sending() -> Result<()> {
             .unwrap()
         };
         assert!(matches!(
-            claude.operate("local", release(), |_| unreachable!()),
+            claude.operate("local", release(), false, |_| unreachable!()),
             Err(axum::http::StatusCode::FORBIDDEN)
         ));
         assert!(
@@ -1224,7 +1247,7 @@ fn person_release_reopens_the_same_route_without_sending() -> Result<()> {
                 .is_err()
         );
         claude
-            .operate("person:owner", release(), |_| unreachable!())
+            .operate("person:owner", release(), false, |_| unreachable!())
             .unwrap();
     }
     assert!(allowed(&route, Action::Start));

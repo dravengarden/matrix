@@ -1,0 +1,7 @@
+{
+  "publisher": "cowboy-first-party",
+  "release": "release.json",
+  "method": "claude-subscription",
+  "portable_schema": "claude-code-auth-v1",
+  "projection_schema": "claude-config-v1"
+}

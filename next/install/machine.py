@@ -61,14 +61,15 @@ for name in ("CARGO_BUILD_JOBS", "RAYON_NUM_THREADS", "CMAKE_BUILD_PARALLEL_LEVE
         if not value.isascii() or not value.isdecimal() or len(value) > 4 or int(value) == 0:
             refuse("invalid Machine parallelism " + name)
         env[name] = value
+sockets = os.environ.get("RUNTIME_DIRECTORY", f"{runtime}/matrix-next-01")
 args = [str(resident), "--no-browser", "--spawn-mode", "systemd-user", "--max-sessions", places,
         "--draining=false", "--controller-url=" + os.environ["NEXT_URL"],
         "--service-id=" + os.environ["NEXT_SERVICE_ID"], "--machine-id=" + machine,
         "--display-name=next-01", "--worker-command=" + worker,
         "--desired-generation=" + os.environ["NEXT_GENERATION"],
         f"--state-dir={root}/state", f"--worktree-root={root}/worktrees",
-        f"--workspace-config={workspaces}", f"--socket={runtime}/matrix-next-01/broker.sock",
-        f"--provider-usage-socket={runtime}/matrix-next-01/usage.sock"]
+        f"--workspace-config={workspaces}", f"--socket={sockets}/broker.sock",
+        f"--provider-usage-socket={sockets}/usage.sock"]
 floor = os.environ.get("NEXT_FLOOR")
 if floor is not None:
     if Path(floor).parent != Path("/nix/store"):
@@ -86,5 +87,11 @@ if files:
     link.parent.mkdir(exist_ok=True)
     link.unlink(missing_ok=True)
     link.symlink_to(files)
-    args.append(f"--code-adapter-socket={runtime}/matrix-next-01/files.sock")
+    args.append(f"--code-adapter-socket={sockets}/files.sock")
+execution = os.environ.get("NEXT_EXECUTION")
+if execution is not None:
+    # The pinned executor of a Machine that serves files for a worker elsewhere.
+    if Path(execution).parent != Path("/nix/store") or not Path(execution).is_file():
+        refuse("missing execution configuration")
+    args.append("--execution-config=" + execution)
 os.execve(resident, args + enrollment(machine), env)

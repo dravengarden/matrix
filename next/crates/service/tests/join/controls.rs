@@ -164,6 +164,8 @@ async fn bh_refuse_protected_create_even_when_installed() -> Result<()> {
     Ok(())
 }
 
+// This pair and the closed name above prove the gate of every ordinary build.
+#[cfg(not(feature = "claude-open"))]
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn bh_protected_restored_session_refuses_all_work() -> Result<()> {
@@ -221,6 +223,10 @@ async fn cd_person_only_claude() -> Result<()> {
         let s = fixture_service(db.clone(), cat, "fixture".into())
             .with_provider_kinds([(digest, kind)]);
         let create = |session: &str| json!({"tag":"create","provider":id,"session":session,"operation":"one","first":"first"});
+        #[cfg(feature = "claude-open")]
+        let source =
+            crate::person_send::browser_command(root.path(), s.clone(), create("n-source")).await?;
+        #[cfg(not(feature = "claude-open"))]
         let source = s
             .execute(person(), serde_json::from_value(create("n-source"))?)
             .await;
@@ -272,11 +278,19 @@ async fn cd_person_only_claude() -> Result<()> {
         assert!(s.reserve("n-child")?.is_none());
         if source.is_ok() {
             assert!(s.reserve("n-source")?.is_some());
-            call(
-                &s,
-                json!({"tag":"prompt","session":"n-source","operation":"second","text":"next"}),
-            )
-            .await?;
+            let next =
+                json!({"tag":"prompt","session":"n-source","operation":"second","text":"next"});
+            if kind == ProviderKind::PiOpenAi {
+                call(&s, next).await?;
+            } else {
+                assert_eq!(
+                    s.execute(person(), serde_json::from_value(next)?)
+                        .await
+                        .unwrap_err()
+                        .rule,
+                    "not accepted: wait until the session is ready, nothing is queued here"
+                );
+            }
             // Only the timeout attached to an existing effect is allowed.
             assert!(matches!(
                 db.next("session:n-source", 30000)?,

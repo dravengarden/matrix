@@ -7,6 +7,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Matches the opened link in the tests of that build. Never a default.
+claude-open = ["machine-link/claude-open"]
+
 [dependencies]
 actor-contract.workspace = true
 serde_json.workspace = true

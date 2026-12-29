@@ -73,7 +73,7 @@ impl Ledger for Placed {
                 .get(&session.account)
                 .is_some_and(|r| r.service.permits_calls(session).unwrap_or(false))
     }
-    type Guard = Guard;
+    type Guard = <Lane as Ledger>::Guard;
     type Time = Time;
     type Accounts = Journal;
     fn register_check(&self, c: CheckGone) {
@@ -134,7 +134,7 @@ impl Ledger for Placed {
         &self,
         r: &Request,
         v: &View,
-    ) -> Result<Option<(Guard, machine_wire::CoreCommand)>, Error> {
+    ) -> Result<Option<(Self::Guard, machine_wire::CoreCommand)>, Error> {
         self.target(&v.binding)?.before_prompt(r, v)
     }
     fn admission(&self, r: &Request) -> Result<Admission, Error> {
@@ -263,7 +263,7 @@ impl Ledger for Placed {
     fn start_for(&self, b: &Session) -> Result<Option<Receipt>, Error> {
         self.target(b)?.start_for(b)
     }
-    fn claim(&mut self, r: &Request, v: &View) -> Result<Guard, Error> {
+    fn claim(&mut self, r: &Request, v: &View) -> Result<Self::Guard, Error> {
         self.target(&v.binding)?.claim(r, v)
     }
     fn settle(

@@ -109,6 +109,10 @@ let forkCut: "before" | "after" | "unknown" | undefined;
 let commandFailure: "before" | "after" | "refused" | undefined;
 /** The session whose worker did not start, and what is known about it. */
 let failedStart: { readonly id: string; readonly start: Json } | undefined;
+/** Sends that the service holds back until a person presses Retry. */
+const unsent = new Map<string, string>();
+/** What still holds the moved account. Empty when the list has no such account. */
+const moved = new Set<string>();
 /** Sessions whose worker has named its commands. */
 const named = new Set<string>();
 /** Sessions that are calls of the first one, and how each stands. */
@@ -170,7 +174,7 @@ function summary(id: string): Json {
     ...(offers.has("quota") ? { login_scope:"fixture", context:{used:29621,size:258400,observed_at_ms:at} } : {}),
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
-    provider: offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : "codex",
+    provider: unsent.has(id) ? "claude-code" : offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : "codex",
     ...(offers.has("unplaced") ? {} : { project: "demo" }),
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
@@ -199,6 +203,9 @@ function summary(id: string): Json {
     ...(asleep.has(id) ? { worker: { attempt_id: "a", state: "ended" } } :
       offers.has("activity") ? { worker: { attempt_id: "w", state: "available" } } : {}),
     ...(muted.has(id) ? { muted: true } : {}),
+    ...(unsent.has(id)
+      ? { issue: { input_id: "unsent:" + (unsent.get(id) ?? ""), state: "held", reason: "Not sent. Press Retry to send it once." } }
+      : {}),
     options: [{ id: "mode", name: "Mode", type: "select", currentValue: "agent-full-access", options: modes }],
     ...(offers.has("mode") ? { mode: chosenModes.get(id) ?? "agent-full-access" } : {}),
     ...(id === asking ? { last: transcript(id)["last"], ...asks.counts } : {}),
@@ -426,6 +433,11 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
     }
     case "drafts":
       return [200, { tag: "drafts", session: id, items: [...(drafted.get(id) ?? [])].map(([id, text]) => ({ id, revision: 1, text })) }];
+    case "reevaluate":
+      if (asked["input_id"] !== "unsent:" + (unsent.get(id) ?? "")) return [409, { tag: "error", field: "input_id", rule: "not accepted: no longer held", value: "" }];
+      unsent.delete(id);
+      changed();
+      return [200, { tag: "accepted", session: id, operation }];
     case "history":
       if (forkList && copies.has(id)) {
         if (forkRead.has(id)) await forkList.promise;
@@ -689,6 +701,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           ...(offers.has("mode") ? { access_modes: modes } : {}),
           ...later(),
         },
+        ...(moved.size > 0 || unsent.size > 0 ? [{ machine: "fixture", provider: "claude-code", scope: "moved" }] : []),
       ],
       ...(offers.has("session_tools") ? {session_tiers:offers.has("session_tiers"),session_memory:offers.has("session_memory"),session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0,memory_tools:offers.has("session_memory")}]}} : {}),
       ...(offers.has("automatic_updates") ? {automatic_updates:true,session_reload:true,session_provider_update:true} : {}),
@@ -776,6 +789,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (offers.has("reviews") && path === "/v1/repository/explain") {
     assert(sessions.has(String(asked["session"])));
     return json({message:"m-2"});
+  }
+  if (path === "/v1/account/moved") {
+    commands.push(asked);
+    if (asked["tag"] === "release") moved.delete(String(asked["reason"]));
+    const holds = [...moved].map((reason, n) => ({ id: String(n + 1), reason, releasable: true }));
+    return json({ owner: "new", login_confirmed: true, brake_unseen: false, holds });
   }
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity)));
   if (path === "/v1/trash") {
@@ -3102,6 +3121,71 @@ const cases: Readonly<
     await until("Send after recovery", () => button.isEnabled());
     await said(page, phone, text);
     assert.equal(prompts()[0]?.["session"], id);
+  },
+  // The protected provider has its place in the list. Nobody can choose it
+  // until the service offers it.
+  async closed(context, url, phone) {
+    const page = await opened(context, url, phone);
+    const form = await creation(page, phone);
+    const rows = await page.evaluate(async () => (await (await fetch("/api/agents")).json()).agents);
+    assert.deepEqual(rows.map((row: { runtime: string }) => row.runtime), ["codex"]);
+    assert.equal(await form.getByText(/claude/i).count(), 0);
+    await shot(page, "closed", phone);
+    commands = [];
+    await form.getByRole("button", { name: START }).click();
+    await until("create", () => commands.some((row) => row["tag"] === "create"));
+    assert.deepEqual(commands.filter(row => row["tag"] === "create").map(row => row["provider"]), ["codex"]);
+  },
+  // A person reads what holds the moved account and lifts it with two presses.
+  // The card offers no sign-in, and looking sends nothing but the question.
+  async moved(context, url, phone) {
+    const page = await opened(context, url, phone);
+    commands = [];
+    moved.add("account_on_hold").add("rate_limited");
+    await page.reload();
+    await editorOf(page, phone).waitFor();
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    if (phone) await page.getByRole("button", { name: "Settings", exact: true }).last().click();
+    else await page.locator("[data-desktop-global-action=settings]").click();
+    await page.locator(phone ? "[data-mobile-settings-route=account]" : "[data-settings-section='10']").first().click();
+    const card = page.locator("[data-provider-account=moved]");
+    const release = card.getByRole("button", { name: "Release", exact: true });
+    await release.first().waitFor();
+    await whole(page, card);
+    assert.equal(await card.locator("[role=alert]").count(), 2);
+    assert.deepEqual(await card.getByRole("button").allTextContents(), ["Release", "Release", "Check again"]);
+    assert(((await release.first().boundingBox())?.height ?? 0) >= 44, "touch target");
+    const changes = () => commands.filter((row) => ["release", "begin_login", "brake_seen"].includes(String(row["tag"])));
+    await release.first().click();
+    await pause(500);
+    assert.deepEqual(changes(), []);
+    await shot(page, "moved", phone);
+    await card.getByRole("button", { name: /^Release now/ }).click();
+    await until("released", async () => (await card.locator("[role=alert]").count()) === 1);
+    assert.deepEqual(changes(), [{ tag: "release", id: "1", reason: "account_on_hold" }]);
+  },
+  // A send that the service holds back leaves by one press, never by itself.
+  async claudeRetry(context, url, phone) {
+    const page = await opened(context, url, phone);
+    unsent.set("n-second", "first");
+    commands = [];
+    await page.goto(url + "?session=n-second");
+    const bar = page.locator("[data-service-unsent]");
+    await bar.waitFor();
+    await whole(page, bar);
+    assert.equal(await bar.locator("span").first().textContent(), "Title n-second: Not sent. Press Retry to send it once.");
+    const button = bar.getByRole("button", { name: "Retry" });
+    assert(((await button.boundingBox())?.height ?? 0) >= 44, "touch target");
+    await pause(1500);
+    await page.reload();
+    await bar.waitFor();
+    const sent = () => commands.filter((row) => !["list", "history", "lookup"].includes(String(row["tag"])));
+    assert.deepEqual(sent(), []);
+    await shot(page, "retry", phone);
+    await button.click();
+    await bar.waitFor({ state: "detached" });
+    await pause(1000);
+    assert.deepEqual(sent().map((row) => [row["tag"], row["session"], row["input_id"]]), [["reevaluate", "n-second", "unsent:first"]]);
   },
   async link(context, url, phone) {
     const page = await opened(context, url, phone);
@@ -5728,6 +5812,19 @@ async function said(page: Page, phone: boolean, text: string, within = 12_000): 
   assert(Date.now() - start < within, "waited to send");
   assert.equal(String(prompts().at(-1)?.["text"]).trimEnd(), text);
 }
+async function whole(page: Page, part: Locator): Promise<void> {
+  const width = page.viewportSize()?.width ?? 0;
+  // The dialog still slides in at first.
+  await until("whole part", async () => {
+    const box = await part.boundingBox();
+    return box !== null && box.x >= 0 && box.x + box.width <= width;
+  });
+  await pause(400);
+}
+async function shot(page: Page, name: string, phone: boolean): Promise<void> {
+  const engine = page.context().browser()?.browserType().name() ?? "browser";
+  if (results !== undefined) await page.screenshot({ path: join(results, `${engine} ${phone ? "phone" : "desktop"} ${name}.png`) });
+}
 async function creation(page: Page, phone: boolean) {
   if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
   await page.getByRole("button", { name: /new session|create/i }).first().click();
@@ -5755,6 +5852,8 @@ async function opened(
 }
 /** What the service holds when a case begins. */
 function start(offered: readonly string[]): void {
+  unsent.clear();
+  moved.clear();
   // A completed call gets a named chip for ten minutes. A long suite
   // must start this fixture clock per case, not at process launch.
   at = Date.now() - 60_000;

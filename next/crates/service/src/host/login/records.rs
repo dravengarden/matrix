@@ -26,7 +26,9 @@ impl Binding {
             provider: a.provider.clone(),
             account_id: a.provider_account_id.clone(),
             adopted: false,
-            method: if a.provider == "grok" {
+            method: if a.provider == "claude-code" {
+                "claude-subscription"
+            } else if a.provider == "grok" {
                 "xai-account"
             } else if matches!(
                 a.provider.as_str(),
@@ -270,6 +272,17 @@ impl Records {
                 ],
             )?;
             self.select(tx, Some(id), false)?.context("missing request")
+        })
+    }
+    /// The completed adoption of a handover that was given back.
+    pub fn forget_returned(&self, id: &str, generation: u64) -> Result<()> {
+        self.db.write_with(|tx| {
+            tx.execute(
+                "DELETE FROM native_logins
+                 WHERE scope=? AND request=? AND generation=? AND state='completed'",
+                params![self.scope, self.key(id, true), generation],
+            )?;
+            Ok(())
         })
     }
     // An adoption only queried a profile. Its proposed generation and ID

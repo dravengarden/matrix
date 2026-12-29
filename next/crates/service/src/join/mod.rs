@@ -91,6 +91,7 @@ pub use dispatch::Reservation;
 #[cfg(test)]
 mod gui_read;
 mod options;
+mod person_send;
 mod reads;
 mod steer;
 mod summary;
@@ -158,6 +159,7 @@ pub struct Joined {
     link_owner: Option<String>,
     pub(crate) automation_account: Option<(String, String)>,
     idle_delay: Option<std::time::Duration>,
+    person_window: std::time::Duration,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
@@ -319,6 +321,7 @@ impl Joined {
             link_owner: None,
             automation_account: None,
             idle_delay: None,
+            person_window: person_send::WINDOW,
             runtime: Default::default(),
             idle_plugins: Default::default(),
             login_generation: Arc::new(|| None),
@@ -620,7 +623,7 @@ impl Joined {
                 ensure!(
                     reg.creation == op
                         && reg.provider == c.provider
-                        && reg.project() == c.project.as_deref(),
+                        && reg.project() == self.local_project(c),
                     "session already exists"
                 );
                 // Host-selected start data belongs to the original receipt.
@@ -895,15 +898,24 @@ impl Joined {
                 }
                 self.check_action(session, request)?;
             }
+            // Only a new command counts. Asking for an old receipt again
+            // never opens anything.
+            let (reg, id) = (intake.registration.clone(), intake.id.clone());
+            self.check_person_send(session, &reg, request)?;
+            self.person_sent(session, &reg, request, &id)?;
             let result = self
                 .run_input(session, (self.now)(), None, Some(intake))
-                .await?;
+                .await;
+            if !matches!(&result, Ok(done) if *done != a::Commit::Stale) {
+                self.forget_send(session);
+            }
+            let result = result?;
             ensure!(result != a::Commit::Stale, CHANGED);
             if let Request::Prompt(q) = request
                 && let Some(target) = &q.wrap
             {
                 // Optional and payload-free. The front prompt already has its own receipt.
-                let _ = self.wrap_up(q, target, reg);
+                let _ = self.wrap_up(q, target, &reg);
             }
         } else {
             self.check_draft_receipt(request)?;
@@ -1171,6 +1183,7 @@ async fn relay_response_wakes_the_registered_account() -> Result<()> {
         workspace: "project".into(),
         source_path: "/project".into(),
         executor_digest: format!("sha256:{}", "a".repeat(64)),
+        worker_service: None,
     };
     let mut shared = None;
     let mut account = |scope: &str| {

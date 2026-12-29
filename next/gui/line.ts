@@ -847,6 +847,7 @@ export class Matrix {
     this.#leases?.close();
     this.#leases = undefined;
     this.#service.questions.reset(false);
+    this.#actions.close();
     for (const timer of this.#taskTimers.values()) clearTimeout(timer);
     this.#taskTimers.clear();
     this.#activity.clear();

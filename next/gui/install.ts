@@ -66,6 +66,7 @@ const integrity = document.currentScript?.dataset["integrity"];
 let descriptor: Json | undefined;
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
+import { movedAccounts } from "../install/claude-guard.ts";
 const network = globalThis.fetch.bind(globalThis);
 const Native = globalThis.WebSocket;
 
@@ -137,6 +138,7 @@ const IDENTITY = "cowboy:auth-status-cache";
 let uploads = new Attachments();
 let signOutGeneration = 0;
 function signedOut(): void {
+  movedAccounts(undefined, call);
   signOutGeneration++;
   targetScreen?.reset(true);
   earlier.signedOut();
@@ -232,6 +234,7 @@ function saved(): Saved {
 let choice: unknown;
 let chosenAt = 0;
 function offerRead(list: unknown): void {
+  movedAccounts(list, call);
   choice = list;
   chosenAt = list === undefined ? 0 : Date.now();
 }

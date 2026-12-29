@@ -13,6 +13,23 @@ use axum::{
 };
 use std::sync::Arc;
 
+#[derive(Clone)]
+pub(crate) struct Browser(pub Arc<dyn Fn() -> bool + Send + Sync>);
+
+tokio::task_local! {
+    pub(crate) static BROWSER: Option<(Browser, Request)>;
+}
+
+pub(crate) fn action(request: &Request) -> Option<Browser> {
+    BROWSER
+        .try_with(|entry| {
+            let (browser, original) = entry.as_ref()?;
+            (original == request && (browser.0)()).then(|| browser.clone())
+        })
+        .ok()
+        .flatten()
+}
+
 pub(crate) const COMMAND_LIMIT: usize = 2 * 1024 * 1024;
 /// The newer fields of a session row which the caller can read. An earlier page
 /// that is still open refuses a row with a field it does not know.
@@ -89,6 +106,7 @@ async fn command<B: Backend>(
     State(backend): State<Arc<B>>,
     identity: Option<Extension<Caller>>,
     retry: Option<Extension<Retry>>,
+    browser: Option<Extension<Browser>>,
     slot: Option<Extension<Arc<tokio::sync::OwnedSemaphorePermit>>>,
     reserve: Option<Extension<ReceiptOnly>>,
     headers: HeaderMap,
@@ -161,8 +179,11 @@ async fn command<B: Backend>(
                     "manual_retry",
                 );
             }
-            let outcome = RETRY
-                .scope(retry.and(fence), backend.execute(caller, input))
+            let outcome = BROWSER
+                .scope(
+                    browser.map(|Extension(b)| (b, request.clone())),
+                    RETRY.scope(retry.and(fence), backend.execute(caller, input)),
+                )
                 .await;
             let absent =
                 kind == "lookup" && matches!(&outcome, Err(p) if p.rule == "never accepted");

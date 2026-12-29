@@ -150,8 +150,8 @@ impl Persons {
         Ok(secret)
     }
 
-    pub fn read(&self, scope: &str, token: &str) -> Result<Person, Refusal> {
-        let text = self.0.read(&browser_key(scope, token))?;
+    pub fn read_person(&self, key: &str) -> Result<Person, Refusal> {
+        let text = self.0.read(key)?;
         serde_json::from_str(&text).map_err(|_| Refusal::Unavailable("session record"))
     }
 

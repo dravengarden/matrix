@@ -573,17 +573,21 @@ export function decodeHolds(raw: unknown): T_Holds | Refusal {
   return values;
 }
 
-export type T_AccountView = { readonly login?: T_LoginView; readonly owner: T_Id; readonly login_confirmed: T_Flag; readonly brake_unseen: T_Flag; readonly holds: T_Holds };
+export type T_AccountView = { readonly login?: T_LoginView; readonly owner: T_Id; readonly handover?: T_Count; readonly import_gate?: T_Id; readonly login_confirmed: T_Flag; readonly brake_unseen: T_Flag; readonly holds: T_Holds };
 
 export function decodeAccountView(raw: unknown): T_AccountView | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["login", "owner", "login_confirmed", "brake_unseen", "holds"];
+  const keys: readonly string[] = ["login", "owner", "handover", "import_gate", "login_confirmed", "brake_unseen", "holds"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   const v_login = Object.hasOwn(raw, "login") ? decodeLoginView(raw["login"]) : undefined;
   if (v_login instanceof Refusal) return v_login.at("login");
   if (!Object.hasOwn(raw, "owner")) return new Refusal("owner", "required");
   const v_owner = decodeId(raw["owner"]);
   if (v_owner instanceof Refusal) return v_owner.at("owner");
+  const v_handover = Object.hasOwn(raw, "handover") ? decodeCount(raw["handover"]) : undefined;
+  if (v_handover instanceof Refusal) return v_handover.at("handover");
+  const v_import_gate = Object.hasOwn(raw, "import_gate") ? decodeId(raw["import_gate"]) : undefined;
+  if (v_import_gate instanceof Refusal) return v_import_gate.at("import_gate");
   if (!Object.hasOwn(raw, "login_confirmed")) return new Refusal("login_confirmed", "required");
   const v_login_confirmed = decodeFlag(raw["login_confirmed"]);
   if (v_login_confirmed instanceof Refusal) return v_login_confirmed.at("login_confirmed");
@@ -593,7 +597,7 @@ export function decodeAccountView(raw: unknown): T_AccountView | Refusal {
   if (!Object.hasOwn(raw, "holds")) return new Refusal("holds", "required");
   const v_holds = decodeHolds(raw["holds"]);
   if (v_holds instanceof Refusal) return v_holds.at("holds");
-  return { ...(v_login === undefined ? {} : { login: v_login }), owner: v_owner, login_confirmed: v_login_confirmed, brake_unseen: v_brake_unseen, holds: v_holds };
+  return { ...(v_login === undefined ? {} : { login: v_login }), owner: v_owner, ...(v_handover === undefined ? {} : { handover: v_handover }), ...(v_import_gate === undefined ? {} : { import_gate: v_import_gate }), login_confirmed: v_login_confirmed, brake_unseen: v_brake_unseen, holds: v_holds };
 }
 
 export type T_Holders = readonly T_Id[];

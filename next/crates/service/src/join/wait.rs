@@ -14,11 +14,16 @@ pub(super) struct Runtime {
     pub(super) gates: BTreeMap<String, std::mem::Discriminant<StartGate>>,
     pub(super) retry_idle: BTreeMap<String, Instant>,
     pub(super) idle: BTreeMap<String, (String, u64, Instant)>,
+    pub(super) person: BTreeMap<String, person_send::Sent>,
 }
 
 impl Joined {
-    pub(crate) fn disconnected(&self) {
-        *self.runtime.lock().unwrap() = Runtime::default();
+    /// The Machine line is gone. Nothing waits for the next one.
+    pub fn disconnected(&self) {
+        let ended = std::mem::take(&mut *self.runtime.lock().unwrap());
+        for session in ended.person.keys() {
+            self.changed(session);
+        }
         if self.notices.receiver_count() == 0 {
             return;
         }

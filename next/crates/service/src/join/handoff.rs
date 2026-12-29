@@ -253,7 +253,12 @@ impl Joined {
         })
     }
 
-    async fn handoff(&self, owner: Principal, mut q: Handoff) -> Result<HandoffView> {
+    async fn handoff(
+        &self,
+        owner: Principal,
+        mut q: Handoff,
+        browser: Option<crate::http::Browser>,
+    ) -> Result<HandoffView> {
         let s = q.session.clone();
         ensure!(
             owner.signed_in() && self.registration(&s)?.owner == owner && !self.db.needs_review(),
@@ -323,7 +328,7 @@ impl Joined {
         let _submission = member
             .entering(&owner, &request)
             .map_err(|_| anyhow::anyhow!("check delivery"))?;
-        let result = member.copy_to(owner, &fork, Some(q.clone())).await;
+        let result = member.copy_to(owner, &fork, Some(q.clone()), browser).await;
         if result.is_ok() {
             self.changed(&s);
         }
@@ -347,7 +352,9 @@ impl Joined {
         Router::new().route(
             "/v1/handoff",
             post(
-                move |Extension(w): Extension<Caller>, Json(q): Json<Handoff>| {
+                move |Extension(w): Extension<Caller>,
+                      browser: Option<Extension<crate::http::Browser>>,
+                      Json(q): Json<Handoff>| {
                     let service = root.clone();
                     async move {
                         let Caller::Person { subject } = w else {
@@ -355,7 +362,7 @@ impl Joined {
                         };
                         let owner = Principal::Person(subject);
                         let mut v = service
-                            .handoff(owner.clone(), q)
+                            .handoff(owner.clone(), q, browser.map(|Extension(b)| b))
                             .await
                             .map_err(shelved::conflict)?;
                         v.available = service

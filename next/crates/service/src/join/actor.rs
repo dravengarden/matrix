@@ -150,7 +150,12 @@ impl TurnHost for Host {
             .is_some_and(|e| e.payload["tag"] == "exit")
         {
             let mut current: Value = serde_json::from_str(&state)?;
-            self.unsent = db.read_with(|tx| again::unsent(tx, &self.session, &mut current))?;
+            if !self
+                .service
+                .only_person(&self.service.registration(&self.session)?)
+            {
+                self.unsent = db.read_with(|tx| again::unsent(tx, &self.session, &mut current))?;
+            }
             if self.unsent.is_some() {
                 state = serde_json::to_string(&current)?;
             }
