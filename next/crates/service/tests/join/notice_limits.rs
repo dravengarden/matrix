@@ -308,13 +308,22 @@ async fn ready(root: &Path, tweak: impl Fn(&mut Value)) -> Result<Rig> {
     ensure!(r.texts("n-a") == ["keep"], "{:?} {:?}", r.prompts, r.other);
     Ok(r)
 }
-async fn blocked_by_notice(root: &Path, tweak: impl Fn(&mut Value)) -> Result<(Rig, String)> {
+async fn blocked_by_notice(
+    root: &Path,
+    allowed: usize,
+    tweak: impl Fn(&mut Value),
+) -> Result<(Rig, String)> {
     let mut r = ready(root, tweak).await?;
 
-    for n in 0..4 {
+    for n in 0..=allowed {
         r.finish("n-a", "EndTurn").await?;
-        r.pump(600).await?;
-        let before = r.texts("n-a").len();
+        timeout(Duration::from_secs(10), async {
+            while r.hist("n-a").await?["summary"]["activity"] != "idle" {
+                r.pump(25).await?;
+            }
+            anyhow::Ok(())
+        })
+        .await??;
         let a = r
             .ask(
                 "n-a",
@@ -325,14 +334,34 @@ async fn blocked_by_notice(root: &Path, tweak: impl Fn(&mut Value)) -> Result<(R
             .await?;
         ensure!(a["state"] == "ok", "{n} {a}");
         let child = a["value"]["child"].as_str().unwrap().to_owned();
-        r.pump(1500).await?;
-        ensure!(!r.texts(&child).is_empty(), "child did not start");
+        r.until("child did not start", |r| !r.texts(&child).is_empty())
+            .await?;
+        let call = a["value"]["call"].as_str().context("no call")?;
         r.finish(&child, "EndTurn").await?;
-        r.pump(1000).await?;
-
-        if r.texts("n-a").len() == before {
-            return Ok((r, a["value"]["call"].as_str().unwrap().into()));
+        if n < allowed {
+            r.until("missing notice", |r| r.texts("n-a").len() >= n + 2)
+                .await?;
+            ensure!(r.texts("n-a")[n + 1].contains(call));
+            ensure!(r.texts(&child) == [format!("work {n}")]);
+            continue;
         }
+        // The gate keeps this notice owed, outside the parent's queue.
+        // Wait for the actual debt, not silence from a slow child.
+        timeout(Duration::from_secs(10), async {
+            loop {
+                r.pump(25).await?;
+                ensure!(r.texts("n-a").len() == n + 1, "notice passed the limit");
+                let row = &r.hist(&child).await?["summary"]["call"];
+                if row["id"] == call && row["state"] == "finished" {
+                    ensure!(row["notice"] == "owed", "{row}");
+                    return anyhow::Ok(());
+                }
+            }
+        })
+        .await
+        .context("notice never owed")??;
+        ensure!(r.texts(&child) == [format!("work {n}")]);
+        return Ok((r, call.into()));
     }
     anyhow::bail!("limit was not reached")
 }
@@ -342,7 +371,8 @@ async fn person_after(mut r: Rig, last: String, retry: bool) -> Result<()> {
     let notice = format!("notice:{last}");
     r.person(json!({"tag":"prompt","session":"n-a","operation":"human","text":"person"}))
         .await?;
-    r.pump(1800).await?;
+    r.until("person did not arrive", |r| r.texts("n-a").len() > count)
+        .await?;
     ensure!(
         r.texts("n-a")[count..] == ["person"],
         "a notice blocked the person"
@@ -357,7 +387,10 @@ async fn person_after(mut r: Rig, last: String, retry: bool) -> Result<()> {
     );
     if retry {
         r.finish("n-a", "EndTurn").await?;
-        r.pump(1800).await?;
+        r.until("notice did not follow person", |r| {
+            r.texts("n-a").len() > count + 1
+        })
+        .await?;
         ensure!(r.texts("n-a").len() == count + 2 && r.texts("n-a")[count + 1].contains(&last));
     } else {
         r.person(json!({"tag":"withdraw","session":"n-a","operation":"drop","prompt":notice}))
@@ -369,7 +402,7 @@ async fn person_after(mut r: Rig, last: String, retry: bool) -> Result<()> {
 #[ignore = "staged service"]
 async fn person_passes_consecutive_notice_limit() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (r, last) = blocked_by_notice(root.path(), |v| {
+    let (r, last) = blocked_by_notice(root.path(), 1, |v| {
         v["account"]["policy"]["alone"]["unasked_in_row"] = json!(1);
     })
     .await?;
@@ -414,7 +447,7 @@ async fn running_child_waits_for_real_end() -> Result<()> {
 #[ignore = "staged service"]
 async fn person_passes_spent_notice_points() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (r, last) = blocked_by_notice(root.path(), |v| {
+    let (r, last) = blocked_by_notice(root.path(), 2, |v| {
         v["account"]["policy"]["alone"]["account"] = json!({"full":5,"back_ms":600000});
     })
     .await?;
