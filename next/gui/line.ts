@@ -1638,6 +1638,17 @@ export class Matrix {
     await this.#serial(session, async () => {
       const drafts = save ? known.drafts : shown;
       const posted = this.#posted.has(key) || storage?.getItem(key) === "1";
+      // Loading a retained prompt into the composer sends a copy. The
+      // page then tries to retire the source as if it were a saved draft.
+      // Only retire that rowless cleanup. Never settle a posted operation.
+      if (!posted && message["type"] === "remove_draft" && typeof id === "string" &&
+          !drafts.items.some(d => d.id === id) &&
+          record?.items.some(item => item.prompt === id && kept(item) &&
+            item.state.tag === "kept" && item.state.reason === "Removed from the queue by a person.")) {
+        this.#send?.({ type: "command_result", session_id: session, cmid, outcome: "stale",
+          message: "The original is a retained queue message. There is no saved draft to remove." });
+        return;
+      }
       if (!posted && save && (save.savedRevision === undefined ||
           !drafts.items.some((d) => d.id === id && d.revision === save.savedRevision)))
         return reject("Draft save not confirmed or draft changed. Check the draft before sending.");

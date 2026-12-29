@@ -713,6 +713,16 @@ test("completed queue withdrawals leave no live wait but preserve drafts and oth
   }
 });
 
+test("only the cleanup of a withdrawn history copy is stale", async () => {
+  const removed = { ...kept("a"), state: { tag: "kept", reason: "Removed from the queue by a person." } };
+  const { line, messages, ready, sent } = open([removed, kept("b")], { prompts: [] }, accept, { drafts: true });
+  await ready;
+  for (const id of ["a", "b", "missing"])
+    await line.receive({ type: "remove_draft", id, cmid: id, session_id: session });
+  expect(messages.filter(m => m["type"] === "command_result").map(m => [m["cmid"], m["outcome"]]))
+    .toEqual([["a", "stale"], ["b", "rejected"], ["missing", "rejected"]]);
+  expect(sent).toEqual([]);
+});
 
 test("refused attachment saves and recovery copies explain the offer and never confirm", async () => {
   const { line, messages, ready, sent } = open([], { prompts: [] }, accept, { drafts: true });
