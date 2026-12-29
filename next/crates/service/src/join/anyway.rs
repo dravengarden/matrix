@@ -49,15 +49,18 @@ impl Joined {
         self.check_provider(reg)?;
         ensure!(
             v.binding.launch.provider == reg.provider
-                && matches!(
-                    self.provider_kinds.get(&reg.digest),
+                && match self.provider_kinds.get(&reg.digest) {
                     Some(
                         ProviderKind::PiOpenAi
                             | ProviderKind::Codex
                             | ProviderKind::Antigravity
                             | ProviderKind::Claude
-                    )
-                ),
+                    ) => true,
+                    Some(ProviderKind::DeepSeek | ProviderKind::Grok) => {
+                        !v.unreachable && v.binding.worker.is_some()
+                    }
+                    _ => false,
+                },
             "not accepted: provider not admitted"
         );
         Ok(())
