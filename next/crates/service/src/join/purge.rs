@@ -2281,6 +2281,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn stale_direct_purge_cannot_match_a_move_after_clock_rollback() -> Result<()> {
+        let shelf = filed()?;
+        let at = shelf.all("whole")?["folders"]["items"][0]["trashed_ms"].clone();
+        shelf.folder_change("back", json!({"tag":"folder_restore","id":"f"}))?;
+        shelf.run("INSERT INTO service_folders VALUES('other','Other',NULL,0,NULL)")?;
+        shelf.jump(-2000, 10)?;
+        shelf.away("other","second")?;
+        shelf.jump(2000, 10)?;
+        shelf.away("f","again")?;
+        let target = serde_json::from_value(json!({"targets":[{"id":"d-a","expected_revision":1,
+            "expected_trashed_at_ms":at}]}))?;
+        let (code, _) = shelf.joined.db.write_with(|tx|library::purge(tx,"owner",target,true))?;
+        assert_eq!(code.as_u16(),409);
+        assert_eq!(shelf.count("library_documents")?,2);
+        Ok(())
+    }
+
+    #[test]
     fn a_draft_in_a_trashed_folder_can_go_alone() -> Result<()> {
         let mut shelf = filed()?;
         let plan = shelf.all("whole")?;

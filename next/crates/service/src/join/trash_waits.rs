@@ -49,7 +49,7 @@ pub(super) fn fresh(tx: &Transaction<'_>, now: u64) -> Result<u64> {
         )
         .optional()?;
     let now = match last {
-        Some(last) if last >= now && last - now < 1000 => last + 1,
+        Some(last) if last >= now => last.checked_add(1).context("Trash move number exhausted")?,
         _ => now,
     };
     tx.execute(
