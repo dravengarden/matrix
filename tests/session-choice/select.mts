@@ -170,7 +170,7 @@ function summary(id: string): Json {
     ...(offers.has("quota") ? { login_scope:"fixture", context:{used:29621,size:258400,observed_at_ms:at} } : {}),
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
-    provider: offers.has("pi") ? "matrix-pi-openai" : "codex",
+    provider: offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : "codex",
     ...(offers.has("unplaced") ? {} : { project: "demo" }),
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
@@ -440,6 +440,15 @@ const types: Readonly<Record<string, string>> = {
   ".svg": "image/svg+xml",
   ".wasm": "application/wasm",
 };
+/** What the fake provider does with the one open sign-in. Synthetic values. */
+const signIn = { provider: "codex", id: "", state: "", code: "", until: 0, slow: 0, polls: 0, verdict: "" };
+const signInAddress = "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({
+  client_id: "000000000000-example.apps.example.invalid", redirect_uri: "https://example.invalid/oauth-callback",
+  response_type: "code", access_type: "offline", prompt: "consent", code_challenge_method: "S256",
+  code_challenge: "SyntheticChallenge".repeat(3), state: "SyntheticState".repeat(12),
+  scope: ["one", "two", "three", "four", "five"].map((name) => `https://scope.example.invalid/auth/${name}`).join(" "),
+}).toString();
+const deviceAddress = "https://auth.openai.com/codex/device";
 let libraryText = "Notes for later";
 let libraryRevision = 1;
 
@@ -578,14 +587,22 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({ [name]: settings[name] });
   }
   if (offers.has("session_login") && path === "/v1/settings/providers")
-    return json({providers:[{label:"fixture",provider:"codex",primary:true,signed_in:false,generation:0,holds:[],pending:false,can_login:true,can_logout:false,uncertain:false}]});
+    return json({providers:[{label:"fixture",provider:signIn.provider,primary:true,signed_in:signIn.state==="completed",generation:signIn.state==="completed"?1:0,holds:[],pending:signIn.state==="sent",can_login:true,can_logout:false,uncertain:false}]});
   if (offers.has("session_login") && path === "/v1/account/fixture") {
     const cmd:unknown = JSON.parse(body);
     assert(record(cmd));
     commands.push(cmd);
-    const id = cmd["operation"] ?? cmd["request_id"];
+    if (cmd["tag"] === "begin_login")
+      Object.assign(signIn, { id: String(cmd["operation"]), state: "sent", code: "", until: Date.now() + 600_000, polls: 0 });
+    if (cmd["tag"] === "cancel_login") signIn.state = "cancelled";
+    if (cmd["tag"] === "submit_login_code") signIn.code = String(cmd["code"]);
+    await pause(signIn.slow);
+    if (cmd["tag"] === "login_status" && signIn.verdict && signIn.code && signIn.state === "sent" && ++signIn.polls > 2) signIn.state = signIn.verdict;
+    const google = signIn.provider === "antigravity";
+    const open = signIn.state === "sent" && !signIn.code && Date.now() < signIn.until;
     return json({owner:"new",login_confirmed:false,brake_unseen:false,holds:[],
-      ...(id ? { login:{request_id:id,state:"sent",generation:1,verification_url:"https://auth.openai.com/codex/device",user_code:"TEST-ONLY",expires_at_ms:Date.now()+60000}} : {})});
+      ...(signIn.id ? { login:{request_id:signIn.id,state:signIn.state,generation:1,expires_at_ms:open ? signIn.until : 0,
+        ...(open ? { input_required:google,verification_url:google ? signInAddress : deviceAddress,...(google ? {} : {user_code:"TEST-ONLY"}) } : { detail:"Login unconfirmed" })} } : {})});
   }
   if (offers.has("session_tools") && path === "/v1/session-tools") {
     const cmd:unknown=JSON.parse(body); assert(record(cmd));
@@ -616,7 +633,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       accounts: [
         {
           machine: "fixture",
-          provider: "codex",
+          provider: offers.has("google") ? "antigravity" : "codex",
           scope: "fixture",
           ...(offers.has("session_login") ? { version:"1",digest:"release" } : {}),
           ...(offers.has("mode") ? { access_modes: modes } : {}),
@@ -994,6 +1011,83 @@ async function settings(page: Page, phone: boolean): Promise<void> {
     .getByRole("button", { name: phone ? /^options/ : "Open session run configuration" })
     .click();
   await page.getByRole("dialog").first().waitFor();
+}
+
+async function beginSignIn(page: Page, phone: boolean): Promise<void> {
+  await settings(page, phone);
+  const button = (name: RegExp) => page.getByRole("button", { name }).filter({ visible: true }).last();
+  await button(/^Manage account sign-ins$/).click();
+  await button(/^Sign in…$/).click();
+  await page.getByRole("combobox", { name: "Machine" }).click();
+  await page.getByRole("option", { name: "fixture" }).click();
+  await button(/^Start sign-in$/).click();
+  await page.locator("[data-subscription-authorization] > code").waitFor({ state: "attached" });
+  await pause(300);
+}
+/** What this device's clipboard does with the next copy. */
+const clipboard = (page: Page, how: "works" | "refused" | "missing" | "old"): Promise<void> =>
+  page.evaluate((how) => {
+    const box = globalThis as unknown as { copied?: string };
+    delete box.copied;
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: how === "missing" || how === "old" ? undefined : {
+      writeText: (text: string) => {
+        if (how === "refused") return Promise.reject(new DOMException("refused", "NotAllowedError"));
+        box.copied = text;
+        return Promise.resolve();
+      },
+    } });
+    if (how === "old") Reflect.deleteProperty(document, "execCommand");
+    else Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
+  }, how);
+const copied = (page: Page): Promise<unknown> => page.evaluate(() => Reflect.get(globalThis, "copied"));
+const tapping = (_page: Page, phone: boolean, button: Locator): Promise<void> => phone ? button.tap() : button.click();
+const fits = (area: Locator): Promise<boolean> => area.evaluate((el) => {
+  const box = el.getBoundingClientRect();
+  return el.scrollWidth <= el.clientWidth + 1 && box.left >= 0 && box.right <= innerWidth;
+});
+/** Neither storage, history, caches nor the address bar has the secret. */
+async function unkept(page: Page, secret: string): Promise<void> {
+  const found = await page.evaluate(async (secret) => {
+    const kept: string[] = [];
+    const look = (where: string, value: unknown): void => {
+      if ((JSON.stringify(value) ?? "").includes(secret)) kept.push(where);
+    };
+    look("local", { ...localStorage });
+    look("session", { ...sessionStorage });
+    look("history", history.state);
+    look("address", decodeURIComponent(location.href));
+    look("cookie", document.cookie);
+    for (const name of await caches.keys())
+      for (const asked of await (await caches.open(name)).keys()) look("cache", asked.url);
+    for (const { name } of await indexedDB.databases()) {
+      const db = await new Promise<IDBDatabase>((ok, no) => {
+        const open = indexedDB.open(name ?? "");
+        open.onsuccess = () => ok(open.result);
+        open.onerror = () => no(new Error("open"));
+      });
+      for (const store of db.objectStoreNames)
+        look("database", await new Promise((ok, no) => {
+          const all = db.transaction(store).objectStore(store).getAll();
+          all.onsuccess = () => ok(all.result);
+          all.onerror = () => no(new Error("read"));
+        }));
+      db.close();
+    }
+    return kept;
+  }, secret);
+  assert.deepEqual(found, []);
+}
+/** Light and dark, only when a directory for them is named. */
+async function pictures(page: Page, phone: boolean, name: string): Promise<void> {
+  const to = process.env["PICTURES"];
+  if (to === undefined) return;
+  const engine = page.context().browser()?.browserType().name() ?? (await page.evaluate(() => "chrome" in globalThis) ? "chromium" : "webkit");
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await pause(400);
+    await page.screenshot({ path: join(to, `${name}-${engine}-${phone ? "phone" : "desktop"}-${colorScheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: null });
 }
 
 const editorOf = (page: Page, phone: boolean) =>
@@ -2250,6 +2344,130 @@ const cases: Readonly<
     await toggle.click();
     await until("session policy",()=>commands.some(c=>record(c["change"])));
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{enabled:false}]);
+  },
+  // Synthetic addresses only: none of these pictures shows a real sign-in.
+  async signInSteps(context, url, phone) {
+    const page = await opened(context, url, phone, ["session_login", "google"]);
+    await beginSignIn(page, phone);
+    const panel = page.locator("[data-sign-in-steps]");
+    await pictures(page, phone, "google");
+    await panel.waitFor();
+    const dialog = page.getByRole("dialog").filter({ has: panel }).last();
+    // Short, says where it leads, and the long address is not on the screen.
+    await panel.getByText("Google sign-in page").waitFor();
+    await panel.getByText("accounts.google.com", { exact: true }).waitFor();
+    const address = page.locator("[data-subscription-authorization] > code");
+    assert(!(await address.isVisible()));
+    assert.equal(await panel.locator("li").count(), 3);
+    // Never a way to open it on this device.
+    assert.equal(await dialog.locator("a[href]").count(), 0);
+    assert.equal(await dialog.getByRole("button", { name: /\bopen\b/i }).count(), 0);
+    await panel.getByText(/does not open it on this device/).waitFor();
+    assert.equal(await dialog.locator("input[type=password]").count(), 1);
+    await clipboard(page, "works");
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+    await panel.getByRole("status").getByText("Address copied.").waitFor();
+    assert.equal(await copied(page), signInAddress);
+    await pictures(page, phone, "google-copied");
+    const more = panel.getByRole("button", { name: "Show full address" });
+    await tapping(page, phone, more);
+    await address.waitFor();
+    assert.equal(await address.textContent(), signInAddress);
+    assert(await fits(address), "the address breaks inside the window");
+    await pictures(page, phone, "google-full");
+    await tapping(page, phone, panel.getByRole("button", { name: "Hide full address" }));
+    assert(!(await address.isVisible()));
+    // Refused or missing: the whole address is selected for a copy by hand.
+    for (const how of ["refused", "missing"] as const) {
+      await clipboard(page, how);
+      await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+      await panel.getByRole("status").getByText(/whole address is selected/).waitFor();
+      assert.equal(await page.evaluate(() => getSelection()?.toString()), signInAddress);
+      if (how === "refused") await pictures(page, phone, "google-refused");
+    }
+    await clipboard(page, "old");
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+    await panel.getByRole("status").getByText("Address copied.").waitFor();
+    // Paste it back: the browser itself has the whole address.
+    await dialog.locator("input[type=password]").focus();
+    await page.keyboard.press("ControlOrMeta+V");
+    assert.equal(await dialog.locator("input[type=password]").inputValue(), signInAddress);
+    // The keyboard reaches both actions.
+    await panel.getByRole("button", { name: "Copy address" }).focus();
+    await page.keyboard.press("Enter");
+    // A poll keeps the panel and the code that is being typed.
+    const code = dialog.locator("input[type=password]");
+    await code.fill("synthetic-code");
+    await panel.evaluate((node) => Object.assign(node, { mark: true }));
+    await pause(5000);
+    assert(await panel.evaluate((node) => "mark" in node && node.isConnected));
+    assert.equal(await code.inputValue(), "synthetic-code");
+    await unkept(page, signInAddress);
+    signIn.slow = 1500;
+    signIn.verdict = "completed";
+    await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.getByText(/Submitting authorization code|Verifying sign-in/).waitFor();
+    await pictures(page, phone, "google-sent");
+    assert(!(await dialog.getByText("Waiting for authorization").isVisible()));
+    assert.equal(await panel.count(), 0, "the address leaves with the challenge");
+    assert.equal(await page.getByText(signInAddress).count(), 0);
+    await page.getByText("Signed in on this Machine", { exact: true }).last().waitFor();
+    await pictures(page, phone, "google-done");
+    assert.equal(commands.filter((c) => c["tag"] === "submit_login_code").length, 1);
+    await unkept(page, signInAddress);
+  },
+  /** A press on Continue while the page's own check greys it is not lost. */
+  async signInSlowPress(context, url, phone) {
+    const page = await opened(context, url, phone, ["session_login", "google"]);
+    await beginSignIn(page, phone);
+    const dialog = page.getByRole("dialog").filter({ has: page.locator("[data-subscription-authorization]") }).last();
+    const go = dialog.getByRole("button", { name: "Continue", exact: true });
+    await dialog.locator("input[type=password]").fill("synthetic-code");
+    signIn.slow = 1500;
+    signIn.verdict = "failed";
+    await until("a running check", () => go.isDisabled());
+    const box = await go.boundingBox();
+    assert(box);
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    if (phone) await page.touchscreen.tap(x, y);
+    else await page.mouse.click(x, y);
+    await pictures(page, phone, "google-press");
+    const codes = () => commands.filter((c) => c["tag"] === "submit_login_code");
+    await until("the code", () => codes().length > 0);
+    await page.getByText(/Submitting authorization code|Verifying sign-in/).waitFor();
+    await page.getByText(/This sign-in expired or disconnected. Start again/).waitFor();
+    await pictures(page, phone, "google-failed");
+    assert.equal(codes().length, 1);
+    assert(await page.getByRole("button", { name: "Start again" }).isEnabled());
+  },
+  async signInDevice(context, url, phone) {
+    const page = await opened(context, url, phone, ["session_login"]);
+    await beginSignIn(page, phone);
+    const panel = page.locator("[data-sign-in-steps]");
+    await pictures(page, phone, "codex");
+    await panel.waitFor();
+    await panel.getByText(deviceAddress, { exact: true }).waitFor();
+    assert.equal(await page.getByRole("dialog").last().locator("a[href]").count(), 0);
+    await clipboard(page, "works");
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+    await panel.getByRole("status").getByText("Address copied.").waitFor();
+    assert.equal(await copied(page), deviceAddress);
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy code" }));
+    await panel.getByRole("status").getByText("Code copied.").waitFor();
+    assert.equal(await copied(page), "TEST-ONLY");
+    await pictures(page, phone, "codex-copied");
+    await clipboard(page, "refused");
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+    await panel.getByRole("status").getByText(/whole address is selected/).waitFor();
+    assert.equal(await page.evaluate(() => getSelection()?.toString()), deviceAddress);
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy code" }));
+    await panel.getByRole("status").getByText(/whole code is selected/).waitFor();
+    assert.equal(await page.evaluate(() => getSelection()?.toString()), "TEST-ONLY");
+    await unkept(page, "TEST-ONLY");
+    // Cancelling takes the address and the code away at once.
+    await page.getByRole("button", { name: "Cancel sign-in" }).click();
+    await panel.waitFor({ state: "detached" });
+    assert.equal(await page.getByText("TEST-ONLY").count(), 0);
   },
   async sessionLogin(context, url, phone) {
     const page = await opened(context,url,phone,["session_login"]);
@@ -5167,6 +5385,7 @@ function start(offered: readonly string[]): void {
   gap = undefined;
   offers = new Set(offered);
   installedExtension = false;
+  Object.assign(signIn, { provider: offers.has("google") ? "antigravity" : "codex", id: "", state: "", code: "", until: 0, slow: 0, polls: 0, verdict: "" });
   chosenModes.clear();
   titles.clear();
   trashed.clear();

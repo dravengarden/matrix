@@ -1,5 +1,5 @@
 import { contextProviders } from "./contextDisplay.ts";
-import { guardLoginBrowser } from "../install/login-guard.ts";
+import { showLoginSteps } from "../install/login-guard.ts";
 import { phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
@@ -361,7 +361,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
     if (choice === undefined) await readChoice(req.signal).catch(() => false);
-    const login = await sessionLogin(req,choice,descriptor,call,sessionStorage);
+    const login = await sessionLogin(req,choice,descriptor,call,sessionStorage,showLoginSteps);
     if (login) return login;
   }
   const translation = await translationRequest(req, path, choice, call, descriptor, origins);
@@ -1151,7 +1151,6 @@ if (!migrating) {
     phoneEdit(() => enabled("queue_control"));
     if (!ended) phonePin(() => enabled("message_pins"));
     openMain(main, integrity);
-    guardLoginBrowser();
     watchSessionMenus(() => record(choice) ? choice : undefined, LATER);
     // After the GUI's own handlers, which allow the next attempt to start at once.
     const back = (): void => {
