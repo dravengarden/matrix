@@ -37,3 +37,31 @@ export async function reload(
     return new Response(null, { status: 202 });
   return new Response("Reload unconfirmed. Check the session before trying again.", { status: 503 });
 }
+
+const DELIVERY = "worker:delivery:";
+
+export function deliveryAttempt(row: T_RecordPage["summary"]): string | undefined {
+  const key = row.issue?.input_id;
+  return key?.startsWith(DELIVERY) ? key.slice(DELIVERY.length) : undefined;
+}
+
+// An explicit Reload can end only the attempt named by the visible warning.
+// Never fold the later Resume into this click, even if the worker exits now.
+export async function endDelivery(
+  service: Service,
+  session: string,
+  attempt: string,
+  history: () => Promise<T_RecordPage>,
+): Promise<Response> {
+  const { summary } = await history();
+  if (summary.session !== session || deliveryAttempt(summary) !== attempt ||
+      summary.worker?.attempt_id !== attempt || summary.worker.state !== "available")
+    return conflict("The worker changed. Check the conversation before reloading.");
+  const operation = "end-" + attempt;
+  const result = await service.command({ tag: "end_worker", session, operation, attempt_id: attempt });
+  if (result.tag === "refused") return conflict(result.reason);
+  if (result.tag === "ok" && result.response.tag === "accepted" &&
+      result.response.session === session && result.response.operation === operation)
+    return new Response(null, { status: 202 });
+  return new Response("End unconfirmed. Check the worker before continuing.", { status: 503 });
+}

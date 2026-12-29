@@ -217,23 +217,28 @@ impl Joined {
         if row.trashed_ms.is_none() || !self.erases() {
             row.trash_content = None;
         }
-        // A lost prompt can leave a connected worker without a turn.
-        // This is presentation only. A late worker event remains authoritative.
+        // Only report loss after a reconnect without a turn or the prompt
+        // deadline. The worker: prefix keeps this out of call settlement.
         if row.issue.is_none()
             && cursor["phase"] == "uncertain"
             && cursor["current"].is_string()
             && let Some(id) = cursor["attempt_id"].as_str()
+            && !self
+                .runtime
+                .lock()
+                .unwrap()
+                .prompts
+                .get(session)
+                .is_some_and(|(sent, _, t)| sent == id && t.elapsed() < super::wait::START_TIMEOUT)
             && matches!(
                 self.db.attempt(id)?,
                 Some((_, _, Some(a::Outcome::Unknown(_))))
             )
         {
             row.issue = Some(InputIssue {
-                input_id: id.into(),
+                input_id: format!("worker:delivery:{id}"),
                 state: IssueState::Held,
-                reason: format!(
-                    "Prompt delivery unknown. Check the conversation and workspace. Do not resend. If no answer arrives, use the CLI end-worker for attempt {id}, wait for exit, then Resume."
-                ),
+                reason: "Prompt delivery unknown. Check the conversation and workspace. Do not resend. Use Reload to end this worker. After it exits, Reload again to resume waiting messages.".into(),
             });
         }
         row.queued = cursor["queue"].as_array().map_or(0, |q| q.len() as u64);

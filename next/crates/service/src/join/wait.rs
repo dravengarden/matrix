@@ -9,6 +9,9 @@ pub(super) const START_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) struct Runtime {
     pub(super) direct: Option<super::direct::Permit>,
     pub(super) waiting: BTreeMap<String, (String, String, Vec<String>)>,
+    // A prompt can have an Unknown outcome on an entirely healthy socket.
+    // Keep it quiet until the reporting worker reconnects or the deadline passes.
+    pub(super) prompts: BTreeMap<String, (String, String, Instant)>,
     pub(super) sent: BTreeMap<String, (String, Instant)>,
     pub(super) gates: BTreeMap<String, std::mem::Discriminant<StartGate>>,
     pub(super) retry_idle: BTreeMap<String, Instant>,
@@ -17,7 +20,14 @@ pub(super) struct Runtime {
 
 impl Joined {
     pub(crate) fn disconnected(&self) {
-        *self.runtime.lock().unwrap() = Runtime::default();
+        {
+            let mut rt = self.runtime.lock().unwrap();
+            let prompts = std::mem::take(&mut rt.prompts);
+            *rt = Runtime {
+                prompts,
+                ..Runtime::default()
+            };
+        }
         if self.notices.receiver_count() == 0 {
             return;
         }

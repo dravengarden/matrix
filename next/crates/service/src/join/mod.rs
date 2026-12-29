@@ -956,6 +956,9 @@ impl Backend for Joined {
         };
         self.close_number(&Principal::Person(subject), &q)
             .map_err(|err| match err.to_string().as_str() {
+                "reserved operation" => {
+                    problem("operation", "not accepted: reserved operation", "")
+                }
                 "person required" | "unknown session" => {
                     problem("operation", "not accepted: person required", "")
                 }

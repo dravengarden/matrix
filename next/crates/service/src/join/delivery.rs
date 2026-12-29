@@ -14,13 +14,53 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 
 // Installed by the journal watcher after every schema change. Every writer
 // uses this connection, including Pack commits and internal session controls.
-pub(super) const FENCE:&str="
-        CREATE TEMP TRIGGER closed_command BEFORE INSERT ON main.service_ops
+// Only session-scoped public numbers. Profile, library, folder and login
+// receipts are owner/account scoped. Execution tickets are internal.
+const RECEIPTS: &[(&str, &str, &str)] = &[
+    ("service_reviews", "session", "operation"),
+    ("draft_timer_ops", "session", "operation"),
+    ("draft_moves", "session", "operation"),
+    ("call_visibility_receipts", "session", "operation"),
+    ("side_questions", "session", "operation"),
+    ("work_stops", "session", "operation"),
+    ("service_handoff_receipts", "session", "operation"),
+    ("agent_calls", "caller", "operation"),
+    ("agent_calls", "caller", "cancel_operation"),
+];
+
+pub(super) fn fences(sql: &mut String) {
+    sql.push_str("CREATE TEMP TRIGGER closed_command BEFORE INSERT ON main.service_ops
         WHEN EXISTS(SELECT 1 FROM service_closed WHERE session=new.session AND operation=substr(new.id,9))
-        BEGIN SELECT RAISE(ABORT,'operation closed'); END;
-        CREATE TEMP TRIGGER closed_review BEFORE INSERT ON main.service_reviews
-        WHEN EXISTS(SELECT 1 FROM service_closed WHERE session=new.session AND operation=new.operation)
-        BEGIN SELECT RAISE(ABORT,'operation closed'); END;";
+        BEGIN SELECT RAISE(ABORT,'operation closed'); END;");
+    for &(table, owner, key) in RECEIPTS {
+        let event = if key == "cancel_operation" {
+            "UPDATE OF cancel_operation"
+        } else {
+            "INSERT"
+        };
+        sql.push_str(&format!("CREATE TEMP TRIGGER closed_{table}_{key} BEFORE {event} ON main.{table}
+            WHEN EXISTS(SELECT 1 FROM service_closed WHERE session=new.{owner} AND operation=new.{key})
+            BEGIN SELECT RAISE(ABORT,'operation closed'); END;"));
+    }
+}
+
+fn received(tx: &Transaction<'_>, s: &str, op: &str) -> Result<bool> {
+    static QUERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let mut sql = "SELECT 1 FROM service_ops WHERE session=?1 AND id=?3".to_owned();
+        for &(table, owner, key) in RECEIPTS {
+            sql.push_str(&format!(
+                " UNION ALL SELECT 1 FROM {table} WHERE {owner}=?1 AND {key}=?2"
+            ));
+        }
+        sql
+    });
+    if tx.prepare_cached(&QUERY)?.exists((s, op, command(op)))? {
+        return Ok(true);
+    }
+    // A pre-receipt handoff retains its accepted operation in the editor
+    // until that editor is replaced.
+    super::handoff::accepted(tx, s, op)
+}
 
 pub(super) fn digest(request: &impl Serialize) -> Result<String> {
     Ok(format!(
@@ -86,12 +126,7 @@ impl Joined {
                     "unknown session"
                 );
             }
-            if tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=?1 AND id=?2)
-              OR EXISTS(SELECT 1 FROM service_reviews WHERE session=?1 AND operation=?3)",
-                (s, command(op), op),
-                |r| r.get::<_, bool>(0),
-            )? {
+            if received(tx, s, op)? {
                 return Ok(CloseResult::Accepted(Accepted {
                     tag: AcceptedTag::Accepted,
                     session: s.clone(),
@@ -99,6 +134,7 @@ impl Joined {
                     start: None,
                 }));
             }
+            ensure!(!op.starts_with("notice:"), "reserved operation");
             tx.execute("INSERT OR IGNORE INTO service_closed VALUES(?,?)", (s, op))?;
             Ok(CloseResult::Closed(Closed {
                 tag: ClosedTag::Closed,
@@ -149,7 +185,10 @@ impl Joined {
         } else if !owner.signed_in() {
             return Ok(None);
         }
-        if self.db.read_with(|tx| closed(tx, s, op))? {
+        if self
+            .db
+            .read_with(|tx| Ok(closed(tx, s, op)? && !received(tx, s, op)?))?
+        {
             bail!("operation closed")
         }
         if matches!(request, Request::Lookup(_)) {

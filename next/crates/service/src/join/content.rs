@@ -57,7 +57,7 @@ fn watch(tables: &[ledger::Table]) -> String {
         return sql;
     }
     if tables.iter().any(|t| t.name == "service_closed") {
-        sql += delivery::FENCE;
+        delivery::fences(&mut sql);
     }
     // Something was written without being seen, before this or by a new table.
     sql += &format!(

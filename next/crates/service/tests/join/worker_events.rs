@@ -315,7 +315,10 @@ async fn unknown_commands_hold_only_their_session() -> Result<()> {
         // Dismissing the foreign event cannot settle our own prompt.
         let after = history(&lab.service).await?;
         assert_ne!(after["summary"]["issue"], *issue);
-        assert_eq!(after["summary"]["issue"]["input_id"], id);
+        assert_eq!(
+            after["summary"]["issue"]["input_id"],
+            format!("worker:delivery:{id}")
+        );
         assert_eq!(after["items"][0]["state"]["tag"], "unknown");
         assert_eq!(peer.commands().len(), 2);
     }
