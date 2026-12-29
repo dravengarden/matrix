@@ -176,9 +176,12 @@ class Tab {
         if (!q || q.tag === "list" || q.tag === "lookup") return await raw(path, init);
         if (q.tag === "history") {
           const [known, reply] = await alone(async () => [[...stops], await raw(path, init)] as const);
-          if (life === this.life) {
+          const page = await reply.clone().json() as Reply & { pause_mark?: string };
+          // A long history comes in pages. One that was cut before the last
+          // of them never reached the person.
+          if (life === this.life && page.next === undefined) {
             for (const stop of known) this.knows.add(stop);
-            this.seenMark = (await reply.clone().json() as { pause_mark?: string }).pause_mark;
+            this.seenMark = page.pause_mark;
           }
           return reply;
         }
