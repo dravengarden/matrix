@@ -214,7 +214,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_uploads", Apart(NOBODY)),
     // Kept as long as a copy shows them.
     ("service_deletions", Apart(NOBODY)),
-    ("service_checkout_cleanup", Apart(NOBODY)),
+    ("service_checkout_cleanup", Apart(HERE)),
     ("service_frames", Apart(HERE)),
     ("transcript_events", Apart(HERE)),
     ("transcript_heads", Apart(HERE)),

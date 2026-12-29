@@ -383,6 +383,8 @@ mod tests {
         (Reads, "/v1/translation/cached", "host/translation.rs"),
         // Restore and the deletion itself.
         (Stays, "/v1/trash", "host/trash.rs"),
+        (Reads, "/v1/trash/checkouts", "host/trash.rs"),
+        (Reads, "/v1/trash/clocks", "host/trash.rs"),
         (Reads, "/v1/tree", "host/checkout.rs"),
         (Adds, "/v1/uploads/{digest}", "join/transfer.rs"),
         (Reads, "/v1/watch", "join/reads.rs"),
