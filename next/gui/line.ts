@@ -396,6 +396,15 @@ export class Matrix {
     const usage = read?.usage ?? context;
     const commands = this.#commands.show(summary, this.#opened.has(summary.session));
     const call = this.#children.observe(summary) ? summary.call : undefined;
+    // A worker which has ended rests like one of the old page. Only a message
+    // which waits for it, or a dead worker which still holds its place, asks
+    // for a person.
+    const rests =
+      summary.again === "offered" &&
+      !summary.holds?.length &&
+      (summary.worker === undefined || summary.worker.state === "ended");
+    const reload =
+      summary.again === "offered" && !summary.holds?.length && (!rests || summary.queued > 0);
     const needsPerson = call?.state === "unclear" || call?.state === "needs_person";
     const title: string = summary.title.length > 0 ? summary.title : summary.session;
     let named: string | undefined;
@@ -434,7 +443,8 @@ export class Matrix {
     }
     if (summary.holds?.length || summary.again === "held")
       reasons.add("Account on hold. Check the account before retrying.");
-    else if (summary.again === "offered") reasons.add("The agent stopped. Reload to resume.");
+    // The page adds what to do.
+    else if (reload) reasons.add("The agent stopped");
     if (start.tag !== "ready") reasons.add(start.reason ?? "Start unconfirmed.");
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
     return {
@@ -467,14 +477,14 @@ export class Matrix {
       ...(summary.muted === true ? { next_muted: true } : {}),
       ...(summary.paused === true || this.#stopHold(summary.session) ? { paused: true } : {}),
       ...this.#trash.show(summary, title),
-      status: status(summary),
+      status: rests ? "exited" : status(summary),
       origin: "web",
       ...(needsPerson
         ? { attention: { approvals, questions, other: 1 } }
         : approvals + questions === 0
           ? {}
           : { attention: { approvals, questions } }),
-      ...(summary.again === "offered" && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
+      ...(reload ? { resource_wait_action: "reload" } : {}),
       ...(reasons.size === 0 ? {} : { resource_wait: [...reasons].join("\n") }),
       ...(usage === undefined
         ? {}

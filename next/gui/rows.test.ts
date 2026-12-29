@@ -31,7 +31,7 @@ const offer = {
   ],
   projects: [{ machine: "m-one", name: "demo" }],
 };
-async function line() {
+async function line(sessions: Json[] = [parent, free, child]) {
   const it = new Matrix(
     new Service((path, init) => {
       if (path === "/v1/transcript")
@@ -40,7 +40,7 @@ async function line() {
       return Promise.resolve(
         Response.json(
           record(asked) && asked["tag"] === "list"
-            ? { tag: "listing", sessions: [parent, free, child] }
+            ? { tag: "listing", sessions }
             : { tag: "record", summary: child, items: [] },
         ),
       );
@@ -79,4 +79,26 @@ test("a call tells the Machine and the account of its child", async () => {
       },
     ],
   });
+});
+
+test("an ended worker rests without a wait until a message needs it", async () => {
+  const again = { ...parent, again: "offered" };
+  const ended = { attempt_id: "a", state: "ended" };
+  const { rows } = await line([
+    again,
+    { ...again, session: "n-ended", worker: ended },
+    { ...again, session: "n-queue", queued: 1, worker: ended },
+    { ...again, session: "n-dead", worker: { attempt_id: "a", state: "available" } },
+    { ...again, session: "n-held", holds: ["suspended"] },
+  ]);
+  const wait = { resource_wait: "The agent stopped", resource_wait_action: "reload" };
+  expect(rows[0]).toMatchObject({ status: "exited" });
+  expect(rows[1]).toMatchObject({ status: "exited" });
+  for (const row of rows.slice(0, 2)) {
+    expect(row).not.toHaveProperty("resource_wait");
+    expect(row).not.toHaveProperty("resource_wait_action");
+  }
+  expect(rows[2]).toMatchObject({ status: "exited", ...wait });
+  expect(rows[3]).toMatchObject({ status: "running", ...wait });
+  expect(rows[4]?.["resource_wait"]).toMatch(/hold/);
 });
