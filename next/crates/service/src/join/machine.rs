@@ -232,7 +232,7 @@ pub(super) fn save(tx: &Transaction<'_>, prior: Option<&View>, next: &View) -> R
              AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)
              AND EXISTS(SELECT 1 FROM attempts JOIN link_targets ON id=attempt_id
                  WHERE id=service_ends.target AND scope=? AND destination=service_ends.session
-                 AND link_targets.epoch=service_ends.epoch AND action=?)",
+                 AND attempts.epoch=service_ends.epoch AND action=?)",
             (worker,id,next.binding.epoch,&next.binding.account,serde_json::to_vec(&Action::Start)?),
         )?;
     }
