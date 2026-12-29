@@ -12,6 +12,9 @@ interface Stamp {
 
 export class TrashClock {
   #moves = new Map<string, Stamp>();
+  // Reads of either store refresh both clocks, but only a new patch changes
+  // what the page holds. Remember times actually issued, including open dialogs.
+  #issued = new Map<string, Map<number, number>>();
   #inside = new Map<string, string>();
   #generation = 0;
 
@@ -19,6 +22,7 @@ export class TrashClock {
     this.#generation++;
     this.#moves.clear();
     this.#inside.clear();
+    this.#issued.clear();
   }
 
   async read(call: Call): Promise<void> {
@@ -57,9 +61,21 @@ export class TrashClock {
       if (!row["deleted"] && typeof row["parent_id"] === "string") this.#inside.set(id,row["parent_id"]);
       else this.#inside.delete(id);
     }
-    const stamp = this.#moves.get((folder ? "f:" : "d:")+id);
-    if (!stamp || stamp.at !== row["trashed_at_ms"] || (!folder && stamp.revision !== row["revision"])) return row;
-    return { ...row, trashed_at_ms: stamp.shown };
+    const key = (folder ? "f:" : "d:") + id;
+    const at = row["trashed_at_ms"];
+    if (typeof at !== "number" || !Number.isSafeInteger(at)) return row;
+    const stamp = this.#moves.get(key);
+    const issued = this.#issued.get(key) ?? new Map<number, number>();
+    let shown = stamp && stamp.at === at && (folder || stamp.revision === row["revision"])
+      ? stamp.shown : at;
+    // Even a clock rollback must not make an old confirmation name a new move.
+    while (issued.has(shown) && issued.get(shown) !== at) {
+      if (!Number.isSafeInteger(shown)) return row;
+      shown++;
+    }
+    issued.set(shown, at);
+    this.#issued.set(key, issued);
+    return { ...row, trashed_at_ms: shown };
   }
 
   patch(message: Json): Json {
@@ -72,6 +88,13 @@ export class TrashClock {
     return message;
   }
 
+  async purgeRequest(req: Request): Promise<Request> {
+    const raw: unknown = await req.clone().json().catch(() => undefined);
+    if (raw === undefined) return req; // The library rejects malformed requests.
+    const body = this.original(raw);
+    return new Request(req, { body: JSON.stringify(body) });
+  }
+
   original(body: unknown): unknown {
     if (!record(body)) return body;
     const original: Record<string,unknown> = {...body};
@@ -82,10 +105,10 @@ export class TrashClock {
         if (!record(item) || typeof item["id"] !== "string") return item;
         const id = item["id"];
         const folder = key === "folders" ? id : this.#inside.get(id);
-        const stamp = this.#moves.get(folder === undefined ? "d:"+id : "f:"+folder);
-        if (stamp && item["expected_trashed_at_ms"] === stamp.shown &&
-            (folder !== undefined || item["expected_revision"] === stamp.revision))
-          return {...item, expected_trashed_at_ms: stamp.at};
+        const shown = item["expected_trashed_at_ms"];
+        const issued = this.#issued.get(folder === undefined ? "d:"+id : "f:"+folder);
+        const at = typeof shown === "number" ? issued?.get(shown) : undefined;
+        if (at !== undefined) return {...item, expected_trashed_at_ms: at};
         return item;
       });
     }

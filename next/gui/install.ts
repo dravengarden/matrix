@@ -368,8 +368,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     if (choice === undefined) await readChoice(req.signal);
     if (!timingTrash()) return library.request(req, choice);
     if (path === "/api/drafts/purge" && req.method === "POST") {
-      const body = trashClock.original(await req.clone().json());
-      return library.request(new Request(req, { body: JSON.stringify(body) }), choice);
+      return library.request(await trashClock.purgeRequest(req), choice);
     }
     const reply = await library.request(req, choice);
     if (!reply.ok || (path !== "/api/drafts" && path !== "/api/drafts/mutations")) return reply;
