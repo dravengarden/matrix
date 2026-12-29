@@ -699,7 +699,21 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         {
             return Ok(());
         }
-        self.service.missing(workers).map_err(storage)
+        self.service.missing(workers).map_err(storage)?;
+        for w in workers {
+            let mut rt = self.service.runtime.lock().unwrap();
+            if w.current_turn_id.is_none()
+                && rt
+                    .prompts
+                    .get(&w.session_id)
+                    .is_some_and(|(_, worker, _)| worker == &w.worker_epoch)
+            {
+                rt.prompts.remove(&w.session_id);
+                drop(rt);
+                self.service.changed(&w.session_id);
+            }
+        }
+        Ok(())
     }
     fn rejoined(&self, w: &machine_wire::WorkerSnapshot) -> Result<(), Error> {
         self.service
@@ -1056,6 +1070,18 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 },
             )
             .map_err(|_| refused.unwrap_or(Error::Storage))?;
+        if let Action::Prompt(_) = &request.action
+            && let Some(worker) = &v.binding.worker
+        {
+            self.service.runtime.lock().unwrap().prompts.insert(
+                a.session.clone(),
+                (
+                    a.attempt_id.clone(),
+                    worker.clone(),
+                    std::time::Instant::now(),
+                ),
+            );
+        }
         if request.action == Action::Start && self.service.recovered.is_some() {
             self.service.runtime.lock().unwrap().sent.insert(
                 a.session.clone(),

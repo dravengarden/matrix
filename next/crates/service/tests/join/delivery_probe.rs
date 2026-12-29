@@ -226,7 +226,8 @@ async fn dp_lost_frame() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn claude_safety_tests_page_copies_stop_at_the_receipt() -> Result<()> {
-    lost_frame(false, true).await
+    lost_frame(false, true).await?;
+    lost_frame(true, true).await
 }
 
 async fn page_copies(s: &Joined) -> Result<()> {
@@ -326,12 +327,16 @@ async fn lost_frame(end: bool, copies: bool) -> Result<()> {
     let list = call(&s, json!({"tag":"list"})).await?;
     let page = history(&s).await?;
     assert_eq!(page["items"][0]["state"]["tag"], "unknown");
-    assert_eq!(page["summary"]["issue"]["input_id"], id, "{list}");
+    assert_eq!(
+        page["summary"]["issue"]["input_id"],
+        format!("worker:delivery:{id}"),
+        "{list}"
+    );
     assert!(
         list["sessions"][0]["issue"]["reason"]
             .as_str()
             .unwrap()
-            .contains("end-worker")
+            .contains("Reload")
     );
     assert_eq!(page["summary"]["worker"]["attempt_id"], id);
     assert!(ask(&s, prompt("four")).await.contains("unknown attempt"));
@@ -351,6 +356,7 @@ async fn lost_frame(end: bool, copies: bool) -> Result<()> {
         ));
         control.send(&link).await?;
         assert_eq!(peer2.commands().len(), 1);
+        assert_eq!(peer2.commands()[0]["command"], "hibernate_session");
         assert!(s.reserve("n-a")?.is_none());
         return Ok(());
     }
@@ -449,5 +455,58 @@ async fn dp_reordered_copies_cuts_and_restarts() -> Result<()> {
         );
     }
     assert!(!closed.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn delivery_prior_survives_an_unchecked_downgrade() -> Result<()> {
+    let (_root, s, db) = setup().await?;
+    call(&s, prompt("sent")).await?;
+    db.write_with(|tx| {
+        tx.execute("INSERT INTO service_closed VALUES('n-a','sent')", [])?;
+        Ok(())
+    })?;
+    assert_eq!(call(&s, prompt("sent")).await?["tag"], "accepted");
+    assert_eq!(call(&s, lookup("sent")).await?["tag"], "lookup_result");
+    assert_eq!(seal(&s, close("sent")).await?["tag"], "accepted");
+    assert_eq!(history(&s).await?["items"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn delivery_private_notice_number_cannot_be_closed() -> Result<()> {
+    let (_root, s, _db) = setup().await?;
+    assert_eq!(marked(&s, close("notice:c-call"), None).await?.0, 409);
+    Ok(())
+}
+
+// Public session operations whose effects are outside the session Pack.
+// Exercise the SQLite writer, including the loser already past admission.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn delivery_other_receipts_share_the_close_fence() -> Result<()> {
+    let (_root, s, db) = setup().await?;
+    call(
+        &s,
+        json!({"tag":"create","provider":"fixture","session":"n-b","operation":"one"}),
+    )
+    .await?;
+    for (index,sql) in [
+        "INSERT INTO work_stops VALUES('n-a',?1,'w',1,0)",
+        "INSERT INTO call_visibility_receipts VALUES('n-a',?1,'{}','{}')",
+        "INSERT INTO side_questions(session,operation,state) VALUES('n-a',?1,'refused')",
+        "INSERT INTO service_handoff_receipts VALUES('n-a',?1,'n-b',x'00',x'00')",
+        "INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms) VALUES('c-one','n-a',?1,'i','task','fixture','n-b','p','d',0)",
+        "UPDATE agent_calls SET cancel_operation=?1 WHERE call='c-one'",
+    ].iter().enumerate(){
+        let write=|op:&str|db.write_with(|tx|Ok(tx.execute(sql,[op])?));
+        let closed=format!("closed{index}");
+        assert_eq!(seal(&s,close(&closed)).await?["tag"],"closed");
+        assert!(write(&closed).unwrap_err().to_string().contains("operation closed"));
+        let taken=format!("taken{index}");
+        assert_eq!(write(&taken)?,1);
+        assert_eq!(seal(&s,close(&taken)).await?["tag"],"accepted");
+    }
     Ok(())
 }

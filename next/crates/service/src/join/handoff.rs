@@ -57,6 +57,22 @@ pub(super) fn guard(tx: &Transaction<'_>, s: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn accepted(tx: &Transaction<'_>, session: &str, op: &str) -> Result<bool> {
+    let prior = tx
+        .query_row(
+            "SELECT body FROM service_handoffs WHERE session=? AND digest IS NOT NULL",
+            [session],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .optional()?;
+    Ok(prior
+        .map(|body| serde_json::from_slice::<HandoffView>(&body))
+        .transpose()?
+        .and_then(|v| v.operation)
+        .as_deref()
+        == Some(op))
+}
+
 fn digest(q: &Handoff) -> Result<Vec<u8>> {
     Ok(Sha256::digest(serde_json::to_vec(&(
         &q.session,
