@@ -172,7 +172,7 @@ async function run(
   if (mode === "journal" || mode === "tabs") {
     if (!want && held) {
       expect(
-        errors.some((e) => e.includes("session busy")),
+        errors.includes("The session is busy. Press Resume again."),
         log.join(" "),
       ).toBe(true);
       expect(log.filter((s) => s.includes("resume busy")).length).toBeGreaterThanOrEqual(11);
