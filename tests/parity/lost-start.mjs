@@ -90,6 +90,8 @@ for (const engine of [chromium, webkit]) {
         console.error((await page.locator("body").innerText()).slice(-800));
         throw e;
       } finally {
+        // Finish any list or history reads before disposing their responses.
+        await page.unrouteAll({ behavior: "wait" });
         await context.close();
       }
     }
