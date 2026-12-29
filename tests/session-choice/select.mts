@@ -2500,7 +2500,7 @@ const cases: Readonly<
     await page.getByRole("combobox",{name:"Machine"}).click();
     await page.getByRole("option",{name:"fixture"}).click();
     await button(/^Start sign-in$/).click();
-    await page.getByText("TEST-ONLY").waitFor();
+    await page.getByText("TEST-ONLY", { exact: true }).waitFor();
     assert.equal(commands.filter(c=>c["tag"]==="begin_login").length,1);
   },
   async linkedCreate(context, url, phone) {
