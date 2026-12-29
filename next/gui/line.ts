@@ -1524,6 +1524,9 @@ export class Matrix {
       const attempt = deliveryAttempt(row);
       if (attempt) return endDelivery(this.#service, session, attempt, () => this.#history(session))
         .catch(() => new Response("Cannot confirm worker state.", { status: 503 }));
+      if (row.issue?.input_id?.startsWith("worker:missing:") || row.worker?.state === "ending" ||
+          row.worker?.state === "unknown")
+        return new Response("Worker exit is unconfirmed. Check the conversation.", { status: 409 });
       if (row.start.tag === "refused" || row.again === "offered") {
         const result = await this.manage(session, { kind: "resume" });
         return result.state === "done" ? new Response(null, { status: 202 })
@@ -1593,7 +1596,7 @@ export class Matrix {
       return result;
     };
     let result = await resume();
-    for (let i = 0; i < 10 && result.state === "refused" && result.reason === BUSY; i++) {
+    for (let i = 0; !this.ledger?.() && i < 10 && result.state === "refused" && result.reason === BUSY; i++) {
       if (superseded()) break;
       await new Promise(resolve => setTimeout(resolve, this.busyMs));
       if (superseded()) break;
@@ -2022,7 +2025,7 @@ export class Matrix {
     let answer = await this.#service.command(request);
     // The service stored nothing and names the way: the same operation again.
     // A worker that just started reports for a moment.
-    for (let i = 0; current() && !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
+    for (let i = 0; !this.ledger?.() && current() && !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
       // A reload in this pause owns a definitely unposted operation.
       // Never clear a newer tab's marker when the old timer wakes.
       release();

@@ -494,3 +494,41 @@ test("a delayed Reload cannot end a different attempt", async () => {
   expect((await line.reload(SESSION,"POST",false)).status).toBe(409);
   expect(asked).toHaveLength(0);
 });
+
+test("Reload only requests End for the current issue revision, including a lost previous End", async () => {
+  const attempt = "e".repeat(64);
+  for (const state of ["unknown", "ending", "available", "ended"]) {
+    for (const revision of ["0", "21", "01", "bad"]) {
+      const input = "worker:end:" + attempt + ":" + revision;
+      let latest = input;
+      const { it, asked } = service([
+        q => Response.json({tag:"accepted",session:SESSION,operation:q["operation"]}),
+      ], () => ({ ...summary, issue:{state:"held",input_id:latest,reason:"Reload."},
+        worker:{state,attempt_id:attempt} }));
+      const line = new Matrix(it);
+      await line.connect(() => undefined, {session_reload:true});
+      expect(asked).toHaveLength(0);
+      latest = "worker:end:" + attempt + ":22";
+      expect((await line.reload(SESSION,"POST",false)).status).toBe(409);
+      expect(asked).toHaveLength(0);
+      latest = input;
+      const valid = ["0","21"].includes(revision) && ["unknown","ending"].includes(state);
+      expect((await line.reload(SESSION,"POST",false)).status).toBe(valid ? 202 : 409);
+      expect(asked).toEqual(valid ? [{tag:"end_worker",session:SESSION,attempt_id:attempt,
+        operation:"end-"+attempt+(revision==="0" ? "" : "-"+revision)}] : []);
+    }
+  }
+});
+
+test("missing worker and an End in progress cannot become another Reload or Resume", async () => {
+  for (const state of ["unknown","ending"]) {
+    const attempt = "a".repeat(64);
+    const {it,asked}=service([stored],()=>({...summary,
+      issue:{state:"held",input_id:"worker:missing:"+attempt,reason:"Operator check."},
+      worker:{state,attempt_id:attempt},start:{tag:"refused",reason:"Missing."}}));
+    const line=new Matrix(it);
+    await line.connect(()=>undefined,{session_reload:true});
+    expect((await line.reload(SESSION,"POST",false)).status).toBe(409);
+    expect(asked).toHaveLength(0);
+  }
+});

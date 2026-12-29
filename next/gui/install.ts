@@ -1,6 +1,6 @@
 import {guardPending} from "../install/prompt-guard.ts";
 import {submitKey} from "./reviewSubmit.ts";
-import { BrowserJournal, Delivery, ledger, restored } from "./dispatch.ts";
+import { BrowserJournal, Delivery, ledger, type Decision } from "./dispatch.ts";
 import { contextProviders } from "./contextDisplay.ts";
 import { guardLoginBrowser } from "../install/login-guard.ts";
 import { phoneEdit, phonePin } from "../install/phone-guard.ts";
@@ -153,6 +153,7 @@ function publish(next: Access, finishReply = false): void {
     uploads = new Attachments();
     offerRead(undefined);
     outgoing = undefined;
+    present();
     reviewState = new ReviewState();
     origins = new Origins();
     extensionManager.clear();
@@ -446,6 +447,10 @@ async function check(signal: AbortSignal): Promise<boolean> {
 }
 
 let outgoing: Delivery | undefined;
+function present(decision?: Decision): void {
+  Object.assign(globalThis,{matrixWaitingDecision:decision});
+  globalThis.dispatchEvent(new Event("matrix-waiting-decision"));
+}
 if (targetScreen) guardPending((session,id) => {
   if (!localStorage.getItem(submitKey(session,id))) return;
   if (outgoing) return outgoing.close(session,id);
@@ -455,15 +460,18 @@ if (targetScreen) guardPending((session,id) => {
 function enableDelivery(reply: Response): void {
   if (migrating || !reply.ok || !identity || state !== "ready") return;
   const mark = ledger(reply);
-  if (!mark || !navigator.locks) { outgoing = undefined; return; }
-  if (outgoing?.owner === identity && outgoing.mark !== mark) {
-    active?.tell(restored);
-    return;
-  }
-  if (!outgoing || outgoing.owner !== identity) {
+  if (!mark || !navigator.locks) return;
+  if (!outgoing || outgoing.owner !== identity || outgoing.mark !== mark) {
+    present();
     const sender: Delivery = new Delivery(identity,mark,new BrowserJournal(), direct,
       () => outgoing === sender && state === "ready" && identity === sender.owner,
       text => active?.tell(text));
+    sender.onDecision = decision => { if (outgoing === sender) present(decision); };
+    sender.onRestore = () => {
+      void direct("/v1/projects",{cache:"no-store",signal:AbortSignal.timeout(15000)}).then(fresh=>{
+        if (outgoing === sender && ledger(fresh) !== mark) enableDelivery(fresh);
+      }).catch(()=>active?.tell("Reconnect to check messages from before the restore."));
+    };
     outgoing = sender;
   }
   void outgoing.resume().catch(() => active?.tell("Check device storage. Sending is waiting."));

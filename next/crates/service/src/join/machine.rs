@@ -700,19 +700,34 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             return Ok(());
         }
         self.service.missing(workers).map_err(storage)?;
-        for w in workers {
-            let mut rt = self.service.runtime.lock().unwrap();
-            if w.current_turn_id.is_none()
-                && rt
-                    .prompts
-                    .get(&w.session_id)
-                    .is_some_and(|(_, worker, _)| worker == &w.worker_epoch)
+        // A current turn can be listed before turn_started is replayed.
+        // Its native turn ID need not be the service attempt ID. Use it
+        // only to suppress a warning for this worker on this connection.
+        let mut active = std::collections::BTreeMap::new();
+        for w in workers.iter().filter(|w| w.current_turn_id.is_some()) {
+            let s = &w.session_id;
+            if let Some(id) = self
+                .db()
+                .read_with(|tx| {
+                    let Some(v) = view(tx, s)? else {
+                        return Ok(None);
+                    };
+                    if v.binding.account != self.service.scope
+                        || !v.accepts(w)
+                        || w.last_runtime_seq < v.position
+                    {
+                        return Ok(None);
+                    }
+                    super::anyway::latest(tx, s, &v)
+                })
+                .map_err(storage)?
             {
-                rt.prompts.remove(&w.session_id);
-                drop(rt);
-                self.service.changed(&w.session_id);
+                active.insert(s.clone(), id);
             }
         }
+        let mut rt = self.service.runtime.lock().unwrap();
+        rt.prompts = active;
+        rt.ending.clear();
         Ok(())
     }
     fn rejoined(&self, w: &machine_wire::WorkerSnapshot) -> Result<(), Error> {
@@ -1070,17 +1085,14 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 },
             )
             .map_err(|_| refused.unwrap_or(Error::Storage))?;
-        if let Action::Prompt(_) = &request.action
-            && let Some(worker) = &v.binding.worker
-        {
-            self.service.runtime.lock().unwrap().prompts.insert(
-                a.session.clone(),
-                (
-                    a.attempt_id.clone(),
-                    worker.clone(),
-                    std::time::Instant::now(),
-                ),
-            );
+        if matches!(request.action, Action::Prompt(_) | Action::Hibernate) {
+            let mut rt = self.service.runtime.lock().unwrap();
+            let sent = if request.action == Action::Hibernate {
+                &mut rt.ending
+            } else {
+                &mut rt.prompts
+            };
+            sent.insert(a.session.clone(), a.attempt_id.clone());
         }
         if request.action == Action::Start && self.service.recovered.is_some() {
             self.service.runtime.lock().unwrap().sent.insert(
@@ -1175,6 +1187,28 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .map_err(storage)
     }
     fn keep(&mut self, raw: &str) -> Result<(), Error> {
+        // A negative reply allows another explicit End, never Resume.
+        // A stale reply cannot make a later End eligible.
+        if let Ok(machine_wire::MachineFrame::Runtime {
+            frame:
+                machine_wire::Frame::CommandAck {
+                    session_id,
+                    command_id,
+                    accepted: false,
+                    ..
+                },
+        }) = machine_wire::decode_from(machine_wire::FromPeer::Machine, raw)
+        {
+            let mut rt = self.service.runtime.lock().unwrap();
+            if rt.ending.get(&session_id) == Some(&command_id) {
+                rt.ending.remove(&session_id);
+                self.service.changed(&session_id);
+            }
+            if rt.prompts.get(&session_id) == Some(&command_id) {
+                rt.prompts.remove(&session_id);
+                self.service.changed(&session_id);
+            }
+        }
         self.db()
             .write_with(|tx| {
                 if Joined::forgotten(tx, raw)? {
@@ -1288,6 +1322,13 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         } else {
             self.db().write_with(apply).map_err(storage)
         }?;
+        if next.exited || next.turn.is_some() {
+            let mut rt = self.service.runtime.lock().unwrap();
+            rt.prompts.remove(s.session);
+            if next.exited {
+                rt.ending.remove(s.session);
+            }
+        }
         self.service.wake_dispatch();
         Ok(())
     }

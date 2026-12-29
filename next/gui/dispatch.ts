@@ -2,6 +2,7 @@
 // Only the authenticated service supplies the ledger mark. No credentials,
 // one-use values, login replies or caller-supplied URLs go into the journal.
 import { decodeCloseResult, decodeRequest, decodeResponse, record, Refusal } from "../crates/service/contract.generated.ts";
+import { transferMs } from "./link.ts";
 import { submitKey } from "./reviewSubmit.ts";
 import type { Call } from "./service.ts";
 
@@ -19,9 +20,14 @@ const allowed = new Set(["content-type", "matrix-session", "matrix-reads", "x-ma
 type Data = string | Uint8Array<ArrayBuffer>;
 type Write = { path: string; method: string; headers: [string,string][]; body: Data };
 export interface Entry extends Write {
+  fromRestore?: boolean;
+  check?: string;
+  busy?: number;
+  refusal?: { status: number; text: string };
   id: string; lane: string; mark: string; owner: string;
 }
 export interface Journal {
+  update(entry: Entry): Promise<void>;
   add(entry: Entry): Promise<void>;
   first(lane: string): Promise<Entry | undefined>;
   remove(id: string): Promise<void>;
@@ -49,6 +55,7 @@ function group({ path, method, body, headers }: Write): string | undefined {
     // A marked Pause must be able to overtake an unanswered Resume,
     // including one owned by another tab in this browser's journal.
     if (req.tag === "pause" && req.paused && req.pause_mark) return "pause:" + session;
+    if (tag === "hibernate") return "provider:" + session;
     return tag === "stop" ? "stop:" + session : session;
   }
   if (/^\/v1\/account(?:\/[\w-]+)?$/u.test(path))
@@ -75,7 +82,7 @@ const sleep = (ms: number): Promise<void> => new Promise<void>(resolve => {
   globalThis.addEventListener?.("online",finish);
 });
 
-async function send(call: Call, row: Entry, closing = false): Promise<Response | undefined> {
+async function send(call: Call, row: Entry, journal: Journal, closing = false): Promise<Response | undefined> {
   const { path, body, method } = row;
   const headers = new Headers(row.headers);
   headers.set(header, row.mark);
@@ -83,23 +90,32 @@ async function send(call: Call, row: Entry, closing = false): Promise<Response |
   if (!closing && command(path) && (q["tag"] === "replace" || q["tag"] === "withdraw")) {
     // Editing an accepted queue entry is its own numbered change. Fence
     // the original first, even if its first copy is still on the wire.
-    const prior = await send(call,{...row,body:JSON.stringify({tag:"close",session:q["session"],operation:q["prompt"]})});
+    const prior = await send(call,{...row,body:JSON.stringify({tag:"close",session:q["session"],operation:q["prompt"]})},journal);
     if (!prior?.ok) return prior;
     if ((await prior.json()).tag !== "accepted") return problem("not accepted: Taken back. It can never run.");
   }
   const response = await call(closing ? commands : path, {
-    method, headers, signal: AbortSignal.timeout(typeof body === "string" ? 15000 : 120000),
+    method, headers, signal: AbortSignal.timeout(typeof body === "string" ? 15000 : transferMs(body.byteLength)),
     body: closing ? JSON.stringify({ tag:"close", session:q["session"], operation:q["operation"] }) : body,
   });
-  if (later(response)) return;
+  if (later(response) || !ledger(response)) return;
   if (ledger(response) !== row.mark) return problem(restored);
   // Consume the body before retiring the number. A cut after HTTP headers
   // is just as inconclusive as a connection failure.
   const text = await response.clone().text();
-  if (/review required|still in progress|not accepted: session (?:busy|changed), retry/u.test(text) && !response.ok) return;
+  if (!response.ok) {
+    const error: unknown = await response.clone().json().catch(() => undefined);
+    const rule = record(error) ? error["rule"] : text;
+    if (typeof rule === "string" && /review required|still in progress|closure unknown/u.test(rule)) return;
+    if (rule === "not accepted: session busy, retry with the same operation ID" && (row.busy ?? 0) < 2) {
+      row.busy = (row.busy ?? 0) + 1;
+      await journal.update(row);
+      return;
+    }
+  }
   if (!closing && !command(path)) {
     if (response.status === 409 && numbered.has(path))
-      return settleRefusal(call,row,response);
+      return refuse(call,row,journal,response.status,text);
     return response;
   }
   const raw: unknown = JSON.parse(text);
@@ -113,18 +129,86 @@ async function send(call: Call, row: Entry, closing = false): Promise<Response |
   }
   if (result.tag !== "error") return;
   if (close || result.rule === "operation conflict" || result.rule === "operation closed") return response;
-  return settleRefusal(call,row,response);
+  return refuse(call,row,journal,response.status,text);
 }
 
-async function settleRefusal(call: Call, row: Entry, response: Response): Promise<Response | undefined> {
-  // A delayed first copy can beat a refusal. Only a closed number can
-  // release the original text. Accepted means replay for its typed receipt.
-  const fence: Response | undefined = await send(call, row, true);
-  if (fence?.status === 409 && (await fence.clone().json()).rule === restored) return fence;
-  return fence?.ok && (await fence.json()).tag === "closed" ? response : undefined;
+async function refuse(call: Call, row: Entry, journal: Journal, status: number, text: string) {
+  row.refusal = {status,text};
+  await journal.update(row);
+  return settleRefusal(call,row,journal);
+}
+
+async function settleRefusal(call: Call, row: Entry, journal: Journal): Promise<Response | undefined> {
+  const refused = row.refusal;
+  if (!refused) return send(call,row,journal);
+  // A delayed first copy can beat a refusal. Finish closing even across
+  // reload. Only an accepted close permits replay for the typed receipt.
+  const fence = await send(call,row,journal,true);
+  if (!fence) return;
+  if (!fence.ok) {
+    const error = await fence.clone().json();
+    if (error.rule === "not accepted: person required")
+      return problem("Session deleted or unavailable. Check earlier delivery before sending again.");
+    return fence;
+  }
+  if ((await fence.json()).tag === "closed")
+    return new Response(refused.text,{status:refused.status,headers:{"content-type":"application/json",[header]:row.mark}});
+  delete row.refusal;
+  await journal.update(row);
+  return;
+}
+
+export interface Decision {
+  id: string; session: string; operation: string; text: string; files: number;
+  reason?: string;
+  decide(send: boolean): Promise<void>;
 }
 
 export class Delivery {
+  onRestore?: () => void;
+  onDecision?: (decision?: Decision) => void;
+
+  async showPrevious(): Promise<void> {
+    const rows = await this.#journal.pending(this.owner);
+    if (!this.#active() || this.#changed) return;
+    for (const row of rows) {
+      if (row.mark === this.mark && !row.check) continue;
+      const {session,operation,tag,text,content} = message(row.body);
+      if (!command(row.path) || tag !== "prompt" || typeof session !== "string" ||
+        typeof operation !== "string" || typeof text !== "string") continue;
+      this.onDecision?.({
+        id:row.id,session,operation,text,files:Array.isArray(content)?content.length:0,
+        ...(row.check ? {reason:row.check}:{}),
+        decide: send => this.#decide(row,send),
+      });
+      return;
+    }
+    this.onDecision?.();
+  }
+
+  async #decide(old: Entry, send: boolean): Promise<void> {
+    // Another tab may have already acted on this exact copy. Replace the
+    // journal row in place under its existing lock before releasing a POST.
+    const lane = await this.#lock.request(old.id,async()=>{
+      const row = (await this.#journal.pending(this.owner)).find(r=>r.id===old.id);
+      if (!this.#active() || this.#changed) throw new Error("Check sign-in first.");
+      if (!row || row.mark !== old.mark || row.body !== old.body) return;
+      if (!send) {
+        await this.#journal.remove(old.id);
+        this.#tell("Discarded the waiting copy on this device.");
+        return;
+      }
+      const q = message(row.body);
+      const lane = JSON.stringify([this.owner,this.mark,q["session"]]);
+      const body = JSON.stringify({...q,operation:"p-"+crypto.randomUUID()});
+      const {id,owner,method,path,headers}=row;
+      await this.#journal.update({id,owner,method,path,headers,mark:this.mark,body,lane,fromRestore:true});
+      return lane;
+    });
+    if (lane) void this.#recover(lane).catch(()=>this.#tell("Check device storage. Sending is waiting."));
+    await this.showPrevious();
+  }
+
   readonly #journal: Journal;
   readonly #call: Call;
   readonly #active: () => boolean;
@@ -148,7 +232,10 @@ export class Delivery {
     const reply = await this.call(commands,{method:"POST",headers:{"content-type":"application/json"},
       body:JSON.stringify({ tag:"close", session, operation })});
     const receipt = decodeCloseResult(await reply.json());
-    if (!reply.ok || receipt instanceof Refusal || receipt.tag === "error") return false;
+    if (!reply.ok || receipt instanceof Refusal || receipt.tag === "error") {
+      this.#tell("Could not take this back. Check the session for earlier delivery.");
+      return false;
+    }
     const closed = receipt.tag === "closed";
     this.#tell(closed ? "Taken back. It can never run." : "It was already accepted.");
     return closed;
@@ -171,7 +258,7 @@ export class Delivery {
         const pending = (await this.#journal.pending(this.owner)).find(row => command(row.path) &&
           message(row.body)["session"] === q["session"] && message(row.body)["operation"] === q["operation"]);
         if (!pending) break;
-        if (pending.mark !== this.mark) return problem(restored);
+        if (pending.check || pending.mark !== this.mark) return problem(restored);
         await this.#recover(pending.lane);
         await this.#wait(250);
       }
@@ -195,8 +282,9 @@ export class Delivery {
     this.#previous = reading.then(rows => new Set(rows.filter(row => row.mark !== this.mark)
       .map(row => message(row.body)["operation"])));
     if ((await this.#previous).size) this.#tell(restored);
+    if (this.onDecision) await this.showPrevious();
     const pending = await reading;
-    for (const lane of new Set(pending.filter(row => row.mark === this.mark).map(row => row.lane)))
+    for (const lane of new Set(pending.filter(row => row.mark === this.mark && !row.check).map(row => row.lane)))
       void this.#recover(lane).catch(() => this.#tell("Check device storage. Sending is waiting."));
   }
 
@@ -221,15 +309,22 @@ export class Delivery {
       let result: Response | undefined;
       if (this.#sending < limit) {
         this.#sending++;
-        try { result = await send(this.#call,row); } catch { /* Lost answer. */ }
+        try { result = await settleRefusal(this.#call,row,this.#journal); } catch { /* Lost answer. */ }
         finally { this.#sending--; }
       }
       if (result) {
         if (result.status === 409 && (await result.clone().json().catch(() => undefined))?.rule === restored) {
           this.#changed = true;
           this.#tell(restored);
+          this.onRestore?.();
+        } else if (row.fromRestore && !result.ok) {
+          row.check = "Could not confirm the new send. Check this session first.";
+          row.lane = JSON.stringify([this.owner,this.mark,"check:"+row.id]);
+          await this.#journal.update(row);
+          await this.showPrevious();
         } else await this.#journal.remove(row.id);
-        if (result.ok && (tag === "withdraw" || tag === "replace")) this.#tell("It was already accepted. The queue change was saved.");
+        if (result.status === 409 && (await result.clone().json().catch(() => undefined))?.rule?.startsWith("Session deleted"))
+          this.#tell("Session deleted or unavailable. Check earlier delivery before sending again.");
         return result;
       }
       if (this.#active()) await this.#wait(delay);
@@ -277,6 +372,13 @@ export class BrowserJournal implements Journal {
       if (localStorage.getItem(key) === "waiting:" + row.mark) localStorage.setItem(key,"1");
     }
   }
+  async update(row: Entry): Promise<void> {
+    await this.#use(s => {
+      const key = s.index("id").getKey(row.id);
+      key.onsuccess = () => { if (key.result !== undefined) s.put(row,key.result); };
+      return key;
+    });
+  }
   async remove(id: string): Promise<void> {
     await this.#use(s => {
       const key = s.index("id").getKey(id);
@@ -304,5 +406,8 @@ function valid(value: unknown): value is Entry {
     !Array.isArray(headers) || !headers.every(h=>Array.isArray(h) && h.length===2 &&
       typeof h[0]==="string" && allowed.has(h[0]) && typeof h[1]==="string")) return false;
   const name = group({path,method,headers,body:typeof body==="string"?body:new Uint8Array(body)});
-  return !!name && lane === JSON.stringify([owner,mark,name]);
+  if (value["check"]) return value["fromRestore"] === true && typeof value["check"] === "string" &&
+    lane === JSON.stringify([owner,mark,"check:"+id]);
+  return !!name && (lane === JSON.stringify([owner,mark,name]) ||
+    (name.startsWith("provider:") && lane === JSON.stringify([owner,mark,name.slice(9)])));
 }

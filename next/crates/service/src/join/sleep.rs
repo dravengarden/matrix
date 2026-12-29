@@ -37,13 +37,6 @@ impl Joined {
             runtime
                 .sent
                 .retain(|_, (_, t)| t.elapsed() < super::wait::START_TIMEOUT);
-            runtime.prompts.retain(|s, (_, _, t)| {
-                let recent = t.elapsed() < super::wait::START_TIMEOUT;
-                if !recent {
-                    self.changed(s);
-                }
-                recent
-            });
             runtime.gates.retain(|s, _| pending.contains(s));
             runtime
                 .retry_idle

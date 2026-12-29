@@ -4,6 +4,7 @@ export class Memory implements Journal {
   async add(row: Entry): Promise<void> { this.rows.push(row); }
   async first(lane: string): Promise<Entry | undefined> { return this.rows.find(x=>x.lane===lane); }
   async pending(owner: string): Promise<Entry[]> { return this.rows.filter(x=>x.owner===owner); }
+  async update(row: Entry): Promise<void> { this.rows = this.rows.map(x=>x.id===row.id?row:x); }
   async remove(id: string): Promise<void> { this.rows = this.rows.filter(x=>x.id!==id); }
 }
 
