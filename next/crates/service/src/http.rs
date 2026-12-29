@@ -102,6 +102,7 @@ pub fn router<B: Backend>(backend: B) -> Router {
         .with_state(Arc::new(backend))
 }
 
+#[allow(clippy::too_many_arguments)] // One for each thing a request can carry.
 async fn command<B: Backend>(
     State(backend): State<Arc<B>>,
     identity: Option<Extension<Caller>>,

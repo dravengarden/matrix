@@ -20,7 +20,7 @@ for (const [schema, unions] of [[session, ["Command", "NativeCommand", "Worker"]
 }
 const join = "crates/service/src/join";
 for await (const file of new Bun.Glob("**/*.rs").scan(join)) {
-  if (file.startsWith("return_check/") || ["gui_read.rs", "link_tests.rs"].includes(file)) continue;
+  if (file.startsWith("return_check/") || file === "gui_read.rs" || file.endsWith("_tests.rs")) continue;
   const source = (await Bun.file(join + "/" + file).text()).split(/#\[cfg\(test\)\]\s*(?:pub\(crate\) )?mod tests\s*\{/)[0];
   for (const [, tag] of source.matchAll(/"tag"\s*:\s*"([^"]+)"/g)) {
     if (!known.has(tag)) throw new Error(file + ": no return reader for " + tag);
