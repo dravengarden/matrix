@@ -192,6 +192,10 @@ mod tests {
         assert!(agent_defaults::change(&tx, "owner", row, 2, &["codex"], true)?.is_ok());
         assert!(matches!(pick(low)?, Some(Preset::AstraLow)));
         assert!(pick(medium).is_err());
+        assert!(matches!(
+            requested(&tx, "n-a", "owner", "codex", "codex", None)?,
+            Some(Preset::AstraLow)
+        ));
         // A conflicting session choice arriving before commit invalidates
         // the selection. Neither policy can widen the other.
         let rules = json!({"targets":["codex"],"codex_preset":medium});
@@ -203,6 +207,10 @@ mod tests {
         )?;
         assert!(pick(low).is_err());
         assert!(pick(medium).is_err());
+        assert!(matches!(
+            requested(&tx, "n-a", "owner", "codex", "codex", None)?,
+            Some(Preset::AstraLow)
+        ));
         Ok(())
     }
 
@@ -217,6 +225,8 @@ mod tests {
             ("codex", "astra-6-3-medium", "gpt-6.3-astra"),
             ("antigravity", "gemini-neon-high", "gemini-4-neon"),
             ("antigravity", "gemini-helium-high", "gemini-helium"),
+            ("antigravity", "gemini-helium-low", "gemini-helium"),
+            ("antigravity", "gemini-neon-low", "gemini-4-neon"),
             ("codex", "astra-6-3-max", ""),
             ("antigravity", "claude-opus-high", ""),
             ("codex", "gemini-neon-high", ""),
@@ -239,6 +249,15 @@ mod tests {
                 .apply(&mut map);
             assert_eq!(map["model"], model);
             assert_eq!(map.len(), 2);
+            let key = if provider == "codex" {
+                "reasoning_effort"
+            } else {
+                "thought_level"
+            };
+            assert_eq!(map[key], preset.rsplit('-').next().unwrap());
+            let defaults = serde_json::from_value(json!({"enabled":true,"targets":[provider],
+                "preferred":"auto","per_turn":4,"concurrent":1,(format!("{provider}_preset")):preset}))?;
+            assert!(route_review::valid(&defaults));
         }
         Ok(())
     }

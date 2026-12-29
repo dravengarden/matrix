@@ -70,3 +70,23 @@ test("a refused choice names its reason and leads to the fresh sign-in only when
     Object.defineProperty(globalThis, "window", { configurable: true, value: before.window });
   }
 });
+
+test("both call targets offer low effort and preserve the owner's exact choice", async () => {
+  const session = "n-1";
+  const tools = new SessionTools();
+  const targets = [{agent:"antigravity",preset:"gemini-helium-low"},{agent:"codex",preset:"luna-6-low"}];
+  const call: Call = async (path, init) => {
+    if (path === "/v1/projects") return Response.json({settings_agents:true,session_tiers:true,
+      agent_catalog:{open:2,enabled:true,policies:targets.map(t=>({provider:t.agent,revision:0}))}});
+    const change = JSON.parse(String(init.body)).change;
+    return Response.json({session,provider:"codex",base:0,revision:change?1:0,rules:change?.rules});
+  };
+  const url = "https://fixture.invalid/tools";
+  const {catalog} = await (await tools.answer(new Request(url), session, call)).json();
+  for (const {agent,preset} of targets) {
+    const option = catalog.call_targets.find((t:{agent:string})=>t.agent===agent).presets.find((p:{id:string})=>p.id===preset);
+    expect(option?.values).toEqual(agent==="codex" ? {model:"gpt-6-luna",reasoning_effort:"low"} : {model:"gemini-helium",thought_level:"low"});
+  }
+  const result = await tools.answer(new Request(url,{method:"PUT",body:JSON.stringify({schema:1,calls:{targets}})}),session,call);
+  expect((await result.json()).override.calls.targets).toEqual(targets);
+});
