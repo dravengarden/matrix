@@ -407,100 +407,103 @@ fn refresh(routes: Routes, machines: Arc<Machines>) -> Router {
     use axum::{extract::Path, routing::post};
     let accounts = routes.clone();
     let readers = machines.clone();
-    Router::new().route(
-        // Its own address: an older service answers 404 and asks nobody.
-        "/v1/settings/limits/{label}",
-        post(
-            move |Extension(caller): Extension<Caller>, Path(label): Path<String>| async move {
-                let route = accounts.get(&label).cloned();
-                if let Err(status) = limits_target(
-                    &caller,
-                    route
-                        .as_ref()
-                        .and_then(|r| r.account.as_ref())
-                        .map(|a| a.provider.as_str()),
-                ) {
-                    return (status, "");
-                }
-                refresh_limits(route, readers).await
-            },
-        ),
-    )
-    .route(
-        "/v1/settings/usage/{label}",
-        post(
-            move |Extension(caller): Extension<Caller>, Path(label): Path<String>| async move {
-                let route = routes.get(&label);
-                if let Err(status) = refresh_target(
-                    &caller,
-                    route
-                        .and_then(|r| r.account.as_ref())
-                        .map(|a| a.provider.as_str()),
-                ) {
-                    return status;
-                }
-                let Some(route) = route.cloned() else {
-                    return StatusCode::NOT_FOUND;
-                };
-                let at = now();
-                let db = route.service.journal().clone();
-                let send = tokio::task::spawn_blocking(move || {
-                    let row = provider(&route, "", false).map_err(|_| Error::Account)?;
-                    if !row.signed_in || row.pending || row.uncertain || !row.holds.is_empty() {
-                        return Err(Error::Account);
+    Router::new()
+        .route(
+            // Its own address: an older service answers 404 and asks nobody.
+            "/v1/settings/limits/{label}",
+            post(
+                move |Extension(caller): Extension<Caller>, Path(label): Path<String>| async move {
+                    let route = accounts.get(&label).cloned();
+                    if let Err(status) = limits_target(
+                        &caller,
+                        route
+                            .as_ref()
+                            .and_then(|r| r.account.as_ref())
+                            .map(|a| a.provider.as_str()),
+                    ) {
+                        return (status, "");
                     }
-                    machines
-                        .link(&route.machine)
-                        .read_windows(&route.scope, row.generation, |b| {
-                            if !route.guard.valid()
-                                || route.account.as_ref().and_then(|a| a.generation())
-                                    != Some(row.generation)
-                                || route
-                                    .authority
-                                    .state(&route.scope)
-                                    .map_err(|_| Error::Account)?
-                                    .hold_for(None)
-                                    .is_some()
-                            {
-                                return Err(Error::Account);
-                            }
-                            match route
-                                .service
-                                .claim_windows(b, at)
-                                .map_err(|_| Error::Storage)?
-                            {
-                                Some(true) => Ok(Some(format!("windows:{at}"))),
-                                Some(false) => Err(Error::Limit),
-                                None => Ok(None),
-                            }
-                        })
-                })
-                .await;
-                match send {
-                    Ok(Ok(true)) => {}
-                    Ok(Err(Error::Limit)) => return StatusCode::TOO_MANY_REQUESTS,
-                    Ok(Ok(false)) => return StatusCode::CONFLICT,
-                    _ => return StatusCode::SERVICE_UNAVAILABLE,
-                }
-                // Wait only for the answer to this click. Never resubmit on timeout.
-                for _ in 0..110 {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    match db.read_with(|tx| {
-                        Ok(tx.query_row(
-                            "SELECT reply FROM settings_quota WHERE scope=? AND attempted=?",
-                            (&label, at),
-                            |r| r.get::<_, Option<bool>>(0),
-                        )?)
-                    }) {
-                        Ok(Some(true)) => return StatusCode::NO_CONTENT,
-                        Ok(None) => {}
-                        _ => return StatusCode::BAD_GATEWAY,
+                    refresh_limits(route, readers).await
+                },
+            ),
+        )
+        .route(
+            "/v1/settings/usage/{label}",
+            post(
+                move |Extension(caller): Extension<Caller>, Path(label): Path<String>| async move {
+                    let route = routes.get(&label);
+                    if let Err(status) = refresh_target(
+                        &caller,
+                        route
+                            .and_then(|r| r.account.as_ref())
+                            .map(|a| a.provider.as_str()),
+                    ) {
+                        return status;
                     }
-                }
-                StatusCode::GATEWAY_TIMEOUT
-            },
-        ),
-    )
+                    let Some(route) = route.cloned() else {
+                        return StatusCode::NOT_FOUND;
+                    };
+                    let at = now();
+                    let db = route.service.journal().clone();
+                    let send = tokio::task::spawn_blocking(move || {
+                        let row = provider(&route, "", false).map_err(|_| Error::Account)?;
+                        if !row.signed_in || row.pending || row.uncertain || !row.holds.is_empty() {
+                            return Err(Error::Account);
+                        }
+                        machines.link(&route.machine).read_windows(
+                            &route.scope,
+                            row.generation,
+                            |b| {
+                                if !route.guard.valid()
+                                    || route.account.as_ref().and_then(|a| a.generation())
+                                        != Some(row.generation)
+                                    || route
+                                        .authority
+                                        .state(&route.scope)
+                                        .map_err(|_| Error::Account)?
+                                        .hold_for(None)
+                                        .is_some()
+                                {
+                                    return Err(Error::Account);
+                                }
+                                match route
+                                    .service
+                                    .claim_windows(b, at)
+                                    .map_err(|_| Error::Storage)?
+                                {
+                                    Some(true) => Ok(Some(format!("windows:{at}"))),
+                                    Some(false) => Err(Error::Limit),
+                                    None => Ok(None),
+                                }
+                            },
+                        )
+                    })
+                    .await;
+                    match send {
+                        Ok(Ok(true)) => {}
+                        Ok(Err(Error::Limit)) => return StatusCode::TOO_MANY_REQUESTS,
+                        Ok(Ok(false)) => return StatusCode::CONFLICT,
+                        _ => return StatusCode::SERVICE_UNAVAILABLE,
+                    }
+                    // Wait only for the answer to this click. Never resubmit on timeout.
+                    for _ in 0..110 {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        match db.read_with(|tx| {
+                            Ok(tx.query_row(
+                                "SELECT reply FROM settings_quota WHERE scope=? AND attempted=?",
+                                (&label, at),
+                                |r| r.get::<_, Option<bool>>(0),
+                            )?)
+                        }) {
+                            Ok(Some(true)) => return StatusCode::NO_CONTENT,
+                            Ok(None) => {}
+                            _ => return StatusCode::BAD_GATEWAY,
+                        }
+                    }
+                    StatusCode::GATEWAY_TIMEOUT
+                },
+            ),
+        )
 }
 
 #[cfg(test)]
@@ -553,10 +556,7 @@ mod tests {
         );
         assert_eq!(refresh_target(&person, Some("codex")), Ok(()));
         for provider in [Some("codex"), None] {
-            assert_eq!(
-                limits_target(&person, provider),
-                Err(StatusCode::NOT_FOUND)
-            );
+            assert_eq!(limits_target(&person, provider), Err(StatusCode::NOT_FOUND));
         }
         assert_eq!(
             limits_target(&agent, Some("antigravity")),

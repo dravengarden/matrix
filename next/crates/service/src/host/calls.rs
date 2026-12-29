@@ -513,9 +513,9 @@ async fn handle(
     if let Err(code) = check(policy.mode, &name, &args, op.as_deref()) {
         let message = match code {
             "invalid_argument" | "provider_refused" => problem(&name, &args),
-            "commit_and_base_required" => Some(
-                "commit and base are required for purpose review: two full commit IDs.".into(),
-            ),
+            "commit_and_base_required" => {
+                Some("commit and base are required for purpose review: two full commit IDs.".into())
+            }
             "unexpected_range" => Some(
                 "commit and base are refused for purpose task: only purpose review takes them."
                     .into(),
@@ -609,16 +609,31 @@ mod argument_tests {
     #[test]
     fn a_refused_argument_names_its_field_and_what_is_allowed() {
         for (change, wanted) in [
-            (json!({"purpose":"analysis"}), "purpose is refused: task or review."),
+            (
+                json!({"purpose":"analysis"}),
+                "purpose is refused: task or review.",
+            ),
             (json!({"title":" "}), "title is refused: text of 1 to 512"),
-            (json!({"text":"x".repeat(8193)}), "text is refused: text of 1 to 8192"),
+            (
+                json!({"text":"x".repeat(8193)}),
+                "text is refused: text of 1 to 8192",
+            ),
             (json!({"text":7}), "text is refused"),
             (json!({"preset":"no spaces"}), "preset is refused"),
-            (json!({"provider":"claude-code"}), "provider is refused: codex or antigravity"),
+            (
+                json!({"provider":"claude-code"}),
+                "provider is refused: codex or antigravity",
+            ),
             (json!({"provider":"auto"}), "provider is refused"),
-            (json!({"risk":"high"}), "risk is refused: routine or high, only for purpose review"),
+            (
+                json!({"risk":"high"}),
+                "risk is refused: routine or high, only for purpose review",
+            ),
             (json!({"reason":"r"}), "reason is refused"),
-            (json!({"model":"x"}), "model is not accepted by calls.start; it takes provider, purpose"),
+            (
+                json!({"model":"x"}),
+                "model is not accepted by calls.start; it takes provider, purpose",
+            ),
         ] {
             let args = start(change);
             let message = problem("calls.start", &args).unwrap();
@@ -635,19 +650,25 @@ mod argument_tests {
             "call is required: the call ID returned by calls.start."
         );
         // A name or a value that could be anything is not repeated.
-        for bad in [
-            json!({"sk secret":1}),
-            json!({"preset":"sk secret"}),
-        ] {
-            assert!(!problem("calls.start", &start(bad)).unwrap().contains("secret"));
+        for bad in [json!({"sk secret":1}), json!({"preset":"sk secret"})] {
+            assert!(
+                !problem("calls.start", &start(bad))
+                    .unwrap()
+                    .contains("secret")
+            );
         }
     }
 
     #[test]
     fn the_table_matches_the_contract() {
         for name in [
-            "calls.start", "calls.continue", "calls.get", "calls.result", "calls.list",
-            "calls.cancel", "receipts.get",
+            "calls.start",
+            "calls.continue",
+            "calls.get",
+            "calls.result",
+            "calls.list",
+            "calls.cancel",
+            "receipts.get",
         ] {
             let mut full = json!({});
             for (key, ..) in arguments(name) {
@@ -660,7 +681,16 @@ mod argument_tests {
                 };
             }
             assert_eq!(problem(name, &full), None, "{name}");
-            assert_eq!(check(Mode::Reviews, name, &full, (name!="receipts.get").then_some("op")), Ok(()), "{name}");
+            assert_eq!(
+                check(
+                    Mode::Reviews,
+                    name,
+                    &full,
+                    (name != "receipts.get").then_some("op")
+                ),
+                Ok(()),
+                "{name}"
+            );
         }
         assert_eq!(problem("calls.start", &start(json!({}))), None);
         for (_, _, rule) in arguments("calls.start") {

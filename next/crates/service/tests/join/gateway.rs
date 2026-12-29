@@ -926,7 +926,7 @@ async fn tier(explicit: bool, preset: &str, model: &str, effort: &str) -> Result
         host.request("/v1/session-tools", Some(&reset.to_string()), &headers)
             .await?
             .0,
-        409
+        428
     );
     let help=ask(&mut ws,&g,json!({"kind":"agent_read","language":"js","code":r#"return await cowboy.api.help("calls.start");"#})).await?;
     assert!(
@@ -1153,16 +1153,22 @@ async fn preset_withdrawn_offer_and_agent() -> Result<()> {
         }
     };
     ensure!(send(ch(1, json!({"targets":["codex"]})), bearer).await? == 403);
-    // a session file without a recent proof
-    for rules in [
-        json!({"targets":["codex"]}),
-        json!({"targets":["codex"],"codex_preset":"astra-6-3-max"}),
-        json!({}),
-        json!({"targets":["antigravity"],"antigravity_preset":"gemini-neon-high"}),
-        json!({"targets":["codex"],"codex_preset":"astra-6-3-medium","memory_tools":true}),
+    // a session file without a recent proof, 409 where a proof would not help
+    for (status, rules) in [
+        (428, json!({"targets":["codex"]})),
+        (409, json!({"targets":["codex"],"codex_preset":"astra-6-3-max"})),
+        (428, json!({})),
+        (
+            428,
+            json!({"targets":["antigravity"],"antigravity_preset":"gemini-neon-high"}),
+        ),
+        (
+            409,
+            json!({"targets":["codex"],"codex_preset":"astra-6-3-medium","memory_tools":true}),
+        ),
     ] {
         ensure!(
-            send(ch(1, rules.clone()), me.clone()).await? == 409,
+            send(ch(1, rules.clone()), me.clone()).await? == status,
             "changed {rules}"
         );
     }

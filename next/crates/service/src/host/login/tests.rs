@@ -604,7 +604,11 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
         true
     };
     let yes = || Ok(true);
-    assert!(login.read_limits(&yes, &|_| panic!("not signed in")).is_err());
+    assert!(
+        login
+            .read_limits(&yes, &|_| panic!("not signed in"))
+            .is_err()
+    );
     let mut proof = profile(&route);
     proof["provider_id"] = json!("antigravity");
     proof["method"] = json!("google-subscription");
@@ -624,7 +628,9 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
     };
     let last = || frames.borrow().last().cloned().unwrap();
     let observed = |p: &Value| {
-        feed(json!({"event":"native_profile_observed","request_id":last()["request_id"],"profile":p}))
+        feed(
+            json!({"event":"native_profile_observed","request_id":last()["request_id"],"profile":p}),
+        )
     };
 
     // The minute belongs to a question that went out. Without it Google is not asked.
@@ -691,15 +697,19 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
     ] {
         let mut answer = login.read_limits(&yes, &send)?.unwrap();
         observed(&proof)?;
-        feed(json!({"event":"plugin_host_response","request_id":last()["request_id"],
-            "accepted":false,"detail":detail}))?;
+        feed(
+            json!({"event":"plugin_host_response","request_id":last()["request_id"],
+            "accepted":false,"detail":detail}),
+        )?;
         assert_eq!(answer.try_recv()?.err(), Some(word));
     }
     // A figure nobody understands leaves everything unknown.
     let mut answer = login.read_limits(&yes, &send)?.unwrap();
     observed(&proof)?;
-    feed(json!({"event":"plugin_host_response","request_id":last()["request_id"],"accepted":true,
-        "payload":{"status":"available","rate_limits":{"rateLimitsByLimitId":{"a":{"limitName":"A","primary":{"usedPercent":400}}}}}}))?;
+    feed(
+        json!({"event":"plugin_host_response","request_id":last()["request_id"],"accepted":true,
+        "payload":{"status":"available","rate_limits":{"rateLimitsByLimitId":{"a":{"limitName":"A","primary":{"usedPercent":400}}}}}}),
+    )?;
     assert_eq!(answer.try_recv()?.err(), Some("no_reading"));
 
     // A lost line or a person who left ends it. The new line asks nothing.
@@ -738,10 +748,12 @@ fn the_page_draws_context_from_the_package_of_its_own_provider() {
 #[test]
 fn only_a_google_profile_reaches_the_reader_on_the_link() {
     let profile = |provider: &str, method: &str| -> machine_wire::NativeProfileReceipt {
-        serde_json::from_value(json!({"provider_id":provider,"account_id":UUID,"generation":1,
+        serde_json::from_value(
+            json!({"provider_id":provider,"account_id":UUID,"generation":1,
             "request_id":"first","provider_version":"1","generation_digest":"a","method":method,
             "auth_contract_fingerprint":"native",
-            "identity":{"authority":"example","subject":"someone","tenant":null}}))
+            "identity":{"authority":"example","subject":"someone","tenant":null}}),
+        )
         .unwrap()
     };
     // The second line has no proof of the network path to Google.
