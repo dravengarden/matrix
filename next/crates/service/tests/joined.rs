@@ -281,6 +281,10 @@ async fn provider_story(provider: &str, kind: service::join::ProviderKind) -> Re
     assert!(service.reserve("n-a")?.is_none());
     let page = history(&service).await?;
     assert_eq!(page["items"][0]["state"]["tag"], "running");
+    assert_eq!(
+        service.end_target("n-a")?.as_ref(),
+        Some(&prompt.attempt_id)
+    );
     if paid {
         assert_eq!(post(&service, second.clone()).await?.0, 409);
         assert_eq!(

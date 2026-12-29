@@ -35,10 +35,17 @@ impl Joined {
         self.check_provider(reg)?;
         ensure!(
             v.binding.launch.provider == reg.provider
-                && matches!(
-                    self.provider_kinds.get(&reg.digest),
-                    Some(ProviderKind::PiOpenAi | ProviderKind::Codex | ProviderKind::Antigravity)
-                ),
+                && match self.provider_kinds.get(&reg.digest) {
+                    Some(
+                        ProviderKind::PiOpenAi | ProviderKind::Codex | ProviderKind::Antigravity,
+                    ) => true,
+                    // A person may drain a connected worker after a refusal.
+                    // Do not grant force-close for missing workers.
+                    Some(ProviderKind::DeepSeek | ProviderKind::Grok) => {
+                        !v.unreachable && v.binding.worker.is_some()
+                    }
+                    _ => false,
+                },
             "not accepted: provider not admitted"
         );
         Ok(())
