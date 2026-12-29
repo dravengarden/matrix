@@ -15,7 +15,7 @@ import { text as readText } from "node:stream/consumers";
 import { setTimeout as pause } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 import { chromium, webkit, type BrowserContext, type Locator, type Page } from "playwright";
-import { answerAll, asking, Questions } from "./answers.mts";
+import { answerAll, asking, Questions, readWhole, starts } from "./answers.mts";
 import { gaps, gap as deliveryGap } from "./gap.mts";
 import { Arrangement } from "./folders.mts";
 
@@ -5540,6 +5540,15 @@ const cases: Readonly<
     await page.goto(url + "?session=" + asking);
     await answerAll(page, phone, asks);
     assert.equal(await page.getByText(/old Matrix/i).count(), 0);
+  },
+  // Two long instructions that differ at their end: the end can be read before allowing.
+  async wholeCard(context, url, phone) {
+    const page = await opened(context, url, phone);
+    asks = new Questions(starts);
+    sessions.set(asking, []);
+    commands = [];
+    await page.goto(url + "?session=" + asking);
+    await readWhole(page, asks);
   },
   // The service restarts with everything switched on while text stands in the page.
   async switched(context, url, phone) {

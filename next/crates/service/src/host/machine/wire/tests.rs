@@ -60,6 +60,43 @@ async fn nothing_left_is_told_as_nothing() {
     assert_eq!(&rest, b"6789");
 }
 
+/// One attempt behind a slow reader leaves nothing for a later drain.
+#[tokio::test]
+async fn an_attempt_goes_now_or_never() {
+    let (wire, far) = pair(8).await;
+    let mut far = peer(far).await;
+    let (closed, _open) = oneshot::channel();
+    let mut line = Controls {
+        floor: floor::Floor::open(None, "", ""),
+        challenge: None,
+        socket: Arc::new(Mutex::new(wire)),
+        _closed: closed,
+    };
+    let socket = line.socket.clone();
+    line.control("0123456789").unwrap();
+    assert_eq!(line.attempt("question"), Ok(false));
+    let drained = async || {
+        while !socket.lock().unwrap().queue.is_empty() {
+            poll_fn(|cx| socket.lock().unwrap().drain(cx))
+                .await
+                .unwrap();
+        }
+    };
+    let ((), got) = tokio::join!(drained(), far.next());
+    assert_eq!(got.unwrap().unwrap().to_text().unwrap(), "0123456789");
+    // Full, but without a queue: also then nothing is kept.
+    line.control("123456").unwrap();
+    assert_eq!(line.attempt("question"), Ok(false));
+    assert!(socket.lock().unwrap().queue.is_empty());
+    assert_eq!(
+        far.next().await.unwrap().unwrap().to_text().unwrap(),
+        "123456"
+    );
+    // With room it goes, and nothing else came before it.
+    assert_eq!(line.attempt("now"), Ok(true));
+    assert_eq!(far.next().await.unwrap().unwrap().to_text().unwrap(), "now");
+}
+
 #[tokio::test]
 async fn header_only_counts_as_begun() {
     let (mut wire, _far) = pair(1).await;

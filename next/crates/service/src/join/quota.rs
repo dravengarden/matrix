@@ -6,7 +6,7 @@ use anyhow::Result;
 use machine_link::Session;
 use rusqlite::{OptionalExtension, Transaction};
 
-pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS settings_quota_worker(
         session TEXT PRIMARY KEY, epoch TEXT NOT NULL) STRICT;
@@ -29,7 +29,7 @@ pub(crate) fn latest(tx: &Transaction<'_>, scope: &str, generation: u64) -> Resu
 }
 
 fn save(tx: &Transaction<'_>, scope: &str, generation: u64, id: &str, q: &Quota) -> Result<()> {
-    let present = q.short.is_some() || q.week.is_some();
+    let present = q.short.is_some() || q.week.is_some() || q.limits.is_some();
     if present {
         tx.execute("INSERT INTO settings_quota(scope,generation,at,reading) VALUES(?,?,?,?)
           ON CONFLICT(scope) DO UPDATE SET generation=excluded.generation,at=excluded.at,reading=excluded.reading
@@ -76,7 +76,8 @@ impl Joined {
             return Ok(());
         }
         let q: Quota = serde_json::from_str(report)?;
-        if q.read_ms == 0 || q.read_ms > now.saturating_add(60000) {
+        // Named limits come from the Machine's reader, never from a worker.
+        if q.limits.is_some() || q.read_ms == 0 || q.read_ms > now.saturating_add(60000) {
             return Ok(());
         }
         self.db.write_with(|tx| {
@@ -111,6 +112,37 @@ impl Joined {
             reserve(tx, &b.account, at).map(Some)
         })
     }
+}
+
+/// The reader of a Google account runs on the Machine and needs no worker.
+/// Both providers share the minute per account and the stored reading.
+pub(crate) fn reserve_limits(db: &ledger::Journal, scope: &str, at: u64) -> Result<bool> {
+    db.write_with(|tx| reserve(tx, scope, at))
+}
+
+/// The minute counts from the question to Google, which leaves after the one
+/// for the profile. Without the reservation of this press nothing leaves.
+pub(crate) fn dispatch_limits(
+    db: &ledger::Journal,
+    scope: &str,
+    reserved: u64,
+    at: u64,
+) -> Result<bool> {
+    db.write_with(|tx| {
+        Ok(tx.execute(
+            "UPDATE settings_quota SET attempted=max(attempted,?) WHERE scope=? AND attempted=?",
+            (at, scope, reserved),
+        )? == 1)
+    })
+}
+
+pub(crate) fn record_limits(
+    db: &ledger::Journal,
+    scope: &str,
+    generation: u64,
+    q: &Quota,
+) -> Result<()> {
+    db.write_with(|tx| save(tx, scope, generation, "limits", q))
 }
 
 #[cfg(test)]

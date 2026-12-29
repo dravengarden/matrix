@@ -122,6 +122,11 @@ pub enum MachineCommand {
         generation: u64,
         login_request_id: String,
     },
+    /// The signed usage reader of one verified login. It reads, never spends.
+    CollectNativeUsage {
+        request_id: String,
+        profile: Box<NativeProfileReceipt>,
+    },
     BeginLogin {
         request_id: String,
         provider: String,
@@ -247,6 +252,19 @@ pub enum MachineEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
+    PluginHostResponse {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        busy: Option<AccountBusy>,
+        request_id: String,
+        accepted: bool,
+        // Without the field the plugin may have started.
+        #[serde(default = "started_unless_proven")]
+        started: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     LoginChallenge {
         request_id: String,
         provider: String,
@@ -323,6 +341,10 @@ pub enum MachineEvent {
     #[doc(hidden)]
     #[serde(other, skip_serializing)]
     Unrecognized,
+}
+
+const fn started_unless_proven() -> bool {
+    true
 }
 
 // A frame can contain a login code, credential bundle, or private text.

@@ -337,6 +337,69 @@ test("only manual Codex refresh asks a worker and a missing window stays unknown
   expect(posts).toEqual(["/v1/settings/usage/personal"]);
 });
 
+test("Google limits show as named windows and are read only when a person asks", async () => {
+  const google = { ...row, label: "studio", provider: "antigravity" };
+  const choice = { ...raw, settings_quota: true, settings_limits: true, accounts: [...raw.accounts,
+    { provider: "antigravity", scope: "studio", machine: "work" },
+    { provider: "claude-code", scope: "never", machine: "work" }] };
+  const posts: string[] = [];
+  let answer = () => new Response(null, { status: 204 });
+  let limits: unknown = [
+    { id: "0000-gemini-models", name: "Gemini models", used: 3, reset: 1798550000, minutes: 300 },
+    { id: "0001-gemini-models", name: "Gemini models", used: 41, minutes: 10080 },
+  ];
+  const read = (path: string, method = "GET", offers: unknown = choice) =>
+    dashboard(new Request("https://example.test" + path, { method }), path, offers, dataset,
+      async (url, init) => {
+        if (init.method === "POST") { posts.push(url); return answer(); }
+        if (url.endsWith("providers")) return Response.json({ providers: [row, google] });
+        expect(new Headers(init.headers).get("matrix-quota")).toBe("limits");
+        return Response.json({ usage: [{ label: "personal" },
+          ...(limits ? [{ label: "studio", quota: { read_ms: 12, limits } }] : [])] });
+      });
+  const usage = async (offers: unknown = choice) =>
+    (await (await read(api + "/usage", "GET", offers))?.json()).accounts[1];
+  const shown = await usage();
+  expect(shown).toMatchObject({ provider_id: "antigravity", available: true });
+  // The buckets of the old service, which the page names and counts down.
+  expect(shown.usage).toEqual({ provider: "antigravity", status: "available", source: "machine", observed_at_ms: 12,
+    rate_limits: { rateLimitsByLimitId: {
+      "0000-gemini-models": { limitName: "Gemini models", primary: { usedPercent: 3, resetsAt: 1798550000, windowDurationMins: 300 } },
+      "0001-gemini-models": { limitName: "Gemini models", primary: { usedPercent: 41, windowDurationMins: 10080 } },
+    } } });
+  limits = undefined;
+  expect((await usage()).usage).toBeUndefined();
+  expect(posts).toEqual([]);
+
+  const press = async (offers: unknown = choice) =>
+    read(api + "/bound-studio/usage", "POST", offers);
+  expect((await press())?.status).toBe(204);
+  expect(posts).toEqual(["/v1/settings/limits/studio"]);
+  for (const [status, body, text] of [
+    [502, "throttled", "Google asked to slow down."],
+    [502, "authentication_required", "Google asks for a new sign-in."],
+    [502, "on_hold", "The account went on hold. Google was not asked."],
+    [502, "<private text>", "No new reading confirmed."],
+    [502, "toString", "No new reading confirmed."],
+    [429, "", "Refresh is limited to once per minute."],
+    [409, "", "Account on hold or Machine unavailable."],
+  ] as const) {
+    answer = () => new Response(body, { status });
+    const refused = await press();
+    expect(refused?.status).toBe(409);
+    expect(await refused?.text()).toBe("studio · " + text + " Last reading kept.");
+  }
+  posts.length = 0;
+  answer = () => new Response(null, { status: 204 });
+  await read("/api/usage", "POST");
+  expect(posts.toSorted()).toEqual(["/v1/settings/limits/studio", "/v1/settings/usage/personal"]);
+  // An older service has no such reading and is not asked for one.
+  posts.length = 0;
+  expect((await press({ ...choice, settings_limits: undefined }))?.status).toBe(409);
+  await read(api + "/bound-never/usage", "POST");
+  expect(posts).toEqual([]);
+});
+
 test("a transient activity failure holds off other readers, but a refusal ends the attempt", async () => {
   const session = "n-task";
   const summary = {

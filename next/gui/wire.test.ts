@@ -1311,3 +1311,87 @@ for (const status of [403, 503, 200]) {
     line.close();
   });
 }
+
+test("the page hears that the service answers before the open conversations are read", async () => {
+  let row: Json = summary;
+  let cut = false;
+  const line = new Matrix(new Service(async (path, init) => {
+    if (path === "/v1/transcript") {
+      if (cut) return new Promise<Response>(() => {});
+      return Response.json({ events: [], first: 0, last: 0 });
+    }
+    return Response.json(parse(init.body)["tag"] === "list" ? { ...listing, sessions: [row] } : { ...history, summary: row });
+  }));
+  const seen: unknown[] = [];
+  await line.connect((message) => { seen.push(message["type"]); });
+  await line.bootstrap(session);
+  row = { ...summary, last: 4, changed_ms: 9 };
+  cut = true;
+  seen.length = 0;
+  const answered = Promise.withResolvers<void>();
+  line.refresh(new AbortController().signal, answered.resolve).catch(() => undefined);
+  await answered.promise;
+  expect(seen).toContain("sessions");
+  line.close();
+});
+
+test("an accepted text stays with the page until the conversation shows it", async () => {
+  for (const state of [{ tag: "sending", attempt_id: "a" }, { tag: "waiting", reason: { tag: "queued" } }]) {
+    const events: unknown[] = [];
+    const items = [{ prompt: "op", text: "body", state }];
+    const line = new Matrix(new Service(async (path, init) => {
+      if (path === "/v1/transcript")
+        return Response.json({ events: events.slice(Number(parse(init.body)["after"] ?? 0)), first: Math.min(1, events.length), last: events.length });
+      const body = parse(init.body);
+      if (body["tag"] === "list") return Response.json(listing);
+      if (body["tag"] === "history") return Response.json({ ...history, items });
+      return Response.json({ tag: "accepted", operation: "op", session });
+    }), { getItem: () => null, setItem: () => undefined });
+    const order: string[] = [];
+    await line.connect((message) => {
+      const envelope = message["envelope"];
+      if (record(envelope) && envelope["cmid"] === "op") order.push("shown");
+      if (String(message["state"]).startsWith("queue:"))
+        order.push(JSON.stringify(message["confirmed"]) === '["op"]' ? "confirmed" : "open");
+    });
+    await line.bootstrap(session);
+    order.length = 0;
+    await line.receive({ type: "submit", session_id: session, cmid: "op", text: "body" });
+    // A row in the queue is on the screen already.
+    expect(order).toEqual([state.tag === "sending" ? "open" : "confirmed"]);
+    if (state.tag === "sending") {
+      events.push({ ...frame(1, { event: "update", update: { sessionUpdate: "user_message_chunk",
+        content: { type: "text", text: "body" } } }), prompt: "op" });
+      await line.changed(session);
+      expect(order).toEqual(["open", "shown", "confirmed"]);
+      // Once is enough.
+      await line.changed(session);
+      expect(order.filter((it) => it === "confirmed")).toHaveLength(1);
+    }
+    line.close();
+  }
+});
+
+test("the status of a command stays as its program reported it", async () => {
+  const failure = "Command failed to run: connecting to sandbox server: exit status 1 (sandbox setup: exec /proc/self/exe: no such file or directory).";
+  for (const [provider, status] of [["antigravity", "completed"], ["codex", "completed"]]) {
+    const events: unknown[] = [];
+    const row = { ...summary, provider };
+    const line = new Matrix(new Service(async (path, init) => {
+      if (path === "/v1/transcript")
+        return Response.json({ events: events.slice(Number(parse(init.body)["after"] ?? 0)), first: Math.min(1, events.length), last: events.length });
+      return Response.json(parse(init.body)["tag"] === "list" ? { ...listing, sessions: [row] } : { ...history, summary: row });
+    }));
+    const seen: unknown[] = [];
+    await line.connect((message) => {
+      const envelope = message["envelope"];
+      if (record(envelope) && record(envelope["update"])) seen.push(envelope["update"]["status"]);
+    });
+    await line.bootstrap(session);
+    events.push(frame(1, { event: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "t",
+      status: "completed", content: [{ type: "content", content: { type: "text", text: failure } }] } }));
+    await line.changed(session);
+    expect(seen).toEqual([status]);
+    line.close();
+  }
+});

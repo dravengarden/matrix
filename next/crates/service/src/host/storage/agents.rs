@@ -48,6 +48,15 @@ impl Settings {
         })
     }
 }
+/// The rule that refused an edit, in the fixed words of the session's tools.
+fn refusal(why: agent_defaults::Refused) -> (Code, &'static str) {
+    match why {
+        agent_defaults::Refused::Recent => (Code::PRECONDITION_REQUIRED, "recent sign-in required"),
+        agent_defaults::Refused::Stale => (Code::CONFLICT, "stale settings"),
+        agent_defaults::Refused::Invalid => (Code::CONFLICT, "invalid settings"),
+    }
+}
+
 pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -> Router {
     let memory = cfg.session_memory;
     let Some(s) = settings(cfg, all).filter(|s| s.open > 0) else {
@@ -61,7 +70,7 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
                   headers: axum::http::HeaderMap,
                   Json(row): Json<AgentPolicy>| async move {
                 let Caller::Person { subject } = caller else {
-                    return Err(Code::FORBIDDEN);
+                    return Err((Code::FORBIDDEN, ""));
                 };
                 let allowed = move |name: &str| {
                     PROVIDERS
@@ -75,7 +84,7 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
                         .as_ref()
                         .is_some_and(|v| v.codex_preset.is_some() || v.antigravity_preset.is_some())
                 {
-                    return Err(Code::UNPROCESSABLE_ENTITY);
+                    return Err((Code::UNPROCESSABLE_ENTITY, ""));
                 }
                 if !allowed(&row.provider)
                     || (!memory && (row.memory_tools.is_some() || row.memory_recall.is_some()))
@@ -84,7 +93,7 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
                         .as_ref()
                         .is_some_and(|v| v.targets.iter().any(|p| !allowed(p)))
                 {
-                    return Err(Code::UNPROCESSABLE_ENTITY);
+                    return Err((Code::UNPROCESSABLE_ENTITY, ""));
                 }
                 tokio::task::spawn_blocking(move || {
                     let offered: Vec<_> = PROVIDERS.into_iter().filter(|p| allowed(p)).collect();
@@ -95,10 +104,11 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
                     })
                 })
                 .await
-                .map_err(|_| Code::SERVICE_UNAVAILABLE)??
-                .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+                .map_err(|_| (Code::SERVICE_UNAVAILABLE, ""))?
+                .map_err(|code| (code, ""))?
+                .map_err(|_| (Code::SERVICE_UNAVAILABLE, ""))?
                 .map(Json)
-                .ok_or(Code::CONFLICT)
+                .map_err(refusal)
             },
         ),
     )

@@ -39,7 +39,9 @@ model ObservedTotals { turns: Count; measured: Count; hits_known: Count; input?:
 model ObservedWindows { at: Count; today: ObservedTotals; day: ObservedTotals; week: ObservedTotals; month: ObservedTotals; }
 alias Percentage = Int<0, 100>;
 model Meter { used: Percentage; reset?: Count; }
-model Quota { read_ms: Count; short?: Meter; week?: Meter; }
+model Limit { id: Id; name: Detail; used: Percentage; reset?: Count; minutes?: Count; }
+alias Limits = List<Limit, 64>;
+model Quota { read_ms: Count; short?: Meter; week?: Meter; limits?: Limits; }
 model AccountReading { label: Id; since_ms?: Count; quota?: Quota; turn?: TurnReading; observed?: ObservedWindows; }
 alias Readings = List<AccountReading, 1024>;
 model SettingsSnapshot { about?: Detail; capacity?: CapacityRows; machines?: MachineRows; providers?: ProviderRows; usage?: Readings; }

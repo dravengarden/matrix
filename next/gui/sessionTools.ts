@@ -1,3 +1,4 @@
+import { NotSaved, refused } from "./notSaved.ts";
 import { agentTools } from "./agentCatalog.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { decodeSessionPolicy, Refusal, type T_SessionPolicy } from "../crates/service/preferences/contract.generated.ts";
@@ -71,7 +72,7 @@ export class SessionTools {
       const change=update && before ? {session,revision:before.revision,base:before.base,provider:before.provider,...fields}:undefined;
       const reply=await call("/v1/session-tools",{method:"POST",signal:req.signal,
         headers:{"content-type":"application/json"},body:JSON.stringify({session,change})});
-      if(!reply.ok) return reply;
+      if(!reply.ok) return update && (reply.status===409 || reply.status===428) ? await refused("Tools",reply,req.signal) : reply;
       const row=decodeSessionPolicy(await reply.json());
       if(row instanceof Refusal || row.session!==session || (before && row.revision<before.revision) ||
         (change && row.revision!==change.revision+1)) return conflict();
@@ -82,7 +83,8 @@ export class SessionTools {
       const result=view(row,raw);
       if(result.ok && row.revision >= (this.#saved.get(session)?.revision??0)) this.#saved.set(session,row);
       return result;
-    }catch{
+    }catch(error){
+      if(error instanceof NotSaved) throw error;
       return new Response("Tools unconfirmed. Check this session.",{status:503});
     }
   }

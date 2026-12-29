@@ -458,6 +458,7 @@ fn choices(
         list["settings_usage"] = json!(true);
         if cfg.settings_quota {
             list["settings_quota"] = json!(true);
+            list["settings_limits"] = json!(true);
         }
     }
     if cfg.message_document {
@@ -628,14 +629,20 @@ fn choices(
     }
     if cfg.compact && cfg.slash_commands {
         list["compact"] = json!(true);
-        if cfg.settings_usage
-            && cfg.settings_quota
-            && let Some(display) = routes
-                .values()
-                .filter_map(Route::login)
-                .find_map(login::Login::context_display)
-        {
-            list["context_display"] = display;
+        if cfg.settings_usage && cfg.settings_quota {
+            // An older page reads the first field only, which names Codex.
+            for (field, provider) in [
+                ("context_display", "codex"),
+                ("context_display_antigravity", "antigravity"),
+            ] {
+                if let Some(display) = routes
+                    .values()
+                    .filter_map(Route::login)
+                    .find_map(|login| login.context_display(provider))
+                {
+                    list[field] = display;
+                }
+            }
         }
     }
     let options = cfg.session_options;

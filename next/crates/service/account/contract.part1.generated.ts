@@ -419,11 +419,47 @@ export function decodeMeter(raw: unknown): T_Meter | Refusal {
   return { used: v_used, ...(v_reset === undefined ? {} : { reset: v_reset }) };
 }
 
-export type T_Quota = { readonly read_ms: T_Count; readonly short?: T_Meter; readonly week?: T_Meter };
+export type T_Limit = { readonly id: T_Id; readonly name: T_Detail; readonly used: T_Percentage; readonly reset?: T_Count; readonly minutes?: T_Count };
+
+export function decodeLimit(raw: unknown): T_Limit | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["id", "name", "used", "reset", "minutes"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
+  const v_id = decodeId(raw["id"]);
+  if (v_id instanceof Refusal) return v_id.at("id");
+  if (!Object.hasOwn(raw, "name")) return new Refusal("name", "required");
+  const v_name = decodeDetail(raw["name"]);
+  if (v_name instanceof Refusal) return v_name.at("name");
+  if (!Object.hasOwn(raw, "used")) return new Refusal("used", "required");
+  const v_used = decodePercentage(raw["used"]);
+  if (v_used instanceof Refusal) return v_used.at("used");
+  const v_reset = Object.hasOwn(raw, "reset") ? decodeCount(raw["reset"]) : undefined;
+  if (v_reset instanceof Refusal) return v_reset.at("reset");
+  const v_minutes = Object.hasOwn(raw, "minutes") ? decodeCount(raw["minutes"]) : undefined;
+  if (v_minutes instanceof Refusal) return v_minutes.at("minutes");
+  return { id: v_id, name: v_name, used: v_used, ...(v_reset === undefined ? {} : { reset: v_reset }), ...(v_minutes === undefined ? {} : { minutes: v_minutes }) };
+}
+
+export type T_Limits = readonly T_Limit[];
+
+export function decodeLimits(raw: unknown): T_Limits | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 64) return new Refusal("", "length <= 64", raw.length);
+  const values = new Array<T_Limit>();
+  for (const item of raw) {
+    const value = decodeLimit(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_Quota = { readonly read_ms: T_Count; readonly short?: T_Meter; readonly week?: T_Meter; readonly limits?: T_Limits };
 
 export function decodeQuota(raw: unknown): T_Quota | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["read_ms", "short", "week"];
+  const keys: readonly string[] = ["read_ms", "short", "week", "limits"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "read_ms")) return new Refusal("read_ms", "required");
   const v_read_ms = decodeCount(raw["read_ms"]);
@@ -432,7 +468,9 @@ export function decodeQuota(raw: unknown): T_Quota | Refusal {
   if (v_short instanceof Refusal) return v_short.at("short");
   const v_week = Object.hasOwn(raw, "week") ? decodeMeter(raw["week"]) : undefined;
   if (v_week instanceof Refusal) return v_week.at("week");
-  return { read_ms: v_read_ms, ...(v_short === undefined ? {} : { short: v_short }), ...(v_week === undefined ? {} : { week: v_week }) };
+  const v_limits = Object.hasOwn(raw, "limits") ? decodeLimits(raw["limits"]) : undefined;
+  if (v_limits instanceof Refusal) return v_limits.at("limits");
+  return { read_ms: v_read_ms, ...(v_short === undefined ? {} : { short: v_short }), ...(v_week === undefined ? {} : { week: v_week }), ...(v_limits === undefined ? {} : { limits: v_limits }) };
 }
 
 export type T_TurnReading = { readonly read_ms: T_Count; readonly total: T_Count; readonly context_size?: T_Count; readonly input?: T_Count; readonly output?: T_Count; readonly cached?: T_Count; readonly reasoning?: T_Count };
@@ -726,59 +764,4 @@ export function decodeExtensionAction(raw: unknown): T_ExtensionAction | Refusal
   const v_removal = Object.hasOwn(raw, "removal") ? decodeExtensionRemoval(raw["removal"]) : undefined;
   if (v_removal instanceof Refusal) return v_removal.at("removal");
   return { target: v_target, ...(v_install === undefined ? {} : { install: v_install }), ...(v_removal === undefined ? {} : { removal: v_removal }) };
-}
-
-export type T_MachineRow = { readonly machine: T_Id; readonly connected: T_Flag; readonly since_ms: T_Count; readonly version?: T_Detail; readonly generation?: T_Id; readonly maximum?: T_Count; readonly used: T_Count };
-
-export function decodeMachineRow(raw: unknown): T_MachineRow | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["machine", "connected", "since_ms", "version", "generation", "maximum", "used"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "machine")) return new Refusal("machine", "required");
-  const v_machine = decodeId(raw["machine"]);
-  if (v_machine instanceof Refusal) return v_machine.at("machine");
-  if (!Object.hasOwn(raw, "connected")) return new Refusal("connected", "required");
-  const v_connected = decodeFlag(raw["connected"]);
-  if (v_connected instanceof Refusal) return v_connected.at("connected");
-  if (!Object.hasOwn(raw, "since_ms")) return new Refusal("since_ms", "required");
-  const v_since_ms = decodeCount(raw["since_ms"]);
-  if (v_since_ms instanceof Refusal) return v_since_ms.at("since_ms");
-  const v_version = Object.hasOwn(raw, "version") ? decodeDetail(raw["version"]) : undefined;
-  if (v_version instanceof Refusal) return v_version.at("version");
-  const v_generation = Object.hasOwn(raw, "generation") ? decodeId(raw["generation"]) : undefined;
-  if (v_generation instanceof Refusal) return v_generation.at("generation");
-  const v_maximum = Object.hasOwn(raw, "maximum") ? decodeCount(raw["maximum"]) : undefined;
-  if (v_maximum instanceof Refusal) return v_maximum.at("maximum");
-  if (!Object.hasOwn(raw, "used")) return new Refusal("used", "required");
-  const v_used = decodeCount(raw["used"]);
-  if (v_used instanceof Refusal) return v_used.at("used");
-  return { machine: v_machine, connected: v_connected, since_ms: v_since_ms, ...(v_version === undefined ? {} : { version: v_version }), ...(v_generation === undefined ? {} : { generation: v_generation }), ...(v_maximum === undefined ? {} : { maximum: v_maximum }), used: v_used };
-}
-
-export type T_MachineRows = readonly T_MachineRow[];
-
-export function decodeMachineRows(raw: unknown): T_MachineRows | Refusal {
-  if (!array(raw)) return new Refusal("", "array", raw);
-  if (raw.length > 1024) return new Refusal("", "length <= 1024", raw.length);
-  const values = new Array<T_MachineRow>();
-  for (const item of raw) {
-    const value = decodeMachineRow(item);
-    if (value instanceof Refusal) return value.at(String(values.length));
-    values.push(value);
-  }
-  return values;
-}
-
-export type T_Reasons = readonly T_Detail[];
-
-export function decodeReasons(raw: unknown): T_Reasons | Refusal {
-  if (!array(raw)) return new Refusal("", "array", raw);
-  if (raw.length > 1024) return new Refusal("", "length <= 1024", raw.length);
-  const values = new Array<T_Detail>();
-  for (const item of raw) {
-    const value = decodeDetail(item);
-    if (value instanceof Refusal) return value.at(String(values.length));
-    values.push(value);
-  }
-  return values;
 }

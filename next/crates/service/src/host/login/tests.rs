@@ -591,6 +591,312 @@ fn google_code_once_and_only_profile_completes() -> Result<()> {
     }
     Ok(())
 }
+// One press asks the Machine for the profile and then for its reader, once.
+#[test]
+fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (route, db) = provider_fixture(root.path(), "antigravity")?;
+    db.write_with(crate::join::quota::install)?;
+    let login = route.login().unwrap();
+    let frames = RefCell::new(Vec::new());
+    let send = |f: Out| {
+        frames.borrow_mut().push(serde_json::to_value(f).unwrap());
+        true
+    };
+    // Every press is later than the minute of the one before.
+    let clock = std::cell::Cell::new(now());
+    let press = |send: &SendFrame| {
+        clock.set(clock.get() + 100_000);
+        let reserve = |at| crate::join::quota::reserve_limits(&db, "scope", at);
+        login.read_limits(clock.get(), &reserve, send)
+    };
+    assert!(press(&|_| panic!("not signed in")).is_err());
+    let mut proof = profile(&route);
+    proof["provider_id"] = json!("antigravity");
+    proof["method"] = json!("google-subscription");
+    op(&route, begin(), &|_| true)?;
+    assert!(press(&|_| panic!("pending")).is_err());
+    event(
+        &route,
+        json!({"event":"native_profile_completed","profile":proof}),
+    )?;
+    assert_eq!(login.current(), Some(1));
+    let feed = |value: Value| {
+        let raw = json!({"type":"event","event":value}).to_string();
+        let MachineFrame::Event { event } = machine_wire::decode(&raw).unwrap() else {
+            panic!("no event")
+        };
+        login.receive(&route, &event, &raw, &send)
+    };
+    let last = || frames.borrow().last().cloned().unwrap();
+    let observed = |p: &Value| {
+        feed(
+            json!({"event":"native_profile_observed","request_id":last()["request_id"],"profile":p}),
+        )
+    };
+
+    // The minute belongs to a question that went out. Without it Google is not asked.
+    assert!(
+        login
+            .read_limits(1, &|_| panic!("reserved without a Machine"), &|_| false)
+            .is_err()
+    );
+    assert!(login.read_limits(1, &|_| Ok(false), &send)?.is_none());
+    observed(&proof)?;
+    assert_eq!(frames.borrow().len(), 1);
+
+    // Another subscription, generation or sign-in is never read.
+    for (field, value) in [
+        ("generation", json!(2)),
+        ("request_id", json!("second")),
+        (
+            "identity",
+            json!({"authority":"example","subject":"someone-else","tenant":null}),
+        ),
+    ] {
+        let mut answer = press(&send)?.unwrap();
+        let mut wrong = proof.clone();
+        wrong[field] = value;
+        observed(&wrong)?;
+        assert_eq!(answer.try_recv()?.err(), Some("sign_in_changed"));
+        assert_eq!(last()["command"], "query_native_profile");
+    }
+
+    let mut answer = press(&send)?.unwrap();
+    observed(&proof)?;
+    let count = frames.borrow().len();
+    let ask = last();
+    assert_eq!(ask["command"], "collect_native_usage");
+    assert_eq!(ask["profile"], proof);
+    let reply = json!({"event":"plugin_host_response","request_id":ask["request_id"],"accepted":true,
+        "started":true,"payload":{"status":"available","rate_limits":{"rateLimitsByLimitId":{
+            "0000-gemini-models":{"limitName":"Gemini models","primary":{"usedPercent":12.5,"resetsAt":1798550000,"windowDurationMins":300}},
+            "0001-gemini-models":{"limitName":"Gemini models","primary":{"usedPercent":0.0,"windowDurationMins":10080}}}}}});
+    let mut other = reply.clone();
+    other["request_id"] = json!("other");
+    feed(other)?;
+    assert!(answer.try_recv().is_err());
+    feed(reply.clone())?;
+    let quota = answer.try_recv()?.unwrap();
+    assert_eq!(
+        serde_json::to_value(&quota)?["limits"],
+        json!([
+            {"id":"0000-gemini-models","name":"Gemini models","used":12,"reset":1798550000,"minutes":300},
+            {"id":"0001-gemini-models","name":"Gemini models","used":0,"minutes":10080}
+        ])
+    );
+    feed(reply)?;
+    assert_eq!(frames.borrow().len(), count);
+    crate::join::quota::record_limits(&db, "scope", 1, &quota)?;
+    let kept = |g| db.read_with(|tx| crate::join::quota::latest(tx, "scope", g));
+    assert_eq!(kept(1)?.unwrap().limits.unwrap().len(), 2);
+    assert!(kept(2)?.is_none());
+
+    // A refusal shows a fixed word. The Machine's own text goes nowhere.
+    for (detail, word) in [
+        ("native_usage_throttled", "throttled"),
+        ("private text", "no_reading"),
+    ] {
+        let mut answer = press(&send)?.unwrap();
+        observed(&proof)?;
+        feed(
+            json!({"event":"plugin_host_response","request_id":last()["request_id"],
+            "accepted":false,"detail":detail}),
+        )?;
+        assert_eq!(answer.try_recv()?.err(), Some(word));
+    }
+    // A figure nobody understands leaves everything unknown.
+    let mut answer = press(&send)?.unwrap();
+    observed(&proof)?;
+    feed(
+        json!({"event":"plugin_host_response","request_id":last()["request_id"],"accepted":true,
+        "payload":{"status":"available","rate_limits":{"rateLimitsByLimitId":{"a":{"limitName":"A","primary":{"usedPercent":400}}}}}}),
+    )?;
+    assert_eq!(answer.try_recv()?.err(), Some("no_reading"));
+
+    // A lost line or a person who left ends it. The new line asks nothing.
+    let mut answer = press(&send)?.unwrap();
+    let before = frames.borrow().len();
+    login.disconnected();
+    login.reconnect(&send)?;
+    observed(&proof)?;
+    assert!(answer.try_recv().is_err());
+    login.inventory(&[serde_json::from_value(json!({"plugin_id":"antigravity",
+        "plugin_version":route.account.as_ref().unwrap().provider_version,"plugin_kind":"agent_provider",
+        "generation_digest":route.account.as_ref().unwrap().provider_generation_digest,
+        "contract_fingerprint":"contract","state":"active","active_session_leases":0,
+        "replica_state":"absent","materialization_state":"not_installed"}))?]);
+    drop(press(&send)?.unwrap());
+    observed(&proof)?;
+    assert_eq!(frames.borrow().len(), before + 1);
+    Ok(())
+}
+
+// The profile may take its time. A hold that arrives meanwhile still counts,
+// and the minute runs from the question to Google, not from the press.
+#[test]
+fn google_is_not_asked_once_the_account_is_held() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (route, db) = provider_fixture(root.path(), "antigravity")?;
+    db.write_with(crate::join::quota::install)?;
+    let login = route.login().unwrap();
+    let mut proof = profile(&route);
+    proof["provider_id"] = json!("antigravity");
+    proof["method"] = json!("google-subscription");
+    op(&route, begin(), &|_| true)?;
+    event(
+        &route,
+        json!({"event":"native_profile_completed","profile":proof}),
+    )?;
+    let frames = RefCell::new(Vec::new());
+    let send = |f: Out| {
+        frames.borrow_mut().push(serde_json::to_value(f).unwrap());
+        true
+    };
+    let reserve = |at| crate::join::quota::reserve_limits(&db, "scope", at);
+    let collected = || {
+        let frames = frames.borrow();
+        let ours = |f: &&Value| f["command"] == "collect_native_usage";
+        frames.iter().filter(ours).count()
+    };
+    let observed = || {
+        let id = frames.borrow().last().unwrap()["request_id"].clone();
+        let raw = json!({"type":"event","event":{"event":"native_profile_observed","request_id":id,"profile":proof}}).to_string();
+        let MachineFrame::Event { event } = machine_wire::decode(&raw).unwrap() else {
+            panic!("no event")
+        };
+        login.receive(&route, &event, &raw, &send)
+    };
+    let pressed = now() - 200_000;
+    let mut answer = login.read_limits(pressed, &reserve, &send)?.unwrap();
+    let signal = ac::Signal {
+        name: "rate_limited".into(),
+        group: Some("gemini".into()),
+        login: None,
+        for_ms: None,
+    };
+    route.authority.signal("scope", signal).unwrap();
+    observed()?;
+    assert_eq!(collected(), 0);
+    assert_eq!(answer.try_recv()?.err(), Some("on_hold"));
+
+    for hold in route.authority.state("scope").unwrap().holds {
+        route
+            .authority
+            .release("scope", hold.id, ac::By::Person)
+            .unwrap();
+    }
+    let pressed = pressed + 100_000;
+    let _answer = login.read_limits(pressed, &reserve, &send)?.unwrap();
+    observed()?;
+    assert_eq!(collected(), 1);
+    // More than a minute after the press, less than one after the question.
+    assert!(!reserve(pressed + 100_500)?);
+    assert!(reserve(now() + 61_000)?);
+    Ok(())
+}
+
+// The same look once more, where the frame goes on the line.
+#[test]
+fn a_held_account_puts_no_question_for_limits_on_the_line() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (route, _db) = provider_fixture(root.path(), "antigravity")?;
+    let (link, peer, conn) = google_line(true);
+    let question = || Out::CollectNativeUsage {
+        request_id: "read".into(),
+        profile: Box::new(google_profile("antigravity", "google-subscription")),
+    };
+    let before = peer.sent().len();
+    route.authority.hold("scope", "test").unwrap();
+    assert!(!route.send_login(&link, conn, question()));
+    // The common way for sign-in commands does not take it at all.
+    assert!(link.login(conn, question()).is_err());
+    assert_eq!(peer.sent().len(), before);
+    for hold in route.authority.state("scope").unwrap().holds {
+        route
+            .authority
+            .release("scope", hold.id, ac::By::Person)
+            .unwrap();
+    }
+    // A line that takes nothing now gets nothing later, with or without a hold.
+    peer.stall_after(0);
+    assert!(!route.send_login(&link, conn, question()));
+    peer.resume();
+    assert_eq!(peer.sent().len(), before);
+    assert!(route.send_login(&link, conn, question()));
+    assert_eq!(peer.sent().len(), before + 1);
+    Ok(())
+}
+
+// Closing the line recovers its accounts, which takes the lock of the look.
+#[test]
+fn a_failed_question_for_limits_does_not_block_recovery() {
+    use machine_link::Ledger as _;
+    let store = machine_fake::Store::default();
+    let (link, peer, conn) = line_of(&store, true, "first");
+    let link = std::sync::Arc::new(link);
+    let account = store.accounts("node").unwrap().remove(0);
+    peer.cut_next();
+    let (told, ended) = std::sync::mpsc::channel();
+    let (failing, accounts) = (link.clone(), store.authority());
+    std::thread::spawn(move || {
+        let profile = Box::new(google_profile("antigravity", "google-subscription"));
+        let result = failing.read_limits(conn, "read".into(), profile, |send| {
+            accounts.unheld(&account, send).unwrap()
+        });
+        told.send(result).unwrap();
+    });
+    let result = ended.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(
+        result.expect("recovery hangs"),
+        Err(machine_link::Error::Closed)
+    );
+    let (peer, conn) = join_line(&link, &store, true, "second");
+    let before = peer.sent().len();
+    let profile = Box::new(google_profile("antigravity", "google-subscription"));
+    link.read_limits(conn, "again".into(), profile, |send| Some(send()))
+        .unwrap();
+    assert_eq!(peer.sent().len(), before + 1);
+}
+
+#[test]
+fn the_page_draws_context_from_the_package_of_its_own_provider() {
+    let mut package = json!({"payload":{"contract":{"package_schema":2,"contract_fingerprint":"f","manifest":{
+        "id":"antigravity","version":"1","publisher":"p","sdk_version":"2","display":{"name":"Antigravity"},
+        "ui":{"assets":[],"schema_version":1},"compatibility":{},
+        "host":{"conversation_compaction":{"aliases":["compact"],"fallback_command":"compact"}}}}}});
+    let read = |id: &str, package: &Value| super::shown(id, "1", "p", "digest", package);
+    let display = read("antigravity", &package).unwrap();
+    assert_eq!(display["display"]["name"], "Antigravity");
+    assert_eq!(display["package_digest"], "digest");
+    assert!(read("codex", &package).is_none());
+    package["payload"]["contract"]["manifest"]["host"] = json!({});
+    assert!(read("antigravity", &package).is_none());
+}
+
+#[test]
+fn only_a_google_profile_reaches_the_reader_on_the_link() {
+    // The second line has no proof of the network path to Google.
+    for (google, provider, method, sent) in [
+        (true, "antigravity", "google-subscription", true),
+        (false, "antigravity", "google-subscription", false),
+        (true, "claude-code", "claude-subscription", false),
+        (true, "codex", "chatgpt-subscription", false),
+    ] {
+        let deliver = delivery(google);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            deliver(Out::CollectNativeUsage {
+                request_id: "read".into(),
+                profile: Box::new(google_profile(provider, method)),
+            })
+        }));
+        assert_eq!(result.is_ok(), sent, "{provider}");
+        if let Ok(frame) = result {
+            assert_eq!(frame["command"], "collect_native_usage");
+        }
+    }
+}
+
 #[test]
 fn google_input_ends_with_the_line_or_challenge() -> Result<()> {
     for edge in ["expired", "cancel", "disconnect", "uncertain", "refused"] {
@@ -1024,18 +1330,58 @@ fn gateway_launch_pins_the_worker_cache_policy() -> Result<()> {
 // Observe the command after the Machine link has checked and encoded it.
 // A sender that only serializes the enum misses provider admission failures.
 fn login_delivery() -> impl Fn(Out) -> Value {
-    let store = machine_fake::Store::default();
+    delivery(false)
+}
+fn google_profile(provider: &str, method: &str) -> machine_wire::NativeProfileReceipt {
+    serde_json::from_value(
+        json!({"provider_id":provider,"account_id":UUID,"generation":1,
+        "request_id":"first","provider_version":"1","generation_digest":"a","method":method,
+        "auth_contract_fingerprint":"native",
+        "identity":{"authority":"example","subject":"someone","tenant":null}}),
+    )
+    .unwrap()
+}
+fn google_line(
+    google: bool,
+) -> (
+    machine_link::Link<machine_fake::Store>,
+    machine_fake::Machine,
+    machine_link::Connection,
+) {
+    line_of(&machine_fake::Store::default(), google, "test")
+}
+fn line_of(
+    store: &machine_fake::Store,
+    google: bool,
+    id: &str,
+) -> (
+    machine_link::Link<machine_fake::Store>,
+    machine_fake::Machine,
+    machine_link::Connection,
+) {
     let link = store.link();
-    let peer = machine_fake::Machine::new(&store, None);
     link.enroll(machine_wire::MachineEnrollRequest {
         token: "ticket".into(),
         public_key: "public".into(),
         encryption_public_key: "box".into(),
     })
     .unwrap();
+    let (peer, conn) = join_line(&link, store, google, id);
+    (link, peer, conn)
+}
+fn join_line(
+    link: &machine_link::Link<machine_fake::Store>,
+    store: &machine_fake::Store,
+    google: bool,
+    id: &str,
+) -> (machine_fake::Machine, machine_link::Connection) {
+    let peer = machine_fake::Machine::new(store, None);
+    if google {
+        peer.allow_google();
+    }
     let challenge = machine_link::Challenge {
-        id: "test".into(),
-        nonce: "test".into(),
+        id: id.into(),
+        nonce: id.into(),
         expires_at_ms: 100,
     };
     let conn = link.connect(peer.clone(), challenge, 0).unwrap();
@@ -1045,17 +1391,27 @@ fn login_delivery() -> impl Fn(Out) -> Value {
         "components":[],"plugins":[],"workspace_identities":[],"workspaces":[],
         "capacity":{"max_sessions":2,"draining":false},
         "min_runtime_protocol":1,"max_runtime_protocol":13,"host_build":"0.1.0",
-        "challenge_id":"test","challenge_signature":"fake-test","encryption_public_key":"box"
+        "challenge_id":id,"challenge_signature":format!("fake-{id}"),"encryption_public_key":"box"
     }});
     let inventory = json!({"type":"runtime","frame":{
         "type":"welcome","protocol":13,"controller_epoch":1,"workers":[]
     }});
-    peer.deliver(&link, conn, &hello.to_string(), 1).unwrap();
-    peer.deliver(&link, conn, &inventory.to_string(), 2)
-        .unwrap();
+    peer.deliver(link, conn, &hello.to_string(), 1).unwrap();
+    peer.deliver(link, conn, &inventory.to_string(), 2).unwrap();
+    (peer, conn)
+}
+fn delivery(google: bool) -> impl Fn(Out) -> Value {
+    let (link, peer, conn) = google_line(google);
     move |command| {
         let before = peer.sent().len();
-        link.login(conn, command).unwrap();
+        match command {
+            Out::CollectNativeUsage {
+                request_id,
+                profile,
+            } => link.read_limits(conn, request_id, profile, |send| Some(send())),
+            command => link.login(conn, command),
+        }
+        .unwrap();
         let sent = peer.sent();
         assert_eq!(sent.len(), before + 1);
         assert_eq!(sent[before]["type"], "command");

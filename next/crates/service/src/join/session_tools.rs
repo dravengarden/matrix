@@ -9,6 +9,31 @@ use axum::{
 };
 use rusqlite::{OptionalExtension, Transaction};
 
+pub(super) const RECENT: &str = "recent sign-in required";
+
+/// The rule that refused an edit, in fixed words. Only the missing fresh
+/// sign-in has its own status: the person can do something about it here.
+fn refusal(error: anyhow::Error) -> shelved::Refused {
+    let text = error.to_string();
+    if text == RECENT {
+        return shelved::Refused::stating(Code::PRECONDITION_REQUIRED, RECENT);
+    }
+    [
+        "stale settings",
+        "unsupported override",
+        "unsupported task preset",
+        "preset needs target",
+        "memory unavailable",
+        "session unavailable",
+    ]
+    .into_iter()
+    .find(|known| *known == text)
+    .map_or_else(
+        || shelved::conflict(error),
+        |known| shelved::Refused::stating(Code::CONFLICT, known),
+    )
+}
+
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS service_session_tools(
@@ -183,7 +208,7 @@ impl Joined {
                     })
                     .await
                     .map_err(|_| Code::SERVICE_UNAVAILABLE)?
-                    .map_err(shelved::conflict)?;
+                    .map_err(refusal)?;
                     Ok(([(header::CACHE_CONTROL, "no-store")], Json(data)))
                 },
             ),
@@ -236,7 +261,47 @@ fn validate_change(
                 .is_some_and(|ns| ns.iter().all(|v| ts.contains(v))))
             && old.and_then(|p| p.per_turn).unwrap_or(u64::MAX)
                 >= new.and_then(|p| p.per_turn).unwrap_or(u64::MAX),
-        "recent sign-in required"
+        RECENT
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::response::IntoResponse;
+
+    #[tokio::test]
+    async fn a_refused_edit_says_which_rule_refused_it() -> Result<()> {
+        let row = |rules: Value| -> SessionPolicy {
+            serde_json::from_value(
+                json!({"session":"n-x","provider":"codex","revision":0,"base":0,"rules":rules}),
+            )
+            .unwrap()
+        };
+        let before = row(json!({"enabled":false}));
+        let choose = row(json!({"targets":["antigravity"],
+            "antigravity_preset":"gemini-helium-high"}));
+        let edit = |on, recent| call_presets::validate(&before, &choose, on, recent);
+        edit(true, true)?;
+        let base = serde_json::from_value(json!({"provider":"codex","revision":0}))?;
+        let widened = validate_change(&before, &choose, &base, false, false);
+        for (error, status, text) in [
+            (edit(true, false).unwrap_err(), 428, RECENT),
+            (widened.unwrap_err(), 428, RECENT),
+            (
+                edit(false, true).unwrap_err(),
+                409,
+                "unsupported task preset",
+            ),
+            (anyhow::anyhow!("stale settings"), 409, "stale settings"),
+            (anyhow::anyhow!("private detail"), 409, ""),
+        ] {
+            let answer = refusal(error).into_response();
+            assert_eq!(answer.status(), status);
+            let body = axum::body::to_bytes(answer.into_body(), 1024).await?;
+            assert_eq!(body, text);
+        }
+        Ok(())
+    }
 }

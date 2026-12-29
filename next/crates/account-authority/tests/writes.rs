@@ -427,3 +427,25 @@ fn the_gap_counts_from_the_first_byte() {
     world.time.pass(SECOND);
     world.ask(&start("b", 2)).unwrap();
 }
+
+/// A question beside the sends, as the one for the limits: a hold comes before
+/// it or after it, never between the look and the line.
+#[test]
+fn a_hold_never_comes_between_the_look_and_the_line() {
+    let world = World::new();
+    let accounts = Arc::clone(&world.accounts);
+    let (told, held) = mpsc::channel();
+    let sent = world.accounts.unheld(ACCOUNT, || {
+        let holding = thread::spawn(move || {
+            accounts.hold(ACCOUNT, "test").unwrap();
+            told.send(()).unwrap();
+        });
+        let early = held.recv_timeout(Duration::from_millis(200)).is_ok();
+        (holding, early)
+    });
+    let (holding, early) = sent.unwrap().expect("nothing holds it yet");
+    assert!(!early, "the hold counted before the line");
+    holding.join().unwrap();
+    let sent = world.accounts.unheld(ACCOUNT, || unreachable!("held"));
+    assert_eq!(sent.unwrap(), None);
+}

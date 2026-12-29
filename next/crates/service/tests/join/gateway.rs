@@ -175,7 +175,14 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
         assert!(
             help["value"]
                 .as_str()
-                .is_some_and(|s| s.contains("calls.start") && s.contains("preset")),
+                .is_some_and(|s| s.contains("calls.start")
+                    && s.contains("preset")
+                    && s.contains("purpose is exactly task or review")
+                    && s.contains("commit and base belong to reviews only")
+                    && s.contains("calls.result {call,offset?,chars?}")
+                    && s.contains("chars may be 1 to 12000")
+                    && s.contains("With a state other than finished")
+                    && s.contains("earlier counts messages")),
             "{topic} {help}"
         );
     }
@@ -193,6 +200,17 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
                 .is_some_and(|s| s.contains("matrix_read"))
         );
     }
+    let mut free = task();
+    free["purpose"] = json!("analysis");
+    let refused = ask(&mut ws, &g, invoke("calls.start", free)).await?;
+    assert_eq!(refused["error"]["code"], "invalid_argument");
+    assert_eq!(refused["error"]["admission"], "not_submitted");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("purpose is refused: task or review.")),
+        "{refused}"
+    );
     let receipt = json!({"kind":"agent_invoke","action":"receipts.get","arguments":{"domain":"calls","operation":"op"}});
     let missing = ask(&mut ws, &g, receipt).await?;
     assert_eq!(missing["state"], "ok");
@@ -913,7 +931,7 @@ async fn tier(explicit: bool, preset: &str, model: &str, effort: &str) -> Result
         host.request("/v1/session-tools", Some(&reset.to_string()), &headers)
             .await?
             .0,
-        409
+        428
     );
     let help=ask(&mut ws,&g,json!({"kind":"agent_read","language":"js","code":r#"return await cowboy.api.help("calls.start");"#})).await?;
     assert!(
@@ -1065,7 +1083,12 @@ async fn agent_defaults_route_requires_proof_for_wider_limits() -> Result<()> {
     fs::write(&cfg, v.to_string())?;
     let host = Process::start(&cfg).await?;
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
-    for (revision, limit, status) in [(0, 4, 200), (1, 8, 409), (1, 4, 200)] {
+    for (revision, limit, status, text) in [
+        (0, 4, 200, "revision"),
+        (1, 8, 428, "recent sign-in required"),
+        (0, 8, 409, "stale settings"),
+        (1, 4, 200, "revision"),
+    ] {
         let row = json!({"provider":"codex","revision":revision,"settings":{"enabled":true,"targets":["codex"],"preferred":"auto","concurrent":1,"per_turn":limit}});
         let (code, reply) = host
             .request_method(
@@ -1077,7 +1100,7 @@ async fn agent_defaults_route_requires_proof_for_wider_limits() -> Result<()> {
             )
             .await?;
         ensure!(
-            code == status,
+            code == status && reply.contains(text),
             "revision {revision} limit {limit}: {code} {reply}"
         );
     }
@@ -1140,16 +1163,25 @@ async fn preset_withdrawn_offer_and_agent() -> Result<()> {
         }
     };
     ensure!(send(ch(1, json!({"targets":["codex"]})), bearer).await? == 403);
-    // a session file without a recent proof
-    for rules in [
-        json!({"targets":["codex"]}),
-        json!({"targets":["codex"],"codex_preset":"astra-6-3-max"}),
-        json!({}),
-        json!({"targets":["antigravity"],"antigravity_preset":"gemini-neon-high"}),
-        json!({"targets":["codex"],"codex_preset":"astra-6-3-medium","memory_tools":true}),
+    // a session file without a recent proof, 409 where a proof would not help
+    for (status, rules) in [
+        (428, json!({"targets":["codex"]})),
+        (
+            409,
+            json!({"targets":["codex"],"codex_preset":"astra-6-3-max"}),
+        ),
+        (428, json!({})),
+        (
+            428,
+            json!({"targets":["antigravity"],"antigravity_preset":"gemini-neon-high"}),
+        ),
+        (
+            409,
+            json!({"targets":["codex"],"codex_preset":"astra-6-3-medium","memory_tools":true}),
+        ),
     ] {
         ensure!(
-            send(ch(1, rules.clone()), me.clone()).await? == 409,
+            send(ch(1, rules.clone()), me.clone()).await? == status,
             "changed {rules}"
         );
     }

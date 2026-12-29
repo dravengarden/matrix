@@ -56,6 +56,15 @@ pub(crate) fn read(tx: &Transaction<'_>, owner: &str, provider: &str) -> Result<
     Ok(row)
 }
 
+/// Why the defaults stay as they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// Only this one is repaired by signing in again.
+    Recent,
+    Stale,
+    Invalid,
+}
+
 pub(crate) fn change(
     tx: &Transaction<'_>,
     owner: &str,
@@ -63,23 +72,26 @@ pub(crate) fn change(
     open: u32,
     offered: &[&str],
     recent: bool,
-) -> Result<Option<AgentPolicy>> {
+) -> Result<std::result::Result<AgentPolicy, Refused>> {
     ensure!(supported(&row.provider), "invalid provider");
     let before = read(tx, owner, &row.provider)?;
-    if !recent
-        && ((row.memory_tools == Some(true) && before.memory_tools != Some(true))
-            || (row.memory_recall == Some(true) && before.memory_recall != Some(true)))
-    {
-        return Ok(None);
+    // A fresh sign-in helps with neither of these, so they are said first.
+    if before.revision != row.revision {
+        return Ok(Err(Refused::Stale));
     }
     if row
         .settings
         .as_ref()
         .is_some_and(|s| !valid(s) || s.concurrent > u64::from(open))
         || row.revision >= 9007199254740991
-        || before.revision != row.revision
     {
-        return Ok(None);
+        return Ok(Err(Refused::Invalid));
+    }
+    if !recent
+        && ((row.memory_tools == Some(true) && before.memory_tools != Some(true))
+            || (row.memory_recall == Some(true) && before.memory_recall != Some(true)))
+    {
+        return Ok(Err(Refused::Recent));
     }
     // Unconfirmed edits may only turn calls off or reduce a limit. Match
     // the existing defaults document under the same CAS as the write.
@@ -104,11 +116,11 @@ pub(crate) fn change(
             || next.per_turn > prior.per_turn
             || (row.settings.is_none() && before.settings.is_some() && offered.len() != 2))
     {
-        return Ok(None);
+        return Ok(Err(Refused::Recent));
     }
     row.revision += 1;
     tx.execute("INSERT INTO service_agent_defaults VALUES(?,?,?) ON CONFLICT(owner,provider) DO UPDATE SET policy=excluded.policy",(owner,&row.provider,serde_json::to_vec(&row)?))?;
-    Ok(Some(row))
+    Ok(Ok(row))
 }
 
 pub(crate) fn effective(
@@ -235,8 +247,8 @@ mod tests {
             concurrent: 1,
             per_turn: 4,
         });
-        assert!(change(&tx, "owner", row.clone(), 2, &["antigravity"], false)?.is_some());
-        assert!(change(&tx, "owner", row, 2, &["antigravity"], false)?.is_none());
+        assert!(change(&tx, "owner", row.clone(), 2, &["antigravity"], false)?.is_ok());
+        assert!(change(&tx, "owner", row, 2, &["antigravity"], false)? == Err(Refused::Stale));
         assert_eq!(blocked()?, ["provider codex"]);
         for name in ["owner", "other"] {
             tx.execute(
@@ -273,20 +285,62 @@ mod tests {
         ask("antigravity")?;
         let mut reset = read(&tx, "owner", "codex")?;
         reset.settings.as_mut().unwrap().per_turn = 8;
-        assert!(change(&tx, "owner", reset.clone(), 2, &["antigravity"], false)?.is_none());
+        assert!(
+            change(&tx, "owner", reset.clone(), 2, &["antigravity"], false)?
+                == Err(Refused::Recent)
+        );
         reset.settings = None;
-        assert!(change(&tx, "owner", reset.clone(), 2, &["antigravity"], false)?.is_none());
+        assert!(
+            change(&tx, "owner", reset.clone(), 2, &["antigravity"], false)?
+                == Err(Refused::Recent)
+        );
         assert_eq!(blocked()?, ["owner"]);
         assert!(ask("codex").unwrap_err().is::<ToolLimit>());
-        assert!(change(&tx, "owner", reset, 2, &["antigravity"], true)?.is_some());
+        assert!(change(&tx, "owner", reset, 2, &["antigravity"], true)?.is_ok());
         assert!(blocked()?.is_empty());
         let mut policy = read(&tx, "owner", "codex")?;
         policy.memory_tools = Some(true);
-        assert!(change(&tx, "owner", policy.clone(), 2, &["antigravity"], false)?.is_none());
+        assert!(
+            change(&tx, "owner", policy.clone(), 2, &["antigravity"], false)?
+                == Err(Refused::Recent)
+        );
         let mut policy = change(&tx, "owner", policy, 2, &["antigravity"], true)?.unwrap();
         assert_eq!(blocked()?, ["owner"]);
         policy.memory_tools = Some(false);
-        assert!(change(&tx, "owner", policy, 2, &["antigravity"], false)?.is_some());
+        assert!(change(&tx, "owner", policy, 2, &["antigravity"], false)?.is_ok());
+        let mut policy = read(&tx, "owner", "codex")?;
+        let wide = |mut p: AgentPolicy| {
+            p.memory_tools = Some(true);
+            p
+        };
+        // Old or impossible edits do not send a person to sign in.
+        policy.revision += 1;
+        for recent in [false, true] {
+            let edit = change(
+                &tx,
+                "owner",
+                wide(policy.clone()),
+                2,
+                &["antigravity"],
+                recent,
+            )?;
+            assert_eq!(edit.err(), Some(Refused::Stale));
+        }
+        policy.revision -= 1;
+        let mut much = wide(policy.clone());
+        much.settings = Some(CallDefaults {
+            codex_preset: None,
+            antigravity_preset: None,
+            enabled: true,
+            targets: vec!["antigravity".into()],
+            preferred: "auto".into(),
+            concurrent: 3,
+            per_turn: 8,
+        });
+        for recent in [false, true] {
+            let edit = change(&tx, "owner", much.clone(), 2, &["antigravity"], recent)?;
+            assert_eq!(edit.err(), Some(Refused::Invalid));
+        }
         Ok(())
     }
 }

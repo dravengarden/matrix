@@ -29,7 +29,7 @@ export async function snapshot<K extends keyof T_SettingsSnapshot>(
     redirect: "error",
     ...(key === "usage" ? { headers: {
       "matrix-coverage": "since",
-      ...(windows ? { "matrix-reads": "windows" } : observed ? { "matrix-reads": "observed:" + observed } : {}),
+      ...(windows ? { "matrix-reads": "windows", "matrix-quota": "limits" } : observed ? { "matrix-reads": "observed:" + observed } : {}),
     } } : {}),
     signal,
   });
@@ -229,6 +229,7 @@ export async function dashboard(
   }
   const placed = accounts(raw);
   const quota = raw["settings_quota"] === true;
+  const google = quota && raw["settings_limits"] === true;
   const machines = [...new Set(placed.map((a) => a.machine))];
   const providers = async () => {
     const rows =
@@ -314,7 +315,8 @@ export async function dashboard(
       accounts: [...labels].map((label) => {
         const row = rows.find((r) => r.label === label);
         const provider = row?.provider ?? "codex";
-        const report = provider === "codex" ? usage.find((r) => r.label === label) : undefined;
+        const read = usage.find((r) => r.label === label);
+        const report = provider === "codex" ? read : undefined;
         const t = report?.turn;
         const since = report?.since_ms;
         const coverage = since !== undefined && Number.isFinite(new Date(since).getTime())
@@ -327,6 +329,7 @@ export async function dashboard(
           machine_id: machine,
           refreshing: false,
           ...(quota && provider === "codex" ? { available: true, usage: limits(report?.quota) } : {}),
+          ...(google && provider === "antigravity" ? { available: true, usage: limits(read?.quota, provider) } : {}),
           signed_in: row && !row.uncertain && !row.pending ? row.signed_in : undefined,
           reason: row?.pending
             ? "native_login_pending"
@@ -354,7 +357,7 @@ export async function dashboard(
     return answer(match[2] === "identity-usage" ? identityUsage(id(label), data) : cacheMetrics(label, accountName(raw, label), data, window, rows[0]?.since_ms));
   }
   if (quota && req.method === "POST" && (path === "/api/usage" || path.endsWith("/usage")))
-    return refreshWindows(path, placed, dataset["user_id"], req.signal, call, (scope) => accountName(raw, scope));
+    return refreshWindows(path, placed, dataset["user_id"], req.signal, call, (scope) => accountName(raw, scope), google);
   if (path === "/api/usage" && req.method === "POST")
     return new Response("This service receives worker reports only. It cannot request fresh provider limits.", { status: 409 });
   if (path === "/api/usage/executors" && req.method === "GET") {
