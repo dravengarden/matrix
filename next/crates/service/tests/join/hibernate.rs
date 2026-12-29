@@ -59,6 +59,8 @@ async fn asleep(kill: usize) -> Result<()> {
     // The list alone tells that it sleeps. The page opens few sessions.
     let row = listed(&l.host).await?;
     assert_eq!(row["worker"]["state"], "ended", "{row}");
+    let detail = history(&l.host, "n-a").await?;
+    assert_eq!(row["worker"], detail["summary"]["worker"]);
     assert!(row.get("again").is_none(), "{row}");
     refused(&l.host, &change("hibernate", "twice"), "not running").await?;
     assert_eq!(older(l.root())?, "");
@@ -73,7 +75,7 @@ async fn asleep(kill: usize) -> Result<()> {
     }
     let prompt = workers::ready(&mut l.ws, &next, "w2").await?;
     assert_eq!(prompt["content"][0]["text"], "later");
-    assert_eq!(listed(&l.host).await?["worker"]["state"], "available");
+    assert!(listed(&l.host).await?.get("worker").is_none());
     // Neither the old wish nor its late copy ends the new worker.
     assert_eq!(api(&l.host, &change("hibernate", "rest")).await?, receipt);
     turn(&mut l, "w2", &prompt).await?;

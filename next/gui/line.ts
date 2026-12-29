@@ -903,7 +903,10 @@ export class Matrix {
       const steer = this.#opened.has(row.session) && row.activity === "busy"
         ? this.#sessions.get(row.session)?.record?.summary.steer : undefined;
       // List also omits the worker. Only a detail read can report its disappearance.
-      const worker = row.worker ?? this.#actions.row(row.session)?.worker;
+      // It does tell a sleeping one, so an ended worker behind new work is gone.
+      const prior = this.#actions.row(row.session);
+      const woke = prior?.worker?.state === "ended" && (row.last !== prior.last || row.activity === "busy");
+      const worker = row.worker ?? (woke ? undefined : prior?.worker);
       return this.#meta({ ...row, ...(worker ? { worker } : {}), ...(steer && !row.steer ? { steer } : {}) });
     }) });
     this.#contexts(rows, this.#send);

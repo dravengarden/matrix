@@ -27,10 +27,11 @@ test("the list alone tells a sleeping session, also when it wakes, and an older 
   };
   await it.connect((message) => sent.push(message), {});
   expect(shown()).toBe("exited");
-  listed = worker("available");
-  await it.refresh(new AbortController().signal);
-  expect(shown()).toBe("running");
+  // The list names no worker which runs. Nothing new came, so it sleeps on.
   listed = row;
+  await it.refresh(new AbortController().signal);
+  expect(shown()).toBe("exited");
+  listed = { ...row, last: 3 };
   await it.refresh(new AbortController().signal);
   expect(shown()).toBe("running");
   expect(details).toBe(0);
