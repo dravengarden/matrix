@@ -57,12 +57,13 @@ Supply the opened installation and a private Nix file with `pkgs`, `previous`
 bash next/tests/claude/whole/run.sh whole "$installation" "$inputs"
 bash next/tests/claude/whole/run.sh cuts "$installation" "$inputs"
 bash next/tests/claude/whole/run.sh crash "$installation" "$inputs"
+bash next/tests/claude/whole/run.sh empty "$installation" "$inputs"
 bash next/tests/claude/whole/run.sh shared "$installation" "$inputs"
 ```
 
 `crash` kills the worker during its turn. The account stays closed after it,
-because no Machine can prove how that worker ended. `shared` is the control.
-It keeps the repeat of the shared package, and the run succeeds only when
+because no Machine can prove how that worker ended. `empty` runs T14 alone. `shared` is its control.
+It restores just the empty-stream retry flag and succeeds only when
 the counter reports the duplicate request. The page cases `closed`, `claudeRetry`
 and `moved` of `tests/session-choice/select.sh` cover phone and desktop. The
 broken variants of the service rules run with

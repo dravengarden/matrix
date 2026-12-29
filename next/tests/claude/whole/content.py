@@ -1,8 +1,8 @@
 """Build a signed package whose programs are all fakes, in an unused directory.
 
 The manifest is the reviewed one of this service. Only the programs behind it
-and the signing key are synthetic. `shared` keeps both repeats of the shared
-package, as the control which the request counter must catch. `earlier` is the
+and the signing key are synthetic. `shared` restores only the empty-stream retry,
+which the request counter must catch. `earlier` is the
 package of the sign-in, which stays installed beside the present one.
 """
 import gzip
@@ -41,8 +41,6 @@ def build(pack, target, kind):
     target.mkdir()
     work = target / "work"
     work.mkdir()
-    if kind == "shared":
-        source.strict = lambda provider: provider
     source.write(work / "source")
     if kind == "earlier":
         for name in ("plugin.json", "provider.json"):
@@ -50,6 +48,12 @@ def build(pack, target, kind):
             data["version"] = EARLIER
             (work / "source" / name).write_text(json.dumps(data))
     provider = json.loads((work / "source/provider.json").read_text())
+    if kind == "shared":
+        rule, = [r for r in provider["runtime"]["behavior"]["error_rules"]
+                 if r.get("classification") == "provider-empty-stream"]
+        assert rule["retry_once_without_visible_update"] is False
+        rule["retry_once_without_visible_update"] = True
+        (work / "source/provider.json").write_text(json.dumps(provider))
     content = target / "content"
     content.mkdir()
     artifact = content / "package.cowboy-plugin"
@@ -99,6 +103,9 @@ def build(pack, target, kind):
     bundle.rename(content / "plugin-hostbundle.json")
     (content / "publisher.pub").write_text((work / "key.pub").read_text())
     package = json.loads(artifact.read_text())
+    rules = package["payload"]["contract"]["manifest"]["runtime"]["behavior"]["error_rules"]
+    retries = [r["classification"] for r in rules if r["retry_once_without_visible_update"]]
+    assert retries == (["provider-empty-stream"] if kind == "shared" else [])
     (content / "package.cowboy-provider").write_text(json.dumps(
         package["payload"]["contract"], separators=(",", ":"), ensure_ascii=False))
 

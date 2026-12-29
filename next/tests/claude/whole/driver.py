@@ -708,7 +708,13 @@ def empty(world, count):
     fresh(world, "n-empty", "empty", count + 1)
     world.quiet(count + 1, 6)
     world.mode("normal")
-    done("T14 an empty answer leaves one request")
+    assert [r["what"] for r in world.launches("claude")].count("empty") == 1
+    # Read the same worker frames the signed-in page renders as turn_end.
+    transcript = world.request("/v1/transcript", dict(session="n-empty"))
+    events = [json.loads(row["frame"])["frame"]["event"] for row in transcript["events"]]
+    reason, = [e["stop_reason"] for e in events if e["event"] == "turn_ended"]
+    assert reason.startswith("error:") and "stream ended without receiving any events" in reason.lower(), reason
+    done("T14 an empty answer leaves one request and a visible failure")
     finish(world, "n-empty")
     return count + 1
 
@@ -831,8 +837,8 @@ def main():
         world.restart()
         closed(world, "restrictions of the first service")
         release(world)
-        if paths["scenario"] == "shared":
-            # Control. The shared package repeats, so the counter must see two.
+        if paths["scenario"] in ("empty", "shared"):
+            # Identical probe. Only the shared control restores the retry flag.
             return empty(world, 0)
         first(world)
         if paths["scenario"] == "crash":

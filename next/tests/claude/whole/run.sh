@@ -1,4 +1,4 @@
-# From the repository root in the pinned shell. $1 is whole, cuts, crash or shared, $2 an
+# From the repository root in the pinned shell. $1 is whole, cuts, crash, empty or shared, $2 an
 # opened installation, $3 a private file with the other built release inputs
 # (pkgs, previous, machine, worker, executor). Nothing runs on this host.
 set -euo pipefail
@@ -31,7 +31,7 @@ nix build --impure --no-link --print-out-paths -L --expr '
   })' 2>&1 | tee "$work/log" || code=$?
 if [ "$SCENARIO" = shared ]; then
   # The control must fail, and only for the repeated request.
-  [ "$code" != 0 ] && grep -q "duplicate request" "$work/log"
+  [ "$code" != 0 ] && grep -q "AssertionError: duplicate request$" "$work/log"
 else
   exit "$code"
 fi

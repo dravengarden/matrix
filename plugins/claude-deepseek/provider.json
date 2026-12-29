@@ -147,7 +147,8 @@
             "value": "maximum context length"
           },
           "classification": "provider-context-limit",
-          "keep_worker_alive": true
+          "keep_worker_alive": true,
+          "retry_once_without_visible_update": false
         },
         {
           "when": {
@@ -155,7 +156,8 @@
             "value": "prompt is too long"
           },
           "classification": "provider-context-limit",
-          "keep_worker_alive": true
+          "keep_worker_alive": true,
+          "retry_once_without_visible_update": false
         },
         {
           "when": {
@@ -185,7 +187,8 @@
             ]
           },
           "classification": "provider-context-limit",
-          "keep_worker_alive": true
+          "keep_worker_alive": true,
+          "retry_once_without_visible_update": false
         },
         {
           "when": {
@@ -194,7 +197,7 @@
           },
           "classification": "provider-empty-stream",
           "keep_worker_alive": true,
-          "retry_once_without_visible_update": true
+          "retry_once_without_visible_update": false
         },
         {
           "when": {
