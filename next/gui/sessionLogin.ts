@@ -79,7 +79,7 @@ export function initialInventory(raw: unknown, dataset: Json): Response | undefi
 }
 
 export async function sessionLogin(req: Request, raw: unknown, dataset: Json, call: Call,
-  storage: Pick<Storage, "getItem" | "setItem">): Promise<Response | undefined> {
+  storage: Pick<Storage, "getItem" | "setItem">, shown?: () => void): Promise<Response | undefined> {
   const url = new URL(req.url);
   const path = url.pathname;
   const rows = placements(raw);
@@ -151,6 +151,7 @@ export async function sessionLogin(req: Request, raw: unknown, dataset: Json, ca
     // challenge. Let the page own its lifetime, including unmount and expiry.
     // Keep the device code on its own line. Never put the URL in recovery data.
     const text = c?.code ? c.url + "\nDevice code " + c.code : c?.url;
+    if (c) shown?.();
     return json({ request_id:id, events:c ? [{ event:"login_challenge",request_id:id,provider:p.provider,
       verification_url:c.url,user_code:text,input_required:login.input_required,expires_at_ms:c.until }] : [] });
   } catch {
