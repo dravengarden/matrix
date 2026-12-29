@@ -14,6 +14,10 @@ if (typeof window !== "undefined") {
     event.preventDefault();
     notify(refusal);
   });
+  // A refusal while no connection can carry it.
+  window.addEventListener("matrix-notice", (event) => {
+    if (newServiceOnly() && event instanceof CustomEvent && typeof event.detail === "string") notify(event.detail);
+  });
 }
 
 // Even a fresh picker may have outlived the connection. Reject before
