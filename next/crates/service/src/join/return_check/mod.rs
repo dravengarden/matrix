@@ -115,7 +115,19 @@ fn control(kind: &str, payload: &str) -> Result<()> {
     match kind {
         "end" | "end_worker" | "end_cancel" => {
             if serde_json::from_str::<crate::generated::EndWorker>(payload).is_err() {
-                let value: serde_json::Value = serde_json::from_str(payload)?;
+                let mut value: serde_json::Value = serde_json::from_str(payload)?;
+                // Native recovery derives a namespaced operation from the
+                // original public ID. Validate that ID and every other field
+                // against the public contract without changing the ledger.
+                if let Some(op) = value["operation"].as_str()
+                    && let Some(id) = op
+                        .strip_prefix("again-end/")
+                        .or_else(|| op.strip_prefix("trash-end/"))
+                {
+                    value["operation"] = id.into();
+                    serde_json::from_value::<crate::generated::EndWorker>(value)?;
+                    return Ok(());
+                }
                 ensure!(
                     value.as_object().is_some_and(|v| v.len() == 2)
                         && value["session"].is_string()
@@ -165,7 +177,9 @@ fn input(actor: &str, payload: &[u8]) -> Result<()> {
     match serde_json::from_slice::<a::Input>(payload)? {
         a::Input::Message(m) if kind != "session" => control(kind, &m.payload)?,
         a::Input::Message(m) => {
-            serde_json::from_str::<generated::Command>(&m.payload)?;
+            if serde_json::from_str::<generated::Command>(&m.payload).is_err() {
+                serde_json::from_str::<generated::NativeCommand>(&m.payload)?;
+            }
         }
         a::Input::WorkerEvent(m) => {
             serde_json::from_str::<generated::Worker>(&m.payload)?;
@@ -176,7 +190,9 @@ fn input(actor: &str, payload: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn contents(db: &Connection) -> Result<()> {
+/// Read every actor record, including paired commands that bypass the Pack.
+/// The host test harness also checks the stopped ledgers of individual scenarios.
+pub fn actor_records(db: &Connection) -> Result<()> {
     scan(db, "SELECT actor,body FROM log", |r| {
         let turn: a::Turn = serde_json::from_slice(r.get_ref(1)?.as_blob()?)?;
         ensure!(
@@ -221,6 +237,11 @@ pub(super) fn contents(db: &Connection) -> Result<()> {
             Ok(())
         },
     )?;
+    Ok(())
+}
+
+pub(super) fn contents(db: &Connection) -> Result<()> {
+    actor_records(db)?;
     scan(db, "SELECT scope,state FROM snapshots", |r| {
         account_authority::State::read(r.get_ref(1)?.as_blob()?).map_err(anyhow::Error::msg)?;
         Ok(())
@@ -381,6 +402,40 @@ fn decode_state_columns(db: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_inputs_still_require_a_known_shape() -> Result<()> {
+        use serde_json::json;
+        let read = |body: serde_json::Value| {
+            input(
+                "session:n-a",
+                &serde_json::to_vec(&json!({"tag":"message","payload":body.to_string()}))?,
+            )
+        };
+        read(json!({"tag":"reserve_steer","by":"person","prompt":"p"}))?;
+        for invalid in [
+            json!({"tag":"future","by":"person","prompt":"p"}),
+            json!({"tag":"reserve_steer","by":"agent","prompt":"p"}),
+            json!({"tag":"reserve_steer","by":"person"}),
+            json!({"tag":"reserve_steer","by":"person","prompt":"p","extra":1}),
+        ] {
+            assert!(read(invalid).is_err());
+        }
+        let end = |operation: &str| {
+            control(
+                "end_worker",
+                &json!({"tag":"end_worker","operation":operation,
+                "session":"n-a","attempt_id":"a"})
+                .to_string(),
+            )
+        };
+        end("again-end/again")?;
+        end("trash-end/trash")?;
+        for invalid in ["future/id", "again-end/", "trash-end/bad/id"] {
+            assert!(end(invalid).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn return_reads_real_commits_and_refuses_unknown_actions() -> Result<()> {
         let tmp = tempfile::tempdir()?;

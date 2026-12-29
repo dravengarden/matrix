@@ -201,27 +201,19 @@ async fn return_with_all_offers() -> Result<()> {
         .lines()
         .take_while(|line| *line != "}")
     {
-        if let Some(name) = field
-            .trim()
-            .strip_prefix("pub(super) ")
-            .and_then(|v| v.strip_suffix(": bool,"))
+        let Some(field) = field.trim().strip_prefix("pub(super) ") else {
+            continue;
+        };
+        if let Some(name) = field.strip_suffix(": bool,")
             && name != "pi_anthropic"
         {
             cfg[name] = json!(true);
         }
-    }
-    for name in [
-        "file_search",
-        "file_view",
-        "change_view",
-        "repository_view",
-        "extension_view",
-        "pull_view",
-        "worktree_view",
-        "selection_review",
-        "settings_logout",
-    ] {
-        cfg[name] = json!(["fixture"]);
+        if let Some(name) = field.strip_suffix(": BTreeSet<String>,")
+            && name != "settings_logout"
+        {
+            cfg[name] = json!(["fixture"]);
+        }
     }
     cfg["link"] = json!({});
     cfg["settings_translation"] = json!({
@@ -247,6 +239,37 @@ async fn return_with_all_offers() -> Result<()> {
         let answer = api(&l.host, &request).await?;
         assert_eq!(answer, api(&l.host, &request).await?);
     }
+    // Unlike an authored Steer, taking a waiting row commits two actors.
+    // The session-side reservation never passes through the Pack decoder.
+    api(&l.host, &more("active")).await?;
+    let prompt = pausing::sent(&mut l.ws, "active").await?;
+    pausing::begins(&mut l.ws, "w", 5, &prompt).await?;
+    let target = json!({"worker_epoch":"w","turn_id":prompt["command_id"]});
+    timeout(Duration::from_secs(6), async {
+        loop {
+            let page = api_reading(
+                &l.host,
+                &json!({"tag":"history","session":"n-a"}),
+                "delivery",
+            )
+            .await?;
+            if page["summary"]["steer"]["target"] == target {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("waiting for steer target")??;
+    api(&l.host, &more("queued")).await?;
+    let steer = json!({"tag":"steer","operation":"take","session":"n-a","prompt":"active",
+        "text":"queued","target":target,"consume_source":{"kind":"queued","id":"queued"}});
+    assert_eq!(api(&l.host, &steer).await?["tag"], "accepted");
+    // A nonempty logout list disables account admission in storage::prepare.
+    // Exercise that configuration too, once the reservation is durable.
+    cfg["settings_logout"] = json!(["fixture"]);
+    fs::write(&l.cfg, cfg.to_string())?;
+    again(&mut l, true, vec![]).await?;
     l.host.child.kill().await?;
     fs::copy(l.root().join("witness"), l.root().join("generation"))?;
     fs::copy(
@@ -258,6 +281,17 @@ async fn return_with_all_offers() -> Result<()> {
     {
         use service::join::return_check::schema;
         let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
+        let row: Vec<u8> = db.query_row(
+            "SELECT payload FROM deliveries WHERE recipient='session:n-a' AND input_id='command:steer-source/take'",
+            [], |r| r.get(0),
+        )?;
+        let envelope: Value = serde_json::from_slice(&row)?;
+        let body: Value =
+            serde_json::from_str(envelope["payload"].as_str().context("session command")?)?;
+        assert_eq!(
+            body,
+            json!({"tag":"reserve_steer","by":"person","prompt":"queued"})
+        );
         let tables = db
             .prepare("SELECT name FROM sqlite_schema WHERE type='table'")?
             .query_map([], |row| row.get::<_, String>(0))?
