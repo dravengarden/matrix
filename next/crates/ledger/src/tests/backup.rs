@@ -284,3 +284,29 @@ fn a_copy_that_may_not_go_on_leaves_nothing() {
     assert_eq!(db.last_backup_ms().unwrap(), None);
     db.backup(&output).unwrap();
 }
+
+#[test]
+fn publication_order_survives_restart_and_gaps_without_using_clock_names() {
+    let (dir, path, db) = fixture();
+    let output = dir.path().join("copies");
+    fs::create_dir(&output).unwrap();
+    let first = db.backup(&output).unwrap();
+    let name = |file: &Path| file.file_name().unwrap().to_str().unwrap().to_owned();
+    assert!(name(&first).ends_with("P00000000000000000001.sqlite"));
+    drop(db);
+    let db = Journal::open(&path, &witness(&path)).unwrap();
+    let suffix = name(&first);
+    let (_, suffix) = suffix.split_once("-.tmp").unwrap();
+    let renamed = output.join(format!("ledger-without-witness-1-.tmp{suffix}"));
+    fs::rename(first, &renamed).unwrap();
+    fs::write(
+        output.join("ledger-without-witness-2-.tmpABCDEF.sqlite"),
+        [],
+    )
+    .unwrap();
+    let second = db.backup(&output).unwrap();
+    assert!(name(&second).ends_with("P00000000000000000002.sqlite"));
+    fs::remove_file(renamed).unwrap();
+    let third = db.backup(&output).unwrap();
+    assert!(name(&third).ends_with("P00000000000000000003.sqlite"));
+}

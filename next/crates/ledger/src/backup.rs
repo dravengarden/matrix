@@ -46,7 +46,7 @@ impl Journal {
         self.backup_while(directory, || true)
     }
 
-    /// Asks after every MiB whether to go on. A copy that stops leaves no file.
+    /// Samples after each unfinished step. A copy that stops leaves no file.
     pub fn backup_while(&self, directory: &Path, go_on: impl FnMut() -> bool) -> Result<PathBuf> {
         let directory = directory.canonicalize()?;
         let (copying, path) = {
@@ -88,9 +88,9 @@ impl Journal {
         file.as_file().sync_all()?;
         let suffix = file.path().file_name().unwrap().to_string_lossy();
         let path = directory.join(format!(
-            "ledger-without-witness-{}-{}.sqlite",
+            "ledger-without-witness-{}-{suffix}P{:020}.sqlite",
             now_ms()?,
-            suffix
+            next_publication(&directory)?
         ));
         file.persist_noclobber(&path)?;
         File::open(&directory)?.sync_all()?;
@@ -141,6 +141,29 @@ impl Journal {
             );
         }
     }
+}
+
+// The single writer holds copying through publication. Keep the number in
+// the final name so a cut cannot separate a copy from its order. Only the
+// order among surviving files matters. Pruning may leave gaps.
+fn next_publication(directory: &Path) -> Result<u64> {
+    let mut last = 0;
+    for entry in std::fs::read_dir(directory)? {
+        let name = entry?.file_name();
+        let Some((_, number)) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("ledger-without-witness-"))
+            .and_then(|name| name.strip_suffix(".sqlite"))
+            .and_then(|name| name.rsplit_once('P'))
+        else {
+            continue;
+        };
+        if number.len() == 20 && number.bytes().all(|byte| byte.is_ascii_digit()) {
+            last = last.max(number.parse::<u64>()?);
+        }
+    }
+    last.checked_add(1)
+        .ok_or_else(|| anyhow::anyhow!("backup publication number exhausted"))
 }
 
 fn now_ms() -> Result<u64> {

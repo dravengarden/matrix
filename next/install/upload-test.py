@@ -319,7 +319,7 @@ def exercise():
     future = backups / f"ledger-without-witness-{stamp + 30 * 86400000}-.tmpFuture.sqlite"
     shutil.copyfile(old, future)
     for hour in range(44, 2, -1):
-        path = backups / f"ledger-without-witness-{stamp - hour * 3600000}-.tmpLater.sqlite"
+        path = backups / f"ledger-without-witness-{stamp - hour * 3600000 + 1}-.tmpLater.sqlite"
         shutil.copyfile(old, path)
     os.utime(fresh, (time.time() - 86400,) * 2)
     for problem in ("future", "stale"):
@@ -330,6 +330,20 @@ def exercise():
         print(problem, "timestamp: three failures without requests or cleanup", flush=True)
         if problem == "future":
             future.unlink()
+
+    # The mixed inventory has old names and duplicate hours. Even under
+    # pressure it cannot justify giving up an unsent file.
+    mixed = set(backups.glob("ledger-without-witness-*.sqlite"))
+    (backups / "room").write_text(str(1 << 50))
+    assert subprocess.call(["systemctl", "start", unit], stderr=subprocess.DEVNULL) != 0
+    assert set(backups.glob("ledger-without-witness-*.sqlite")) == mixed
+    run("journalctl", "--sync")
+    assert "publication order" in run("journalctl", "-u", unit, "-n", "12")
+    for path in mixed:
+        path.unlink()
+    for number in range(1, 43):
+        made = stamp - (45 - number) * 3600000
+        shutil.copyfile(old, backups / f"ledger-without-witness-{made}-.tmpLater1P{number:020}.sqlite")
 
     # The store stays away and the copies take the room of the next one. The
     # newest is too old by now, so nothing but this unit can end that.
@@ -353,7 +367,7 @@ def exercise():
     assert "no room for the next local copy" in run("journalctl", "-u", unit, "-n", "12")
     # The next copy of the service goes out by itself.
     (backups / "room").write_text(str(needed))
-    renewed = backups / f"ledger-without-witness-{time.time_ns() // 1000000}-.tmpNext.sqlite"
+    renewed = backups / f"ledger-without-witness-{time.time_ns() // 1000000}-.tmpNext01P00000000000000000043.sqlite"
     shutil.copyfile(old, renewed)
     run("systemctl", "start", unit)
     assert any(f"-{renewed.name.split('-')[3]}-" in path for path in objects)

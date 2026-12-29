@@ -3,8 +3,11 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import select
 import shutil
 import sqlite3
+from subprocess import PIPE, Popen
+import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -53,12 +56,12 @@ class OnlyProvenCopiesGo(unittest.TestCase):
             path.mkdir()
         self.sent, self.broken = [], set()
         now = time.time_ns() // 1_000_000
-        first = self.dirs["copies"] / f"ledger-without-witness-{now}-.tmpA0.sqlite"
+        first = self.dirs["copies"] / f"ledger-without-witness-{now}-.tmpA00000P{15:020}.sqlite"
         with contextlib.closing(sqlite3.connect(first)) as db:
             db.executescript("CREATE TABLE home(singleton,blocked); INSERT INTO home VALUES(1,1)")
         self.rows = [first]
         for n in range(1, 15):
-            path = first.with_name(f"ledger-without-witness-{now - n}-.tmpA{n}.sqlite")
+            path = first.with_name(f"ledger-without-witness-{now - n}-.tmpA{n:05}P{15-n:020}.sqlite")
             shutil.copyfile(first, path)
             self.rows.append(path)
 
@@ -250,6 +253,151 @@ class OnlyProvenCopiesGo(unittest.TestCase):
         self.assertEqual(self.here(), {p.name for p in self.rows[:10]})
         self.assertIn("5 local copies were given up", said)
         self.assertIn("conditional upload failed", said)
+
+    def pressure(self, count=3):
+        for path in self.rows[count:]:
+            path.unlink()
+        self.rows = self.rows[:count]
+        self.broken = set(self.rows)
+        used = sum(p.stat().st_size for p in self.rows)
+        self.disk(upload.RESERVE + used, needed=upload.RESERVE + 4096)
+
+    def last_message(self, path):
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            db.executescript("CREATE TABLE latest(message); INSERT INTO latest VALUES('only copy')")
+        self.assertTrue(upload.valid(path))
+
+    def change_name(self, index, stamp, sequence):
+        path = self.rows[index]
+        target = path.with_name(f"ledger-without-witness-{stamp}-.tmpNew123P{sequence:020}.sqlite")
+        self.rows[index] = path.rename(target)
+        self.broken.add(target)
+        return target
+
+    def check_held(self, reason):
+        before = self.here()
+        said = self.run_unit()
+        self.assertEqual(before, self.here())
+        self.assertNotIn("Given up", said)
+        self.assertIn(reason, said)
+
+    def test_clock_back_97_copies_with_space(self):
+        now = time.time_ns() // 1_000_000
+        for n in range(16, 98):
+            p = self.rows[0].with_name(f"ledger-without-witness-{now+n*1000}-.tmpMore12P{n:020}.sqlite")
+            shutil.copyfile(self.rows[0], p)
+            self.rows.append(p)
+        newest = self.change_name(-1, now - HOUR, 97)
+        self.last_message(newest)
+        self.check_held("future")
+        self.assertFalse(self.sent)
+
+    def test_caught_up_clock_with_damage_and_shortage(self):
+        self.pressure(4)
+        self.rows[1].write_bytes(b"truncated")
+        newest = self.change_name(0, time.time_ns() // 1_000_000 - HOUR, 15)
+        self.last_message(newest)
+        self.check_held("clock went back")
+
+    def test_future_without_inversion(self):
+        self.pressure()
+        self.change_name(0, time.time_ns() // 1_000_000 + HOUR, 15)
+        self.check_held("future")
+
+    def test_clock_reversal_fails_even_before_space_runs_short(self):
+        self.change_name(0, time.time_ns() // 1_000_000 - HOUR, 15)
+        self.check_held("clock went back")
+        self.assertFalse(self.sent)
+
+    def test_equal_clock(self):
+        self.pressure()
+        self.change_name(0, self.rows[1].name.split("-")[3], 15)
+        self.check_held("equal")
+
+    def test_duplicate_publication_number(self):
+        self.pressure()
+        self.change_name(0, self.rows[0].name.split("-")[3], 14)
+        self.check_held("duplicate")
+
+    def test_legacy_copy_can_upload_but_cannot_be_abandoned(self):
+        self.pressure()
+        old = self.rows[-1]
+        legacy = old.rename(old.with_name(old.name.split("P")[0] + ".sqlite"))
+        self.check_held("publication order")
+        self.broken.clear()
+        (upload.BACKUPS / "room").write_text("0")
+        for path in self.rows[:2]:
+            path.unlink()
+        with mock.patch.object(upload.shutil, "disk_usage", return_value=SimpleNamespace(free=1 << 40)):
+            self.assertEqual(self.run_unit(), "")
+        self.assertTrue(self.remote(legacy))
+
+    def test_operational_error_on_newest(self):
+        self.last_message(self.rows[0])
+        self.pressure()
+        real = upload.valid
+
+        def inspect(path):
+            if path == self.rows[0]:
+                raise sqlite3.OperationalError("read failed")
+            return real(path)
+
+        with mock.patch.object(upload, "valid", inspect):
+            self.check_held("cannot inspect")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can open mode 000")
+    def test_unreadable_newest(self):
+        self.last_message(self.rows[0])
+        self.pressure()
+        self.rows[0].chmod(0)
+        self.check_held("cannot inspect")
+
+    def test_read_error_on_second_copy_after_one_proven_corrupt(self):
+        self.pressure(4)
+        self.rows[0].write_bytes(b"truncated")
+        (upload.BACKUPS / "room").write_text(str(1 << 40))
+        real = upload.valid
+
+        def inspect(path):
+            if path == self.rows[1]:
+                raise OSError("storage unavailable")
+            return real(path)
+
+        with mock.patch.object(upload, "valid", inspect):
+            self.check_held("cannot inspect")
+
+    def test_unexpected_home_is_not_sqlite_damage(self):
+        self.pressure()
+        with contextlib.closing(sqlite3.connect(self.rows[0])) as db:
+            db.executescript("UPDATE home SET blocked=0")
+        self.check_held("cannot inspect")
+
+    def test_give_up_reaches_pipe_before_hung_transfer_is_terminated(self):
+        script = """
+import importlib.util, os, signal, sys
+spec = importlib.util.spec_from_file_location("upload", sys.argv[1])
+u = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(u)
+u.BACKUPS = u.Path(sys.argv[2])
+u.KEEP = 7
+def hang():
+    print("waiting", file=sys.stderr, flush=True)
+    signal.pause()
+u.send = hang
+u.main()
+"""
+        # Use the real isolated interpreter and buffered pipe, like the unit.
+        with Popen([sys.executable, "-I", "-B", "-c", script, upload.__file__,
+                               self.dirs["copies"]], stdout=PIPE,
+                              stderr=PIPE, text=True) as p:
+            try:
+                self.assertTrue(select.select([p.stderr], [], [], 10)[0])
+                self.assertEqual(p.stderr.readline().strip(), "waiting")
+            finally:
+                p.terminate()
+                output, _ = p.communicate(timeout=5)
+        self.assertFalse(self.rows[-1].exists())
+        self.assertIn("Given up " + self.rows[-1].name, output)
 
 
 if __name__ == "__main__":

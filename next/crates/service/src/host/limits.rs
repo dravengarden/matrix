@@ -134,8 +134,8 @@ impl Room {
             || self.used().is_none_or(|n| n >= self.most)
     }
 
-    /// Free space for one copy and for its encryption, neither of which may
-    /// use what running turns need. upload.py makes room for this number.
+    /// Sampled target for the copy, encryption and running turns.
+    /// upload.py tries to make this much room. No space is reserved.
     pub(super) fn for_a_copy(&self) -> Option<u64> {
         let size = std::fs::metadata(&self.ledger).ok()?.len();
         let both = size.checked_mul(2)?.checked_add(size / 50)?;
@@ -146,7 +146,7 @@ impl Room {
         self.free_bytes().is_some_and(|n| n >= bytes)
     }
 
-    /// Asked all the time during a copy, because others write as well.
+    /// Sampled after unfinished copy steps. Other writers can race the check.
     pub(super) fn copy_goes_on(&self) -> bool {
         self.has(self.free.saturating_add(STEP))
     }

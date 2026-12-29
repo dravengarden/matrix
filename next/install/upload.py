@@ -22,7 +22,7 @@ KEEP = 48
 RECENT = 12
 ABANDONED = 7200 * 1_000_000_000
 SPACE = 2 << 30
-# Never written into: the running service ends its turns with it.
+# Sampled headroom for running turns. Other writers can race the check.
 RESERVE = 1 << 30
 CHUNK = 1 << 20
 
@@ -43,7 +43,7 @@ def inventory():
             else:
                 partial.append((path, info))
     copies.sort(key=lambda row: (row[0], row[2].st_mtime_ns, row[1]), reverse=True)
-    return copies, partial
+    return publication_order(copies), partial
 
 
 def surplus(copies):
@@ -66,9 +66,58 @@ def surplus(copies):
 
 
 def valid(path):
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
-        return (db.execute("SELECT blocked FROM home WHERE singleton=1").fetchone() == (1,)
-                and db.execute("PRAGMA quick_check(1)").fetchone() == ("ok",))
+    """False is reserved for corruption reported by SQLite itself."""
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+            if db.execute("SELECT blocked FROM home WHERE singleton=1").fetchone() != (1,):
+                raise RuntimeError("missing restore block")
+            if db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+                # A diagnostic string can also report a failed page read.
+                raise RuntimeError("inconclusive SQLite check")
+            return True
+    except sqlite3.DatabaseError as error:
+        code = getattr(error, "sqlite_errorcode", None)
+        if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            return False
+        raise
+
+
+PUBLICATION = re.compile(r"P([0-9]{20})\.sqlite$")
+
+
+def publication_order(copies):
+    """Require independent agreement before giving up any unsent file."""
+    if copies and copies[0][0] > time.time_ns() // 1_000_000:
+        raise RuntimeError("newest ledger backup is dated in the future")
+    if len({stamp for stamp, _, _ in copies}) != len(copies):
+        raise RuntimeError("equal backup timestamps")
+    ordered = []
+    for row in copies:
+        match = PUBLICATION.search(row[1].name)
+        if match:
+            ordered.append((int(match[1]), row))
+    ordered.sort(key=lambda item: item[0], reverse=True)
+    for (number, newer), (previous, older) in zip(ordered, ordered[1:]):
+        if number == previous:
+            raise RuntimeError("duplicate backup publication number")
+        if newer[0] < older[0]:
+            raise RuntimeError("backup clock went back")
+    # Old files can still be uploaded by timestamp. Never guess their
+    # publication order when making room without remote proof.
+    if len(ordered) != len(copies):
+        return copies
+    return [row for _, row in ordered]
+
+
+def intact(row):
+    _, path, info = row
+    try:
+        good = valid(path)
+        if not unchanged(info, path.lstat()):
+            raise RuntimeError("changed during inspection")
+        return good
+    except (OSError, sqlite3.Error, RuntimeError) as error:
+        raise RuntimeError(f"cannot inspect {path.name} ({error})") from error
 
 
 def make_room():
@@ -94,13 +143,17 @@ def make_room():
                 remove(path, info)
     if not short() and not many():
         return []
+    for _, path, _ in copies:
+        if not PUBLICATION.search(path.name):
+            reason = f"unknown publication order for {path.name}"
+            print("No emergency removal:", reason, flush=True)
+            return [reason]
     good = []
     for row in copies:
-        try:
-            if len(good) < 2 and valid(row[1]):
-                good.append(row)
-        except (OSError, sqlite3.Error):
-            pass
+        if intact(row):
+            good.append(row)
+            if len(good) == 2:
+                break
     state = Path(os.environ["STATE_DIRECTORY"])
 
     def sent(row):
@@ -112,16 +165,20 @@ def make_room():
         if not short() and not many():
             break
         _, path, info = row
+        # An unreadable file is never a disposal candidate, even if older.
+        intact(row)
         if sent(row):
             print("Removed", path.name, "- it is in remote storage")
         else:
-            print("Given up", path.name, "- it never fully reached remote storage")
+            print("Given up", path.name, "- it never fully reached remote storage", flush=True)
             given_up += 1
         remove(path, info)
         copies.remove(row)
         proof(path).unlink(missing_ok=True)
         (state / path.name).unlink(missing_ok=True)
     problems = [f"{given_up} local copies were given up before they were sent"] if given_up else []
+    if many():
+        problems.append("too many local copies remain")
     if short():
         problems.append("no room for the next local copy")
     return problems
