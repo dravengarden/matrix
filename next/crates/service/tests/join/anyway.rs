@@ -743,8 +743,9 @@ async fn lost_start_inventory_checks_provider_and_outcome() -> Result<()> {
         let mut bound = named(&store);
         bound.launch.provider = provider.into();
         store.route(&bound.launch);
-        link.bind(bound).unwrap();
         open(&link,&peer,"first",vec![]);
+        peer.allow_google();
+        link.bind(bound).unwrap();
         call(&s,json!({"tag":"create","provider":provider,"session":SESSION,"operation":"one","first":"first"})).await?;
         let start = s.reserve(SESSION)?.unwrap();
         let id = start.request().attempt.attempt_id.clone();

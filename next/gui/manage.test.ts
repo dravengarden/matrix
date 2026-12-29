@@ -586,3 +586,52 @@ test("a queued End leaves task controls available and does not claim a turn is r
   expect(asked).toEqual([]);
   line.close();
 });
+
+test("Reload of a lost start needs separate, current End, End anyway and Resume decisions", async () => {
+  const attempt = "a".repeat(64);
+  const end = "end:" + SESSION + ":1";
+  const previous = globalThis.matrixAsk;
+  const labels: string[] = [];
+  let yes = false;
+  globalThis.matrixAsk = async q => { labels.push(q.confirm); return yes; };
+  try {
+    for (const provider of ["codex", "antigravity"]) {
+      const lost = { ...summary, provider, queued:1, start:{tag:"unknown",attempt_id:attempt,link:"/"},
+        worker:{state:"unknown",attempt_id:attempt}, issue:{state:"held",input_id:attempt,reason:"Start unconfirmed."} };
+      let row: Json = lost;
+      const ok = (q:Json) => Response.json({tag:"accepted",session:SESSION,operation:q["operation"]});
+      const {it,asked} = service([ok,ok,ok],()=>row);
+      const line=new Matrix(it);
+      const refresh = () => line.connect(()=>undefined,{session_reload:true});
+      const press = () => line.reload(SESSION,"POST",false);
+      await refresh();
+      yes=false;
+      expect((await press()).ok).toBeFalse();
+      expect(labels.at(-1)).toBe("End");
+      yes=true;
+      expect((await press()).status).toBe(202);
+      expect(asked[0]).toMatchObject({tag:"end_worker", attempt_id:attempt});
+      row={...lost,issue:{state:"held", input_id:end,reason:"Waiting for reply"}};
+      await refresh();
+      expect((await press()).ok).toBeFalse();
+      row={...lost,issue:{state:"held",input_id:"worker:force:"+end,reason:"Check worker"}};
+      await refresh();
+      const saved=row;
+      row=summary;
+      expect((await press()).ok).toBeFalse();
+      row=saved;
+      await refresh();
+      expect((await press()).status).toBe(202);
+      expect(labels.at(-1)).toBe("End anyway");
+      expect(asked[1]).toMatchObject({tag:"end_anyway",end_id:end});
+      row={...summary,provider,start:lost.start,again:"offered",queued:1};
+      await refresh();
+      expect((await press()).status).toBe(202);
+      expect(labels.at(-1)).toBe("Resume");
+      expect(asked.map(q=>q["tag"])).toEqual(["end_worker","end_anyway","resume"]);
+      line.close();
+    }
+  } finally {
+    globalThis.matrixAsk=previous;
+  }
+});
