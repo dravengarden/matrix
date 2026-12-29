@@ -6,6 +6,7 @@ import react from "@vitejs/plugin-react";
 import { splashLoadingCss } from "../components/app-shell/loading";
 import { EDITOR_PLUGIN_SANDBOX_BOOT, EDITOR_PLUGIN_SANDBOX_BOOT_ID } from "./src/editorPlugins/sandboxBoot";
 import { checkedBootAssets, looseStylesheets, readingAssetPaths, repeatedReads } from "./bootAssets";
+import { productName } from "./productName";
 
 const webRoot = dirname(fileURLToPath(import.meta.url));
 
@@ -108,6 +109,16 @@ export default defineConfig({
     ],
   },
   plugins: [
+    {
+      name: "matrix-product-name",
+      enforce: "pre",
+      transform(code, id) {
+        const root = webRoot + "/src/";
+        if (!id.startsWith(root) || !/cowboy/i.test(code)) return;
+        const updated = productName(id.slice(root.length), code);
+        if (updated !== code) return updated;
+      },
+    },
     {
       name: "matrix-waiting-decision",
       enforce: "pre",
