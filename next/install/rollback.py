@@ -13,7 +13,18 @@ class Refused(Exception):
     pass
 
 
-def check(db):
+def reads_runs(target):
+    # The install kit links bin to the service package. Read the capability
+    # beside the actual target binary, independently of its configured offers.
+    if target is None:
+        return False
+    service = (target / "bin/service").resolve()
+    marker = service.parent.parent / "share/matrix-next/automation-reader"
+    return (service.is_file() and marker.is_file()
+            and marker.read_bytes() == b"automation-owner-v1\n")
+
+
+def check(db, target=None):
     db.execute("BEGIN")
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
     # Purging a run keeps its spent slot. A session owner can also outlive
@@ -24,8 +35,8 @@ def check(db):
                 SELECT 1 FROM service_sessions
                 WHERE json_type(CAST(registration AS TEXT), '$.owner.Automation') IS NOT NULL
                 LIMIT 1
-            """).fetchone())):
-        raise Refused("An automation run exists. The older service cannot read these sessions. "
+            """).fetchone())) and not reads_runs(target):
+        raise Refused("An automation run exists. The target has no confirmed automation reader. "
                       "Keep a version that supports automations.")
     # Return the names behind the review's count, with the same two exclusions.
     pending = db.execute("""
@@ -60,7 +71,7 @@ def not_written(raw):
             and isinstance(outcome.get("proof"), str) and bool(outcome["proof"]))
 
 
-def restore(current, saved):
+def restore(current, saved, target=None):
     try:
         original = current.read_bytes()
         replacement = saved.read_bytes()
@@ -76,7 +87,7 @@ def restore(current, saved):
             if path.is_symlink() or not path.is_file():
                 raise Refused("expected a regular ledger file")
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
-                check(db)
+                check(db, target)
                 if current.read_bytes() != original:
                     raise Refused("configuration changed during check")
                 with tempfile.NamedTemporaryFile(dir=current.parent, delete=False) as temp:
@@ -94,10 +105,11 @@ def restore(current, saved):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("usage: rollback SAVED_SERVICE_JSON")
+    if len(sys.argv) not in (2, 3):
+        sys.exit("usage: rollback SAVED_SERVICE_JSON [TARGET_INSTALLATION]")
     try:
-        restore(Path("/etc/matrix-next/service.json"), Path(sys.argv[1]))
+        restore(Path("/etc/matrix-next/service.json"), Path(sys.argv[1]),
+                Path(sys.argv[2]) if len(sys.argv) == 3 else None)
     except Refused as error:
         sys.exit(f"Rollback refused. Keep the newer installation.\n{error}")
     print("Saved configuration restored. Keep the service stopped until the previous unit is in place.")
