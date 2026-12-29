@@ -107,7 +107,7 @@ pkgs.testers.runNixOSTest {
     guest.succeed(f"""{store} "
       INSERT INTO service_ops VALUES('n-edit','one',X'00','attempt');
       INSERT INTO service_replacements VALUES('n-edit','one','replacement');
-      INSERT INTO service_sessions VALUES('n-project',X'00');
+      INSERT INTO service_sessions VALUES('n-project',X'7B7D');
       INSERT INTO service_projects VALUES('n-project','test','/source',NULL,NULL);
       INSERT INTO service_runs(session,revision,epoch,worker) VALUES('n-project',1,1,'worker');" """)
     guest.fail(rollback + " >/run/refusal 2>&1")
