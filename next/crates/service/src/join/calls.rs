@@ -4,6 +4,15 @@ pub(crate) mod selection;
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
+#[derive(Debug)]
+pub(crate) struct PresetDenied;
+impl std::fmt::Display for PresetDenied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("task preset outside owner settings")
+    }
+}
+impl std::error::Error for PresetDenied {}
+
 /// Only a policy refusal inside the admission transaction produces this
 /// error. The caller rechecks the receipt before propagating it.
 #[derive(Debug)]
@@ -160,7 +169,12 @@ impl Record {
         }
         if let Some((owner, provider, target)) = &self.defaults {
             agent_defaults::admit(tx, owner, provider, caller, target, l.open)?;
-            if create {
+            if create && self.purpose == "review" {
+                ensure!(
+                    self.preset == call_presets::read(tx, caller, target)?,
+                    "call preset changed"
+                );
+            } else if create {
                 ensure!(
                     self.preset
                         == call_presets::requested(
@@ -171,7 +185,7 @@ impl Record {
                             target,
                             self.requested_preset.as_deref()
                         )?,
-                    "call preset changed"
+                    PresetDenied
                 );
             }
         }
@@ -561,7 +575,7 @@ async fn invoke_as(
                     root.settings_agents
                         && root.session_tiers
                         && !root.person_only_account(&q.provider),
-                    "task preset unavailable"
+                    PresetDenied
                 );
                 requested_preset = q.preset.take();
             }
@@ -656,6 +670,9 @@ async fn invoke_as(
     };
     let preset = if let Request::Create(c) = &request {
         root.db.read_with(|tx| {
+            if purpose != "task" {
+                return call_presets::read(tx, &parent, &c.provider);
+            }
             if let Principal::Person(owner) = &reg.owner {
                 call_presets::requested(
                     tx,

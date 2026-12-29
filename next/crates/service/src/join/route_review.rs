@@ -32,10 +32,25 @@ const HELIUM: Preset = Preset {
     model: "gemini-helium",
     ..NEON
 };
+const LUNA: Preset = Preset {
+    id: "luna-6-low",
+    model: "gpt-6-luna",
+    ..LOW
+};
+const NEON_LOW: Preset = Preset {
+    id: "gemini-neon-low",
+    effort: "low",
+    ..NEON
+};
+const HELIUM_LOW: Preset = Preset {
+    id: "gemini-helium-low",
+    effort: "low",
+    ..HELIUM
+};
 fn presets(provider: &str) -> &'static [Preset] {
     match provider {
-        "codex" => &[MEDIUM, LOW],
-        "antigravity" => &[NEON, HELIUM],
+        "codex" => &[MEDIUM, LOW, LUNA],
+        "antigravity" => &[NEON, HELIUM, NEON_LOW, HELIUM_LOW],
         _ => &[],
     }
 }

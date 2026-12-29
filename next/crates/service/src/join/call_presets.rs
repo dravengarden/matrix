@@ -11,6 +11,8 @@ pub(super) enum Preset {
     LunaLow,
     Neon,
     Helium,
+    NeonLow,
+    HeliumLow,
 }
 
 impl Preset {
@@ -25,6 +27,8 @@ impl Preset {
             Self::Astra => ("gpt-6.3-astra", "reasoning_effort", "medium"),
             Self::LunaLow => ("gpt-6-luna", "reasoning_effort", "low"),
             Self::AstraLow => ("gpt-6.3-astra", "reasoning_effort", "low"),
+            Self::NeonLow => ("gemini-4-neon", "thought_level", "low"),
+            Self::HeliumLow => ("gemini-helium", "thought_level", "low"),
             Self::Neon => ("gemini-4-neon", "thought_level", "high"),
             Self::Helium => ("gemini-helium", "thought_level", "high"),
         };
@@ -48,6 +52,8 @@ fn named(target: &str, id: &str) -> Result<Preset> {
         ("codex", "astra-6-3-medium") => Preset::Astra,
         ("codex", "astra-6-3-low") => Preset::AstraLow,
         ("codex", "luna-6-low") => Preset::LunaLow,
+        ("antigravity", "gemini-neon-low") => Preset::NeonLow,
+        ("antigravity", "gemini-helium-low") => Preset::HeliumLow,
         ("antigravity", "gemini-neon-high") => Preset::Neon,
         ("antigravity", "gemini-helium-high") => Preset::Helium,
         _ => bail!("unsupported task preset"),
@@ -76,9 +82,10 @@ fn permitted(
         ),
         _ => return Ok(None),
     };
-    if local.is_some() && global.is_some() && local != global {
-        return Ok(None);
-    }
+    ensure!(
+        local.is_none() || global.is_none() || local == global,
+        calls::PresetDenied
+    );
     Ok(local.or(global))
 }
 
@@ -90,14 +97,12 @@ pub(super) fn requested(
     target: &str,
     request: Option<&str>,
 ) -> Result<Option<Preset>> {
-    let Some(id) = request else {
-        return read(tx, session, target);
-    };
+    let pin = permitted(tx, session, owner, provider, target)?;
     ensure!(
-        permitted(tx, session, owner, provider, target)?.as_deref() == Some(id),
-        "task preset outside owner settings"
+        request.is_none() || request == pin.as_deref(),
+        calls::PresetDenied
     );
-    Ok(Some(named(target, id)?))
+    pin.map(|id| named(target, &id)).transpose()
 }
 
 impl Joined {
@@ -117,7 +122,10 @@ impl Joined {
                     && calls["targets"]
                         .as_array()
                         .is_some_and(|ts| ts.iter().any(|t| t["agent"] == target))
-                    && let Some(id) = permitted(tx, session, &owner, &reg.provider, target)?
+                    && let Some(id) = match permitted(tx, session, &owner, &reg.provider, target) {
+                        Err(e) if e.is::<calls::PresetDenied>() => None,
+                        other => other?,
+                    }
                     && named(target, &id).is_ok()
                 {
                     ids.push(format!("{target} {id}"));

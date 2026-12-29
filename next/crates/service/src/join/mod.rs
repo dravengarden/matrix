@@ -800,6 +800,13 @@ impl Joined {
                     "target worker unavailable"
                 );
                 preset.apply(&mut initial);
+            } else if call.is_some()
+                && self.session_options
+                && self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Antigravity)
+            {
+                // The personal Antigravity default can be a Claude model.
+                // An automatic call stays on Gemini.
+                call_presets::Preset::NeonLow.apply(&mut initial);
             }
             initial
         } else {
