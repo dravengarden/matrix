@@ -15,9 +15,13 @@ export function confirmation(text: string): string {
 
 export function pending(raw: unknown): string {
   if (!Array.isArray(raw)) return "Checkout status unavailable. Removal is unconfirmed.";
-  return raw.map((row:unknown) => record(row) && typeof row["session"] === "string" && typeof row["reason"] === "string"
-    ? row["session"] + " — session removed. Checkout removal unconfirmed. " + row["reason"]
-    : "Checkout removal unconfirmed.").join("\n");
+  return raw.map((row:unknown) => {
+    if (!record(row) || typeof row["session"] !== "string") return "Checkout removal unconfirmed.";
+    if (row["absent"] === true) return row["session"] + " — session removed. The Machine confirmed the checkout is gone.";
+    return row["session"] + " — session removed. Checkout removal unconfirmed. " +
+      (typeof row["reason"] === "string" ? row["reason"] : "");
+  }).join(" ");
+
 }
 
 // A visible Trash subscribes through the same list item as its count.

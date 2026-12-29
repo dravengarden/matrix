@@ -119,13 +119,12 @@ async fn answer(
 /// Nothing here is needed for a deletion to be complete in this service. It
 /// begins again after a restart with the records that are left.
 pub(super) fn run(
-    cfg: &Config,
+    _cfg: &Config,
     service: Joined,
     peers: Arc<Machines>,
     auth: SignIn,
     mut stop: watch::Receiver<bool>,
 ) {
-    let id = cfg.service_id.clone();
     let start = Instant::now();
     tokio::spawn(async move {
         let mut next = start + FIRST;
@@ -146,8 +145,7 @@ pub(super) fn run(
             if sweep {
                 next = Instant::now() + SWEEP;
             }
-            let (service, peers, auth, id) =
-                (service.clone(), peers.clone(), auth.clone(), id.clone());
+            let (service, peers, auth) = (service.clone(), peers.clone(), auth.clone());
             let done = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
                 let fresh = service.fresh_deletions(sweep);
                 for session in &fresh {
@@ -157,7 +155,7 @@ pub(super) fn run(
                 if sweep {
                     service.erase_late(&fresh)?;
                 }
-                peers.reclaim(&service, &id)?;
+                peers.reclaim(&service)?;
                 if sweep {
                     // Stands still while the system sleeps, and never jumps.
                     service.expire_trash(|| {

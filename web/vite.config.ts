@@ -114,8 +114,7 @@ export default defineConfig({
         // Keep the page's components and deletion controls. Supply copy only.
         if (id === resolve(webRoot, "src/SessionTrashSheets.tsx")) {
           const item = "{trashDeleteConfirmationCopy(row, descendants)}";
-          const all = /[{](`[^
-]+ folders are deleted now[.] This cannot be undone[.]`)[}]/;
+          const all = /[{](`[^\n]+ folders are deleted now[.] This cannot be undone[.]`)[}]/;
           if (!code.includes(item) || !all.test(code)) this.error("Trash confirmation changed");
           return 'import { checkoutCopy } from "../checkoutText";\n' +
             code.replace(item, "{checkoutCopy(trashDeleteConfirmationCopy(row, descendants))}")

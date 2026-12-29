@@ -26,7 +26,8 @@ impl Step {
 }
 #[derive(Default)]
 pub(super) struct Reclaims {
-    owner: Option<(Joined, String)>,
+    owner: Option<Joined>,
+    completed: std::collections::VecDeque<(String, String, Instant)>,
     steps: BTreeMap<String, Step>,
     reasons: BTreeMap<String, String>,
 }
@@ -42,7 +43,7 @@ fn random() -> Option<String> {
 }
 
 impl Machines {
-    pub(in crate::host) fn reclaim(&self, service: &Joined, service_id: &str) -> Result<()> {
+    pub(in crate::host) fn reclaim(&self, service: &Joined) -> Result<()> {
         if self.db.needs_review() || *self.stop.borrow() {
             return Ok(());
         }
@@ -52,7 +53,8 @@ impl Machines {
             let open = |s: &String| left.iter().any(|r| r.session == *s);
             work.steps.retain(|s, _| open(s));
             work.reasons.retain(|s, _| open(s));
-            work.owner = Some((service.clone(), service_id.to_owned()));
+            work.owner = Some(service.clone());
+            work.completed.retain(|(_, _, at)| at.elapsed() < SOON);
         }
         for item in left {
             let Some(peer) = self.peers.get(&item.machine) else {
@@ -69,6 +71,11 @@ impl Machines {
             }
             let told = match work.steps.get(&item.session) {
                 Some(Step::Asked(_, at, line, _)) if *line == conn && at.elapsed() < ANSWER => {
+                    continue;
+                }
+                Some(Step::Asked(..)) => {
+                    work.reasons.insert(item.session.clone(), "Reply lost. Waiting to check again.".into());
+                    work.steps.insert(item.session, Step::Wait(Instant::now() + Duration::from_secs(5)));
                     continue;
                 }
                 Some(Step::Told) => true,
@@ -104,14 +111,30 @@ impl Machines {
         let away = self.away();
         let rows = service.remains()?;
         let work = self.reclaims.lock().unwrap();
-        Ok(rows.into_iter().filter(|r|r.tree.is_some() && r.owner.as_deref()==Some(subject)).map(|r|{
-            let reason=if r.linked {"A linked copy or another session still needs it."}
-            else if !matches!(away.get(&r.machine),Some(None)) {"Machine away. Waiting to check."}
-            else if let Some(detail)=work.reasons.get(&r.session){detail}
-            else if r.request.is_none() {"The original Machine supplied no checkout identity. Manual inspection required."}
-            else {"Waiting for the Machine to confirm removal."};
-            serde_json::json!({"session":r.session,"reason":reason})
-        }).collect())
+        let mut status = Vec::new();
+        for row in rows {
+            if row.tree.is_none() || row.owner.as_deref() != Some(subject) {
+                continue;
+            }
+            let reason = if row.linked {
+                "A linked copy or another session still needs it."
+            } else if !matches!(away.get(&row.machine), Some(None)) {
+                "Machine away. Waiting to check."
+            } else if let Some(detail) = work.reasons.get(&row.session) {
+                detail
+            } else if row.request.is_none() {
+                "The original Machine supplied no checkout identity. Manual inspection required."
+            } else {
+                "Waiting for the Machine to confirm removal."
+            };
+            status.push(serde_json::json!({"session":row.session,"reason":reason}));
+        }
+        for (owner, session, _) in &work.completed {
+            if owner == subject && !status.iter().any(|v| v["session"] == *session) {
+                status.push(serde_json::json!({"session":session,"absent":true}));
+            }
+        }
+        Ok(status)
     }
 
     pub(super) fn reclaimed(
@@ -155,10 +178,10 @@ impl Machines {
         }) else {
             return Ok(true);
         };
-        let Some((service, _)) = work.owner.clone() else {
+        let Some(service) = work.owner.clone() else {
             return Ok(true);
         };
-        let Some(Remains { machine, tree, .. }) = service
+        let Some(Remains { machine, tree, owner, .. }) = service
             .remains()
             .map_err(|_| Error::Storage)?
             .into_iter()
@@ -207,6 +230,12 @@ impl Machines {
                 .insert(session, Step::Wait(Instant::now() + wait));
         } else {
             service.cleaned(&session).map_err(|_| Error::Storage)?;
+            if let Some(owner) = owner && tree.is_some() {
+                if work.completed.len() == 64 {
+                    work.completed.pop_front();
+                }
+                work.completed.push_back((owner, session.clone(), Instant::now()));
+            }
             work.steps.remove(&session);
             work.reasons.remove(&session);
         }
