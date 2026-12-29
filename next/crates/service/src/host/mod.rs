@@ -391,7 +391,7 @@ pub async fn serve(cfg: Config) -> Result<()> {
                 let copy = move || journal.backup_while(&path, || during.copy_goes_on());
                 match tokio::task::spawn_blocking(copy).await {
                     Ok(Ok(_)) => {}
-                    _ if !room.copy_goes_on() => {
+                    Ok(Err(e)) if e.to_string() == "backup stopped" => {
                         eprintln!("local ledger backup stopped, storage is almost full");
                     }
                     _ => eprintln!("local ledger backup failed"),
