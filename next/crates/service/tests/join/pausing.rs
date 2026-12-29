@@ -104,9 +104,36 @@ async fn holds(kill: usize) -> Result<()> {
     ends(&mut l.ws, "w", 6, &prompt).await?;
     let prompt = sent(&mut l.ws, "fourth").await?;
     begins(&mut l.ws, "w", 7, &prompt).await?;
-    ends(&mut l.ws, "w", 8, &prompt).await?;
+    // Also cut the line with the final event still on the Machine.
+    let lost_end = kill == 5;
+    if !lost_end {
+        ends(&mut l.ws, "w", 8, &prompt).await?;
+    }
     quiet(&mut l.ws).await?;
-    kill_host(&mut l, kill == 3, 8).await?;
+    let restart = kill == 3 || lost_end;
+    kill_host(&mut l, restart, 8).await?;
+    if restart {
+        // Quiet on the command line does not acknowledge worker events.
+        // The real Machine supplies any missing suffix after reconnect.
+        loop {
+            let frame = read(&mut l.ws).await?;
+            let f = &frame["frame"];
+            ensure!(f["type"] != "core_command", "{f}");
+            if f["type"] == "replay" {
+                ensure!(f["session_id"] == "n-a" && f["worker_epoch"] == "w");
+                let after = f["after_runtime_seq"].as_u64().context("replay cursor")?;
+                ensure!(!lost_end || after < 8);
+                ensure!((6..=8).contains(&after));
+                if after < 7 {
+                    begins(&mut l.ws, "w", 7, &prompt).await?;
+                }
+                if after < 8 {
+                    ends(&mut l.ws, "w", 8, &prompt).await?;
+                }
+                break;
+            }
+        }
+    }
     assert_eq!(queue(&l).await?, json!(["second"]));
 
     soon(&l.host, &pause("on", false)).await?;
@@ -130,7 +157,7 @@ async fn pausing_holds_the_queue() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn pausing_survives_a_kill_at_each_step() -> Result<()> {
-    for kill in 0..5 {
+    for kill in 0..=5 {
         holds(kill).await.context(format!("kill {kill}"))?;
     }
     Ok(())
