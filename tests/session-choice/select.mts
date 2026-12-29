@@ -1495,6 +1495,12 @@ async function lateOffline(context: BrowserContext, url: string, phone: boolean,
   const visible = (text: string) => page.getByText(text).filter({ visible: true }).first();
   await visible(history(id)).waitFor();
   await until("the stored shell", () => page.evaluate(async () => (await caches.match("/")) !== undefined));
+  // The Review dialog reads its accounts and confirms the sign-in. A line that
+  // fails soon after that still lists the saved rows before it ends.
+  if (how !== "reload") assert(await page.evaluate(async () => {
+    const reviews: unknown = Reflect.get(globalThis, "matrixReviews");
+    return Array.isArray(await (reviews as { accounts(directory: string): Promise<unknown> }).accounts("demo"));
+  }));
   unreachable = true;
   for (const line of lines) line.destroy();
   await context.setOffline(true);
