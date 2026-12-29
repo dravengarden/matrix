@@ -114,196 +114,6 @@ impl<'de> serde::Deserialize<'de> for AgentPolicy {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct BlockInput {
-    pub id: Id,
-    pub block_hash: Id,
-    pub en_markdown: Source,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sessions: Option<BlockSessions>,
-}
-impl<'de> serde::Deserialize<'de> for BlockInput {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Wire {
-            id: Id,
-            block_hash: Id,
-            en_markdown: Source,
-            #[serde(default, deserialize_with = "present")]
-            sessions: Option<BlockSessions>,
-        }
-        let wire: Wire = object(d)?;
-        if wire.id.len() > 128
-            || !wire.id.starts_with(|c: char| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
-            })
-            || !wire.id.chars().skip(1).all(|c| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
-            })
-        {
-            return Err(serde::de::Error::custom(format!(
-                "BlockInput.id: expected Id token up to 128, got {:?}",
-                wire.id
-            )));
-        }
-        if wire.block_hash.len() > 128
-            || !wire.block_hash.starts_with(|c: char| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
-            })
-            || !wire.block_hash.chars().skip(1).all(|c| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
-            })
-        {
-            return Err(serde::de::Error::custom(format!(
-                "BlockInput.block_hash: expected Id token up to 128, got {:?}",
-                wire.block_hash
-            )));
-        }
-        if wire.en_markdown.chars().count() > 65536 {
-            return Err(serde::de::Error::custom(format!(
-                "BlockInput.en_markdown: expected length <= 65536, got {:?}",
-                wire.en_markdown.chars().count()
-            )));
-        }
-        if wire.en_markdown.trim().is_empty() {
-            return Err(serde::de::Error::custom(format!(
-                "BlockInput.en_markdown: expected nonblank text, got {:?}",
-                wire.en_markdown.chars().count()
-            )));
-        }
-        for value in wire.sessions.as_slice() {
-            if value.len() > 16 {
-                return Err(serde::de::Error::custom(format!(
-                    "BlockInput.sessions: expected length <= 16, got {:?}",
-                    value.len()
-                )));
-            }
-            for item in value {
-                if item.len() > 128
-                    || !item.starts_with(|c: char| {
-                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
-                    })
-                    || !item.chars().skip(1).all(|c| {
-                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-"
-                            .contains(c)
-                    })
-                {
-                    return Err(serde::de::Error::custom(format!(
-                        "BlockInput.sessions[]: expected Id token up to 128, got {:?}",
-                        item
-                    )));
-                }
-            }
-        }
-        Ok(Self {
-            id: wire.id,
-            block_hash: wire.block_hash,
-            en_markdown: wire.en_markdown,
-            sessions: wire.sessions,
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct BlockResult {
-    pub id: Id,
-    pub block_hash: Id,
-    pub status: Id,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub translated_md: Option<Source>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub unverified_reason: Option<Description>,
-}
-impl<'de> serde::Deserialize<'de> for BlockResult {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Wire {
-            id: Id,
-            block_hash: Id,
-            status: Id,
-            #[serde(default, deserialize_with = "present")]
-            translated_md: Option<Source>,
-            #[serde(default, deserialize_with = "present")]
-            unverified_reason: Option<Description>,
-        }
-        let wire: Wire = object(d)?;
-        if wire.id.len() > 128
-            || !wire.id.starts_with(|c: char| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
-            })
-            || !wire.id.chars().skip(1).all(|c| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
-            })
-        {
-            return Err(serde::de::Error::custom(format!(
-                "BlockResult.id: expected Id token up to 128, got {:?}",
-                wire.id
-            )));
-        }
-        if wire.block_hash.len() > 128
-            || !wire.block_hash.starts_with(|c: char| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
-            })
-            || !wire.block_hash.chars().skip(1).all(|c| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
-            })
-        {
-            return Err(serde::de::Error::custom(format!(
-                "BlockResult.block_hash: expected Id token up to 128, got {:?}",
-                wire.block_hash
-            )));
-        }
-        if wire.status.len() > 128
-            || !wire.status.starts_with(|c: char| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
-            })
-            || !wire.status.chars().skip(1).all(|c| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
-            })
-        {
-            return Err(serde::de::Error::custom(format!(
-                "BlockResult.status: expected Id token up to 128, got {:?}",
-                wire.status
-            )));
-        }
-        for value in wire.translated_md.as_slice() {
-            if value.chars().count() > 65536 {
-                return Err(serde::de::Error::custom(format!(
-                    "BlockResult.translated_md: expected length <= 65536, got {:?}",
-                    value.chars().count()
-                )));
-            }
-            if value.trim().is_empty() {
-                return Err(serde::de::Error::custom(format!(
-                    "BlockResult.translated_md: expected nonblank text, got {:?}",
-                    value.chars().count()
-                )));
-            }
-        }
-        for value in wire.unverified_reason.as_slice() {
-            if value.chars().count() > 256 {
-                return Err(serde::de::Error::custom(format!(
-                    "BlockResult.unverified_reason: expected length <= 256, got {:?}",
-                    value.chars().count()
-                )));
-            }
-        }
-        Ok(Self {
-            id: wire.id,
-            block_hash: wire.block_hash,
-            status: wire.status,
-            translated_md: wire.translated_md,
-            unverified_reason: wire.unverified_reason,
-        })
-    }
-}
-
-pub type BlockResults = Vec<BlockResult>;
-
-pub type BlockSessions = Vec<Id>;
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CallDefaults {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex_preset: Option<Id>,
@@ -655,132 +465,6 @@ pub type Digest = String;
 
 pub type Directory = Vec<Skill>;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct DocumentReply {
-    pub provider_model: Description,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub degraded_reason: Option<Id>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub degraded_message: Option<Description>,
-    pub results: BlockResults,
-}
-impl<'de> serde::Deserialize<'de> for DocumentReply {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Wire {
-            provider_model: Description,
-            #[serde(default, deserialize_with = "present")]
-            degraded_reason: Option<Id>,
-            #[serde(default, deserialize_with = "present")]
-            degraded_message: Option<Description>,
-            results: BlockResults,
-        }
-        let wire: Wire = object(d)?;
-        if wire.provider_model.chars().count() > 256 {
-            return Err(serde::de::Error::custom(format!(
-                "DocumentReply.provider_model: expected length <= 256, got {:?}",
-                wire.provider_model.chars().count()
-            )));
-        }
-        for value in wire.degraded_reason.as_slice() {
-            if value.len() > 128
-                || !value.starts_with(|c: char| {
-                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
-                })
-                || !value.chars().skip(1).all(|c| {
-                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
-                })
-            {
-                return Err(serde::de::Error::custom(format!(
-                    "DocumentReply.degraded_reason: expected Id token up to 128, got {:?}",
-                    value
-                )));
-            }
-        }
-        for value in wire.degraded_message.as_slice() {
-            if value.chars().count() > 256 {
-                return Err(serde::de::Error::custom(format!(
-                    "DocumentReply.degraded_message: expected length <= 256, got {:?}",
-                    value.chars().count()
-                )));
-            }
-        }
-        if wire.results.len() > 512 {
-            return Err(serde::de::Error::custom(format!(
-                "DocumentReply.results: expected length <= 512, got {:?}",
-                wire.results.len()
-            )));
-        }
-        Ok(Self {
-            provider_model: wire.provider_model,
-            degraded_reason: wire.degraded_reason,
-            degraded_message: wire.degraded_message,
-            results: wire.results,
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct Documents {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry: Option<Id>,
-    pub target_lang: Id,
-    pub blocks: SourceBlocks,
-}
-impl<'de> serde::Deserialize<'de> for Documents {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Wire {
-            #[serde(default, deserialize_with = "present")]
-            retry: Option<Id>,
-            target_lang: Id,
-            blocks: SourceBlocks,
-        }
-        let wire: Wire = object(d)?;
-        for value in wire.retry.as_slice() {
-            if value.len() > 128
-                || !value.starts_with(|c: char| {
-                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
-                })
-                || !value.chars().skip(1).all(|c| {
-                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
-                })
-            {
-                return Err(serde::de::Error::custom(format!(
-                    "Documents.retry: expected Id token up to 128, got {:?}",
-                    value
-                )));
-            }
-        }
-        if wire.target_lang.len() > 128
-            || !wire.target_lang.starts_with(|c: char| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
-            })
-            || !wire.target_lang.chars().skip(1).all(|c| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
-            })
-        {
-            return Err(serde::de::Error::custom(format!(
-                "Documents.target_lang: expected Id token up to 128, got {:?}",
-                wire.target_lang
-            )));
-        }
-        if wire.blocks.len() > 512 {
-            return Err(serde::de::Error::custom(format!(
-                "Documents.blocks: expected length <= 512, got {:?}",
-                wire.blocks.len()
-            )));
-        }
-        Ok(Self {
-            retry: wire.retry,
-            target_lang: wire.target_lang,
-            blocks: wire.blocks,
-        })
-    }
-}
-
 pub type EffortName = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -829,11 +513,17 @@ pub type Flag = bool;
 
 pub type Id = String;
 
+pub type Indexes = Vec<Count>;
+
 pub type Markdown = String;
+
+pub type Original = String;
 
 pub type Parallel = u64;
 
 pub type Percent = u64;
+
+pub type Place = String;
 
 pub type Policies = Vec<AgentPolicy>;
 
@@ -843,9 +533,6 @@ pub type Providers = Vec<Id>;
 pub struct Reader {
     pub enabled: Flag,
     pub default_mode: Id,
-    pub target_lang: Id,
-    pub reasoning_effort: Id,
-    pub model_name: Id,
 }
 impl<'de> serde::Deserialize<'de> for Reader {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -854,9 +541,6 @@ impl<'de> serde::Deserialize<'de> for Reader {
         struct Wire {
             enabled: Flag,
             default_mode: Id,
-            target_lang: Id,
-            reasoning_effort: Id,
-            model_name: Id,
         }
         let wire: Wire = object(d)?;
 
@@ -873,51 +557,205 @@ impl<'de> serde::Deserialize<'de> for Reader {
                 wire.default_mode
             )));
         }
-        if wire.target_lang.len() > 128
-            || !wire.target_lang.starts_with(|c: char| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
-            })
-            || !wire.target_lang.chars().skip(1).all(|c| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
-            })
-        {
-            return Err(serde::de::Error::custom(format!(
-                "Reader.target_lang: expected Id token up to 128, got {:?}",
-                wire.target_lang
-            )));
-        }
-        if wire.reasoning_effort.len() > 128
-            || !wire.reasoning_effort.starts_with(|c: char| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
-            })
-            || !wire.reasoning_effort.chars().skip(1).all(|c| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
-            })
-        {
-            return Err(serde::de::Error::custom(format!(
-                "Reader.reasoning_effort: expected Id token up to 128, got {:?}",
-                wire.reasoning_effort
-            )));
-        }
-        if wire.model_name.len() > 128
-            || !wire.model_name.starts_with(|c: char| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
-            })
-            || !wire.model_name.chars().skip(1).all(|c| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
-            })
-        {
-            return Err(serde::de::Error::custom(format!(
-                "Reader.model_name: expected Id token up to 128, got {:?}",
-                wire.model_name
-            )));
-        }
         Ok(Self {
             enabled: wire.enabled,
             default_mode: wire.default_mode,
-            target_lang: wire.target_lang,
-            reasoning_effort: wire.reasoning_effort,
-            model_name: wire.model_name,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReaderAgain {
+    pub units: Indexes,
+}
+impl<'de> serde::Deserialize<'de> for ReaderAgain {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            units: Indexes,
+        }
+        let wire: Wire = object(d)?;
+        if wire.units.len() > 1000 {
+            return Err(serde::de::Error::custom(format!(
+                "ReaderAgain.units: expected length <= 1000, got {:?}",
+                wire.units.len()
+            )));
+        }
+        for item in &wire.units {
+            if !(0..=9007199254740991).contains(item) {
+                return Err(serde::de::Error::custom(format!(
+                    "ReaderAgain.units[]: expected 0..=9007199254740991, got {:?}",
+                    item
+                )));
+            }
+        }
+        Ok(Self { units: wire.units })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReaderDocument {
+    pub library: Place,
+    pub path: Place,
+    pub lineage: Id,
+    pub revision: Count,
+    pub source: Original,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frontmatter: Option<Flag>,
+    pub mode: Id,
+    pub focus: ReaderFocus,
+}
+impl<'de> serde::Deserialize<'de> for ReaderDocument {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            library: Place,
+            path: Place,
+            lineage: Id,
+            revision: Count,
+            source: Original,
+            #[serde(default, deserialize_with = "present")]
+            frontmatter: Option<Flag>,
+            mode: Id,
+            focus: ReaderFocus,
+        }
+        let wire: Wire = object(d)?;
+        if wire.library.chars().count() > 4096 {
+            return Err(serde::de::Error::custom(format!(
+                "ReaderDocument.library: expected length <= 4096, got {:?}",
+                wire.library.chars().count()
+            )));
+        }
+        if wire.path.chars().count() > 4096 {
+            return Err(serde::de::Error::custom(format!(
+                "ReaderDocument.path: expected length <= 4096, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        if wire.lineage.len() > 128
+            || !wire.lineage.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.lineage.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ReaderDocument.lineage: expected Id token up to 128, got {:?}",
+                wire.lineage
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.revision) {
+            return Err(serde::de::Error::custom(format!(
+                "ReaderDocument.revision: expected 0..=9007199254740991, got {:?}",
+                wire.revision
+            )));
+        }
+        if wire.source.chars().count() > 1048576 {
+            return Err(serde::de::Error::custom(format!(
+                "ReaderDocument.source: expected length <= 1048576, got {:?}",
+                wire.source.chars().count()
+            )));
+        }
+
+        if wire.mode.len() > 128
+            || !wire.mode.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.mode.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ReaderDocument.mode: expected Id token up to 128, got {:?}",
+                wire.mode
+            )));
+        }
+        Ok(Self {
+            library: wire.library,
+            path: wire.path,
+            lineage: wire.lineage,
+            revision: wire.revision,
+            source: wire.source,
+            frontmatter: wire.frontmatter,
+            mode: wire.mode,
+            focus: wire.focus,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReaderFocus {
+    pub reader: Id,
+    pub seq: Count,
+    pub visible: Indexes,
+    pub nearby: Indexes,
+}
+impl<'de> serde::Deserialize<'de> for ReaderFocus {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            reader: Id,
+            seq: Count,
+            visible: Indexes,
+            nearby: Indexes,
+        }
+        let wire: Wire = object(d)?;
+        if wire.reader.len() > 128
+            || !wire.reader.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.reader.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ReaderFocus.reader: expected Id token up to 128, got {:?}",
+                wire.reader
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.seq) {
+            return Err(serde::de::Error::custom(format!(
+                "ReaderFocus.seq: expected 0..=9007199254740991, got {:?}",
+                wire.seq
+            )));
+        }
+        if wire.visible.len() > 1000 {
+            return Err(serde::de::Error::custom(format!(
+                "ReaderFocus.visible: expected length <= 1000, got {:?}",
+                wire.visible.len()
+            )));
+        }
+        for item in &wire.visible {
+            if !(0..=9007199254740991).contains(item) {
+                return Err(serde::de::Error::custom(format!(
+                    "ReaderFocus.visible[]: expected 0..=9007199254740991, got {:?}",
+                    item
+                )));
+            }
+        }
+        if wire.nearby.len() > 1000 {
+            return Err(serde::de::Error::custom(format!(
+                "ReaderFocus.nearby: expected length <= 1000, got {:?}",
+                wire.nearby.len()
+            )));
+        }
+        for item in &wire.nearby {
+            if !(0..=9007199254740991).contains(item) {
+                return Err(serde::de::Error::custom(format!(
+                    "ReaderFocus.nearby[]: expected 0..=9007199254740991, got {:?}",
+                    item
+                )));
+            }
+        }
+        Ok(Self {
+            reader: wire.reader,
+            seq: wire.seq,
+            visible: wire.visible,
+            nearby: wire.nearby,
         })
     }
 }
@@ -927,13 +765,6 @@ pub struct ReaderView {
     pub dataset: Id,
     pub revision: Count,
     pub values: Reader,
-    pub route_hash: Id,
-    pub daily_tokens_used: Count,
-    pub daily_token_budget: Count,
-    pub total_rows: Count,
-    pub total_bytes: Count,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub deleted_rows: Option<Count>,
 }
 impl<'de> serde::Deserialize<'de> for ReaderView {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -943,13 +774,6 @@ impl<'de> serde::Deserialize<'de> for ReaderView {
             dataset: Id,
             revision: Count,
             values: Reader,
-            route_hash: Id,
-            daily_tokens_used: Count,
-            daily_token_budget: Count,
-            total_rows: Count,
-            total_bytes: Count,
-            #[serde(default, deserialize_with = "present")]
-            deleted_rows: Option<Count>,
         }
         let wire: Wire = object(d)?;
         if wire.dataset.len() > 128
@@ -971,62 +795,10 @@ impl<'de> serde::Deserialize<'de> for ReaderView {
                 wire.revision
             )));
         }
-
-        if wire.route_hash.len() > 128
-            || !wire.route_hash.starts_with(|c: char| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
-            })
-            || !wire.route_hash.chars().skip(1).all(|c| {
-                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
-            })
-        {
-            return Err(serde::de::Error::custom(format!(
-                "ReaderView.route_hash: expected Id token up to 128, got {:?}",
-                wire.route_hash
-            )));
-        }
-        if !(0..=9007199254740991).contains(&wire.daily_tokens_used) {
-            return Err(serde::de::Error::custom(format!(
-                "ReaderView.daily_tokens_used: expected 0..=9007199254740991, got {:?}",
-                wire.daily_tokens_used
-            )));
-        }
-        if !(0..=9007199254740991).contains(&wire.daily_token_budget) {
-            return Err(serde::de::Error::custom(format!(
-                "ReaderView.daily_token_budget: expected 0..=9007199254740991, got {:?}",
-                wire.daily_token_budget
-            )));
-        }
-        if !(0..=9007199254740991).contains(&wire.total_rows) {
-            return Err(serde::de::Error::custom(format!(
-                "ReaderView.total_rows: expected 0..=9007199254740991, got {:?}",
-                wire.total_rows
-            )));
-        }
-        if !(0..=9007199254740991).contains(&wire.total_bytes) {
-            return Err(serde::de::Error::custom(format!(
-                "ReaderView.total_bytes: expected 0..=9007199254740991, got {:?}",
-                wire.total_bytes
-            )));
-        }
-        for value in wire.deleted_rows.as_slice() {
-            if !(0..=9007199254740991).contains(value) {
-                return Err(serde::de::Error::custom(format!(
-                    "ReaderView.deleted_rows: expected 0..=9007199254740991, got {:?}",
-                    value
-                )));
-            }
-        }
         Ok(Self {
             dataset: wire.dataset,
             revision: wire.revision,
             values: wire.values,
-            route_hash: wire.route_hash,
-            daily_tokens_used: wire.daily_tokens_used,
-            daily_token_budget: wire.daily_token_budget,
-            total_rows: wire.total_rows,
-            total_bytes: wire.total_bytes,
-            deleted_rows: wire.deleted_rows,
         })
     }
 }
@@ -1660,10 +1432,6 @@ impl<'de> serde::Deserialize<'de> for SkillWrite {
 pub type Slug = String;
 
 pub type Slugs = Vec<Slug>;
-
-pub type Source = String;
-
-pub type SourceBlocks = Vec<BlockInput>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Tiers {

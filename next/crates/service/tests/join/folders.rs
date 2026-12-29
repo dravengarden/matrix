@@ -216,9 +216,10 @@ async fn return_with_all_offers() -> Result<()> {
         }
     }
     cfg["link"] = json!({});
-    cfg["settings_translation"] = json!({
-        "socket":l.root().join("reader.sock"), "model_name":"fixture", "daily_token_budget":100
-    });
+    let token = l.root().join("torres-token");
+    fs::write(&token, "0123456789abcdef".repeat(4))?;
+    fs::set_permissions(&token, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    cfg["settings_translation"] = json!({"address":"http://127.0.0.1:9", "token_file":token});
     cfg["agent_calls"] = json!({"mode":"reviews"});
     cfg["memory_home"] = json!("fixture");
     cfg["push"] = json!({"private_key_file":key,"subject":"mailto:test@example.invalid","origins":["https://push.invalid"]});

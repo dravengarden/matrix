@@ -337,6 +337,38 @@ function page(id: string): Json {
   }
   return { tag: "record", summary: summary(id), items, queue: { prompts: [] } };
 }
+/** The translator behind the service: it answers, or fails in one way. */
+let translator: "works" | "cut" | "budget" | "refused" | "away" | "busy" | "silent" = "works";
+const translated: string[] = [];
+const documentId = "00112233445566778899aabbccddeeff";
+/** The answer of the service, with one unit for each paragraph. */
+function translation(path: string, body: string, reply: ServerResponse, stopped: () => boolean): void {
+  translated.push(`${String(path.split("/")[4] ?? "open")}/${String(path.split("/")[5] ?? "")}`);
+  const failure = { refused: 409, away: 503, busy: 429 }[translator as "away"];
+  if (translator === "silent") return;
+  if (failure !== undefined) return void reply.writeHead(failure).end();
+  const events = path.endsWith("/events");
+  if (path !== "/v1/translation/documents" && !events) return void reply.writeHead(204).end();
+  const degraded = translator === "budget" ? "budget" : null;
+  if (!events) {
+    const asked: unknown = JSON.parse(body);
+    assert(record(asked));
+    const source = String(asked["source"]);
+    const units = [...source.matchAll(/^(?:#+ )?([^#\s<].*)$/gm)].map((found, index) => {
+      const from = found.index + found[0].length - String(found[1]).length;
+      return { index, kind: from > found.index ? "heading" : "prose", from, to: found.index + found[0].length, linePrefix: "", key: "k" + String(index) };
+    });
+    return void reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: documentId, units, states: [], degraded }));
+  }
+  reply.writeHead(200, { "content-type": "text/event-stream" });
+  const say = (name: string, data: Json): unknown => reply.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
+  say("ready", { revision: 1, degraded });
+  if (translator === "budget") return;
+  if (translator === "cut" && !stopped()) return void setTimeout(() => reply.end(), 100); // The service ends it, whatever broke behind it.
+  for (const index of [0, 1])
+    say("unit", { type: "unit", revision: 2 + index, unit: { index, generation: 0, status: "verified", translation: "译文" + String(index) } });
+}
+
 let forkList: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 const forkRead = new Set<string>();
 async function command(asked: Json): Promise<readonly [number, Json]> {
@@ -761,6 +793,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("translation") ? { settings_translation: true } : {}),
       ...(offers.has("manageExtensions") ? { settings_extension_management: true } : {}),
       ...(offers.has("experiments") ? { settings_experiments: true } : {}),
       ...(offers.has("evaluate") ? { settings_evals: true } : {}),
@@ -1013,6 +1046,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     ];
     return json({ entries, truncated: false, hidden: 1, base: true, revision: "v-1" });
   }
+  if (offers.has("translation") && path === "/v1/settings/translation")
+    return json({ dataset: "a".repeat(64), revision: 1, values: { enabled: true, default_mode: "en" } });
+  if (offers.has("translation") && path.startsWith("/v1/translation/documents"))
+    return translation(path, body, reply, () => translated.filter((one) => one.endsWith("/events")).length > 1);
   if (path === "/v1/tree" || path === "/v1/file") {
     const name = String(asked["path"]);
     looks.push([path, name]);
@@ -4536,6 +4573,79 @@ const cases: Readonly<
     await fresh(page, phone, "@silent");
     await until("silent search", () => searches.length > count);
     await said(page, phone, "@silent", 3000);
+  },
+  // A file read in two languages. Whatever the translator does, the original
+  // stays, and only a quiet line says that something is missing.
+  async bilingual(context, url, phone) {
+    translator = "works";
+    translated.length = 0;
+    if (phone) {
+      // The phone opens a second language only from a document card, which this
+      // service never sends. Its reader's requests still have to pass here.
+      const page = await openWorkSession(context, url, ["tree", "translation", "message_pins"]);
+      const seen = await page.evaluate(async () => {
+        const base = "/api/doc-translation/documents";
+        const focus = { reader: "r", seq: 1, visible: [0], nearby: [] };
+        const status = await (await fetch("/api/doc-translation/translator")).json();
+        const opened = await fetch(base, { method: "POST", body: JSON.stringify({ library: "session:n-second", path: "n-a.md",
+          lineage: "reader", revision: 1, source: "# One\n\nTwo", frontmatter: false, mode: "lazy", focus }) });
+        const { id, units } = await opened.json() as { id: string; units: unknown[] };
+        const stop = new AbortController();
+        const stream = await fetch(`${base}/${id}/events?reader=r`, { signal: stop.signal });
+        const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
+        let text = "";
+        while (!text.includes("译文1")) text += (await reader.read()).value ?? "";
+        stop.abort();
+        const left = await fetch(`${base}/${id}?reader=r`, { method: "DELETE" });
+        return [status.connected, units.length, left.status];
+      });
+      assert.deepEqual(seen, [true, 2, 204]);
+      await page.goto(url + "#pinned-docs/n-pin-example");
+      await page.reload();
+      await page.locator('[data-mobile-pinned-doc="n-pin-example"]').getByText("Pinned evidence", { exact: true }).first().waitFor();
+      assert.equal(translated.filter((one) => one === "open/").length, 1, "a pinned document asks for none by itself");
+      return;
+    }
+    const page = await openWorkSession(context, url, ["tree", "translation"]);
+    const loud: string[] = [];
+    // A test host without a sound device says so in WebKit.
+    page.on("pageerror", (error) => { if (!String(error).includes("audio device")) loud.push(String(error)); });
+    await page.getByRole("button", { name: /^New work tab/ }).filter({ visible: true }).first().click();
+    await page.getByText("Artifacts", { exact: true }).filter({ visible: true }).first().click();
+    await page.getByText("README.md", { exact: true }).filter({ visible: true }).last().click();
+    for (const how of ["works", "cut", "budget", "refused", "away", "busy", "silent"] as const) {
+      translator = how;
+      // The page comes back with the same file, in English.
+      if (how !== "works") await page.reload();
+      translated.length = 0;
+      const original = page.getByRole("heading", { name: "Read this" }).filter({ visible: true }).first();
+      await original.waitFor();
+      loud.length = 0; // A reload cuts what the last page still asked.
+      assert.equal(translated.length, 0, "nothing is asked before a person wants it");
+      await page.getByRole("group", { name: "Reading language" }).getByRole("button", { name: "English and Chinese" }).click();
+      const said = { works: undefined, cut: undefined, budget: "Daily document translation token budget reached", refused: "refused this document",
+        away: "is offline; reconnecting", busy: "is offline; reconnecting", silent: undefined }[how];
+      if (how === "works" || how === "cut") {
+        await page.getByText("译文0").filter({ visible: true }).first().waitFor();
+        await page.getByText("译文1").filter({ visible: true }).first().waitFor();
+      } else if (said !== undefined) await page.getByText(said).filter({ visible: true }).first().waitFor();
+      else await pause(1500);
+      assert(await original.isVisible(), how);
+      assert(await page.getByRole("link", { name: "the code" }).filter({ visible: true }).first().isVisible(), how);
+      assert.equal(await page.locator("[role=alert], [role=alertdialog], .MuiAlert-root").filter({ visible: true }).count(), 0, how);
+      if (how === "refused") {
+        const before = translated.length;
+        await pause(1500);
+        assert.equal(translated.length, before, "a refusal is not repeated");
+      }
+      assert(await page.getByText("LIVE", { exact: true }).filter({ visible: true }).first().isVisible(), "the session goes on");
+      if (results !== undefined) await page.screenshot({ path: join(results, `bilingual-${how}.png`) });
+      await page.getByRole("group", { name: "Reading language" }).getByRole("button", { name: "English", exact: true }).click();
+      await page.getByText("译文0").waitFor({ state: "hidden" });
+      await pause(300);
+      assert.deepEqual(loud, [], how);
+    }
+    assert(!requests.some((path) => /torres|targum/i.test(path)));
   },
   // Files beside the conversation. Nothing in a file runs in the page.
   async checkout(context, url, phone) {

@@ -348,6 +348,7 @@ fn choices(
     cfg: &Config,
     db: Journal,
     routes: &std::collections::BTreeMap<String, Route>,
+    translation: bool,
 ) -> axum::Router {
     use axum::{Extension, Json, http::StatusCode, routing::get};
     use serde_json::json;
@@ -429,7 +430,7 @@ fn choices(
             list["session_memory"] = json!(true);
         }
     }
-    if cfg.settings_translation.is_some() {
+    if translation {
         list["settings_translation"] = json!(true);
     }
     if super::skills::enabled(cfg) {
@@ -995,13 +996,14 @@ pub(super) fn connect(
     if let Some(policy) = cfg.agent_calls {
         super::calls::install(cfg, policy, &machines, &service)?;
     }
-    let mut controls = choices(pins, cfg, db.clone(), &routes);
+    let translation = super::translation::routes(cfg, db.clone(), stop.clone())?;
+    let mut controls = choices(pins, cfg, db.clone(), &routes, translation.is_some());
     controls = controls.merge(dashboard::fleet::routes(cfg, &routes, machines.clone()));
     controls = controls.merge(agents::profiles(cfg, &routes, db.clone())?);
     controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
     controls = controls.merge(super::skills::routes(cfg, db.clone()));
-    if let Some(settings) = &cfg.settings_translation {
-        controls = controls.merge(super::translation::routes(settings.clone(), db.clone())?);
+    if let Some(translation) = translation {
+        controls = controls.merge(translation);
     }
     controls = controls.merge(dashboard::routes(
         cfg,

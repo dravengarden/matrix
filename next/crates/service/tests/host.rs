@@ -117,6 +117,30 @@ async fn fail_closed_start() -> Result<()> {
         fs::write(&config, bad.to_string())?;
         assert!(Config::read(&config).is_err(), "{field}");
     }
+    // A fault in this one costs translation only, but the operator's check names it.
+    assert!(Config::check(&config).is_err());
+    fs::write(&config, good.to_string())?;
+    Config::check(&config)?;
+    for translation in [
+        json!({"token_file":"/run/token"}),
+        json!({"address":"http://127.0.0.1:9","token_file":"token"}),
+        json!({"address":7,"token_file":"/run/token"}),
+        json!({"address":"http://127.0.0.1:9","token_file":"/run/token","more":1}),
+        json!("on"),
+    ] {
+        let mut bad = good.clone();
+        bad["settings_translation"] = translation;
+        fs::write(&config, bad.to_string())?;
+        Config::read(&config)?;
+        let checked = tokio::process::Command::new(BIN)
+            .arg("--check-config")
+            .arg(&config)
+            .output()
+            .await?;
+        assert!(!checked.status.success());
+        let why = String::from_utf8(checked.stderr)?;
+        assert!(why.contains("translat"), "{why}");
+    }
     let mut bad = good.clone();
     bad["plugins"][0]["digest"] = json!("0".repeat(64));
     fs::write(&config, bad.to_string())?;
