@@ -98,7 +98,7 @@ test("the page shows the stored title, and a child its own one for renaming", as
   await line.connect((message) => sent.push(message));
   expect(await line.manage(SESSION, { kind: "rename", title: "New" })).toEqual({ state: "done" });
   expect(sent.findLast((m) => m["type"] === "session_updated")?.["session"]).toMatchObject({
-    title: "Task open · New",
+    title: "New",
     next_title: "New",
   });
 });

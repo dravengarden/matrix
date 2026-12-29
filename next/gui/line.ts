@@ -20,7 +20,7 @@ import { explain } from "./explain.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
-import { agentId, inventory, places, type Told } from "./placements.ts";
+import { agentId, homes, inventory, places, type Told } from "./placements.ts";
 import { editFields, QueueLeases } from "./queueLease.ts";
 import { pageEdit, queueFrame } from "./pageQueue.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
@@ -261,6 +261,7 @@ export class Matrix {
   refreshMachines: (() => void) | undefined;
   readonly #locations = new Map<string, Json>();
   #places: ReadonlyMap<string, string> = new Map();
+  #homes: ReadonlyMap<string, string> = new Map();
   #version = Date.now();
   #send: Send | undefined;
   readonly settleMs: number;
@@ -396,22 +397,19 @@ export class Matrix {
     const commands = this.#commands.show(summary, this.#opened.has(summary.session));
     const call = this.#children.observe(summary) ? summary.call : undefined;
     const needsPerson = call?.state === "unclear" || call?.state === "needs_person";
-    let title: string = summary.title.length > 0 ? summary.title : summary.session;
+    const title: string = summary.title.length > 0 ? summary.title : summary.session;
     let named: string | undefined;
     const reasons = new Set(
       this.#sessions.get(summary.session)?.record?.items.flatMap(waitingReason),
     );
     if (call !== undefined) {
-      const state = call.state === "needs_person" ? "needs a person" : call.state;
       named = title;
-      title = (call.purpose === "review" ? "Review" : "Task") + " " + state + " · " + title;
       if (needsPerson)
         reasons.add(
           call.state === "unclear"
             ? "Call outcome unclear. A person must look."
             : "Call needs a person.",
         );
-      if (call.notice === "owed") reasons.add("Call notice pending.");
       if (call.notice === "dropped") reasons.add("Call notice was not sent.");
     }
     for (const item of this.#sessions.get(summary.session)?.record?.items ?? [])
@@ -452,7 +450,7 @@ export class Matrix {
       ...(summary.login_scope === undefined ? {} : {
         provider_account_id: "bound-" + summary.login_scope, owner_user_id: this.loginOwner(),
       }),
-      machine_id: this.#places.get(summary.project ?? "") ?? "local",
+      machine_id: this.#machine(summary) ?? "local",
       cwd: summary.worktree ?? summary.project ?? "",
       workspace_name: summary.project ?? summary.provider,
       ...(summary.project === undefined ? {} : { workspace_id: summary.project }),
@@ -625,6 +623,7 @@ export class Matrix {
     this.#updates=typeof offered === "object" && offered !== null && "session_provider_update" in offered && offered.session_provider_update===true;
     this.#automatic=this.#updates && record(offered) && offered["automatic_updates"]===true;
     this.#places = places(offered);
+    this.#homes = homes(offered);
     this.#deletes = record(offered) && (offered["delete_permanently"] === true || offered["empty_trash"] === true);
     this.#trash.deletes = this.#deletes;
     this.#trash.empty = record(offered) && offered["empty_trash"] === true;
@@ -698,6 +697,7 @@ export class Matrix {
   offer(offers: unknown): void {
     this.#machineOffer = record(offers) && offers["settings_machines"] === true ? offers : undefined;
     this.#places = places(offers);
+    this.#homes = homes(offers);
     this.#revision += 1;
     // Project and extension reads carry no capacity. Only a new Machine
     // snapshot, a withdrawn offer or a new connection replaces this one.
@@ -774,6 +774,13 @@ export class Matrix {
   }
   reviewSessions(): readonly T_Summary[] {
     return this.#actions.rows;
+  }
+  /** The Machine of its project, or of its account when it has none. */
+  #machine({ project, login_scope, fork_account }: T_Summary): string | undefined {
+    return this.#places.get(project ?? "") ?? this.#homes.get(login_scope ?? fork_account ?? "");
+  }
+  providers(): string[] {
+    return this.#actions.rows.map((row) => row.provider);
   }
   told(): Told[] {
     return this.#actions.told();
@@ -1172,7 +1179,7 @@ export class Matrix {
 
   calls(asked: { readonly session: string; readonly call?: string }): Promise<Response> {
     return answerCalls(asked, this.#actions.rows, (child) =>
-      this.#serial(child, () => this.#history(child)), this.#service,
+      this.#serial(child, () => this.#history(child)), this.#service, (row) => this.#machine(row),
     );
   }
 

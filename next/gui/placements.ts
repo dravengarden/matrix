@@ -172,6 +172,18 @@ export function agents(raw: unknown): Json[] {
 export const places = (raw: unknown): ReadonlyMap<string, string> =>
   new Map(offer(raw).projects.map((p) => [p.name, p.machine]));
 
+/** On which Machine an account is. A session without a project runs there. */
+export const homes = (raw: unknown): ReadonlyMap<string, string> =>
+  new Map(
+    record(raw) && array(raw["accounts"])
+      ? raw["accounts"].flatMap((a) =>
+          record(a) && typeof a["scope"] === "string" && id(a["machine"])
+            ? [[a["scope"], a["machine"]] as const]
+            : [],
+        )
+      : [],
+  );
+
 /** The project names double as paths: the service tells no path of a Machine. */
 export function machines(raw: unknown): Json[] {
   const { accounts, projects } = offer(raw);
