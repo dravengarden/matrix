@@ -2487,7 +2487,12 @@ const cases: Readonly<
     assert.equal(await page.evaluate(() => getSelection()?.toString()), "TEST-ONLY");
     await unkept(page, "TEST-ONLY");
     // Cancelling takes the address and the code away at once.
-    await page.getByRole("button", { name: "Cancel sign-in" }).click();
+    // The page greys Cancel during its own check, so one press can miss.
+    await until("cancelled", async () => {
+      if (signIn.state !== "cancelled")
+        await page.getByRole("button", { name: "Cancel sign-in" }).click({ timeout: 1000 }).catch(() => undefined);
+      return signIn.state === "cancelled";
+    });
     await panel.waitFor({ state: "detached" });
     assert.equal(await page.getByText("TEST-ONLY").count(), 0);
   },
