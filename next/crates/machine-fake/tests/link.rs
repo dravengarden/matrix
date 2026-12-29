@@ -1061,7 +1061,9 @@ fn machine_observations_do_not_interrupt_inventory_or_a_turn() {
         peer.deliver(&link, c, &inventory(vec![worker(0)]), 3)
             .unwrap();
         peer.deliver(&link, c, &text, 4).unwrap();
-        assert_eq!(store.kept(), [text.clone(), text]);
+        // A load reading is not kept, see `a_load_reading_never_becomes_a_record`.
+        let kept = if kind == "host_resources" { 0 } else { 2 };
+        assert_eq!(store.kept(), vec![text; kept]);
         let a = commit(&store, "a", Action::Prompt("hi".into()));
         unknown(run(link.write(&a, "hi")));
         assert_eq!(peer.commands().len(), 1);
