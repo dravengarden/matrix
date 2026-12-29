@@ -77,7 +77,7 @@ test("two different calls never read the same", () => {
     [{ text: "ab" }, { text: "a\u202eb" }],
     [{ text: "a" }, { text: "a  " }],
     [{ text: "a\nb" }, { text: "a\r\nb" }],
-    // Only a secret differs.
+    // Only a value that looks like a secret differs.
     [{ api_key: "One_1" }, { api_key: "Two_2" }],
     [{ text: "--password DEMO_ONE" }, { text: "--password DEMO_TWO" }],
     [{ operation: "a" }, { "operation ": "a" }],
@@ -149,35 +149,30 @@ test("a risk the request declares stays", () => {
   expect(describe({ ...request, _meta: { risk: "write" } })).toMatchObject({ risk: "write" });
 });
 
-test("a secret is replaced by a mark that says so", () => {
-  const { subject } = card(lazy("matrix_execute", start({
-    api_key: "Plain-value-1",
-    nested: { password: ["Plain-value-2"], ok: "seen" },
-    text: "curl -H 'Authorization: Bearer Abcdefghijkl-3' https://me:Pw-4@host/ TOKEN=Tail-5 --password DEMO_ONLY sk-abcdefghijklmnopqrstuv1",
-    ["ghp_" + "K3y".repeat(8)]: 1,
-  })));
-  for (const secret of ["Plain-value", "Abcdefghijkl", "Pw-4", "Tail-5", "DEMO_ONLY", "sk-abc", "K3y"])
-    expect(subject).not.toContain(secret);
-  expect(subject).toMatch(/api_key: "⟦secret \d+, 13 characters hidden⟧"/u);
-  expect(subject).toMatch(/--password ⟦secret \d+, 9 characters/u);
-  expect(subject).toContain("https://me:⟦secret");
-  expect(subject).toContain("seen");
+test("nothing is hidden, also no secret", () => {
+  for (const word of ["PREVIEW", "ARCHIVE"]) {
+    const text = `Use token=${word} to select the action, then Show --token -R --password DEMO_ONLY`;
+    const { subject } = card(lazy("matrix_execute", start({ text, api_key: "Plain-value-1", list: [{ password: "Plain-value-2" }] })));
+    expect(subject).toContain(`  text: "${text}"`);
+    expect(subject).toContain('  api_key: "Plain-value-1"\n  list: [{"password":"Plain-value-2"}]');
+  }
 });
 
-test("what a command does is never masked", () => {
-  for (const command of [
-    "TOKEN=$(rm -rf /srv) ls", "TOKEN=`reboot` ls", "password=/etc/shadow", "token=evil.sh", "secret=x|sh",
-    "--token delete", "--password-file /etc/shadow", "max_tokens: 4096", "authorization: none", "token: rm -rf /",
-    "PASSWORD='a; rm -rf /'", "-----BEGIN PRIVATE KEY-----\nrm -rf /srv\nreboot", "https://user:$(reboot)@host/",
-    "cookie=production deploy", "secret=\nreboot",
-  ]) {
-    const { subject } = card(lazy("matrix_execute", start({ text: "run\n" + command, token: command })));
-    expect(subject).not.toContain("hidden⟧");
-    for (const line of command.split("\n")) expect(String(subject)).toContain(line);
+test("a command beside a call does not take the place of its card", () => {
+  for (const key of ["command", "cmd"]) {
+    const input = { ServerName: "docs", ToolName: "write", Arguments: { text: "A" }, [key]: "ls" };
+    const told = describe({ title: "MCP Tool write", rawInput: input });
+    // The desktop card prefers rawInput.command to the title.
+    expect(told).toMatchObject({ title: `docs · write\narguments:\n  text: "A"\nalso in the request:\n  ${key}: "ls"` });
+    expect(record(told) && record(told["rawInput"]) && key in told["rawInput"]).toBe(false);
   }
-  // Around a masked value everything stays.
-  expect(card(lazy("matrix_execute", start({ text: "TOKEN=Abc_1; rm -rf /srv" }))).subject)
-    .toMatch(/TOKEN=⟦secret \d+, 5 characters hidden⟧; rm -rf \/srv/u);
+});
+
+test("deep arguments are shown too", () => {
+  const deep = (last: string) => JSON.parse('{"a":'.repeat(200) + JSON.stringify(last) + "}".repeat(200));
+  const subjects = ["A", "B\u200b"].map((last) => String(card(lazy("write", { deep: deep(last) }, "docs")).subject));
+  expect(subjects[0]).toContain('"A"');
+  expect(subjects[1]).toContain('"B⟦U+200B⟧"');
 });
 
 test("a very long text is shown whole and does not hold up the page", () => {

@@ -1,10 +1,10 @@
 // What a tool call is about, in full. Two providers put a tool of an MCP
 // server on a card without its arguments: the request names only the tool, or
-// only "Run MCP tool?". Nothing here is shortened, and two different calls
-// never read the same: every line says whose text it is, and what a person
-// could not see or tell apart is written as a mark in ⟦ ⟧. Such a bracket in
-// the text itself is written as a mark too, so no text can imitate one.
-import { array, record } from "../crates/service/contract.generated.ts";
+// only "Run MCP tool?". Nothing here is shortened or hidden, also no secret: a
+// person sees what they allow. Every line says whose text it is, and a sign
+// that cannot be seen is written as a mark in ⟦ ⟧. Such a bracket in the text
+// itself is written as a mark too, so no text can imitate one.
+import { record } from "../crates/service/contract.generated.ts";
 
 type Call = {
   server: string;
@@ -53,70 +53,18 @@ function parsed(args: unknown): unknown {
   }
 }
 
-// ---- Secrets ----
-// Only a value that can be nothing but data is masked: one word without a
-// path, a variable or a shell sign, and not a plain word or number that could
-// be an order. Anything else stays readable, even beside the name of a secret.
-const WORD = "[A-Za-z0-9_+=~-]";
-const END = String.raw`(?![\w+=~./$@%\x60(\\:-])`;
-const NAMES = "password|passwd|passphrase|secret|token|credentials?|cookie|api[_-]?key|access[_-]?key|private[_-]?key|authorization";
-const DATA = new RegExp(`^${WORD}+$`, "u");
-const NAMED = new RegExp(`(?:${NAMES})$`, "iu");
-const opaque = (value: string) =>
-  !/^(?:[a-z-]+|\d+|[A-Z][a-z]+|TRUE|FALSE|NULL|NONE)$/u.test(value);
-
-// Each pattern is what stands before the secret, then the secret. None starts
-// with an open repeat and none looks far: a long text is read once, not once
-// per letter.
-const SECRETS: readonly RegExp[] = [
-  /()(\b(?:sk|pk|rk)-[\w-]{16,}|\bgh[a-z]_\w{16,}|\bgithub_pat_\w{16,}|\bglpat-[\w-]{16,}|\bxox[a-z]-[\w-]{10,}|\bAIza[\w-]{20,}|\bya29\.[\w.-]{10,}|\bAKIA[A-Z0-9]{12,}|(?<![\w-])eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*)/gu,
-  new RegExp(String.raw`(\b(?:Bearer|Basic)[ \t]{1,4})(${WORD}{8,512})${END}`, "giu"),
-  new RegExp(String.raw`((?:${NAMES})["']?[ \t]{0,4}[:=][ \t]{0,4}["']?)(${WORD}{1,512})${END}`, "giu"),
-  new RegExp(String.raw`(--(?:[a-z]{1,16}-){0,3}(?:${NAMES})[ \t]{1,4}["']?)(${WORD}{1,512})${END}`, "giu"),
-  new RegExp(String.raw`(:\/\/[^\s/:@]{0,256}:)(${WORD}{1,256})(?=@)`, "gu"),
-  /(-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----)((?:(?:\s|\\n){1,4}[A-Za-z0-9+/=]{48,})+(?:(?:\s|\\n){1,4}[A-Za-z0-9+/=]{1,64}(?=(?:\s|\\n){1,4}-----END ))?)/gu,
-];
-
-// The same number is the same value, so two calls that differ only in a
-// secret still read differently. It says nothing about the value.
-const numbers = new Map<string, number>();
-function masked(secret: string): string {
-  const number = numbers.get(secret) ?? numbers.size + 1;
-  numbers.set(secret, number);
-  return `⟦secret ${String(number)}, ${String(secret.length)} characters hidden⟧`;
-}
-
 // Signs that have no look of their own, or the look of a plain space.
 const UNSEEN = /[⟦⟧]|[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}| +/gu;
-const unseen = (text: string, last: boolean) => text.replace(UNSEEN, (sign: string, at: number) => {
+const readable = (text: string) => text.replace(UNSEEN, (sign: string, at: number) => {
   if (sign === "\n") return sign;
   if (sign.startsWith(" ")) {
     const after = at + sign.length;
-    const ends = after === text.length ? last : text[after] === "\n";
+    const ends = after === text.length || text[after] === "\n";
     return ends ? `⟦${String(sign.length)} ${sign.length === 1 ? "space" : "spaces"}⟧` : sign;
   }
   return sign === "\t" ? "⟦tab⟧"
     : `⟦U+${(sign.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}⟧`;
 });
-
-function readable(text: string, name = ""): string {
-  if (NAMED.test(name) && DATA.test(text) && opaque(text)) return masked(text);
-  const found: (readonly [number, number])[] = [];
-  for (const pattern of SECRETS)
-    for (const match of text.matchAll(pattern)) {
-      const secret = match[2] ?? "";
-      const start = match.index + (match[1] ?? "").length;
-      if (opaque(secret)) found.push([start, start + secret.length]);
-    }
-  let done = 0;
-  let out = "";
-  for (const [start, end] of found.toSorted((a, b) => a[0] - b[0] || b[1] - a[1])) {
-    if (start < done) continue;
-    out += unseen(text.slice(done, start), false) + masked(text.slice(start, end));
-    done = end;
-  }
-  return out + unseen(text.slice(done), true);
-}
 
 // ---- Lines ----
 const WIDTH = 100;
@@ -132,23 +80,13 @@ function folded(line: string, first: string, next: string): string[] {
 
 const keyed = (key: string) => (NAME.test(key) ? readable(key) : readable(JSON.stringify(key)));
 
-function inner(value: unknown, name: string, depth: number): unknown {
-  if (typeof value === "string") return readable(value, name);
-  if (depth > 32) throw new RangeError("too deep");
-  if (array(value)) return value.map((item) => inner(item, name, depth + 1));
-  if (record(value))
-    return Object.fromEntries(Object.entries(value).map(([key, item]) =>
-      [readable(key), inner(item, key, depth + 1)]));
-  return value;
-}
-
 function field(key: string, value: unknown, indent: string): string[] {
   const name = indent + keyed(key);
   if (typeof value !== "string") {
-    const text = value === undefined ? "none" : JSON.stringify(inner(value, key, 0));
+    const text = value === undefined ? "none" : readable(JSON.stringify(value));
     return folded(text, `${name}: `, `${indent}┆ `);
   }
-  const text = readable(value, key);
+  const text = readable(value);
   if (!text.includes("\n") && text.length <= WIDTH) return [`${name}: "${text}"`];
   const lines = text.split("\n");
   return [
@@ -215,9 +153,13 @@ export function describe(tool: unknown, known?: unknown): unknown {
   try {
     title = call === undefined ? group("MCP call", input).join("\n") : text(call);
   } catch {
-    title = `MCP call\n⟦It is too deep to be shown. ${String(JSON.stringify(input).length)} characters.⟧`;
+    title = "MCP call\n⟦Its arguments are nested too deeply to be shown. Deny it.⟧";
   }
-  return { ...tool, title, risk: declared ?? (call !== undefined && reads(call) ? "read" : "write") };
+  // The page shows a command beside the call instead of the title. The title
+  // names it already, with everything else.
+  const { command, cmd, ...others } = input;
+  const alone = missing || (command === undefined && cmd === undefined) ? {} : { rawInput: others };
+  return { ...tool, ...alone, title, risk: declared ?? (call !== undefined && reads(call) ? "read" : "write") };
 }
 
 /** Whether an update announces a call that `describe` can explain. */
