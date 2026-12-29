@@ -519,3 +519,16 @@ test("Reload only requests End for the current issue revision, including a lost 
     }
   }
 });
+
+test("missing worker and an End in progress cannot become another Reload or Resume", async () => {
+  for (const state of ["unknown","ending"]) {
+    const attempt = "a".repeat(64);
+    const {it,asked}=service([stored],()=>({...summary,
+      issue:{state:"held",input_id:"worker:missing:"+attempt,reason:"Operator check."},
+      worker:{state,attempt_id:attempt},start:{tag:"refused",reason:"Missing."}}));
+    const line=new Matrix(it);
+    await line.connect(()=>undefined,{session_reload:true});
+    expect((await line.reload(SESSION,"POST",false)).status).toBe(409);
+    expect(asked).toHaveLength(0);
+  }
+});

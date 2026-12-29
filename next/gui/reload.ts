@@ -55,7 +55,7 @@ export async function endDelivery(
 ): Promise<Response> {
   const { summary } = await history();
   const worker = summary.worker;
-  const end = /^worker:end:([0-9a-f]{64}):(0|[1-9][0-9]*)$/.exec(issue);
+  const end = /^worker:end:([^:]+):(0|[1-9][0-9]*)$/.exec(issue);
   const attempt = worker?.attempt_id;
   if (summary.session !== session || deliveryAttempt(summary) !== issue ||
       summary.holds?.length || summary.trashed_ms !== undefined || !worker || !attempt ||

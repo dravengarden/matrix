@@ -1446,6 +1446,9 @@ export class Matrix {
       const attempt = deliveryAttempt(row);
       if (attempt) return endDelivery(this.#service, session, attempt, () => this.#history(session))
         .catch(() => new Response("Cannot confirm worker state.", { status: 503 }));
+      if (row.issue?.input_id?.startsWith("worker:missing:") || row.worker?.state === "ending" ||
+          row.worker?.state === "unknown")
+        return new Response("Worker exit is unconfirmed. Check the conversation.", { status: 409 });
       if (row.start.tag === "refused" || row.again === "offered") {
         const result = await this.manage(session, { kind: "resume" });
         return result.state === "done" ? new Response(null, { status: 202 })
