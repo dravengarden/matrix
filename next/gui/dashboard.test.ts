@@ -281,3 +281,33 @@ test("catalog and project refreshes preserve the last capacity report until the 
   matrix.offer(raw);
   expect(latest).toMatchObject([{ active_sessions: 0 }]);
 });
+
+test("account totals distinguish an absent cache counter from a measured zero", async () => {
+  const full = { turns: 2, measured: 2, hits_known: 2, input: 20, output: 8, covered_input: 20, cached: 6 };
+  const partial = { ...full, turns: 4, hits_known: 0, covered_input: 0, cached: 0 };
+  const observed = { at: 4000000000, today: full, day: full, week: partial, month: partial };
+  const call = async (path: string, init: RequestInit) => {
+    if (path === "/v1/settings/providers") return Response.json({ providers: [row] });
+    expect(path).toBe("/v1/settings/usage");
+    expect(new Headers(init.headers).get("matrix-reads")).toBe("observed:personal");
+    return Response.json({ usage: [{ label: "personal", observed }] });
+  };
+  const read = async (path: string, method = "GET") => {
+    const req = new Request("https://example.test" + path, { method });
+    return dashboard(req, new URL(req.url).pathname, raw, dataset, call);
+  };
+  const account = api + "/bound-personal/";
+  const identity = await (await read(account + "identity-usage"))?.json();
+  expect(identity.all.today).toEqual({ turns: 2, input: 20, output: 8, cache_share_pct: 30 });
+  expect(identity.all.days_7).toEqual({ turns: 4 });
+  expect(await (await read(account + "cache-metrics?window=24h"))?.json()).toMatchObject({
+    totals: { cached_input_share: 0.3, uncached_input_tokens: 14 },
+  });
+  expect(await (await read(account + "cache-metrics?window=7d"))?.json()).toMatchObject({
+    totals: { cached_input_share: null, cached_read_tokens: null },
+  });
+  expect(await (await read("/api/supply/overview"))?.json()).toMatchObject({
+    accounts: [{ account_id: "bound-personal", ready: false }], offerings: [],
+  });
+  expect((await read("/api/usage?wait=false", "POST"))?.status).toBe(409);
+});
