@@ -526,6 +526,38 @@ impl<L: Ledger> Link<L> {
         conn: Connection,
         command: machine_wire::MachineCommand,
     ) -> Result<(), Error> {
+        if matches!(
+            command,
+            machine_wire::MachineCommand::CollectNativeUsage { .. }
+        ) {
+            return Err(Error::Protocol);
+        }
+        self.login_when(conn, command, |send| send())
+    }
+
+    /// The question for the limits of a Google account. `gate` is the last
+    /// look: it runs when everything else is right, and only its call of
+    /// `send` puts the command on the line.
+    pub fn read_limits(
+        &self,
+        conn: Connection,
+        request_id: String,
+        profile: Box<machine_wire::NativeProfileReceipt>,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<(), Error>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let command = machine_wire::MachineCommand::CollectNativeUsage {
+            request_id,
+            profile,
+        };
+        self.login_when(conn, command, gate)
+    }
+
+    fn login_when(
+        &self,
+        conn: Connection,
+        command: machine_wire::MachineCommand,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<(), Error>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         use machine_wire::MachineCommand::*;
         let allowed = match &command {
             NativeLogout { logout, .. } => {
@@ -619,7 +651,11 @@ impl<L: Ledger> Link<L> {
             if i.phase != Phase::Online || i.pending.is_some() {
                 return Err(Error::Busy);
             }
-            i.send(machine_wire::MachineFrame::Command { command })
+            let mut command = Some(command);
+            gate(&mut || {
+                let command = command.take().ok_or(Error::Conflict)?;
+                i.send(machine_wire::MachineFrame::Command { command })
+            })
         })
     }
 }

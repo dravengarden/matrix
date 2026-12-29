@@ -378,6 +378,7 @@ test("Google limits show as named windows and are read only when a person asks",
   for (const [status, body, text] of [
     [502, "throttled", "Google asked to slow down."],
     [502, "authentication_required", "Google asks for a new sign-in."],
+    [502, "on_hold", "The account went on hold. Google was not asked."],
     [502, "<private text>", "No new reading confirmed."],
     [502, "toString", "No new reading confirmed."],
     [429, "", "Refresh is limited to once per minute."],

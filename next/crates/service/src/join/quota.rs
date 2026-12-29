@@ -120,6 +120,22 @@ pub(crate) fn reserve_limits(db: &ledger::Journal, scope: &str, at: u64) -> Resu
     db.write_with(|tx| reserve(tx, scope, at))
 }
 
+/// The minute counts from the question to Google, which leaves after the one
+/// for the profile. Without the reservation of this press nothing leaves.
+pub(crate) fn dispatch_limits(
+    db: &ledger::Journal,
+    scope: &str,
+    reserved: u64,
+    at: u64,
+) -> Result<bool> {
+    db.write_with(|tx| {
+        Ok(tx.execute(
+            "UPDATE settings_quota SET attempted=max(attempted,?) WHERE scope=? AND attempted=?",
+            (at, scope, reserved),
+        )? == 1)
+    })
+}
+
 pub(crate) fn record_limits(
     db: &ledger::Journal,
     scope: &str,

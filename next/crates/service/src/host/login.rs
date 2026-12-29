@@ -425,7 +425,7 @@ impl Login {
         {
             return self.confirm_logout(request_id, observation);
         }
-        if !event.private_reply() || self.limits_event(event, send) {
+        if !event.private_reply() || self.limits_event(route, event, send) {
             return Ok(());
         }
         let mut live = self.live.lock().unwrap();

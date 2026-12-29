@@ -374,7 +374,7 @@ async fn refresh_limits(
         let at = now();
         let db = route.service.journal();
         machines
-            .read_limits(&route, &|| {
+            .read_limits(&route, at, &|at| {
                 crate::join::quota::reserve_limits(db, &route.scope, at)
             })
             .map(|r| r.map(|r| (r, row.generation)))

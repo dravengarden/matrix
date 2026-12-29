@@ -50,6 +50,7 @@ const reasons: Record<string, string> = {
   throttled: "Google asked to slow down.",
   location_unsupported: "Google does not report limits for this location.",
   busy: "The account is busy on its Machine.",
+  on_hold: "The account went on hold. Google was not asked.",
 };
 async function limitsRefusal(result: Response | undefined): Promise<string> {
   if (result?.status === 409) return "Account on hold or Machine unavailable.";

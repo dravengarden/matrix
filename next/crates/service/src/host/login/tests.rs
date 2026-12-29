@@ -603,17 +603,19 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
         frames.borrow_mut().push(serde_json::to_value(f).unwrap());
         true
     };
-    let yes = || Ok(true);
-    assert!(
-        login
-            .read_limits(&yes, &|_| panic!("not signed in"))
-            .is_err()
-    );
+    // Every press is later than the minute of the one before.
+    let clock = std::cell::Cell::new(now());
+    let press = |send: &SendFrame| {
+        clock.set(clock.get() + 100_000);
+        let reserve = |at| crate::join::quota::reserve_limits(&db, "scope", at);
+        login.read_limits(clock.get(), &reserve, send)
+    };
+    assert!(press(&|_| panic!("not signed in")).is_err());
     let mut proof = profile(&route);
     proof["provider_id"] = json!("antigravity");
     proof["method"] = json!("google-subscription");
     op(&route, begin(), &|_| true)?;
-    assert!(login.read_limits(&yes, &|_| panic!("pending")).is_err());
+    assert!(press(&|_| panic!("pending")).is_err());
     event(
         &route,
         json!({"event":"native_profile_completed","profile":proof}),
@@ -636,10 +638,10 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
     // The minute belongs to a question that went out. Without it Google is not asked.
     assert!(
         login
-            .read_limits(&|| panic!("reserved without a Machine"), &|_| false)
+            .read_limits(1, &|_| panic!("reserved without a Machine"), &|_| false)
             .is_err()
     );
-    assert!(login.read_limits(&|| Ok(false), &send)?.is_none());
+    assert!(login.read_limits(1, &|_| Ok(false), &send)?.is_none());
     observed(&proof)?;
     assert_eq!(frames.borrow().len(), 1);
 
@@ -652,7 +654,7 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
             json!({"authority":"example","subject":"someone-else","tenant":null}),
         ),
     ] {
-        let mut answer = login.read_limits(&yes, &send)?.unwrap();
+        let mut answer = press(&send)?.unwrap();
         let mut wrong = proof.clone();
         wrong[field] = value;
         observed(&wrong)?;
@@ -660,7 +662,7 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
         assert_eq!(last()["command"], "query_native_profile");
     }
 
-    let mut answer = login.read_limits(&yes, &send)?.unwrap();
+    let mut answer = press(&send)?.unwrap();
     observed(&proof)?;
     let count = frames.borrow().len();
     let ask = last();
@@ -695,7 +697,7 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
         ("native_usage_throttled", "throttled"),
         ("private text", "no_reading"),
     ] {
-        let mut answer = login.read_limits(&yes, &send)?.unwrap();
+        let mut answer = press(&send)?.unwrap();
         observed(&proof)?;
         feed(
             json!({"event":"plugin_host_response","request_id":last()["request_id"],
@@ -704,7 +706,7 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
         assert_eq!(answer.try_recv()?.err(), Some(word));
     }
     // A figure nobody understands leaves everything unknown.
-    let mut answer = login.read_limits(&yes, &send)?.unwrap();
+    let mut answer = press(&send)?.unwrap();
     observed(&proof)?;
     feed(
         json!({"event":"plugin_host_response","request_id":last()["request_id"],"accepted":true,
@@ -713,7 +715,7 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
     assert_eq!(answer.try_recv()?.err(), Some("no_reading"));
 
     // A lost line or a person who left ends it. The new line asks nothing.
-    let mut answer = login.read_limits(&yes, &send)?.unwrap();
+    let mut answer = press(&send)?.unwrap();
     let before = frames.borrow().len();
     login.disconnected();
     login.reconnect(&send)?;
@@ -724,9 +726,100 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
         "generation_digest":route.account.as_ref().unwrap().provider_generation_digest,
         "contract_fingerprint":"contract","state":"active","active_session_leases":0,
         "replica_state":"absent","materialization_state":"not_installed"}))?]);
-    drop(login.read_limits(&yes, &send)?.unwrap());
+    drop(press(&send)?.unwrap());
     observed(&proof)?;
     assert_eq!(frames.borrow().len(), before + 1);
+    Ok(())
+}
+
+// The profile may take its time. A hold that arrives meanwhile still counts,
+// and the minute runs from the question to Google, not from the press.
+#[test]
+fn google_is_not_asked_once_the_account_is_held() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (route, db) = provider_fixture(root.path(), "antigravity")?;
+    db.write_with(crate::join::quota::install)?;
+    let login = route.login().unwrap();
+    let mut proof = profile(&route);
+    proof["provider_id"] = json!("antigravity");
+    proof["method"] = json!("google-subscription");
+    op(&route, begin(), &|_| true)?;
+    event(
+        &route,
+        json!({"event":"native_profile_completed","profile":proof}),
+    )?;
+    let frames = RefCell::new(Vec::new());
+    let send = |f: Out| {
+        frames.borrow_mut().push(serde_json::to_value(f).unwrap());
+        true
+    };
+    let reserve = |at| crate::join::quota::reserve_limits(&db, "scope", at);
+    let collected = || {
+        let frames = frames.borrow();
+        let ours = |f: &&Value| f["command"] == "collect_native_usage";
+        frames.iter().filter(ours).count()
+    };
+    let observed = || {
+        let id = frames.borrow().last().unwrap()["request_id"].clone();
+        let raw = json!({"type":"event","event":{"event":"native_profile_observed","request_id":id,"profile":proof}}).to_string();
+        let MachineFrame::Event { event } = machine_wire::decode(&raw).unwrap() else {
+            panic!("no event")
+        };
+        login.receive(&route, &event, &raw, &send)
+    };
+    let pressed = now() - 200_000;
+    let mut answer = login.read_limits(pressed, &reserve, &send)?.unwrap();
+    let signal = ac::Signal {
+        name: "rate_limited".into(),
+        group: Some("gemini".into()),
+        login: None,
+        for_ms: None,
+    };
+    route.authority.signal("scope", signal).unwrap();
+    observed()?;
+    assert_eq!(collected(), 0);
+    assert_eq!(answer.try_recv()?.err(), Some("on_hold"));
+
+    for hold in route.authority.state("scope").unwrap().holds {
+        route
+            .authority
+            .release("scope", hold.id, ac::By::Person)
+            .unwrap();
+    }
+    let pressed = pressed + 100_000;
+    let _answer = login.read_limits(pressed, &reserve, &send)?.unwrap();
+    observed()?;
+    assert_eq!(collected(), 1);
+    // More than a minute after the press, less than one after the question.
+    assert!(!reserve(pressed + 100_500)?);
+    assert!(reserve(now() + 61_000)?);
+    Ok(())
+}
+
+// The same look once more, where the frame goes on the line.
+#[test]
+fn a_held_account_puts_no_question_for_limits_on_the_line() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (route, _db) = provider_fixture(root.path(), "antigravity")?;
+    let (link, peer, conn) = google_line(true);
+    let question = || Out::CollectNativeUsage {
+        request_id: "read".into(),
+        profile: Box::new(google_profile("antigravity", "google-subscription")),
+    };
+    let before = peer.sent().len();
+    route.authority.hold("scope", "test").unwrap();
+    assert!(!route.send_login(&link, conn, question()));
+    // The common way for sign-in commands does not take it at all.
+    assert!(link.login(conn, question()).is_err());
+    assert_eq!(peer.sent().len(), before);
+    for hold in route.authority.state("scope").unwrap().holds {
+        route
+            .authority
+            .release("scope", hold.id, ac::By::Person)
+            .unwrap();
+    }
+    assert!(route.send_login(&link, conn, question()));
+    assert_eq!(peer.sent().len(), before + 1);
     Ok(())
 }
 
@@ -747,15 +840,6 @@ fn the_page_draws_context_from_the_package_of_its_own_provider() {
 
 #[test]
 fn only_a_google_profile_reaches_the_reader_on_the_link() {
-    let profile = |provider: &str, method: &str| -> machine_wire::NativeProfileReceipt {
-        serde_json::from_value(
-            json!({"provider_id":provider,"account_id":UUID,"generation":1,
-            "request_id":"first","provider_version":"1","generation_digest":"a","method":method,
-            "auth_contract_fingerprint":"native",
-            "identity":{"authority":"example","subject":"someone","tenant":null}}),
-        )
-        .unwrap()
-    };
     // The second line has no proof of the network path to Google.
     for (google, provider, method, sent) in [
         (true, "antigravity", "google-subscription", true),
@@ -767,7 +851,7 @@ fn only_a_google_profile_reaches_the_reader_on_the_link() {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             deliver(Out::CollectNativeUsage {
                 request_id: "read".into(),
-                profile: Box::new(profile(provider, method)),
+                profile: Box::new(google_profile(provider, method)),
             })
         }));
         assert_eq!(result.is_ok(), sent, "{provider}");
@@ -1210,7 +1294,22 @@ fn gateway_launch_pins_the_worker_cache_policy() -> Result<()> {
 fn login_delivery() -> impl Fn(Out) -> Value {
     delivery(false)
 }
-fn delivery(google: bool) -> impl Fn(Out) -> Value {
+fn google_profile(provider: &str, method: &str) -> machine_wire::NativeProfileReceipt {
+    serde_json::from_value(
+        json!({"provider_id":provider,"account_id":UUID,"generation":1,
+        "request_id":"first","provider_version":"1","generation_digest":"a","method":method,
+        "auth_contract_fingerprint":"native",
+        "identity":{"authority":"example","subject":"someone","tenant":null}}),
+    )
+    .unwrap()
+}
+fn google_line(
+    google: bool,
+) -> (
+    machine_link::Link<machine_fake::Store>,
+    machine_fake::Machine,
+    machine_link::Connection,
+) {
     let store = machine_fake::Store::default();
     let link = store.link();
     let peer = machine_fake::Machine::new(&store, None);
@@ -1243,9 +1342,20 @@ fn delivery(google: bool) -> impl Fn(Out) -> Value {
     peer.deliver(&link, conn, &hello.to_string(), 1).unwrap();
     peer.deliver(&link, conn, &inventory.to_string(), 2)
         .unwrap();
+    (link, peer, conn)
+}
+fn delivery(google: bool) -> impl Fn(Out) -> Value {
+    let (link, peer, conn) = google_line(google);
     move |command| {
         let before = peer.sent().len();
-        link.login(conn, command).unwrap();
+        match command {
+            Out::CollectNativeUsage {
+                request_id,
+                profile,
+            } => link.read_limits(conn, request_id, profile, |send| send()),
+            command => link.login(conn, command),
+        }
+        .unwrap();
         let sent = peer.sent();
         assert_eq!(sent.len(), before + 1);
         assert_eq!(sent[before]["type"], "command");

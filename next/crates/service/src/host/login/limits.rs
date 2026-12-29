@@ -3,6 +3,7 @@
 //! the installed signed package. Nothing here asks on its own or asks twice.
 use super::*;
 use crate::account_contract::{Limit, Quota};
+use machine_link::Gate as _;
 use tokio::sync::oneshot;
 
 pub(in crate::host) type Answer = std::result::Result<Quota, &'static str>;
@@ -10,6 +11,8 @@ pub(in crate::host) type Answer = std::result::Result<Quota, &'static str>;
 pub(super) struct Reading {
     id: String,
     row: Row,
+    // The minute this press took.
+    reserved: u64,
     // The first answer proves the profile, the second carries the figures.
     reader: bool,
     answer: oneshot::Sender<Answer>,
@@ -64,12 +67,53 @@ fn figures(payload: Option<&serde_json::Value>, at: u64) -> Option<Quota> {
     serde_json::from_value(serde_json::json!({"read_ms": at, "limits": limits})).ok()
 }
 
+impl Route {
+    pub(super) fn journal_db(&self) -> &Journal {
+        self.service.journal()
+    }
+    /// Whether anything holds the account. What cannot be read counts as held.
+    fn held(&self) -> bool {
+        self.authority
+            .state(&self.scope)
+            .map_or(true, |state| !state.holds.is_empty())
+    }
+    /// The last place before a login command leaves. The question for the
+    /// limits goes on the line only while nothing holds the account, and a
+    /// hold cannot come between that look and the line.
+    pub(in crate::host) fn send_login<L: machine_link::Ledger>(
+        &self,
+        link: &machine_link::Link<L>,
+        conn: machine_link::Connection,
+        command: Out,
+    ) -> bool {
+        match command {
+            Out::CollectNativeUsage {
+                request_id,
+                profile,
+            } => link
+                .read_limits(conn, request_id, profile, |send| {
+                    if !self.guard.valid() {
+                        return Err(machine_link::Error::Conflict);
+                    }
+                    self.authority
+                        .unheld(&self.scope, send)
+                        .ok()
+                        .flatten()
+                        .unwrap_or(Err(machine_link::Error::Conflict))
+                })
+                .is_ok(),
+            command => link.login(conn, command).is_ok(),
+        }
+    }
+}
+
 impl Login {
     /// `reserve` takes the minute of this account. It runs only when the
     /// question for the profile, which stays on the Machine, is on its way.
     pub(in crate::host) fn read_limits(
         &self,
-        reserve: &dyn Fn() -> Result<bool>,
+        reserved: u64,
+        reserve: &dyn Fn(u64) -> Result<bool>,
         send: &SendFrame,
     ) -> Result<Option<oneshot::Receiver<Answer>>> {
         let mut limits = self.limits.lock().unwrap();
@@ -98,13 +142,14 @@ impl Login {
             }),
             "Machine unavailable"
         );
-        if !reserve()? {
+        if !reserve(reserved)? {
             return Ok(None);
         }
         let (answer, result) = oneshot::channel();
         *limits = Some(Reading {
             id,
             row,
+            reserved,
             reader: false,
             answer,
         });
@@ -112,7 +157,9 @@ impl Login {
     }
 
     /// True when the event answered the reading of this account.
-    pub(super) fn limits_event(&self, event: &Event, send: &SendFrame) -> bool {
+    /// The command for the reader goes out through `send`, whose sender looks
+    /// at the holds once more, see [`Route::send_login`].
+    pub(super) fn limits_event(&self, route: &Route, event: &Event, send: &SendFrame) -> bool {
         let mut slot = self.limits.lock().unwrap();
         let ours = |id: &String, reader| {
             slot.as_ref()
@@ -132,14 +179,28 @@ impl Login {
                     .as_deref()
                     .filter(|p| self.proven(&reading.row, p))
                     .ok_or("sign_in_changed")
+                    .and_then(|p| if route.held() { Err("on_hold") } else { Ok(p) })
                     .and_then(|p| {
+                        crate::join::quota::dispatch_limits(
+                            route.journal_db(),
+                            &route.scope,
+                            reading.reserved,
+                            now(),
+                        )
+                        .ok()
+                        .filter(|kept| *kept)
+                        .ok_or("no_reading")?;
                         let id = nonce().map_err(|_| "no_reading")?;
                         send(Out::CollectNativeUsage {
                             request_id: id.clone(),
                             profile: Box::new(p.clone()),
                         })
                         .then_some(id)
-                        .ok_or("no_reading")
+                        .ok_or(if route.held() {
+                            "on_hold"
+                        } else {
+                            "no_reading"
+                        })
                     });
                 match next {
                     Ok(id) => {
