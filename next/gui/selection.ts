@@ -21,15 +21,16 @@ export function reviewResult(text: string, path: string): Json {
 
 /** Read the exact call's attempt. A later reply in the same child cannot replace it. */
 export async function selectionResult(service: Service, session: string, call: string, path: string): Promise<Json> {
-  let text = "", offset = 0;
+  let text = "", offset = 0, earlier = 0;
   for (let n = 0; n < PAGES; n++) {
     const ask = decodeReviewRead({session, result:{call, offset}});
     if (ask instanceof Refusal) throw new Error("Invalid review call");
     const page = await service.read("/v1/reviews/read", ask, decodeCallText);
     if (page.tag !== "ok") throw new Error("Review result unavailable");
     text += page.value.text;
+    earlier = page.value.earlier ?? 0;
     const next = page.value.next ?? 0;
-    if (next === 0) return reviewResult(text, path);
+    if (next === 0) return {...reviewResult(text, path), ...(earlier > 0 ? {earlier} : {})};
     if (next <= offset) break;
     offset = next;
   }

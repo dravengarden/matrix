@@ -520,12 +520,9 @@ async fn invoke_as(
             let query: CallResult = serde_json::from_value(args)?;
             let row = get(&query.call)?;
             let id = row.attempt(root)?.context("result not available")?;
-            let (text, next) = match result(root, &row, &id, &query)? {
-                Some(page) => page,
-                None if row.state != "open" => (String::new(), 0),
-                _ => bail!("result not available"),
-            };
-            return Ok(json!({"text":text,"next":next}));
+            return Ok(json!(
+                result(root, &row, &id, &query)?.context("result not available")?
+            ));
         }
         _ => {}
     }
@@ -783,15 +780,25 @@ fn same_repository(tx: &Transaction<'_>, parent: &str, child: &str) -> Result<()
 /// `next` says where to go on.
 pub(crate) const MOST_CHARS: u64 = 12000;
 
-fn result(
-    s: &Joined,
-    row: &Row,
-    attempt: &str,
-    query: &CallResult,
-) -> Result<Option<(String, u64)>> {
+fn result(s: &Joined, row: &Row, attempt: &str, query: &CallResult) -> Result<Option<CallText>> {
     let chars = query.chars.unwrap_or(reply::PAGE);
     ensure!((1..=MOST_CHARS).contains(&chars), "invalid chars");
-    s.final_answer(&row.child, attempt, query.offset.unwrap_or(0), chars)
+    let answer = s.final_answer(&row.child, attempt, query.offset.unwrap_or(0), chars)?;
+    if answer.is_none() && row.state == "open" {
+        return Ok(None);
+    }
+    // A stopped or failed turn may have said something too, and an ended one
+    // nothing. The state tells them from a whole answer.
+    let (text, next, earlier) = answer.map_or_else(
+        || (String::new(), 0, 0),
+        |answer| (answer.text, answer.next, answer.earlier),
+    );
+    Ok(Some(CallText {
+        text,
+        next: Some(next),
+        state: Some(serde_json::from_value(json!(row.state))?),
+        earlier: Some(earlier),
+    }))
 }
 
 // A person can still read the result after the source worker has exited.
@@ -802,11 +809,9 @@ pub(crate) fn reviews(root: &Joined, query: ReviewRead) -> Result<Value> {
         let row = lookup(root, parent, &result.call)?.context("missing review")?;
         ensure!(row.purpose == "review", "wrong purpose");
         let id = row.attempt(root)?.context("no review attempt")?;
-        let (text, next) = self::result(root, &row, &id, &result)?.context("no answer")?;
-        return Ok(json!(CallText {
-            text,
-            next: Some(next)
-        }));
+        return Ok(json!(
+            self::result(root, &row, &id, &result)?.context("no answer")?
+        ));
     }
     let mut rows = root.db.read_with(|tx| {
         let mut q = tx.prepare(&format!(

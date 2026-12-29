@@ -299,7 +299,8 @@ model CallReceipt { domain: CallDomain; operation: Id; }
 model Call { call: Id; child: Id; purpose: CallPurpose; state: CallState; reason?: Detail; approval_waiting: CallFlag; }
 model CallPage { calls: Calls; next?: Count; }
 alias Calls = List<Call, 64>;
-model CallText { text: Body; next?: Count; }
+/** `earlier`: messages before the answer that are not part of it. */
+model CallText { text: Body; next?: Count; state?: CallState; earlier?: Count; }
 model SelectionRequest {
   task?: Id; root?: FileName; base?: UploadDigest; files: SelectedPaths; focus?: Body;
   provider?: Id; notify?: CallFlag; risk?: Id; title?: Detail;
@@ -312,7 +313,7 @@ model FileBlob { path: FileName; oid: UploadDigest; }
 model ReviewFinding { severity: Id; file: FileName; line_start: Count; line_end: Count; title: Detail; body: Body; }
 alias ReviewFindings = List<ReviewFinding, 64>;
 model ReviewCompletion { review_complete: CallFlag; verdict: Id; summary: Body; findings: ReviewFindings; }
-model CallView { selection?: ReviewSelection; id: Id; purpose: CallPurpose; state: CallState; notice: CallNotice; }
+model CallView { selection?: ReviewSelection; id: Id; purpose: CallPurpose; state: CallState; notice: CallNotice; notice_reason?: Detail; }
 model CallOrigin { call: Id; child: Id; }
 alias SteerTag = "steer";
 model DeliveryTarget { worker_epoch: Detail; turn_id: Detail; }

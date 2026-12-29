@@ -4,25 +4,58 @@ use super::*;
 /// Characters of one page, also for a reader that asks for more.
 pub(super) const PAGE: u64 = 8192;
 
-/// The last message so far, of which only the asked page is kept.
-struct Last {
-    offset: u64,
-    limit: u64,
+/// One message, of which only the asked page is kept.
+#[derive(Default)]
+struct Message {
     length: u64,
     text: String,
     id: Option<Value>,
+    /// Holds more than whitespace.
+    said: bool,
     over: bool,
+}
+
+impl Message {
+    fn takes(&self, id: Option<&Value>) -> bool {
+        // Text without an ID goes on with a message that has one.
+        !self.over && (id.is_none() || self.id.as_ref() == id)
+    }
+
+    fn push(&mut self, text: &str, page: &std::ops::Range<u64>) {
+        self.said |= !text.trim().is_empty();
+        for c in text.chars() {
+            if page.contains(&self.length) {
+                self.text.push(c);
+            }
+            self.length += 1;
+        }
+    }
+}
+
+/// The last message that says something. One of only whitespace after it
+/// takes nothing away, and stands for nothing if more follows.
+struct Last {
+    page: std::ops::Range<u64>,
+    answer: Message,
+    next: Option<Message>,
+    earlier: u64,
+}
+
+/// A page of the answer. `earlier` counts the messages before it that said
+/// something, because they are not part of it.
+pub(super) struct Answer {
+    pub text: String,
+    pub next: u64,
+    pub earlier: u64,
 }
 
 impl Last {
     fn new(offset: u64, limit: u64) -> Self {
         Self {
-            offset,
-            limit,
-            length: 0,
-            text: String::new(),
-            id: None,
-            over: false,
+            page: offset..offset + limit,
+            answer: Message::default(),
+            next: None,
+            earlier: 0,
         }
     }
 
@@ -32,30 +65,40 @@ impl Last {
             body::Said::Text(text, id) => (text, id),
             // Reports after the last word do not take the answer away.
             body::Said::Work => {
-                self.over = true;
+                self.answer.over = true;
+                self.next = None;
                 return;
             }
             body::Said::Aside => return,
         };
-        // Text without an ID goes on with a message that has one. A first ID
-        // or another one starts a message, also after text without any.
-        if self.over || (id.is_some() && self.id != id) {
-            *self = Self::new(self.offset, self.limit);
+        let same = self.answer.takes(id.as_ref());
+        if same && (self.next.is_none() || id.is_some()) {
+            self.next = None;
+            return self.answer.push(&text, &self.page);
         }
-        if id.is_some() {
-            self.id = id;
-        }
-        for c in text.chars() {
-            if (self.offset..self.offset + self.limit).contains(&self.length) {
-                self.text.push(c);
-            }
-            self.length += 1;
+        let mut next = match self.next.take() {
+            Some(next) if next.takes(id.as_ref()) => next,
+            _ => Message {
+                id,
+                ..Message::default()
+            },
+        };
+        next.push(&text, &self.page);
+        if next.said {
+            self.earlier += u64::from(self.answer.said);
+            self.answer = next;
+        } else {
+            self.next = Some(next);
         }
     }
 
-    fn page(self) -> (String, u64) {
-        let end = self.offset + self.limit;
-        (self.text, if self.length > end { end } else { 0 })
+    fn finish(self) -> Option<Answer> {
+        let more = self.answer.length > self.page.end;
+        self.answer.said.then_some(Answer {
+            text: self.answer.text,
+            next: if more { self.page.end } else { 0 },
+            earlier: self.earlier,
+        })
     }
 }
 
@@ -67,7 +110,7 @@ impl Joined {
         id: &str,
         offset: u64,
         chars: u64,
-    ) -> Result<Option<(String, u64)>> {
+    ) -> Result<Option<Answer>> {
         ensure!(offset <= 9_007_199_254_740_991 - PAGE, "invalid offset");
         self.db.read_with(|tx| {
             use rusqlite::OptionalExtension;
@@ -98,8 +141,7 @@ impl Joined {
                     }
                 }
             }
-            let (text, next) = last.page();
-            Ok((!text.is_empty()).then_some((text, next)))
+            Ok(last.finish())
         })
     }
     pub(super) fn answer(&self, session: &str, id: &str, offset: u64) -> Result<Option<ReplyPage>> {
@@ -288,50 +330,67 @@ mod tests {
     use super::*;
     use body::Said;
 
-    fn said(parts: Vec<Said>, offset: u64, limit: u64) -> (String, u64) {
+    fn said(parts: Vec<Said>, offset: u64, limit: u64) -> Option<(String, u64, u64)> {
         let mut last = Last::new(offset, limit);
         for part in parts {
             last.push(part);
         }
-        last.page()
+        last.finish().map(|a| (a.text, a.next, a.earlier))
     }
     fn text(id: &str, text: &str) -> Said {
         Said::Text(text.into(), (!id.is_empty()).then(|| json!(id)))
     }
+    fn whole(parts: Vec<Said>) -> (String, u64) {
+        let (text, next, earlier) = said(parts, 0, PAGE).unwrap();
+        assert_eq!(next, 0);
+        (text, earlier)
+    }
 
     #[test]
     fn only_the_last_message_is_the_answer() {
-        let whole = |parts| said(parts, 0, PAGE).0;
-        assert_eq!(
-            whole(vec![
-                text("a", "I'll look."),
-                text("b", "{"),
-                text("b", "}")
-            ]),
-            "{}"
-        );
-        assert_eq!(
-            whole(vec![text("", "Look"), Said::Work, text("", "{}")]),
-            "{}"
-        );
+        let split = vec![text("a", "I'll look."), text("b", "{"), text("b", "}")];
+        assert_eq!(whole(split), ("{}".into(), 1));
+        let tool = vec![text("", "Look"), Said::Work, text("", "{}")];
+        assert_eq!(whole(tool), ("{}".into(), 1));
         // Notes and text without an ID stay in the message.
-        assert_eq!(
-            whole(vec![text("a", "{"), Said::Aside, text("", "}")]),
-            "{}"
-        );
-        assert_eq!(whole(vec![text("", "Earlier"), text("a", "{}")]), "{}");
-        assert_eq!(
-            whole(vec![text("a", "{}"), Said::Work, text("b", "")]),
-            "{}"
-        );
+        let notes = vec![text("a", "{"), Said::Aside, text("", "}")];
+        assert_eq!(whole(notes), ("{}".into(), 0));
+        let named = vec![text("", "Earlier"), text("a", "{}")];
+        assert_eq!(whole(named), ("{}".into(), 1));
+        // An answer in several messages: the others are counted.
+        let parts = vec![text("a", "One"), text("b", "Two"), text("c", "Three")];
+        assert_eq!(whole(parts), ("Three".into(), 2));
+    }
+
+    #[test]
+    fn a_message_without_content_takes_no_answer_away() {
+        let kept = ("{}".to_owned(), 0);
+        for blank in ["", "\n", " \t\r\n"] {
+            assert_eq!(whole(vec![text("a", "{}"), text("b", blank)]), kept);
+            let (a, b, c) = (text("a", "{}"), text("b", blank), text("c", blank));
+            assert_eq!(whole(vec![a, b, c]), kept);
+            let tool = vec![text("a", "{}"), Said::Work, text("b", blank), Said::Work];
+            assert_eq!(whole(tool), kept);
+            let unnamed = vec![text("", "{}"), Said::Work, text("", blank)];
+            assert_eq!(whole(unnamed), kept);
+            // The answer goes on after it.
+            let halves = vec![text("a", "{"), text("b", blank), text("a", "}")];
+            assert_eq!(whole(halves), kept);
+            assert!(said(vec![text("a", blank), text("b", blank)], 0, PAGE).is_none());
+        }
+        // The space before a new answer belongs to it, also for its pages.
+        let parts = || vec![text("a", "old"), text("b", "\n "), text("b", "new")];
+        assert_eq!(whole(parts()), ("\n new".into(), 1));
+        assert_eq!(said(parts(), 1, 2), Some((" n".into(), 3, 1)));
+        assert_eq!(said(parts(), 3, 2), Some(("ew".into(), 0, 1)));
     }
 
     #[test]
     fn pages_of_the_answer_do_not_overlap() {
         let parts = || vec![text("a", "progress"), text("b", "héllo"), text("b", "!")];
-        assert_eq!(said(parts(), 0, 4), ("héll".into(), 4));
-        assert_eq!(said(parts(), 4, 4), ("o!".into(), 0));
-        assert_eq!(said(parts(), 0, 6), ("héllo!".into(), 0));
-        assert_eq!(said(parts(), 6, 4), (String::new(), 0));
+        assert_eq!(said(parts(), 0, 4), Some(("héll".into(), 4, 1)));
+        assert_eq!(said(parts(), 4, 4), Some(("o!".into(), 0, 1)));
+        assert_eq!(said(parts(), 0, 6), Some(("héllo!".into(), 0, 1)));
+        assert_eq!(said(parts(), 6, 4), Some((String::new(), 0, 1)));
     }
 }

@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, array, type T_Call, decodeCall, record, refusal, newer, type T_Count, decodeCount, type T_CallDomain, decodeCallDomain, type T_Id, decodeId, type T_Detail, decodeDetail, type T_CallPurpose, decodeCallPurpose, type T_Body, decodeBody, brand, type T_UploadDigest, decodeUploadDigest, type T_CallState, decodeCallState, type T_CallNotice, decodeCallNotice, type T_CallFlag, decodeCallFlag, type T_PromptText, decodePromptText, type T_AgentRef, decodeAgentRef, type T_Attachments, decodeAttachments } from "./contract.part1.generated.ts";
+import { Refusal, array, type T_Call, decodeCall, record, refusal, newer, type T_Count, decodeCount, type T_CallDomain, decodeCallDomain, type T_Id, decodeId, type T_Detail, decodeDetail, type T_CallPurpose, decodeCallPurpose, type T_Body, decodeBody, type T_CallState, decodeCallState, brand, type T_UploadDigest, decodeUploadDigest, type T_CallNotice, decodeCallNotice, type T_CallFlag, decodeCallFlag, type T_PromptText, decodePromptText, type T_AgentRef, decodeAgentRef, type T_Attachments, decodeAttachments } from "./contract.part1.generated.ts";
 
 
 export type T_Calls = readonly T_Call[];
@@ -97,18 +97,22 @@ export function decodeCallStart(raw: unknown): T_CallStart | Refusal {
   return { ...(v_risk === undefined ? {} : { risk: v_risk }), ...(v_reason === undefined ? {} : { reason: v_reason }), ...(v_preset === undefined ? {} : { preset: v_preset }), provider: v_provider, ...(v_account === undefined ? {} : { account: v_account }), ...(v_project === undefined ? {} : { project: v_project }), purpose: v_purpose, title: v_title, text: v_text, ...(v_commit === undefined ? {} : { commit: v_commit }), ...(v_base === undefined ? {} : { base: v_base }) };
 }
 
-export type T_CallText = { readonly text: T_Body; readonly next?: T_Count };
+export type T_CallText = { readonly text: T_Body; readonly next?: T_Count; readonly state?: T_CallState; readonly earlier?: T_Count };
 
 export function decodeCallText(raw: unknown): T_CallText | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["text", "next"];
+  const keys: readonly string[] = ["text", "next", "state", "earlier"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "text")) return new Refusal("text", "required");
   const v_text = decodeBody(raw["text"]);
   if (v_text instanceof Refusal) return v_text.at("text");
   const v_next = Object.hasOwn(raw, "next") ? decodeCount(raw["next"]) : undefined;
   if (v_next instanceof Refusal) return v_next.at("next");
-  return { text: v_text, ...(v_next === undefined ? {} : { next: v_next }) };
+  const v_state = Object.hasOwn(raw, "state") ? decodeCallState(raw["state"]) : undefined;
+  if (v_state instanceof Refusal) return v_state.at("state");
+  const v_earlier = Object.hasOwn(raw, "earlier") ? decodeCount(raw["earlier"]) : undefined;
+  if (v_earlier instanceof Refusal) return v_earlier.at("earlier");
+  return { text: v_text, ...(v_next === undefined ? {} : { next: v_next }), ...(v_state === undefined ? {} : { state: v_state }), ...(v_earlier === undefined ? {} : { earlier: v_earlier }) };
 }
 
 export type T_FileName = string & { readonly [brand]: "Service.FileName" };
@@ -160,11 +164,11 @@ export function decodeReviewSelection(raw: unknown): T_ReviewSelection | Refusal
   return { task: v_task, captured: v_captured };
 }
 
-export type T_CallView = { readonly selection?: T_ReviewSelection; readonly id: T_Id; readonly purpose: T_CallPurpose; readonly state: T_CallState; readonly notice: T_CallNotice };
+export type T_CallView = { readonly selection?: T_ReviewSelection; readonly id: T_Id; readonly purpose: T_CallPurpose; readonly state: T_CallState; readonly notice: T_CallNotice; readonly notice_reason?: T_Detail };
 
 export function decodeCallView(raw: unknown): T_CallView | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["selection", "id", "purpose", "state", "notice"];
+  const keys: readonly string[] = ["selection", "id", "purpose", "state", "notice", "notice_reason"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   const v_selection = Object.hasOwn(raw, "selection") ? decodeReviewSelection(raw["selection"]) : undefined;
   if (v_selection instanceof Refusal) return v_selection.at("selection");
@@ -180,7 +184,9 @@ export function decodeCallView(raw: unknown): T_CallView | Refusal {
   if (!Object.hasOwn(raw, "notice")) return new Refusal("notice", "required");
   const v_notice = decodeCallNotice(raw["notice"]);
   if (v_notice instanceof Refusal) return v_notice.at("notice");
-  return { ...(v_selection === undefined ? {} : { selection: v_selection }), id: v_id, purpose: v_purpose, state: v_state, notice: v_notice };
+  const v_notice_reason = Object.hasOwn(raw, "notice_reason") ? decodeDetail(raw["notice_reason"]) : undefined;
+  if (v_notice_reason instanceof Refusal) return v_notice_reason.at("notice_reason");
+  return { ...(v_selection === undefined ? {} : { selection: v_selection }), id: v_id, purpose: v_purpose, state: v_state, notice: v_notice, ...(v_notice_reason === undefined ? {} : { notice_reason: v_notice_reason }) };
 }
 
 export type T_ChangeStatus = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";

@@ -1682,6 +1682,10 @@ pub struct CallText {
     pub text: Body,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<CallState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<Count>,
 }
 impl<'de> serde::Deserialize<'de> for CallText {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1691,6 +1695,10 @@ impl<'de> serde::Deserialize<'de> for CallText {
             text: Body,
             #[serde(default, deserialize_with = "present")]
             next: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            state: Option<CallState>,
+            #[serde(default, deserialize_with = "present")]
+            earlier: Option<Count>,
         }
         let wire: Wire = object(d)?;
         if wire.text.chars().count() > 8192 {
@@ -1707,9 +1715,20 @@ impl<'de> serde::Deserialize<'de> for CallText {
                 )));
             }
         }
+
+        for value in wire.earlier.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "CallText.earlier: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             text: wire.text,
             next: wire.next,
+            state: wire.state,
+            earlier: wire.earlier,
         })
     }
 }
@@ -1722,6 +1741,8 @@ pub struct CallView {
     pub purpose: CallPurpose,
     pub state: CallState,
     pub notice: CallNotice,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice_reason: Option<Detail>,
 }
 impl<'de> serde::Deserialize<'de> for CallView {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1734,6 +1755,8 @@ impl<'de> serde::Deserialize<'de> for CallView {
             purpose: CallPurpose,
             state: CallState,
             notice: CallNotice,
+            #[serde(default, deserialize_with = "present")]
+            notice_reason: Option<Detail>,
         }
         let wire: Wire = object(d)?;
 
@@ -1751,12 +1774,21 @@ impl<'de> serde::Deserialize<'de> for CallView {
             )));
         }
 
+        for value in wire.notice_reason.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "CallView.notice_reason: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
         Ok(Self {
             selection: wire.selection,
             id: wire.id,
             purpose: wire.purpose,
             state: wire.state,
             notice: wire.notice,
+            notice_reason: wire.notice_reason,
         })
     }
 }

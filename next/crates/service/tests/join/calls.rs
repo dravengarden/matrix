@@ -383,6 +383,8 @@ async fn calls_result_is_only_the_last_message() -> Result<()> {
         tool,
         says("m-2", first),
         says("m-2", second),
+        // Codex may close with a message of only a line break.
+        says("m-3", "\n"),
         end,
     ]
     .into_iter()
@@ -399,7 +401,10 @@ async fn calls_result_is_only_the_last_message() -> Result<()> {
     let whole = [&page, &next].map(|p| p["text"].as_str().unwrap()).concat();
     assert_eq!(whole, answer);
     let small = read(json!({"call":id,"chars":2})).await?;
-    assert_eq!(small, json!({"text":"{é","next":2}));
+    assert_eq!(
+        small,
+        json!({"text":"{é","next":2,"state":"finished","earlier":1})
+    );
     for chars in [0, 12001] {
         assert!(read(json!({"call":id,"chars":chars})).await.is_err());
     }
