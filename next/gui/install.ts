@@ -908,6 +908,7 @@ class Line extends EventTarget {
     activate(this);
     if (!migrating) this.#matrix.navigation = () => leaving;
     if (targetScreen) {
+      this.#matrix.watchPaid(() => active === this && this.connected() ? screen() : undefined, text => this.tell(text));
       this.#matrix.recover = (...args) => recover?.(...args);
       this.#matrix.keepPrevious = async (mark,prompt,content) => {
         if (active === this) await outgoing?.keepPrevious(mark,prompt,content);
@@ -1143,6 +1144,7 @@ class Line extends EventTarget {
     if (this.readyState === Line.CLOSED) return;
     // Resolve any open side panel as unconfirmed while the page still
     // accepts its matched event. A new connection must not resend it.
+    this.#matrix.paid?.close();
     this.#matrix.close();
     this.readyState = Line.CLOSED;
     clearTimeout(this.#limit);
