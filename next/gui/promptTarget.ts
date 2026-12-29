@@ -54,14 +54,14 @@ export class PromptTarget {
       // A person choosing a row supersedes the initial navigation.
       this.#opening = undefined;
       this.#schedule();
-    }, (id, text, steer) => {
+    }, (id, text, steer, ordinary) => {
       // A canceled choice may never reach the delivery endpoint. Guard
       // only that message, never an unrelated Continue or session command.
       this.#steer = steer ? { id, text } : undefined;
       if (steer || text === undefined) return;
       const dataset = this.#dataset();
-      if ((!this.#received || !navigator.onLine) && typeof dataset === "string")
-        void capture(dataset, id, text, () => this.#dataset() === dataset).catch(() => undefined);
+      if (typeof dataset === "string")
+        void capture(dataset, id, text, () => this.#dataset() === dataset, ordinary, !this.#received || !navigator.onLine).catch(() => undefined);
     }, () => this.#received && navigator.onLine);
     this.#schedule();
   }

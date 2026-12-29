@@ -173,7 +173,9 @@ impl Journal {
         };
         if blocked {
             let tx = inner.db.transaction()?;
-            tx.execute("UPDATE home SET blocked=1", [])?;
+            // Each blocked opening gets a fresh review generation, even when
+            // the identical backup has been restored and released before.
+            tx.execute("UPDATE home SET blocked=1,generation=randomblob(32)", [])?;
             tx.execute(
                 "UPDATE effects SET held=1 WHERE NOT EXISTS
                 (SELECT 1 FROM attempts WHERE attempt_id=effect_id)",

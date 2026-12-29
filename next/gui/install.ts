@@ -136,6 +136,7 @@ function signedOut(): void {
   publish("signed-out");
 }
 function publish(next: Access, finishReply = false): void {
+  if (next !== "ready") for (const checks of promptChecks.values()) checks.never = 0;
   if (next === state) return;
   state = next;
   Object.assign(globalThis, { matrixNewAccess: state });
@@ -1038,6 +1039,7 @@ class Line extends EventTarget {
     if (this.readyState === Line.CLOSED) return;
     // Resolve any open side panel as unconfirmed while the page still
     // accepts its matched event. A new connection must not resend it.
+    if (!wasClean && active === this) for (const checks of promptChecks.values()) checks.never = 0;
     this.#matrix.close();
     this.readyState = Line.CLOSED;
     clearTimeout(this.#limit);
