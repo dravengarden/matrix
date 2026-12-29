@@ -294,6 +294,8 @@ fn prior_run_is_not_a_person_after_reopening() -> Result<()> {
     Joined::install_events(&db)?;
     let service = Joined::new(db, Arc::default(), "one".into());
     let reg = service.registration(&session)?;
+    service.check_person(&Principal::Person("owner".into()), &session)?;
+    assert!(service.check_person(&Principal::Person("other".into()), &session).is_err());
     assert!(!reg.owner.signed_in());
     assert!(
         !service
