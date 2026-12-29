@@ -646,3 +646,23 @@ test("an older stopped queue shows Resume and waits for the person", async () =>
   expect(sent.map(q => q["tag"])).toEqual(["resume"]);
   line.close();
 });
+
+test("only a definite busy refusal can retry Resume on the same stopped queue", async () => {
+  for (const mode of ["busy", "changed", "unknown"]) {
+    const queue = { prompts: ["a", "b", "c"] };
+    const { line, sent, ready, history } = open(three, queue, (body) => {
+      if (mode === "unknown") return new Response(null, { status: 500 });
+      if (sent.length > 1) return accept(body);
+      if (mode === "changed") Object.assign(history, { stopped_queue: { prompts: ["c"] } });
+      return Response.json({ tag: "error", field: "session", value: session,
+        rule: "not accepted: session busy, retry with the same operation ID" }, { status: 409 });
+    }, { queue_control: true });
+    Object.assign(history, { stopped_queue: queue });
+    await ready;
+    await line.receive({ type: "set_paused", session_id: session, paused: false });
+    expect(sent.map(q => q["tag"])).toEqual(mode === "busy" ? ["resume", "resume"] :
+      mode === "unknown" ? ["resume", "lookup"] : ["resume"]);
+    expect(new Set(sent.map(q => q["operation"])).size).toBe(1);
+    line.close();
+  }
+});

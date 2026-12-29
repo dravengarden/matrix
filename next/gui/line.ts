@@ -1352,7 +1352,7 @@ export class Matrix {
         if (!this.#actions.queueControl || typeof paused !== "boolean")
           return this.#error(session, "Queue control is unavailable.");
         const { reason } = !paused && this.#stopHold(session)
-          ? await this.manage(session, { kind: "resume" })
+          ? await this.#resumeQueue(session)
           : await this.edit(session, { kind: "pause", paused });
         if (reason !== undefined) this.#error(session, reason);
         return;
@@ -1440,6 +1440,27 @@ export class Matrix {
     const response = await this.#folders.detach(session, body);
     if (response.ok) await this.changed(session).catch(() => undefined);
     return response;
+  }
+
+  // A final worker report may still be ahead of Resume. Only a definite
+  // pre-admission refusal permits another attempt, under the original ID.
+  async #resumeQueue(session: string): Promise<Changed> {
+    const generation = this.#generation;
+    const original = this.#known(session).record;
+    const operation = "c-" + crypto.randomUUID();
+    const resume = () => this.manage(session, { kind: "resume" }, operation);
+    let result = await resume();
+    for (let i = 0; i < 10 && result.state === "refused" && result.reason === BUSY; i++) {
+      await new Promise(resolve => setTimeout(resolve, this.busyMs));
+      if (generation !== this.#generation) break;
+      const current = await this.#history(session).catch(() => undefined);
+      if (!original || !current || generation !== this.#generation || !this.#stopHold(session) ||
+          current.summary.last !== original.summary.last ||
+          current.summary.worker?.attempt_id !== original.summary.worker?.attempt_id ||
+          JSON.stringify(current.stopped_queue) !== JSON.stringify(original.stopped_queue)) break;
+      result = await resume();
+    }
+    return result;
   }
 
   async manage(session: string, wish: Change, operation?: string): Promise<Changed> {
