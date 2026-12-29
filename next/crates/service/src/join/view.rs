@@ -522,6 +522,13 @@ impl Joined {
                         reason: p.reason.clone(),
                     }))
                 }
+                (Start::Unknown(_), Status::Waiting) if summary.provider == "codex" => {
+                    Visible::Held(Held {
+                        tag: HeldTag::Held,
+                        reason: "Worker start unconfirmed. The message is saved. Do not resend."
+                            .into(),
+                    })
+                }
                 (Start::Refused(r), Status::Waiting) => Visible::Kept(Kept {
                     tag: KeptTag::Kept,
                     reason: r.reason.clone(),
