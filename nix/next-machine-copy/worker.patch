@@ -142,3 +142,74 @@
              let result = super::await_prompt_with_idle_watchdog(
                  runtime.wait_for_idle(&run_id),
                  &connection,
+--- a/src/acp_btw.rs
++++ b/src/acp_btw.rs
+@@ -1,4 +1,6 @@
+ //! ACP side questions have no prompt, turn, transcript or queue lifetime.
++#[path = "acp_quota.rs"]
++pub(super) mod quota;
+ use super::{
+     Agent, AgentCommand, Arc, ClientState, Error, ErrorCode, HashMap, JsonRpcNotification,
+     JsonRpcRequest, JsonRpcResponse, Meta, SessionId, SessionProtocol, WireConnection,
+@@ -141,6 +143,7 @@
+         native: Some(native.clone()),
+         ..Live::default()
+     };
++    if backend.is_some() { quota::report(state, None, "ready"); }
+     backend.map(Backend::caps)
+ }
+ 
+@@ -489,6 +492,11 @@
+                 Ok(())
+             })
+         }
++        AgentCommand::BtwDiscard { command_id, conversation_id }
++            if conversation_id == "account-windows-v1" && command_id.starts_with("windows:") =>
++        {
++            quota::refresh(state, cx, command_id)
++        }
+         AgentCommand::BtwDiscard {
+             conversation_id, ..
+         } => {
+--- a/src/acp_v1_connection.rs
++++ b/src/acp_v1_connection.rs
+@@ -26,10 +26,18 @@
+     let elicit_state = state.clone();
+     let complete_state = state.clone();
+     let main_state = state.clone();
++    let quota_state = Arc::clone(state);
+     let btw_state = Arc::clone(state);
+     Client
+         .v1()
+         .name("cowboy")
++        .on_receive_notification(
++            async move |update: super::btw::quota::Update, _: ConnectionTo<Agent>| {
++                super::btw::quota::report(&quota_state, Some(&update.pools), "passive");
++                Ok(())
++            },
++            agent_client_protocol::on_receive_notification!(),
++        )
+         .on_receive_notification(
+             async move |update: super::btw::Update, _: ConnectionTo<Agent>| {
+                 super::btw::update(&btw_state, update);
+--- a/src/acp_v2.rs
++++ b/src/acp_v2.rs
+@@ -98,10 +98,18 @@
+     let permission_state = Arc::clone(state);
+     let elicitation_state = Arc::clone(state);
+     let completion_state = Arc::clone(state);
++    let quota_state = Arc::clone(state);
+     let btw_state = Arc::clone(state);
+     Client
+         .v2()
+         .name("cowboy")
++        .on_receive_notification(
++            async move |update: super::btw::quota::Update, _: v2::ConnectionTo<Agent>| {
++                super::btw::quota::report(&quota_state, Some(&update.pools), "passive");
++                Ok(())
++            },
++            agent_client_protocol::on_receive_notification!(),
++        )
+         .on_receive_notification(
+             async move |update: super::btw::Update, _: v2::ConnectionTo<Agent>| {
+                 super::btw::update(&btw_state, update);

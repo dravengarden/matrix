@@ -1,5 +1,5 @@
 # The control is a prebuilt unmodified Machine, supplied by store path.
-{ reference, project ? builtins.getFlake (toString ../..) }:
+{ reference, project ? builtins.getFlake ("git+file://" + toString ../..) }:
 let
   pkgs = project.inputs.nixpkgs.legacyPackages.x86_64-linux;
   control = builtins.storePath reference;

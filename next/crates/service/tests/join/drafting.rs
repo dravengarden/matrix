@@ -126,6 +126,16 @@ async fn drafting_takes_a_queued_prompt() -> Result<()> {
             state(&l, "fourth").await?["reason"],
             "Removed from the queue by a person."
         );
+        let after = history(&l.host, "n-a").await?;
+        assert_eq!(
+            after["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["prompt"] == "fourth")
+                .unwrap()["moved"],
+            false
+        );
         finish(&mut l).await?;
         quiet(&mut l.ws).await?;
         l.host.stop().await?;

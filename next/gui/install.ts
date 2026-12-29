@@ -1,3 +1,4 @@
+import { contextProviders } from "./contextDisplay.ts";
 import { guardLoginBrowser } from "../install/login-guard.ts";
 import { phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
@@ -21,9 +22,10 @@ import { translationRequest } from "./translation.ts";
 import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
 import { resources } from "./resources.ts";
+import { followMachines } from "./occupancy.ts";
 import { dashboard, dashboardPath, snapshot } from "./dashboard.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
-import { sessionLogin } from "./sessionLogin.ts";
+import { initialInventory, sessionLogin } from "./sessionLogin.ts";
 import { handoff } from "./handoff.ts";
 import { linksOffered, linked } from "./linked.ts";
 import { tasks, taskMethod } from "./tasks.ts";
@@ -136,6 +138,7 @@ function signedOut(): void {
   publish("signed-out");
 }
 function publish(next: Access, finishReply = false): void {
+  if (next !== "ready") for (const checks of promptChecks.values()) checks.never = 0;
   if (next === state) return;
   state = next;
   Object.assign(globalThis, { matrixNewAccess: state });
@@ -305,8 +308,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
     return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
+  if (path === "/api/plugins" && req.method === "GET" && choice === undefined)
+    await readChoice(req.signal).catch(() => false);
   if (record(choice) && choice["settings_extension_management"] === true) {
-    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines })).catch(() => no("Extension status unavailable."));
+    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines }), contextProviders(choice)).catch(() => no("Extension status unavailable."));
     if (reply !== undefined) return reply;
   }
   if (req.method === "GET")
@@ -320,14 +325,31 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
         return Response.json(descriptor);
       case "/api/plugins":
         return Response.json({
-          providers: [],
+          providers: contextProviders(choice),
           authentications: [],
           authentication_executors: [],
           platform: { hosts: [] },
         });
     }
   if (dashboardPath(path)) {
+    const principal = descriptor;
     if (choice === undefined) await readChoice(req.signal).catch(() => false);
+    if (descriptor !== principal || state !== "ready" || Date.now() >= expires) return no(away("new"));
+    if (path === "/api/provider-accounts" && req.method === "GET" && !migrating) {
+      const owner = descriptor;
+      const initial = initialInventory(choice, owner);
+      if (initial) {
+        // Ask the existing inventory reader for its normal full read.
+        // Its invalidation joins an in-flight load and runs once afterwards.
+        queueMicrotask(() => {
+          if (state === "ready" && descriptor === owner && Date.now() < expires)
+            globalThis.dispatchEvent(new CustomEvent("cowboy:preferences-changed", {
+              detail: { provider_accounts: 1 },
+            }));
+        });
+        return initial;
+      }
+    }
     const response = await dashboard(req, path, choice, descriptor, call).catch(() => no("Account status unavailable."));
     if (response) return response;
   }
@@ -586,6 +608,14 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   // A stream read can be cancelled by the navigation immediately after Start.
   const formText = !migrating && url.pathname === "/api/sessions" && req.method === "POST" &&
     typeof init?.body === "string" && !(input instanceof Request) ? init.body : undefined;
+  // A saved document tab can open before the first offer list. Wait only
+  // for reads, never retain a pin or delete request across a reconnect.
+  if (!migrating && req.method === "GET" && choice === undefined &&
+      /^\/api\/(?:pinned-docs\/n-pin-[a-z0-9]+|sessions\/n-[\w.:-]+\/pinned-docs)$/.test(url.pathname)) {
+    const generation = signOutGeneration;
+    await waitForList(req.signal);
+    if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
+  }
   const document = await documentRequest(req,call,choice,active?.connected()?.replies);
   if (document) {
     if (translates()) await origins.observe(document);
@@ -625,7 +655,9 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return stopCall(call, path, req.signal);
       }
       const called = callRead(path);
-      if (req.method === "GET" && (called || taskMethod(path) || path.split("/")[4] === "lineage" || pageRequest(path, url.searchParams))) {
+      // A cached selection can ask for its snapshot before the first live list.
+      const bootstrap = /^\/api\/sessions\/n-[\w.:-]+\/bootstrap$/.test(path);
+      if (req.method === "GET" && (bootstrap || called || taskMethod(path) || path.split("/")[4] === "lineage" || pageRequest(path, url.searchParams))) {
         const generation = signOutGeneration;
         await waitForList(req.signal);
         if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
@@ -636,9 +668,11 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (matrix === undefined) return no(away("new"));
       if (taskMethod(decodeURIComponent(url.pathname))) {
         if (!record(choice) || choice["activity"] !== true) return no("Activity unavailable", 409);
-        const report = await tasks(req, call, matrix.children, (id) => matrix.hasWorker(id));
+        const session = decodeURIComponent(url.pathname).split("/")[3] ?? "";
+        const reader = req.method === "GET" ? matrix.activityRead(session, call) : call;
+        const report = await tasks(req, reader, matrix.children, (id) => matrix.hasWorker(id));
         if (req.method === "GET" && !req.signal.aborted && active?.connected() === matrix)
-          matrix.expireTasks(decodeURIComponent(url.pathname).split("/")[3] ?? "");
+          matrix.expireTasks(session);
         return report;
       }
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
@@ -991,12 +1025,11 @@ class Line extends EventTarget {
       );
       this.#connected();
       if (targetScreen && active === this) reviewSubmit.recover();
-      const current = choice;
-      if (!migrating && record(current) && current["settings_machines"] === true) {
-        void snapshot("machines", call, this.#end.signal).then(rows => {
-          if (choice !== current || this.#end.signal.aborted || state !== "ready") return;
-          this.#matrix.offer({ ...current, machine_rows: rows });
-        }).catch(() => undefined);
+      if (!migrating) {
+        this.#matrix.refreshMachines = followMachines(this.#end.signal,
+          () => state === "ready" && record(choice) && choice["settings_machines"] === true,
+          signal => snapshot("machines", call, signal),
+          rows => this.#matrix.capacity(rows));
       }
       const draftsChanged = () => library.announce((message) => this.#both.receive("new", message), this.#end.signal).catch(() => undefined);
       if (!migrating) void draftsChanged();
@@ -1021,6 +1054,7 @@ class Line extends EventTarget {
     if (this.readyState === Line.CLOSED) return;
     // Resolve any open side panel as unconfirmed while the page still
     // accepts its matched event. A new connection must not resend it.
+    if (!wasClean && active === this) for (const checks of promptChecks.values()) checks.never = 0;
     this.#matrix.close();
     this.readyState = Line.CLOSED;
     clearTimeout(this.#limit);

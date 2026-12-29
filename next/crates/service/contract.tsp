@@ -271,7 +271,7 @@ model Retention { revision: Count; days: Count; }
 model TrashState { done?: CallFlag; gone: GoneItems; drafts?: DraftsGone; kept: KeptItems; retention?: Retention; }
 model Notice { session?: Id; library?: CallFlag; }
 enum Activity { idle, busy, starting, stopping }
-model UsageContext { used: Count; size: Count; }
+model UsageContext { used: Count; size: Count; observed_at_ms?: Count; }
 alias SessionOptions = Json<8192>;
 enum CallPurpose { task, review }
 enum CallState { open, finished, failed, stopped, unclear, needs_person }
@@ -375,7 +375,7 @@ union Response { SessionInfo, DraftPage, Stored, ReplyPage, Accepted, LookupResu
 model Contract { command: Request; state: Response; }
 model PinMessage { session: Id; first: Count; last: Count; }
 model PinRead { id: Id; }
-model PinMeta { id: Id; session: Id; first: Count; last: Count; digest: UploadDigest; title: Detail; created: Count; }
+model PinMeta { unpinned?: CallFlag; id: Id; session: Id; first: Count; last: Count; digest: UploadDigest; title: Detail; created: Count; }
 model PinDetail { doc: PinMeta; text: PromptText; }
 alias PinRows = List<PinMeta, 128>;
 model PinList { docs: PinRows; }

@@ -53,7 +53,7 @@ test("old pin requests resolve only observed assistant chunks and send no caller
   const call: Call = (path, init) => {
     sent.push([path, JSON.parse(String(init.body))]);
     return Promise.resolve(
-      Response.json(path.endsWith("/list") ? { docs: [doc] } : { doc, text: "Stored" }),
+      Response.json(path.endsWith("/list") ? { docs: [doc] } : { doc: path.endsWith("/unpin") ? {...doc, unpinned: true} : doc, text: "Stored" }),
     );
   };
   const ask = (path: string, method = "GET", body?: object, enabled = true) =>
@@ -101,5 +101,9 @@ test("old pin requests resolve only observed assistant chunks and send no caller
   expect(await (await ask(pin, "PATCH", { status: "unpinned" }))?.json()).toMatchObject({
     status: "unpinned",
   });
+  expect(sent.at(-1)).toEqual(["/v1/pins/unpin", { id: doc.id }]);
+  expect(await (await ask(pin, "PATCH", { status: "active" }))?.json()).toMatchObject({ status: "active" });
+  expect(sent.at(-1)).toEqual(["/v1/pins/repin", { id: doc.id }]);
+  expect((await ask(pin, "DELETE"))?.status).toBe(204);
   expect(sent.at(-1)).toEqual(["/v1/pins/remove", { id: doc.id }]);
 });

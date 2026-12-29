@@ -1,5 +1,5 @@
 import { questionPages, type PageRequest } from "./pages.ts";
-import { ANSWER_LIMIT } from "./questions.ts";
+import { ANSWER_LIMIT, decisionId } from "./questions.ts";
 import { fileLink } from "./fileLinks.ts";
 import { ReplyRanges } from "./documents.ts";
 import { ReviewState } from "./reviewState.ts";
@@ -13,6 +13,8 @@ import { Checkout } from "./checkout.ts";
 import { Commands, completionUpdate } from "./commands.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
+import { claim, fingerprint, locked, remember, type Prompt } from "./resubmit.ts";
+import { unchanged } from "./outboxTarget.ts";
 import { submitKey } from "./reviewSubmit.ts";
 import { explain } from "./explain.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
@@ -37,7 +39,7 @@ import type {
   T_PageCursor,
   T_Summary,
 } from "../crates/service/contract.generated.ts";
-import { CallChildren, newSession, Service, TRASHED, type Found } from "./service.ts";
+import { CallChildren, newSession, Service, TRASHED, type Answer, type Call, type Found } from "./service.ts";
 import {
   type Json,
   type Envelope,
@@ -78,6 +80,8 @@ interface Known {
   position: number;
   projection: Projection;
   pending: Promise<void>;
+  control: Promise<void>;
+  hold: number;
   savedEdits: Set<string>;
   notices: Map<string, T_Entry>;
   memoryNotice?: string;
@@ -118,7 +122,9 @@ const chosen = (
   given: unknown,
 ): { readonly option: string; readonly answer?: string } | undefined => {
   if (typeof given !== "string") return undefined;
-  if (options.includes(given)) return { option: given };
+  const matches = options.filter(option => option === given || decisionId(option) === given);
+  if (matches.length > 1) return undefined;
+  if (matches[0] !== undefined) return { option: matches[0] };
   return given.startsWith("accept:") && options.includes("accept")
     ? { option: "accept", answer: given.slice("accept:".length) }
     : undefined;
@@ -137,9 +143,10 @@ const queued = (item: T_Entry): boolean =>
 const unclear = (item: T_Entry): boolean =>
   item.state.tag === "unknown" ||
   (item.state.tag === "waiting" && item.state.reason.tag === "unknown");
-// Text the service kept without sending. Shown as a draft, so it can be read and sent again.
+// Explicit queue decisions have moved=true (a separate draft exists) or
+// moved=false (discarded). Keep recoverable text with no such decision.
 const kept = (item: T_Entry): boolean =>
-  item.state.tag === "kept" && item.origin === undefined && item.moved !== true;
+  item.state.tag === "kept" && item.origin === undefined && item.moved === undefined;
 // Omit failed previews only. The original service records retain every reference.
 async function previews(service: Service, session: string, content: T_Draft["content"]) {
   const parts = await Promise.all((content ?? []).map(async (part) => {
@@ -182,8 +189,12 @@ function waitingReason({ state, text, origin }: T_Entry): string[] {
   switch (evidence.tag) {
     case "unknown":
       return ["Delivery unconfirmed. Check before sending again. " + text];
-    case "held":
     case "kept":
+      // A completed withdrawal is history, not a resource wait. The retained
+      // text and its reason still belong in Drafts. Preserve all other holds.
+      return evidence.reason === "Removed from the queue by a person." ||
+        evidence.reason === "Moved to drafts by a person." ? [] : [evidence.reason];
+    case "held":
     case "unavailable":
       return [evidence.reason];
     case "queued":
@@ -232,7 +243,7 @@ export class Matrix {
   }>();
   readonly #posted = new Set<string>();
   /** Prompts whose fate is asked a second time, see `#settle`. */
-  readonly #progress: Map<string, { never: number; due: number }>;
+  readonly #progress: Map<string, { never: number; due: number; fence?: string }>;
   readonly #settling = new Set<string>();
   // Joined sessions keep tabs on the page. Seed the old capability flag
   // once, never replay an empty workspace on reconnect or refresh.
@@ -245,6 +256,9 @@ export class Matrix {
   readonly #list = new SessionList();
   #generation = 0;
   #revision = 0;
+  #machineRows: unknown;
+  #machineOffer: Json | undefined;
+  refreshMachines: (() => void) | undefined;
   readonly #locations = new Map<string, Json>();
   #places: ReadonlyMap<string, string> = new Map();
   #version = Date.now();
@@ -259,7 +273,7 @@ export class Matrix {
     settleMs = 10_000,
     busyMs = 300,
     review: ReviewState = new ReviewState(),
-    progress: Map<string, { never: number; due: number }> = new Map(),
+    progress: Map<string, { never: number; due: number; fence?: string }> = new Map(),
   ) {
     this.#progress = progress;
     this.settleMs = settleMs;
@@ -300,6 +314,8 @@ export class Matrix {
       position: 0,
       projection: new Projection(),
       pending: Promise.resolve(),
+      control: Promise.resolve(),
+      hold: 0,
       savedEdits: new Set(),
       notices: new Map(),
       record: undefined,
@@ -366,6 +382,13 @@ export class Matrix {
 
   loginOwner: () => unknown = () => undefined;
   #meta(summary: T_Summary): Json {
+    const prior = this.#actions.row(summary.session)?.worker;
+    if (prior?.state !== summary.worker?.state || prior?.attempt_id !== summary.worker?.attempt_id) {
+      this.refreshMachines?.();
+      if (prior?.attempt_id !== summary.worker?.attempt_id && this.#activity.delete(summary.session)) {
+        if (this.#send) this.expireTasks(summary.session);
+      }
+    }
     if (this.#send) this.#review(summary, this.#send);
     const { approvals, questions, context, start } = summary;
     const read = this.#sessions.get(summary.session)?.context;
@@ -461,14 +484,14 @@ export class Matrix {
             context_used: context?.used ?? usage["used"],
             context_size: context?.size ?? usage["size"],
           }),
-      ...(usage === undefined || (read?.usage === undefined && read?.compacted === undefined)
+      ...(usage === undefined || (context?.observed_at_ms === undefined && read?.usage === undefined && read?.compacted === undefined)
         ? {}
         : {
             usage: {
               raw: null,
               observed_at_ms: 0,
               ...usage,
-              ...(read.compacted === undefined ? {} : { compacted_at_ms: read.compacted }),
+              ...(read?.compacted === undefined ? {} : { compacted_at_ms: read.compacted }),
             },
           }),
     };
@@ -618,6 +641,8 @@ export class Matrix {
     for (const patch of arranged) send(patch);
     for (const row of rows) this.#review(row, send);
     this.#send = send;
+    this.#activity.clear();
+    this.#machineRows = undefined;
     this.offer(offered);
     send({ type: "bootstrap_complete" });
   }
@@ -631,7 +656,11 @@ export class Matrix {
     return found;
   }
   #removed(items: readonly T_GoneItem[]): void {
+    if (items.length) this.refreshMachines?.();
     for (const item of items) {
+      this.#activity.delete(item.session);
+      clearTimeout(this.#taskTimers.get(item.session));
+      this.#taskTimers.delete(item.session);
       this.#deleted.set(item.session, item);
       this.#actions.forget(item.session);
       this.#trash.forget(item.session);
@@ -667,9 +696,20 @@ export class Matrix {
 
   /** The Machines and projects a new session can have, whenever they are read. */
   offer(offers: unknown): void {
+    this.#machineOffer = record(offers) && offers["settings_machines"] === true ? offers : undefined;
     this.#places = places(offers);
     this.#revision += 1;
-    this.#send?.(inventory(offers, this.#revision));
+    // Project and extension reads carry no capacity. Only a new Machine
+    // snapshot, a withdrawn offer or a new connection replaces this one.
+    if (!record(offers) || offers["settings_machines"] !== true) this.#machineRows = undefined;
+    else if ("machine_rows" in offers) this.#machineRows = offers["machine_rows"];
+    const current = record(offers) ? { ...offers, machine_rows: this.#machineRows } : offers;
+    this.#send?.(inventory(current, this.#revision));
+  }
+  capacity(rows: unknown): void {
+    if (!this.#machineOffer || JSON.stringify(this.#machineRows) === JSON.stringify(rows)) return;
+    this.#machineRows = rows;
+    this.#send?.(inventory({ ...this.#machineOffer, machine_rows: rows }, ++this.#revision));
   }
   followFile(session: string, href: string): boolean {
     const row = this.#actions.row(session);
@@ -696,9 +736,41 @@ export class Matrix {
   isCodex(session: string): boolean {
     return this.#actions.row(session)?.provider === "codex";
   }
+  // The activity reader resolves a Machine through service_projects. An
+  // available worker alone cannot establish that binding or ownership.
+  readonly #activity = new Map<string, { attempt: string; delay: number; until: number; pending: boolean }>();
+  activityRead(session: string, call: Call): Call {
+    const attempt = this.#actions.row(session)?.worker?.attempt_id;
+    const generation = this.#generation;
+    return async (path, init) => {
+      if (path !== "/v1/activity") return call(path, init);
+      if (!attempt || generation !== this.#generation ||
+          this.#actions.row(session)?.worker?.attempt_id !== attempt) return new Response(null, { status: 409 });
+      const prior = this.#activity.get(session);
+      const poll = prior?.attempt === attempt ? prior : { attempt, delay: 0, until: 0, pending: false };
+      if (poll.pending || poll.until > performance.now()) return new Response(null, { status: 409 });
+      this.#activity.set(session, poll);
+      poll.pending = true;
+      let response: Response | undefined;
+      try {
+        response = await call(path, init);
+        return response;
+      } finally {
+        poll.pending = false;
+        if (response?.status === 403) poll.until = Infinity;
+        else if (response && response.status < 500 && response.status !== 429) poll.until = poll.delay = 0;
+        else if (!init.signal?.aborted) {
+          poll.delay = Math.min(60000, poll.delay * 2 || 4000);
+          poll.until = performance.now() + poll.delay;
+        }
+      }
+    };
+  }
   hasWorker(session: string): boolean {
     const row = this.#actions.row(session);
-    return row?.start.tag === "ready" && row.worker?.state === "available";
+    const poll = this.#activity.get(session);
+    return row?.project !== undefined && row.start.tag === "ready" && row.worker?.state === "available" &&
+      !(poll?.attempt === row.worker.attempt_id && poll.until === Infinity);
   }
   reviewSessions(): readonly T_Summary[] {
     return this.#actions.rows;
@@ -711,11 +783,17 @@ export class Matrix {
   // One invalidation per read. Only a mounted task reader requests another list.
   expireTasks(session: string): void {
     clearTimeout(this.#taskTimers.get(session));
+    this.#taskTimers.delete(session);
+    const poll = this.#activity.get(session);
+    const until = poll && poll.attempt === this.#actions.row(session)?.worker?.attempt_id ? poll.until : 0;
+    if (until === Infinity) return;
+    // Repeated reads from other panels must not postpone a scheduled retry.
+    const wait = until > 0 && !poll?.pending ? Math.max(1, Math.ceil(until - performance.now())) : 4000;
     this.#taskTimers.set(session, setTimeout(() => {
       this.#taskTimers.delete(session);
       this.#send?.({ type: "session_tasks_updated", session_id: session,
         controller_boot_epoch: "refresh", controller_watermark_seq: ++this.#version });
-    }, 4000));
+    }, wait));
   }
 
   close(): void {
@@ -724,6 +802,8 @@ export class Matrix {
     this.#service.questions.reset(false);
     for (const timer of this.#taskTimers.values()) clearTimeout(timer);
     this.#taskTimers.clear();
+    this.#activity.clear();
+    this.refreshMachines = undefined;
     this.#submissions.clear();
     this.#generation++;
     this.#send = undefined;
@@ -755,7 +835,9 @@ export class Matrix {
       // its history below. The service still checks the exact worker and turn.
       const steer = this.#opened.has(row.session) && row.activity === "busy"
         ? this.#sessions.get(row.session)?.record?.summary.steer : undefined;
-      return this.#meta(steer && !row.steer ? { ...row, steer } : row);
+      // List also omits the worker. Only a detail read can report its disappearance.
+      const worker = row.worker ?? this.#actions.row(row.session)?.worker;
+      return this.#meta({ ...row, ...(worker ? { worker } : {}), ...(steer && !row.steer ? { steer } : {}) });
     }) });
     this.#contexts(rows, this.#send);
     for (const row of rows) {
@@ -772,6 +854,9 @@ export class Matrix {
 
   async #prior(session: string, from: number, missing: Set<string>) {
     const projection = new Projection();
+    // Walking backwards, keep only the newest activity per child until
+    // we find the matching request on the other side of the page edge.
+    const snapshots = new Map<string, ReadonlySet<string>>();
     let previous: Page | undefined;
     let before = from;
     while (missing.size !== 0) {
@@ -781,8 +866,12 @@ export class Matrix {
         const result = shown(session, frame);
         if (result.tag !== "envelope") continue;
         const key = edgeKey(result.envelope);
-        if (key !== undefined && missing.delete(key))
+        if (key !== undefined && missing.delete(key)) {
           projection.keep(result.envelope, result.notice);
+          projection.questions.project(result.envelope, frame, snapshots);
+        } else if (result.envelope.kind === "update" && missing.size > Number(missing.has("phase"))) {
+          projection.questions.project(result.envelope, frame, snapshots);
+        }
       }
       before = page.events[0]?.position ?? page.first;
       if (before <= page.first) break;
@@ -1112,7 +1201,7 @@ export class Matrix {
         page.events.flatMap((event) => {
           const result = this.#shown(session, event);
           return result.tag === "envelope" && projection.keep(result.envelope, result.notice)
-            ? [result.envelope]
+            ? [projection.questions.project(result.envelope, event)]
             : [];
         }),
       ),
@@ -1136,8 +1225,9 @@ export class Matrix {
               known.context = { ...known.context, compacted: Date.now() };
           }
           if (!known.projection.keep(result.envelope, result.notice)) break;
-          if (live) this.#send?.({ type: "event", envelope: result.envelope });
-          else events.push(result.envelope);
+          const envelope = known.projection.questions.project(result.envelope, event);
+          if (live) this.#send?.({ type: "event", envelope });
+          else events.push(envelope);
           break;
         case "options":
           known.options = result.options;
@@ -1346,6 +1436,7 @@ export class Matrix {
         return;
       }
       case "cancel": {
+        this.#known(session).hold++;
         // An older page may still show an idle snapshot. Keep an explicit
         // running target pinned, even if the worker has since moved on.
         const cached = this.#known(session).record;
@@ -1370,9 +1461,7 @@ export class Matrix {
         const paused = message["paused"];
         if (!this.#actions.queueControl || typeof paused !== "boolean")
           return this.#error(session, "Queue control is unavailable.");
-        const { reason } = !paused && this.#stopHold(session)
-          ? await this.#resumeQueue(session)
-          : await this.edit(session, { kind: "pause", paused });
+        const { reason } = await this.edit(session, { kind: "pause", paused });
         if (reason !== undefined) this.#error(session, reason);
         return;
       }
@@ -1406,10 +1495,15 @@ export class Matrix {
   /** Reads the queue again whatever the answer was: it shows what is true. */
   async edit(session: string, edit: Edit): Promise<Edited> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
-    const { record, drafts } = this.#known(session);
+    const known = this.#known(session);
+    if (edit.kind === "pause") {
+      if (!edit.paused) return this.#resumeQueue(session);
+      known.hold++;
+    }
     if ((edit.kind === "send_draft" || edit.kind === "send_now") && this.canSubmit?.(session) === false)
       return { state: "refused", reason: WRONG_TARGET };
-    const result = await editQueue(this.#service, session, record, edit, drafts.items);
+    const run = () => editQueue(this.#service, session, known.record, edit, known.drafts.items);
+    const result = await (edit.kind === "pause" ? this.#control(known, run) : run());
     await this.changed(session).catch(() => undefined);
     return result;
   }
@@ -1450,7 +1544,10 @@ export class Matrix {
     if (method === "GET") return Response.json({ automatic_updates, current_version: "", upgrade_available: false });
     const running = this.#known(session).record?.items.filter(active);
     const prompt = running?.length === 1 ? running[0]?.prompt : undefined;
-    return reload(this.#service, session, confirm, prompt, () => this.#history(session))
+    const run = () => reload(this.#service, session, confirm, prompt, () => this.#history(session));
+    const known = this.#known(session);
+    if (confirm) known.hold++;
+    return (confirm ? this.#control(known, run) : run())
       .catch(() => new Response("Cannot confirm reload.", { status: 503 }));
   }
 
@@ -1464,25 +1561,52 @@ export class Matrix {
     return response;
   }
 
+  // Order a new hold after a Resume already on the wire. Never hold this
+  // place during the retry delay or the read that decides whether to retry.
+  #control<T>(known: Known, run: () => Promise<T>): Promise<T> {
+    const result = known.control.then(run);
+    known.control = result.then(() => {}, () => {});
+    return result;
+  }
+
   // A final worker report may still be ahead of Resume. Only a definite
   // pre-admission refusal permits another attempt, under the original ID.
   async #resumeQueue(session: string): Promise<Changed> {
     const generation = this.#generation;
-    const original = this.#known(session).record;
+    const known = this.#known(session);
+    const hold = known.hold;
+    const superseded = () => generation !== this.#generation || hold !== known.hold;
+    // The list can show a hold before history identifies which command releases it.
+    const original = known.record ?? await this.#history(session).catch(() => undefined);
+    if (!original || generation !== this.#generation) return { state: "refused", reason: LATER };
+    const stopped = this.#stopHold(session);
     const operation = "c-" + crypto.randomUUID();
-    const resume = () => this.manage(session, { kind: "resume" }, operation);
+    const resume = async () => {
+      const result = await this.#control<Changed>(known, async () => {
+        if (superseded()) return { state: "refused" };
+        return stopped
+          ? change(this.#service, session, { kind: "resume" }, operation)
+          : editQueue(this.#service, session, known.record, { kind: "pause", paused: false }, known.drafts.items, operation);
+      });
+      if (!superseded()) await this.changed(session).catch(() => undefined);
+      return result;
+    };
     let result = await resume();
     for (let i = 0; i < 10 && result.state === "refused" && result.reason === BUSY; i++) {
+      if (superseded()) break;
       await new Promise(resolve => setTimeout(resolve, this.busyMs));
-      if (generation !== this.#generation) break;
+      if (superseded()) break;
       const current = await this.#history(session).catch(() => undefined);
-      if (!original || !current || generation !== this.#generation || !this.#stopHold(session) ||
+      if (!current || superseded() || this.#stopHold(session) !== stopped ||
+          current.summary.paused !== original.summary.paused ||
+          (!stopped && (!original.summary.paused || !current.summary.paused ||
+            JSON.stringify(current.queue?.prompts) !== JSON.stringify(original.queue?.prompts))) ||
           current.summary.last !== original.summary.last ||
           current.summary.worker?.attempt_id !== original.summary.worker?.attempt_id ||
           JSON.stringify(current.stopped_queue) !== JSON.stringify(original.stopped_queue)) break;
       result = await resume();
     }
-    return result;
+    return superseded() && result.reason === BUSY ? { state: "refused" } : result;
   }
 
   async manage(session: string, wish: Change, operation?: string): Promise<Changed> {
@@ -1530,7 +1654,15 @@ export class Matrix {
     const stored = await this.#putDraft(session, operation, text, message["content"] ?? [], source);
     if (stored === "unclear")
       return this.#error(session, "Draft not confirmed yet. The text stays on this device.");
-    if (stored !== "stored") return reject(stored.reason);
+    if (stored !== "stored") {
+      reject(stored.reason);
+      // The held-delivery panel doesn't show the row's refusal. Repeat it
+      // in the session on each explicit save, including a recovery copy.
+      if (stored.reason !== TRASHED && array(message["content"]) &&
+          message["content"].some(part => record(part) && part["type"] !== "text"))
+        this.#error(session, stored.reason);
+      return;
+    }
     const patch = await this.#queue(await this.#history(session), [operation]);
     if (source) {
       const current = this.#known(session).drafts.items.find((d) => d.id === source.id);
@@ -1544,11 +1676,24 @@ export class Matrix {
     session: string, operation: string, text: unknown, content: unknown, source?: T_Draft,
   ): Promise<"stored" | "unclear" | { readonly reason: string }> {
     const parts = await prepare(content, text).catch(() => undefined);
-    if (parts === undefined || (parts.length && !this.#actions.uploads))
-      return { reason: "Check attachments and the 256 KiB text limit. The draft was not saved." };
-    for (const part of parts)
-      if (!(await this.#service.upload(session, part)))
-        return { reason: this.#lies(session) ?? "Attachment upload not confirmed. The draft was not saved." };
+    if (parts === undefined) {
+      if (typeof text !== "string") return { reason: "Missing draft text. The draft was not saved." };
+      if (new TextEncoder().encode(text).length > 262144)
+        return { reason: "Draft text exceeds 256 KiB. Shorten it before saving." };
+      return { reason: "Could not read the draft attachments. Check the files before saving." };
+    }
+    if (parts.length && !this.#actions.uploads)
+      return { reason: "Attachment uploads are off. The draft and files stay on this device. Retry when uploads are available." };
+    for (const part of parts) {
+      let status: number | undefined;
+      if (!(await this.#service.upload(session, part, code => { status = code; }))) {
+        const why = status === 403 ? "Attachment upload denied." :
+          status === 413 ? "Attachment too large." :
+          status === 429 ? "Too many uploads. Try again later." :
+          status === undefined ? "Attachment upload not confirmed." : "Attachment upload refused (HTTP " + status + ").";
+        return { reason: this.#lies(session) ?? why + " Check Drafts before trying again." };
+      }
+    }
     const answer = await this.#service.command({
       tag: "save_draft",
       ...(source ? { draft: { id: source.id, revision: source.revision } } : {}),
@@ -1621,6 +1766,17 @@ export class Matrix {
     await this.#serial(session, async () => {
       const drafts = save ? known.drafts : shown;
       const posted = this.#posted.has(key) || storage?.getItem(key) === "1";
+      // Loading a retained prompt into the composer sends a copy. The
+      // page then tries to retire the source as if it were a saved draft.
+      // Only retire that rowless cleanup. Never settle a posted operation.
+      if (!posted && message["type"] === "remove_draft" && typeof id === "string" &&
+          !drafts.items.some(d => d.id === id) &&
+          record?.items.some(item => item.prompt === id && item.origin === undefined && item.moved !== true &&
+            item.state.tag === "kept" && item.state.reason === "Removed from the queue by a person.")) {
+        this.#send?.({ type: "command_result", session_id: session, cmid, outcome: "stale",
+          message: "The original is a retained queue message. There is no saved draft to remove." });
+        return;
+      }
       if (!posted && save && (save.savedRevision === undefined ||
           !drafts.items.some((d) => d.id === id && d.revision === save.savedRevision)))
         return reject("Draft save not confirmed or draft changed. Check the draft before sending.");
@@ -1741,11 +1897,14 @@ export class Matrix {
     if (message["force"] === true || (message["wrap_up"] === true && (!front || !wrap)))
       return reject("Only submission for the next turn is supported.");
     // The GUI can replay its outbox even after a page restart. Mark before
-    // calling fetch. A cut, including one before the write, permits lookup only.
+    // calling fetch. On a cut, look up that operation before any decision.
     const key = submitKey(session, operation);
     const storage =
       this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
-    const sent = (): boolean => this.#posted.has(key) || storage?.getItem(key) === "1";
+    // "2" survives reload and another tab's watch, even if the service
+    // refused our conditional POST. The original may still arrive later.
+    const retried = (): boolean => storage?.getItem(key) === "2";
+    const sent = (): boolean => this.#posted.has(key) || storage?.getItem(key) === "1" || retried();
     // A rejection parks the row in Drafts on reload. A posted operation
     // needs its own lookup even when an earlier receipt is missing.
     const posted = sent();
@@ -1835,21 +1994,22 @@ export class Matrix {
       this.#pending.delete(key);
     };
     if (!already) markPosted();
-    const request = already
-      ? { tag: "lookup", operation, session }
-      : {
-          tag: "prompt",
-          operation,
-          session,
-          text: message["text"],
-          ...(refs.length > 0 ? { content: refs } : {}),
-          ...(front ? { front } : {}),
-          ...(wrap ? { wrap } : {}),
-        };
+    const prompt: Prompt = {
+      tag: "prompt",
+      operation,
+      session,
+      text: message["text"],
+      ...(refs.length > 0 ? { content: refs } : {}),
+      ...(front ? { front } : {}),
+      ...(wrap ? { wrap } : {}),
+    };
+    const request = already ? { tag: "lookup", operation, session } : prompt;
+    if (!already && !confirmedReview && typeof window !== "undefined")
+      void fingerprint(prompt).then(digest => remember(key, "post", { digest, at: Date.now() })).catch(() => undefined);
     let answer = await this.#service.command(request);
     // The service stored nothing and names the way: the same operation again.
     // A worker that just started reports for a moment.
-    for (let i = 0; current() && !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
+    for (let i = 0; current() && !already && !retried() && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
       // A reload in this pause owns a definitely unposted operation.
       // Never clear a newer tab's marker when the old timer wakes.
       release();
@@ -1859,11 +2019,11 @@ export class Matrix {
       markPosted();
       answer = await this.#service.command(request);
     }
-    if (!already && answer.tag === "signed_out") {
+    if (!already && !retried() && answer.tag === "signed_out") {
       release();
       return reject("Sign in again. Your prompt was not sent.");
     }
-    if (!already && answer.tag === "refused") {
+    if (!already && !retried() && answer.tag === "refused") {
       release();
       return reject(answer.reason);
     }
@@ -1884,10 +2044,11 @@ export class Matrix {
       // The fork outbox owns its lookup across connections under a browser lock.
       if (confirmedReview) return;
       const back = (reason: string): void => {
+        if (retried()) return;
         release();
         reject(reason);
       };
-      this.#settle(session, operation, key, back, matches, confirmPrompt).catch(() => undefined);
+      this.#settle(session, operation, key, back, matches, confirmPrompt, prompt, current).catch(() => undefined);
       return;
     }
     this.#progress.delete(key);
@@ -1921,9 +2082,28 @@ export class Matrix {
       receipt.record.items.some(item => item.prompt === operation), checks);
   }
 
-  /** A prompt that never reached the service goes back to its person. Only the
-   *  service can say so. It is asked twice, long after the cut connection ended,
-   *  so the request can no longer arrive. Nothing is sent again here. */
+  // Only an ordinary composer press can authorize a single conditional POST.
+  // A lost second answer goes back through lookup, never the busy retry loop.
+  async #retryPrompt(key: string, prompt: Prompt, fresh: string | undefined, current: () => boolean): Promise<Answer | undefined> {
+    const retry = this.retry;
+    if (!retry) return;
+    return retry.locked(key, async () => {
+      let answer: Answer | undefined;
+      for (let i = 0; ; i++) {
+        const row = this.#actions.row(prompt.session);
+        if (row?.holds?.length || row?.paused || row?.trashed_ms) return answer;
+        const fence = await claim(retry.storage, prompt, row?.provider, retry.unchanged, current, fresh, i > 0);
+        if (!fence) return answer;
+        answer = await this.#service.command(prompt, fence);
+        if (answer.tag !== "refused" || answer.reason !== BUSY || i >= 10) return answer;
+        await new Promise(resolve => setTimeout(resolve, this.busyMs));
+      }
+    });
+  }
+
+  retry: { storage: Pick<Storage, "getItem" | "setItem">; locked: typeof locked; unchanged: typeof unchanged } | undefined =
+    typeof window !== "undefined" && navigator.locks ? { storage: localStorage, locked, unchanged } : undefined;
+
   async #settle(
     session: string,
     operation: string,
@@ -1931,6 +2111,7 @@ export class Matrix {
     reject: (reason: string) => void,
     matches: (response: T_Response) => boolean,
     confirmPrompt: () => Promise<void>,
+    prompt: Prompt, current: () => boolean,
   ): Promise<void> {
     if (this.#settling.has(key)) return;
     this.#settling.add(key);
@@ -1942,7 +2123,18 @@ export class Matrix {
       const outcome = await this.#lookupPrompt(session, operation, matches, undefined, checks);
       if (outcome !== "unknown") this.#progress.delete(key);
       if (outcome === "confirmed") await confirmPrompt();
-      if (outcome === "never") reject("Your message did not arrive. Nothing was sent.");
+      if (outcome !== "never" || !current()) return;
+      const retry = await this.#retryPrompt(key, prompt, checks.fence, current);
+      if (!current()) return;
+      if (retry === undefined) return reject("Your message did not arrive. Nothing was sent.");
+      if (retry.tag === "ok" && retry.response.tag === "accepted" &&
+          retry.response.operation === operation && retry.response.session === session) return await confirmPrompt();
+      // Even a refusal can follow a commit, and the original POST can
+      // overtake a negative lookup. Never release this operation for resend.
+      const result = await this.#service.command({ tag: "lookup", operation, session });
+      if (!current()) return;
+      if (result.tag === "ok" && matches(result.response)) await confirmPrompt();
+      else this.#error(session, "Delivery unconfirmed. Check the conversation first.");
     } finally {
       this.#settling.delete(key);
     }
@@ -1950,7 +2142,7 @@ export class Matrix {
 
   async #lookupPrompt(
     session: string, operation: string, matches: (response: T_Response) => boolean, review?: { never: number },
-    progress?: { never: number; due: number },
+    progress?: { never: number; due: number; fence?: string },
   ): Promise<"confirmed" | "never" | "unknown" | "deleted"> {
     const generation = this.#generation;
     const checks = review ?? progress ?? { never: 0 };
@@ -1970,7 +2162,13 @@ export class Matrix {
       // A fork can disappear while this watch stays open.
       if (review && answer.tag !== "ok" && await this.deletedFork(session)) return "deleted";
       if (generation !== this.#generation) return "unknown";
-      if (answer.tag === "refused" && answer.reason === "never accepted") checks.never = previous + 1;
+      if (answer.tag === "refused" && answer.reason === "never accepted") {
+        if (progress) {
+          if (answer.fence) progress.fence = answer.fence;
+          else delete progress.fence;
+        }
+        checks.never = previous + 1;
+      }
     }
     return "never";
   }

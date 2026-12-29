@@ -53,6 +53,30 @@ fn snapshot(tx: &Transaction<'_>, s: &str, first: u64, last: u64) -> Result<Stri
     );
     Ok(text)
 }
+// Unpin preserves the immutable transcript reference of the open tab.
+// Only a separate Delete removes the reference.
+fn set_pin(tx: &Transaction<'_>, doc: &mut PinMeta, unpinned: bool) -> Result<()> {
+    let current: String = tx.query_row(
+        "SELECT metadata FROM message_pins WHERE id=? AND session=?",
+        (&doc.id, &doc.session),
+        |r| r.get(0),
+    )?;
+    ensure!(current == serde_json::to_string(doc)?, "pin changed");
+    if !unpinned && doc.unpinned == Some(true) {
+        let count:u64=tx.query_row("SELECT count(*) FROM message_pins WHERE session=? AND json_extract(metadata,'$.unpinned') IS NOT TRUE",[&doc.session],|r|r.get(0))?;
+        ensure!(count < 128, "pin limit reached");
+    }
+    doc.unpinned = unpinned.then_some(true);
+    ensure!(
+        tx.execute(
+            "UPDATE message_pins SET metadata=? WHERE id=? AND session=?",
+            (serde_json::to_string(doc)?, &doc.id, &doc.session)
+        )? == 1,
+        "missing pin"
+    );
+    Ok(())
+}
+
 impl Joined {
     fn pin(&self, who: Caller, p: PinMessage) -> Result<PinDetail> {
         ensure!(
@@ -69,16 +93,19 @@ impl Joined {
                 )
                 .optional()?;
             if let Some(raw) = prior {
-                return Ok(PinDetail {
-                    doc: serde_json::from_str(&raw)?,
-                    text: snapshot(tx, s, p.first, p.last)?,
-                });
+                let mut doc: PinMeta = serde_json::from_str(&raw)?;
+                if doc.unpinned == Some(true) {
+                    shelved::open(tx,s)?;
+                    ensure!(!manage::resting(tx,s)?, "session unavailable");
+                    set_pin(tx,&mut doc,false)?;
+                }
+                return Ok(PinDetail {doc,text:snapshot(tx,s,p.first,p.last)?});
             }
             shelved::open(tx, s)?;
             ensure!(!manage::resting(tx, s)?, "session unavailable");
             let text = snapshot(tx, s, p.first, p.last)?;
             let n = tx.query_row(
-                "SELECT count(*) FROM message_pins WHERE session=?",
+                "SELECT count(*) FROM message_pins WHERE session=? AND json_extract(metadata,'$.unpinned') IS NOT TRUE",
                 [s],
                 |r| r.get::<_, u64>(0),
             )?;
@@ -86,6 +113,7 @@ impl Joined {
             let mut bytes = [0; 16];
             getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("pin unavailable"))?;
             let doc = PinMeta {
+                unpinned: None,
                 id: format!("n-pin-{:032x}", u128::from_le_bytes(bytes)),
                 session: s.clone(),
                 first: p.first,
@@ -112,7 +140,7 @@ impl Joined {
         ensure!(self.owns_session(who, &q.session), "missing session");
         self.db.read_with(|tx| {
             let mut stmt = tx
-                .prepare("SELECT metadata FROM message_pins WHERE session=? ORDER BY rowid DESC")?;
+                .prepare("SELECT metadata FROM message_pins WHERE session=? AND json_extract(metadata,'$.unpinned') IS NOT TRUE ORDER BY rowid DESC")?;
             let mut docs = vec![];
             for row in stmt.query_map([q.session], |r| r.get::<_, String>(0))? {
                 docs.push(serde_json::from_str(&row?)?);
@@ -120,6 +148,18 @@ impl Joined {
             Ok(PinList { docs })
         })
     }
+    fn toggle_pin(&self, who: Caller, q: PinRead, unpinned: bool) -> Result<PinDetail> {
+        let mut detail = self.pinned(who, q, false)?;
+        ensure!(!self.db.needs_review(), "unavailable");
+        self.db.write_with(|tx| {
+            let doc = &mut detail.doc;
+            shelved::open(tx, &doc.session)?;
+            ensure!(!manage::resting(tx, &doc.session)?, "session unavailable");
+            set_pin(tx, doc, unpinned)
+        })?;
+        Ok(detail)
+    }
+
     fn pinned(&self, who: Caller, q: PinRead, remove: bool) -> Result<PinDetail> {
         let doc: PinMeta = self.db.read_with(|tx| {
             let raw: String = tx.query_row(
@@ -150,6 +190,8 @@ impl Joined {
         let list = self.clone();
         let read = self.clone();
         let remove = self.clone();
+        let unpin = self.clone();
+        let repin = self.clone();
         Router::new()
             .route(
                 "/v1/pins",
@@ -172,6 +214,22 @@ impl Joined {
                 post(
                     move |Extension(w): Extension<Caller>, Json(q): Json<PinRead>| {
                         run(move || read.pinned(w, q, false))
+                    },
+                ),
+            )
+            .route(
+                "/v1/pins/unpin",
+                post(
+                    move |Extension(w): Extension<Caller>, Json(q): Json<PinRead>| {
+                        run(move || unpin.toggle_pin(w, q, true))
+                    },
+                ),
+            )
+            .route(
+                "/v1/pins/repin",
+                post(
+                    move |Extension(w): Extension<Caller>, Json(q): Json<PinRead>| {
+                        run(move || repin.toggle_pin(w, q, false))
                     },
                 ),
             )

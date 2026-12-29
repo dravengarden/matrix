@@ -268,7 +268,10 @@ async fn metadata_uses_only_applied_frames() -> Result<()> {
     let options = json!([{"id":"mode","values":["fast","slow"]}]);
     let stream = transcript::Stream::new("n-0", "z")?;
     for (n, event) in [
-        (1, json!({"event":"context_usage","used":51,"size":1024})),
+        (
+            1,
+            json!({"event":"context_usage","used":51,"size":1024,"observed_at_ms":123}),
+        ),
         (2, json!({"event":"config_options","options":options})),
         (4, json!({"event":"context_usage","used":103,"size":1024})),
     ] {
@@ -287,7 +290,8 @@ async fn metadata_uses_only_applied_frames() -> Result<()> {
         summary.context,
         Some(UsageContext {
             used: 51,
-            size: 1024
+            size: 1024,
+            observed_at_ms: Some(123),
         })
     );
     assert_eq!((summary.last, summary.changed_ms), (2, 1234));

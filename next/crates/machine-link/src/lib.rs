@@ -90,6 +90,7 @@ pub trait Ledger: Send {
     fn observe_subagents(&self, _session: &Session) -> bool {
         false
     }
+    fn windows(&self, _binding: &Session, _id: &str, _report: &str) {}
     fn side_result(
         &self,
         _session: &str,

@@ -210,7 +210,9 @@ fn requests(
             let path = req.uri().path();
             let max = if uploads && path.starts_with("/v1/uploads/") {
                 crate::join::uploads::LIMIT
-            } else if path.ends_with(crate::PATH) || path == "/v1/drafts/time" {
+            } else if path.ends_with(crate::PATH)
+                || matches!(path, "/v1/commands/retry" | "/v1/drafts/time")
+            {
                 crate::http::COMMAND_LIMIT
             } else if path == "/v1/drafts/library/mutations" {
                 16 * 1024 * 1024

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { sessionLogin } from "./sessionLogin.ts";
+import { initialInventory, sessionLogin } from "./sessionLogin.ts";
 import type { Call } from "./service.ts";
 
 const dataset = {user_id:"user",dataset_id:"alpha"};
@@ -87,4 +87,20 @@ test("Start again releases failed and cancelled receipts only, never an unresolv
     expect(await (await read(receipt,null))?.json()).toMatchObject({cancel_requested:state==="cancelled" || state==="failed"});
     expect(commands).toEqual(["login_status","cancel_login"]);
   }
+});
+
+test("first account read can label the bound account but grants no controls or default", async () => {
+  const offered = { ...projects, settings_providers: true };
+  expect(initialInventory(projects, dataset)).toBeUndefined();
+  expect(initialInventory({ ...offered, session_login: false }, { ...dataset })).toBeUndefined();
+  expect(initialInventory({ ...offered, accounts: [placement, placement] }, { ...dataset })).toBeUndefined();
+  expect(await initialInventory(offered, dataset)?.json()).toEqual({
+    dataset,
+    session_admission: "enabled",
+    registry: { revision: 0, defaults: {}, accounts: [
+      { id: "bound-chosen", label: "chosen", provider_id: "codex", enabled: true },
+    ] },
+    account_controls: { loaded: false, accounts: [] },
+  });
+  expect(initialInventory(offered, dataset)).toBeUndefined();
 });

@@ -727,6 +727,20 @@ impl<L: Ledger> Inner<L> {
                 conversation_id,
                 event,
             } => {
+                if conversation_id == "account-windows-v1" {
+                    if let machine_wire::SideEvent::Status { status } = event
+                        && status.len() <= 512
+                        && let Some(w) = self.workers.get(&session_id)
+                        && w.worker_epoch == worker_epoch
+                        && let Ok(Some(v)) = self.ledger.view(&session_id)
+                        && v.accepts(w)
+                        && !v.exited
+                        && !v.worker_fault
+                    {
+                        self.ledger.windows(&v.binding, &request_id, &status);
+                    }
+                    return Ok(());
+                }
                 if request_id == conversation_id
                     && request_id.starts_with("aside:")
                     && self
@@ -1050,3 +1064,59 @@ impl<L: Ledger> Link<L> {
 }
 
 mod activity;
+
+// Protocol 81 has an ephemeral, epoch-targeted control lane. Only workers
+// that advertised this reserved control can be selected. It has no replay,
+// no question payload, no turn, and no fallback to another worker.
+impl<L: Ledger> Link<L> {
+    pub fn read_windows(
+        &self,
+        scope: &str,
+        generation: u64,
+        reserve: impl Fn(&crate::Session) -> Result<Option<String>, Error>,
+    ) -> Result<bool, Error> {
+        self.with(|i| {
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Ok(false);
+            }
+            for (id, w) in &i.workers {
+                if !matches!(
+                    w.state,
+                    machine_wire::WorkerState::Running | machine_wire::WorkerState::Busy
+                ) || w.drain_requested
+                    || !w.btw.as_ref().is_some_and(|b| b.supported)
+                {
+                    continue;
+                }
+                let Some(v) = i.ledger.view(id)? else {
+                    continue;
+                };
+                if v.binding.account != scope
+                    || v.binding.launch.provider_auth_generation != Some(generation)
+                    || v.worker_fault
+                    || v.unreachable
+                    || v.exited
+                    || !v.accepts(w)
+                    || v.outruns(w)
+                {
+                    continue;
+                }
+                i.floor(i.required(&v.binding.launch)?)
+                    .map_err(|_| Error::Untrusted)?;
+                let Some(command_id) = reserve(&v.binding)? else {
+                    continue;
+                };
+                i.send(wire::runtime(Frame::CoreCommand {
+                    command: machine_wire::CoreCommand::BtwDiscard {
+                        session_id: id.clone(),
+                        worker_epoch: w.worker_epoch.clone(),
+                        command_id,
+                        conversation_id: "account-windows-v1".into(),
+                    },
+                }))?;
+                return Ok(true);
+            }
+            Ok(false)
+        })
+    }
+}
