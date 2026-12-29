@@ -165,9 +165,16 @@ async fn pin_completed_reply_once() -> Result<()> {
     }
     let req = json!({"session":"n-a","first":3,"last":4});
     assert_eq!(post(&host, "/v1/pins", req.clone()).await?.0, 409);
+    // A completed conversation must be materialized before it can enter Trash.
     event(
         &mut ws,
         5,
+        json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
+    )
+    .await?;
+    event(
+        &mut ws,
+        6,
         json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
     )
     .await?;
