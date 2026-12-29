@@ -90,7 +90,8 @@ impl Room {
     }
 
     pub(super) fn low(&self) -> bool {
-        self.free_bytes().is_none_or(|n| n < self.free) || self.used().is_none_or(|n| n >= self.most)
+        self.free_bytes().is_none_or(|n| n < self.free)
+            || self.used().is_none_or(|n| n >= self.most)
     }
 
     /// A copy may not take the space that the next prompts need.
@@ -211,7 +212,7 @@ mod tests {
         let mut room = Room::new(dir.path());
         (room.free, room.most) = (0, 1 << 20);
         let db = rusqlite::Connection::open(&room.ledger).unwrap();
-        db.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES(randomblob(2000000))")
+        db.execute_batch("create table t(x); INSERT INTO t VALUES(randomblob(2000000))")
             .unwrap();
         assert!(room.low());
         db.execute_batch("DELETE FROM t").unwrap();
@@ -232,7 +233,10 @@ mod tests {
         let mut held: Vec<_> = (RESERVED..CONNECTIONS).map(|_| places.take()).collect();
         assert_eq!(status(&app, "GET", "/").await, StatusCode::NO_CONTENT);
         held.push(places.take());
-        assert_eq!(status(&app, "GET", "/").await, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            status(&app, "GET", "/").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
         for path in ["/healthz", "/api/machine/connect"] {
             assert_eq!(status(&app, "GET", path).await, StatusCode::NO_CONTENT);
         }
