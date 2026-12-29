@@ -356,6 +356,14 @@ export class Matrix {
     }
   }
 
+  // Older Stop commands held the queue independently of Pause drain.
+  // Opening a session must never release that hold.
+  #stopHold(session: string): boolean {
+    const record = this.#sessions.get(session)?.record;
+    return this.#actions.queueControl && record?.summary.activity === "idle" &&
+      Boolean(record.stopped_queue?.prompts.length);
+  }
+
   loginOwner: () => unknown = () => undefined;
   #meta(summary: T_Summary): Json {
     if (this.#send) this.#review(summary, this.#send);
@@ -436,7 +444,7 @@ export class Matrix {
           }),
       created_at_ms: summary.created_ms,
       ...(summary.muted === true ? { next_muted: true } : {}),
-      ...(summary.paused === true ? { paused: true } : {}),
+      ...(summary.paused === true || this.#stopHold(summary.session) ? { paused: true } : {}),
       ...this.#trash.show(summary, title),
       status: status(summary),
       origin: "web",
@@ -1351,6 +1359,7 @@ export class Matrix {
         if (item === undefined) return this.#error(session, "Nothing is running.");
         await this.#act(session, {
           tag: "stop",
+          turn_only: true,
           operation: `c-${crypto.randomUUID()}`,
           session,
           prompt: item.prompt,
@@ -1361,7 +1370,9 @@ export class Matrix {
         const paused = message["paused"];
         if (!this.#actions.queueControl || typeof paused !== "boolean")
           return this.#error(session, "Queue control is unavailable.");
-        const { reason } = await this.edit(session, { kind: "pause", paused });
+        const { reason } = !paused && this.#stopHold(session)
+          ? await this.#resumeQueue(session)
+          : await this.edit(session, { kind: "pause", paused });
         if (reason !== undefined) this.#error(session, reason);
         return;
       }
@@ -1448,6 +1459,27 @@ export class Matrix {
     const response = await this.#folders.detach(session, body);
     if (response.ok) await this.changed(session).catch(() => undefined);
     return response;
+  }
+
+  // A final worker report may still be ahead of Resume. Only a definite
+  // pre-admission refusal permits another attempt, under the original ID.
+  async #resumeQueue(session: string): Promise<Changed> {
+    const generation = this.#generation;
+    const original = this.#known(session).record;
+    const operation = "c-" + crypto.randomUUID();
+    const resume = () => this.manage(session, { kind: "resume" }, operation);
+    let result = await resume();
+    for (let i = 0; i < 10 && result.state === "refused" && result.reason === BUSY; i++) {
+      await new Promise(resolve => setTimeout(resolve, this.busyMs));
+      if (generation !== this.#generation) break;
+      const current = await this.#history(session).catch(() => undefined);
+      if (!original || !current || generation !== this.#generation || !this.#stopHold(session) ||
+          current.summary.last !== original.summary.last ||
+          current.summary.worker?.attempt_id !== original.summary.worker?.attempt_id ||
+          JSON.stringify(current.stopped_queue) !== JSON.stringify(original.stopped_queue)) break;
+      result = await resume();
+    }
+    return result;
   }
 
   async manage(session: string, wish: Change, operation?: string): Promise<Changed> {

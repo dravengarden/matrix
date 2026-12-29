@@ -24,3 +24,10 @@ with Read fixture complete and Check result in progress.
 Use a separate guest per case and layout. Read each controls.json result,
 including its soft failures, menus and observed HTTP statuses. A zero exit
 status alone does not certify a control.
+
+Run `stop-queue.cjs` as the installed Antigravity guest's `stopq` case with
+`schedule_draft` enabled in the guest only. Pass the case helpers including
+`step` and `checkAll`. It uses the original page for Stop and Resume on both
+providers. The fixture creates timed work and a full Stop through the API.
+The latter reproduces the queue left by an older page. Read worker prompts,
+interrupt targets and the pending call receipt to verify delivery.
