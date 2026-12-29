@@ -75,6 +75,10 @@ class Watched {
     context.on("requestfinished", at);
     context.on("requestfailed", at);
   }
+  /** Whether the open conversation comes as a stream at this moment. */
+  streams(at: number): boolean {
+    return [...this.rows.values()].some((row) => row.path === "/v1/transcript/follow" && row.from < at && row.to > at);
+  }
   since(from: number, to: number) {
     const rows = [...this.rows.values()].filter((row) => row.from >= from && row.from <= to && row.path !== "/v1/watch")
       .sort((a, b) => a.to - b.to);
@@ -142,13 +146,14 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
     const row = { line, kind, round, name, ...values, chain, requests, up: now.up - before.up, down: now.down - before.down };
     console.log(JSON.stringify(row));
     appendFileSync(join(OUT, "rows.jsonl"), JSON.stringify(row) + "\n");
-    appendFileSync(join(OUT, "paths.jsonl"), JSON.stringify({ line, kind, round, name, paths }) + "\n");
+    appendFileSync(join(OUT, "paths.jsonl"), JSON.stringify({ line, kind, round, name, stream: watched.streams(from), paths }) + "\n");
   };
   const step = async (name: Name, run: () => Promise<void>) => {
     if (!wanted.includes(name)) return;
     try {
       await run();
     } catch (error) {
+      await page.screenshot({ path: join(OUT, `failed-${line}-${kind}-${name}-${round}.png`) }).catch(() => undefined);
       console.log("FAILED", line, kind, round, name, String(error).split("\n")[0], await page.evaluate(`JSON.stringify([document.body.innerText.match(/.{0,40}(Saving…|Sending…|Delivery unconfirmed).{0,40}/)?.[0], [...document.querySelectorAll("button")].filter(b => b.getClientRects().length && /stop|cancel/i.test(b.ariaLabel || b.innerText)).map(b => [b.ariaLabel || b.innerText, b.disabled])])`).catch(() => ""), error instanceof Error ? error.stack?.match(/measure.mts:\d+/g)?.join(" ") : "");
       appendFileSync(join(OUT, "rows.jsonl"), JSON.stringify({ line, kind, round, name, failed: true }) + "\n");
       await page.screenshot({ path: join(OUT, `${line}-${kind}-${name}-${round}.png`) }).catch(() => undefined);
