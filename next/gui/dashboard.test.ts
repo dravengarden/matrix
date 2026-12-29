@@ -261,3 +261,23 @@ test("Agents reads renewal as off with no eligible providers and cannot enable i
   });
   expect(await (await request(read))?.json()).toEqual(snapshot);
 });
+
+import { Matrix } from "./line.ts";
+import { Service } from "./service.ts";
+
+test("catalog and project refreshes preserve the last capacity report until the offer closes", async () => {
+  const matrix = new Matrix(new Service(async () => Response.json({ tag: "listing", sessions: [] })));
+  let latest: unknown;
+  await matrix.connect(message => {
+    if (message["type"] === "machines") latest = message["machines"];
+  }, raw);
+  matrix.offer({ ...raw, machine_rows: [
+    { machine: "work", connected: true, used: 2, maximum: 4, since_ms: 1 },
+  ] });
+  matrix.offer({ ...raw, extensionMachines: { work: { targets: {}, plugins: [] } } });
+  matrix.offer(raw);
+  expect(latest).toMatchObject([{ active_sessions: 2, capacity: { max_sessions: 4 } }]);
+  matrix.offer({ ...raw, settings_machines: false });
+  matrix.offer(raw);
+  expect(latest).toMatchObject([{ active_sessions: 0 }]);
+});
