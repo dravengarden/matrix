@@ -182,7 +182,22 @@ async fn automation_launch_has_no_memory_or_extensions() -> Result<()> {
         start["session"]["extensions"].is_null(),
         "inherited personal memory"
     );
-    let prompt = workers::ready(&mut ws, start, "automation").await?;
+    // A mode-aware worker must confirm read-only before it can receive text.
+    let mut worker = snapshot(start);
+    worker["generation"] = start["session"]["generation"].clone();
+    send(&mut ws, json!({"type":"snapshot","worker":worker})).await?;
+    let event = |seq: u64, body: Value| json!({"type":"worker_event","session_id":s,"worker_epoch":"w","runtime_seq":seq,"event":body});
+    let mode = |current: &str| json!({"event":"config_options","options":[{"id":"mode","currentValue":current,"options":[{"value":"read-only","name":"read-only"},{"value":"agent-full-access","name":"agent-full-access"}]}]});
+    send(&mut ws, event(1, mode("agent-full-access"))).await?;
+    send(
+        &mut ws,
+        event(2, json!({"event":"status","state":"running"})),
+    )
+    .await?;
+    let change = workers::next(&mut ws, "set_config_option").await?;
+    assert_eq!(change["value"], "read-only");
+    send(&mut ws, event(3, mode("read-only"))).await?;
+    let prompt = workers::next(&mut ws, "prompt").await?;
     assert_eq!(prompt["content"][0]["text"], "report");
     host.stop().await
 }
