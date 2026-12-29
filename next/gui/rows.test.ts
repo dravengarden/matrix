@@ -49,7 +49,7 @@ async function line(sessions: Json[] = [parent, free, child]) {
   const sent: Json[] = [];
   await it.connect((message) => sent.push(message), offer);
   const rows = sent.find((message) => message["type"] === "sessions")?.["sessions"];
-  return { it, rows: array(rows) ? rows.filter(record) : [] };
+  return { it, sent, rows: array(rows) ? rows.filter(record) : [] };
 }
 
 test("a session without a project shows the Machine of its account", async () => {
@@ -101,4 +101,12 @@ test("an ended worker rests without a wait until a message needs it", async () =
   expect(rows[2]).toMatchObject({ status: "exited", ...wait });
   expect(rows[3]).toMatchObject({ status: "running", ...wait });
   expect(rows[4]?.["resource_wait"]).toMatch(/hold/);
+});
+
+test("the list tells the model of a session nobody has opened", async () => {
+  const options = [{ id: "model", currentValue: "gpt-test" }];
+  const { sent } = await line([parent, { ...free, options }]);
+  expect(sent.filter((message) => message["type"] === "config_options")).toEqual([
+    { type: "config_options", session_id: "n-free", options },
+  ]);
 });
