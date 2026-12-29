@@ -45,6 +45,7 @@ import { noneYet } from "./none.ts";
 import { callRead } from "./called.ts";
 import { checkoutRead } from "./checkout.ts";
 import { inspect } from "./paths.ts";
+import { readIdentity, sameOwner } from "./startPage.ts";
 import { access, Saved, type Access } from "./shelf.ts";
 import { Matrix } from "./line.ts";
 import { Attachments } from "./uploads.ts";
@@ -110,8 +111,8 @@ if (!migrating && main !== undefined)
   });
 const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"], () => outgoing?.mark);
 if (targetScreen) targetScreen.kept = () => {
-  // Only the person this device can still open without a network.
-  if (state === "signed-out" || (state !== "away" && navigator.onLine)) return;
+  // Before the live list arrives the cached owner can write to local storage.
+  if (state === "signed-out" || (!returning && state !== "away" && navigator.onLine)) return;
   try {
     if (principal() === undefined) return;
     const rows = saved().read("new") ?? [];
@@ -179,7 +180,6 @@ let uploads = new Attachments();
 let signOutGeneration = 0;
 function signedOut(): void {
   movedAccounts(undefined, call);
-  signOutGeneration++;
   targetScreen?.reset(true);
   earlier.signedOut();
   presses.forget();
@@ -189,13 +189,31 @@ function signedOut(): void {
   sessionTools = new SessionTools();
   publish("signed-out");
 }
+/** Invalidate outstanding reads before another tab or a late reply can
+ * reopen this screen. A successful explicit logout reloads in the page. */
+function forgetPage(): void {
+  signOutGeneration++;
+  clearTimeout(timer);
+  localStorage.removeItem(IDENTITY);
+  localStorage.removeItem("cowboy:boot-snapshot");
+  if (returning || started) {
+    targetScreen?.reset(true);
+    globalThis.dispatchEvent(new Event("matrix-device-closed"));
+    if (descriptor || !started) location.reload();
+  }
+  returning = false;
+}
+
 function publish(next: Access, finishReply = false): void {
-  if (next === "signed-out") trashClock.clear();
+  if (next === "signed-out") {
+    trashClock.clear();
+    if (!migrating) forgetPage();
+  }
   if (next === state) return;
   state = next;
   Object.assign(globalThis, { matrixNewAccess: state });
   globalThis.dispatchEvent(new CustomEvent("matrix-new-access", { detail: { state } }));
-  // The open page locks itself, and opens again after a sign-in elsewhere.
+  // Update the page with the confirmed service deadline.
   if (!migrating && next !== "away" && descriptor !== undefined)
     globalThis.dispatchEvent(new CustomEvent("cowboy:product-auth-session", { detail: person() }));
   if (next === "signed-out") {
@@ -208,7 +226,6 @@ function publish(next: Access, finishReply = false): void {
     reviewState = new ReviewState();
     extensionManager.clear();
     confirmed = 0;
-    if (!migrating) localStorage.removeItem(IDENTITY);
   }
   if (next !== "ready") {
     const line = active;
@@ -221,18 +238,20 @@ function publish(next: Access, finishReply = false): void {
 /** Whoever this page was opened for. A person who signed out is nobody. */
 function person(): Json | undefined {
   if (descriptor === undefined) return undefined;
+  if (!migrating && state === "signed-out") return undefined;
   const ended = state === "signed-out" || Date.now() >= expires;
   return me(descriptor["user_id"], ended ? Math.min(expires, Date.now()) : expires, ended);
 }
 
-// Use only the principal the GUI can still open offline. Never extend
-// its idle, primary login or passkey deadline.
+// The cached name opens device storage only. It never advances the service
+// deadline or authorizes a network request.
 function principal(): string | undefined {
   const raw: unknown = JSON.parse(localStorage.getItem(IDENTITY) ?? "null");
   if (!record(raw) || !record(raw["me"])) return undefined;
   const until = raw["expiresAt"];
   const user = raw["me"]["user_id"];
-  return (until === null || (typeof until === "number" && until > Date.now())) &&
+  if (!migrating && raw["me"]["session_reauth_kind"] != null) return;
+  return (returning || until === null || (typeof until === "number" && until > Date.now())) &&
     typeof user === "string"
     ? user
     : undefined;
@@ -353,9 +372,9 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
 /** The answers of this page alone. */
 async function local(req: Request, path: string): Promise<Response | undefined> {
   if (path === "/api/auth/status") {
-    // The login and retry pages ask again and again. One question at a time.
+    // The socket and the page share a single decision, including the fallback GET.
     if (state !== "ready" || Date.now() >= expires) await (opening ??= open());
-    return state === "away" && !started ? no(away("new")) : Response.json(status(person()));
+    return state === "away" ? no(away("new")) : Response.json(status(person()));
   }
   await opening;
   if (path === "/api/auth/logout" && req.method === "POST") {
@@ -486,9 +505,8 @@ async function old(req: Request): Promise<Response> {
 
 async function check(signal: AbortSignal): Promise<boolean> {
   const generation = signOutGeneration;
-  const reply = await network("/v1/me", { cache: "no-store", redirect: "error", signal });
-  const raw: unknown = reply.ok ? await reply.json() : reply.status === 401 ? null : undefined;
-  if (signal.aborted || generation !== signOutGeneration) return false;
+  const raw = await readIdentity(network, signal, !migrating && !started);
+  if (generation !== signOutGeneration || (signal.aborted && raw !== null)) return false;
   if (!migrating && descriptor === undefined) {
     if (!record(raw) || typeof raw["person"] !== "string" || raw["person"] === "") {
       // A quick sign-in can navigate away before the page registers
@@ -498,15 +516,36 @@ async function check(signal: AbortSignal): Promise<boolean> {
       publish(raw === null ? "signed-out" : "away");
       return false;
     }
-    descriptor = await deviceDataset(localStorage, raw["person"]);
-    await library.bind(raw["person"], descriptor["dataset_id"]);
+    if (!sameOwner(localStorage, raw["person"]) || Number(raw["expires_ms"]) <= Date.now()) {
+      publish("signed-out");
+      return false;
+    }
+    const dataset = await deviceDataset(localStorage, raw["person"]);
+    if (generation !== signOutGeneration) return false;
+    if (returning && identity !== JSON.stringify([dataset["user_id"], dataset["dataset_id"]])) {
+      publish("signed-out");
+      return false;
+    }
+    await library.bind(raw["person"], dataset["dataset_id"]);
+    if (signal.aborted || generation !== signOutGeneration) return false;
+    descriptor = dataset;
     bind(descriptor);
+  }
+  const bound = !migrating && record(raw) ? saved().load("person") : null;
+  if (bound !== null && record(raw) && bound !== raw["person"]) {
+    publish("signed-out");
+    return false;
   }
   const next = access(saved(), raw, Date.now());
   clearTimeout(timer);
   if (next === "ready" && record(raw) && typeof raw["expires_ms"] === "number") {
     expires = raw["expires_ms"];
-    timer = setTimeout(() => publish("signed-out"), Math.min(2147483647, expires - Date.now()));
+    const expire = (): void => {
+      const left = expires - Date.now();
+      if (left <= 0) publish("signed-out");
+      else timer = setTimeout(expire, Math.min(2147483647, left));
+    };
+    timer = setTimeout(expire, Math.min(2147483647, expires - Date.now()));
   }
   publish(next);
   confirmed = next === "ready" ? Date.now() : 0;
@@ -1120,7 +1159,16 @@ class Line extends EventTarget {
           AbortSignal.timeout(migrating ? 2500 : ANSWER_MS),
         ]),
       })
-        .then(async (r): Promise<unknown> => { this.#same(r); if (!this.#end.signal.aborted) enableDelivery(r); return r.ok ? await r.json() : undefined; })
+        .then(async (r): Promise<unknown> => {
+          if (this.#end.signal.aborted) return;
+          if (r.status === 401 && !migrating) {
+            publish("signed-out");
+            return;
+          }
+          this.#same(r);
+          enableDelivery(r);
+          return r.ok ? await r.json() : undefined;
+        })
         .catch(() => undefined)
         .then((list) => {
           if (this.#end.signal.aborted) return list;
@@ -1257,13 +1305,13 @@ Object.assign(globalThis, {
 });
 
 // In the old-off shell this classic script owns loading the unchanged module.
-// The answer to its first question decides what stays. An expired new sign-in
-// must never boot a cached user.
+// A device copy grants no network access. Only check() can publish ready.
+let returning = false;
 let started = false;
 let opening: Promise<void> | undefined;
 async function open(): Promise<void> {
   try {
-    await check(AbortSignal.timeout(ANSWER_MS));
+    if (!await check(AbortSignal.timeout(ANSWER_MS)) && state === undefined) publish("away");
   } catch {
     publish("away");
   } finally {
@@ -1272,10 +1320,29 @@ async function open(): Promise<void> {
 }
 if (!migrating) {
   const start = (): void => {
-    // A sign-in that still runs opens the copy on this device at once, as in the
-    // old Matrix. An ended one never does, not even without a network.
+    // As in the old page, a stale identity can name a local replica. Require
+    // the binding written on a successful login, never infer it from a list.
     const ended = new URLSearchParams(location.search).has("sign-in");
-    if (ended || principal() === undefined) localStorage.removeItem(IDENTITY);
+    try {
+      returning = !ended && localStorage.getItem(IDENTITY) !== null;
+      if (returning) {
+        const owner = saved().load("person");
+        returning = !!owner && sameOwner(localStorage, owner);
+      }
+    } catch { returning = false; }
+    if (!returning) {
+      identity = undefined;
+      localStorage.removeItem(IDENTITY);
+    }
+    const cachedUser = returning ? principal() : undefined;
+    globalThis.addEventListener("storage", event => {
+      if (!(event instanceof StorageEvent)) return;
+      if (event.storageArea !== localStorage || (event.key !== IDENTITY && event.key !== null)) return;
+      if (!returning && !descriptor) return;
+      if (event.newValue !== null && principal() === (descriptor?.["user_id"] ?? cachedUser)) return;
+      publish("signed-out");
+    });
+    if (returning) publish("away");
     opening = open();
     targetScreen?.start(() => say("Check the open conversation. Nothing was sent."));
     // Before the page reads them.

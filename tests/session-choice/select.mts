@@ -667,7 +667,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return;
   }
   if (path.startsWith("/v1/") && !signedIn) return json({}, 401);
-  if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (path === "/v1/me" && offers.delete("stallFirst")) return;
+  if (path === "/v1/me" && offers.has("stallNext"))
+    await until("release identity", () => !offers.has("stallNext"), 12000);
+  if (path === "/v1/me") return json({ person: offers.has("otherIdentity") ? "second" : "fixture", expires_ms: Date.now() + 3_600_000 });
   if (offers.has("manageExtensions") && path.startsWith("/v1/extension-management")) {
     const digest = "sha256:" + "1".repeat(64);
     const identity = { plugin_id: "tools", plugin_kind: "workspace_extension", plugin_version: "1.0.0" };
@@ -4353,20 +4356,136 @@ const cases: Readonly<
     assert.equal(await read(page, phone), "half a thought");
     assert.deepEqual(prompts(), [], "sent by itself");
   },
-  // A sign-in that ended while the app was closed opens nothing, not even the
-  // copy on this device.
+  // The local 24-hour cache deadline can pass while the service sign-in
+  // is still valid. The saved conversation must open before either GET wins.
+  async startSlow(context, url, phone) {
+    const page = await opened(context, url, phone, ["holdMarks"]);
+    await page.goto(url + "?session=n-second");
+    const tail = page.getByText(history("n-second")).filter({ visible: true }).first();
+    await tail.waitFor();
+    await type(page, phone, "write while waiting");
+    await until("draft saved", () => page.evaluate(() =>
+      localStorage.getItem("matrix:composer-draft:n-second")?.includes("write while waiting") === true));
+    await page.addInitScript(() => {
+      const key = "cowboy:auth-status-cache";
+      const cached = JSON.parse(localStorage.getItem(key) ?? "null");
+      if (cached) localStorage.setItem(key, JSON.stringify({ ...cached, expiresAt: Date.now() - 1 }));
+    });
+    commands = [];
+    requests.length = 0;
+    offers.add("stallFirst");
+    offers.add("stallNext");
+    await page.reload({ waitUntil: "commit" });
+    await until("first identity read", () => requests.includes("/v1/me"));
+    await tail.waitFor({ timeout: 2600 });
+    assert.equal(requests.filter(path => path === "/v1/me").length, 1);
+    await until("restored editor", async () => (await read(page, phone)) === "write while waiting");
+    await sendNext(page, phone);
+    await until("text kept", async () => !(await read(page, phone))?.includes("write while waiting"), 4000);
+    await until("parallel identity read", () => requests.filter(path => path === "/v1/me").length === 2, 4300);
+    assert.deepEqual(prompts(), []);
+    offers.delete("stallNext");
+    try {
+      await until("same person and ledger", () => prompts().length === 1, 15000);
+    } catch (error) {
+      console.log("startup requests", requests.filter(p => p.startsWith("/v1/")),
+        commands.map(row => row["tag"]), await page.locator("body").innerText());
+      throw error;
+    }
+    await pause(800);
+    assert.deepEqual(prompts().map(p => [p["session"],p["text"]]), [["n-second","write while waiting"]]);
+  },
+  async startDead(context, url, phone) {
+    const page = await opened(context, url, phone, ["holdMarks"]);
+    await page.goto(url + "?session=n-second");
+    const tail = page.getByText(history("n-second")).filter({ visible: true }).first();
+    await tail.waitFor();
+    await until("stored shell", () => page.evaluate(async () => !!await caches.match("/")));
+    await page.addInitScript(() => {
+      const key = "cowboy:auth-status-cache";
+      const cached = JSON.parse(localStorage.getItem(key) ?? "null");
+      if (cached) {
+        cached.expiresAt = cached.me.primary_reauth_due_at_ms = Date.now() - 1;
+        localStorage.setItem(key, JSON.stringify(cached));
+      }
+    });
+    commands = [];
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    await page.reload({waitUntil:"commit"});
+    await tail.waitFor({timeout:5000});
+    await type(page, phone, "offline after expiry");
+    await sendNext(page, phone);
+    const held = page.getByText("offline after expiry", {exact:true}).filter({visible:true}).first();
+    await held.waitFor({timeout:5000});
+    await page.reload({waitUntil:"commit"});
+    await held.waitFor({timeout:5000});
+    assert.deepEqual(prompts(), []);
+    ledgerMark = "b".repeat(24);
+    unreachable = false;
+    await page.evaluate(() => dispatchEvent(new Event("online")));
+    await page.getByRole("dialog").filter({hasText:"The service was restored"})
+      .getByText("offline after expiry", {exact:true}).waitFor({timeout:18000});
+    assert.deepEqual(prompts(), []);
+  },
+  async startOwner(context, url, phone) {
+    const page = await opened(context, url, phone, ["holdMarks"]);
+    await page.goto(url + "?session=n-second");
+    await page.getByText(history("n-second")).first().waitFor();
+    await type(page, phone, "private text");
+    await until("draft saved", () => page.evaluate(() =>
+      localStorage.getItem("matrix:composer-draft:n-second")?.includes("private text") === true));
+    commands = [];
+    offers.add("otherIdentity");
+    await page.reload({ waitUntil: "commit" });
+    await page.locator("a[href='/auth/sign-in']").filter({ visible: true }).last().waitFor({timeout:9000});
+    assert.equal(await page.evaluate(() => localStorage.getItem("cowboy:auth-status-cache")), null);
+    assert.equal(await page.getByText(/History of|private text/).filter({visible:true}).count(), 0);
+    assert.deepEqual(prompts(), []);
+  },
+  async startDenied(context, url, phone) {
+    const page = await opened(context, url, phone, ["holdMarks"]);
+    await page.goto(url + "?session=n-second");
+    await page.getByText(history("n-second")).first().waitFor();
+    await type(page, phone, "private text");
+    commands = [];
+    signedIn = false;
+    await page.reload({ waitUntil: "commit" });
+    await page.locator("a[href='/auth/sign-in']").filter({ visible: true }).last().waitFor({timeout:8000});
+    assert.equal(await page.evaluate(() => localStorage.getItem("cowboy:auth-status-cache")), null);
+    assert.equal(await page.getByText(/History of|private text/).filter({visible:true}).count(), 0);
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    await page.reload({waitUntil:"commit"});
+    await page.getByText(/Can't reach Matrix/).waitFor({timeout:9000});
+    assert.equal(await page.getByText(/History of|private text/).filter({visible:true}).count(), 0);
+    assert.deepEqual(prompts(), []);
+  },
+  async startOtherTab(context, url, phone) {
+    const page = await opened(context, url, phone, ["holdMarks"]);
+    const other = await context.newPage();
+    await other.goto(url + "?session=n-second");
+    await other.getByText(history("n-second")).first().waitFor();
+    commands = [];
+    offers.add("stallFirst");
+    offers.add("stallNext");
+    await other.reload({waitUntil:"commit"});
+    await other.getByText(history("n-second")).first().waitFor({timeout:4000});
+    assert.equal(await page.evaluate(async () =>
+      (await fetch("/api/auth/logout", {method:"POST", body:"{}"})).ok), true);
+    offers.delete("stallNext");
+    await other.locator("a[href='/auth/sign-in']").filter({visible:true}).last().waitFor({timeout:9000});
+    assert.equal(await other.getByText(/History of/).filter({visible:true}).count(), 0);
+    assert.deepEqual(prompts(), []);
+  },
+  // The device really knows nobody after a confirmed sign-out.
   async ended(context, url, phone) {
     const page = await opened(context, url, phone);
     await page.goto(url + "?session=n-second");
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     await until("the stored shell", () => page.evaluate(async () => (await caches.match("/")) !== undefined));
-    // In the next document, before anything runs there. The open page still knows
-    // that it is signed in, and may write that down again after its next answer.
-    await page.addInitScript(() => {
-      const key = "cowboy:auth-status-cache";
-      const kept: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
-      if (kept !== null) localStorage.setItem(key, JSON.stringify({ ...(kept as object), expiresAt: Date.now() - 1 }));
-    });
+    assert.equal(await page.evaluate(async () =>
+      (await fetch("/api/auth/logout", {method:"POST", body:"{}"})).ok), true);
     unreachable = true;
     for (const line of lines) line.destroy();
     await page.reload({ waitUntil: "commit" });

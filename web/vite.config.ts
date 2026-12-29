@@ -126,6 +126,18 @@ export default defineConfig({
   },
   plugins: [
     {
+      name: "matrix-device-boot",
+      enforce: "pre",
+      transform(code, id) {
+        if (id !== resolve(webRoot, "src/auth/ProductAuthGate.tsx")) return;
+        const boot = "const boot = bootAuthDecision();";
+        if (!code.includes(boot)) throw Error("Missing cached identity decision");
+        // The new adapter has checked the local owner. Use the page's offline
+        // decision even on a phone that still reports a network connection.
+        return code.replace(boot, "const boot = bootAuthDecision(undefined, undefined, newServiceOnly() ? false : undefined);");
+      },
+    },
+    {
       name: "matrix-product-name",
       enforce: "pre",
       transform(code, id) {
