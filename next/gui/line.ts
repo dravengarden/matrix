@@ -2030,7 +2030,7 @@ export class Matrix {
         return reject("Account on hold. Check the account before retrying.");
       const from = pressedAt(message["press"]);
       if (!posted && message["type"] === "activate_draft" && from && this.#here() && from !== this.#here())
-        return reject("The service was restored. Check the draft before sending.");
+        return reject(`${from === NEVER_READ ? "" : "The service was restored. "}Check the draft before sending.`);
       const edit = posted ? { kind: "check" as const, operation } :
         await pageEdit(message, record, drafts.items, this.#actions);
       if ((edit?.kind === "send_draft" || edit?.kind === "send_now") && this.canSubmit?.(session) === false)

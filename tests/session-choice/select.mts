@@ -1632,7 +1632,7 @@ async function sendNext(page: Page, phone: boolean): Promise<void> {
   if (await next.isVisible()) await next.click();
 }
 /** After a restore no text leaves by itself. The person sends one of them. */
-async function decided(page: Page, phone: boolean, id: string, texts: readonly string[]): Promise<void> {
+async function decided(page: Page, phone: boolean, id: string, texts: readonly string[], title = "The service was restored"): Promise<void> {
   const open = (): Promise<string | undefined> => page.evaluate(() => {
     const item: unknown = Reflect.get(globalThis, "matrixWaitingDecision");
     return item === undefined ? undefined : (item as { text: string }).text;
@@ -1646,7 +1646,8 @@ async function decided(page: Page, phone: boolean, id: string, texts: readonly s
     assert.deepEqual(prompts().map(row => row["text"]), sent === undefined ? [] : [sent]);
     const text = await open();
     assert(text !== undefined && left.delete(text), text);
-    const sheet = page.getByRole("dialog").filter({ hasText: "The service was restored" });
+    const sheet = page.getByRole("dialog").filter({ hasText: title });
+    assert.equal(await page.getByText(/restore/).filter({ visible: true }).count() > 0, title.includes("restored"));
     await sheet.getByText(text, { exact: true }).waitFor();
     // The last one was written after the page was opened again.
     const again = text === texts.at(-1);
@@ -1664,9 +1665,17 @@ async function decided(page: Page, phone: boolean, id: string, texts: readonly s
   assert.equal(prompts()[1]?.["text"], "after the restore");
   assert.equal(await open(), undefined);
 }
-async function lateOffline(context: BrowserContext, url: string, phone: boolean, how: "open" | "reload" | "turn", stop = false, restored?: "same" | "other" | "empty"): Promise<void> {
+async function lateOffline(context: BrowserContext, url: string, phone: boolean, how: "open" | "reload" | "turn", stop = false, restored?: "same" | "other" | "empty" | "unmarked"): Promise<void> {
   const page = await opened(context, url, phone, ["holdMarks", ...(how === "turn" ? ["liveTurn"] : [])]);
   const id = "n-second";
+  // A service of before named no ledger, so the copies have no mark.
+  if (restored === "unmarked") {
+    ledgerMark = "";
+    await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
+    await page.goto(url);
+    await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
+    await until("saved list", async () => await saved(page));
+  }
   if (how === "turn") running = id;
   await page.goto(url + "?session=" + id);
   const visible = (text: string) => page.getByText(text).filter({ visible: true }).first();
@@ -1718,7 +1727,7 @@ async function lateOffline(context: BrowserContext, url: string, phone: boolean,
   unreachable = false;
   await context.setOffline(false);
   await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
-  if (restored) return decided(page, phone, id, texts);
+  if (restored) return decided(page, phone, id, texts, restored === "unmarked" ? "Send this message?" : undefined);
   await until("all delivered", () => prompts().length >= texts.length, 45_000);
   await pause(2000);
   assert.deepEqual(prompts().map(row => [row["session"], row["text"]]), texts.map(text => [id, text]));
@@ -4123,6 +4132,7 @@ const cases: Readonly<
   offlineLateRestored: (context, url, phone) => lateOffline(context, url, phone, "open", false, "same"),
   offlineLateRestoredReload: (context, url, phone) => lateOffline(context, url, phone, "reload", false, "same"),
   offlineLateEmptyReload: (context, url, phone) => lateOffline(context, url, phone, "reload", false, "empty"),
+  offlineLateUnmarked: (context, url, phone) => lateOffline(context, url, phone, "open", false, "unmarked"),
   // A restore while the tab stays open. Under the same ID stands a
   // conversation without a word. Until the page has started anew it still
   // shows the old one, and nothing leaves. What was half written stays.

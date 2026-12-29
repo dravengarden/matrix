@@ -15,6 +15,7 @@ interface Decision {
   text: string;
   files: number;
   reason?: string;
+  restored: boolean;
   decide(send: boolean): Promise<void>;
 }
 
@@ -212,7 +213,7 @@ function WaitingMessage({ item }: { item: Decision }) {
     return (
       <Snackbar
         open
-        message="Message from before a restore"
+        message={item.restored ? "Message from before a restore" : "Message waiting for your decision"}
         action={
           <Button color="inherit" onClick={() => show(true)}>
             Check message
@@ -224,7 +225,7 @@ function WaitingMessage({ item }: { item: Decision }) {
     <ConfirmSheet
       open
       onClose={() => show(false)}
-      title="The service was restored"
+      title={item.restored ? "The service was restored" : "Send this message?"}
       actions={
         <>
           <Button disabled={pending} onClick={() => void choose(false)}>
@@ -237,6 +238,7 @@ function WaitingMessage({ item }: { item: Decision }) {
       }
     >
       <Typography>
+        {item.restored || item.reason ? "" : "It cannot be confirmed which conversation this was written in. "}
         Check {title} first. This message may already have run. Discard removes only the waiting
         copy on this device.
       </Typography>
