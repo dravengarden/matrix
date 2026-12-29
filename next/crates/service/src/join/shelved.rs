@@ -366,7 +366,11 @@ mod tests {
         (Else, "/v1/settings/translation", "host/translation.rs"),
         (Else, "/v1/settings/upgrades", "host/storage/fleet.rs"),
         (Else, "/v1/settings/usage", "host/storage/dashboard.rs"),
-        (Else, "/v1/settings/usage/{label}", "host/storage/dashboard.rs"),
+        (
+            Else,
+            "/v1/settings/usage/{label}",
+            "host/storage/dashboard.rs",
+        ),
         (Adds, "/v1/side", "join/side.rs"),
         (Reads, "/v1/side/read", "host/side.rs"),
         (Reads, "/v1/transcript", "join/reads.rs"),
