@@ -22,6 +22,7 @@ import { translationRequest } from "./translation.ts";
 import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
 import { resources } from "./resources.ts";
+import { followMachines } from "./occupancy.ts";
 import { dashboard, dashboardPath, snapshot } from "./dashboard.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 import { sessionLogin } from "./sessionLogin.ts";
@@ -996,12 +997,11 @@ class Line extends EventTarget {
       );
       this.#connected();
       if (targetScreen && active === this) reviewSubmit.recover();
-      const current = choice;
-      if (!migrating && record(current) && current["settings_machines"] === true) {
-        void snapshot("machines", call, this.#end.signal).then(rows => {
-          if (this.#end.signal.aborted || state !== "ready" || !record(choice) || choice["settings_machines"] !== true) return;
-          this.#matrix.offer({ ...choice, machine_rows: rows });
-        }).catch(() => undefined);
+      if (!migrating) {
+        this.#matrix.refreshMachines = followMachines(this.#end.signal,
+          () => state === "ready" && record(choice) && choice["settings_machines"] === true,
+          signal => snapshot("machines", call, signal),
+          rows => this.#matrix.capacity(rows));
       }
       const draftsChanged = () => library.announce((message) => this.#both.receive("new", message), this.#end.signal).catch(() => undefined);
       if (!migrating) void draftsChanged();

@@ -40,7 +40,7 @@ model ObservedWindows { at: Count; today: ObservedTotals; day: ObservedTotals; w
 alias Percentage = Int<0, 100>;
 model Meter { used: Percentage; reset?: Count; }
 model Quota { read_ms: Count; short?: Meter; week?: Meter; }
-model AccountReading { label: Id; quota?: Quota; turn?: TurnReading; observed?: ObservedWindows; }
+model AccountReading { label: Id; since_ms?: Count; quota?: Quota; turn?: TurnReading; observed?: ObservedWindows; }
 alias Readings = List<AccountReading, 1024>;
 model SettingsSnapshot { about?: Detail; capacity?: CapacityRows; machines?: MachineRows; providers?: ProviderRows; usage?: Readings; }
 alias Reasons = List<Detail, 1024>;
