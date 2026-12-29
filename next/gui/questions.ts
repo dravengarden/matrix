@@ -1,11 +1,21 @@
 import { array, record } from "../crates/service/contract.generated.ts";
 
+// The original transcript recognises a refusal by a reject prefix. Use the
+// same ID for the offered button and its receipt: Change course compares
+// them before forwarding the person's text. Keep the service IDs on the wire.
+export function decisionId(id: string): string {
+  return id === "cancel" ? "reject and cancel" : id === "decline" ? "reject once" : id;
+}
+
 export const ANSWER_LIMIT = 8192;
 
 // Match join/form.rs. Never expose a password input to a page whose answers
 // would enter the ledger. Keep the original decline option and request ID.
 export function questionFields(tool: unknown, options: unknown): { tool_call: unknown; options: unknown } {
-  const unchanged = { tool_call: tool, options };
+  const unchanged = { tool_call: tool, options: array(options) ? options.map(o =>
+    record(o) && typeof o["optionId"] === "string" && decisionId(o["optionId"]) !== o["optionId"]
+      ? { ...o, optionId: decisionId(o["optionId"]) } : o
+  ) : options };
   if (!record(tool) || !record(tool["_cowboy"])) return unchanged;
   const form = tool["_cowboy"]["elicitation"];
   if (!record(form) || form["mode"] !== "form") return unchanged;

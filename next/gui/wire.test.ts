@@ -136,7 +136,7 @@ test("worker errors are separate from envelopes, permission shapes survive and a
   });
   expect(project({ event: "permission_resolved", request_id: "r", option_id: null })).toEqual({
     tag: "envelope",
-    envelope: { ...base, kind: "permission_resolved", request_id: "r", option_id: null },
+    envelope: { ...base, kind: "permission_resolved", request_id: "r", option_id: "rejected (cancelled)" },
   });
   expect(project({ event: "turn_ended", stop_reason: "Cancelled", usage: null })).toStrictEqual({
     tag: "envelope",
@@ -1195,4 +1195,27 @@ test("short watches still settle a lost POST with two spaced negative answers", 
   }
   expect(posts).toBe(1);
   expect(rejected).toEqual(["lost"]);
+});
+
+test("command receipts distinguish No, change course, Stop and approval without changing the offered decision",async()=>{
+  const ids=["allow_once","decline","cancel"];
+  const request=shown(session,frame(1,{event:"permission_request",request_id:"r",tool_call:{title:"Run command?"},
+    options:ids.map(optionId=>({optionId,kind:optionId==="allow_once"?"allow_once":"reject_once"}))}));
+  if(request.tag!=="envelope" || request.envelope.kind!=="permission_request" || !Array.isArray(request.envelope.options))
+    throw new Error("missing request");
+  for(const [i,id] of [...ids,null].entries()){
+    const result=shown(session,frame(2,{event:"permission_resolved",request_id:"r",option_id:id}));
+    if(result.tag!=="envelope" || result.envelope.kind!=="permission_resolved") throw new Error("missing decision");
+    const receipt=result.envelope.option_id;
+    expect(receipt?.startsWith("reject")).toBe(id!=="allow_once");
+    if(id===null)continue;
+    const choice=request.envelope.options[i].optionId;
+    expect(receipt).toBe(choice);
+    const {sent,choose}=await asking("r",ids);
+    await choose(choice);
+    expect(sent.map(m=>m["option"])).toEqual([id]);
+  }
+  const unoffered=await asking("r",["allow_once"]);
+  await unoffered.choose("reject and cancel");
+  expect(unoffered.sent).toEqual([]);
 });

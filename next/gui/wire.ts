@@ -1,4 +1,4 @@
-import { questionFields } from "./questions.ts";
+import { decisionId, questionFields } from "./questions.ts";
 // The part of the present GUI's own message format that this adapter speaks.
 // It stays inside the page. No server ever sends or receives it.
 import {
@@ -218,7 +218,7 @@ export function shown(session: string, stored: Frame, notice?: Notice): Shown {
           ...base,
           kind: "permission_resolved",
           request_id: text(event["request_id"]),
-          option_id: typeof option === "string" ? option : null,
+          option_id: typeof option === "string" ? decisionId(option) : "rejected (cancelled)",
           ...(option === "accept" && stored.answer !== undefined ? { answer: stored.answer } : {}),
         },
       };

@@ -1,5 +1,5 @@
 import { questionPages, type PageRequest } from "./pages.ts";
-import { ANSWER_LIMIT } from "./questions.ts";
+import { ANSWER_LIMIT, decisionId } from "./questions.ts";
 import { fileLink } from "./fileLinks.ts";
 import { ReplyRanges } from "./documents.ts";
 import { ReviewState } from "./reviewState.ts";
@@ -118,7 +118,9 @@ const chosen = (
   given: unknown,
 ): { readonly option: string; readonly answer?: string } | undefined => {
   if (typeof given !== "string") return undefined;
-  if (options.includes(given)) return { option: given };
+  const matches = options.filter(option => option === given || decisionId(option) === given);
+  if (matches.length > 1) return undefined;
+  if (matches[0] !== undefined) return { option: matches[0] };
   return given.startsWith("accept:") && options.includes("accept")
     ? { option: "accept", answer: given.slice("accept:".length) }
     : undefined;
