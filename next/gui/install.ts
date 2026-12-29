@@ -581,6 +581,7 @@ async function check(signal: AbortSignal): Promise<boolean> {
   if (!migrating && next === "ready" && !started) {
     recallCreation();
     started = true;
+    void settleCreation();
   }
   return next === "ready";
 }
@@ -681,7 +682,34 @@ function recallCreation(): void {
     sessionStorage.setItem(forTab(), operation);
 }
 
-async function create(req: Request, text?: string): Promise<Response> {
+/** An open creation of a closed or reloaded page, or one whose check ran out,
+ *  is settled here without a press. Every round has its own short read, so a
+ *  check that a person starts never waits for this one. */
+let settling = "";
+async function settleCreation(): Promise<void> {
+  const operation = saved().load(OPEN) ?? "";
+  if (migrating || operation === "" || settling === operation) return;
+  settling = operation;
+  const end = Date.now() + 600_000;
+  for (let ms = 1000; settling === operation && Date.now() < end; ms = Math.min(ms * 2, 15_000)) {
+    await new Promise((resolve) => { setTimeout(resolve, ms); });
+    if ((saved().load(OPEN) ?? "") !== operation) break;
+    if (state !== "ready" || active?.connected() === undefined) continue;
+    const headers = { "idempotency-key": operation, "matrix-receipt-only": "1", "matrix-creation-receipt": "1" };
+    const reply = await create(new Request(new URL("/api/sessions", location.href), { method: "POST", headers, body: "" }), undefined, true)
+      .catch(() => undefined);
+    if (!reply?.ok) continue;
+    // An open form keeps the operation. Its button may still say "Check
+    // creation", and without the operation it would make another session.
+    if (sessionStorage.getItem(forTab()) === operation && document.querySelector('[role="dialog"]') === null)
+      sessionStorage.removeItem(forTab());
+    break;
+  }
+  if (settling === operation) settling = "";
+}
+const LOCK_MS = 75_000;
+
+async function create(req: Request, text?: string, once = false): Promise<Response> {
   const scope = saved();
   const operation = req.headers.get("idempotency-key") ?? "";
   const open = scope.load(OPEN) ?? "";
@@ -697,17 +725,18 @@ async function create(req: Request, text?: string): Promise<Response> {
       return refuse("Cannot save the operation. Nothing was sent.");
     }
   }
-  const reply = await write(req, scope, fresh, text);
+  const reply = await write(req, scope, fresh, text, once);
   if (
     !migrating &&
     (reply.ok || reply.headers.has("matrix-creation-final")) &&
     scope.load(OPEN) === operation
   )
     scope.save(OPEN, "");
+  else if (!once && !reply.ok && scope.load(OPEN) === operation) void settleCreation();
   return reply;
 }
 
-async function write(req: Request, scope: Saved, fresh: boolean, text?: string): Promise<Response> {
+async function write(req: Request, scope: Saved, fresh: boolean, text?: string, once = false): Promise<Response> {
   // Only the submitting tab's operation owns the title. A receipt read
   // must never take text from another form.
   const operation = req.headers.get("idempotency-key");
@@ -723,6 +752,7 @@ async function write(req: Request, scope: Saved, fresh: boolean, text?: string):
     },
     old,
     alone: !migrating,
+    once,
     stopChecking,
     unfiled: () => {
       active?.tell("The session was created, but its folder is not confirmed. Look at the list.");
@@ -741,7 +771,9 @@ async function write(req: Request, scope: Saved, fresh: boolean, text?: string):
   // Do not wait for a lock callback which navigation can cancel.
   if (fresh && title !== undefined && operation && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(operation))
     return writer.handle(req, text);
-  return navigator.locks.request("matrix.create." + String(operation), () => writer.handle(req));
+  // Another tab may be frozen while it holds the lock.
+  const signal = AbortSignal.any([req.signal, AbortSignal.timeout(LOCK_MS)]);
+  return navigator.locks.request("matrix.create." + String(operation), { signal }, () => writer.handle(req));
 }
 
 const folderTrashEnabled = () => !migrating && record(choice) && choice["folder_trash"] === true &&

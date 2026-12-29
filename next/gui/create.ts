@@ -13,7 +13,7 @@ import {
 import { linkedIds, linksOffered } from "./linked.ts";
 import { strictJson } from "../contract/strict-json.ts";
 import { choices, wanted } from "./placements.ts";
-import { acknowledged, Service, type Call } from "./service.ts";
+import { acknowledged, Service, type Answer, type Call } from "./service.ts";
 import { Folders } from "./folders.ts";
 import type { Side } from "./both.ts";
 import type { Json } from "./wire.ts";
@@ -31,6 +31,10 @@ interface Ports {
   title?: string;
   projects?: unknown;
   stopChecking?: (session: string, signal: AbortSignal) => Promise<boolean>;
+  /** Read the receipt once. The caller comes back by itself. */
+  once?: boolean;
+  /** Between two reads of a receipt. */
+  pause?: (ms: number, signal: AbortSignal) => Promise<void>;
   /** The session exists, but not confirmed in the folder it was made for. */
   unfiled?: () => void;
 }
@@ -40,6 +44,18 @@ export const refuse = (reason: string): Response =>
   new Response(reason, { status: 409, headers: { "matrix-creation-final": "1" } });
 const pending = (): Response =>
   new Response("Creation unconfirmed. Check the same request.", { status: 503 });
+
+const pause = (ms: number, signal: AbortSignal): Promise<void> => new Promise((resolve) => {
+  const finish = () => { clearTimeout(timer); signal.removeEventListener("abort", finish); resolve(); };
+  const timer = setTimeout(finish, ms);
+  signal.addEventListener("abort", finish);
+  if (signal.aborted) finish();
+});
+/** So long a Create may be behind the read of its receipt before a person is
+ *  asked whether to stop looking. */
+const LATE_MS = 20_000;
+/** A check that nobody ends goes on so long. The next one takes it up again. */
+const CHECK_MS = 60_000;
 
 async function digest(text: string): Promise<string> {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -277,14 +293,13 @@ export class Creation {
           ? { ...init, keepalive: true } : init),
     );
     const lookup = { tag: "lookup", session, operation };
-    const answer = await service.command(read ? lookup : entry["request"]);
+    const answer = read
+      ? await this.#receipt(service, lookup, session, signal)
+      : await service.command(entry["request"]);
+    if (answer === "stopped")
+      return refuse("Creation still unconfirmed. Check Sessions before creating another.");
     if (read && answer.tag === "refused" && answer.reason === "operation closed")
       return refuse("Taken back. It can never run.");
-    if (read && ((answer.tag === "refused" && answer.reason === "never accepted") ||
-      (answer.tag === "unknown" && answer.canStopChecking === true)) &&
-      (await this.#ports.stopChecking?.(session, signal)) === true
-    )
-      return refuse("Creation still unconfirmed. Check Sessions before creating another.");
     if (!read && (answer.tag === "refused" || answer.tag === "signed_out")) {
       const refusal =
         answer.tag === "refused" ? answer.reason : "Sign in again. The session was not created.";
@@ -304,5 +319,39 @@ export class Creation {
     }
     this.#ports.write(key, JSON.stringify({ ...entry, request: undefined, refusal: undefined, done: true }));
     return Response.json({ session_id: session });
+  }
+
+  /** A read can overtake the Create it asks for. It repeats nothing, so it goes
+   *  on by itself until the session is there. Only a person gives it up. */
+  async #receipt(service: Service, lookup: Json, session: string, signal: AbortSignal): Promise<Answer | "stopped"> {
+    const wait = this.#ports.pause ?? pause;
+    const over = new AbortController();
+    const either = AbortSignal.any([signal, over.signal]);
+    let question: Promise<void> | undefined;
+    let choice: "open" | "stop" | "go on" | undefined;
+    let limit = CHECK_MS;
+    try {
+      for (let waited = 0, ms = 1000; ; ms = Math.min(ms * 2, waited < CHECK_MS ? 5000 : 30_000)) {
+        const answer = await service.command(lookup);
+        const missing = (answer.tag === "refused" && answer.reason === "never accepted") ||
+          (answer.tag === "unknown" && answer.canStopChecking === true);
+        if (this.#ports.once || signal.aborted || (!missing && answer.tag !== "unknown")) return answer;
+        if (choice === "stop") return "stopped";
+        if (choice !== "open" && waited >= (missing ? limit : LATE_MS)) return answer;
+        if (missing && waited >= LATE_MS && choice === undefined && this.#ports.stopChecking) {
+          choice = "open";
+          const end = waited + CHECK_MS - LATE_MS;
+          question = this.#ports.stopChecking(session, either).catch(() => false).then((yes) => {
+            choice = yes ? "stop" : "go on";
+            limit = end;
+          });
+        }
+        await Promise.race([wait(ms, either), ...(choice === "open" && question ? [question] : [])]);
+        waited += ms;
+      }
+    } finally {
+      // A session that turned up closes the question.
+      over.abort();
+    }
   }
 }

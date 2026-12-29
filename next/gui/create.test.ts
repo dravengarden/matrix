@@ -224,62 +224,86 @@ test("expiry before the chooser keeps the first prompt and pinned destination, n
   expect((await run("old").handle(post(payload))).status).toBe(409);
   expect(attempts).toBe(0);
 });
-test("a missing create stays pending until explicit release, never resending", async () => {
+/** A service that loses the Create and then answers every lookup by `rule`.
+ *  Time passes only in the pauses. */
+function lateService(rule: (reads: number, now: number) => string | undefined, stopChecking?: (signal: AbortSignal) => Promise<boolean>, once = false) {
   const store = new Map<string, string>();
-  const sent: unknown[] = [];
-  let choices = 0;
-  const c = new Creation({
-    stopChecking: async () => [2, 4].includes(++choices),
+  const sent: string[] = [];
+  let now = 0;
+  const creation = new Creation({
+    ...(stopChecking ? { stopChecking: (_: string, signal: AbortSignal) => stopChecking(signal) } : {}),
+    once,
+    pause: async (ms) => { now += ms; },
     read: (k) => store.get(k) ?? null,
-    write: (k, v) => {
-      store.set(k, v);
-    },
+    write: (k, v) => { store.set(k, v); },
     side: () => "new",
-    old: async () => {
-      throw new Error("old");
-    },
+    old: async () => { throw new Error("old"); },
     call: async (path, init) => {
       if (path === "/v1/projects")
         return Response.json({
           projects: [{ name: "demo", machine: "m" }],
           accounts: [{ scope: "a", provider: "codex", machine: "m" }],
         });
-      const q: unknown = JSON.parse(typeof init.body === "string" ? init.body : "");
+      const q: unknown = JSON.parse(String(init.body));
       if (!record(q)) throw new Error("bad request");
-      sent.push(q["tag"]);
-      if (sent.length === 1) throw new Error("cut");
-      return Response.json(
-        {
-          tag: "error",
-          field: "operation",
-          rule:
-            sent.length === 2
-              ? "still in progress"
-              : sent.length < 5
-                ? "unavailable, inspect history before acting"
-                : "never accepted",
-          value: "",
-        },
-        { status: 409 },
-      );
+      sent.push(JSON.stringify([q["tag"], q["session"], q["operation"]]));
+      if (q["tag"] === "create") throw new Error("cut");
+      const bad = rule(sent.length - 1, now);
+      return bad === undefined
+        ? Response.json({ tag: "lookup_result", operation: q["operation"], record: { tag: "record", items: [], summary: {
+            title: "First", created_ms: 1, changed_ms: 2, last: 0, activity: "idle", approvals: 0, questions: 0, queued: 0,
+            session: q["session"], provider: "codex", project: "demo", start: { tag: "ready" } } } })
+        : Response.json({ tag: "error", field: "operation", rule: bad, value: "" }, { status: 409 });
     },
   });
-  expect((await c.handle(post(payload))).status).toBe(503);
-  expect((await c.handle(post("", true))).status).toBe(503);
-  expect(choices).toBe(0);
-  expect((await c.handle(post("", true))).status).toBe(503);
-  expect((await c.handle(post("", true))).headers.get("matrix-creation-final")).toBe("1");
-  expect(choices).toBe(2);
-  expect(store.get("create:operation")).not.toContain("refusal");
-  expect((await c.handle(post("", true))).status).toBe(503);
-  expect(choices).toBe(3);
-  expect(sent).toEqual(["create", ...Array(4).fill("lookup")]);
-  expect((await c.handle(post("", true))).headers.get("matrix-creation-final")).toBe("1");
-  expect((await c.handle(post(payload))).status).toBe(503);
-  expect(choices).toBe(5);
-  expect(sent).toEqual(["create", ...Array(6).fill("lookup")]);
-  expect(store.get("create:operation")).not.toContain("refusal");
-  expect(JSON.stringify([...store.values()])).toContain("first");
+  return { creation, store, sent, now: () => now };
+}
+const createdOnce = (sent: string[]) => {
+  const [tag, session, operation]: unknown[] = JSON.parse(sent[0] ?? "[]");
+  expect([tag, operation]).toEqual(["create", "operation"]);
+  for (const row of sent.slice(1)) expect(row).toBe(JSON.stringify(["lookup", session, operation]));
+};
+test("one check finds a late Create by itself, without another press or Create", async () => {
+  let asked = 0;
+  const it = lateService((_, now) => now < 12_000 ? "never accepted" : undefined, async () => { asked++; return false; });
+  expect((await it.creation.handle(post(payload))).status).toBe(503);
+  const found = await it.creation.handle(post("", true));
+  expect(found.status).toBe(200);
+  expect(asked).toBe(0);
+  expect(it.sent.length).toBeGreaterThan(3);
+  createdOnce(it.sent);
+});
+test("the reads go on behind the question, and a found session closes it", async () => {
+  let closed = 0;
+  const it = lateService((_, now) => now < 90_000 ? "never accepted" : undefined, (signal) => new Promise((resolve) => {
+    signal.addEventListener("abort", () => { closed++; resolve(false); });
+  }));
+  await it.creation.handle(post(payload));
+  expect((await it.creation.handle(post("", true))).status).toBe(200);
+  expect(closed).toBe(1);
+  createdOnce(it.sent);
+});
+test("only a person ends the check of a missing Create, and never resends it", async () => {
+  let asked = 0;
+  const it = lateService((reads) => reads === 1 ? "still in progress" : reads < 5
+    ? "unavailable, inspect history before acting" : "never accepted", async () => ++asked === 2);
+  await it.creation.handle(post(payload));
+  expect((await it.creation.handle(post("", true))).status).toBe(503);
+  expect(asked).toBe(1);
+  expect(it.now()).toBeLessThan(70_000);
+  expect((await it.creation.handle(post("", true))).headers.get("matrix-creation-final")).toBe("1");
+  expect(asked).toBe(2);
+  expect((await it.creation.handle(post(payload))).status).toBe(503);
+  createdOnce(it.sent);
+  expect(it.store.get("create:operation")).not.toContain("refusal");
+  expect(JSON.stringify([...it.store.values()])).toContain("first");
+});
+test("a single read leaves the waiting to its caller and asks nobody", async () => {
+  let asked = 0;
+  const it = lateService(() => "never accepted", async () => { asked++; return true; }, true);
+  await it.creation.handle(post(payload));
+  expect((await it.creation.handle(post("", true))).status).toBe(503);
+  expect([it.sent.length, it.now(), asked]).toEqual([2, 0, 0]);
 });
 test("only an explicit service offer admits first model and effort preferences", async () => {
   for (const enabled of [false, true]) {
@@ -460,6 +484,7 @@ test("the same form submitted together or after reload can only create once", as
   const writer = new Creation({
     alone: true,
     title: "Typed",
+    once: true,
     read: (key) => store.get(key) ?? null,
     write: (key, value) => { store.set(key, value); },
     side: () => "new",
@@ -509,7 +534,7 @@ test("receipt recovery cannot recreate Claude or use an unverified account",asyn
     const request={tag:"create",session,operation,provider};
     const saved={operation,session,account:"a",request,ledger,side:"new"};
     const creation=new Creation({
-      ledger,read:()=>JSON.stringify(saved),write:()=>{},side:()=>"new",
+      ledger,once:true,read:()=>JSON.stringify(saved),write:()=>{},side:()=>"new",
       old:async()=>{throw Error("old");},
       projects:{projects:[],accounts:[{scope:"a",provider:actual,machine:"m"}]},
       call:async(_,init)=>{sent.push(JSON.parse(String(init.body)).tag);throw Error("cut");}
