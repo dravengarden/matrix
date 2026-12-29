@@ -1473,3 +1473,40 @@ test("the page hears that the service answers before the open conversations are 
   expect(seen).toContain("sessions");
   line.close();
 });
+
+test("an accepted text stays with the page until the conversation shows it", async () => {
+  for (const state of [{ tag: "sending", attempt_id: "a" }, { tag: "waiting", reason: { tag: "queued" } }]) {
+    const events: unknown[] = [];
+    const items = [{ prompt: "op", text: "body", state }];
+    const line = new Matrix(new Service(async (path, init) => {
+      if (path === "/v1/transcript")
+        return Response.json({ events: events.slice(Number(parse(init.body)["after"] ?? 0)), first: Math.min(1, events.length), last: events.length });
+      const body = parse(init.body);
+      if (body["tag"] === "list") return Response.json(listing);
+      if (body["tag"] === "history") return Response.json({ ...history, items });
+      return Response.json({ tag: "accepted", operation: "op", session });
+    }), { getItem: () => null, setItem: () => undefined });
+    const order: string[] = [];
+    await line.connect((message) => {
+      const envelope = message["envelope"];
+      if (record(envelope) && envelope["cmid"] === "op") order.push("shown");
+      if (String(message["state"]).startsWith("queue:"))
+        order.push(JSON.stringify(message["confirmed"]) === '["op"]' ? "confirmed" : "open");
+    });
+    await line.bootstrap(session);
+    order.length = 0;
+    await line.receive({ type: "submit", session_id: session, cmid: "op", text: "body" });
+    // A row in the queue is on the screen already.
+    expect(order).toEqual([state.tag === "sending" ? "open" : "confirmed"]);
+    if (state.tag === "sending") {
+      events.push({ ...frame(1, { event: "update", update: { sessionUpdate: "user_message_chunk",
+        content: { type: "text", text: "body" } } }), prompt: "op" });
+      await line.changed(session);
+      expect(order).toEqual(["open", "shown", "confirmed"]);
+      // Once is enough.
+      await line.changed(session);
+      expect(order.filter((it) => it === "confirmed")).toHaveLength(1);
+    }
+    line.close();
+  }
+});
