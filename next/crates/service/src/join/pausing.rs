@@ -13,9 +13,48 @@ pub(super) struct Mark {
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     queue_lease::install(tx)?;
     pause_mark::install(tx)?;
+    table(tx)
+}
+
+fn table(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS service_paused(session TEXT PRIMARY KEY,since INTEGER NOT NULL,next TEXT) STRICT;",
     )?;
+    Ok(())
+}
+
+/// In a copy of a lost service. Every queue waits for a person, and so does a
+/// prompt that was on its way: it can return to the queue when its worker ends.
+pub(super) fn all(tx: &Transaction<'_>, now: u64) -> Result<()> {
+    table(tx)?;
+    let mut sessions = tx.prepare("SELECT session FROM service_sessions")?;
+    let mut latest = tx.prepare(
+        "SELECT json_extract(CAST(body AS TEXT),'$.proposal.state') FROM log
+         WHERE actor=? ORDER BY revision DESC LIMIT 1",
+    )?;
+    let sessions = sessions
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    for session in sessions {
+        let text: Option<Option<String>> =
+            latest.query_row([key(&session)], |r| r.get(0)).optional()?;
+        // An erased session has no state any more.
+        let Some(text) = text.flatten().filter(|text| !text.is_empty()) else {
+            continue;
+        };
+        let state: Value = serde_json::from_str(&text)?;
+        let rests = matches!(
+            state["cursor"]["phase"].as_str(),
+            Some("cold" | "ready" | "running")
+        );
+        if !rests || !queue(&state).is_empty() {
+            tx.execute(
+                "INSERT INTO service_paused VALUES(?,?,NULL) ON CONFLICT(session) DO UPDATE SET next=NULL",
+                (session, now),
+            )?;
+        }
+    }
+    tx.execute("UPDATE service_paused SET next=NULL", [])?;
     Ok(())
 }
 

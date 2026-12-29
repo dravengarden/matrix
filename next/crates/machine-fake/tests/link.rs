@@ -507,6 +507,27 @@ fn a_missing_epoch_does_not_advance_the_cursor() {
 }
 
 #[test]
+fn a_load_reading_never_becomes_a_record() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "a", vec![worker(0)]).unwrap();
+    let load = json!({"type":"event","event":{"event":"host_resources","observed_at_ms":1,
+        "resources":{"memory_total_bytes":1,"memory_available_bytes":0,"swap_total_bytes":0,
+        "swap_free_bytes":0,"load_1m_milli":0,"cpu_count":1,"disk_total_bytes":1,
+        "disk_available_bytes":0,"uptime_seconds":3}}});
+    for now in 0..3 {
+        peer.deliver(&link, c, &load.to_string(), now).unwrap();
+    }
+    assert!(store.kept().is_empty());
+    // Other events of the Machine stay a record.
+    let other = json!({"type":"event","event":{"event":"background_command_capability",
+        "capability":{"ready":false,"max_concurrent":0},"observed_at_ms":1}})
+    .to_string();
+    peer.deliver(&link, c, &other, 4).unwrap();
+    assert_eq!(store.kept(), [other]);
+}
+
+#[test]
 fn opaque_frames_are_kept_and_never_settle_commands() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
@@ -1040,7 +1061,9 @@ fn machine_observations_do_not_interrupt_inventory_or_a_turn() {
         peer.deliver(&link, c, &inventory(vec![worker(0)]), 3)
             .unwrap();
         peer.deliver(&link, c, &text, 4).unwrap();
-        assert_eq!(store.kept(), [text.clone(), text]);
+        // A load reading is not kept, see `a_load_reading_never_becomes_a_record`.
+        let kept = if kind == "host_resources" { 0 } else { 2 };
+        assert_eq!(store.kept(), vec![text; kept]);
         let a = commit(&store, "a", Action::Prompt("hi".into()));
         unknown(run(link.write(&a, "hi")));
         assert_eq!(peer.commands().len(), 1);

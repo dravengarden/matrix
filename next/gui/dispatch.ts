@@ -7,6 +7,7 @@ import { decodeCloseResult, decodeRequest, decodeResponse, record, Refusal } fro
 import { prepare, put } from "./uploads.ts";
 import { transferMs } from "./link.ts";
 import { submitKey } from "./reviewSubmit.ts";
+import { Resends, mayRepeat, type Providers } from "./resend.ts";
 import type { Call } from "./service.ts";
 
 const commands = "/v1/commands";
@@ -23,6 +24,7 @@ const allowed = new Set(["content-type", "matrix-session", "matrix-reads", "x-ma
 type Data = string | Uint8Array<ArrayBuffer>;
 type Write = { path: string; method: string; headers: [string,string][]; body: Data };
 export interface Entry extends Write {
+  providers?: Providers;
   observedHold?:string;
   waitingContent?: unknown;
   fromRestore?: boolean;
@@ -297,6 +299,7 @@ export class Delivery {
   readonly #active: () => boolean;
   #sending = 0;
   #changed = false;
+  readonly resends: Resends = new Resends();
   #previous?: Promise<Set<unknown>>;
   readonly #tell: (text: string) => void;
   readonly #lock: LockManager;
@@ -334,7 +337,12 @@ export class Delivery {
       headers: [...new Headers(init.headers)].filter(([key]) => allowed.has(key))};
     const groupId = group(write);
     const q = message(write.body);
-    if (!groupId && !(command(path) && q["tag"] === "lookup")) return this.#call(path,init);
+    if (!groupId && !(command(path) && q["tag"] === "lookup")) {
+      const reply=await this.#call(path,init);
+      if (path==="/v1/handoff" && ledger(reply)===this.mark)
+        await this.resends.observe(q,reply).catch(()=>undefined);
+      return reply;
+    }
     if (this.#changed || (q["operation"] && (await this.#previous)?.has(q["operation"]))) return problem(restored);
     if (!groupId) {
       // A reload can ask for a receipt before the old tab or our recovery
@@ -355,6 +363,8 @@ export class Delivery {
     const { owner, mark } = this;
     const lane = JSON.stringify([owner,mark,groupId]);
     const row:Entry = {...write, id:crypto.randomUUID(), lane, owner, mark};
+    if (command(path) || path==="/v1/handoff" || path==="/v1/reviews")
+      row.providers=this.resends.capture(path,q,new Headers(write.headers));
     const seen=(init as Observed).observedHold;
     if (validMark(seen)) row.observedHold=seen;
     return this.#lock.request(row.id, async () => {
@@ -370,7 +380,7 @@ export class Delivery {
         });
       } else await this.#journal.add(row);
       await this.#recover(lane, row.id);
-      return this.#run(row);
+      return this.#run(row,true);
     });
   }
 
@@ -396,7 +406,7 @@ export class Delivery {
         const head = await this.#journal.first(lane);
         if (head?.id !== first.id) return;
         const answer = await this.#run(head);
-        if (!answer.ok && !this.#changed && this.#active() &&
+        if (!answer.ok && answer.status!==503 && !this.#changed && this.#active() &&
             (await answer.json().catch(() => undefined))?.rule !== takenBack)
           this.#tell("Check the session. A waiting change was refused.");
       });
@@ -441,10 +451,10 @@ export class Delivery {
     });
   }
 
-  async #run(row: Entry): Promise<Response> {
+  async #run(row: Entry, pressed=false): Promise<Response> {
     const {tag,session,operation,text,content}=message(row.body);
     if (!command(row.path) || tag!=="prompt" || typeof session!=="string" ||
-        typeof operation!=="string" || typeof text!=="string") return this.#repeat(row,this.#call);
+        typeof operation!=="string" || typeof text!=="string") return this.#repeat(row,this.#call,pressed);
     let visible=false, finished=false;
     let reason="Waiting for a reply from the service.";
     const cancel=JSON.stringify({tag:"error",field:"operation",rule:takenBack,value:""});
@@ -495,9 +505,20 @@ export class Delivery {
     }
   }
 
-  async #repeat(row:Entry, call:Call):Promise<Response> {
+  async #repeat(row:Entry, call:Call, pressed=false):Promise<Response> {
     if (releasing(row) || afterOwn(row)) row=await this.#before(row);
-    const tag = message(row.body)["tag"];
+    const q = message(row.body), tag=q["tag"];
+    // Only this lock owner can spend the press. Recovery has no press,
+    // including when another tab died before it got the first answer.
+    const repeat = command(row.path) || row.path==="/v1/handoff" || row.path==="/v1/reviews"
+      ? mayRepeat(row.path,q,row.providers ?? this.resends.capture(row.path,q,new Headers(row.headers))) : true;
+    const unconfirmed = async () => {
+      if (!this.#active() || this.#changed) return new Response(null,{status:503});
+      this.#tell("Action not confirmed. Check the session before pressing again.");
+      await this.#journal.remove(row.id);
+      return new Response(null,{status:503});
+    };
+    if (!repeat && !pressed) return unconfirmed();
     const limit = tag === "stop" || tag === "pause" || tag === "close" || row.path.endsWith("/stop") ? 4 : 3;
     for (let delay = 125; !this.#changed && this.#active(); delay = Math.min(delay * 2, 5000)) {
       let result: Response | undefined;
@@ -506,6 +527,7 @@ export class Delivery {
         this.#sending++;
         try { result = await settleRefusal(call,row,this.#journal); } catch { /* Lost answer. */ }
         finally { this.#sending--; }
+        if (!repeat && !result) return unconfirmed();
       }
       if (result) {
         if (result.status === 409 && (await result.clone().json().catch(() => undefined))?.rule === restored) {

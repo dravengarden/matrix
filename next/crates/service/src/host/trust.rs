@@ -61,6 +61,11 @@ impl Keys {
         path.push(".machines");
         path.into()
     }
+    /// Whether no registry of an earlier service lies here.
+    pub fn absent(cfg: &Config) -> Result<bool> {
+        let path = Self::registry(cfg);
+        Ok(!path.try_exists()? && !path.with_extension("spent").try_exists()?)
+    }
     pub fn initialize(cfg: &Config) -> Result<()> {
         let path = Self::registry(cfg);
         let dir = path.parent().context("missing identity directory")?;

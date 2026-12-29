@@ -47,9 +47,9 @@ impl Journal {
         ensure!(!db.blocked, "review required");
         let mut stmt = db.db.prepare(
             "SELECT e.cursor,l.actor,l.revision,d.input_id,e.payload,e.effect_id
-            FROM dispatchable e JOIN log l USING(receipt) JOIN deliveries d ON d.id=e.item
-            WHERE e.cursor>? AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=e.effect_id)
-            ORDER BY e.cursor LIMIT ?",
+            FROM unclaimed_effects u CROSS JOIN dispatchable e ON e.cursor=u.cursor
+            JOIN log l USING(receipt) JOIN deliveries d ON d.id=e.item
+            WHERE u.cursor>? ORDER BY u.cursor LIMIT ?",
         )?;
         let mut rows = stmt.query(params![after, size(limit)?])?;
         let mut page = Vec::new();
@@ -113,13 +113,44 @@ impl Journal {
         Ok(page)
     }
 
+    /// Whether a critical input holds this actor.
+    pub fn holds(&self, actor: &str) -> Result<bool> {
+        Ok(self.lock()?.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM deliveries WHERE recipient=? AND parked=1 AND critical=1)",
+            [actor],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The inputs that hold their actor or carry the reason of a failure, in
+    /// one pass over its inputs. Paging through `items` sorts them for each page.
+    pub fn troubled(&self, actor: &str) -> Result<Vec<Entry>> {
+        self.entries(
+            "SELECT id,input_id,tries,critical AND parked,reason,raw FROM deliveries
+            WHERE recipient=? AND (reason IS NOT NULL OR (parked=1 AND critical=1)) ORDER BY id",
+            actor,
+            params![actor],
+        )
+    }
+
     pub fn items(&self, actor: &str, after: i64, limit: u32) -> Result<Vec<Entry>> {
-        let db = self.lock()?;
-        let mut stmt = db.db.prepare(
+        self.entries(
             "SELECT id,input_id,tries,critical AND parked,reason,raw FROM deliveries
             WHERE recipient=? AND id>? ORDER BY id LIMIT ?",
-        )?;
-        let mut rows = stmt.query(params![actor, after, size(limit)?])?;
+            actor,
+            params![actor, after, size(limit)?],
+        )
+    }
+
+    fn entries(
+        &self,
+        sql: &str,
+        actor: &str,
+        values: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<Entry>> {
+        let db = self.lock()?;
+        let mut stmt = db.db.prepare(sql)?;
+        let mut rows = stmt.query(values)?;
         let mut page = Vec::new();
         while let Some(row) = rows.next()? {
             let input_id: String = row.get(1)?;

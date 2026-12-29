@@ -13,6 +13,7 @@ use std::sync::Arc;
 use transcript::Stream;
 #[path = "upgrade.rs"]
 mod upgrade;
+pub(crate) use upgrade::forget_load_readings;
 
 pub struct WriteGuard<G>(G, Option<crate::http::Browser>);
 impl<G: machine_link::Gate> machine_link::Gate for WriteGuard<G> {

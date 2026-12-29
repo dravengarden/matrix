@@ -232,6 +232,21 @@ pub(super) fn restored(tx: &Transaction<'_>, session: &str, now: u64) -> Result<
     Ok(())
 }
 
+/// In a copy of a lost service, which can have sent any of them. The time stays
+/// on the draft and is over. A person sends it or sets another one.
+pub(super) fn park(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute(
+        "UPDATE service_drafts SET revision=revision+1 WHERE EXISTS(SELECT 1 FROM draft_timers t
+         WHERE t.session=service_drafts.session AND t.id=service_drafts.id AND t.revision=service_drafts.revision)",
+        [],
+    )?;
+    tx.execute(
+        "UPDATE draft_timers SET due=?,revision=revision+1",
+        [i64::MAX],
+    )?;
+    Ok(())
+}
+
 pub(super) fn timed(tx: &Transaction<'_>, s: &str, m: &DraftMark) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM draft_timers WHERE session=? AND id=? AND revision=?)",

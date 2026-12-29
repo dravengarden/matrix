@@ -51,7 +51,7 @@ import { Attachments } from "./uploads.ts";
 import { newSession, Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
-import { agents, duplicateOptions, options, placement, supported } from "./placements.ts";
+import { agents, duplicateOptions, accountProvider, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
@@ -538,6 +538,8 @@ function enableDelivery(reply: Response): void {
     const sender: Delivery = new Delivery(identity,mark,new BrowserJournal(), direct,
       () => outgoing === sender && state === "ready" && identity === sender.owner,
       text => active?.tell(text));
+    sender.resends.session = id => active?.connected()?.sessionProvider(id);
+    sender.resends.account = scope => accountProvider(choice, scope);
     sender.onSlow = (id,item) => { if (outgoing===sender) showSlow(id,item); };
     sender.press = session => presses.press(session);
     sender.onDecision = decision => { if (outgoing === sender) present(decision); };
