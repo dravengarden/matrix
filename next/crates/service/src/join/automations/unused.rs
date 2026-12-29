@@ -22,7 +22,8 @@ fn eligible(tx: &Transaction<'_>, reg: &Registration, b: &Session) -> Result<Str
          WHERE r.session=?1 AND r.owner=?2 AND r.account=?3
          AND r.state IN ('cancelled','skipped','blocked','launch_unknown')
          AND u.epoch=1 AND u.exited=0 AND (u.worker IS NULL OR u.worker=?4))
-         AND NOT EXISTS(SELECT 1 FROM service_places WHERE session=?1)
+         AND NOT EXISTS(SELECT 1 FROM service_ops WHERE session=?1
+             AND json_extract(CAST(principal AS TEXT),'$.Automation.run') IS NOT ?1)
          AND NOT EXISTS(SELECT 1 FROM service_cursor WHERE session=?1 AND active IS NOT NULL)
          AND NOT EXISTS(SELECT 1 FROM service_begin WHERE session=?1)
          AND NOT EXISTS(SELECT 1 FROM service_ops o JOIN attempts a ON a.attempt_id=o.attempt WHERE o.session=?1)
@@ -40,9 +41,8 @@ pub(super) fn claim(tx: &Transaction<'_>, reg: &Registration, b: &Session, id: &
 }
 
 impl Joined {
-    // Filing an automation in the person's list takes it over. Withdraw a
-    // queued cleanup on the next sweep. The claim also checks the filing
-    // in its own transaction if it raced this read.
+    // Filing only changes presentation. Withdraw on actual session use,
+    // including a person command that has not reached the Machine yet.
     pub(in crate::join) fn withdraw_unused(&self, s: &str, id: &str) -> Result<bool> {
         if !id.starts_with(UNUSED) {
             return Ok(false);
@@ -50,7 +50,8 @@ impl Joined {
         let taken = |tx: &Transaction<'_>| -> Result<bool> {
             Ok(!self.offers.automations
                 || tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM service_places WHERE session=?)",
+                    "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=?1
+                     AND json_extract(CAST(principal AS TEXT),'$.Automation.run') IS NOT ?1)",
                     [s],
                     |r| r.get::<_, bool>(0),
                 )?)

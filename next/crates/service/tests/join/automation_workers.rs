@@ -220,7 +220,17 @@ async fn previous_service_cannot_read_run_owners() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "staged Pack"]
+async fn filing_alone_does_not_keep_a_worker() -> Result<()> {
+    filed(false).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
 async fn neither_taken_over_nor_claimed_workers_are_released() -> Result<()> {
+    filed(true).await
+}
+
+async fn filed(used: bool) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let (cfg, mut host, mut ws) = pair(root, 1).await?;
@@ -247,8 +257,15 @@ async fn neither_taken_over_nor_claimed_workers_are_released() -> Result<()> {
         )
         .await?;
     }
-    boot(&mut ws, taken, &starts[0]).await?;
     let db = rusqlite::Connection::open(root.join("ledger/ledger.sqlite"))?;
+    if used {
+        // A durable person command, even before any Machine attempt.
+        db.execute(
+            "INSERT INTO service_ops VALUES(?,'command:personal',?,NULL)",
+            (taken, serde_json::to_vec(&json!({"Person":"person"}))?),
+        )?;
+    }
+    boot(&mut ws, taken, &starts[0]).await?;
     timeout(Duration::from_secs(6), async {
         while !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM automation_runs JOIN link_views USING(session)
@@ -262,6 +279,11 @@ async fn neither_taken_over_nor_claimed_workers_are_released() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })
     .await??;
+    if !used {
+        let end = workers::next(&mut ws, "hibernate_session").await?;
+        assert_eq!(end["session_id"], taken);
+        return host.stop().await;
+    }
     host.child.kill().await?;
     drop(ws);
     // Even a stale terminal marker cannot overrule an actual prompt claim.
