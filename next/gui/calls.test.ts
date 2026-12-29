@@ -108,11 +108,12 @@ test("a held child shows the owed notice, a foreign parent never becomes a link"
   const f = fixture();
   f.data.sessions = [
     parent,
-    { ...child, call: { ...call, state: "needs_person", notice: "owed" } },
+    { ...child, call: { ...call, state: "needs_person", notice: "owed", notice_reason: "Some are kept for people." } },
     { ...child, session: "n-other", parent: "old" },
   ];
   const list = await f.connect();
   expect(list[1]?.["resource_wait"]).toMatch(/notice.*pending/i);
+  expect(list[1]?.["resource_wait"]).toContain("kept for people");
   expect(list[2]?.["parent_session_id"]).toBeUndefined();
 });
 function checkNotice(envelope: unknown) {

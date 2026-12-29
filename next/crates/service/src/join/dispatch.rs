@@ -125,6 +125,18 @@ impl Joined {
         })
     }
 
+    fn person_waits(&self, session: &str) -> Result<bool> {
+        let state = self.latest(session)?.1;
+        for id in state["cursor"]["queue"].as_array().into_iter().flatten() {
+            let id = command(id.as_str().context("invalid queue")?);
+            let sender = self.command_sender(session, &id, None);
+            if sender.is_ok_and(|it| it.by() == account_authority::By::Person) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn prompt_by(
         &self,
         session: &str,
@@ -243,7 +255,7 @@ impl Joined {
                             && gate["provider"] == idle::provider_data(reg),
                         "wrong start"
                     );
-                    by = if input["tag"] == "submit" {
+                    let asked = if input["tag"] == "submit" {
                         let original = if turn.input_id.starts_with("command:notice-retry/") {
                             command(string(&input["prompt"], "id")?)
                         } else {
@@ -272,6 +284,13 @@ impl Joined {
                             "unbound start"
                         );
                         sender.by()
+                    };
+                    // Who writes to a sleeping caller does not wait behind its
+                    // notice: the start is his then, and both get their worker.
+                    by = if asked == account_authority::By::Unasked && self.person_waits(session)? {
+                        account_authority::By::Person
+                    } else {
+                        asked
                     };
                     Action::Start
                 }

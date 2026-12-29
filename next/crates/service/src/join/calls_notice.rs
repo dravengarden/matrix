@@ -217,9 +217,20 @@ impl Joined {
         {
             return Ok(());
         }
+        let waits = (self.notice_places)(parent);
+        let why = match &waits {
+            Ok(holders) if !holders.is_empty() => Some("It waits for a free place."),
+            Err(account_authority::Reason::StartsPerHour) => Some(
+                "It waits for room in the hourly starts, of which the last 5 are kept for people.",
+            ),
+            _ => None,
+        };
         let mut rt = self.runtime.lock().unwrap();
+        if let Some(why) = why {
+            rt.notice_why.insert(parent.into(), why);
+        }
         if rt.notice.is_empty() {
-            rt.notice = (self.notice_places)(parent);
+            rt.notice = waits.unwrap_or_default();
         }
         Ok(())
     }
@@ -375,7 +386,11 @@ impl Joined {
                 }
             }
         }
-        self.runtime.lock().unwrap().notice.clear();
+        let before = {
+            let mut rt = self.runtime.lock().unwrap();
+            rt.notice.clear();
+            std::mem::take(&mut rt.notice_why)
+        };
         let mut after = 0u64;
         loop {
             let rows=self.db.read_with(|tx|{
@@ -406,6 +421,7 @@ impl Joined {
                     )
                     .await
                     .is_ok()
+                    || self.runtime.lock().unwrap().notice_why.get(&parent) != before.get(&parent)
                 {
                     self.changed(&child);
                 }

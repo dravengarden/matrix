@@ -692,6 +692,16 @@ async fn calls_idle_and_ended_parent() -> Result<()> {
                 s.reserve("n-a")?.unwrap().by(),
                 account_authority::By::Unasked
             );
+            // A person who writes meanwhile never waits for a start of notices.
+            call(
+                &s,
+                json!({"tag":"prompt","session":"n-a","operation":"person","text":"go on"}),
+            )
+            .await?;
+            assert_eq!(
+                s.reserve("n-a")?.unwrap().by(),
+                account_authority::By::Person
+            );
         } else {
             assert_eq!(state(&db)?.1, "owed");
             assert!(s.reserve("n-a")?.is_none());
@@ -718,7 +728,7 @@ async fn calls_never_start_or_wake_a_claude_parent() -> Result<()> {
                 .with_notice_gate(|_| false)
                 .with_notice_places(move |parent| {
                     asked.lock().unwrap().push(parent.to_owned());
-                    vec!["n-other".into()]
+                    Ok(vec!["n-other".into()])
                 })
         };
         let claude = |s: Joined| s.with_provider_kinds([(digest.clone(), ProviderKind::Claude)]);

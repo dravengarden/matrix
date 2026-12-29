@@ -803,9 +803,8 @@ pub(super) fn connect(
                     .is_some_and(|(a, state, now, turn)| state.notice_fits(&a.policy, &now, &turn))
             })
             .with_notice_places(move |session| {
-                places(session)
-                    .map(|(a, state, now, turn)| state.notice_waits_for(&a.policy, &now, &turn))
-                    .unwrap_or_default()
+                let (a, state, now, turn) = places(session).ok_or(ac::Reason::NotOpen)?;
+                state.notice_waits_for(&a.policy, &now, &turn)
             })
             .with_admission(move |session| {
                 let Some(a) = &configured else {

@@ -12,6 +12,8 @@ pub(super) struct Runtime {
     pub(super) waiting: BTreeMap<String, (String, String, Vec<String>)>,
     /// Who holds the places while the caller of an ended call sleeps.
     pub(super) notice: Vec<String>,
+    /// Why the notice for a sleeping caller waits.
+    pub(super) notice_why: BTreeMap<String, &'static str>,
     pub(super) sent: BTreeMap<String, (String, Instant)>,
     pub(super) gates: BTreeMap<String, std::mem::Discriminant<StartGate>>,
     pub(super) retry_idle: BTreeMap<String, Instant>,
@@ -71,7 +73,11 @@ impl Joined {
             }
             ac::Reason::Pace | ac::Reason::StartsPerHour => {
                 let why = if r.why == ac::Reason::StartsPerHour {
-                    "hourly start limit"
+                    if a.by == ac::By::Unasked {
+                        "hourly start limit, of which the last 5 are kept for people"
+                    } else {
+                        "hourly start limit"
+                    }
                 } else if reopening {
                     "start pacing after restart"
                 } else {

@@ -771,6 +771,9 @@ fn recent(state: &State, now: &Now, all: &[Stamp]) -> Vec<Stamp> {
         .collect()
 }
 
+/// So many of the starts of an hour are never used by what nobody asked for.
+pub const KEPT_FOR_PEOPLE: u32 = 5;
+
 fn limits(state: &State, policy: &Policy, now: &Now, attempt: &Attempt) -> Result<(), Refusal> {
     let limits = policy.limits;
     let count = |kind: Kind| {
@@ -783,8 +786,13 @@ fn limits(state: &State, policy: &Policy, now: &Now, attempt: &Attempt) -> Resul
                 return Err(Reason::SessionsAtOnce.into());
             }
             let starts = recent(state, now, &state.starts);
-            if starts.len() >= limits.starts_per_hour as usize {
-                let first = starts.first().map_or(0, |at| state.since(at, now));
+            let mut most = limits.starts_per_hour;
+            if attempt.by == By::Unasked {
+                most = most.saturating_sub(KEPT_FOR_PEOPLE);
+            }
+            if let Some(over) = starts.len().checked_sub(most as usize) {
+                // There is room again when the last one that is over has aged.
+                let first = starts.get(over).map_or(0, |at| state.since(at, now));
                 return Err(wait(Reason::StartsPerHour, HOUR_MS.saturating_sub(first)));
             }
         }
@@ -1311,17 +1319,26 @@ impl State {
     /// and the last look still check identity, worker, holds and every limit.
     pub fn notice_fits(&self, policy: &Policy, now: &Now, attempt: &Attempt) -> bool {
         self.notice(policy, now, attempt)
-            .is_some_and(|holders| holders.is_empty())
+            .is_ok_and(|holders| holders.is_empty())
     }
 
     /// The sessions of which one would have to end first, if a place is all
-    /// that the start for this notice lacks. Otherwise none.
-    #[must_use]
-    pub fn notice_waits_for(&self, policy: &Policy, now: &Now, attempt: &Attempt) -> Vec<String> {
-        self.notice(policy, now, attempt).unwrap_or_default()
+    /// that the start for this notice lacks. Otherwise why it waits.
+    pub fn notice_waits_for(
+        &self,
+        policy: &Policy,
+        now: &Now,
+        attempt: &Attempt,
+    ) -> Result<Vec<String>, Reason> {
+        self.notice(policy, now, attempt).map_err(|it| it.why)
     }
 
-    fn notice(&self, policy: &Policy, now: &Now, attempt: &Attempt) -> Option<Vec<String>> {
+    fn notice(
+        &self,
+        policy: &Policy,
+        now: &Now,
+        attempt: &Attempt,
+    ) -> Result<Vec<String>, Refusal> {
         let known = self.sessions.get(&attempt.session);
         let mut holders = Vec::new();
         if known.is_none_or(|s| s.start.is_none()) {
@@ -1329,12 +1346,12 @@ impl State {
             start.kind = Kind::Start;
             if let Err(refusal) = limits(self, policy, now, &start) {
                 if refusal.why != Reason::SessionsAtOnce {
-                    return None;
+                    return Err(refusal);
                 }
                 // The starts of this hour count behind the places.
                 let mut roomy = policy.clone();
                 roomy.limits.sessions_at_once = u32::MAX;
-                limits(self, &roomy, now, &start).ok()?;
+                limits(self, &roomy, now, &start)?;
                 holders = self
                     .sessions
                     .iter()
@@ -1342,22 +1359,19 @@ impl State {
                     .map(|(id, _)| id.clone())
                     .collect();
             }
-            pace(self, policy, now, &start).ok()?;
+            pace(self, policy, now, &start)?;
         }
-        let fits = attempt.kind == Kind::Turn
-            && attempt.by == By::Unasked
-            && self.leaving.is_none()
-            && crash_loop(
-                self,
-                policy,
-                now,
-                known.unwrap_or(&Session::default()),
-                attempt,
-            )
-            .is_ok()
-            && alone(self, policy, now, known, attempt).is_ok()
-            && limits(self, policy, now, attempt).is_ok()
-            && pace(self, policy, now, attempt).is_ok();
-        fits.then_some(holders)
+        if attempt.kind != Kind::Turn || attempt.by != By::Unasked {
+            return Err(Reason::PersonNeeded.into());
+        }
+        if self.leaving.is_some() {
+            return Err(Reason::Leaving.into());
+        }
+        let known_or_new = known.cloned().unwrap_or_default();
+        crash_loop(self, policy, now, &known_or_new, attempt)?;
+        alone(self, policy, now, known, attempt)?;
+        limits(self, policy, now, attempt)?;
+        pace(self, policy, now, attempt)?;
+        Ok(holders)
     }
 }

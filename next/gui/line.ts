@@ -415,7 +415,8 @@ export class Matrix {
             ? "Call outcome unclear. A person must look."
             : "Call needs a person.",
         );
-      if (call.notice === "owed") reasons.add("Call notice pending.");
+      if (call.notice === "owed")
+        reasons.add("Call notice pending." + (call.notice_reason === undefined ? "" : " " + call.notice_reason));
       if (call.notice === "dropped") reasons.add("Call notice was not sent.");
     }
     for (const item of this.#sessions.get(summary.session)?.record?.items ?? [])

@@ -113,6 +113,12 @@ impl Joined {
     ) -> Result<()> {
         self.db.read_with(|tx| {
             calls::describe(tx, row)?;
+            if let (Some(parent), Some(call)) = (&row.parent, &mut row.call)
+                && call.notice == CallNotice::Owed
+            {
+                let rt = self.runtime.lock().unwrap();
+                call.notice_reason = rt.notice_why.get(parent).map(|why| (*why).into());
+            }
             if self.offers.automations
                 && row.session.starts_with("n-auto-")
                 && let Some((title, state)) = automations::listed(tx, &row.session)?

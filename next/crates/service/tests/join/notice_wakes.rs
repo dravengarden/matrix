@@ -178,12 +178,37 @@ async fn a_held_caller_takes_no_place_for_its_notice() -> Result<()> {
 #[ignore = "staged service"]
 async fn a_notice_takes_no_place_it_may_not_start_in() -> Result<()> {
     let root = tempfile::tempdir()?;
+    // The caller and its child used two starts, and five are kept for people.
     let (mut r, child) = asleep(root.path(), |v| {
-        v["account"]["policy"]["limits"]["starts_per_hour"] = json!(2);
+        v["account"]["policy"]["limits"]["starts_per_hour"] = json!(7);
     })
     .await?;
+    r.busy_child(&child).await?;
     r.finish(&child, "EndTurn").await?;
     r.still(&child).await?;
+    let list = json!({"tag":"list"});
+    let why = |list: &Value| {
+        let rows = list["sessions"].as_array().cloned().unwrap_or_default();
+        let row = rows
+            .into_iter()
+            .find(|row| row["session"] == child.as_str());
+        row.map(|row| row["call"]["notice_reason"].clone())
+    };
+    let shown = api_reading(&r.host, &list, "calls,call_notes").await?;
+    let text = "It waits for room in the hourly starts, of which the last 5 are kept for people.";
+    ensure!(why(&shown) == Some(json!(text)), "{shown}");
+    // A page from before is not told what it cannot read.
+    let older = api_reading(&r.host, &list, "calls").await?;
+    ensure!(why(&older) == Some(Value::Null), "{older}");
+    // A person starts the caller at once. The notice follows without a start.
+    r.say("n-a", "go-on").await?;
+    r.until("the person waited", |r| r.texts("n-a").len() == 2)
+        .await?;
+    ensure!(r.texts("n-a")[1] == "go-on");
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the caller was not told", |r| r.notices() == 1)
+        .await?;
+    ensure!(r.launched() == ["n-a", &child, "n-a"]);
     r.host.stop().await
 }
 

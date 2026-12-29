@@ -128,7 +128,7 @@ pub enum StartGate {
     CrashUntil(u64),
 }
 
-type Places = dyn Fn(&str) -> Vec<String> + Send + Sync;
+type Places = dyn Fn(&str) -> Result<Vec<String>, account_authority::Reason> + Send + Sync;
 
 #[derive(Clone)]
 pub struct Joined {
@@ -326,7 +326,7 @@ impl Joined {
             idle_plugins: Default::default(),
             login_generation: Arc::new(|| None),
             notice_gate: Arc::new(|_| true),
-            notice_places: Arc::new(|_| Vec::new()),
+            notice_places: Arc::new(|_| Ok(Vec::new())),
             gate: Arc::new(|_| StartGate::Held),
         };
         service.check_pending();
@@ -418,9 +418,10 @@ impl Joined {
         self
     }
     /// The sessions that hold every place, if a notice lacks nothing but one.
+    /// Otherwise why it waits.
     pub fn with_notice_places(
         mut self,
-        places: impl Fn(&str) -> Vec<String> + Send + Sync + 'static,
+        places: impl Fn(&str) -> Result<Vec<String>, account_authority::Reason> + Send + Sync + 'static,
     ) -> Self {
         self.notice_places = Arc::new(places);
         self
