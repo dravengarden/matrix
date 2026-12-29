@@ -31,7 +31,7 @@ mod trust;
 mod updates;
 
 use crate::{http, join::Joined};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
     extract::Request,
@@ -59,6 +59,65 @@ pub async fn initialize(cfg: &Config) -> Result<()> {
     cfg.catalog().await?;
     let _journal = Journal::create(&cfg.ledger, &cfg.witness)?;
     trust::Keys::initialize(cfg)
+}
+
+/// Numbers kept free above the newest one in a restored copy. The lost service
+/// issued some after that copy was made, at most a few thousand in an hour.
+const LOST_NUMBERS: u64 = 1_000_000;
+
+/// The first opening of a backup on a host without any earlier state. The
+/// ledger file already lies in its directory. It stays blocked, so nothing
+/// is sent. Sign-in starts empty and every Machine has to enrol again.
+pub async fn restore(cfg: &Config) -> Result<String> {
+    signin::SignIn::open(cfg.signin.clone())?;
+    cfg.catalog().await?;
+    let db = Journal::restore(&cfg.ledger, &cfg.witness)?;
+    trust::Keys::initialize(cfg)?;
+    newest(&db)
+}
+
+/// After a person made sure that the lost service cannot come back. The old
+/// numbers are never issued again, and what was waiting is not sent.
+pub async fn release_restored(cfg: &Config) -> Result<String> {
+    let db = Journal::open(&cfg.ledger, &cfg.witness)?;
+    ensure!(db.needs_review(), "the ledger is not blocked");
+    let last = db.read_with(|tx| {
+        Ok(
+            tx.query_row("SELECT coalesce(max(number),0) FROM attempts", [], |r| {
+                r.get::<_, u64>(0)
+            })?,
+        )
+    })?;
+    let floor = last
+        .checked_add(LOST_NUMBERS)
+        .context("sequence exhausted")?;
+    db.release(&cfg.signin.owner, floor)?;
+    newest(&db)
+}
+
+fn newest(db: &Journal) -> Result<String> {
+    let known = db.read_with(|tx| {
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='service_activity')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?)
+    })?;
+    let (sessions, changed) = if known {
+        db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT count(*),coalesce(max(changed),0) FROM service_activity",
+                [],
+                |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?)),
+            )?)
+        })?
+    } else {
+        (0, 0)
+    };
+    Ok(
+        serde_json::json!({"blocked":db.needs_review(),"sessions":sessions,"last_change_ms":changed})
+            .to_string(),
+    )
 }
 
 async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> Result<Router> {
