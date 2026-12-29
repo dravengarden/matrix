@@ -268,27 +268,56 @@ On a new host, after the loss of the old one, no witness and no registry
 exist. Two commands of the service replace `--init` there. Run both as the
 service user, with the unit stopped.
 
-1. Put the decrypted copy at `<ledger>/ledger.sqlite` in an empty directory
-   of mode 0700. `service --restore FILE` opens it blocked and prints how many
-   sessions it holds and when the last one changed.
+1. Check the hash of the copy against the one of the backup. Put it at
+   `<ledger>/ledger.sqlite` in an empty directory of mode 0700. The sign-in
+   directory must be empty as well, never bring the old one along.
+   `service --restore FILE` opens the copy blocked and prints how many sessions
+   it holds and when the last one changed. It refuses, and writes nothing, if
+   the structure of the copy is damaged, if files of an earlier service lie
+   there, or if the copy has a table that this version does not know. Then
+   install the version of the lost service or a newer one. Changed content in
+   an intact structure is only found by the hash.
 2. A person makes sure that the lost service cannot come back. Then
-   `service --release-restored FILE` lets it work. What was waiting in the
-   copy is not sent, and no number of the lost service is used again.
+   `service --release-restored FILE` lets it work. No number and no sign-in
+   generation of the copy is used again, also not after a second restore, and
+   everything that could act by itself is closed in the same step.
 3. Start the unit, sign in and enrol every Machine again.
 4. Each account waits with the hold `older_copy` and belongs to nobody. Take
    it with the five steps of a handover, in this order, through
    `service account FILE handover NUMBER STEP`. NUMBER is one more than
    the id of the hold, STEP is
-   `{"step":"disabled","proof":"host lost"}`, the same with `turns_ended`,
+   `{"step":"disabled","proof":"host lost"}`,
+   `{"step":"turns_ended","proof":"host lost"}`,
    `{"step":"uncertain","items":[]}`,
-   `{"step":"recorded","carried":{"holds":[],"usage_limits":[],"verification_open":false,"admitted":true,"stops_open":false,"logins":[],"starts_last_hour":0,"points_used":0,"asides_last_hour":0,"aside_unclear":false,"sessions":{}}}`
+   `{"step":"recorded","carried":{"holds":[],"usage_limits":[],"verification_open":false,"admitted":true,"stops_open":false,"logins":[],"starts_last_hour":0,"asides_last_hour":0,"aside_unclear":false}}`
    and `{"step":"enabled"}`.
-   Whatever is left out of `recorded` counts as the worst that could be true.
+   Write down there what is known about the account: `usage_limits` and `holds`
+   that were open, and the real number of starts. `points_used` and `sessions`
+   are left out on purpose. What is left out counts as the worst that could be
+   true, so the first starts can wait a little.
 5. A signed-in person releases the hold and signs in to each account again.
    The sign-in from before the loss is not accepted.
 
-New sessions work then. The old conversations stay readable, but because the
-sign-in changed they are not continued. What happened after the copy was made
+Claude is not opened by these steps. It stays closed until a person repeats
+the import of its cutover with a new number, which also has to stand as
+`claude_handover` in the configuration. This was not rehearsed after a restore.
+
+Nothing that waited in the copy starts by itself, because the lost service may
+have done it after the copy was made. Look at each conversation, then
+
+- a queue is paused. Resume it, send one prompt now, or remove it
+- a draft with a time keeps its text and the missed time. Send it or set a new one
+- an automation is paused and needs a new confirmation. A run that was under
+  way is unclear
+- a call of another agent that was open is unclear, and its notice is not sent
+- updates of providers and the automatic policy are off
+- an open sign-in has failed, begin it again
+- unsent notifications are dropped
+- the waiting time before the Trash is emptied begins again
+
+New sessions work then. The old conversations stay readable. Those of Codex are
+not continued, because the sign-in changed. Those of Antigravity continue when
+a person resumes them or sends a prompt. What happened after the copy was made
 is lost.
 
 ## A second provider
