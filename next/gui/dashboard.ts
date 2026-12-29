@@ -93,9 +93,27 @@ function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
   const defaults = Object.fromEntries(
     rows.filter((r) => r.primary).map((r) => [r.provider, id(r.label)]),
   );
+  // These Machine receipts belong to the local operator. Expose only status.
+  // The display catalog has no secret_input method, so the field stays disabled.
+  const keys = rows.filter(r =>
+    ["matrix-pi-openai", "codex-deepseek", "deepseek-harness"].includes(r.provider));
   return answer({
     dataset,
     session_admission: "enabled",
+    ...(keys.length ? {
+      portable_providers: [...new Set(keys.map(r => r.provider))],
+      portable_credentials: keys.flatMap(r => {
+        if (!r.generation && !r.pending && !r.uncertain) return [];
+        const current = r.generation > 0 && r.signed_in && !r.pending && !r.uncertain;
+        return [{
+          account_id: id(r.label), provider_id: r.provider,
+          authentication_state: current ? "ready" : "unknown",
+          distribution_state: current ? "current" : "unknown",
+          auth_generation: r.generation,
+          updated_at_ms: 0, // no timestamp in the account snapshot
+        }];
+      }),
+    } : {}),
     // Only then does each session name its account.
     ...(record(raw) && raw["session_login"] === true
       ? { retired_default_providers: NO_SERVICE_ACCOUNT }
@@ -236,7 +254,9 @@ export async function dashboard(
       raw["settings_providers"] === true ? await snapshot("providers", call, req.signal) : [];
     if (new Set(rows.map((r) => r.label)).size !== rows.length)
       throw new Error("Ambiguous account");
-    return rows.filter((r) => r.provider === "codex" || r.provider === "antigravity");
+    return rows.filter((r) => r.provider === "codex" || r.provider === "antigravity" ||
+      (["grok", "codex-deepseek", "deepseek-harness", "matrix-pi-openai"].includes(r.provider) &&
+        placed.some(a => a.scope === r.label && a.provider === r.provider)));
   };
   if (req.method === "POST" && path.endsWith("/controls")) {
     const body: unknown = await req.json();
@@ -343,7 +363,7 @@ export async function dashboard(
   }
   if (path === "/api/supply/overview" && req.method === "GET" && raw["settings_providers"] === true) {
     const filter = new URL(req.url).searchParams.get("provider_id");
-    return answer(supply((await providers()).filter(r => !filter || r.provider === filter), (scope) => accountName(raw, scope)));
+    return answer(supply((await providers()).filter(r => (r.provider === "codex" || r.provider === "antigravity") && (!filter || r.provider === filter)), (scope) => accountName(raw, scope)));
   }
   if (raw["settings_usage"] !== true) return undefined;
   const match = /^\/api\/provider-accounts\/bound-([\w-]{1,48})\/(cache-metrics|identity-usage)$/.exec(path);

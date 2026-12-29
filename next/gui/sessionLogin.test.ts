@@ -38,11 +38,11 @@ test("an uncertain login checks only the named receipt and never repeats begin",
   expect(commands).toHaveLength(3);
 });
 
-for (const provider of ["antigravity","codex"] as const) {
+for (const provider of ["antigravity","codex","grok"] as const) {
   test(provider + " shows only the current owner's live challenge after reload",async()=>{
     const google = provider === "antigravity";
     const address = google ? "https://accounts.google.com/o/oauth2/auth?state=synthetic" :
-      "https://auth.openai.com/codex/device";
+      provider === "grok" ? "https://accounts.x.ai/oauth2/device" : "https://auth.openai.com/codex/device";
     const source = {session_login:true,accounts:[{...placement,provider}]};
     const map = new Map<string,string>();
     const login = {request_id:"request",generation:1,state:"sent",expires_at_ms:Date.now()+60000,
@@ -105,4 +105,27 @@ test("first account read can label the bound account but grants no controls or d
     account_controls: { loaded: false, accounts: [] },
   });
   expect(initialInventory(offered, dataset)).toBeUndefined();
+});
+
+test("only Grok device login is interactive among the four added accounts", async () => {
+  const commands:string[] = [];
+  for (const provider of ["grok","codex-deepseek","deepseek-harness","matrix-pi-openai"]) {
+    const source = {session_login:true, accounts:[{...placement,provider}]};
+    const read = make(async(url,init)=>{
+      if(url==="/v1/settings/providers") return Response.json({providers:[{...row,provider}]});
+      expect(new Headers(init.headers).get("x-matrix-provider-digest")).toBe("release");
+      commands.push(JSON.parse(String(init.body)).tag);
+      return Response.json({owner:"new",brake_unseen:false,holds:[],login_confirmed:false,
+        login:{request_id:"request",state:"sending",generation:1,expires_at_ms:0}});
+    });
+    const op = {...start,method:"xai-subscription"};
+    if(provider==="grok") {
+      expect((await read(path,start,source))?.ok).toBe(false);
+      expect((await read(path,{...op,generation_digest:"old"},source))?.ok).toBe(false);
+      expect((await read(path,op,source))?.ok).toBe(true);
+    } else {
+      expect((await read(path,op,source))?.ok).toBeFalsy();
+    }
+  }
+  expect(commands).toEqual(["begin_login"]);
 });

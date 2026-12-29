@@ -196,7 +196,9 @@ async fn pi_create_brake_refuses_before_intake() -> Result<()> {
         })?;
         assert_eq!(rows, 0);
     }
+    let line = crate::paid_line(&db, &s);
     call(&s, create.clone()).await?;
+    drop(line);
     // A brake applied after acceptance must never turn its receipt into a refusal.
     let blocked = s.clone().with_admission(|_| StartGate::Brake);
     call(&blocked, create).await?;

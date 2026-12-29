@@ -44,7 +44,7 @@ pub(super) fn fences(sql: &mut String) {
     }
 }
 
-fn received(tx: &Transaction<'_>, s: &str, op: &str) -> Result<bool> {
+pub(super) fn received(tx: &Transaction<'_>, s: &str, op: &str) -> Result<bool> {
     static QUERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         let mut sql = "SELECT 1 FROM service_ops WHERE session=?1 AND id=?3".to_owned();
         for &(table, owner, key) in RECEIPTS {
@@ -103,7 +103,7 @@ pub(super) fn bind(
     Ok(())
 }
 
-fn closed(tx: &Transaction<'_>, s: &str, op: &str) -> Result<bool> {
+pub(super) fn closed(tx: &Transaction<'_>, s: &str, op: &str) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM service_closed WHERE session=? AND operation=?)",
         (s, op),

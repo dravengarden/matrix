@@ -76,6 +76,11 @@ impl Ledger for Placed {
     type Guard = <Lane as Ledger>::Guard;
     type Time = Time;
     type Accounts = Journal;
+    fn register_ready(&self, c: machine_link::CheckReady) {
+        for r in self.routes.values() {
+            r.journal().register_ready(c.clone())
+        }
+    }
     fn register_check(&self, c: CheckGone) {
         for r in self.routes.values() {
             r.journal().register_check(c.clone())

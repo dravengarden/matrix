@@ -713,6 +713,8 @@ async fn calls_idle_and_ended_parent() -> Result<()> {
                 notice.request().attempt.attempt_id
             );
             assert_eq!(pending.by(), account_authority::By::Unasked);
+            assert!(pending.request() == notice.request());
+            assert!(db.item("session:n-a", "command:person")?.is_some());
         } else {
             assert_eq!(state(&db)?.1, "owed");
             assert!(s.reserve("n-a")?.is_none());

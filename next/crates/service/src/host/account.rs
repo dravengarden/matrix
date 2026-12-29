@@ -305,7 +305,8 @@ pub(super) fn routes(
                 if !session_login
                     || target.is_none()
                     || digest.as_bytes() != account.provider_generation_digest.as_bytes()
-                    || !matches!(account.provider.as_str(), "codex" | "antigravity")
+                    || !matches!(account.provider.as_str(), "codex" | "antigravity" | "grok")
+                    || (account.provider == "grok" && matches!(cmd, Command::SubmitLoginCode(_)))
                     || !matches!(
                         cmd,
                         Command::BeginLogin(_)

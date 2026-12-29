@@ -50,6 +50,13 @@ impl Joined {
             || digest.is_some_and(|d| self.provider_kinds.get(d) == Some(&ProviderKind::Claude))
     }
 
+    pub(super) fn paid_api(&self, reg: &Registration) -> bool {
+        matches!(
+            self.provider_kinds.get(&reg.digest),
+            Some(ProviderKind::DeepSeek | ProviderKind::PiOpenAi)
+        )
+    }
+
     pub(crate) fn person_only_account(&self, provider: &str) -> bool {
         let pin = self.catalog.pin(provider).ok();
         self.person_only(provider, pin.as_ref().map(|p| p.digest()))

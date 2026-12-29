@@ -610,6 +610,14 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         }
         router.place(machine, launch)
     }
+    fn register_ready(&self, check: machine_link::CheckReady) {
+        if !self
+            .execution()
+            .is_some_and(|r| r.code_only(self.route.machine()))
+        {
+            *self.service.paid_ready.lock().unwrap() = Some(check);
+        }
+    }
     fn register_check(&self, check: machine_link::CheckGone) {
         if self
             .execution()

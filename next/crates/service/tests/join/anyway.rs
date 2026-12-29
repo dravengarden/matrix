@@ -25,7 +25,20 @@ async fn refused(s: &Joined, by: Caller, q: Value) -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn end_anyway_requires_each_piece_of_evidence() -> Result<()> {
-    let (lab, link, peer, _, target) = prompt().await?;
+    evidence(ProviderKind::Codex).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn paid_missing_end() -> Result<()> {
+    for kind in [ProviderKind::DeepSeek, ProviderKind::Grok] {
+        evidence(kind).await?;
+    }
+    Ok(())
+}
+async fn evidence(kind: ProviderKind) -> Result<()> {
+    let (mut lab, link, peer, _, target) = prompt().await?;
+    let pin = lab.cat.pin("fixture")?.digest().to_owned();
+    lab.service = lab.service.with_provider_kinds([(pin, kind)]);
     drop(link);
     let base = Instant::now();
     let time = Arc::new(AtomicU64::new(0));
@@ -87,7 +100,14 @@ async fn end_anyway_requires_each_piece_of_evidence() -> Result<()> {
     // must never present it as the way to release a lost prompt.
     assert_eq!(
         h["summary"]["issue"]["input_id"],
-        format!("worker:missing:{target}")
+        if matches!(
+            kind,
+            ProviderKind::DeepSeek | ProviderKind::Grok | ProviderKind::PiOpenAi
+        ) {
+            format!("worker:missing:confirm:{id}")
+        } else {
+            format!("worker:missing:{target}")
+        }
     );
     assert!(
         h["summary"]["issue"]["reason"]

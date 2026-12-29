@@ -168,10 +168,9 @@ impl TurnHost for Host {
             .is_some_and(|e| e.payload["tag"] == "exit")
         {
             let mut current: Value = serde_json::from_str(&state)?;
-            if !self
-                .service
-                .only_person(&self.service.registration(&self.session)?)
-            {
+            let reg = self.service.registration(&self.session)?;
+            // Keep the attempt bound so retirement can prove NotWritten.
+            if !self.service.only_person(&reg) && !self.service.paid_api(&reg) {
                 self.unsent = db.read_with(|tx| again::unsent(tx, &self.session, &mut current))?;
             }
             if self.unsent.is_some() {
@@ -297,6 +296,22 @@ impl Host {
         }
         if let Some(a::CommandAnswer::NotAccepted(n)) = &p.answer {
             bail!("not accepted: {}", n.reason)
+        }
+        // Check the actual decision at this revision. A readiness check before
+        // evaluation would race a second submit, a pause or an edit lease.
+        if let Some(i) = &self.intake
+            && i.submits()
+            && self.service.paid_api(reg)
+        {
+            ensure!(
+                i.notice.is_none() && p.effects.first().is_some_and(|e| e.kind == "write_prompt"),
+                "not accepted: paid API prompts cannot queue. Send when the worker is ready."
+            );
+            let ready = self.service.paid_ready.lock().unwrap().clone();
+            ensure!(
+                ready.is_some_and(|check| check(Some(&self.session))),
+                "not accepted: Machine or worker unavailable. Paid prompt not sent. Send when ready."
+            );
         }
         if let Some(edit) = self.intake.as_ref().and_then(|i| i.edit.as_ref()) {
             let prior = self
@@ -463,6 +478,13 @@ impl Ledger for Host {
                         profiles::bind(tx,session,&i.caller,&service.scope,&i.registration.provider,&i.initial,agent)?;
                     }
                     options::create(tx, session, &i.initial)?;
+                    // An implicit default must gate the worker without becoming
+                    // an explicit preference in the original Create receipt.
+                    if service.access_modes && !i.initial.contains_key(modes::OPTION)
+                        && matches!(reg.provider.as_str(), "codex-deepseek" | "grok") {
+                        tx.execute("INSERT INTO service_modes(session,name,desired,revision) VALUES(?,'mode',?,1)",
+                            (session,json!(modes::default_mode(&reg.provider)).to_string()))?;
+                    }
                     service.pin_project(tx,session,&i.registration)?;
                     if let Some(order) = &i.fork {
                         service.store_fork(tx, order, &i.registration, &i.caller)?;

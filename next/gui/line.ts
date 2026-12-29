@@ -1,4 +1,6 @@
 import type { Hits } from "../install/find-guard.ts";
+import { watchMissingWorker } from "./missingWorker.ts";
+import { paidReturn, PaidReturns, decide } from "./paid.ts";
 import { mayRepeat } from "./resend.ts";
 import { follows } from "./holds.ts";
 import { NEVER_READ, pressed, pressedAt, Presses } from "./pressed.ts";
@@ -160,7 +162,7 @@ const unclear = (item: T_Entry): boolean =>
 // Explicit queue decisions have moved=true (a separate draft exists) or
 // moved=false (discarded). Keep recoverable text with no such decision.
 const kept = (item: T_Entry): boolean =>
-  item.state.tag === "kept" && item.origin === undefined && item.moved === undefined;
+  !paidReturn(item) && item.state.tag === "kept" && item.origin === undefined && item.moved === undefined;
 // Omit failed previews only. The original service records retain every reference.
 async function previews(service: Service, session: string, content: T_Draft["content"]) {
   const parts = await Promise.all((content ?? []).map(async (part) => {
@@ -206,7 +208,8 @@ function waitingReason({ state, text, origin }: T_Entry): string[] {
     case "kept":
       // A completed withdrawal is history, not a resource wait. The retained
       // text and its reason still belong in Drafts. Preserve all other holds.
-      return evidence.reason === "Removed from the queue by a person." ||
+      return evidence.reason === "Paid prompt handled by a person." || evidence.reason === "Paid prompt not sent." ||
+        evidence.reason === "Removed from the queue by a person." ||
         evidence.reason === "Moved to drafts by a person." ? [] : [evidence.reason];
     case "held":
     case "unavailable":
@@ -768,6 +771,20 @@ export class Matrix {
     return known.drafts.rows;
   }
 
+  paid?: PaidReturns;
+  stopMissing?: () => void;
+  watchPaid(current: () => string | undefined, notice: (text: string) => void): void {
+    this.stopMissing?.();
+    this.stopMissing = watchMissingWorker(this.#service, current, s => this.#actions.row(s), s => this.changed(s), notice);
+    this.paid = new PaidReturns(current, async (session, item, send, valid) => {
+      try {
+        const result = await decide(this.#service, session, item, send, valid);
+        if (current() === session) notice(result);
+        await this.changed(session);
+      } catch { if (current() === session) notice("Check the conversation and Drafts before continuing."); }
+    });
+  }
+
   async #queue(record: T_RecordPage, confirmed: readonly string[], opening = false): Promise<Json> {
     // A steer can reserve or return the draft between the two reads.
     // Refresh both once without dropping the receipt line or replaying a write.
@@ -779,6 +796,7 @@ export class Matrix {
       record = await this.#history(record.summary.session);
       drafts = await this.#drafts(record.summary, opening);
     }
+    this.paid?.update(record.summary.session, record.items.filter(paidReturn));
     const { savedEdits: saved, refusedSteers } = this.#known(record.summary.session);
     // Recovery IDs preserve the original operation. Service evidence takes
     // precedence over local refusals and works after reload on any device.
@@ -2688,7 +2706,7 @@ export class Matrix {
     }
     if (!already && answer.tag === "refused") {
       release();
-      if (answer.takenBack) reject(answer.reason);
+      if (answer.takenBack || answer.reason.endsWith("Machine or worker unavailable. Paid prompt not sent. Send when ready.")) reject(answer.reason);
       else refuse(answer.reason);
       // A closed request leaves no delivery gap for the next prompt.
       if (this.ledger?.()) return async () => undefined;

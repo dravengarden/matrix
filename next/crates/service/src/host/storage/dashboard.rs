@@ -144,9 +144,17 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
             let providers = accounts
                 .values()
                 .filter(|r| {
-                    r.account
-                        .as_ref()
-                        .is_some_and(|a| matches!(a.provider.as_str(), "codex" | "antigravity"))
+                    r.account.as_ref().is_some_and(|a| {
+                        matches!(
+                            a.provider.as_str(),
+                            "codex"
+                                | "antigravity"
+                                | "grok"
+                                | "codex-deepseek"
+                                | "deepseek-harness"
+                                | "matrix-pi-openai"
+                        )
+                    })
                 })
                 .map(|r| provider(r, &primary, sign_in))
                 .collect::<Result<Vec<_>>>()?;
@@ -319,6 +327,7 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
         pending,
         uncertain,
         can_login: available
+            && matches!(a.provider.as_str(), "codex" | "antigravity" | "grok")
             && sign_in
             && (!signed_in || pending || state.holds.iter().any(|h| h.lift == ac::Lift::Login)),
         can_logout: available

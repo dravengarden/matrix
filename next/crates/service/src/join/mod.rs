@@ -178,6 +178,7 @@ pub struct Joined {
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     recovered: Option<Arc<tokio::sync::Notify>>,
     pub(crate) floor: Arc<std::sync::OnceLock<machine_link::FloorCheck>>,
+    paid_ready: Arc<std::sync::Mutex<Option<machine_link::CheckReady>>>,
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
     pub(crate) notices: tokio::sync::broadcast::Sender<String>,
     dispatch: Arc<tokio::sync::Notify>,
@@ -300,6 +301,7 @@ impl Joined {
                     .unwrap_or(u64::MAX)
             }),
             floor: Default::default(),
+            paid_ready: Default::default(),
             absence: Default::default(),
             notices: tokio::sync::broadcast::channel(256).0,
             dispatch: Arc::default(),
@@ -914,7 +916,7 @@ impl Joined {
         };
         if !self.repeated(session, &intake)? {
             ensure!(!self.review_exists(session, op)?, "operation conflict");
-            if reg.provider == "matrix-pi-openai"
+            if self.paid_api(reg)
                 && matches!(
                     request,
                     Request::Create(_) | Request::Prompt(_) | Request::Resume(_)
@@ -932,6 +934,13 @@ impl Joined {
                         _ => "the account is unavailable",
                     };
                     anyhow::bail!("not accepted: command not sent because {reason}");
+                }
+                if matches!(request, Request::Create(c) if c.first.is_some()) {
+                    let ready = self.paid_ready.lock().unwrap().clone();
+                    ensure!(
+                        ready.is_some_and(|check| check(None)),
+                        "not accepted: Machine unavailable. Paid first prompt not sent."
+                    );
                 }
             }
             if !create {

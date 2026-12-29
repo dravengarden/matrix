@@ -9,7 +9,7 @@ import type { Call } from "./service.ts";
 import type { Json } from "./wire.ts";
 
 interface Placement {
-  provider: "codex" | "antigravity";
+  provider: "codex" | "antigravity" | "grok";
   scope: string;
   machine: string;
   version: string;
@@ -21,7 +21,7 @@ function placements(raw: unknown): Placement[] {
   for (const item of raw["accounts"]) {
     if (!record(item)) return [];
     const { provider, scope, machine, version, digest } = item;
-    if (provider !== "codex" && provider !== "antigravity") continue;
+    if (provider !== "codex" && provider !== "antigravity" && provider !== "grok") continue;
     if (typeof scope !== "string" || !/^[A-Za-z0-9_-]{1,48}$/.test(scope) ||
       result.some(p => p.scope === scope) || typeof machine !== "string" ||
       typeof version !== "string" || typeof digest !== "string") return [];
@@ -32,7 +32,11 @@ function placements(raw: unknown): Placement[] {
 const account = (p: Placement) => "bound-" + p.scope;
 const refusal = () => new Response("Sign-in unconfirmed. Check the same request.", { status: 503 });
 const json = (data: unknown) => Response.json(data, { headers: { "cache-control": "no-store" } });
-const method = (p: Placement) => p.provider === "codex" ? "chatgpt-subscription" : "google-subscription";
+const method = (p: Placement) => ({
+  codex: "chatgpt-subscription",
+  antigravity: "google-subscription",
+  grok: "xai-subscription",
+})[p.provider];
 
 function observation(p: Placement, login: T_LoginView, cancelling = false) {
   const status = login.state === "sent" || login.state === "sending" ? "active" :
@@ -92,7 +96,7 @@ export async function sessionLogin(req: Request, raw: unknown, dataset: Json, ca
       accounts:rows.map(p => ({ id:account(p), label:accountName(raw, p.scope), provider_id:p.provider, enabled:true })) } });
   const route = /^\/api\/provider-accounts\/(bound-[\w-]+)\/(login|logins)(?:\/([\w-]+))?$/.exec(path);
   const operation = /^\/api\/provider-accounts\/login-operations\/([\w-]+)$/.exec(path);
-  const event = /^\/api\/providers\/(codex|antigravity)\/auth\/([\w-]+)$/.exec(path);
+  const event = /^\/api\/providers\/(codex|antigravity|grok)\/auth\/([\w-]+)$/.exec(path);
   if (!route && !operation && !event) return undefined;
   try {
     const key = (id:string) => "matrix:login-scope:" + JSON.stringify([dataset["user_id"],dataset["dataset_id"],id]);

@@ -159,7 +159,7 @@ pub(crate) fn account_offer(
             let Some(reg) = Joined::registration_in(tx, &id)? else {
                 continue;
             };
-            if reg.scope.as_deref() != Some(scope) || reg.provider != provider {
+            if !same_account(&reg, scope, provider) {
                 continue;
             }
             let Some(view) = machine::view(tx, &id)? else {
@@ -175,6 +175,30 @@ pub(crate) fn account_offer(
         Ok(None)
     })
 }
+
+fn same_account(reg: &Registration, scope: &str, provider: &str) -> bool {
+    reg.account() == Some(scope) && reg.provider == provider
+}
+
+#[test]
+fn project_models_belong_to_the_named_provider_account() {
+    for provider in ["grok", "codex-deepseek", "deepseek-harness"] {
+        let mut reg = Registration {
+            scope: Some("project/paid/demo".into()),
+            owner: Principal::Person("owner".into()),
+            provider: provider.into(),
+            digest: "digest".into(),
+            creation: "create".into(),
+            idle_restart: false,
+        };
+        assert!(same_account(&reg, "paid", provider));
+        assert!(!same_account(&reg, "demo", provider));
+        assert!(!same_account(&reg, "paid", "codex"));
+        reg.scope = Some("paid".into());
+        assert!(same_account(&reg, "paid", provider));
+    }
+}
+
 fn worker_choices(event: &Value) -> Option<Value> {
     let options = event["options"].as_array()?;
     let find = |id: &str| options.iter().find(|o| o["id"] == id);

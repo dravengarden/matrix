@@ -67,6 +67,37 @@ impl Evidence {
 
 impl<L: Ledger + 'static> Link<L> {
     pub(super) fn register(&self, i: &mut Inner<L>) {
+        let line = Arc::downgrade(&self.0);
+        i.ledger.register_ready(Arc::new(move |s| {
+            let Some(shared) = line.upgrade() else {
+                return false;
+            };
+            shared
+                .with(|inner| {
+                    if inner.phase != Phase::Online || inner.silent((inner.clock)()) {
+                        return Ok(false);
+                    }
+                    let Some(s) = s else { return Ok(true) };
+                    let Some(w) = inner.workers.get(s) else {
+                        return Ok(false);
+                    };
+                    let Some(v) = inner.ledger.view(s)? else {
+                        return Ok(false);
+                    };
+                    Ok(v.ready.is_some()
+                        && !v.exited
+                        && !v.crashed
+                        && !v.unreachable
+                        && !v.worker_fault
+                        && v.accepts(w)
+                        && !w.drain_requested
+                        && w.uncertain_effect.is_none()
+                        && w.state == machine_wire::WorkerState::Running
+                        && w.pending_prompt_count == 0
+                        && w.current_turn_id.is_none())
+                })
+                .unwrap_or(false)
+        }));
         let weak = Arc::downgrade(&self.0);
         i.evidence.opened.get_or_insert_with(|| (i.clock)());
         i.ledger

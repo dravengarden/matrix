@@ -883,3 +883,12 @@ test("a refusal after a prompt POST never restores the composer", async () => {
   expect(restored).toBe(false);
   line.close();
 });
+
+test("paid worker away returns the exact refused submit to composer recovery",async()=>{
+  const {line,ready}=open([],undefined,()=>Response.json({tag:"error",field:"operation",rule:"not accepted: Machine or worker unavailable. Paid prompt not sent. Send when ready.",value:""},{status:409}));
+  const returned:string[]=[];
+  line.recover=(s,id,why,valid)=>{if(valid())returned.push(s,id,why)};
+  await ready;
+  await line.receive({type:"submit",session_id:session,cmid:"away",text:"keep me",content:[]});
+  expect(returned.slice(0,2)).toEqual([session,"away"]);
+});

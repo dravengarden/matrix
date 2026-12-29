@@ -58,6 +58,28 @@ fn missing_start(tx: &Transaction<'_>, v: &View) -> Result<bool> {
 }
 
 impl Joined {
+    fn missing_control(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        end: &str,
+    ) -> Result<Option<InputIssue>> {
+        if let Some(reg) = Self::registration_in(tx, session)?
+            && self.allows_forced_end(&reg)
+            && matches!(
+                self.provider_kinds.get(&reg.digest),
+                Some(ProviderKind::DeepSeek | ProviderKind::PiOpenAi | ProviderKind::Grok)
+            )
+        {
+            return Ok(Some(InputIssue {
+                input_id: format!("worker:missing:confirm:{end}"),
+                state: IssueState::Held,
+                reason: "Exit is unconfirmed. Ask the operator to verify the old worker has stopped. Only then choose End anyway after 60 seconds and a fresh inventory. Do not resend unknown prompts.".into(),
+            }));
+        }
+        Ok(None)
+    }
+
     pub(super) fn check_end_provider(&self, reg: &Registration, v: &View) -> Result<()> {
         self.check_provider(reg)?;
         ensure!(
@@ -69,6 +91,8 @@ impl Joined {
                             | ProviderKind::Codex
                             | ProviderKind::Antigravity
                             | ProviderKind::Claude
+                            | ProviderKind::DeepSeek
+                            | ProviderKind::Grok,
                     )
                 ),
             "not accepted: provider not admitted"
@@ -81,7 +105,13 @@ impl Joined {
     fn allows_forced_end(&self, reg: &Registration) -> bool {
         matches!(
             self.provider_kinds.get(&reg.digest),
-            Some(ProviderKind::Codex | ProviderKind::Antigravity | ProviderKind::PiOpenAi)
+            Some(
+                ProviderKind::Codex
+                    | ProviderKind::Antigravity
+                    | ProviderKind::PiOpenAi
+                    | ProviderKind::DeepSeek
+                    | ProviderKind::Grok
+            )
         )
     }
 
@@ -190,6 +220,9 @@ impl Joined {
                 return Ok(None);
             }
             if v.unreachable && acknowledged(tx, &self.scope, s, effect, v)? {
+                if let Some(control) = self.missing_control(tx, s, effect)? {
+                    return Ok(Some(control));
+                }
                 return Ok(Some(InputIssue {
                     input_id: format!("worker:missing:{id}"),
                     state: IssueState::Held,
@@ -266,6 +299,8 @@ impl Joined {
                     if let Some((_, id)) = end {
                         let reason = if !acknowledged(tx,&self.scope,s,&id,&v)? {
                             "Worker is not reachable. Waiting for the Machine to acknowledge End."
+                        } else if let Some(control) = self.missing_control(tx,s,&id)? {
+                            return Ok(Some(control));
                         } else if Self::registration_in(tx,s)?.is_some_and(|reg|self.allows_forced_end(&reg)) {
                             "Worker is not reachable. After 60 seconds and a fresh Machine inventory, choose End anyway only if you accept that the worker may still be running. Unknown prompts stay unknown."
                         } else {

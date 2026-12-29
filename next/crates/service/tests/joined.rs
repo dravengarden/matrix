@@ -24,17 +24,24 @@ mod staged;
 use staged::catalog_for;
 
 async fn post(service: &Joined, body: Value) -> Result<(axum::http::StatusCode, Response)> {
+    post_as(service, body).await
+}
+async fn post_as<T: serde::de::DeserializeOwned>(
+    service: &Joined,
+    body: Value,
+) -> Result<(axum::http::StatusCode, T)> {
     use tower::ServiceExt;
     let app = router(service.clone()).layer(axum::Extension(Caller::Person {
         subject: "reader".into(),
     }));
     let http = axum::http::Request::post(service::PATH)
+        .header("matrix-reads", "drafts")
         .header("content-type", "application/json")
         .body(axum::body::Body::from(body.to_string()))?;
     let response = app.oneshot(http).await?;
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), service::MAX_RESPONSE).await?;
-    let result: Response = serde_json::from_slice(&bytes)?;
+    let result: T = serde_json::from_slice(&bytes)?;
     Ok((status, result))
 }
 async fn call(service: &Joined, body: Value) -> Result<Value> {
@@ -64,6 +71,19 @@ fn session(id: &str, worker: Option<&str>) -> Session {
             ..Default::default()
         },
     }
+}
+// Keep the authenticated line alive while the paid Create is admitted.
+fn paid_line(db: &Journal, joined: &Joined) -> machine_link::Link<account::Adapter> {
+    let store = Store::default();
+    let account = account::adapter(db.clone(), joined.clone(), store.clone());
+    let link = machine_link::Link::new("node".into(), account, store.clone());
+    link.enroll(enrollment()).unwrap();
+    let c = link
+        .connect(Machine::new(&store, None), challenge("first"), 0)
+        .unwrap();
+    link.receive(c, &hello("first").to_string(), 1).unwrap();
+    link.receive(c, &inventory(vec![]), 1).unwrap();
+    link
 }
 fn enrollment() -> MachineEnrollRequest {
     MachineEnrollRequest {
@@ -115,14 +135,14 @@ fn started(seq: u64, id: &str) -> String {
 #[tokio::test]
 #[ignore = "uses staged Wasm and the pinned runtime via test-join.sh"]
 async fn story() -> Result<()> {
-    provider_story("fixture", service::join::ProviderKind::Codex, false).await
+    provider_story("fixture", service::join::ProviderKind::Codex, false, None).await
 }
 
 /// The disk fills up while the turn runs. All that belongs to it goes on.
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn sf_story_on_a_full_disk() -> Result<()> {
-    provider_story("fixture", service::join::ProviderKind::Codex, true).await
+    provider_story("fixture", service::join::ProviderKind::Codex, true, None).await
 }
 
 #[tokio::test]
@@ -131,10 +151,33 @@ async fn person_provider_first_prompt() -> Result<()> {
     use service::join::ProviderKind;
     for (provider, kind) in [
         ("grok", ProviderKind::Grok),
+        ("matrix-pi-openai", ProviderKind::PiOpenAi),
         ("codex-deepseek", ProviderKind::DeepSeek),
         ("deepseek-harness", ProviderKind::DeepSeek),
     ] {
-        provider_story(provider, kind, false).await?;
+        provider_story(provider, kind, false, None).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn paid_missing_machine() -> Result<()> {
+    paid_disconnect(false).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn paid_lost_worker() -> Result<()> {
+    paid_disconnect(true).await
+}
+async fn paid_disconnect(exit: bool) -> Result<()> {
+    use service::join::ProviderKind::*;
+    for (name, kind) in [
+        ("codex-deepseek", DeepSeek),
+        ("deepseek-harness", DeepSeek),
+        ("matrix-pi-openai", PiOpenAi),
+    ] {
+        provider_story(name, kind, false, Some(exit)).await?;
     }
     Ok(())
 }
@@ -143,6 +186,7 @@ async fn provider_story(
     provider: &str,
     kind: service::join::ProviderKind,
     fills: bool,
+    paid_exit: Option<bool>,
 ) -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = std::env::var_os("JOIN_TEST_ROOT")
@@ -156,6 +200,7 @@ async fn provider_story(
     let full = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let low = full.clone();
     let service = fixture_service(db.clone(), plugins.clone(), "fixture".into())
+        .with_steer_source(false, true)
         .with_storage(move || low.load(std::sync::atomic::Ordering::SeqCst))
         .with_provider_kinds([(digest.clone(), kind)]);
     let binding = |worker| {
@@ -164,9 +209,24 @@ async fn provider_story(
         s
     };
     let create = json!({"tag":"create","provider":provider,"session":"n-a","operation":"one","first":"first text"});
-    call(&service, create.clone()).await?;
-    assert_eq!(history(&service).await?["items"][0]["text"], "first text");
-
+    if matches!(
+        kind,
+        service::join::ProviderKind::DeepSeek | service::join::ProviderKind::PiOpenAi
+    ) {
+        let held = service
+            .clone()
+            .with_admission(|_| service::join::StartGate::AccountHold);
+        assert_eq!(post(&held, create.clone()).await?.0, 409);
+        assert!(db.item("session:n-a", "command:one")?.is_none());
+    }
+    if paid_exit.is_some() {
+        assert_eq!(
+            post(&service, create.clone()).await?.0,
+            409,
+            "paid first while away"
+        );
+        assert!(db.item("session:n-a", "command:one")?.is_none());
+    }
     let store = Store::default();
     store.route(&binding(None).launch);
     let account = account::adapter(db.clone(), service.clone(), store.clone());
@@ -178,6 +238,9 @@ async fn provider_story(
     let feed = |text: String| link.receive(c, &text, 1).unwrap();
     feed(hello("first").to_string());
     feed(inventory(vec![]));
+    call(&service, create.clone()).await?;
+    assert_eq!(history(&service).await?["items"][0]["text"], "first text");
+
     let send = || async {
         let claim = service.reserve("n-a")?.expect("expected committed effect");
         let attempt = claim.request().attempt.clone();
@@ -209,7 +272,19 @@ async fn provider_story(
     service.step("n-a", 1).await?;
     // A later committed turn cannot hide the previous turn's unsent effect.
     let second = json!({"tag":"prompt","session":"n-a","operation":"two","text":"queued"});
-    call(&service, second.clone()).await?;
+    let paid = matches!(
+        kind,
+        service::join::ProviderKind::DeepSeek | service::join::ProviderKind::PiOpenAi
+    );
+    if paid {
+        assert_eq!(
+            post(&service, second.clone()).await?.0,
+            409,
+            "{provider} queued a paid prompt"
+        );
+    } else {
+        call(&service, second.clone()).await?;
+    }
     full.store(fills, std::sync::atomic::Ordering::SeqCst);
     if fills {
         let third = json!({"tag":"prompt","session":"n-a","operation":"three","text":"new"});
@@ -226,7 +301,123 @@ async fn provider_story(
     assert!(service.reserve("n-a")?.is_none());
     let page = history(&service).await?;
     assert_eq!(page["items"][0]["state"]["tag"], "running");
-    assert_eq!(page["items"][1]["state"]["reason"]["tag"], "queued");
+    assert_eq!(
+        service.end_target("n-a")?.as_ref(),
+        Some(&prompt.attempt_id)
+    );
+    if paid {
+        assert_eq!(post(&service, second.clone()).await?.0, 409);
+        assert_eq!(
+            history(&service).await?["items"].as_array().unwrap().len(),
+            1
+        );
+    } else {
+        assert_eq!(page["items"][1]["state"]["reason"]["tag"], "queued");
+    }
+    if let Some(exit) = paid_exit {
+        feed(event(
+            2,
+            json!({"event":"turn_ended","turn_id":prompt.attempt_id,"stop_reason":"end_turn"}),
+        ));
+        service.recover(7).await?;
+        if !exit {
+            link.disconnect(c).unwrap();
+            assert_eq!(post(&service, second).await?.0, 409);
+            assert_eq!(
+                history(&service).await?["items"].as_array().unwrap().len(),
+                1
+            );
+            return Ok(());
+        }
+        call(&service, second.clone()).await?;
+        feed(event(
+            3,
+            json!({"event":"status","state":"exited","detail":null}),
+        ));
+        service.recover(10).await?;
+        let h = history(&service).await?;
+        assert_eq!(h["items"][1]["state"]["tag"], "kept", "{h}");
+        assert_eq!(h["items"][1]["text"], "queued");
+        assert_eq!(h["items"][1]["state"]["reason"], "Paid prompt not sent.");
+        assert!(service.reserve("n-a")?.is_none());
+        let choice = "paid-1fd00d2dbe8125da986655a8907b17b0abfdf61f9b413f213c3c3dcb30da9281";
+        let refused = json!({"tag":"prompt","operation":choice,"session":"n-a","text":"queued"});
+        assert_eq!(post(&service, refused.clone()).await?.0, 409);
+        assert_eq!(
+            post_as::<Value>(
+                &service,
+                json!({"tag":"close","operation":choice,"session":"n-a"})
+            )
+            .await?
+            .1["tag"],
+            "closed"
+        );
+        assert_eq!(
+            post_as::<Value>(
+                &service,
+                json!({"tag":"lookup","operation":choice,"session":"n-a"})
+            )
+            .await?
+            .1["rule"],
+            "operation closed"
+        );
+        assert_eq!(
+            history(&service).await?["items"][1]["state"]["reason"],
+            "Paid prompt not sent."
+        );
+        let choice = format!("{choice}-1");
+        let take = json!({"tag":"save_draft","operation":choice,"session":"n-a","text":"queued"});
+        let again = json!({"tag":"prompt","operation":choice,"session":"n-a","text":"queued"});
+        let back = provider == "deepseek-harness";
+        if back {
+            call(&service, take.clone()).await?;
+            call(&service, take.clone()).await?;
+            assert_eq!(history(&service).await?["items"][1]["moved"], true);
+            assert_eq!(post(&service, again.clone()).await?.0, 409);
+        }
+        call(&service, second).await?;
+        call(
+            &service,
+            json!({"tag":"resume","session":"n-a","operation":"resume"}),
+        )
+        .await?;
+        assert!(service.reserve("n-a")?.unwrap().request().action == machine_link::Action::Start);
+        assert_eq!(peer.commands().len(), 2);
+        let next = |worker| Session {
+            epoch: 2,
+            ..binding(worker)
+        };
+        link.bind(next(None)).unwrap();
+        let resumed = send().await?;
+        link.bind(next(Some("w2"))).unwrap();
+        let mut snapshot = worker(0);
+        snapshot["launch"]["provider"] = json!(provider);
+        snapshot["launch"]["agent_session_id"] = json!("native");
+        snapshot["worker_epoch"] = json!("w2");
+        feed(frame(json!({"type":"snapshot","worker":snapshot})));
+        feed(frame(
+            json!({"type":"worker_event","session_id":"n-a","worker_epoch":"w2","runtime_seq":1,
+            "event":{"event":"status","state":"running"}}),
+        ));
+        service.record_result(
+            &resumed,
+            &Outcome::Written(a::Written {
+                tag: a::WrittenTag::Written,
+            }),
+        )?;
+        service.recover(20).await?;
+        assert!(service.reserve("n-a")?.is_none());
+        assert_eq!(peer.commands().len(), 3);
+        if !back {
+            call(&service, again.clone()).await?;
+            call(&service, again).await?;
+            assert_eq!(post(&service, take).await?.0, 409);
+            send().await?;
+            assert_eq!(peer.commands().len(), 4);
+        }
+        assert_eq!(post(&service, refused).await?.0, 409);
+        return Ok(());
+    }
     feed(event(
         2,
         json!({"event":"permission_request","request_id":"request","tool_call":{"title":"Continue?"},"options":[{"optionId":"yes"},{"optionId":"no"}]}),
@@ -274,6 +465,13 @@ async fn provider_story(
     assert!(restored.recover(7).await?.is_empty());
     assert!(restored.recover(8).await?.is_empty());
     call(&restored, create).await?;
+    if paid {
+        assert!(restored.reserve("n-a")?.is_none());
+        let page = history(&restored).await?;
+        assert_eq!(page["items"][0]["state"]["tag"], "ended");
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        return Ok(());
+    }
     call(&restored, second).await?;
     let page = history(&restored).await?;
     assert_eq!(page["items"][0]["state"]["tag"], "ended");
