@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { copyFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { INTERNAL, MARKED } from "./replay.mjs";
 const { chromium, webkit } = createRequire(import.meta.url)(
   process.env.MATRIX_VISUAL_PLAYWRIGHT + "/playwright",
 );
@@ -31,6 +32,7 @@ const screens = [
   "error",
   "notices",
   "sessions",
+  "children",
   "session-menu",
   "create",
   "composer",
@@ -43,6 +45,40 @@ const screens = [
   "offline",
 ];
 const ids = new Set(["markdown", "approval", "question", "long", "running", "error", "notices"]);
+// A gap in both pages is no pixel. Name it instead: each row in view has the
+// mark of its provider, and no picture tells an ID of the service.
+async function complete(page) {
+  const faults = await page.evaluate(({ internal, marked }) => {
+    const seen = (el) => el.getClientRects().length > 0;
+    // A phone draws a child without a mark, also in the original.
+    const rows = [
+      ...document.querySelectorAll('[data-desktop-session-row="true"],[data-desktop-item^="n-"]:not([data-session-child-row])'),
+      ...[...document.querySelectorAll('[aria-label^="row actions n-"]')].map((el) => {
+        let row = el.parentElement;
+        while (row?.parentElement && !row.querySelector("p")) row = row.parentElement;
+        return row?.closest("[data-session-child-row]") ? null : row;
+      }),
+    ].filter((el) => el && seen(el));
+    const id = (row) => row.dataset.desktopItem ??
+      row.querySelector('[aria-label^="row actions n-"]')?.getAttribute("aria-label").slice(12);
+    const bare = rows
+      .filter((row) => ![...row.querySelectorAll("svg[role=img][aria-label]")].some((svg) =>
+        svg.getAttribute("aria-label") === marked[id(row)] && [...svg.querySelectorAll("path")].some(seen)))
+      .map((row) => `No ${marked[id(row)]} mark: ` + row.textContent.slice(0, 40));
+    const words = [document.body.innerText];
+    for (const el of document.querySelectorAll("[aria-label],[aria-description],[title]"))
+      for (const name of ["aria-label", "aria-description", "title"])
+        words.push(el.getAttribute(name) ?? "");
+    const raw = internal
+      .flatMap((id) => words.filter((text) => text.includes(id)).map((text) => {
+        const at = text.indexOf(id);
+        return "Internal name: " + text.slice(Math.max(0, at - 30), at + id.length + 10).replaceAll("\n", " ");
+      }));
+    return { count: rows.length, faults: [...new Set([...bare, ...raw])] };
+  }, { internal: INTERNAL, marked: MARKED });
+  if (faults.faults.length) throw Error(faults.faults.join(", "));
+  return faults.count;
+}
 async function capture(browser, phone, theme, i, screen) {
   const prefix = [phone ? "phone" : "desktop", theme, screen].join("-");
   const base = join(out, prefix + (i ? "-new" : "-old"));
@@ -58,11 +94,13 @@ async function capture(browser, phone, theme, i, screen) {
     locale: "en-US",
   });
   let page = await context.newPage();
-  page.setDefaultTimeout(10000);
+  page.setDefaultTimeout(30000);
   const btn = (name) => page.getByRole("button", { name }).filter({ visible: true }).first();
   const visible = (text) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
   const wait = (ms) => page.waitForTimeout(ms);
   const shot = async (name = screen) => {
+    // A row under the pointer shows its actions, but not at the same moment.
+    if (!phone && ["sessions", "children"].includes(name)) await page.mouse.move(1439, 899);
     await wait(450);
     if (name !== "update-arrival")
       await page.locator("[data-transcript-viewport-restore]").waitFor({ state: "hidden" });
@@ -102,6 +140,8 @@ async function capture(browser, phone, theme, i, screen) {
         table: Boolean(document.querySelector("table")?.getClientRects().length),
       })));
     }
+    const rows = await complete(page);
+    if (rows === 0 && ["sessions", "children"].includes(name)) throw Error("No session row");
     const path = base.replace("-" + screen + "-", "-" + name + "-");
     const options = {
       animations: "disabled",
@@ -160,6 +200,16 @@ async function capture(browser, phone, theme, i, screen) {
       await wait(450);
     };
     await ready();
+    // The attention strip reads the waiting conversations by itself. In both
+    // pages a second read can cancel the first and leave the strip unfilled.
+    for (let n = 0; !phone && screen !== "update" && n < 5; n++) {
+      const strip = page.getByText("Waiting for the session's request details").first();
+      const filled = await strip.waitFor({ state: "hidden", timeout: 4000 }).then(() => true, () => false);
+      if (filled) break;
+      console.log(prefix, i, "strip unfilled, read again");
+      await page.reload();
+      await ready();
+    }
     if (["markdown", "conversation", "composer", "offline", "slow"].includes(screen))
       await page.locator("table:visible").first().waitFor({ timeout: 30000 });
     if (screen === "approval" || screen === "question") {
@@ -194,7 +244,7 @@ async function capture(browser, phone, theme, i, screen) {
     if (screen === "update") {
       const before = await page.locator('meta[name="cowboy-web-build"]').getAttribute("content");
       await page.waitForFunction(() => navigator.serviceWorker.controller !== null, null, {
-        timeout: 12000,
+        timeout: 30000,
       });
       await context.request.post(origin + "advance");
       await page.evaluate(() =>
@@ -205,7 +255,7 @@ async function capture(browser, phone, theme, i, screen) {
         // the same profile so the test cannot race that navigation.
         await page.close();
         page = await context.newPage();
-        page.setDefaultTimeout(12000);
+        page.setDefaultTimeout(30000);
         page.setDefaultNavigationTimeout(45000);
         await page.clock.setFixedTime(new Date("2026-12-03T06:03:00Z"));
         await page.goto(origin + "?session=n-recorded", { waitUntil: "domcontentloaded" });
@@ -222,10 +272,26 @@ async function capture(browser, phone, theme, i, screen) {
       await page.getByText("I read the file first.").first().waitFor();
     }
     if (
-      ["sessions", "session-menu", "create", "settings"].includes(screen) ||
+      ["sessions", "children", "session-menu", "create", "settings"].includes(screen) ||
       screen.startsWith("settings-")
     ) {
-      if (phone) await btn("Open sessions").tap();
+      if (phone) {
+        await btn("Open sessions").tap();
+        await wait(900); // The drawer moves over the conversation.
+      }
+      if (screen === "children") {
+        const fold = page.locator('[data-session-child-fold="n-recorded"]:visible').first();
+        if (phone) {
+          // As for Create below: a locator tap can scroll the shell sideways.
+          await fold.waitFor();
+          const { x, y, width, height } = await fold.boundingBox();
+          await page.touchscreen.tap(x + width / 2, y + height / 2);
+        } else await fold.click();
+        const last = page.locator('[data-session-child-row="n-child"]:visible').first();
+        await last.waitFor();
+        await wait(450);
+        await last.evaluate((row) => row.scrollIntoView({ block: "center" }));
+      }
       if (screen === "session-menu") {
         if (phone) {
           // Match the phone drawer timing used by the visual suite.

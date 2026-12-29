@@ -48,18 +48,25 @@ function configuration({ options }: T_Summary): Json | null {
   return { model, ...(typeof effort === "string" ? { reasoning_effort: effort } : {}) };
 }
 
-function shown(row: Called): Json {
+/** The Machine of a call and the name a person reads for it. */
+export interface Placed {
+  readonly id: string | undefined;
+  readonly name: string | undefined;
+}
+
+function shown(row: Called, { id: machine, name }: Placed): Json {
   const { call, session } = row;
   const { purpose } = call;
   return {
     call_id: call.id,
     request_id: call.id,
     provider: row.provider,
+    ...(row.login_scope === undefined ? {} : { provider_account_id: "bound-" + row.login_scope }),
     purpose,
     labels: { title: row.title === "" ? session : row.title,
       ...(call.selection ? {review_task:call.selection.task, review_base:call.selection.captured.base} : {}) },
     ...(call.selection ? {input_files:[{path:call.selection.captured.path,blob:call.selection.captured.blob}]} : {}),
-    placement: { parent_session_id: row.parent, machine_id: "local", workspace_id: row.project ?? "" },
+    placement: { parent_session_id: row.parent, machine_id: machine ?? "local", workspace_id: row.project ?? "" },
     child_session_id: session,
     state: state(row),
     created_at_ms: row.created_ms,
@@ -68,7 +75,8 @@ function shown(row: Called): Json {
     // Its conversation can be read from the start on.
     input_revision: session,
     has_result: call.state === "finished",
-    runtime_machine_id: null,
+    runtime_machine_id: machine ?? null,
+    ...(name === undefined || name === machine ? {} : { machine_name: name }),
     provider_version: null,
     cancel_requested: false,
     error:
@@ -84,6 +92,7 @@ export async function answerCalls(
   rows: readonly T_Summary[],
   reply: (session: string) => Promise<T_RecordPage>,
   service: Service,
+  machine: (row: T_Summary) => Placed,
 ): Promise<Response> {
   const { call, session } = asked;
   if (rows.find((row) => row.session === session)?.calls !== true)
@@ -93,14 +102,14 @@ export async function answerCalls(
   );
   if (call === undefined)
     return Response.json({
-      calls: calls.sort((a, b) => b.created_ms - a.created_ms).map(shown),
+      calls: calls.sort((a, b) => b.created_ms - a.created_ms).map((row) => shown(row, machine(row))),
     });
   const row = calls.find((one) => one.call.id === call);
   if (row === undefined) return refuse(404, "This call is not in the list");
   if (row.call.selection && row.call.state === "finished") {
     try {
       const result = await selectionResult(service, session, row.call.id, row.call.selection.captured.path);
-      return Response.json({call:{...shown(row),result}});
+      return Response.json({call:{...shown(row, machine(row)),result}});
     } catch {
       return refuse(503, "Review result unavailable");
     }
@@ -108,6 +117,6 @@ export async function answerCalls(
   const done = row.call.state === "finished" ? await reply(row.session) : undefined;
   const last = done?.items.findLast((item) => item.state.tag === "delivered")?.state;
   return Response.json({
-    call: { ...shown(row), result: last?.tag === "delivered" ? { text: last.reply } : null },
+    call: { ...shown(row, machine(row)), result: last?.tag === "delivered" ? { text: last.reply } : null },
   });
 }

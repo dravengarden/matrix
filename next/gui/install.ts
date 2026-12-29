@@ -1,8 +1,9 @@
 import {guardPending} from "../install/prompt-guard.ts";
 import {submitKey} from "./reviewSubmit.ts";
 import { BrowserJournal, Delivery, ledger, type Decision, type SlowMessage } from "./dispatch.ts";
-import { contextProviders } from "./contextDisplay.ts";
 import { showLoginSteps } from "../install/login-guard.ts";
+import { catalog } from "./providerMarks.ts";
+import { labelled } from "./names.ts";
 import { phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
@@ -288,7 +289,7 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
       const list = read ? agents(choice) : [];
       return list.length === 0
         ? no("No account of this service takes new sessions now.")
-        : Response.json({ agents: list });
+        : Response.json({ agents: labelled(choice, list) });
     }
     case "GET /api/agents/options":
       return Response.json(options(choice, active?.connected()?.told() ?? []));
@@ -327,7 +328,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   if (path === "/api/plugins" && req.method === "GET" && choice === undefined)
     await readChoice(req.signal).catch(() => false);
   if (record(choice) && choice["settings_extension_management"] === true) {
-    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines }), contextProviders(choice)).catch(() => no("Extension status unavailable."));
+    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines }), catalog(choice, active?.connected()?.providers())).catch(() => no("Extension status unavailable."));
     if (reply !== undefined) return reply;
   }
   if (req.method === "GET")
@@ -341,7 +342,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
         return Response.json(descriptor);
       case "/api/plugins":
         return Response.json({
-          providers: contextProviders(choice),
+          providers: catalog(choice, active?.connected()?.providers()),
           authentications: [],
           authentication_executors: [],
           platform: { hosts: [] },
@@ -374,7 +375,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     const translated = await automationRequest(req.clone(), path, choice, call);
     if (translated) return translated;
   }
-  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice)).catch(() => no("Settings could not be read."));
+  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice), choice).catch(() => no("Settings could not be read."));
   if (report !== undefined) return report;
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
     if (choice === undefined) await readChoice(req.signal);

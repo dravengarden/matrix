@@ -5,21 +5,23 @@ import { fileLink } from "./fileLinks.ts";
 import { ReplyRanges } from "./documents.ts";
 import { ReviewState } from "./reviewState.ts";
 import { branches } from "./branches.ts";
+import { machineName } from "./names.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
 import { deliveryAttempt, endDelivery, reload } from "./reload.ts";
 import { Actions, queuedEnd, status, type Outcome } from "./actions.ts";
-import { answerCalls } from "./called.ts";
+import { answerCalls, type Placed } from "./called.ts";
 import { Checkout } from "./checkout.ts";
 import { Commands, completionUpdate } from "./commands.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
 import { submitKey } from "./reviewSubmit.ts";
 import { explain } from "./explain.ts";
+import type { Drawn } from "./providerMarks.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
-import { agentId, inventory, places, type Told } from "./placements.ts";
+import { agentId, homes, inventory, places, type Told } from "./placements.ts";
 import { editFields, QueueLeases } from "./queueLease.ts";
 import { pageEdit, queueFrame } from "./pageQueue.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
@@ -255,11 +257,13 @@ export class Matrix {
   readonly #list = new SessionList();
   #generation = 0;
   #revision = 0;
+  #choice: unknown;
   #machineRows: unknown;
   #machineOffer: Json | undefined;
   refreshMachines: (() => void) | undefined;
   readonly #locations = new Map<string, Json>();
   #places: ReadonlyMap<string, string> = new Map();
+  #homes: ReadonlyMap<string, string> = new Map();
   #version = Date.now();
   #send: Send | undefined;
   readonly settleMs: number;
@@ -430,8 +434,18 @@ export class Matrix {
     const usage = read?.usage ?? context;
     const commands = this.#commands.show(summary, this.#opened.has(summary.session));
     const call = this.#children.observe(summary) ? summary.call : undefined;
+    // A worker which has ended rests like one of the old page. Only a message
+    // which waits for it, or a dead worker which still holds its place, asks
+    // for a person.
+    const rests =
+      summary.again === "offered" &&
+      !summary.holds?.length &&
+      (summary.worker === undefined || summary.worker.state === "ended");
+    const reload =
+      summary.again === "offered" && !summary.holds?.length && (!rests || summary.queued > 0);
     const needsPerson = call?.state === "unclear" || call?.state === "needs_person";
-    let title: string = summary.title.length > 0 ? summary.title : summary.session;
+    const { id: machine, name: label } = this.#placed(summary);
+    const title: string = summary.title.length > 0 ? summary.title : summary.session;
     let named: string | undefined;
     const known = this.#sessions.get(summary.session);
     const reasons = new Set(
@@ -442,16 +456,13 @@ export class Matrix {
           ? [] : waitingReason(item)),
     );
     if (call !== undefined) {
-      const state = call.state === "needs_person" ? "needs a person" : call.state;
       named = title;
-      title = (call.purpose === "review" ? "Review" : "Task") + " " + state + " · " + title;
       if (needsPerson)
         reasons.add(
           call.state === "unclear"
             ? "Call outcome unclear. A person must look."
             : "Call needs a person.",
         );
-      if (call.notice === "owed") reasons.add("Call notice pending.");
       if (call.notice === "dropped") reasons.add("Call notice was not sent.");
     }
     for (const item of this.#sessions.get(summary.session)?.record?.items ?? [])
@@ -476,7 +487,8 @@ export class Matrix {
     }
     if (summary.holds?.length || summary.again === "held")
       reasons.add("Account on hold. Check the account before retrying.");
-    else if (summary.again === "offered") reasons.add("The agent stopped. Reload to resume.");
+    // The page adds what to do.
+    else if (reload) reasons.add("The agent stopped");
     if (start.tag !== "ready") reasons.add(start.reason ?? "Start unconfirmed.");
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
     return {
@@ -492,7 +504,8 @@ export class Matrix {
       ...(summary.login_scope === undefined ? {} : {
         provider_account_id: "bound-" + summary.login_scope, owner_user_id: this.loginOwner(),
       }),
-      machine_id: this.#places.get(summary.project ?? "") ?? "local",
+      machine_id: machine ?? "local",
+      ...(machine === undefined || label === machine ? {} : { machine_name: label }),
       cwd: summary.worktree ?? summary.project ?? "",
       workspace_name: summary.project ?? summary.provider,
       ...(summary.project === undefined ? {} : { workspace_id: summary.project }),
@@ -509,7 +522,7 @@ export class Matrix {
       ...(summary.muted === true ? { next_muted: true } : {}),
       ...(summary.paused === true || this.#stopHold(summary.session) ? { paused: true } : {}),
       ...this.#trash.show(summary, title),
-      status: status(summary),
+      status: rests ? "exited" : status(summary),
       origin: "web",
       ...(summary.automation === undefined ? {} : {
         title: summary.automation + " · " + title,
@@ -524,7 +537,7 @@ export class Matrix {
           ? {}
           : { attention: { approvals, questions } }),
       ...(queuedEnd(summary) || summary.issue?.input_id?.startsWith("worker:check:") ? { next_delivery_check: true }
-        : (summary.again === "offered" || deliveryAttempt(summary)) && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
+        : (reload || deliveryAttempt(summary)) && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
       ...(reasons.size === 0 ? {} : { resource_wait: [...reasons].join(deliveryAttempt(summary) ? " · " : "\n") }),
       ...(usage === undefined
         ? {}
@@ -673,7 +686,9 @@ export class Matrix {
     this.#reload = typeof offered === "object" && offered !== null && "session_reload" in offered && offered.session_reload === true;
     this.#updates=typeof offered === "object" && offered !== null && "session_provider_update" in offered && offered.session_provider_update===true;
     this.#automatic=this.#updates && record(offered) && offered["automatic_updates"]===true;
+    this.#choice = offered;
     this.#places = places(offered);
+    this.#homes = homes(offered);
     this.#deletes = record(offered) && (offered["delete_permanently"] === true || offered["empty_trash"] === true);
     this.#trash.deletes = this.#deletes;
     this.#trash.empty = record(offered) && offered["empty_trash"] === true;
@@ -690,6 +705,8 @@ export class Matrix {
     for (const patch of arranged) send(patch);
     for (const row of rows) this.#review(row, send);
     this.#send = send;
+    for (const known of this.#sessions.values()) known.told = undefined;
+    this.#models(rows);
     this.#activity.clear();
     this.#machineRows = undefined;
     this.offer(offered);
@@ -746,7 +763,9 @@ export class Matrix {
   /** The Machines and projects a new session can have, whenever they are read. */
   offer(offers: unknown): void {
     this.#machineOffer = record(offers) && offers["settings_machines"] === true ? offers : undefined;
+    this.#choice = offers;
     this.#places = places(offers);
+    this.#homes = homes(offers);
     this.#revision += 1;
     // Project and extension reads carry no capacity. Only a new Machine
     // snapshot, a withdrawn offer or a new connection replaces this one.
@@ -825,6 +844,21 @@ export class Matrix {
   reviewSessions(): readonly T_Summary[] {
     return this.#actions.rows;
   }
+  /** The Machine of its project, or of its account when it has none. */
+  #machine({ project, login_scope, fork_account }: T_Summary): string | undefined {
+    return this.#places.get(project ?? "") ?? this.#homes.get(login_scope ?? fork_account ?? "");
+  }
+  #placed(summary: T_Summary): Placed {
+    const id = this.#machine(summary);
+    return { id, name: id === undefined ? undefined : machineName(this.#choice, id) };
+  }
+  providers(): Drawn[] {
+    return this.#actions.rows.map(({ provider, update }) =>
+      this.#updates && update
+        ? { provider, version: update.current, digest: update.source }
+        : { provider },
+    );
+  }
   told(): Told[] {
     return this.#actions.told();
   }
@@ -887,10 +921,12 @@ export class Matrix {
       // its history below. The service still checks the exact worker and turn.
       const steer = this.#opened.has(row.session) && row.activity === "busy"
         ? this.#sessions.get(row.session)?.record?.summary.steer : undefined;
-      // List also omits the worker. Only a detail read can report its disappearance.
-      const worker = row.worker ?? this.#actions.row(row.session)?.worker;
+      // List tells the worker only of a session that a person can start again.
+      // For another one the last detail read stays valid.
+      const worker = row.worker ?? (row.again === undefined ? this.#actions.row(row.session)?.worker : undefined);
       return this.#meta({ ...row, ...(worker ? { worker } : {}), ...(steer && !row.steer ? { steer } : {}) });
     }) });
+    this.#models(rows);
     this.#contexts(rows, this.#send);
     for (const row of rows) {
       if (signal.aborted) return;
@@ -1224,7 +1260,7 @@ export class Matrix {
 
   calls(asked: { readonly session: string; readonly call?: string }): Promise<Response> {
     return answerCalls(asked, this.#actions.rows, (child) =>
-      this.#serial(child, () => this.#history(child)), this.#service,
+      this.#serial(child, () => this.#history(child)), this.#service, (row) => this.#placed(row),
     );
   }
 
@@ -1318,6 +1354,17 @@ export class Matrix {
     const options = this.#told(session);
     if (options !== undefined && this.#known(session).told !== before)
       this.#send?.({ type: "config_options", session_id: session, options });
+  }
+
+  /** A row names its model from these, also when nobody opens the session. */
+  #models(rows: readonly T_Summary[]): void {
+    for (const row of rows) {
+      if (!("options" in row)) continue;
+      const known = this.#known(row.session);
+      if (row.last < known.position) continue;
+      known.options = row.options;
+      this.#tell(row.session);
+    }
   }
 
   async changed(session: string): Promise<void> {

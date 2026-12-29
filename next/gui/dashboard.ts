@@ -12,6 +12,8 @@ import {
 import { accountActionForPerson } from "./settings.ts";
 import { limits, refreshWindows, emptyUsage } from "./quota.ts";
 import { accounts } from "./accounts.ts";
+import { accountName, machineName } from "./names.ts";
+import { NO_SERVICE_ACCOUNT } from "./providerMarks.ts";
 import type { Call } from "./service.ts";
 import type { Json } from "./wire.ts";
 
@@ -86,7 +88,7 @@ function identity(row: T_ProviderRow): string {
   return JSON.stringify([row.provider, row.generation, clearable(row)]);
 }
 
-function registry(dataset: Json, rows: readonly T_ProviderRow[]) {
+function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
   presented.set(dataset, new Map(rows.filter(clearable).map((row) => [row.label, identity(row)])));
   const defaults = Object.fromEntries(
     rows.filter((r) => r.primary).map((r) => [r.provider, id(r.label)]),
@@ -94,12 +96,16 @@ function registry(dataset: Json, rows: readonly T_ProviderRow[]) {
   return answer({
     dataset,
     session_admission: "enabled",
+    // Only then does each session name its account.
+    ...(record(raw) && raw["session_login"] === true
+      ? { retired_default_providers: NO_SERVICE_ACCOUNT }
+      : {}),
     registry: {
       revision: 0,
       defaults,
       accounts: rows.map((r) => ({
         id: id(r.label),
-        label: r.label,
+        label: accountName(raw, r.label),
         provider_id: r.provider,
         enabled: true,
       })),
@@ -250,8 +256,8 @@ export async function dashboard(
   if (req.method === "GET" && path === "/api/preferences/about" && raw["settings_about"] === true) {
     const usage_order = placed
       .filter((a) => a.provider === "codex")
-      .map((a) => ({ id: id(a.scope), name: a.scope }));
-    const machine_order = machines.map((name) => ({ id: name, name }));
+      .map((a) => ({ id: id(a.scope), name: accountName(raw, a.scope) }));
+    const machine_order = machines.map((id) => ({ id, name: machineName(raw, id) }));
     let preferences: unknown = {
       scope: "about",
       revision: 0,
@@ -294,7 +300,7 @@ export async function dashboard(
   }
   if (req.method === "GET" && path === "/api/provider-accounts") {
     if (raw["settings_providers"] !== true) return undefined;
-    return registry(dataset, await providers());
+    return registry(raw, dataset, await providers());
   }
   if (
     req.method === "GET" &&
@@ -334,7 +340,7 @@ export async function dashboard(
   }
   if (path === "/api/supply/overview" && req.method === "GET" && raw["settings_providers"] === true) {
     const filter = new URL(req.url).searchParams.get("provider_id");
-    return answer(supply((await providers()).filter(r => !filter || r.provider === filter)));
+    return answer(supply((await providers()).filter(r => !filter || r.provider === filter), (scope) => accountName(raw, scope)));
   }
   if (raw["settings_usage"] !== true) return undefined;
   const match = /^\/api\/provider-accounts\/bound-([\w-]{1,48})\/(cache-metrics|identity-usage)$/.exec(path);
@@ -345,10 +351,10 @@ export async function dashboard(
     const rows = (await snapshot("usage", call, req.signal, label)).filter(r => r.label === label);
     const data = rows.length === 1 ? rows[0]?.observed : undefined;
     if (!data) return new Response("No worker history for this sign-in.", { status: 404 });
-    return answer(match[2] === "identity-usage" ? identityUsage(id(label), data) : cacheMetrics(label, data, window, rows[0]?.since_ms));
+    return answer(match[2] === "identity-usage" ? identityUsage(id(label), data) : cacheMetrics(label, accountName(raw, label), data, window, rows[0]?.since_ms));
   }
   if (quota && req.method === "POST" && (path === "/api/usage" || path.endsWith("/usage")))
-    return refreshWindows(path, placed, dataset["user_id"], req.signal, call);
+    return refreshWindows(path, placed, dataset["user_id"], req.signal, call, (scope) => accountName(raw, scope));
   if (path === "/api/usage" && req.method === "POST")
     return new Response("This service receives worker reports only. It cannot request fresh provider limits.", { status: 409 });
   if (path === "/api/usage/executors" && req.method === "GET") {
@@ -358,7 +364,7 @@ export async function dashboard(
       providers: {},
       machines: inventory.map((m) => ({
         id: m.machine,
-        name: m.machine,
+        name: machineName(raw, m.machine),
         status: m.connected ? "online" : "offline",
       })),
     });

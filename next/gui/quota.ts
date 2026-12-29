@@ -35,6 +35,7 @@ export async function refreshWindows(
   owner: unknown,
   signal: AbortSignal,
   call: Call,
+  name: (scope: string) => string,
 ): Promise<Response> {
   const all = path === "/api/usage";
   const labels = new Set(placed.filter((a) => a.provider === "codex" &&
@@ -49,7 +50,7 @@ export async function refreshWindows(
       headers: { "content-type": "application/json" }, body: "{}",
     }).catch(() => undefined);
     if (result?.status === 204) changed = true;
-    else errors.push(label + " · " + (result?.status === 409
+    else errors.push(name(label) + " · " + (result?.status === 409
       ? "No compatible Codex worker is running. Last reading kept."
       : result?.status === 429
         ? "Refresh is limited to once per minute. Last reading kept."
