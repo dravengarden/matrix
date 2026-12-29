@@ -92,29 +92,35 @@ async fn held_automation_never_creates_a_session() -> Result<()> {
     })
 }
 
-async fn automation(host:&Process, q:Value) -> Result<Value> {
+async fn automation(host: &Process, q: Value) -> Result<Value> {
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
     let (status, body) = host.request(PATH, Some(&q.to_string()), &headers).await?;
-    ensure!(status==200, "automation status {status}");
+    ensure!(status == 200, "automation status {status}");
     Ok(serde_json::from_str(&body)?)
 }
 
-async fn due(root:&Path, capabilities:bool) -> Result<(Process,Socket,String,Value)> {
-    let cfg=projects::config(root)?;
-    let mut v:Value=serde_json::from_slice(&fs::read(&cfg)?)?;
-    v["access_modes"]=json!(true);
-    v["settings_automations"]=json!(true);
-    v["extension_view"]=json!(["fixture"]);
+async fn due(root: &Path, capabilities: bool) -> Result<(Process, Socket, String, Value)> {
+    let cfg = projects::config(root)?;
+    let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    v["access_modes"] = json!(true);
+    v["settings_automations"] = json!(true);
+    v["extension_view"] = json!(["fixture"]);
     if capabilities {
-        v["agent_calls"]=json!({"mode":"tasks"});
-        for field in ["settings_agents","session_tools","session_memory"] { v[field]=json!(true); }
-        v["memory_home"]=json!("fixture");
+        v["agent_calls"] = json!({"mode":"tasks"});
+        for field in ["settings_agents", "session_tools", "session_memory"] {
+            v[field] = json!(true);
+        }
+        v["memory_home"] = json!("fixture");
     }
-    fs::write(&cfg,v.to_string())?;
-    let host=Process::start(&cfg).await?;
-    automation(&host,json!({"action":"stage","id":"daily","operation":"stage","expected":0,
+    fs::write(&cfg, v.to_string())?;
+    let host = Process::start(&cfg).await?;
+    automation(
+        &host,
+        json!({"action":"stage","id":"daily","operation":"stage","expected":0,
        "plan":{"account":"fixture","machine":"fixture","title":"Daily","project":"demo",
-       "text":"report","every_ms":3600000,"window_ms":0}})).await?;
+       "text":"report","every_ms":3600000,"window_ms":0}}),
+    )
+    .await?;
     host.stop().await?;
     Journal::open(&root.join("ledger"),&root.join("witness"))?.write_with(|tx|{
         if capabilities {
@@ -123,43 +129,52 @@ async fn due(root:&Path, capabilities:bool) -> Result<(Process,Socket,String,Val
         tx.execute("UPDATE automations SET state='active',revision=2,due=?",[Time.now().day_ms])?;
         Ok(())
     })?;
-    let host=Process::start(&cfg).await?;
-    let (key,enc)=enroll(&host,root).await?;
-    let mut ws=online(&host,&key,&enc).await?;
-    let frame=read(&mut ws).await?;
-    let cmd=&frame["command"];
-    let session=cmd["payload"]["session_id"].as_str().context("missing checkout")?.to_owned();
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    let frame = read(&mut ws).await?;
+    let cmd = &frame["command"];
+    let session = cmd["payload"]["session_id"]
+        .as_str()
+        .context("missing checkout")?
+        .to_owned();
     ensure!(session.starts_with("n-auto-"));
-    Ok((host,ws,session,cmd["request_id"].clone()))
+    Ok((host, ws, session, cmd["request_id"].clone()))
 }
 
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn no_call_gateway_for_a_scheduled_worker() -> Result<()> {
-    let root=tempfile::tempdir()?;
-    let (host,mut ws,s,id)=due(root.path(),true).await?;
-    projects::reply(&mut ws,id,&format!("/worktrees/{s}"),true).await?;
-    let frame=read(&mut ws).await?;
-    assert!(frame["command"]["request"]["action"]["grant"].is_null(),"automation got a call grant");
-    assert_eq!(frame["frame"]["command"]["command"],"ensure_session");
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, s, id) = due(root.path(), true).await?;
+    projects::reply(&mut ws, id, &format!("/worktrees/{s}"), true).await?;
+    let frame = read(&mut ws).await?;
+    assert!(
+        frame["command"]["request"]["action"]["grant"].is_null(),
+        "automation got a call grant"
+    );
+    assert_eq!(frame["frame"]["command"]["command"], "ensure_session");
     host.stop().await
 }
 
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn automation_launch_has_no_memory_or_extensions() -> Result<()> {
-    let root=tempfile::tempdir()?;
-    let (host,mut ws,s,id)=due(root.path(),true).await?;
-    projects::reply(&mut ws,id,&format!("/worktrees/{s}"),true).await?;
-    let mut frame=read(&mut ws).await?;
-    if frame["command"]["command"]=="execution" {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, s, id) = due(root.path(), true).await?;
+    projects::reply(&mut ws, id, &format!("/worktrees/{s}"), true).await?;
+    let mut frame = read(&mut ws).await?;
+    if frame["command"]["command"] == "execution" {
         ws.send(Message::Text(json!({"type":"event","event":{"event":"execution_response","request_id":frame["command"]["request_id"],"response":{"kind":"call_gateway"}}}).to_string().into())).await?;
-        frame=read(&mut ws).await?;
+        frame = read(&mut ws).await?;
     }
-    let start=&frame["frame"]["command"];
-    assert_eq!(start["command"],"ensure_session");
-    assert!(start["session"]["extensions"].is_null(),"inherited personal memory");
-    let page=api(&host,&json!({"tag":"history","session":s})).await?;
+    let start = &frame["frame"]["command"];
+    assert_eq!(start["command"], "ensure_session");
+    assert!(
+        start["session"]["extensions"].is_null(),
+        "inherited personal memory"
+    );
+    let page = api(&host, &json!({"tag":"history","session":s})).await?;
     assert!(page["summary"]["extensions"].is_null());
     host.stop().await
 }
@@ -167,42 +182,63 @@ async fn automation_launch_has_no_memory_or_extensions() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn a_run_never_accepts_an_extra_person_prompt() -> Result<()> {
-    let root=tempfile::tempdir()?;
-    let (host,_ws,s,_)=due(root.path(),false).await?;
-    assert!(api(&host,&json!({"tag":"prompt","session":s,"operation":"extra","text":"extra"})).await.is_err());
+    let root = tempfile::tempdir()?;
+    let (host, _ws, s, _) = due(root.path(), false).await?;
+    assert!(
+        api(
+            &host,
+            &json!({"tag":"prompt","session":s,"operation":"extra","text":"extra"})
+        )
+        .await
+        .is_err()
+    );
     host.stop().await
 }
 
-async fn failed_run(cause:&str, expected:&str) -> Result<()> {
-    let root=tempfile::tempdir()?;
-    let (host,mut ws,s,id)=due(root.path(),false).await?;
-    if cause=="checkout" {
-        projects::reply(&mut ws,id,"/source",false).await?;
+async fn failed_run(cause: &str, expected: &str) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, s, id) = due(root.path(), false).await?;
+    if cause == "checkout" {
+        projects::reply(&mut ws, id, "/source", false).await?;
     } else {
-        projects::reply(&mut ws,id,&format!("/worktrees/{s}"),true).await?;
-        let start=workers::next(&mut ws,"ensure_session").await?;
-        if cause=="disconnect" { drop(ws); } else {
-            send(&mut ws,json!({"type":"command_ack","command_id":start["command_id"],"session_id":s,"accepted":false,"reason":"session workspace is outside this Machine's trusted roots: /"})).await?;
+        projects::reply(&mut ws, id, &format!("/worktrees/{s}"), true).await?;
+        let start = workers::next(&mut ws, "ensure_session").await?;
+        if cause == "disconnect" {
+            drop(ws);
+        } else {
+            send(&mut ws,json!({"type":"command_ack","command_id":start["command_id"],"session_id":s,"accepted":false,"reason":format!("session workspace is outside this Machine's trusted roots: /worktrees/{s}")})).await?;
         }
     }
-    let mut state=Value::Null;
+    let mut state = Value::Null;
     for _ in 0..80 {
-        let result=automation(&host,json!({"action":"show","id":"daily"})).await?;
-        assert_eq!(result["runs"].as_array().unwrap().len(),1);
-        state=result["runs"][0]["state"].clone();
-        if state==expected {break}
+        let result = automation(&host, json!({"action":"show","id":"daily"})).await?;
+        assert_eq!(result["runs"].as_array().unwrap().len(), 1);
+        state = result["runs"][0]["state"].clone();
+        if state == expected {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let page=api(&host,&json!({"tag":"history","session":s})).await?;
-    assert_eq!(state,expected,"{cause} start {}",page["summary"]["start"]);
+    let page = api(&host, &json!({"tag":"history","session":s})).await?;
+    assert_eq!(
+        state, expected,
+        "{cause} start {}",
+        page["summary"]["start"]
+    );
     host.stop().await
 }
 #[tokio::test]
 #[ignore = "staged Pack"]
-async fn checkout_failure_finishes_run() -> Result<()> {failed_run("checkout","failed").await}
+async fn checkout_failure_finishes_run() -> Result<()> {
+    failed_run("checkout", "failed").await
+}
 #[tokio::test]
 #[ignore = "staged Pack"]
-async fn launch_refusal_finishes_run() -> Result<()> {failed_run("refused","failed").await}
+async fn launch_refusal_finishes_run() -> Result<()> {
+    failed_run("refused", "failed").await
+}
 #[tokio::test]
 #[ignore = "staged Pack"]
-async fn disconnect_finishes_uncertain_launch() -> Result<()> {failed_run("disconnect","unknown").await}
+async fn disconnect_finishes_uncertain_launch() -> Result<()> {
+    failed_run("disconnect", "unknown").await
+}

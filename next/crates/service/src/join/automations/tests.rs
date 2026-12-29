@@ -233,3 +233,54 @@ fn deleting_a_run_does_not_refund_its_daily_or_due_slot() -> Result<()> {
     )?);
     Ok(())
 }
+
+#[tokio::test]
+async fn lost_intake_releases_next_slot_but_never_replays_original() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx| {
+        stage(tx, "lost", 0)?;
+        assert!(schedule::enqueue(tx, "owner", "lost", 1, Some(1))?);
+        tx.execute("UPDATE automation_runs SET state='starting'", [])?;
+        Ok(())
+    })?;
+    let mut service = Joined::new(db.clone(), Arc::default(), "one".into()).with_clock(|| 2);
+    service.offers.automations = true;
+    service.automation_tick().await?;
+    service.automation_tick().await?;
+    db.write_with(|tx| {
+        let q = command(json!({"action":"show","id":"lost"}));
+        let runs = read(tx, "owner", &q, false)?.runs;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].state, "unknown");
+        assert!(!schedule::enqueue(tx, "owner", "lost", 70000, Some(1))?);
+        assert!(schedule::enqueue(tx, "owner", "lost", 70000, Some(70000))?);
+        Ok(())
+    })
+}
+
+#[test]
+fn prior_run_is_not_a_person_after_reopening() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let session = db.write_with(|tx| {
+        stage(tx, "prior", 0)?;
+        assert!(schedule::enqueue(tx, "owner", "prior", 1, None)?);
+        let s: String = tx.query_row("SELECT session FROM automation_runs", [], |r| r.get(0))?;
+        let reg = Registration {
+            owner:Principal::Person("owner".into()), scope:Some("project/one/demo".into()),
+            provider:"codex".into(), digest:"digest".into(), creation:s[2..].into(), idle_restart:true
+        };
+        tx.execute("INSERT INTO service_sessions VALUES(?,?)", (&s,serde_json::to_vec(&reg)?))?;
+        tx.execute("INSERT INTO service_ops VALUES(?,?,?,NULL)",(&s,command(&reg.creation),serde_json::to_vec(&reg.owner)?))?;
+        Ok(s)
+    })?;
+    Joined::install_events(&db)?;
+    let service = Joined::new(db, Arc::default(), "one".into());
+    let reg = service.registration(&session)?;
+    assert!(!reg.owner.signed_in());
+    assert!(!service.command_sender(&session, &command(&reg.creation), None)?.signed_in());
+    Ok(())
+}
