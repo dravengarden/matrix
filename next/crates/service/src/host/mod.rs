@@ -65,6 +65,10 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let catalog = Arc::new(cfg.catalog().await?);
     if !db.needs_review() {
         Joined::install_events(&db)?;
+        let offers = cfg.offers();
+        if offers.delete_permanently || offers.empty_trash {
+            db.write_with(crate::join::project::install_cleanup)?;
+        }
     }
     let push = if db.needs_review() {
         None

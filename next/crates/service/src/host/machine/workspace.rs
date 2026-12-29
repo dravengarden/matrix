@@ -175,7 +175,10 @@ pub(super) fn response(
             &work.machine,
             &work.root,
             &work.name,
-            payload.as_ref().and_then(|p| p["checkout_proof"].as_str()),
+            payload
+                .as_ref()
+                .filter(|_| work.service.erases())
+                .and_then(|p| p["checkout_proof"].as_str()),
             result.and_then(|p| validate(&work.name, &work.root, Some(p))),
         )
     }

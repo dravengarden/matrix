@@ -740,7 +740,7 @@ pub(super) fn circle(tx: &Transaction<'_>, s: &str) -> Result<Vec<String>> {
 }
 
 impl Joined {
-    pub(super) fn erases(&self) -> bool {
+    pub(crate) fn erases(&self) -> bool {
         self.offers.delete_permanently || self.offers.empty_trash
     }
 
@@ -1515,15 +1515,20 @@ impl Joined {
     /// What Machines may still have. The caller asks each of them.
     pub(crate) fn remains(&self) -> Result<Vec<Remains>> {
         self.db.read_with(|tx| {
-            Ok(tx
-                .prepare(
-                    "SELECT d.session,d.machine,d.tree,c.owner,
+            // A reader without this offer can still have pending stops from
+            // earlier versions. Never infer ownership of those checkouts.
+            let sql = if tx.table_exists(None, "service_checkout_cleanup")? {
+                "SELECT d.session,d.machine,d.tree,c.owner,
                         d.archive>0 OR EXISTS(SELECT 1 FROM service_projects p JOIN service_worktrees w USING(session)
                             WHERE w.name=d.tree OR (p.machine=d.machine AND (p.cwd=c.checkout OR w.candidate=c.checkout))),
                         c.project,c.checkout,c.proof FROM service_deletions d
                         LEFT JOIN service_checkout_cleanup c ON c.session=d.session AND (c.machine=d.machine OR c.machine IS NULL)
-                     WHERE d.cleaned=0 AND d.machine IS NOT NULL ORDER BY d.session",
-                )?
+                     WHERE d.cleaned=0 AND d.machine IS NOT NULL ORDER BY d.session"
+            } else {
+                "SELECT session,machine,tree,NULL,archive>0,NULL,NULL,NULL FROM service_deletions
+                 WHERE cleaned=0 AND machine IS NOT NULL ORDER BY session"
+            };
+            Ok(tx.prepare(sql)?
                 .query_map([], |r| {
                     Ok(Remains {
                         session: r.get(0)?,
@@ -1543,10 +1548,12 @@ impl Joined {
 
     pub(crate) fn cleaned(&self, session: &str) -> Result<()> {
         self.db.write_with(|tx| {
-            tx.execute(
-                "DELETE FROM service_checkout_cleanup WHERE session=?",
-                [session],
-            )?;
+            if tx.table_exists(None, "service_checkout_cleanup")? {
+                tx.execute(
+                    "DELETE FROM service_checkout_cleanup WHERE session=?",
+                    [session],
+                )?;
+            }
             tx.execute(
                 "UPDATE service_deletions SET cleaned=1 WHERE session=?",
                 [session],
@@ -1776,6 +1783,7 @@ pub(crate) mod tests {
             let path = dir.path().join("ledger");
             let db = Journal::create(&path, &dir.path().join("witness"))?;
             Joined::install_events(&db)?;
+            db.write_with(project::install_cleanup)?;
             db.write_with(|tx| {
                 tx.execute_batch(include_str!("../host/login/schema.sql"))?;
                 crate::host::install_reader_schema(tx)?;
@@ -3048,6 +3056,17 @@ pub(crate) mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn checkout_table_is_absent_without_permanent_deletion() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Journal::create(&dir.path().join("ledger"), &dir.path().join("witness"))?;
+        Joined::install_events(&db)?;
+        assert!(!db.read_with(|tx| Ok(tx.table_exists(None, "service_checkout_cleanup")?))?);
+        let joined = Joined::new(db, Arc::new(Catalog::default()), "scope".into());
+        assert!(joined.remains()?.is_empty());
         Ok(())
     }
 

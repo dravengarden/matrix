@@ -30,13 +30,19 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
         session TEXT PRIMARY KEY REFERENCES service_projects(session),
         name TEXT UNIQUE NOT NULL, candidate TEXT, ticket TEXT NOT NULL
     ) STRICT;
-    CREATE TABLE IF NOT EXISTS service_checkout_cleanup(
-        session TEXT PRIMARY KEY, machine TEXT, project TEXT, checkout TEXT, proof TEXT, owner TEXT
-    ) STRICT;
     CREATE TABLE IF NOT EXISTS service_colocated(session TEXT PRIMARY KEY REFERENCES service_projects(session),binding BLOB NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS service_tree_names(name TEXT PRIMARY KEY) STRICT;
     INSERT OR IGNORE INTO service_worktrees
         SELECT session,session,NULL,'worktree-'||lower(hex(randomblob(16))) FROM service_projects p WHERE NOT EXISTS(SELECT 1 FROM service_worktrees w WHERE w.session=p.session);",
+    )?;
+    Ok(())
+}
+
+pub(crate) fn install_cleanup(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS service_checkout_cleanup(
+        session TEXT PRIMARY KEY, machine TEXT, project TEXT, checkout TEXT, proof TEXT, owner TEXT
+    ) STRICT;",
     )?;
     Ok(())
 }
