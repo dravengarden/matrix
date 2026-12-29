@@ -516,3 +516,26 @@ async fn editing_lease_release_never_releases_stop() -> Result<()> {
     );
     l.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn page_pause_supersedes_busy_resume() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    api(&l.host, &more("second")).await?;
+    api(&l.host, &pause("p1", true)).await?;
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    let page = tokio::process::Command::new("bun")
+        .arg("tests/join/pause-page.ts")
+        .arg(l.host.addr.to_string())
+        .kill_on_drop(true)
+        .status()
+        .await?;
+    assert!(page.success());
+    assert!(paused(&l).await?);
+    quiet(&mut l.ws).await?;
+    soon(&l.host, &pause("fresh", false)).await?;
+    sent(&mut l.ws, "second").await?;
+    l.host.stop().await
+}
