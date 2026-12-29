@@ -563,7 +563,9 @@ async fn dp_socket_cuts_close_and_restart() -> Result<()> {
                             .await?;
                     } else {
                         stream.write_all(packet.as_bytes()).await?;
-                        if cut == 1 || copy == 0 {
+                        // Keep both controls connected through commit. A competing
+                        // 409 alone cannot prove the disconnected writer committed.
+                        if n < 2 || cut == 1 || copy == 0 {
                             let mut response = String::new();
                             timeout(Duration::from_secs(5), stream.read_to_string(&mut response))
                                 .await??;
@@ -573,14 +575,25 @@ async fn dp_socket_cuts_close_and_restart() -> Result<()> {
                                 "{response}"
                             );
                             ensure!(response.to_ascii_lowercase().contains("matrix-ledger:"));
+                            if response.starts_with("HTTP/1.1 200") {
+                                let (_, payload) =
+                                    response.split_once("\r\n\r\n").context("body")?;
+                                let receipt: Value = serde_json::from_str(payload)?;
+                                ensure!(receipt["operation"] == format!("cut{round}-{n}"));
+                                return anyhow::Ok(Some((n, receipt)));
+                            }
                         }
                     }
-                    anyhow::Ok(())
+                    anyhow::Ok(None)
                 });
             }
         }
+        let mut confirmed = Vec::new();
         while let Some(result) = requests.join_next().await {
-            result??;
+            confirmed.extend(result??);
+        }
+        for control in 0..2 {
+            ensure!(confirmed.iter().any(|(n, _)| *n == control));
         }
         kill_host(&mut l, true, 3).await?;
         for n in 0..5 {
@@ -588,6 +601,9 @@ async fn dp_socket_cuts_close_and_restart() -> Result<()> {
             let seal = json!({"tag":"close","session":"n-a","operation":op});
             let outcome = api(&l.host, &seal).await?;
             ensure!(api(&l.host, &seal).await? == outcome);
+            for (_, receipt) in confirmed.iter().filter(|(key, _)| *key == n) {
+                ensure!(receipt["tag"] == outcome["tag"], "{receipt} -> {outcome}");
+            }
             if outcome["tag"] == "closed" {
                 ensure!(n != 0);
                 refused(&l.host, &more(&op), "operation closed").await?;
@@ -601,9 +617,7 @@ async fn dp_socket_cuts_close_and_restart() -> Result<()> {
         let rows = order.as_array().context("queue")?;
         ensure!(
             rows.len() == expected.len()
-                && rows
-                    .iter()
-                    .all(|id| expected.contains(id.as_str().unwrap_or(""))),
+                && expected.iter().all(|id| rows.iter().any(|row| row == id)),
             "{order} {expected:?}"
         );
     }
