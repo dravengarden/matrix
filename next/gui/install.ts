@@ -57,7 +57,7 @@ import type { Json } from "./wire.ts";
 import { agents, duplicateOptions, accountProvider, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
-import { creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
+import { creationOpen, creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
 import { screen } from "../install/prompt-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
 import { Presses } from "./pressed.ts";
@@ -701,7 +701,7 @@ async function settleCreation(): Promise<void> {
     if (!reply?.ok) continue;
     // An open form keeps the operation. Its button may still say "Check
     // creation", and without the operation it would make another session.
-    if (sessionStorage.getItem(forTab()) === operation && document.querySelector('[role="dialog"]') === null)
+    if (sessionStorage.getItem(forTab()) === operation && !creationOpen())
       sessionStorage.removeItem(forTab());
     break;
   }
