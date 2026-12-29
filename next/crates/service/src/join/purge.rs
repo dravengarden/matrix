@@ -1740,6 +1740,7 @@ impl Joined {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod documents;
     use super::*;
 
     pub(crate) struct Shelf {

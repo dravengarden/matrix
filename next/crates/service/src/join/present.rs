@@ -31,6 +31,17 @@ pub(crate) struct Capture {
     doc: Document,
 }
 
+/// A definite refusal before writing, distinct from a lost commit result.
+#[derive(Debug)]
+pub(crate) struct NoRoom;
+
+impl std::fmt::Display for NoRoom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(shelved::FULL)
+    }
+}
+impl std::error::Error for NoRoom {}
+
 pub(crate) enum Prepared {
     Found(Value),
     Read(Box<Capture>),
@@ -111,6 +122,7 @@ impl Joined {
             if let Some(done) = prior(tx, s, &operation, Some(&digest))? {
                 return Ok(Prepared::Found(done));
             }
+            ensure!(!(self.full)(), NoRoom);
             let doc: Document = serde_json::from_value(args)?;
             let path = doc.source.path.clone();
             ensure!(
@@ -164,6 +176,8 @@ impl Joined {
             if let Some(done) = prior(tx, s, &c.operation, Some(&c.digest))? {
                 return Ok(done);
             }
+            // Room can disappear while the Machine reads the file.
+            ensure!(!(self.full)(), NoRoom);
             let count: u64 = tx.query_row(
                 "SELECT count(*) FROM message_pins WHERE session=?
                  AND json_extract(metadata,'$.unpinned') IS NOT TRUE",

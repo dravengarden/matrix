@@ -177,7 +177,7 @@ impl Joined {
         ensure!(self.owns_session(who, &doc.session), "missing session");
         let text = if remove {
             ensure!(!self.db.needs_review(), "unavailable");
-            self.db.write_with(|tx| {
+            self.db.secure_write_with(|tx| {
                 tx.execute("DELETE FROM message_pins WHERE id=?", [&q.id])?;
                 // Preserve the operation receipt, never recreate a deleted snapshot.
                 tx.execute(

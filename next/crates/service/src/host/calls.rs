@@ -492,6 +492,9 @@ async fn present(
                 match tokio::task::spawn_blocking(move || root.save_document(*capture, text)).await
                 {
                     Ok(Ok(answer)) => answer,
+                    Ok(Err(error)) if error.is::<crate::join::present::NoRoom>() => {
+                        return Err(error);
+                    }
                     _ => json!({"schema":1,"state":"error","error":{
                         "code":"check_original_receipt","admission":"unknown",
                         "message":"Check matrix_receipt with domain docs and the original operation."
@@ -544,7 +547,10 @@ async fn handle(
         let Some(op) = op else {
             return no("invalid_operation");
         };
-        return present(root.clone(), peers, binding, op, args).await.unwrap_or_else(|_| {
+        return present(root.clone(), peers, binding, op, args).await.unwrap_or_else(|error| {
+            if error.is::<crate::join::present::NoRoom>() {
+                return refused("storage_full", "Storage is almost full. Keep the file and try the same operation when there is room.");
+            }
             refused("document_unavailable",
                 "Check the operation and relative path of a readable text file. Check the docs receipt before trying again.")
         });
