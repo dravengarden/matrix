@@ -873,8 +873,9 @@ export class Matrix {
       // its history below. The service still checks the exact worker and turn.
       const steer = this.#opened.has(row.session) && row.activity === "busy"
         ? this.#sessions.get(row.session)?.record?.summary.steer : undefined;
-      // List also omits the worker. Only a detail read can report its disappearance.
-      const worker = row.worker ?? this.#actions.row(row.session)?.worker;
+      // List tells the worker only of a session that a person can start again.
+      // For another one the last detail read stays valid.
+      const worker = row.worker ?? (row.again === undefined ? this.#actions.row(row.session)?.worker : undefined);
       return this.#meta({ ...row, ...(worker ? { worker } : {}), ...(steer && !row.steer ? { steer } : {}) });
     }) });
     this.#contexts(rows, this.#send);

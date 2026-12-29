@@ -117,6 +117,23 @@ test("an ended worker rests without a wait until a message needs it", async () =
   expect(rows[4]?.["resource_wait"]).toMatch(/hold/);
 });
 
+test("a dead worker found by the first list asks for Resume, also after a refresh", async () => {
+  const again = { ...parent, again: "offered" };
+  const dead = { ...again, worker: { attempt_id: "a", state: "available" } };
+  const sessions: Json[] = [dead];
+  const { it, sent, rows } = await line(sessions, () => dead);
+  const wait = { status: "running", resource_wait_action: "reload" };
+  expect(rows[0]).toMatchObject(wait);
+  await it.changed("n-parent");
+  expect(sent.findLast((m) => m["type"] === "session_updated")?.["session"]).toMatchObject(wait);
+  // The worker is gone when the list offers Resume and names none.
+  sessions[0] = again;
+  await it.refresh(new AbortController().signal);
+  const last = sent.findLast((m) => m["type"] === "sessions")?.["sessions"];
+  expect(last).toMatchObject([{ status: "exited" }]);
+  expect(array(last) && record(last[0]) && "resource_wait_action" in last[0]).toBe(false);
+});
+
 test("the list tells the model of a session nobody has opened", async () => {
   const options = [{ id: "model", currentValue: "gpt-test" }];
   const { sent } = await line([parent, { ...free, options }]);
