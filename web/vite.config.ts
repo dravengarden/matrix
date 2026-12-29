@@ -18,6 +18,22 @@ const groups = new Map<string, string>();
 const queueActions = resolve(webRoot, "src/store/queueActions.ts");
 const turnSend = resolve(webRoot, "src/store/currentTurnSend.ts");
 const steerQueue = resolve(webRoot, "steerQueue.ts");
+const storeEntry = resolve(webRoot, "src/store.ts");
+const queueRecovery = resolve(webRoot, "src/store/queueRecovery.ts");
+const queueCore = resolve(webRoot, "src/store/queueCore.ts");
+// Who sends a text, what it imports and what stands between them.
+const presses = [
+  [storeEntry, "./store/queueActions", resolve(webRoot, "press.ts")],
+  [queueActions, "./queueCore", resolve(webRoot, "pressedCore.ts")],
+  [queueRecovery, "./queueCore", resolve(webRoot, "pressedCore.ts")],
+  [queueCore, "../queueMutationCommand", resolve(webRoot, "pressedCommand.ts")],
+  // What a press may count as seen: only what the page took over.
+  [storeEntry, "./store/inbound", resolve(webRoot, "shown.ts")],
+  [resolve(webRoot, "src/store/connection.ts"), "./inbound", resolve(webRoot, "shown.ts")],
+  [resolve(webRoot, "src/store/state.ts"), "../replica", resolve(webRoot, "shownReplica.ts")],
+] as const;
+const listOrdering = resolve(webRoot, "src/sessions/useSessionListOrdering.ts");
+const sidebarArrivals = resolve(webRoot, "sidebarArrivals.ts");
 const workbenchEditor = "/ui/workbench/DraftEditor.tsx";
 const shellEntries = [
   ["auth/passkeyExternalPage.ts", "shared-auth"],
@@ -110,6 +126,18 @@ export default defineConfig({
   },
   plugins: [
     {
+      name: "matrix-device-boot",
+      enforce: "pre",
+      transform(code, id) {
+        if (id !== resolve(webRoot, "src/auth/ProductAuthGate.tsx")) return;
+        const boot = "const boot = bootAuthDecision();";
+        if (!code.includes(boot)) throw Error("Missing cached identity decision");
+        // The new adapter has checked the local owner. Use the page's offline
+        // decision even on a phone that still reports a network connection.
+        return code.replace(boot, "const boot = bootAuthDecision(undefined, undefined, newServiceOnly() ? false : undefined);");
+      },
+    },
+    {
       name: "matrix-product-name",
       enforce: "pre",
       transform(code, id) {
@@ -179,6 +207,32 @@ export default defineConfig({
           if (!deps?.includes(resolve(webRoot, "steerDraft.ts")))
             this.error(`Steer draft explanation bypassed in ${file}`);
         }
+      },
+    },
+    {
+      name: "matrix-press-order",
+      enforce: "pre",
+      resolveId(source, importer) {
+        return presses.find(([from, name]) => importer === from && source === name)?.[2] ?? null;
+      },
+      generateBundle() {
+        for (const [from, name, wrapper] of presses) {
+          const imports = this.getModuleInfo(from)?.importedIds;
+          if (imports && !imports.includes(wrapper))
+            this.error("A text leaves without its press: " + name);
+        }
+      },
+    },
+    {
+      name: "matrix-sidebar-arrivals",
+      enforce: "pre",
+      resolveId(source, importer) {
+        return importer === listOrdering && source === "./useDeferredSidebarOrder" ? sidebarArrivals : null;
+      },
+      generateBundle() {
+        const imports = this.getModuleInfo(listOrdering)?.importedIds;
+        if (imports && !imports.includes(sidebarArrivals))
+          this.error("The session list bypasses the return from Trash");
       },
     },
     {

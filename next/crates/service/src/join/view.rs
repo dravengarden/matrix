@@ -711,6 +711,11 @@ impl Joined {
             position: directory[199].0,
         });
         directory.truncate(200);
+        let mut asleep = if matches!(owner, Principal::Person(_)) {
+            self.asleep(directory.iter().map(|(_, session, _)| session.as_str()))?
+        } else {
+            Default::default()
+        };
         let sessions = directory
             .into_iter()
             .map(|(_, session, reg)| {
@@ -729,6 +734,10 @@ impl Joined {
                 // holds its place than for one that has stopped.
                 if matches!(owner, Principal::Person(_)) && summary.again.is_some() {
                     summary.worker = service.shown_worker(&session)?;
+                } else if summary.activity == Activity::Idle && summary.queued == 0 {
+                    // A sleeping session reads right before anybody opens it.
+                    // Work which is still open is for the detail read to judge.
+                    summary.worker = asleep.remove(&session);
                 }
                 service.describe_handoff(owner, &reg, &mut summary)?;
                 Self::private_issue(owner, &mut summary);
@@ -904,7 +913,39 @@ impl Joined {
     }
 }
 
+const ASLEEP: &str = "SELECT r.session,e.target FROM json_each(?1) p
+ CROSS JOIN service_runs r ON r.session=p.value
+ JOIN service_ends e ON e.session=r.session AND e.epoch=r.epoch AND e.worker=r.worker
+ JOIN service_hibernated h ON h.session=r.session AND h.worker=r.worker
+ WHERE r.exited=1 AND NOT EXISTS(SELECT 1 FROM service_retired WHERE session=r.session AND pending=1)";
+
 impl Joined {
+    /// The sleeping workers of one page of the list, in one query. Asking
+    /// for each session would read all open work of the ledger every time.
+    fn asleep<'a>(
+        &self,
+        sessions: impl Iterator<Item = &'a str>,
+    ) -> Result<std::collections::HashMap<String, WorkerView>> {
+        if self.db.needs_review() {
+            return Ok(Default::default());
+        }
+        let page = serde_json::to_string(&sessions.collect::<Vec<_>>())?;
+        self.db.read_with(|tx| {
+            let mut stmt = tx.prepare(ASLEEP)?;
+            let rows = stmt.query_map([page], |r| {
+                Ok((
+                    r.get(0)?,
+                    WorkerView {
+                        attempt_id: r.get(1)?,
+                        state: WorkerState::Ended,
+                        reason: None,
+                    },
+                ))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     // Use the same target check as End. A prompt ID from the page alone
     // cannot identify a worker. The command checks again inside its commit.
     fn shown_worker(&self, s: &str) -> Result<Option<WorkerView>> {

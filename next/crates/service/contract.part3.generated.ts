@@ -706,11 +706,25 @@ export function decodeQueueChoice(raw: unknown): T_QueueChoice | Refusal {
   return { action: v_action, prompts: v_prompts };
 }
 
-export type T_Prompt = { readonly tag: T_PromptTag; readonly operation: T_Id; readonly session: T_Id; readonly text: T_PromptText; readonly content?: T_Attachments; readonly after_stop?: T_QueueChoice; readonly front?: T_CallFlag; readonly wrap?: T_DeliveryTarget; readonly draft?: T_DraftMark };
+export type T_OwnHolds = readonly T_Id[];
+
+export function decodeOwnHolds(raw: unknown): T_OwnHolds | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 8) return new Refusal("", "length <= 8", raw.length);
+  const values = new Array<T_Id>();
+  for (const item of raw) {
+    const value = decodeId(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_Prompt = { readonly tag: T_PromptTag; readonly operation: T_Id; readonly session: T_Id; readonly text: T_PromptText; readonly content?: T_Attachments; readonly after_stop?: T_QueueChoice; readonly front?: T_CallFlag; readonly wrap?: T_DeliveryTarget; readonly draft?: T_DraftMark; readonly held?: T_CallFlag; readonly pause_mark?: T_UploadDigest; readonly own_holds?: T_OwnHolds };
 
 export function decodePrompt(raw: unknown): T_Prompt | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "text", "content", "after_stop", "front", "wrap", "draft"];
+  const keys: readonly string[] = ["tag", "operation", "session", "text", "content", "after_stop", "front", "wrap", "draft", "held", "pause_mark", "own_holds"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodePromptTag(raw["tag"]);
@@ -734,7 +748,13 @@ export function decodePrompt(raw: unknown): T_Prompt | Refusal {
   if (v_wrap instanceof Refusal) return v_wrap.at("wrap");
   const v_draft = Object.hasOwn(raw, "draft") ? decodeDraftMark(raw["draft"]) : undefined;
   if (v_draft instanceof Refusal) return v_draft.at("draft");
-  return { tag: v_tag, operation: v_operation, session: v_session, text: v_text, ...(v_content === undefined ? {} : { content: v_content }), ...(v_after_stop === undefined ? {} : { after_stop: v_after_stop }), ...(v_front === undefined ? {} : { front: v_front }), ...(v_wrap === undefined ? {} : { wrap: v_wrap }), ...(v_draft === undefined ? {} : { draft: v_draft }) };
+  const v_held = Object.hasOwn(raw, "held") ? decodeCallFlag(raw["held"]) : undefined;
+  if (v_held instanceof Refusal) return v_held.at("held");
+  const v_pause_mark = Object.hasOwn(raw, "pause_mark") ? decodeUploadDigest(raw["pause_mark"]) : undefined;
+  if (v_pause_mark instanceof Refusal) return v_pause_mark.at("pause_mark");
+  const v_own_holds = Object.hasOwn(raw, "own_holds") ? decodeOwnHolds(raw["own_holds"]) : undefined;
+  if (v_own_holds instanceof Refusal) return v_own_holds.at("own_holds");
+  return { tag: v_tag, operation: v_operation, session: v_session, text: v_text, ...(v_content === undefined ? {} : { content: v_content }), ...(v_after_stop === undefined ? {} : { after_stop: v_after_stop }), ...(v_front === undefined ? {} : { front: v_front }), ...(v_wrap === undefined ? {} : { wrap: v_wrap }), ...(v_draft === undefined ? {} : { draft: v_draft }), ...(v_held === undefined ? {} : { held: v_held }), ...(v_pause_mark === undefined ? {} : { pause_mark: v_pause_mark }), ...(v_own_holds === undefined ? {} : { own_holds: v_own_holds }) };
 }
 
 export type T_WithdrawTag = "withdraw";

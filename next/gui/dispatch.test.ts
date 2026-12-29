@@ -397,13 +397,25 @@ test("a cut before the request journal commit also has a restore decision",async
   try {
     Object.defineProperty(globalThis,"localStorage",{configurable:true,value:{getItem:()=>"waiting:"+prior}});
     await delivery.keepPrevious(prior,prompt,[]);
-    expect(decision?.text).toBe(prompt.text);
+    expect(decision).toMatchObject({text:prompt.text,restored:true});
     expect(journal.rows[0]?.mark).toBe(prior);
     await decision?.decide(false);
     expect(journal.rows).toHaveLength(0);
   } finally {
     if(old)Object.defineProperty(globalThis,"localStorage",old);
     else Reflect.deleteProperty(globalThis,"localStorage");
+  }
+});
+
+test("only another ledger is told as a restore",async()=>{
+  for (const [prior,restored] of [["d".repeat(24),true],["0".repeat(24),false]] as const) {
+    const journal=new Memory();
+    const delivery=box(async()=>{throw new Error("unexpected network");},journal);
+    let decision:Decision|undefined;
+    delivery.onDecision=d=>{decision=d;};
+    await journal.add({id:"r",owner:delivery.owner,mark:prior,lane:"l",path:"/v1/commands",method:"POST",headers:[],body:JSON.stringify(prompt)});
+    await delivery.showPrevious();
+    expect(decision?.restored).toBe(restored);
   }
 });
 
