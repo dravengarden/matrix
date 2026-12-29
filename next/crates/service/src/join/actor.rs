@@ -162,10 +162,9 @@ impl TurnHost for Host {
             .is_some_and(|e| e.payload["tag"] == "exit")
         {
             let mut current: Value = serde_json::from_str(&state)?;
-            if !self
-                .service
-                .only_person(&self.service.registration(&self.session)?)
-            {
+            let reg = self.service.registration(&self.session)?;
+            // Keep the attempt bound so retirement can prove NotWritten.
+            if !self.service.only_person(&reg) && !self.service.paid_api(&reg) {
                 self.unsent = db.read_with(|tx| again::unsent(tx, &self.session, &mut current))?;
             }
             if self.unsent.is_some() {
@@ -292,6 +291,11 @@ impl Host {
             ensure!(
                 i.notice.is_none() && p.effects.first().is_some_and(|e| e.kind == "write_prompt"),
                 "not accepted: paid API prompts cannot queue. Send when the worker is ready."
+            );
+            let ready = self.service.paid_ready.lock().unwrap().clone();
+            ensure!(
+                ready.is_some_and(|check| check(&self.session)),
+                "not accepted: Machine or worker unavailable. Paid prompt not sent. Send when ready."
             );
         }
         if let Some(edit) = self.intake.as_ref().and_then(|i| i.edit.as_ref()) {

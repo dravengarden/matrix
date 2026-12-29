@@ -115,14 +115,14 @@ fn started(seq: u64, id: &str) -> String {
 #[tokio::test]
 #[ignore = "uses staged Wasm and the pinned runtime via test-join.sh"]
 async fn story() -> Result<()> {
-    provider_story("fixture", service::join::ProviderKind::Codex, false).await
+    provider_story("fixture", service::join::ProviderKind::Codex, false, None).await
 }
 
 /// The disk fills up while the turn runs. All that belongs to it goes on.
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn sf_story_on_a_full_disk() -> Result<()> {
-    provider_story("fixture", service::join::ProviderKind::Codex, true).await
+    provider_story("fixture", service::join::ProviderKind::Codex, true, None).await
 }
 
 #[tokio::test]
@@ -135,7 +135,29 @@ async fn person_provider_first_prompt() -> Result<()> {
         ("codex-deepseek", ProviderKind::DeepSeek),
         ("deepseek-harness", ProviderKind::DeepSeek),
     ] {
-        provider_story(provider, kind, false).await?;
+        provider_story(provider, kind, false, None).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn paid_missing_machine() -> Result<()> {
+    paid_disconnect(false).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn paid_lost_worker() -> Result<()> {
+    paid_disconnect(true).await
+}
+async fn paid_disconnect(exit: bool) -> Result<()> {
+    use service::join::ProviderKind::*;
+    for (name, kind) in [
+        ("codex-deepseek", DeepSeek),
+        ("deepseek-harness", DeepSeek),
+        ("matrix-pi-openai", PiOpenAi),
+    ] {
+        provider_story(name, kind, false, Some(exit)).await?;
     }
     Ok(())
 }
@@ -144,6 +166,7 @@ async fn provider_story(
     provider: &str,
     kind: service::join::ProviderKind,
     fills: bool,
+    paid_exit: Option<bool>,
 ) -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = std::env::var_os("JOIN_TEST_ROOT")
@@ -261,6 +284,41 @@ async fn provider_story(
         );
     } else {
         assert_eq!(page["items"][1]["state"]["reason"]["tag"], "queued");
+    }
+    if let Some(exit) = paid_exit {
+        feed(event(
+            2,
+            json!({"event":"turn_ended","turn_id":prompt.attempt_id,"stop_reason":"end_turn"}),
+        ));
+        service.recover(7).await?;
+        if !exit {
+            link.disconnect(c).unwrap();
+            assert_eq!(post(&service, second).await?.0, 409);
+            assert_eq!(
+                history(&service).await?["items"].as_array().unwrap().len(),
+                1
+            );
+            return Ok(());
+        }
+        call(&service, second.clone()).await?;
+        feed(event(
+            3,
+            json!({"event":"status","state":"exited","detail":null}),
+        ));
+        service.recover(10).await?;
+        let h = history(&service).await?;
+        assert_eq!(h["items"][1]["state"]["tag"], "kept", "{h}");
+        assert_eq!(h["items"][1]["text"], "queued");
+        assert!(service.reserve("n-a")?.is_none());
+        call(&service, second).await?;
+        call(
+            &service,
+            json!({"tag":"resume","session":"n-a","operation":"resume"}),
+        )
+        .await?;
+        assert!(service.reserve("n-a")?.unwrap().request().action == machine_link::Action::Start);
+        assert_eq!(peer.commands().len(), 2);
+        return Ok(());
     }
     feed(event(
         2,

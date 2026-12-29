@@ -88,6 +88,9 @@ pub enum InventoryCheck {
 pub type CheckGone =
     Arc<dyn Fn(&str, &str, bool, &mut dyn FnMut(bool) -> bool) -> InventoryCheck + Send + Sync>;
 
+/// Intake check only. Dispatch still validates the worker under the line lock.
+pub type CheckReady = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// Native adapter over the one attempts table and the transcript. Each
 /// mutation must compare the supplied binding and position in its transaction.
 /// A recorded outcome and its actor inbox entry always commit together.
@@ -118,6 +121,7 @@ pub trait Ledger: Send {
     type Accounts: Store;
     type Time: Clock;
     fn plugin_vendor(&self, session: &str) -> Result<Option<Vendor>, Error>;
+    fn register_ready(&self, _check: CheckReady) {}
     fn register_check(&self, _check: CheckGone) {}
     fn late(&self, _session: &str, _epoch: &str, _text: &str) -> Result<bool, Error> {
         Ok(false)

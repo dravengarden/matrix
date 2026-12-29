@@ -175,6 +175,7 @@ pub struct Joined {
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     recovered: Option<Arc<tokio::sync::Notify>>,
     pub(crate) floor: Arc<std::sync::OnceLock<machine_link::FloorCheck>>,
+    paid_ready: Arc<std::sync::Mutex<Option<machine_link::CheckReady>>>,
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
     pub(crate) notices: tokio::sync::broadcast::Sender<String>,
     dispatch: Arc<tokio::sync::Notify>,
@@ -296,6 +297,7 @@ impl Joined {
                     .unwrap_or(u64::MAX)
             }),
             floor: Default::default(),
+            paid_ready: Default::default(),
             absence: Default::default(),
             notices: tokio::sync::broadcast::channel(256).0,
             dispatch: Arc::default(),
