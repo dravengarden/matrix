@@ -182,8 +182,31 @@ async fn automation_launch_has_no_memory_or_extensions() -> Result<()> {
         start["session"]["extensions"].is_null(),
         "inherited personal memory"
     );
-    let page = api(&host, &json!({"tag":"history","session":s})).await?;
+    let prompt = workers::ready(&mut ws, start, "automation").await?;
+    assert_eq!(prompt["content"][0]["text"], "report");
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn no_extension_discovery_for_a_run() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, s, id) = due(root.path(), false, false).await?;
+    projects::reply(&mut ws, id, &format!("/worktrees/{s}"), true).await?;
+    workers::next(&mut ws, "ensure_session").await?;
+    let page = api_reading(&host, &json!({"tag":"history","session":s}), "extensions").await?;
     assert!(page["summary"]["extensions"].is_null());
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    assert_eq!(
+        host.request(
+            "/v1/extensions",
+            Some(&json!({"session":s}).to_string()),
+            &headers
+        )
+        .await?
+        .0,
+        409
+    );
     host.stop().await
 }
 
