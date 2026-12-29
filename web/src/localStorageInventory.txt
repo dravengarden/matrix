@@ -72,6 +72,10 @@ device-cache web/index.html | removeItem KEY = "cowboy:desktop-module-recovery"
 device-cache web/index.html | removeItem KEY = "cowboy:update-attempt"
 device-cache web/index.html | setItem KEY = "cowboy:desktop-module-recovery"
 device-cache web/index.html | setItem KEY = "cowboy:update-attempt"
+device-cache web/promptRecovery.ts | getItem "matrix:composer-draft:" + session
+device-cache web/promptRecovery.ts | key "cowboy:product-sign-out"
+device-cache web/promptRecovery.ts | key "matrix:composer-draft:"
+device-cache web/promptRecovery.ts | localStorage
 device-cache web/src/AppErrorBoundary.tsx | access globalThis.localStorage
 device-cache web/src/AppErrorBoundary.tsx | localStorage
 device-cache web/src/SessionFolderUi.tsx | key "cowboy:session-folder-created"
