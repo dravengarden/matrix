@@ -49,6 +49,15 @@ impl Joined {
         Ok(())
     }
 
+    // Independent of the temporary cutover locks. A missing worker is
+    // never proof that Claude has stopped using the login.
+    fn allows_forced_end(&self, reg: &Registration) -> bool {
+        matches!(
+            self.provider_kinds.get(&reg.digest),
+            Some(ProviderKind::Codex | ProviderKind::Antigravity | ProviderKind::PiOpenAi)
+        )
+    }
+
     pub(super) fn missing(&self, workers: &[machine_wire::WorkerSnapshot]) -> Result<()> {
         self.db
             .write_with(|tx| {
@@ -128,7 +137,11 @@ impl Joined {
                 ).optional()?;
                 if let Some(id)=end {
                     let reason=if acknowledged(tx,&self.scope,s,&id,&v)? {
+                        if Self::registration_in(tx,s)?.is_some_and(|reg|self.allows_forced_end(&reg)) {
                         "Worker is not reachable. After 60 seconds and a fresh Machine inventory, choose End anyway only if you accept that the worker may still be running. Unknown prompts stay unknown."
+                        } else {
+                            "Worker is not reachable. Waiting for confirmed exit. Check the worker with the operator."
+                        }
                     } else {
                         "Worker is not reachable. Waiting for the Machine to acknowledge End."
                     };
@@ -194,6 +207,10 @@ impl Joined {
             return Ok(response);
         }
         ensure!(!self.db.needs_review(), "review required");
+        ensure!(
+            self.allows_forced_end(&reg),
+            "not accepted: End anyway is unavailable for Claude"
+        );
         let check = self
             .absence
             .lock()

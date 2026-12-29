@@ -220,6 +220,31 @@ async fn dp_lost_frame() -> Result<()> {
     lost_frame(true, false).await
 }
 
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn claude_safety_tests_no_end_anyway_even_after_cutover() -> Result<()> {
+    let (_root, s, _) = setup().await?;
+    let digest = catalog().await?.pin("fixture")?.digest().to_owned();
+    let claude = s.with_provider_kinds([(digest, service::join::ProviderKind::Claude)]);
+    // The policy must reject before requesting inventory, independently of
+    // the two temporary admission gates and the Machine's availability.
+    let reply = ask(
+        &claude,
+        json!({"tag":"end_anyway","session":"n-a","operation":"force","end_id":"end:n-a:1"}),
+    )
+    .await;
+    assert!(
+        reply.contains("End anyway is unavailable for Claude"),
+        "{reply}"
+    );
+    assert!(
+        ask(&claude, lookup("force"))
+            .await
+            .contains("never accepted")
+    );
+    Ok(())
+}
+
 // The standard fixture admits the first copy under its fake provider, then
 // classifies its exact digest as Claude behind the cutover gate. Also run
 // with a Claude-classified fixture from creation in a disposable gate build.
