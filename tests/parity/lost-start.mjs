@@ -26,6 +26,7 @@ for (const engine of [chromium, webkit]) {
         isMobile: phone, hasTouch: phone, reducedMotion: "reduce", serviceWorkers: "block",
       });
       const page = await context.newPage();
+      await page.clock.setFixedTime(new Date("2026-12-03T06:03:00Z"));
       page.setDefaultTimeout(10000);
       const commands = [];
       const provider = phone ? "antigravity" : "codex";
