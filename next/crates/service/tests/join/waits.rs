@@ -409,9 +409,30 @@ async fn lost_start_end_queued_offline() -> Result<()> {
     w["generation"] = start["session"]["generation"].clone();
     let mut ws = workers::inventory(&host, &key, &enc, w).await?;
     event(&mut ws,1,json!({"event":"status","state":"running"})).await?;
-    if timeout(Duration::from_secs(1),workers::next(&mut ws,"hibernate_session")).await.is_err(){
-        eprintln!("{}",history(&host,"n-a").await?);
-        api(&host,&json!({"tag":"end_worker","operation":"again","session":"n-a","attempt_id":id})).await?;
-    }
+    let end = timeout(Duration::from_secs(4),workers::next(&mut ws,"hibernate_session")).await??;
+    assert_eq!(end["command_id"],"end:n-a:1");
+    assert_eq!(end["expected_worker_epoch"],"w");
+    let mut ended = snapshot(&start);
+    ended["generation"] = start["session"]["generation"].clone();
+    ended["state"] = json!("exited");
+    ended["exit_detail"] = json!("hibernated");
+    send(&mut ws, json!({"type":"snapshot","worker":ended})).await?;
+    timeout(Duration::from_secs(4), async {
+        loop {
+            let page = history(&host,"n-a").await?;
+            if page["summary"]["worker"]["state"]=="ended" || page["summary"]["again"]=="offered" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok::<_,anyhow::Error>(())
+    }).await??;
+    let resume = json!({"tag":"resume","operation":"resume","session":"n-a"});
+    api(&host,&resume).await?;
+    let next = workers::next(&mut ws,"ensure_session").await?;
+    let sent = workers::ready(&mut ws,&next,"w2").await?;
+    assert_eq!(sent["content"][0]["text"],"hello");
+    api(&host,&resume).await?;
+    assert!(timeout(Duration::from_secs(1),workers::next(&mut ws,"prompt")).await.is_err());
     host.stop().await
 }

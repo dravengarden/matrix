@@ -91,7 +91,8 @@ export function launchAction(row: Summary): "End" | "End again" | "End anyway" |
     return "Resume";
   if (row.again || !key || !row.worker) return;
   const effect = "end:" + row.session + ":";
-  if (key.startsWith(RETURNED + effect) && row.worker.state === "available") return "End again";
+  if (key.startsWith(RETURNED + effect) &&
+      (row.worker.state === "available" || row.worker.state === "unknown")) return "End again";
   if (row.start.tag !== "unknown" || row.worker.state !== "unknown" ||
       row.worker.attempt_id !== row.start.attempt_id) return;
   if (key === row.start.attempt_id) return "End";
