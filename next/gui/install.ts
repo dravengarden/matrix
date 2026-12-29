@@ -476,7 +476,12 @@ function recallCreation(): void {
 async function create(req: Request, text?: string): Promise<Response> {
   const scope = saved();
   const operation = req.headers.get("idempotency-key") ?? "";
-  const fresh = !req.headers.has("matrix-receipt-only") && (scope.load(OPEN) ?? "") === "";
+  const open = scope.load(OPEN) ?? "";
+  const submit = !req.headers.has("matrix-receipt-only");
+  // A form already open in a second tab may predate recallCreation().
+  if (!migrating && submit && open && open !== operation)
+    return refuse("Another creation is unconfirmed. Reload to check it before starting another.");
+  const fresh = submit && open === "";
   if (!migrating && operation !== "" && fresh) {
     try {
       scope.save(OPEN, operation);

@@ -41,6 +41,7 @@ const checks: Json[] = [];
 let requests: string[] = [];
 let held = 0;
 // Release the list only after the attempted press, even on a slow browser.
+let createArrival: PromiseWithResolvers<void> | undefined;
 let createAnswer: PromiseWithResolvers<void> | undefined;
 let listGate: PromiseWithResolvers<void> | undefined;
 let projectsGate: PromiseWithResolvers<void> | undefined;
@@ -633,6 +634,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity)));
   if (path === "/v1/trash") {
     commands.push(asked);
+    if (createArrival && asked["tag"] === "create") await createArrival.promise;
+    if (createArrival && asked["tag"] === "lookup" && !sessions.has(String(asked["session"])))
+      return json({tag:"error",field:"operation",rule:"never accepted",value:""},409);
     if (!offers.has("delete_permanently") && !offers.has("empty_trash")) return json({}, 404);
     const gone: string[] = [];
     const stays: Json[] = [];
@@ -808,6 +812,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       return void reply.destroy();
     }
     commands.push(asked);
+    if (createArrival && asked["tag"] === "create") await createArrival.promise;
+    if (createArrival && asked["tag"] === "lookup" && !sessions.has(String(asked["session"])))
+      return json({tag:"error",field:"operation",rule:"never accepted",value:""},409);
     if (forkCut && asked["tag"] === "prompt") {
       if (forkCut === "after") await command(asked);
       if (forkCut === "unknown") return json({tag:"error",field:"operation",
@@ -1219,6 +1226,53 @@ async function commandOutcome(
   for (const r of reads) assert.equal(r["operation"],writes[0]?.["operation"]);
   assert.equal(sessions.get("n-second")?.length,fault === "after" ? 1 : 0);
   if (results) await page.screenshot({path: join(results, fault + (phone ? "-phone" : "-desktop") + ".png")});
+}
+
+async function lateCreate(context: BrowserContext, url: string, phone: boolean, reload: boolean) {
+  const first = await opened(context, url, phone, ["rename"]);
+  const form = await creation(first, phone);
+  const title = "Slow creation";
+  await form.getByRole("textbox", { name: "Title", exact: true }).fill(title);
+  const creates = () => commands.filter(row => row["tag"] === "create");
+  createArrival = Promise.withResolvers<void>();
+  createAnswer = Promise.withResolvers<void>();
+  try {
+    await form.getByRole("button", { name: START }).click();
+    if (reload) await first.reload();
+    await until("in flight", () => creates().length === 1);
+    const page = reload ? first : await context.newPage();
+    if (!reload) await page.goto(url);
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await page.getByRole("button", { name: /new session|create/i }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Create" });
+    await dialog.getByRole("button", { name: "Check creation" }).click();
+    const request = creates()[0];
+    assert(request);
+    const { session, operation } = request;
+    const reads = () => commands.filter(row => row["tag"] === "lookup" && row["operation"] === operation);
+    await until("lookup ahead of Create", () => reads().length === 1);
+    const firstRead = performance.now();
+    if (!reload) {
+      await until("still checking after ten seconds", () => reads().length === 2);
+      assert(performance.now() - firstRead >= 9500);
+    }
+    await pause(800);
+    assert(!sessions.has(String(session)));
+    assert(!(await dialog.innerText()).includes("No creation was found"), "premature final refusal");
+    createArrival.resolve();
+    await dialog.getByText("Creation completed. Open " + String(session) + " in Sessions.", { exact: true }).waitFor({ timeout: 25000 });
+    assert.equal(titles.get(String(session)), title);
+    assert(performance.now() - firstRead >= (reload ? 9500 : 19500));
+    assert.equal(reads().length, reload ? 2 : 3);
+    assert(reads().every(row => row["session"] === session));
+    assert.equal(creates().length, 1);
+  } finally {
+    createArrival.resolve();
+    createArrival = undefined;
+    createAnswer.resolve();
+    createAnswer = undefined;
+  }
 }
 
 async function reloadCreate(context: BrowserContext, url: string, phone: boolean, immediate: boolean) {
@@ -1930,6 +1984,31 @@ const cases: Readonly<
     const ids = created[0]?.["sources"];
     assert(Array.isArray(ids) && ids.length === 1 && sessions.has(ids[0]));
   },
+  async createAlreadyOpen(context, url, phone) {
+    const first = await opened(context, url, phone, ["rename"]);
+    const form = await creation(first, phone);
+    const second = await context.newPage();
+    await second.goto(url);
+    await second.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    const other = await creation(second, phone);
+    createArrival = Promise.withResolvers<void>();
+    try {
+      await form.getByRole("button", { name: START }).click();
+      const creates = () => commands.filter(row => row["tag"] === "create");
+      await until("first on wire", () => creates().length === 1);
+      await other.getByRole("button", { name: START }).click();
+      await until("second submission or refusal", async () =>
+        creates().length > 1 || await other.getByText(/Another creation is unconfirmed/).isVisible());
+      assert.equal(creates().length, 1);
+      createArrival.resolve();
+      await until("created once", () => sessions.has(String(creates()[0]?.["session"])));
+    } finally {
+      createArrival.resolve();
+      createArrival = undefined;
+    }
+  },
+  createLateReload: (context, url, phone) => lateCreate(context, url, phone, true),
+  createLateTab: (context, url, phone) => lateCreate(context, url, phone, false),
   createImmediate: (context, url, phone) => reloadCreate(context, url, phone, true),
   createReload: (context, url, phone) => reloadCreate(context, url, phone, false),
   async create(context, url, phone) {

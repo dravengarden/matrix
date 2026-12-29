@@ -70,6 +70,7 @@ test("a lost creation answer is only looked up even after the policy changes", a
       },
     });
   expect((await make().handle(post(payload))).ok).toBe(false);
+  const inFlight = store.get("create:operation");
   policy = "old";
   const found = await make().handle(post("", true));
   expect(found.status).toBe(200);
@@ -77,6 +78,16 @@ test("a lost creation answer is only looked up even after the policy changes", a
   expect((await make().handle(post(payload))).status).toBe(200);
   expect((await make().handle(post(payload.replace("first", "changed")))).ok).toBe(false);
   expect(sent).toEqual(["create", "lookup"]);
+  // Upgrading a tab with a negative lookup cached by an older adapter
+  // must still recover the real receipt without posting again.
+  const saved: unknown = JSON.parse(inFlight ?? "null");
+  if (!record(saved)) throw new Error("missing creation");
+  store.set("create:operation", JSON.stringify({
+    ...saved,
+    refusal: "No creation was found for this request. Check Sessions before creating another.",
+  }));
+  expect(await (await make().handle(post("", true))).json()).toEqual({ session_id: saved["session"] });
+  expect(sent).toEqual(["create", "lookup", "lookup"]);
 });
 
 test("a refused placement and unavailable durable storage cannot send Create", async () => {
@@ -207,12 +218,13 @@ test("expiry before the chooser keeps the first prompt and pinned destination, n
   expect((await run("old").handle(post(payload))).status).toBe(409);
   expect(attempts).toBe(0);
 });
-test("a missing create releases the dialog only on a definitive lookup, never by resending", async () => {
+test("a missing create stays pending until explicit release, never resending", async () => {
   const store = new Map<string, string>();
   const sent: unknown[] = [];
   let choices = 0;
   const c = new Creation({
-    stopChecking: async () => ++choices === 2,
+    settleMs: 1,
+    stopChecking: async () => [2, 4].includes(++choices),
     read: (k) => store.get(k) ?? null,
     write: (k, v) => {
       store.set(k, v);
@@ -254,9 +266,14 @@ test("a missing create releases the dialog only on a definitive lookup, never by
   expect((await c.handle(post("", true))).headers.get("matrix-creation-final")).toBe("1");
   expect(choices).toBe(2);
   expect(store.get("create:operation")).not.toContain("refusal");
+  expect((await c.handle(post("", true))).status).toBe(503);
+  expect(choices).toBe(3);
+  expect(sent).toEqual(["create", ...Array(6).fill("lookup")]);
   expect((await c.handle(post("", true))).headers.get("matrix-creation-final")).toBe("1");
-  expect((await c.handle(post(payload))).ok).toBe(false);
-  expect(sent).toEqual(["create", "lookup", "lookup", "lookup", "lookup"]);
+  expect((await c.handle(post(payload))).status).toBe(503);
+  expect(choices).toBe(5);
+  expect(sent).toEqual(["create", ...Array(12).fill("lookup")]);
+  expect(store.get("create:operation")).not.toContain("refusal");
   expect(JSON.stringify([...store.values()])).toContain("first");
 });
 test("only an explicit service offer admits first model and effort preferences", async () => {
@@ -438,6 +455,7 @@ test("the same form submitted together or after reload can only create once", as
   const writer = new Creation({
     alone: true,
     title: "Typed",
+    settleMs: 1,
     read: (key) => store.get(key) ?? null,
     write: (key, value) => { store.set(key, value); },
     side: () => "new",
@@ -458,7 +476,7 @@ test("the same form submitted together or after reload can only create once", as
   await writer.handle(post("", true));
   expect(sent.map((s) => JSON.parse(s))).toMatchObject([
     { tag: "create", session: "n-operation", operation: "operation", first: "first", title: "Typed" },
-    { tag: "lookup", session: "n-operation", operation: "operation" },
+    ...Array(3).fill({ tag: "lookup", session: "n-operation", operation: "operation" }),
   ]);
 });
 
