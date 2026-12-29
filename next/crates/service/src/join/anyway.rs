@@ -54,11 +54,10 @@ impl Joined {
                         ProviderKind::PiOpenAi
                         | ProviderKind::Codex
                         | ProviderKind::Antigravity
-                        | ProviderKind::Claude,
+                        | ProviderKind::Claude
+                        | ProviderKind::DeepSeek
+                        | ProviderKind::Grok,
                     ) => true,
-                    Some(ProviderKind::DeepSeek | ProviderKind::Grok) => {
-                        !v.unreachable && v.binding.worker.is_some()
-                    }
                     _ => false,
                 },
             "not accepted: provider not admitted"
@@ -71,7 +70,13 @@ impl Joined {
     fn allows_forced_end(&self, reg: &Registration) -> bool {
         matches!(
             self.provider_kinds.get(&reg.digest),
-            Some(ProviderKind::Codex | ProviderKind::Antigravity | ProviderKind::PiOpenAi)
+            Some(
+                ProviderKind::Codex
+                    | ProviderKind::Antigravity
+                    | ProviderKind::PiOpenAi
+                    | ProviderKind::DeepSeek
+                    | ProviderKind::Grok
+            )
         )
     }
 
