@@ -48,7 +48,8 @@ def surplus(copies):
     """Newest first: a dozen recent copies, before them the last one of each hour.
 
     Restarts and updates ask for many copies in one hour. They must not push out
-    the days before. A large ledger keeps fewer copies, but never under three."""
+    the days before. A large ledger keeps fewer copies, but never under three.
+    What is over goes only after this very copy is in remote storage."""
     kept, size, hours, rest = 0, 0, set(), []
     for copy in copies:
         hour = copy[0] // 3_600_000
@@ -184,7 +185,23 @@ def utc_day(stamp):
     return time.strftime("%Y-%m-%d", time.gmtime(stamp // 1000))
 
 
-def upload(stamp, path, info, *, newest):
+def proof(path):
+    return Path(os.environ["STATE_DIRECTORY"]) / ("remote-" + path.name)
+
+
+def proven(path, info):
+    """This file passed its own read-back. Another one with its name did not."""
+    try:
+        return proof(path).read_text() == identity(info)
+    except FileNotFoundError:
+        return False
+
+
+def identity(info):
+    return f"{info.st_ino} {info.st_size} {info.st_mtime_ns}"
+
+
+def upload(stamp, path, info, *, newest, extra=False):
     recipients, bucket, prefix, daily, region, auth = settings()
     cache = os.environ["CACHE_DIRECTORY"]
     # Leave headroom for the ledger even when staging on the same filesystem.
@@ -211,9 +228,13 @@ def upload(stamp, path, info, *, newest):
         name = f"{prefix}ledger-without-witness-{stamp}-{digest}.sqlite.age"
         day = utc_day(stamp)
         daily_name = f"{daily}ledger-without-witness-{day}.sqlite.age"
-        if stamp == newest:
+        if stamp == newest or extra:
             transfer(cipher, f"{bucket}/{name}", region, auth, digest, newest)
             print("Verified", name)
+            proof(path).write_text(identity(info))
+        if extra:
+            return
+        if stamp == newest:
             # Remember only the source filename. A failed daily transfer must
             # survive a restart even when the next backup is on a new UTC day.
             marker = Path(os.environ["STATE_DIRECTORY"]) / path.name
@@ -250,15 +271,33 @@ def main():
     if not unchanged(info, latest.lstat()):
         raise RuntimeError("backup changed during upload")
     cutoff = min(stamp * 1_000_000, time.time_ns() - 7200 * 1_000_000_000)
-    obsolete = [(p, s) for t, p, s in surplus(copies) if t < stamp]
-    obsolete.extend((p, s) for p, s in partial if s.st_mtime_ns < cutoff)
-    for path, old in obsolete:
+    kept = 0
+    for old, path, info in reversed(surplus(copies)):
+        if old >= stamp:
+            continue
         try:
-            current = path.lstat()
-            if unchanged(old, current):
-                path.unlink()
-        except FileNotFoundError:
-            pass
+            if not proven(path, info):
+                upload(old, path, info, newest=stamp, extra=True)
+        except (RuntimeError, OSError, sqlite3.Error) as error:
+            reason = error if isinstance(error, RuntimeError) else type(error).__name__
+            print("Kept", path.name, "-", reason)
+            kept += 1
+            continue
+        remove(path, info)
+        proof(path).unlink(missing_ok=True)
+    if kept:
+        raise RuntimeError(f"{kept} surplus local copies are not in remote storage and were kept")
+    for path, info in partial:
+        if info.st_mtime_ns < cutoff:
+            remove(path, info)
+
+
+def remove(path, old):
+    try:
+        if unchanged(old, path.lstat()):
+            path.unlink()
+    except FileNotFoundError:
+        pass
 
 
 if __name__ == "__main__":

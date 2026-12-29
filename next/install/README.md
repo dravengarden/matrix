@@ -16,7 +16,7 @@ the page, session Pack, replay data and Codex manifest, and contains no
 operator secrets. Test it with `import ./next/install/guest.nix { inherit pkgs installation; }`.
 Here `installation` is the assembled output. The guest uses synthetic data.
 
-The service, its copies and uploads and the edge share `matrixnext.slice`. The
+The service, the upload and the edge share `matrixnext.slice`. The
 service has a 1 GiB hard memory limit and restarts automatically after a cgroup
 OOM kill. Leave MemoryHigh at infinity. Remove any old
 throttling override and check the effective limits and restart count with
@@ -27,9 +27,17 @@ The program refuses work before a limit of the host ends it.
 
 | Reached | Answer | Goes on |
 | --- | --- | --- |
-| 448 connections | 503 with `Retry-After`, 512 are the end | Machines, `/healthz` |
-| under 1 GiB free, or 2 GiB of ledger | prompts, new sessions, copies and steers: "not accepted: storage is almost full"; uploads: 507; local copies: skipped, one journal line | running turns, stop, approvals, reading, receipts of earlier submissions |
+| 416 connections with a request | 503 with `Retry-After` for callers that are not signed in | signed-in callers up to 480, Machines and `/healthz` up to 512 |
+| 1,024 newer connections while one has not sent a request | that silent one is closed | every connection that sends its request |
+| under 1 GiB free, or 2 GiB of ledger | prompts, new sessions, copies and steers: "not accepted: storage is almost full"; new uploads and saved drafts: 507 with the same reason; local copies: skipped, one journal line | running turns, stop, approvals, reading, receipts of everything that arrived before |
 | under 64 MiB free, no descriptor left | every change fails before the witness changes | reading, and all of it again without a restart once there is room |
+
+The refusal comes after the receipt check, so it is final for its operation. While
+another copy of the same operation is under way the answer is "still in progress".
+
+The service itself writes the local copy, page by page beside its own work: 1 MiB,
+then a pause, at most 25 MiB a second and about 3 MiB of memory. It therefore counts
+as the service in every limit. `matrix-next-backup.service` only asks for a copy.
 
 `/healthz` then also holds `"storage_low": true` and still answers 200, because a
 restart does not help. The limits are constants, so no setting closes a way back.
@@ -231,8 +239,11 @@ To recover after a clock error, follow these steps in order.
 
 Both copies must pass full read-back verification before local cleanup. Keep the
 newest dozen completed copies and before them the last one of each hour, at most
-48 and at most 2 GiB, but never fewer than three. Remove older copies only after a newer copy is
-verified. The same rule applies to abandoned temporary files, which must
+48 and at most 2 GiB, but never fewer than three. An older copy goes only after
+that very file passed its own read-back. One that is surplus and was never sent is
+sent first. If that fails, for example for lack of staging space, it stays, the
+journal names it and the unit fails. `/var/lib/matrix-next-upload/remote-*` holds
+the proofs. A similar rule applies to abandoned temporary files, which must
 also be over two hours old. A failed transfer
 or verification leaves them in place and fails the unit. Check the journal,
 free space elsewhere if necessary, then start the upload unit again.

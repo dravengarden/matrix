@@ -23,6 +23,7 @@ metadata = {}
 requests = []
 selected = "hourly/archive/ledger-without-witness-20-" + "a" * 64 + ".sqlite.age"
 mode = "offline"
+newest_name = "none"
 access = secrets.token_hex(12)
 
 
@@ -56,6 +57,8 @@ class Bucket(BaseHTTPRequestHandler):
         if self.path.startswith("/fixture/daily/"):
             if mode == "daily-down":
                 return self.reply(503)
+        elif mode == "surplus-down" and newest_name not in self.path:
+            return self.reply(503)
         metadata[self.path] = self.headers["x-amz-meta-sha256"]
         assert metadata[self.path] == hashlib.sha256(body).hexdigest()
         objects[self.path] = body[:len(body) // 2] if mode == "half" else body
@@ -140,7 +143,7 @@ def setup():
 
 
 def exercise():
-    global mode
+    global mode, newest_name
     identities = setup()
     config = private / "upload.json"
     valid = json.loads(config.read_text())
@@ -166,6 +169,7 @@ def exercise():
     actual = sorted(backups.glob("ledger-without-witness-*.sqlite"))
     newest = actual[-1]
     stamp = int(newest.name.split("-")[3])
+    newest_name = f"-{stamp}-"
     original = newest.read_bytes()
     # Use a different SQLite image for earlier copies to prove newest selection.
     old = scratch / "old"
@@ -236,9 +240,20 @@ def exercise():
     first = objects[daily]
     name = next(path for verb, path in reversed(requests) if verb == "put" and path != daily)
     assert first == objects[name]
+    # Two copies are over and neither ever reached the store.
+    everything = set(backups.iterdir())
+    mode = "surplus-down"
+    failed()
+    assert "2 surplus local copies are not in remote storage" in run("journalctl", "-u", unit, "-n", "12")
     mode = "ok"
     run("systemctl", "start", unit)
-    assert requests[-1] == ("get", daily) and objects[daily] == first
+    for gone in everything - set(backups.iterdir()) - {stale}:
+        verified = f"/fixture/hourly/ledger-without-witness-{gone.name.split('-')[3]}-"
+        assert any(p.startswith(verified) for p in objects), gone
+
+    def newest_requests():
+        return [row for row in requests if newest_name in row[1] or row[1] == daily]
+    assert newest_requests()[-1] == ("get", daily) and objects[daily] == first
     assert requests.count(("put", daily)) == 2
     del objects[daily], metadata[daily]
     run("systemctl", "start", unit)
@@ -270,7 +285,7 @@ def exercise():
     print("48 retained, both recipients restored the exact blocked SQLite image", flush=True)
 
     # A failure before UTC midnight leaves the source pending on the next day.
-    assert not list(pending.iterdir())
+    assert not [p for p in pending.iterdir() if not p.name.startswith("remote-")]
     previous = next(p for p in copies if p.name.startswith(f"ledger-without-witness-{stamp - 86400000}-"))
     yesterday = time.strftime("%Y-%m-%d", time.gmtime(stamp // 1000 - 86400))
     marker = pending / previous.name

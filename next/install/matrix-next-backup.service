@@ -3,6 +3,7 @@ Description=Request a local Matrix backup if the hourly copy is overdue
 Requisite=matrix-next.service
 After=matrix-next.service
 
+# The running service writes the copy itself, slowly. This only asks for it.
 [Service]
 Type=oneshot
 Slice=matrixnext.slice
