@@ -1,4 +1,5 @@
 import { catalog } from "./providerMarks.ts";
+import { labelled, Names } from "./names.ts";
 import { guardLoginBrowser } from "../install/login-guard.ts";
 import { phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
@@ -64,7 +65,8 @@ const integrity = document.currentScript?.dataset["integrity"];
 let descriptor: Json | undefined;
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
-const network = globalThis.fetch.bind(globalThis);
+const names = new Names();
+const network = names.wrap(globalThis.fetch.bind(globalThis));
 const Native = globalThis.WebSocket;
 
 // Plain text, like the refusals of the old server. The page shows it as it is.
@@ -272,7 +274,7 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
       const list = read ? agents(choice) : [];
       return list.length === 0
         ? no("No account of this service takes new sessions now.")
-        : Response.json({ agents: list });
+        : Response.json({ agents: labelled(choice, list) });
     }
     case "GET /api/agents/options":
       return Response.json(options(choice, active?.connected()?.told() ?? []));
