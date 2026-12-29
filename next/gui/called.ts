@@ -86,6 +86,17 @@ function shown(row: Called, { id: machine, name }: Placed): Json {
   };
 }
 
+/** What the text of a review does not say by itself: that it is cut, or not all. */
+function unread(result: Json): string {
+  const { text, earlier, truncated } = result;
+  if (typeof text !== "string" || text.trim() === "") return "It ended without an answer.";
+  const there = "in the conversation of the reviewer.";
+  if (truncated === true)
+    return `Its answer is too long to be read as findings. Only its first ${text.length} characters are shown. All of it is ${there}`;
+  const more = typeof earlier === "number" ? ` ${earlier} earlier messages are not shown. They are ${there}` : "";
+  return "Its answer could not be read as findings. It is shown as text." + more;
+}
+
 /** Answers one of the reads. `reply` reads the last answer of the session a call runs in. */
 export async function answerCalls(
   asked: { readonly session: string; readonly call?: string },
@@ -109,7 +120,10 @@ export async function answerCalls(
   if (row.call.selection && row.call.state === "finished") {
     try {
       const result = await selectionResult(service, session, row.call.id, row.call.selection.captured.path);
-      return Response.json({call:{...shown(row, machine(row)),result}});
+      // The person reads as text what cannot mark lines.
+      const error = result["structured"] === undefined
+        ? {error:{code:"review_incomplete",detail:unread(result)}} : {};
+      return Response.json({call:{...shown(row, machine(row)),...error,result}});
     } catch {
       return refuse(503, "Review result unavailable");
     }

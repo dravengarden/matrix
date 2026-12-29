@@ -43,6 +43,15 @@ enum Content {
     Other,
 }
 
+/// How one report moves the answer of a turn along.
+pub(super) enum Said {
+    Text(String, Option<serde_json::Value>),
+    /// A tool, a plan. What the agent says next is another message.
+    Work,
+    /// Notes beside the answer, which may continue after them.
+    Aside,
+}
+
 pub(super) enum Body {
     Started { command_id: String, turn_id: String },
     Ended(String),
@@ -135,6 +144,37 @@ impl Body {
             | Wire::ContextUsage { .. }
             | Wire::ScheduleWakeup { .. }
             | Wire::Unknown { .. } => Self::Observation,
+        })
+    }
+
+    /// The same boundaries between messages as the previous Matrix kept.
+    pub fn said(raw: &str) -> Result<Said> {
+        let MachineFrame::Runtime {
+            frame: Frame::WorkerEvent { event, .. },
+        } = machine_wire::decode_from(machine_wire::FromPeer::Machine, raw)
+            .map_err(|_| anyhow::anyhow!("invalid worker report"))?
+        else {
+            bail!("expected worker event")
+        };
+        if let Self::Text(text, id) = Self::from_wire(&event)? {
+            return Ok(Said::Text(text, id));
+        }
+        let Wire::Update { update, .. } = &event else {
+            return Ok(Said::Aside);
+        };
+        Ok(match update["sessionUpdate"].as_str() {
+            None
+            | Some(
+                "agent_message_chunk"
+                | "user_message_chunk"
+                | "agent_thought_chunk"
+                | "usage_update"
+                | "available_commands_update"
+                | "current_mode_update"
+                | "config_option_update"
+                | "notice",
+            ) => Said::Aside,
+            Some(_) => Said::Work,
         })
     }
 
