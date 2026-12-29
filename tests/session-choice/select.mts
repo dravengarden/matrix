@@ -155,6 +155,7 @@ function summary(id: string): Json {
     ...(offers.has("fork") ? { fork_account: "fixture" } : {}),
     ...(offers.has("automatic_updates") ? {automatic:{enabled:false,revision:0}} : {}),
     ...(offers.has("session_provider_update") ? { update:{current:"1.0.0",version:"2.0.0",source:"old",target:"new",epoch:1,scheduled:false} } : {}),
+    ...(offers.has("quota") ? { login_scope:"fixture", context:{used:29621,size:258400,observed_at_ms:at} } : {}),
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
     provider: offers.has("pi") ? "matrix-pi-openai" : "codex",
@@ -518,13 +519,19 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     if(path.endsWith("/security")) return json({ sessions: [{ current: true, expires_ms: at + 300000 }] });
     if(path.endsWith("/metrics")) return json({ sessions_live:1,sessions_deleted:2,events_rows:20,daemon_rss_bytes:300,db_bytes:1024 });
     const machine = "fixture", label = "fixture";
+    if (offers.has("quota") && path === "/v1/settings/usage/fixture") {
+      reply.writeHead(204).end();
+      return;
+    }
+    const quota = offers.has("quota") ? {read_ms:at,short:{used:20,reset:Math.floor(at/1000)+3600},
+      week:{used:requests.includes("/v1/settings/usage/fixture") ? 11 : 10,reset:Math.floor(at/1000)+86400}} : undefined;
     const totals = { turns: 2, measured: 2, hits_known: 2, input: 200, output: 40, covered_input: 200, cached: 50 };
     const observed = { at, today: totals, day: totals, week: totals, month: totals };
     const settings: Json = {
       providers: [{ label, provider: "codex", primary: true, signed_in: true, generation: 1, holds: ["Usage limit"], pending: false, can_login: false, can_logout: false, uncertain: false }],
       machines: [{ machine, connected: true, since_ms: at, version: "1.2.3", maximum: 4, used: 1 }],
       capacity: [{ machine, label, maximum: 4, holders: ["n-first"] }],
-      usage: [{ label, observed, turn: { read_ms: at, total: 125, input: 105, output: 20 } }, { label: "second", turn: { read_ms: at, total: 91, context_size: 500 } }],
+      usage: [{ label, observed, quota, turn: { read_ms: at, total: 125, input: 105, output: 20 } }, { label: "second", turn: { read_ms: at, total: 91, context_size: 500 } }],
       about: "4.5.6",
     };
     const name = path.slice("/v1/settings/".length);
@@ -592,6 +599,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("liveTurn") ? { send_first: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
+      ...(offers.has("quota") ? { settings_quota:true } : {}),
       ...(offers.has("settings") ? { settings_security:true, settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
       ...(offers.has("rename") ? { rename: true } : {}),
@@ -1794,6 +1802,28 @@ const cases: Readonly<
     await toggle.click();
     await panel.getByText("This service does not renew prompt caches.").waitFor();
     assert.equal(await toggle.isChecked(), false);
+  },
+  async liveQuota(context, url, phone) {
+    const page = await openWorkSession(context, url, ["settings", "quota"]);
+    await page.locator('[title*="30K / 258K"],[aria-label*="30K / 258K"]').first().waitFor({state:"attached",timeout:5000});
+    if (phone) {
+      await page.getByRole("button", {name:"Open sessions",exact:true}).first().tap();
+      await page.getByRole("button", {name:"Settings",exact:true}).last().click();
+      await page.locator("[data-mobile-settings-route=usage]").click();
+    } else {
+      await page.locator("[data-desktop-global-action=settings]").click();
+      await page.locator('[data-settings-section="7"]').click();
+    }
+    const account=page.locator('[data-usage-account="bound-fixture"]').filter({visible:true}).first();
+    await account.locator('[data-usage-meter][aria-valuenow="80"]').first().waitFor();
+    const toggle=account.locator("[data-settings-card-toggle]");
+    if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+    await account.locator('[aria-label="Weekly remaining"][aria-valuenow="90"]').first().waitFor();
+    const reads=()=>requests.filter(p=>p.startsWith("/v1/settings/usage/"));
+    assert.deepEqual(reads(),[]);
+    await page.getByRole("button",{name:"Refresh usage",exact:true}).first().click();
+    await account.locator('[aria-label="Weekly remaining"][aria-valuenow="89"]').first().waitFor();
+    assert.deepEqual(reads(),["/v1/settings/usage/fixture"]);
   },
   async livePages(context, url, phone) {
     const page = await openWorkSession(context, url, ["settings", "manageExtensions", "activity", "unplaced"]);

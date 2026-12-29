@@ -10,6 +10,7 @@ import {
   type T_TurnReading,
 } from "../crates/service/account/contract.generated.ts";
 import { accountActionForPerson } from "./settings.ts";
+import { limits, refreshWindows, emptyUsage } from "./quota.ts";
 import { accounts } from "./accounts.ts";
 import type { Call } from "./service.ts";
 import type { Json } from "./wire.ts";
@@ -19,11 +20,12 @@ export async function snapshot<K extends keyof T_SettingsSnapshot>(
   call: Call,
   signal: AbortSignal,
   observed?: string,
+  windows = false,
 ): Promise<NonNullable<T_SettingsSnapshot[K]>> {
   const response = await call("/v1/settings/" + key, {
     cache: "no-store",
     redirect: "error",
-    ...(observed ? { headers: { "matrix-reads": "observed:" + observed } } : {}),
+    ...(windows ? { headers: { "matrix-reads": "windows" } } : observed ? { headers: { "matrix-reads": "observed:" + observed } } : {}),
     signal,
   });
   if (!response.ok) throw new Error("Unavailable");
@@ -217,6 +219,7 @@ export async function dashboard(
     });
   }
   const placed = accounts(raw);
+  const quota = raw["settings_quota"] === true;
   const machines = [...new Set(placed.map((a) => a.machine))];
   const providers = async () => {
     const rows =
@@ -296,19 +299,21 @@ export async function dashboard(
     (raw["settings_usage"] === true || raw["settings_providers"] === true)
   ) {
     const rows = await providers();
-    const usage = raw["settings_usage"] === true ? await snapshot("usage", call, req.signal) : [];
+    const usage = raw["settings_usage"] === true ? await snapshot("usage", call, req.signal, undefined, quota) : [];
     const labels = new Set([...rows.map((r) => r.label), ...usage.map((r) => r.label)]);
     return answer({
       accounts: [...labels].map((label) => {
         const row = rows.find((r) => r.label === label);
         const provider = row?.provider ?? "codex";
-        const t = provider === "codex" ? usage.find((r) => r.label === label)?.turn : undefined;
+        const report = provider === "codex" ? usage.find((r) => r.label === label) : undefined;
+        const t = report?.turn;
         const machine = placed.find((a) => a.scope === label && a.provider === provider)?.machine;
         return {
           account_id: id(label),
           provider_id: provider,
           machine_id: machine,
           refreshing: false,
+          ...(quota && provider === "codex" ? { available: true, usage: limits(report?.quota) } : {}),
           signed_in: row && !row.uncertain && !row.pending ? row.signed_in : undefined,
           reason: row?.pending
             ? "native_login_pending"
@@ -335,6 +340,8 @@ export async function dashboard(
     if (!data) return new Response("No worker history for this sign-in.", { status: 404 });
     return answer(match[2] === "identity-usage" ? identityUsage(id(label), data) : cacheMetrics(label, data, window));
   }
+  if (quota && req.method === "POST" && (path === "/api/usage" || path.endsWith("/usage")))
+    return refreshWindows(path, placed, dataset["user_id"], req.signal, call);
   if (path === "/api/usage" && req.method === "POST")
     return new Response("This service receives worker reports only. It cannot request fresh provider limits.", { status: 409 });
   if (path === "/api/usage/executors" && req.method === "GET") {
@@ -350,12 +357,7 @@ export async function dashboard(
     });
   }
   if (path === "/api/usage" && req.method === "GET")
-    return answer({
-      providers: [],
-      refreshed_at_ms: 0,
-      next_refresh_at_ms: 0,
-      refresh_interval_ms: 0,
-    });
+    return answer(emptyUsage);
   if (
     req.method === "POST" &&
     path.endsWith("/usage") &&

@@ -454,14 +454,14 @@ export class Matrix {
             context_used: context?.used ?? usage["used"],
             context_size: context?.size ?? usage["size"],
           }),
-      ...(usage === undefined || (read?.usage === undefined && read?.compacted === undefined)
+      ...(usage === undefined || (context?.observed_at_ms === undefined && read?.usage === undefined && read?.compacted === undefined)
         ? {}
         : {
             usage: {
               raw: null,
               observed_at_ms: 0,
               ...usage,
-              ...(read.compacted === undefined ? {} : { compacted_at_ms: read.compacted }),
+              ...(read?.compacted === undefined ? {} : { compacted_at_ms: read.compacted }),
             },
           }),
     };

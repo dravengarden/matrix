@@ -13190,6 +13190,8 @@ impl<'de> serde::Deserialize<'de> for UploadReceipt {
 pub struct UsageContext {
     pub used: Count,
     pub size: Count,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_at_ms: Option<Count>,
 }
 impl<'de> serde::Deserialize<'de> for UsageContext {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -13198,6 +13200,8 @@ impl<'de> serde::Deserialize<'de> for UsageContext {
         struct Wire {
             used: Count,
             size: Count,
+            #[serde(default, deserialize_with = "present")]
+            observed_at_ms: Option<Count>,
         }
         let wire: Wire = object(d)?;
         if !(0..=9007199254740991).contains(&wire.used) {
@@ -13212,9 +13216,18 @@ impl<'de> serde::Deserialize<'de> for UsageContext {
                 wire.size
             )));
         }
+        for value in wire.observed_at_ms.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "UsageContext.observed_at_ms: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             used: wire.used,
             size: wire.size,
+            observed_at_ms: wire.observed_at_ms,
         })
     }
 }

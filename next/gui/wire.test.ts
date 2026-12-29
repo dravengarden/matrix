@@ -591,7 +591,7 @@ test("summary context, attention and start holds are projected with one call for
   const rows = Array.from({ length: 200 }, (_, i) => ({
     ...summary,
     session: "n-" + String(i),
-    context: { used: 1, size: 5 },
+    context: { used: 1, size: 5, observed_at_ms: 16 },
     approvals: 1,
     questions: 2,
     start: { tag: "held", reason: "please check" },
@@ -609,6 +609,7 @@ test("summary context, attention and start holds are projected with one call for
     attention: { approvals: 1, questions: 2 },
     resource_wait: "please check",
     context_used: 1,
+    usage: { used: 1, size: 5, observed_at_ms: 16 },
     context_size: 5,
     created_at_ms: 1,
   });

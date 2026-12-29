@@ -311,3 +311,28 @@ test("account totals distinguish an absent cache counter from a measured zero", 
   });
   expect((await read("/api/usage?wait=false", "POST"))?.status).toBe(409);
 });
+
+test("only manual Codex refresh asks a worker and a missing window stays unknown", async () => {
+  const posts: string[] = [];
+  const choice = { ...raw, settings_quota: true, accounts: [...raw.accounts,
+    ...["claude-code", "antigravity", "matrix-pi-openai", "codex-deepseek"].map(provider =>
+      ({ provider, scope: provider, machine: "work" }))] };
+  const read = (path: string, method = "GET") =>
+    dashboard(new Request("https://example.test" + path, { method }), path, choice, dataset,
+      async (url, init) => {
+        if (init.method === "POST") {
+          posts.push(url);
+          return new Response(null, { status: 409 });
+        }
+        if (url.endsWith("providers")) return Response.json({ providers: [row] });
+        expect(new Headers(init.headers).get("matrix-reads")).toBe("windows");
+        return Response.json({ usage: [{ label: "personal", quota: { read_ms: 12, week: { used: 10 } } }] });
+      });
+  const report = await (await read(api + "/usage"))?.json();
+  expect(report.accounts[0].usage).toEqual({ provider:"openai", status:"available", source:"worker", observed_at_ms:12,
+    rate_limits: { rateLimits: { secondary: { usedPercent:10, windowDurationMins:10080 } } } });
+  for (const a of choice.accounts.slice(1)) await read(api + "/bound-" + a.scope + "/usage","POST");
+  expect(posts).toEqual([]);
+  expect(await (await read("/api/usage","POST"))?.text()).toContain("No compatible Codex worker");
+  expect(posts).toEqual(["/v1/settings/usage/personal"]);
+});

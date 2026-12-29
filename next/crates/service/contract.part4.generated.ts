@@ -200,11 +200,11 @@ export function decodeHoldReasons(raw: unknown): T_HoldReasons | Refusal {
   return values;
 }
 
-export type T_UsageContext = { readonly used: T_Count; readonly size: T_Count };
+export type T_UsageContext = { readonly used: T_Count; readonly size: T_Count; readonly observed_at_ms?: T_Count };
 
 export function decodeUsageContext(raw: unknown): T_UsageContext | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["used", "size"];
+  const keys: readonly string[] = ["used", "size", "observed_at_ms"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "used")) return new Refusal("used", "required");
   const v_used = decodeCount(raw["used"]);
@@ -212,7 +212,9 @@ export function decodeUsageContext(raw: unknown): T_UsageContext | Refusal {
   if (!Object.hasOwn(raw, "size")) return new Refusal("size", "required");
   const v_size = decodeCount(raw["size"]);
   if (v_size instanceof Refusal) return v_size.at("size");
-  return { used: v_used, size: v_size };
+  const v_observed_at_ms = Object.hasOwn(raw, "observed_at_ms") ? decodeCount(raw["observed_at_ms"]) : undefined;
+  if (v_observed_at_ms instanceof Refusal) return v_observed_at_ms.at("observed_at_ms");
+  return { used: v_used, size: v_size, ...(v_observed_at_ms === undefined ? {} : { observed_at_ms: v_observed_at_ms }) };
 }
 
 export type T_IssueState = "waiting" | "held";
