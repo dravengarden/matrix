@@ -325,6 +325,30 @@ impl Joined {
     }
 }
 
+/// One follower can hold at most one history page of completed replies.
+#[derive(Default)]
+pub(super) struct Replies(std::collections::BTreeMap<String, Option<ReplyPage>>);
+
+impl Replies {
+    pub(super) fn get(
+        &mut self,
+        id: &str,
+        read: impl FnOnce() -> Result<Option<ReplyPage>>,
+    ) -> Result<Option<ReplyPage>> {
+        // The caller has just verified the written attempt and service_end.
+        // Its transcript range is immutable. Never remember a failed read.
+        if let Some(reply) = self.0.get(id) {
+            return Ok(reply.clone());
+        }
+        let reply = read()?;
+        if self.0.len() == 32 {
+            self.0.clear();
+        }
+        self.0.insert(id.to_owned(), reply.clone());
+        Ok(reply)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,4 +417,36 @@ mod tests {
         assert_eq!(said(parts(), 0, 6), Some(("héllo!".into(), 0, 1)));
         assert_eq!(said(parts(), 6, 4), Some((String::new(), 0, 1)));
     }
+}
+
+#[test]
+fn follow_work_reads_each_completed_reply_once() -> Result<()> {
+    let mut replies = Replies::default();
+    assert!(
+        replies
+            .get("text", || anyhow::bail!("read failed"))
+            .is_err()
+    );
+    let mut reads = 0;
+    for _ in 0..10 {
+        for id in ["text", "empty"] {
+            let reply = replies.get(id, || {
+                reads += 1;
+                Ok((id == "text").then(|| ReplyPage {
+                    tag: ReplyTag::Reply,
+                    session: "n-a".into(),
+                    reference: "first".into(),
+                    offset: 0,
+                    text: "unchanged".into(),
+                    next: 0,
+                }))
+            })?;
+            assert_eq!(
+                reply.map(|r| r.text),
+                (id == "text").then(|| "unchanged".to_string())
+            );
+        }
+    }
+    assert_eq!(reads, 2);
+    Ok(())
 }

@@ -34,6 +34,7 @@ struct Growing {
     due: bool,
     last: Option<Instant>,
     told: Option<Value>,
+    replies: reply::Replies,
 }
 
 impl Growing {
@@ -45,8 +46,20 @@ impl Growing {
             session: self.session.clone(),
             after: self.finished.map(|position| PageCursor { position }),
         });
-        let outcome = Backend::execute(&self.joined, self.who.clone(), request).await;
-        let mut response = outcome.map_err(|p| anyhow::anyhow!(p.rule))?;
+        let Caller::Person { subject } = &self.who else {
+            anyhow::bail!("person required")
+        };
+        let owner = Principal::Person(subject.clone());
+        let joined = self.joined.clone();
+        let mut replies = std::mem::take(&mut self.replies);
+        let (mut response, replies) = tokio::task::spawn_blocking(move || -> Result<_> {
+            request.validate().map_err(|p| anyhow::anyhow!(p.rule))?;
+            let service = joined.select_account(&request)?;
+            let response = service.read_with_replies(&owner, &request, &mut replies)?;
+            Ok((response, replies))
+        })
+        .await??;
+        self.replies = replies;
         crate::http::readable(&mut response, &self.headers);
         let Response::RecordPage(page) = crate::presentation::bounded(response) else {
             anyhow::bail!("no history")
@@ -148,6 +161,7 @@ impl Joined {
             due: true,
             last: None,
             told: None,
+            replies: reply::Replies::default(),
         };
         // The first line tells what is wrong with the question as a status.
         let Ok(first) = growing.next().await else {

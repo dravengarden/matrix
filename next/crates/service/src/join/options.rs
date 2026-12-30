@@ -380,6 +380,15 @@ pub(super) struct Change {
     behind: bool,
 }
 
+// Without the kind index SQLite can walk every text chunk since the worker
+// reported its options. Start with reports, then fetch each exact frame.
+const REPORTS: &str = "SELECT f.seq,e.frame FROM service_frames f INDEXED BY service_frame_kind CROSS JOIN transcript_events e USING(session,epoch,seq)
+         WHERE f.session=? AND f.epoch=? AND f.kind IN ('config_options','error') AND f.seq>?
+         ORDER BY f.position";
+
+const LATEST: &str = "SELECT f.seq,e.frame FROM service_frames f INDEXED BY service_frame_kind CROSS JOIN transcript_events e USING(session,epoch,seq)
+         WHERE f.session=? AND f.epoch=? AND f.kind='config_options' ORDER BY f.position DESC LIMIT 1";
+
 struct Sent {
     id: i64,
     value: Value,
@@ -414,11 +423,7 @@ fn sent_changes(tx: &Transaction<'_>, s: &str, worker: &str, name: &str) -> Resu
     let Some(first) = sent.first() else {
         return Ok(sent);
     };
-    let mut stmt = tx.prepare_cached(
-        "SELECT f.seq,e.frame FROM service_frames f JOIN transcript_events e USING(session,epoch,seq)
-         WHERE f.session=? AND f.epoch=? AND f.kind IN ('config_options','error') AND f.seq>?
-         ORDER BY f.position",
-    )?;
+    let mut stmt = tx.prepare_cached(REPORTS)?;
     let reg = Joined::registration_in(tx, s)?;
     let name = modes::wire_name(reg.as_ref().map_or("", |r| r.provider.as_str()), name);
     let failure = format!("set {name}: ");
@@ -503,11 +508,11 @@ pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<Change>> 
     let worker = v.binding.worker.as_deref().context("no worker")?;
     let position = transcript::Stream::new(s, worker)?.position(tx)?;
     let caught_up = position.through == position.observed && position.through == v.position;
-    let latest = tx.query_row(
-        "SELECT f.seq,e.frame FROM service_frames f JOIN transcript_events e USING(session,epoch,seq)
-         WHERE f.session=? AND f.epoch=? AND f.kind='config_options' ORDER BY f.position DESC LIMIT 1",
-        (s, worker), |r|Ok((r.get::<_,u64>(0)?,r.get::<_,String>(1)?))
-    ).optional()?;
+    let latest = tx
+        .query_row(LATEST, (s, worker), |r| {
+            Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?))
+        })
+        .optional()?;
     let (seq, frame) = latest.unwrap_or_default();
     let frame: Value = serde_json::from_str(&frame).unwrap_or_default();
     for (name, value) in options {
@@ -556,4 +561,37 @@ pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<Change>> 
         }));
     }
     Ok(None)
+}
+
+#[test]
+fn option_work_skips_unrelated_frames() -> Result<()> {
+    use rusqlite::StatementStatus::VmStep;
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx| {
+        tx.execute_batch(
+            "INSERT INTO transcript_heads VALUES('n-a','w',50000,50000,50000,0);
+             INSERT INTO transcript_events VALUES('n-a','w',1,'first'),('n-a','w',2,'second');
+             INSERT INTO service_frames VALUES('n-a',1,'w',1,0,'config_options'),('n-a',2,'w',2,0,'error');",
+        )?;
+        let work = || -> Result<_> {
+            let mut latest = tx.prepare(LATEST)?;
+            let mut reports = tx.prepare(REPORTS)?;
+            assert_eq!(latest.query_row(("n-a", "w"), |r| r.get::<_, String>(1))?, "first");
+            let frames = reports.query_map(("n-a", "w", 0), |r| r.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(frames, ["first", "second"]);
+            Ok([latest.get_status(VmStep), reports.get_status(VmStep)])
+        };
+        let short = work()?;
+        tx.execute_batch(
+            "WITH RECURSIVE tail(n) AS (VALUES(3) UNION ALL SELECT n+1 FROM tail WHERE n<50000)
+             INSERT INTO service_frames SELECT 'n-a',n,'w',n,0,NULL FROM tail;
+             INSERT INTO transcript_events SELECT session,epoch,seq,'text' FROM service_frames WHERE seq>2;",
+        )?;
+        let long = work()?;
+        assert_eq!(short, long);
+        Ok(())
+    })
 }

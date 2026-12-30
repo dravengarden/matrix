@@ -263,7 +263,13 @@ impl Joined {
             )?)
     }
 
-    fn visible(&self, session: &str, status: Status, state: &Value) -> Result<Visible> {
+    fn visible(
+        &self,
+        session: &str,
+        status: Status,
+        state: &Value,
+        replies: &mut reply::Replies,
+    ) -> Result<Visible> {
         let unavailable = |s: &str| {
             waiting(Wait::Unavailable(Unavailable {
                 tag: UnavailableTag::Unavailable,
@@ -315,7 +321,7 @@ impl Joined {
                     )?)
                 })?;
                 if ended {
-                    match self.answer(session, &id, 0) {
+                    match replies.get(&id, || self.answer(session, &id, 0)) {
                         Ok(Some(reply)) => {
                             return Ok(Visible::Delivered(Delivered {
                                 tag: DeliveredTag::Delivered,
@@ -391,7 +397,13 @@ impl Joined {
         })
     }
 
-    fn page(&self, session: &str, reg: &Registration, after: u64) -> Result<RecordPage> {
+    fn page(
+        &self,
+        session: &str,
+        reg: &Registration,
+        after: u64,
+        replies: &mut reply::Replies,
+    ) -> Result<RecordPage> {
         // A source can be withdrawn between reading the operation list and
         // attaching steer receipts. Never publish halves of different commits.
         let version = || {
@@ -410,7 +422,7 @@ impl Joined {
         };
         let mut before = version()?;
         for _ in 0..3 {
-            let mut page = self.read_page(session, reg, after)?;
+            let mut page = self.read_page(session, reg, after, replies)?;
             let now = version()?;
             if before == now {
                 page.pause_mark = Some(now.0);
@@ -421,7 +433,13 @@ impl Joined {
         bail!(CHANGED)
     }
 
-    fn read_page(&self, session: &str, reg: &Registration, after: u64) -> Result<RecordPage> {
+    fn read_page(
+        &self,
+        session: &str,
+        reg: &Registration,
+        after: u64,
+        replies: &mut reply::Replies,
+    ) -> Result<RecordPage> {
         let mut operations=self.db.read_with(|tx|{
             let mut stmt=tx.prepare("SELECT o.rowid,o.id,d.id IS NOT NULL FROM service_ops o LEFT JOIN service_dropped d USING(session,id) WHERE o.session=? AND o.rowid>? AND o.id NOT GLOB 'command:notice-retry/*'
              AND NOT EXISTS(SELECT 1 FROM agent_calls c WHERE c.caller=o.session AND c.call=substr(o.id,16) AND o.id GLOB 'command:notice:*' AND c.notice IN ('owed','dropped') AND EXISTS(SELECT 1 FROM service_retired WHERE session=o.session AND item=o.id AND reason='notice-deferred'))
@@ -542,7 +560,7 @@ impl Joined {
                     tag: KeptTag::Kept,
                     reason: r.reason.clone(),
                 }),
-                _ => self.visible(session, status, &state)?,
+                _ => self.visible(session, status, &state, replies)?,
             };
             // A pending cancellation still needs a way to deny a question.
             // Keep the hold on the summary. The route checks the selected
@@ -713,7 +731,9 @@ impl Joined {
         let state: Value = serde_json::from_str(&latest.proposal.state)?;
         let current = state["cursor"]["current"].as_str().context("not running")?;
         let status = self.prompt_status(session, &command(current))?;
-        let Visible::Running(turn) = self.visible(session, status, &state)? else {
+        let Visible::Running(turn) =
+            self.visible(session, status, &state, &mut reply::Replies::default())?
+        else {
             bail!("not running")
         };
         match r {
@@ -803,6 +823,15 @@ impl Joined {
     }
 
     pub(super) fn read(&self, owner: &Principal, r: &Request) -> Result<Response> {
+        self.read_with_replies(owner, r, &mut reply::Replies::default())
+    }
+
+    pub(super) fn read_with_replies(
+        &self,
+        owner: &Principal,
+        r: &Request,
+        replies: &mut reply::Replies,
+    ) -> Result<Response> {
         let session = match r {
             Request::ListSessions(q) => {
                 return self.listing(owner, q.after.as_ref().map_or(0, |c| c.position));
@@ -885,7 +914,7 @@ impl Joined {
             _ => 0,
         };
         let (_one, order) = self.notices.state(session);
-        let mut page = self.page(session, &reg, after)?;
+        let mut page = self.page(session, &reg, after, replies)?;
         page.summary.order = Some(order);
         if !owner.signed_in() || !matches!(r, Request::History(_)) {
             page.pause_mark = None;

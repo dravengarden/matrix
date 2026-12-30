@@ -94,6 +94,7 @@ mod reply;
 mod resume;
 mod steer_source;
 pub use dispatch::Reservation;
+pub(crate) use dispatch::chunk;
 mod growing;
 #[cfg(test)]
 mod gui_read;
@@ -183,6 +184,7 @@ pub struct Joined {
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
     pub(crate) notices: order::Notices,
     dispatch: Arc<tokio::sync::Notify>,
+    chunks: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
     full: Arc<dyn Fn() -> bool + Send + Sync>,
     erased: purge::Fresh,
@@ -306,6 +308,7 @@ impl Joined {
             absence: Default::default(),
             notices: order::Notices::new(),
             dispatch: Arc::default(),
+            chunks: Arc::default(),
             recovered: None,
             active: Arc::default(),
             full: Arc::new(|| false),
