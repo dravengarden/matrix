@@ -1435,16 +1435,26 @@ async function type(page: Page, phone: boolean, text: string): Promise<void> {
   if (!phone) await page.keyboard.press("i");
   await page.keyboard.insertText(text);
 }
-/** Everything a person can do to send. A refused attempt must not throw here.
- *  The menu names the plain send after the queue, so its command is asked for. */
+/** Require a real click on both the control and the desktop command. */
 async function send(page: Page, phone: boolean, timeout: number): Promise<void> {
-  const button = page.getByRole("button", { name: phone ? /^send$/i : /Choose delivery mode/ });
+  const button = page.getByRole("button", { name: phone ? /^send$/i : /Choose delivery mode/ }).first();
+  await button.click({ timeout });
+  if (!phone) await page.locator("[role=menuitem][data-delivery-command=next]").click({ timeout });
+}
+
+/** Negative cases deliberately press an unavailable Send. Only a verified
+ * disabled control may time out. Menu errors still fail the case. */
+async function attemptUnavailableSend(page: Page, phone: boolean, timeout: number) {
+  const control = sendControl(page, phone);
+  if (!await control.isDisabled()) return send(page, phone, timeout);
   try {
-    await button.first().click({ timeout });
-    if (!phone) await page.locator("[role=menuitem][data-delivery-command=next]").click({ timeout });
-  } catch {
-    if (!phone) await page.keyboard.press("Escape");
+    await control.click({ timeout });
+  } catch (error) {
+    if (!(error instanceof Error && error.name === "TimeoutError" && await control.isDisabled())) throw error;
+    console.log("Send blocked by disabled control", error.message.split("\n")[0]);
+    return;
   }
+  if (!phone) await page.locator("[role=menuitem][data-delivery-command=next]").click({ timeout });
 }
 /** The button of the form, with its keys on a desktop. */
 const START = /^Start/;
@@ -1938,9 +1948,21 @@ async function returnUnder(context: BrowserContext, url: string, phone: boolean,
   await pause(300);
   if (phone) await touchRow(page, below, "pointerdown");
   else {
-    const box = await rowOf(page, below).boundingBox();
-    assert(box);
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const row = rowOf(page, below);
+    await until("pointer over the exposed session row", async () => {
+      const point = await row.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        for (const dy of [0.5, 0.25, 0.75]) {
+          const x = Math.floor(box.x + box.width / 2), y = Math.floor(box.y + box.height * dy);
+          if (el.contains(document.elementFromPoint(x, y))) return { x, y };
+        }
+        return null;
+      });
+      if (!point) return false;
+      await page.mouse.move(point.x, point.y);
+      return row.evaluate((el, { x, y }) =>
+        el.matches(":hover") && el.contains(document.elementFromPoint(x, y)), point);
+    }, 4000);
   }
   const before = await topOf(page, below);
   await undo?.evaluate(button => { (button as HTMLElement).click(); });
@@ -2214,8 +2236,44 @@ async function rvCached(context: BrowserContext, url: string, phone: boolean): P
   });
   commands = [];
   offers.add("stallIdentity");
+  const start = Date.now();
+  page.on("console", msg => {
+    if (msg.type() === "error" || msg.text().startsWith("rv ")) console.log(msg.text());
+  });
+  page.on("pageerror", error => console.log("rv page error", error.message));
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/v1/me") console.log("rv identity", Date.now() - start, offers.has("stallIdentity"));
+  });
+  await page.addInitScript(() => {
+    const ms = () => Math.round(performance.now());
+    document.addEventListener("DOMContentLoaded", () => console.log("rv DOMContentLoaded", ms()));
+    // The page keeps breadcrumbs in memory. Observe the records without
+    // changing their contents or waiting for an upload during the outage.
+    const push = Array.prototype.push;
+    Array.prototype.push = new Proxy(push, {
+      apply(target, receiver, args) {
+        const n = Reflect.apply(target, receiver, args);
+        const event = args[0];
+        if (typeof event?.code === "string" && /^(delivery\.(send\.|anomaly\.)|network\.load\.replica)/.test(event.code)) {
+          console.log("rv signal", ms(), event.code, JSON.stringify(event.fields));
+        }
+        return n;
+      },
+    });
+  });
   await page.reload({ waitUntil: "commit" });
-  await tail.waitFor({ timeout: 4000 });
+  const committed = Date.now();
+  const painted = async () => console.log("rv cached history visible", Date.now() - committed,
+    "ms after commit", await page.evaluate(() => Math.round(performance.now())), "ms since navigation, identity held", offers.has("stallIdentity"));
+  try {
+    await tail.waitFor({ timeout: 4000 });
+  } catch (error) {
+    // Retain the original failure. Observe a late paint without releasing identity.
+    console.error("rv cached history missed 4 s", Date.now() - committed);
+    await tail.waitFor({ timeout: 16000 }).then(painted, () => console.error("rv still missing after 20 s"));
+    throw error;
+  }
+  await painted();
   return page;
 }
 
@@ -3829,7 +3887,7 @@ const cases: Readonly<
     await page.getByText(history(id)).filter({ visible: true }).first().waitFor({ state: "hidden" });
     await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
     assert(!(await read(page, phone))?.includes(draft));
-    await send(page, phone, 400);
+    await attemptUnavailableSend(page, phone, 400);
     assert.deepEqual(prompts(), []);
     // An open drawer keeps new arrivals out of the reader's way. Observe
     // the removal from Trash before reopening the list, as in undoStale.
@@ -4142,7 +4200,7 @@ const cases: Readonly<
     if (phone) await page.touchscreen.tap(x, y);
     else await page.mouse.click(x, y);
     await page.getByText(/Check the open conversation/i).first().waitFor({ timeout: 3000 });
-    await send(page, phone, 500);
+    await attemptUnavailableSend(page, phone, 500);
     await page.keyboard.press("Control+Enter");
     await pause(400);
     assert.deepEqual(prompts(), []);
@@ -4836,7 +4894,18 @@ const cases: Readonly<
   async rvReloads(context, url, phone) {
     const page = await rvCached(context, url, phone);
     await type(page, phone, "through reloads");
-    await sendNext(page, phone);
+    try {
+      await sendNext(page, phone);
+      await waitForPendingPrompt(page, "n-second", "through reloads");
+      await until("empty editor after pending commit", async () => (await read(page, phone)) === "", 5000);
+      console.log("rv committed before reload", await pendingPrompts(page), "editor empty");
+    } catch (error) {
+      console.error("rv Send failed before reload", error, {
+        editor: await read(page, phone), pending: await pendingPrompts(page),
+        control: await sendControl(page, phone).evaluate(el => el.outerHTML),
+      });
+      throw error;
+    }
     await page.getByText("through reloads", { exact: true }).filter({ visible: true }).first().waitFor();
     for (const wait of [300, 3300, 1500]) {
       await page.reload({ waitUntil: "commit" });
@@ -7437,7 +7506,7 @@ const cases: Readonly<
     if ((await editorOf(page, phone).count()) > 0) {
       await type(page, phone, "to nobody");
       assert(await sendControl(page, phone).isDisabled());
-      await send(page, phone, 700);
+      await attemptUnavailableSend(page, phone, 700);
       assert.equal(await read(page, phone), "to nobody");
     }
     await pause(700);
@@ -8057,7 +8126,8 @@ async function settle(page: Page, phone: boolean, id: string, expectedTitle?: st
       assert.equal(await page.locator("[data-transcript-session]").filter({visible:true}).first().getAttribute("data-transcript-session"), id);
       await page.keyboard.press("Control+Enter");
     }
-    await send(page, phone, known ? 5000 : 500);
+    if (known) await send(page, phone, 5000);
+    else await attemptUnavailableSend(page, phone, 500);
     if (known) {
       await until("in the outbox", async () => !(await read(page, phone))?.includes(early));
       await page.getByText(early, { exact: true }).filter({ visible: true }).first().waitFor();
