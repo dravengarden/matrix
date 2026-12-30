@@ -60,7 +60,7 @@ export class QuestionReceipts {
   // Only a tool_call opens a slot. A late update cannot reopen it.
   readonly #inputs = new Map<string, unknown>();
 
-  project(row: Envelope, stored: Frame, backwards?: Snapshots): Envelope {
+  project(row: Envelope, stored: Frame, backwards?: Snapshots, reviewer?: string): Envelope {
     if (backwards) return this.#receipts(row, stored, backwards);
     if (row.kind === "turn_end" || (row.kind === "lifecycle" &&
         ["starting", "exited", "crashed"].includes(row.status))) this.#inputs.clear();
@@ -84,7 +84,7 @@ export class QuestionReceipts {
       const known = bound && !terminal ? this.#inputs.get(key) : undefined;
       // A request carrying new evidence supersedes any announcement.
       if (Object.hasOwn(call, "rawInput")) this.#inputs.delete(key);
-      return this.#receipts({ ...row, tool_call: describe(call, known) }, stored);
+      return this.#receipts({ ...row, tool_call: describe(call, known, reviewer) }, stored);
     }
     if (event === "tool_call") this.#inputs.delete(key);
     if (!bound || terminal || (event === "tool_call_update" && !this.#inputs.has(key)))

@@ -148,6 +148,20 @@ export default defineConfig({
       },
     },
     {
+      name: "matrix-selection-reviewer",
+      enforce: "pre",
+      transform(code, id) {
+        const mobile = id === resolve(webRoot, "src/mobile/review/DocumentView.tsx");
+        if (!mobile && id !== resolve(webRoot, "src/desktop/review/DesktopReviewDocument.tsx")) return;
+        const anchor = mobile ? "{lineSelection && onSendSelection && (" : "<DelegateButtons onDelegate={onDelegate} />";
+        if (code.split(anchor).length !== 2) this.error("Review action moved");
+        const label = mobile
+          ? "{lineSelection && onSendSelection && onExplainSelection && <ReviewModel session={sessionId} />}"
+          : "<ReviewModel session={agentSessionId} />";
+        return 'import { ReviewModel } from "../../../ReviewModel";\n' + code.replace(anchor, mobile ? label + anchor : anchor + label);
+      },
+    },
+    {
       name: "matrix-waiting-decision",
       enforce: "pre",
       transform(code, id) {

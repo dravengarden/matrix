@@ -24,7 +24,7 @@ const waiting = (prompt: string, extra: Json = {}): Json => ({
   state: { tag: "waiting", reason: { tag: "queued" } },
   ...extra,
 });
-type Reply = (body: Json) => Response;
+type Reply = (body: Json) => Response | Promise<Response>;
 function open(items: readonly Json[], queue: Json | undefined, change: Reply, offers: Json = {}, busyMs = 300, sendingMs?: number) {
   const sent: Json[] = [];
   const messages: Json[] = [];
@@ -891,4 +891,50 @@ test("paid worker away returns the exact refused submit to composer recovery",as
   await ready;
   await line.receive({type:"submit",session_id:session,cmid:"away",text:"keep me",content:[]});
   expect(returned.slice(0,2)).toEqual([session,"away"]);
+});
+
+test("idle model acknowledgement is quiet and cannot flash an unknown delivery on Send", async () => {
+  const items = [waiting("a")];
+  const { line, ready, messages, history } = open(items, undefined, accept, {}, 300, 120);
+  await ready;
+  const reason = "Waiting for the worker to confirm model and effort before the next prompt.";
+  const update = async (queued: number) => {
+    history.summary = {...summary,queued,...{issue:{state:"waiting",input_id:"options",reason}}};
+    await line.changed(session);
+    const row = messages.findLast(m => m["type"] === "session_updated")?.["session"];
+    if (!record(row)) throw new Error("missing update");
+    return row["resource_wait"];
+  };
+  expect(await update(1)).toBe(reason);
+  items[0] = waiting("a", { state: { tag:"unknown",attempt_id:"new",link:"/sessions/"+session } });
+  expect(await update(0)).toBeUndefined();
+  await Bun.sleep(200);
+  expect(await update(0)).toContain("Delivery unconfirmed");
+  items.length = 0;
+  expect(await update(0)).toBeUndefined();
+  line.close();
+});
+
+test("a watch ahead of the submit receipt starts just one evidence interval", async () => {
+  const items: Json[] = [];
+  const arrived = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const {line,ready,messages} = open(items,undefined,async body => {
+    arrived.resolve();
+    await release.promise;
+    return accept(body);
+  },{},300,100);
+  await ready;
+  const pending = line.receive({type:"submit",session_id:session,cmid:"fast",text:"words",content:[]});
+  await arrived.promise;
+  items.push(waiting("fast",{state:{tag:"unknown",attempt_id:"early",link:"/sessions/"+session}}));
+  await line.changed(session);
+  const latest = () => messages.findLast(m=>m["type"]==="session_updated")?.["session"];
+  const early = latest();
+  release.resolve();
+  await pending;
+  expect(early).not.toHaveProperty("resource_wait",expect.stringContaining("Delivery unconfirmed"));
+  await Bun.sleep(160);
+  expect(latest()).toHaveProperty("resource_wait",expect.stringContaining("Delivery unconfirmed"));
+  line.close();
 });

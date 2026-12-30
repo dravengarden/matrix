@@ -125,7 +125,7 @@ interface Known {
 /** Whether the service knew less when it wrote this state than for the other. */
 const older = (row: T_Summary, than: T_Summary | undefined): boolean =>
   row.order !== undefined && than?.order !== undefined && row.order < than.order;
-const unnumbered = (row: T_Summary | undefined): string => JSON.stringify({ ...row, order: undefined });
+const unnumbered = (row: T_Summary | undefined): string => JSON.stringify({ ...row, order: undefined, review_model: undefined });
 
 /** The stream of the conversation that is seen. */
 interface Growing {
@@ -600,15 +600,20 @@ export class Matrix {
     const title: string = summary.title.length > 0 ? summary.title : summary.session;
     let named: string | undefined;
     const known = this.#sessions.get(summary.session);
+    // An ordinary choice between turns needs no action until a prompt
+    // actually waits for it. Keep missing modes and overdue changes visible.
+    const confirming = summary.issue?.input_id === "options" &&
+      summary.issue.state === "waiting" &&
+      summary.issue.reason === "Waiting for the worker to confirm model and effort before the next prompt.";
+    const sending = (item: T_Entry) => item.state.tag === "unknown" &&
+      known?.awaiting.get(item.prompt) === item.state.attempt_id &&
+      (!summary.issue || confirming) && !summary.holds?.length && summary.start.tag === "ready" &&
+      !summary.worker?.reason && !summary.again;
     const reasons = new Set(
-      known?.record?.items.flatMap(item => item.state.tag === "unknown" &&
-        known.awaiting.get(item.prompt) === item.state.attempt_id &&
-        !summary.issue && !summary.holds?.length && summary.start.tag === "ready" &&
-        !summary.worker?.reason && !summary.again
-          ? [] : waitingReason(item)),
+      known?.record?.items.flatMap(item => sending(item) ? [] : waitingReason(item)),
     );
     if (call !== undefined) {
-      named = title;
+      named = title + (call.preset ? " · " + call.preset : "");
       if (needsPerson)
         reasons.add(
           call.state === "unclear"
@@ -634,13 +639,13 @@ export class Matrix {
             steer.text,
         );
       }
-    if (summary.issue !== undefined) {
+    if (summary.issue !== undefined && (!confirming || summary.queued > 0)) {
       const last = this.#sessions
         .get(summary.session)
         ?.record?.items.findLast((item) => !queued(item));
       // A choice cannot reach the worker behind a prompt of which nobody knows the end.
       reasons.add(
-        summary.issue.input_id === "options" && last !== undefined && unclear(last)
+        summary.issue.input_id === "options" && last !== undefined && unclear(last) && !sending(last)
           ? "The last prompt has an unknown outcome. End and resume the session to go on."
           : summary.issue.reason,
       );
@@ -674,6 +679,7 @@ export class Matrix {
       ...(summary.project === undefined ? {} : { workspace_id: summary.project }),
       ...this.#locations.get(summary.session),
       title,
+      next_reviewer: summary.review_model ?? known?.record?.summary.review_model,
       ...(call === undefined
         ? {}
         : {
@@ -1856,12 +1862,13 @@ export class Matrix {
   async #projected(session: string, before?: number) {
     const { pages, from, reached, projection } = await this.#window(session, before);
     await this.#noticeHistory(session, pages);
+    const reviewer = this.#known(session).record?.summary.review_model;
     return {
       rows: pages.flatMap((page) =>
         page.events.flatMap((event) => {
           const result = this.#shown(session, event);
           return result.tag === "envelope" && projection.keep(result.envelope, result.notice)
-            ? [projection.questions.project(result.envelope, event)]
+            ? [projection.questions.project(result.envelope, event, undefined, reviewer)]
             : [];
         }),
       ),
@@ -1889,7 +1896,7 @@ export class Matrix {
               known.context = { ...known.context, compacted: Date.now() };
           }
           if (!known.projection.keep(result.envelope, result.notice)) break;
-          const envelope = known.projection.questions.project(result.envelope, event);
+          const envelope = known.projection.questions.project(result.envelope, event, undefined, known.record?.summary.review_model);
           if (envelope.cmid !== undefined) this.#echoed(known, envelope.cmid);
           if (live) this.#send?.({ type: "event", envelope });
           else events.push(envelope);
@@ -2867,6 +2874,8 @@ export class Matrix {
     if (!already && this.canSubmit?.(session, operation) === false) return reject(WRONG_TARGET);
     // What the service never accepted may be sent under the same ID, by a person.
     const release = (): void => {
+      const awaiting = this.#known(session).awaiting;
+      if (awaiting.get(operation) === "") awaiting.delete(operation);
       this.#posted.delete(key);
       if (refs.length) return markPending(JSON.stringify(refs));
       if (storage?.removeItem !== undefined) storage.removeItem(key);
@@ -2877,6 +2886,9 @@ export class Matrix {
       storage?.setItem(key, mark ? "waiting:" + mark : "1");
       this.#posted.add(key);
       this.#pending.delete(key);
+      // The watch can beat the receipt. Never restart an evidence timer
+      // when the receipt eventually arrives.
+      this.#known(session).awaiting.set(operation, "");
     };
     if (!already) markPosted();
     const prompt = {
@@ -2934,7 +2946,6 @@ export class Matrix {
       }).catch(() => undefined).finally(() => this.#settling.delete(key));
       return;
     }
-    if (!already) this.#known(session).awaiting.set(operation, "");
     confirmedReview?.();
     return confirmPrompt;
   }

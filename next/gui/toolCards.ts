@@ -163,7 +163,7 @@ function classifyApprovalRisk(subject: string): ApprovalRisk {
 
 /** Only the words of the card. The request, its options and what needs an
  * approval stay as the worker sent them, and so does a risk it declares. */
-export function describe(tool: unknown, known?: unknown): unknown {
+export function describe(tool: unknown, known?: unknown, reviewer?: string): unknown {
   if (!record(tool)) return tool;
   const own = tool["rawInput"];
   const missing = own === undefined;
@@ -202,6 +202,10 @@ export function describe(tool: unknown, known?: unknown): unknown {
       : tool;
   }
   const call = mcpCall(input);
+  if (call && MATRIX.has(call.server) && /_execute$/u.test(call.tool) &&
+      record(call.args) && call.args["action"] === "review.start")
+    source.push(reviewer ? "⟦Reviewer under current settings · " + readable(reviewer) + "⟧" :
+      "⟦Reviewer model unknown.⟧");
   let title: string;
   try {
     title = call === undefined ? group("MCP call", input).join("\n") : text(call);

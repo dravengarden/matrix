@@ -220,7 +220,7 @@ const start = (at: number, last: string): Step => ({
         ServerName: "matrix",
         ToolName: "matrix_execute",
         Arguments: {
-          action: "sessions.create",
+          action: at === 4 ? "review.start" : "sessions.create",
           arguments: { prompt: [...instruction, last].join("\n") },
           operation: "one",
         },
@@ -242,7 +242,7 @@ function command(at: number, key: string): Step {
 }
 export const starts: readonly Step[] = [
   start(0, "Then report."), start(1, "Then delete it all."),
-  command(2, "command"), command(3, "CommandLine"),
+  command(2, "command"), command(3, "CommandLine"), start(4, "Review this."),
 ];
 
 /** The last line of a long instruction can be brought into view before a person allows it. */
@@ -253,6 +253,7 @@ export async function readWhole(page: Page, asks: Questions): Promise<void> {
       .filter({ visible: true })
       .first();
     await card.waitFor();
+    if (at === 4) assert.match(await card.innerText(), /luna-6-low/);
     await card.evaluate(() => new Promise<number>((resolve) => requestAnimationFrame(resolve)));
     await page.waitForTimeout(900);
     const seen = await card.evaluate((root, last) => {

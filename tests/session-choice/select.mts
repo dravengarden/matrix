@@ -171,10 +171,12 @@ function contextDisplay() {
       ui_component_fingerprint:digest,auth_contract_fingerprint:digest},
   };
 }
+let reviewerRead = false;
 function summary(id: string): Json {
   const prompts = sessions.get(id) ?? [];
   return {
     session: id,
+    ...(reviewerRead && (offers.has("reviews") || id === asking) ? {review_model:id===asking?"luna-6-low":"astra-6-3-medium"} : {}),
     ...(offers.has("fork") ? { fork_account: "fixture" } : {}),
     ...(offers.has("automatic_updates") ? {automatic:{enabled:false,revision:0}} : {}),
     ...(offers.has("session_provider_update") ? { update:{current:"1.0.0",version:"2.0.0",source:"old",target:"new",epoch:1,scheduled:false} } : {}),
@@ -194,6 +196,7 @@ function summary(id: string): Json {
     } : recovering === "ended" && offers.has("queuedEnd") ? {
       issue:{input_id:"end:n-second:8",state:"held",reason:queuedReason},
     } : recovering === "ended" ? { again: "offered", worker: {state:"ended",attempt_id:lostAttempt} } : {}),
+    ...(offers.has("confirmModel") ? { issue:{input_id:"options",state:"waiting",reason:"Waiting for the worker to confirm model and effort before the next prompt."} } : {}),
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
     last: id === failedStart?.id || copies.has(id) || offers.has("emptied:" + id) ? 3 * prompts.length : 1 + (offers.has("presented") && id === presentation.session ? 1 : 0) + (offers.has("addresses") ? 6 : 0) + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
@@ -204,7 +207,7 @@ function summary(id: string): Json {
     ...(offers.has("repository") ? { repository: true, worktree: "/trees/" + id } : {}),
     ...(offers.has("changes") ? { changes: true } : {}),
     ...(offers.has("calls") ? { calls: true } : {}),
-    ...(called.has(id) ? { parent: "n-first", call: { id: "c-" + id, purpose: "task", state: called.get(id), notice: "none" } } : {}),
+    ...(called.has(id) ? { parent: "n-first", call: { id: "c-" + id, ...(reviewerRead && id === "n-done" ? {purpose:"review",preset:"astra-6-3-low"} : {purpose:"task"}), state: called.get(id), notice: "none" } } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id==="n-second" && recovering==="ended" && offers.has("queuedEnd") ? "stopping" : id === running ? "busy" : offers.has("preparing") ? "starting" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id), trash_content: 1 + (contents.get(id) ?? 0) } : {}),
@@ -1205,6 +1208,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     }
     if (commandFailure === "before" && asked["tag"] === "lookup")
       return json({tag:"error",field:"operation",rule:"never accepted",value:""},409);
+    reviewerRead = String(reply.req.headers["matrix-reads"]).includes("review_model");
     const [status, answer] = await command(asked);
     // The live line can tell of a move before its own answer is here.
     if (offers.has("lateTrash") && asked["tag"] === "trash") await pause(1500);
@@ -1667,6 +1671,7 @@ async function reviewWait(context: BrowserContext, url: string, phone: boolean,
 
 async function askAboutSelection(context: BrowserContext, url: string, phone: boolean, review: boolean) {
   const page = await selection(context, url, phone);
+  if (review) await page.getByText("astra-6-3-medium",{exact:true}).filter({visible:true}).first().waitFor({timeout:3000});
   await page.locator(!review ? "[data-review-explain]" : phone ? "[data-review-ask-review]" : "[data-review-delegate]").filter({visible:true}).first().click();
   await until("review prompt", () => prompts().length > 0);
   assert.equal(copies.size,1);
@@ -2292,9 +2297,14 @@ const cases: Readonly<
     assert.deepEqual(dispatch.texts, ["Waiting next"]);
     assert.equal(dispatch.wait, undefined); // outgoingWait defaults to Sending…
     assert.doesNotMatch(await page.locator("body").innerText(), /Delivery unconfirmed/);
+    offers.add("confirmModel");
+    update();
+    assert.equal((await snapshot()).wait,"Waiting for the worker to confirm model and effort before the next prompt.");
     offers.delete("duringDispatch");
     update();
-    assert.deepEqual((await snapshot()).texts, []);
+    const settled = await snapshot();
+    assert.deepEqual(settled.texts, []);
+    assert.equal(settled.wait, undefined);
     assert.equal(prompts().length, 0);
   },
   async finishedDialog(context, url, phone) {
@@ -6202,6 +6212,7 @@ const cases: Readonly<
     if (phone) await pause(500);
     await pick("Check n-done");
     await shown("Reply of n-done").waitFor();
+    await shown("astra-6-3-low").waitFor({timeout:3000});
     if (!phone) await clear().waitFor();
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
   },
