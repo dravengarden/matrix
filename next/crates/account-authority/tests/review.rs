@@ -413,7 +413,11 @@ fn a_person_starts_a_session_once_in_a_loop_however_many_are_kept() {
 
 #[test]
 fn a_person_who_sends_nothing_changes_nothing() {
-    let world = World::new();
+    // Leave room for three program starts beyond the five reserved for people.
+    // Only the two failures should prevent the last start.
+    let mut limits = policy();
+    limits.limits.starts_per_hour = 8;
+    let world = World::with(limits);
     for number in 1..=2 {
         let start = by(By::Program, start("s", number));
         world.send(&start).unwrap();
