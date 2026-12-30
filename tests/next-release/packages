@@ -16,34 +16,70 @@ pin(){
  ln -sfn "$path" "$out/$name"
  echo "$name $path"
 }
-pin service -f next/tools/release-package.nix
-pin web "git+file://$PWD#cowboy-web"
-cat next/gui/{push-worker,off-worker}.js > "$TMPDIR/worker.js"
-bash next/install/adapter.sh next/gui "$TMPDIR/adapter.js"
-live=${PAGE_INSTALLED:?}
-older=${PAGE_OLDER:?}
-printf '%s\n' "$live" "$older" > "$out/EARLIER"
-python3 -B next/install/assemble.py "$out/web" "$TMPDIR/adapter.js" "$TMPDIR/page" "$(date +%s)" "$TMPDIR/worker.js" "$live" "$older"
-python3 -B next/install/check-pages.py "$TMPDIR/page"
-for old in "$live" "$older";do
- (cd "$old";find assets -type f -print0 | xargs -0 sha256sum) | (cd "$TMPDIR/page";sha256sum -c --quiet)
-done
-page=$(nix store add --name page "$TMPDIR/page")
-nix-store --realise "$page" --add-root "$roots/page" >/dev/null
-ln -sfn "$page" "$out/page"
-echo "page $page"
-pin workers "git+file://$PWD#cowboy"
-pin isolated-worker --expr 'import ./nix/next-machine-copy/worker.nix { project = builtins.getFlake ("git+file://" + builtins.getEnv "PWD"); }'
-export WK=$(readlink -f "$out/isolated-worker")
-export G=$(nix eval --impure --raw -f nix/next-machine-copy/worker.nix workerGeneration)
-test -n "$G"
-echo "$G" >"$out/generation"
-pin machine --expr 'let e = builtins.getEnv; in import (/. + e "PWD" + "/nix/next-machine-copy") { registeredWorker = { generation = e "G"; package = builtins.storePath (e "WK"); }; }'
-nix-store -q --references "$(readlink -f "$out/machine")" | grep -Fx "$WK"
-test -x "$out/isolated-worker/bin/matrix-acp-worker"
-test -x "$out/workers/bin/matrix-acp-worker"
-test -x "$out/service/bin/service"
-ls "$out/machine/bin"
+needs(){ [[ " $components " == *" $1 "* ]]; }
+if needs service; then
+  pin service -f next/tools/release-package.nix service
+  test -x "$out/service/bin/service"
+fi
+if needs page; then
+  pin web "git+file://$PWD#cowboy-web"
+  cat next/gui/{push-worker,off-worker}.js > "$TMPDIR/worker.js"
+  bash next/install/adapter.sh next/gui "$TMPDIR/adapter.js"
+  live=${PAGE_INSTALLED:?}
+  older=${PAGE_OLDER:?}
+  printf '%s\n' "$live" "$older" > "$out/EARLIER"
+  python3 -B next/install/assemble.py "$out/web" "$TMPDIR/adapter.js" "$TMPDIR/page" "$(date +%s)" "$TMPDIR/worker.js" "$live" "$older"
+  python3 -B next/install/check-pages.py "$TMPDIR/page"
+  for old in "$live" "$older";do
+   (cd "$old";find assets -type f -print0 | xargs -0 sha256sum) | (cd "$TMPDIR/page";sha256sum -c --quiet)
+  done
+  page=$(nix store add --name page "$TMPDIR/page")
+  nix-store --realise "$page" --add-root "$roots/page" >/dev/null
+  ln -sfn "$page" "$out/page"
+  echo "page $page"
+fi
+if needs session; then
+  (
+    cd next
+    wasm=$(bash crates/session-core/build-wasm.sh | tail -1)
+    bash packs/session/stage.sh "$wasm" "$SESSION_FIXTURE"
+  )
+  session=$(nix store add --name session "$SESSION_FIXTURE")
+  nix-store --realise "$session" --add-root "$roots/session" >/dev/null
+  ln -s "$session" "$out/session"
+fi
+if needs installer; then
+  if needs service; then SERVICE=$(readlink -e "$out/service"); else SERVICE=${RETAINED_SERVICE:?}; fi
+  if needs session; then SESSION=$(readlink -e "$out/session"); else SESSION=${RETAINED_SESSION:?}; fi
+  if needs page; then PAGE=$(readlink -e "$out/page"); else PAGE=${RETAINED_PAGE:?}; fi
+  export SERVICE SESSION PAGE
+  pin installer -f next/tools/release-package.nix installer
+  test "$(readlink -e "$out/installer/bin")" = "$SERVICE/bin"
+  diff -rq "$SESSION" "$out/installer/share/matrix-next/session"
+  diff -rq "$PAGE" "$out/installer/share/matrix-next/page"
+fi
+if needs machine; then
+  pin workers "git+file://$PWD#cowboy"
+  pin isolated-worker --expr 'import ./nix/next-machine-copy/worker.nix { project = builtins.getFlake ("git+file://" + builtins.getEnv "PWD"); }'
+  export WK=$(readlink -f "$out/isolated-worker")
+  export G=$(nix eval --impure --raw -f nix/next-machine-copy/worker.nix workerGeneration)
+  test -n "$G"
+  echo "$G" >"$out/generation"
+  pin machine --expr 'let e = builtins.getEnv; in import (/. + e "PWD" + "/nix/next-machine-copy") { registeredWorker = { generation = e "G"; package = builtins.storePath (e "WK"); }; }'
+  nix-store -q --references "$(readlink -f "$out/machine")" | grep -Fx "$WK"
+  test -x "$out/isolated-worker/bin/matrix-acp-worker"
+  test -x "$out/workers/bin/matrix-acp-worker"
+  ls "$out/machine/bin"
+fi
 test "$(git rev-parse HEAD)" = "$commit"
-for n in service page machine workers isolated-worker web;do test -L "$out/$n";echo "$n $(readlink "$out/$n")";done|tee "$out/pins.txt"
-while read -r name path; do nix-store -q --roots "$path" | grep -F "$roots/$name"; done < "$out/pins.txt"
+for n in $components; do
+  test -L "$out/$n"
+  path=$(readlink -e "$out/$n")
+  nix-store -q --roots "$path" | grep -F "$roots/$n"
+  echo "$n $path" >> "$out/components.txt"
+  case "$n" in
+    session|installer) ;;
+    *) echo "$n $path" >> "$out/pins.txt" ;;
+  esac
+done
+cat "$out/components.txt"

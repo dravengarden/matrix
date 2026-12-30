@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from release import require_green
+from release import require_green, run
 from browser import complete, groups
 from selection import CASES, CORE, LAYOUTS, LEAVES, plan_for, select, version_only
 
@@ -38,6 +38,33 @@ class Selection(unittest.TestCase):
                     self.assertTrue({"gate", "joined", "websocket"} <= set(plan.checks))
                 if tier == "b":
                     self.assertTrue({"stories", "exchange", "replay"} <= set(plan.checks))
+
+    def test_real_component_inputs(self):
+        self.assertEqual(select([EXAMPLES["a"]]).components, ("web", "page"))
+        self.assertEqual(select([EXAMPLES["b"]]).components, ("session", "installer"))
+        self.assertEqual(select([EXAMPLES["c"]]).components, ("service",))
+        self.assertEqual(select(["next/gui/dispatch.ts"]).components, ("web", "page"))
+        self.assertEqual(select(["next/crates/session-core/src/lib.rs"]).components,
+                         ("service", "session", "installer"))
+        provider = "next/plugins/antigravity/manifest.json"
+        self.assertEqual(select([provider], [provider]).components, ("service", "installer"))
+        self.assertEqual(set(select([], full=True).components), {
+            "service", "session", "installer", "workers", "isolated-worker", "machine", "web", "page"})
+
+    def test_build_failure_stops_all_lanes(self):
+        for tier, path in EXAMPLES.items():
+            plan = select([path])
+            self.assertEqual(plan.checks[0], "packages")
+            with self.subTest(tier=tier), tempfile.TemporaryDirectory() as tmp:
+                with (patch("release.prepare"), patch("release.browser") as browser,
+                      patch("release.Path.unlink"), patch("release.subprocess.run",
+                      side_effect=subprocess.CalledProcessError(1, "nix")) as command):
+                    results = run(plan, "fake", Path(tmp), Path(tmp), None)
+                    self.assertEqual(set(results), {"packages"})
+                    self.assertFalse(results["packages"]["passed"])
+                    browser.assert_not_called()
+                    command.assert_called_once()
+                    self.assertEqual(command.call_args.args[0][-1], "packages")
 
     def test_page_union(self):
         plan = select(["web/src/SessionFolderUi.tsx", "next/gui/selection.test.ts"])

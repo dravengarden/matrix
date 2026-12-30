@@ -41,7 +41,7 @@ def prepare():
 
 
 def run(plan, head, logs, work, args):
-    env = dict(os.environ, logs=str(logs), work=str(work), head=head, tier=plan.tier,
+    env = dict(os.environ, logs=str(logs), work=str(work), head=head, tier=plan.tier, components=" ".join(plan.components),
                SESSION_FIXTURE=str(work / "session"), RUST_TEST_THREADS="3",
                CARGO_BUILD_JOBS="4", MATRIX_VISUAL_WORKERS="4")
     for key in ("FILTER", "PRESS_SEEDS", "SLOW_ROOT", "GAP_BIN", "PYTHONOPTIMIZE"):
@@ -67,20 +67,20 @@ def run(plan, head, logs, work, args):
         return ok
 
     prepare()
+    # An unbuildable component must fail before any long test lane starts.
+    if not step("packages"):
+        Path("next/target").unlink()
+        return results
     # Check generated sources before any concurrent readers.
     for name in ("types", "bindings", "parity", "web"):
         if name in plan.checks:
             step(name)
 
-    def packages():
-        if step("packages"):
-            step("rehearsal")
-
     with ThreadPoolExecutor(2) as pool:
         pages = pool.submit(step, "browser")
-        if "packages" in plan.checks:
+        if "rehearsal" in plan.checks:
             # Independent Nix artifacts and an isolated guest. No shared web/dist.
-            guest = pool.submit(packages)
+            guest = pool.submit(step, "rehearsal")
         native = ("gate", "claude-guards", "stories", "replay", "stop", "joined",
                   "websocket", "exchange", "rollback", "seeds")
         step("adapter")
@@ -88,7 +88,7 @@ def run(plan, head, logs, work, args):
             if name in plan.checks:
                 step(name)
         pages.result()
-        if "packages" in plan.checks:
+        if "rehearsal" in plan.checks:
             guest.result()
     # Isolate timing-sensitive probes from browser contention. Pictures rebuild
     # web/dist and must never race assembly. Packages consume committed Git only.
@@ -129,7 +129,7 @@ def main():
     paths, plan = plan_for(base, head, args.full)
     jobs = groups(plan, args.shards)
     receipt = dict(base=base, head=head, paths=paths, tier=plan.tier, checks=plan.checks,
-                   cases=sorted(plan.cases), layouts=plan.layouts,
+                   cases=sorted(plan.cases), layouts=plan.layouts, components=plan.components,
                    browser_results=sum(len(labels) for lane in jobs for _, labels in lane),
                    wait_jobs=args.wait_jobs, shards=args.shards)
     print(json.dumps(receipt, indent=2), flush=True)

@@ -35,7 +35,8 @@ case "$step" in
     unlink target
     mv ../target target
     trap 'mv target ../target && ln -s ../target target' EXIT
-    CARGO_TARGET_DIR="$PWD/target" just gate ;;
+    unset CARGO_TARGET_DIR
+    just gate ;;
   claude-guards) RUST_TEST_THREADS=1 just claude-guards ;;
   stories)
     node_modules/.bin/tsc -p packs/session/tsconfig.json

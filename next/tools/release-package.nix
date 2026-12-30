@@ -1,11 +1,19 @@
+# These are the actual service and installer expressions, with no test overrides.
 let
-  root = (builtins.getFlake ("git+file://" + builtins.getEnv "PWD")).outPath;
-  inputs = (builtins.getFlake ("git+file://" + builtins.getEnv "PWD")).inputs;
-  pkgs = import inputs.nixpkgs {
+  project = builtins.getFlake ("git+file://" + builtins.getEnv "PWD");
+  root = project.outPath;
+  pkgs = import project.inputs.nixpkgs {
     system = "x86_64-linux";
-    overlays = [ inputs.rust-overlay.overlays.default ];
+    overlays = [ project.inputs.rust-overlay.overlays.default ];
   };
   rust = pkgs.rust-bin.fromRustupToolchainFile (root + "/rust-toolchain.toml");
   rustPlatform = pkgs.makeRustPlatform { cargo = rust; rustc = rust; };
-  package = pkgs.callPackage (root + "/next") { inherit rustPlatform; };
-in package
+  input = key: builtins.storePath (builtins.getEnv key);
+in {
+  service = pkgs.callPackage (root + "/next") { inherit rustPlatform; };
+  installer = pkgs.callPackage (root + "/next/install") {
+    package = input "SERVICE";
+    page = input "PAGE";
+    session = input "SESSION";
+  };
+}

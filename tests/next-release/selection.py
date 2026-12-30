@@ -98,6 +98,27 @@ class Plan:
     checks: tuple
     cases: frozenset
     layouts: tuple
+    components: tuple
+
+
+def packages(paths, tier):
+    # next/default.nix includes plugins but excludes the page and session
+    # Pack. The installer consumes the manifests, page and staged Pack.
+    if tier == "e":
+        return ("service", "web", "page", "session", "installer", "workers", "isolated-worker", "machine")
+    inputs = set()
+    for path in paths:
+        if path.startswith(("web/", "next/gui/")):
+            inputs.update(("web", "page"))
+        elif path.startswith("next/packs/"):
+            inputs.update(("session", "installer"))
+        elif path.startswith("next/plugins/"):
+            inputs.update(("service", "installer"))
+        elif path.startswith("next/crates/session-core/"):
+            inputs.update(("service", "session", "installer"))
+        else:
+            inputs.add("service")
+    return tuple(name for name in ("service", "web", "page", "session", "installer") if name in inputs)
 
 
 def select(paths, versions=(), full=False):
@@ -105,7 +126,7 @@ def select(paths, versions=(), full=False):
     actors = {"/".join(path.split("/")[:3]) for path in paths if classify(path, versions) == "b"}
     tier = next(iter(classes)) if len(classes) == 1 and len(actors) <= 1 and not full else "e"
     cases = set(CORE)
-    checks = ["types", "claude-guards", "adapter", "stop", "browser"]
+    checks = ["packages", "types", "claude-guards", "adapter", "stop", "browser"]
     if tier in "ade":
         checks += ["web", "parity"]
     if tier in "bde":
@@ -129,10 +150,11 @@ def select(paths, versions=(), full=False):
         checks += ["rollback", "seeds", "pictures", "long-conversation"]
         cases = CASES
     if tier == "e":
-        checks += ["packages", "rehearsal"]
+        checks += ["rehearsal"]
     if not CORE <= cases <= CASES:
         raise ValueError(f"invalid case selection {cases - CASES}")
-    return Plan(tier, tuple(checks), frozenset(cases), LAYOUTS if tier in "de" else LAYOUTS[:2])
+    return Plan(tier, tuple(checks), frozenset(cases), LAYOUTS if tier in "de" else LAYOUTS[:2],
+                packages(paths, tier))
 
 
 def plan_for(base, head, full=False):
