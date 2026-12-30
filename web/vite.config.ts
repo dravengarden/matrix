@@ -23,6 +23,7 @@ const queueRecovery = resolve(webRoot, "src/store/queueRecovery.ts");
 const queueCore = resolve(webRoot, "src/store/queueCore.ts");
 // Who sends a text, what it imports and what stands between them.
 const presses = [
+  [resolve(webRoot, "src/composer/useComposerDraftController.ts"), "../draftStore", resolve(webRoot, "composerDraft.ts")],
   [storeEntry, "./store/queueActions", resolve(webRoot, "press.ts")],
   [queueActions, "./queueCore", resolve(webRoot, "pressedCore.ts")],
   [queueRecovery, "./queueCore", resolve(webRoot, "pressedCore.ts")],
