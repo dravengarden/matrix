@@ -24,6 +24,8 @@ const queueCore = resolve(webRoot, "src/store/queueCore.ts");
 // Who sends a text, what it imports and what stands between them.
 const composer = resolve(webRoot, "src/composer/useComposerDraftController.ts");
 const presses = [
+  [resolve(webRoot, "src/draftStore.ts"), "./draftRestore", resolve(webRoot, "draftArrival.ts")],
+  [composer, "./draftHandOff", resolve(webRoot, "composerDraft.ts")],
   [composer, "../draftStore", resolve(webRoot, "composerDraft.ts")],
   [storeEntry, "./store/queueActions", resolve(webRoot, "press.ts")],
   [queueActions, "./queueCore", resolve(webRoot, "pressedCore.ts")],
@@ -233,10 +235,13 @@ export default defineConfig({
         const open = "subscribeDraftRestore(sessionId, (restored) => {";
         const cleanup = "if (!restoredIds.has(token.id)";
         const close = "editorRef.current?.refreshImages();\n      }),";
-        for (const anchor of [open, cleanup, close]) {
+        const remove = "const removeAttachment = (id: string): void => {";
+        for (const anchor of [open, cleanup, close, remove]) {
           if (code.split(anchor).length !== 2) this.error("Composer restore effect changed");
         }
-        return code.replace(open, "subscribeDraftRestore(sessionId, (restored, allowCleanup = true) => {")
+        return 'import { removeCardToken } from "../../composerDraft";\n' + code
+          .replace(remove, remove + "\n    removeCardToken(id, draftText.read(), editorRef.current, setText);")
+          .replace(open, "subscribeDraftRestore(sessionId, (restored, allowCleanup = true) => {")
           .replace(cleanup, "if (allowCleanup && !restoredIds.has(token.id)")
           .replace(close, "editorRef.current?.refreshImages();\n      }, seed.attachments, attachmentsRef.current),");
       },

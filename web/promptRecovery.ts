@@ -1,9 +1,8 @@
 // Bridge the old page's draft APIs only for the standalone adapter. The
 // adapter supplies proof of a local refusal, never a timeout or a lost POST.
-import { imageTokensInText } from "./src/attachments";
 import { type StoredDraft } from "./src/draftRestore";
 import {
-  announceDraft, appendComposerDraft, appendDraftTextDurable, composerDraftIsEmpty,
+  appendComposerDraft, appendDraftTextDurable, composerDraftIsEmpty,
   draftsDurable, getDraft,
 } from "./src/draftStore";
 import { productSyncDatabase } from "./src/productSyncDatabase";
@@ -93,7 +92,7 @@ function labelRefusal(id: string, reason: string, valid: () => boolean) {
   update();
 }
 
-export function connect(screen: () => string | undefined) {
+export function connect() {
   // Subscribe only after the page has opened its own connection.
   const listen = () => {
     if (!rt.socket) return;
@@ -104,28 +103,6 @@ export function connect(screen: () => string | undefined) {
   document.addEventListener("pointerdown", listen, true);
   document.addEventListener("keydown", listen, true);
   window.addEventListener("cowboy:product-sign-out", () => originals.clear());
-  document.addEventListener("click", (event) => {
-    if (!(event.target instanceof Element)) return;
-    const button = event.target.closest('button[aria-label^="remove "]');
-    const session = button && screen();
-    if (!session) return;
-    const before = getDraft(session);
-    setTimeout(() => {
-      if (screen() !== session) return;
-      const after = getDraft(session);
-      const ids = new Set(after.attachments.map((file) => file.id));
-      const removed = before.attachments.filter((file) => !ids.has(file.id));
-      if (removed.length !== 1 || before.text !== after.text) return;
-      const missing = imageTokensInText(after.text).filter((token) => !ids.has(token.id));
-      if (!missing.length || missing.some((token) => token.id !== removed[0]?.id)) return;
-      // The compact phone textarea has no deleteImage implementation.
-      const input = document.querySelector<HTMLTextAreaElement>("[data-mobile-primary-composer] textarea[data-mobile-native-textarea]");
-      if (input && input.value === after.text) {
-        for (const token of missing.reverse()) input.setRangeText("", token.from, token.to, "preserve");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      } else announceDraft(session);
-    }, 0);
-  }, true);
   return (session: string, id: string, reason: string, valid: () => boolean) => {
     labelRefusal(id, reason, valid);
     void recover(session, id, reason, valid).catch(() => {

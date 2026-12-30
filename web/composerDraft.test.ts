@@ -23,7 +23,7 @@ Object.assign(globalThis, {
     removeItem: (key: string) => records.delete(key),
   },
 });
-const { getDraft, setDraft, subscribeDraftRestore } = await import("./composerDraft");
+const { getDraft, setDraft, subscribeDraftRestore, removeCardToken, handOffSettledAttachments } = await import("./composerDraft");
 const { attachDraftDatabase, announceDraft } = await import("./src/draftStore");
 
 test("an old inline picture survives a session switch and full screen remount while its bytes are pending", async () => {
@@ -109,6 +109,37 @@ test("catch-up skips both seeded and locally staged IDs and cannot remove tokens
   } finally {
     stop();
   }
+});
+
+test("card removal targets one ID even with another picture pending", () => {
+  let stored = text;
+  let shown = text;
+  const editor = {
+    applyRemoteText(next: string) { shown = next; return true; },
+    deleteImage() { throw Error("unexpected fallback"); },
+  };
+  removeCardToken(second.id, text, editor, next => { stored = next; });
+  expect(stored).toBe(old + " ");
+  expect(shown).toBe(stored);
+});
+
+test("late bytes respect a removal, including a file and a reloaded edited mirror", async () => {
+  const { mergeRestoredDraft } = await import("./draftArrival");
+  const file = { ...second, isImage: false };
+  const record = { text, attachments: [first, file], savedAt: 1 };
+  const live = { text: old, attachments: [], attachmentsInDatabase: true };
+  for (const hydrated of [text, old]) {
+    expect(mergeRestoredDraft(live, record, hydrated)?.attachments).toEqual([first]);
+  }
+  const session = "n-encoding";
+  setDraft(session, { text: old, attachments: [] });
+  handOffSettledAttachments(session, [{ ...second, pending: true }], [second]);
+  expect(getDraft(session)).toEqual({ text: old, attachments: [] });
+  handOffSettledAttachments(session, [{ ...first, pending: true }], [first]);
+  expect(getDraft(session).attachments).toEqual([first]);
+  setDraft(session, { text: "", attachments: [] });
+  handOffSettledAttachments(session, [{ ...first, pending: true }], [first]);
+  expect(getDraft(session)).toEqual({ text: "", attachments: [] });
 });
 
 test("without the new adapter the original subscription only delivers future events", () => {

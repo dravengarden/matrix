@@ -3429,7 +3429,10 @@ const cases: Readonly<
     await settings(page,phone);
     const card=page.locator("[data-session-tools] [data-call-target=antigravity]").filter({visible:true}).first();
     await card.locator("button[aria-expanded]").click({timeout:6000});
-    await card.getByText("Gemini Helium · Low",{exact:true}).click({timeout:4000});
+    // Expansion scrolls the target while the pointer is down.
+    const choice = card.locator(".MuiCollapse-entered").getByRole("radio", { name: "Gemini Helium · Low", exact: true });
+    await settledControl(choice);
+    await choice.click({timeout:4000});
     await until("helium policy",()=>commands.some(c=>record(c["change"])));
     const writes=commands.filter(c=>record(c["change"]));
     assert.equal(writes.length,1);
