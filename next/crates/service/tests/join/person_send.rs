@@ -9,6 +9,8 @@ use std::time::Duration;
 struct Lab {
     root: tempfile::TempDir,
     provider: &'static str,
+    /// The settings that are on, by their configuration names.
+    switches: &'static [&'static str],
     catalog: Arc<Catalog>,
     closed: Arc<AtomicBool>,
     db: Journal,
@@ -57,16 +59,26 @@ impl Lab {
         Self::with("fixture").await
     }
     async fn with(provider: &'static str) -> Result<Self> {
+        Self::switched(provider, &[], |_| ()).await
+    }
+    /// `change` may alter the service before its line opens.
+    async fn switched(
+        provider: &'static str,
+        switches: &'static [&'static str],
+        change: impl FnOnce(&mut Joined),
+    ) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
         Joined::install_events(&db)?;
         let catalog = catalog_for(provider).await?;
         let closed = Arc::new(AtomicBool::new(false));
-        let s = protected(&db, &catalog, provider, &closed);
+        let mut s = protected(&db, &catalog, provider, &closed).with_switches(switches);
+        change(&mut s);
         let (link, peer, line) = connect(&db, &s);
         Ok(Self {
             root,
             provider,
+            switches,
             catalog,
             closed,
             db,
@@ -81,6 +93,7 @@ impl Lab {
         let Self {
             root,
             provider,
+            switches,
             catalog,
             closed,
             db,
@@ -90,11 +103,12 @@ impl Lab {
         } = self;
         drop((s, link, db));
         let db = Journal::open(&root.path().join("db"), &root.path().join("stamp"))?;
-        let s = protected(&db, &catalog, provider, &closed);
+        let s = protected(&db, &catalog, provider, &closed).with_switches(switches);
         let (link, peer, line) = connect(&db, &s);
         Ok(Self {
             root,
             provider,
+            switches,
             catalog,
             closed,
             db,
@@ -704,4 +718,6 @@ async fn only_a_person_ends_the_worker() -> Result<()> {
 mod claude_safety_tests;
 #[path = "../claude_safety_tests/hop.rs"]
 mod claude_safety_tests_hop;
+#[path = "../claude_safety_tests/settings.rs"]
+mod claude_safety_tests_settings;
 pub(crate) use claude_safety_tests::browser_command;

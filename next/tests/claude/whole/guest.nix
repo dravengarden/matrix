@@ -1,7 +1,7 @@
 # One disposable VM without a network card. Every program that belongs to the
 # account is a fake, everything of this repository is the built release.
-{ pkgs, installation, previous, machine, worker, cutover, content, earlier, executor, scenario ? "whole" }:
-assert builtins.elem scenario [ "whole" "cuts" "crash" "empty" "shared" ];
+{ pkgs, installation, previous, machine, worker, cutover, content, earlier, executor, scenario ? "whole", chain ? null, cells ? "" }:
+assert builtins.elem scenario [ "whole" "cuts" "crash" "empty" "shared" "chain" ];
 let
   python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
   tool = pkgs.runCommand "guest-cutover" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
@@ -43,9 +43,10 @@ in pkgs.testers.runNixOSTest {
         cutover = "${tool}";
         content = "${content}";
         earlier = "${earlier}";
-        inherit scenario;
+        bun = "${pkgs.bun}/bin/bun";
+        inherit scenario cells;
       };
-    };
+    } // pkgs.lib.optionalAttrs (chain != null) { "chain.js".source = chain; };
   };
   testScript = ''
     guest.start()
@@ -53,7 +54,7 @@ in pkgs.testers.runNixOSTest {
     guest.succeed("touch /run/real-program-guest", "test \"$(ls /sys/class/net)\" = lo",
                   "test -z \"$(ip -4 route show)\"", "test -z \"$(ip -6 route show default)\"")
     guest.succeed("bash /etc/floor.sh")
-    status, output = guest.execute("${python}/bin/python3 -u /etc/driver.py 2>&1", timeout=1500)
+    status, output = guest.execute("${python}/bin/python3 -u /etc/driver.py 2>&1", timeout=${if scenario == "chain" then "5400" else "1500"})
     print(output)
     assert status == 0
   '';

@@ -285,6 +285,47 @@ BREAKS = [
      OPEN, SECOND, "a_similar_machine_never_gets"),
     ("a second Machine under a taken name", HOST + "trust.rs",
      "!entries.contains_key(machine)\n                && ", "", OPEN, NAME, "a_second_machine_cannot_enrol"),
+    # One entry for each guard that had none.
+    ("a prompt joins a turn nobody saw end", JOIN + "person_send.rs",
+     """                cursor["phase"] == "ready"
+                    && cursor["current"].is_null()
+                    && cursor["queue"].as_array().is_some_and(Vec::is_empty),""",
+     """                matches!(cursor["phase"].as_str(), Some("running" | "uncertain" | "recovering"))
+                    || cursor["phase"] == "ready"
+                        && cursor["current"].is_null()
+                        && cursor["queue"].as_array().is_some_and(Vec::is_empty),""",
+     OPEN, LAB, "a_cut_during_the_turn"),
+    ("a prompt waits for a stopped worker", JOIN + "person_send.rs",
+     """                cursor["phase"] == "ready"
+                    && cursor["current"]""",
+     """                matches!(cursor["phase"].as_str(), Some("ready" | "cold"))
+                    && cursor["current"]""",
+     OPEN, LAB, "an_exited_worker_waits"),
+    ("an agent ends the worker", JOIN + "end.rs",
+     """    pub(super) fn end_worker(&self, owner: &Principal, q: &EndWorker) -> Result<Response> {
+        ensure!(matches!(owner, Principal::Person(_)), "person required");""",
+     "    pub(super) fn end_worker(&self, owner: &Principal, q: &EndWorker) -> Result<Response> {",
+     OPEN, LAB, "only_a_person_ends_the_worker"),
+    ("a sign-out of this browser is not told", HOST + "access.rs",
+     "(request.uri().path() == signin::SIGN_OUT).then", "(request.uri().path().is_empty()).then",
+     OPEN, UNITS, "browser_sign_out_clears_pending_send"),
+    ("another name of the provider is admitted", HOST + "protected.rs",
+     'cfg!(feature = "claude-open") && provider == "claude-code"', 'cfg!(feature = "claude-open") && covers(provider)',
+     OPEN, UNITS, "only_an_opened_build_admits"),
+    ("a policy that allows more", HOST + "protected.rs",
+     "*policy == reviewed", "policy.own_login_allowed == reviewed.own_login_allowed",
+     OPEN, UNITS, "the_policy_is_the_reviewed_one"),
+    ("a restored copy keeps the moved account", RULES,
+     "    state.owner = Owner::Unknown;\n    state.steps.clear();\n    state.imported = None;\n    state.import_gate = None;\n",
+     "", OPEN, UNITS, "no_account_is_open_after_a_restore"),
+    ("a side question for Claude", JOIN + "side.rs",
+     """            self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Codex)
+                && reg.provider == "codex",""",
+     """            matches!(self.provider_kinds.get(&reg.digest), Some(ProviderKind::Codex | ProviderKind::Claude)),""",
+     OPEN, UNITS, "claude_safety_tests_side_questions"),
+    ("a setting counts as a person", JOIN + "person_send.rs",
+     "crate::http::action(request)", "crate::http::action(request).or_else(||Some(crate::http::Browser(Arc::new(||true))))",
+     OPEN, NEON, "no_setting_sends_later"),
     ("an open gate in an ordinary build", JOIN + "provider.rs",
      'const BEFORE_CUTOVER: bool = !cfg!(feature = "claude-open");', "const BEFORE_CUTOVER: bool = false;",
      [], ["--test", "joined", "--", "--ignored", "line::controls::"], "bh_"),

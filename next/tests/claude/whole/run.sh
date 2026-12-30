@@ -1,4 +1,4 @@
-# From the repository root in the pinned shell. $1 is whole, cuts, crash, empty or shared, $2 an
+# From the repository root in the pinned shell. $1 is whole, cuts, crash, empty, shared or chain, $2 an
 # opened installation, $3 a private file with the other built release inputs
 # (pkgs, previous, machine, worker, executor). Nothing runs on this host.
 set -euo pipefail
@@ -16,6 +16,12 @@ python3 "$here/content.py" "${CARGO_TARGET_DIR:-target}/debug/cowboy-plugin-pack
 export EARLIER=$work/earlier/content
 CUTOVER=$(cd next/tools/cutover && cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/cutover
 export CUTOVER
+if [ "$SCENARIO" = chain ]; then
+  # The sender of the page. CELLS picks some of the table, for example accepted/service.
+  bun build next/gui/fixture/claudeChain.ts --target=bun --outfile "$work/chain.js" > /dev/null
+  export CHAIN=$work/chain.js
+fi
+export CELLS=${CELLS-}
 code=0
 nix build --impure --no-link --print-out-paths -L --expr '
   let
@@ -28,6 +34,8 @@ nix build --impure --no-link --print-out-paths -L --expr '
     earlier = file "claude-earlier" "EARLIER";
     cutover = file "cutover" "CUTOVER";
     scenario = env "SCENARIO";
+    chain = if env "SCENARIO" == "chain" then file "chain.js" "CHAIN" else null;
+    cells = env "CELLS";
   })' 2>&1 | tee "$work/log" || code=$?
 if [ "$SCENARIO" = shared ]; then
   # The control must fail, and only for the repeated request.
