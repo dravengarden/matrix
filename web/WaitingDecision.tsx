@@ -1,3 +1,4 @@
+import { RecoveryControls } from "./RecoveryControls";
 import { Button, Snackbar, Typography } from "@mui/material";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useActiveSessionId } from "./src/controlPlane";
@@ -108,7 +109,7 @@ function LaunchDecision() {
 }
 
 export function WaitingDecision() {
-  return <><LaunchDecision /><MessageDecision /></>;
+  return <><RecoveryControls /><LaunchDecision /><MessageDecision /></>;
 }
 
 // The offline queue belongs to the original page until its socket comes
