@@ -57,10 +57,11 @@ import type { Json } from "./wire.ts";
 import { agents, duplicateOptions, accountProvider, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
-import { creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
+import { creationOpen, creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
 import { screen } from "../install/prompt-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
-import { Presses } from "./pressed.ts";
+import { Presses, withoutHolds } from "./pressed.ts";
+import { untilOffered } from "./offers.ts";
 import { dropCopies, dropScreen, PageLedger } from "./pageLedger.ts";
 import { Waiting } from "./waiting.ts";
 import { ReviewSubmit } from "./reviewSubmit.ts";
@@ -581,6 +582,7 @@ async function check(signal: AbortSignal): Promise<boolean> {
   if (!migrating && next === "ready" && !started) {
     recallCreation();
     started = true;
+    void settleCreation();
   }
   return next === "ready";
 }
@@ -604,9 +606,15 @@ if (targetScreen) guardPending((session,id) => {
   active?.tell("Check this message when connected before taking it back.");
   return Promise.resolve(false);
 });
-function enableDelivery(reply: Response): void {
+/** Whether the service takes what a person knew of the holds with a text. */
+let holdsTaken = true;
+/** A good list without a mark comes from a service before the marks, after a
+ *  way back. The texts under the last mark still belong to it. */
+function enableDelivery(reply: Response, list?: unknown): void {
   if (migrating || !reply.ok || !identity || state !== "ready") return;
-  const mark = ledger(reply);
+  const named = ledger(reply);
+  if (list !== undefined) holdsTaken = record(list) && list["prompt_holds"] === true;
+  const mark = named ?? (list === undefined ? undefined : page.mark);
   if (!mark || !navigator.locks || !page.learn(mark)) return;
   if (!outgoing || outgoing.owner !== identity || outgoing.mark !== mark) {
     present();
@@ -626,10 +634,14 @@ function enableDelivery(reply: Response): void {
     };
     outgoing = sender;
   }
+  outgoing.older = named === undefined;
   void outgoing.resume().catch(() => active?.tell("Check device storage. Sending is waiting."));
 }
 async function direct(path: string, init: RequestInit): Promise<Response> {
-  const reply = await network(path, { ...init, cache: "no-store", redirect: "error" });
+  const body = holdsTaken || path !== "/v1/commands" ? init.body : withoutHolds(init.body);
+  const reply = await network(path, {
+    ...init, ...(typeof body === "string" ? { body } : {}), cache: "no-store", redirect: "error",
+  });
   if (reply.status === 401) publish("signed-out", true);
   return reply;
 }
@@ -681,7 +693,34 @@ function recallCreation(): void {
     sessionStorage.setItem(forTab(), operation);
 }
 
-async function create(req: Request, text?: string): Promise<Response> {
+/** An open creation of a closed or reloaded page, or one whose check ran out,
+ *  is settled here without a press. Every round has its own short read, so a
+ *  check that a person starts never waits for this one. */
+let settling = "";
+async function settleCreation(): Promise<void> {
+  const operation = saved().load(OPEN) ?? "";
+  if (migrating || operation === "" || settling === operation) return;
+  settling = operation;
+  const end = Date.now() + 600_000;
+  for (let ms = 1000; settling === operation && Date.now() < end; ms = Math.min(ms * 2, 15_000)) {
+    await new Promise((resolve) => { setTimeout(resolve, ms); });
+    if ((saved().load(OPEN) ?? "") !== operation) break;
+    if (state !== "ready" || active?.connected() === undefined) continue;
+    const headers = { "idempotency-key": operation, "matrix-receipt-only": "1", "matrix-creation-receipt": "1" };
+    const reply = await create(new Request(new URL("/api/sessions", location.href), { method: "POST", headers, body: "" }), undefined, true)
+      .catch(() => undefined);
+    if (!reply?.ok) continue;
+    // An open form keeps the operation. Its button may still say "Check
+    // creation", and without the operation it would make another session.
+    if (sessionStorage.getItem(forTab()) === operation && !creationOpen())
+      sessionStorage.removeItem(forTab());
+    break;
+  }
+  if (settling === operation) settling = "";
+}
+const LOCK_MS = 75_000;
+
+async function create(req: Request, text?: string, once = false): Promise<Response> {
   const scope = saved();
   const operation = req.headers.get("idempotency-key") ?? "";
   const open = scope.load(OPEN) ?? "";
@@ -697,17 +736,18 @@ async function create(req: Request, text?: string): Promise<Response> {
       return refuse("Cannot save the operation. Nothing was sent.");
     }
   }
-  const reply = await write(req, scope, fresh, text);
+  const reply = await write(req, scope, fresh, text, once);
   if (
     !migrating &&
     (reply.ok || reply.headers.has("matrix-creation-final")) &&
     scope.load(OPEN) === operation
   )
     scope.save(OPEN, "");
+  else if (!once && !reply.ok && scope.load(OPEN) === operation) void settleCreation();
   return reply;
 }
 
-async function write(req: Request, scope: Saved, fresh: boolean, text?: string): Promise<Response> {
+async function write(req: Request, scope: Saved, fresh: boolean, text?: string, once = false): Promise<Response> {
   // Only the submitting tab's operation owns the title. A receipt read
   // must never take text from another form.
   const operation = req.headers.get("idempotency-key");
@@ -723,6 +763,7 @@ async function write(req: Request, scope: Saved, fresh: boolean, text?: string):
     },
     old,
     alone: !migrating,
+    once,
     stopChecking,
     unfiled: () => {
       active?.tell("The session was created, but its folder is not confirmed. Look at the list.");
@@ -741,7 +782,9 @@ async function write(req: Request, scope: Saved, fresh: boolean, text?: string):
   // Do not wait for a lock callback which navigation can cancel.
   if (fresh && title !== undefined && operation && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(operation))
     return writer.handle(req, text);
-  return navigator.locks.request("matrix.create." + String(operation), () => writer.handle(req));
+  // Another tab may be frozen while it holds the lock.
+  const signal = AbortSignal.any([req.signal, AbortSignal.timeout(LOCK_MS)]);
+  return navigator.locks.request("matrix.create." + String(operation), { signal }, () => writer.handle(req));
 }
 
 const folderTrashEnabled = () => !migrating && record(choice) && choice["folder_trash"] === true &&
@@ -782,7 +825,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   }
   if (!migrating && !url.search && url.pathname === "/api/notifications/presence" &&
       (req.method === "PUT" || req.method === "DELETE")) {
-    await waiting.show().catch(() => undefined);
+    // Never waits for the browser to list its notices.
+    waiting.show().catch(() => undefined);
     return new Response(null, { status: 204 });
   }
   const folderOnly = /^\/api\/folders\/([A-Za-z0-9_.:-]+)\/(undo-)?trash-only$/.exec(url.pathname);
@@ -1005,6 +1049,8 @@ class Line extends EventTarget {
   /** The last sign of life of the watch. */
   #heard = Date.now();
   #silence: ReturnType<typeof setTimeout> | undefined;
+  /** What the offers still need, when that is more than the usual limit. */
+  #patience = 0;
   readonly #alive: ReturnType<typeof setInterval> | undefined;
   readonly #lostSides = new Set<Side>();
   /** What a line hands to the page comes from the ledger of the page. */
@@ -1057,7 +1103,7 @@ class Line extends EventTarget {
         if (this.#both.up.size === 0) return this.#finish(1006, false);
         for (const side of sides) if (!this.#both.up.has(side)) this.#lost(side);
       },
-      this.#begun - cameBack < BACK_MS ? BACK_MS : ANSWER_MS,
+      Math.max(this.#patience, this.#begun - cameBack < BACK_MS ? BACK_MS : ANSWER_MS),
     );
   }
 
@@ -1209,20 +1255,7 @@ class Line extends EventTarget {
       const signed = kept ? Promise.resolve(true) : (early ?? check(this.#end.signal));
       if (!open && !(await signed)) return this.#lost("new");
       this.#matrix.loginOwner = () => descriptor?.["user_id"];
-      const offers = projects(AbortSignal.any([
-        this.#end.signal,
-        AbortSignal.timeout(migrating ? 2500 : ANSWER_MS),
-      ]))
-        .then(async (r): Promise<unknown> => {
-          if (this.#end.signal.aborted) return;
-          if (r.status === 401 && !migrating) {
-            publish("signed-out");
-            return;
-          }
-          this.#same(r);
-          enableDelivery(r);
-          return r.ok ? await r.json() : undefined;
-        })
+      const offers = this.#offers()
         .catch(() => undefined)
         .then((list) => {
           if (this.#end.signal.aborted) return list;
@@ -1261,6 +1294,7 @@ class Line extends EventTarget {
         offers.finally(() => this.#answered()),
         ((migrating ? saved() : page.shelf).read("new") ?? []).map((row) => String(row["id"])),
       );
+      this.#matrix.broken = () => this.#lost("new");
       this.#matrix.looking = screen;
       this.#matrix.grows = !migrating && record(choice) && choice["transcript_follow"] === true;
       this.#connected();
@@ -1286,6 +1320,31 @@ class Line extends EventTarget {
       // The missing side retains its shelf until the next complete connection.
     }
     this.#lost("new");
+  }
+
+  /** While the old server exists, it carries the page without these. */
+  async #offers(): Promise<unknown> {
+    if (migrating) {
+      const reply = await projects(AbortSignal.any([this.#end.signal, AbortSignal.timeout(2500)]));
+      return reply.ok ? await reply.json() : undefined;
+    }
+    const good = await untilOffered(projects, {
+      end: this.#end.signal,
+      limit: ANSWER_MS,
+      began: (limit) => {
+        this.#patience = limit > ANSWER_MS ? limit : 0;
+        if (this.#patience) this.#answered();
+      },
+      ends: (reply) => {
+        if (reply.status === 401) publish("signed-out");
+        else this.#same(reply);
+        return reply.status === 401;
+      },
+    });
+    this.#patience = 0;
+    if (!good || this.#end.signal.aborted) return;
+    enableDelivery(good.reply, good.list);
+    return good.list;
   }
 
   /** Where the pages of the list began is kept on the device, like the list. */
@@ -1449,6 +1508,8 @@ if (!migrating) {
     if (drop) void Promise.race([drop, new Promise(resolve => setTimeout(resolve, 5000))]).catch(() => undefined).then(run);
     else run();
     watchSessionMenus(() => record(choice) ? choice : undefined, LATER);
+    // A sign-out reloads the page before a slow browser has dropped its address.
+    notices.finishLeaving().catch(() => undefined);
     // After the GUI's own handlers, which allow the next attempt to start at once.
     const back = (): void => {
       if (document.visibilityState === "hidden") return;

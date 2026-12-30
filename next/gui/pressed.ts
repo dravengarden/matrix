@@ -96,6 +96,17 @@ export function pressedAt(value: unknown, receipt?: string | null): string | und
   return (value["pause_mark"] === undefined ? kept : undefined) ?? NEVER_READ;
 }
 
+/** A service from before these fields refuses the whole command for them. What
+ *  is stored keeps them, so a service that knows them compares them again. */
+export function withoutHolds(body: unknown): unknown {
+  if (typeof body !== "string") return body;
+  let q: unknown;
+  try { q = JSON.parse(body); } catch { return body; }
+  if (!record(q) || (q["tag"] !== "prompt" && q["tag"] !== "send_draft")) return body;
+  const { held: _held, pause_mark: _mark, own_holds: _own, ...rest } = q;
+  return JSON.stringify(rest);
+}
+
 /** The stored press as fields of the prompt, unchanged. */
 export function pressed(value: unknown): Json {
   if (!record(value)) return {};

@@ -78,7 +78,9 @@ function group({ path, method, body, headers }: Write, legacy=false): string | u
   const tag = q["tag"];
   const session = typeof q["session"] === "string" ? q["session"] : path;
   if (method === "PUT" && /^\/v1\/uploads\/[a-f0-9]{64}$/u.test(path))
-    return (legacy ? "" : "upload:") + (new Headers(headers).get("matrix-session") ?? path);
+    // Two files of a message are on their way at once, the same file only once.
+    return legacy ? new Headers(headers).get("matrix-session") ?? path
+      : "upload:" + (new Headers(headers).get("matrix-session") ?? "") + path;
   if (method !== "POST" && method !== "PUT") return;
   if (command(path)) {
     if (tag === "close") return "close:" + session;
@@ -114,15 +116,18 @@ const sleep = (ms: number): Promise<void> => new Promise<void>(resolve => {
   globalThis.addEventListener?.("online",finish);
 });
 
-async function send(call: Call, row: Entry, journal: Journal, closing = false): Promise<Response | undefined> {
+async function send(call: Call, row: Entry, journal: Journal, older: () => boolean, closing = false): Promise<Response | undefined> {
   const { path, body, method } = row;
   const headers = new Headers(row.headers);
   headers.set(header, row.mark);
   const q = message(body);
-  if (!closing && command(path) && (q["tag"] === "replace" || q["tag"] === "withdraw")) {
+  // Nobody could compare what this Resume may release.
+  if (older() && releasing(row)) return problem("not accepted: Check the queue and press again.");
+  // A service before the marks closes no number.
+  if (!closing && !older() && command(path) && (q["tag"] === "replace" || q["tag"] === "withdraw")) {
     // Editing an accepted queue entry is its own numbered change. Fence
     // the original first, even if its first copy is still on the wire.
-    const prior = await send(call,{...row,body:JSON.stringify({tag:"close",session:q["session"],operation:q["prompt"]})},journal);
+    const prior = await send(call,{...row,body:JSON.stringify({tag:"close",session:q["session"],operation:q["prompt"]})},journal,older);
     if (!prior?.ok) return prior;
     if ((await prior.json()).tag !== "accepted") return problem("not accepted: Taken back. It can never run.");
   }
@@ -130,8 +135,9 @@ async function send(call: Call, row: Entry, journal: Journal, closing = false): 
     method, headers, signal: AbortSignal.timeout(typeof body === "string" ? 15000 : transferMs(body.byteLength)),
     body: closing ? JSON.stringify({ tag:"close", session:q["session"], operation:q["operation"] }) : body,
   });
-  if (later(response) || !ledger(response)) return;
-  if (ledger(response) !== row.mark) return problem(restored);
+  const from = ledger(response) ?? (older() ? row.mark : undefined);
+  if (later(response) || !from) return;
+  if (from !== row.mark) return problem(restored);
   // Consume the body before retiring the number. A cut after HTTP headers
   // is just as inconclusive as a connection failure.
   const text = await response.clone().text();
@@ -147,7 +153,7 @@ async function send(call: Call, row: Entry, journal: Journal, closing = false): 
   }
   if (!closing && !command(path)) {
     if (response.status === 409 && numbered.has(path))
-      return refuse(call,row,journal,response.status,text);
+      return refuse(call,row,journal,older,response.status,text);
     return response;
   }
   const raw: unknown = JSON.parse(text);
@@ -161,21 +167,26 @@ async function send(call: Call, row: Entry, journal: Journal, closing = false): 
   }
   if (result.tag !== "error") return;
   if (close || result.rule === "operation conflict" || result.rule === "operation closed") return response;
-  return refuse(call,row,journal,response.status,text);
+  return refuse(call,row,journal,older,response.status,text);
 }
 
-async function refuse(call: Call, row: Entry, journal: Journal, status: number, text: string) {
+async function refuse(call: Call, row: Entry, journal: Journal, older: () => boolean, status: number, text: string) {
   row.refusal = {status,text};
   await journal.update(row);
-  return settleRefusal(call,row,journal);
+  return settleRefusal(call,row,journal,older);
 }
 
-async function settleRefusal(call: Call, row: Entry, journal: Journal): Promise<Response | undefined> {
+async function settleRefusal(call: Call, row: Entry, journal: Journal, older: () => boolean): Promise<Response | undefined> {
   const refused = row.refusal;
-  if (!refused) return send(call,row,journal);
+  if (!refused) return send(call,row,journal,older);
+  // This service cannot fence a number. Its refusal stands as it did before
+  // the fences. What a person took back is never sent and stays visible.
+  if (older())
+    return refused.text === cancel ? undefined : new Response(refused.text,
+      {status:refused.status,headers:{"content-type":"application/json",[header]:row.mark}});
   // A delayed first copy can beat a refusal. Finish closing even across
   // reload. Only an accepted close permits replay for the typed receipt.
-  const fence = await send(call,row,journal,true);
+  const fence = await send(call,row,journal,older,true);
   if (!fence) return;
   if (!fence.ok) {
     const error = await fence.clone().json();
@@ -231,6 +242,9 @@ function delayReason(response: Response): string {
 }
 
 export class Delivery {
+  /** The service is from before the marks: it names no ledger, closes no
+   *  number, and still runs each number only once. */
+  older = false;
   onSlow?: (id:string, message?:SlowMessage) => void;
   onRestore?: () => void;
   onDecision?: (decision?: Decision) => void;
@@ -360,6 +374,7 @@ export class Delivery {
       return reply;
     }
     if (this.#changed || (q["operation"] && (await this.#previous)?.has(q["operation"]))) return problem(restored);
+    if (this.older && command(path) && q["tag"] === "close") return problem("not accepted: unavailable in this service");
     if (!groupId) {
       // A reload can ask for a receipt before the old tab or our recovery
       // loop finishes the POST. Never turn that gap into a fresh operation.
@@ -490,6 +505,10 @@ export class Delivery {
     };
     const stop=async()=>{
       if (finished || this.#changed || !this.#active() || row.refusal) return;
+      if (this.older) {
+        this.#tell("This service cannot take a message back. Sending continues.");
+        return;
+      }
       // From here on, even after reload, finish close before deciding
       // whether this message was taken back or had already been accepted.
       stopping=true;
@@ -548,7 +567,7 @@ export class Delivery {
       const busy=row.busy;
       if (this.#sending < limit) {
         this.#sending++;
-        try { result = await settleRefusal(call,row,this.#journal); } catch { /* Lost answer. */ }
+        try { result = await settleRefusal(call,row,this.#journal,()=>this.older); } catch { /* Lost answer. */ }
         finally { this.#sending--; }
         if (!repeat && !result) return unconfirmed();
       }
@@ -579,6 +598,31 @@ export class Delivery {
 
 // One transaction allocates order across tabs. Resolve only after commit.
 // Web Locks are per entry, never held across a whole session or across Stop.
+const OPEN_MS = 5000;
+/** Nothing is written before the database is open, so giving an open up loses
+ *  nothing: the caller hears of it and the text stays with the person. A write
+ *  that has begun has no limit, its end must be known. */
+export function openWaiting(ms: number = OPEN_MS): Promise<IDBDatabase> {
+  return new Promise((resolve,reject) => {
+    const request = indexedDB.open("matrix-delivery",1);
+    let late = false;
+    const timer = setTimeout(() => {
+      late = true;
+      reject(new Error("The device storage does not answer."));
+    }, ms);
+    request.onupgradeneeded = () => {
+      const table = request.result.createObjectStore("waiting",{autoIncrement:true});
+      for (const name of ["lane","owner","id"]) table.createIndex(name,name,{unique:name==="id"});
+    };
+    request.onerror = () => { clearTimeout(timer); reject(request.error); };
+    request.onsuccess = () => {
+      clearTimeout(timer);
+      if (late) request.result.close();
+      else resolve(request.result);
+    };
+  });
+}
+
 export class BrowserJournal implements Journal {
   hold(key:string,value?:Hold):Hold|undefined {
     try {
@@ -589,15 +633,8 @@ export class BrowserJournal implements Journal {
     return;
   }
   async #use<T>(fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-    const db = await new Promise<IDBDatabase>((resolve,reject) => {
-      const request = indexedDB.open("matrix-delivery",1);
-      request.onupgradeneeded = () => {
-        const table = request.result.createObjectStore("waiting",{autoIncrement:true});
-        for (const name of ["lane","owner","id"]) table.createIndex(name,name,{unique:name==="id"});
-      };
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve(request.result);
-    });
+    // WebKit can leave an open without an answer until the next one.
+    const db = await openWaiting().catch(() => openWaiting());
     try {
       return await new Promise<T>((resolve,reject) => {
         const tx = db.transaction("waiting","readwrite",{durability:"strict"});
@@ -662,5 +699,7 @@ function valid(value: unknown): value is Entry {
   if (value["check"]) return value["fromRestore"] === true && typeof value["check"] === "string" &&
     lane === JSON.stringify([owner,mark,"check:"+id]);
   return !!name && (lane === JSON.stringify([owner,mark,name]) ||
-    lane === JSON.stringify([owner,mark,group(write,true)]));
+    lane === JSON.stringify([owner,mark,group(write,true)]) ||
+    // Written by an earlier page, which sent one file after the other.
+    (method === "PUT" && lane === JSON.stringify([owner,mark,"upload:"+String(group(write,true))])));
 }

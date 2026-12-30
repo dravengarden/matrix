@@ -44,9 +44,12 @@ let held = 0;
 // Release the list only after the attempted press, even on a slow browser.
 let createArrival: PromiseWithResolvers<void> | undefined;
 let createAnswer: PromiseWithResolvers<void> | undefined;
+let uploadRefusal: PromiseWithResolvers<void> | undefined;
 let unpinned = false;
 let listGate: PromiseWithResolvers<void> | undefined;
 let projectsGate: PromiseWithResolvers<void> | undefined;
+/** The edge alone answers for the list of offers. It counts from one. */
+let projectsBad = 0;
 /** How long the next answer of the service takes, like on a slow mobile line. */
 let slow: (() => number) | undefined;
 /** What this service offers. An older one offers nothing of it. */
@@ -420,6 +423,8 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
     return [200, { tag: "listing", sessions: rows }];
   }
   if (asked["tag"] === "create") {
+    // The same number is the same session, whatever happened to it since.
+    if (sessions.has(id)) return [200, { tag: "accepted", session: id, operation }];
     sessions.set(id, []);
     if (typeof asked["title"] === "string") titles.set(id, asked["title"]);
     await createAnswer?.promise;
@@ -576,7 +581,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
     case "prompt":
       // The delivery service replays the receipt for an identical number.
       // Keep all raw POSTs in commands so the gap test can check every copy.
-      if (offers.has("deliveryGap") && prompts.some(p => p.operation === operation))
+      if (prompts.some(p => p.operation === operation))
         return [200, { tag: "accepted", session: id, operation }];
       if (asked["draft"] !== undefined) {
         const mark = asked["draft"];
@@ -639,7 +644,7 @@ const activityTimes: number[] = [];
 /** A restore gives the service another one. */
 let ledgerMark = "a".repeat(24);
 async function serve(path: string, body: string, reply: ServerResponse): Promise<void> {
-  if (["slowReceipt", "claudeJournal", "holdMarks"].some((name) => offers.has(name)) && path.startsWith("/v1/") && ledgerMark) reply.setHeader("matrix-ledger",ledgerMark);
+  if (["slowReceipt", "claudeJournal", "holdMarks"].some((name) => offers.has(name)) && !offers.has("noHolds") && /^(?:\/accounts\/[^/]+)?\/v1\//.test(path) && ledgerMark) reply.setHeader("matrix-ledger",ledgerMark);
   if (offers.has("priorPause") && path.startsWith("/v1/")) reply.setHeader("matrix-ledger","c".repeat(24));
   const json = (value: unknown, status = 200): void => {
     const body = record(value) && status === 200 ? { ...value, ...later() } : value;
@@ -844,6 +849,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         slot: 0, changed: at, position: 2, fresh: true, stop: offers.has("retryTasks") || offers.has("queuedEnd") }],
     });
   if (path === "/v1/projects") await projectsGate?.promise;
+  if (path === "/v1/projects" && projectsBad > 0) {
+    projectsBad++;
+    return void reply.writeHead(projectsBad % 2 ? 502 : 503, { "content-type": "text/html" }).end("<html>starting</html>");
+  }
   if (path === "/v1/projects")
     return json({
       accounts: [
@@ -865,6 +874,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("noHolds") ? {} : { prompt_holds: true }),
       ...(offers.has("translation") ? { settings_translation: true } : {}),
       ...(offers.has("manageExtensions") ? { settings_extension_management: true } : {}),
       ...(offers.has("experiments") ? { settings_experiments: true } : {}),
@@ -896,7 +906,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (path.startsWith("/v1/uploads/") && offers.has("uploads")) {
     assert.equal(body, "sample text");
     if (offers.has("failUpload")) {
-      await pause(1600);
+      await (uploadRefusal ? uploadRefusal.promise : pause(1600));
       reply.writeHead(413).end();
       return;
     }
@@ -1147,6 +1157,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       return void reply.destroy();
     }
     commands.push(asked);
+    // The release before these fields and before the closed numbers.
+    if (offers.has("noHolds") && (asked["tag"] === "close" || ["held", "pause_mark", "own_holds"].some((name) => name in asked)))
+      return void reply.writeHead(422, { "content-type": "text/plain" }).end("unknown field");
     if (offers.has("spaceShort") && asked["tag"]==="prompt")
       return json({error:"not accepted: storage is almost full"},507);
     if (offers.has("closeOffline") && asked["tag"]==="close") return json({},503);
@@ -1489,9 +1502,9 @@ async function openWorkSession(context: BrowserContext, url: string, offered: re
   return page;
 }
 
-async function selection(context: BrowserContext, url: string, phone: boolean, deletion = false) {
+async function selection(context: BrowserContext, url: string, phone: boolean, deletion = false, marks = false) {
   const page = await openWorkSession(context, url, ["reviews", "repository", "tree", "changes", "fork", "drafts",
-    ...(deletion ? ["trash", "delete_permanently"] : [])]);
+    ...(marks ? ["holdMarks"] : []), ...(deletion ? ["trash", "delete_permanently"] : [])]);
   const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
   await button(phone ? "Open code" : /^New work tab/).click();
   if (phone) await button("Git changes").click();
@@ -1507,10 +1520,10 @@ async function selection(context: BrowserContext, url: string, phone: boolean, d
 
 async function reviewPost(context: BrowserContext, url: string, phone: boolean,
   cut: NonNullable<typeof forkCut>, reload: boolean, changed?: "edited" | "deleted") {
-  const page = await selection(context, url, phone, changed === "deleted");
+  const page = await selection(context, url, phone, changed === "deleted", !changed);
   forkCut = cut;
-  // Keep the replacement watch healthy through both spaced lookups,
-  // as for ordinary Send. Only the POST connection is cut.
+  // Keep the replacement watch healthy between the copies, as for ordinary
+  // Send. Only the POST connection is cut.
   beats = setInterval(() => {
     for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
   }, 8000);
@@ -1533,8 +1546,8 @@ async function reviewPost(context: BrowserContext, url: string, phone: boolean,
     }
     await until("line back", () => !unreachable);
     if (reload) await page.reload();
-    await pause(1200);
     if (changed) {
+      await pause(1200);
       await until("retired fork question", async () => !await kept(), 25000);
       if (changed === "edited") assert(checks().length > 0);
       else assert(commands.some(q => q["tag"] === "gone" && Array.isArray(q["sessions"]) && q["sessions"].includes(id)));
@@ -1542,28 +1555,29 @@ async function reviewPost(context: BrowserContext, url: string, phone: boolean,
       assert(!commands.some(q => q["tag"] === "save_draft"));
       return;
     }
-    assert.equal(await kept(), true, "the POST mark is not a receipt");
-    assert.deepEqual(draftTexts(id), []);
-    if (cut !== "after") {
-      await until("first lookup", () => checks().length > 0, 30000);
-      assert.equal(await kept(), true);
-      assert.deepEqual(draftTexts(id), []);
-      // Replace just the watch between two clear lookup answers.
-      if (cut === "unknown") for (const watcher of pages) watcher.end();
-      await page.getByText(/saved to .*drafts/i).filter({visible:true}).first().waitFor({timeout:30000});
-      assert.equal(checks().length, 2);
-      assert.deepEqual(draftTexts(id), [question["text"]]);
-      assert.deepEqual(sessions.get(id), []);
+    const texts = (rows: readonly Json[]) => rows.map(q => [q["session"], q["operation"], q["text"]]);
+    const one = [[id, question["operation"], question["text"]]];
+    if (cut === "after") {
+      // Stored already. Until a receipt says so the question is kept.
+      assert(await kept() || prompts().length + checks().length > 1, "the POST mark is not a receipt");
     } else {
-      await until("confirmed by lookup", () => checks().length > 0, 30000);
-      assert.deepEqual(sessions.get(id), [{ operation: question["operation"], text: question["text"] }]);
+      // No answer proves anything. The same number goes again, and the
+      // question stays, also over a replaced watch.
+      await until("a second copy", () => prompts().length > 1, 30000);
+      if (cut === "unknown") for (const watcher of pages) watcher.end();
+      const copies = prompts().length;
+      await until("copies go on", () => prompts().length > copies + 1, 30000);
+      assert.equal(await kept(), true);
+      assert.deepEqual(sessions.get(id), []);
     }
-    await until("question resolved", async () => !await kept());
-    await pause(500);
+    forkCut = undefined;
+    await until("question resolved", async () => !await kept(), 30000);
+    await pause(1500);
+    assert.deepEqual(sessions.get(id), [{ operation: question["operation"], text: question["text"] }]);
     assert(checks().every(q => q["session"] === id));
-    assert.equal(prompts().length, 1);
-    assert.deepEqual(commands.filter(q => q["tag"] === "save_draft").map(q => q["session"]),
-      cut === "after" ? [] : [id]);
+    for (const copy of texts(prompts())) assert.deepEqual([copy], one);
+    assert.deepEqual(draftTexts(id), []);
+    assert(!commands.some(q => q["tag"] === "save_draft"));
   } finally {
     forkCut = undefined;
   }
@@ -1660,7 +1674,7 @@ async function askAboutSelection(context: BrowserContext, url: string, phone: bo
 async function commandOutcome(
   context: BrowserContext, url: string, phone: boolean, fault: NonNullable<typeof commandFailure>,
 ): Promise<void> {
-  const page = await opened(context, url, phone);
+  const page = await opened(context, url, phone, fault === "before" ? ["holdMarks"] : []);
   await page.goto(url + "?session=n-second");
   const seen = (text:string) => page.getByText(text).filter({visible:true}).first();
   await seen(history("n-second")).waitFor();
@@ -1672,18 +1686,35 @@ async function commandOutcome(
   const text = "command " + fault;
   await type(page, phone, text);
   await send(page, phone, 5000);
+  if (fault === "before") {
+    // The service cannot say what became of it. The page keeps the text in
+    // sight and repeats it under its one number until there is an answer.
+    for (const end = Date.now() + 12_000; Date.now() < end; await pause(500))
+      if (prompts().length > 0) assert(await seen(text).isVisible(), "gone");
+    await page.getByRole("button", {name:"Check message",exact:true}).filter({visible:true}).first().waitFor();
+    if (results) await page.screenshot({path: join(results, fault + (phone ? "-phone" : "-desktop") + ".png")});
+    assert.deepEqual(sessions.get("n-second"), []);
+    assert(prompts().length > 2, "it repeats");
+    commandFailure = undefined;
+    await until("stored", () => sessions.get("n-second")?.length === 1);
+    await page.reload();
+    await seen(text).waitFor();
+    await pause(6000);
+    assert.deepEqual(sessions.get("n-second"), [{ operation: prompts()[0]?.["operation"], text }]);
+    assert.equal(new Set(prompts().map(row => row["operation"])).size, 1, "one number");
+    assert(!commands.some(row => row["tag"] === "save_draft"));
+    return;
+  }
   if (fault === "refused") await seen("command not sent").waitFor();
   else {
     await seen("Delivery unconfirmed").waitFor();
-    if (fault === "before")
-      await seen("Your message did not arrive. Nothing was sent.").waitFor({timeout:35000});
-    else await until("receipt", () => commands.some(c => c["tag"] === "lookup"));
+    await until("receipt", () => commands.some(c => c["tag"] === "lookup"));
   }
   await seen(text).waitFor();
   const writes = prompts();
   assert.equal(writes.length,1);
   const reads = commands.filter(c => c["tag"] === "lookup");
-  assert.equal(reads.length, fault === "refused" ? 0 : fault === "after" ? 1 : 2);
+  assert.equal(reads.length, fault === "refused" ? 0 : 1);
   for (const r of reads) assert.equal(r["operation"],writes[0]?.["operation"]);
   assert.equal(sessions.get("n-second")?.length,fault === "after" ? 1 : 0);
   if (results) await page.screenshot({path: join(results, fault + (phone ? "-phone" : "-desktop") + ".png")});
@@ -1919,8 +1950,10 @@ async function refusedSteer(context: BrowserContext, url: string, phone: boolean
   assert(notice, "missing Steer refusal");
 }
 
-async function lateCreate(context: BrowserContext, url: string, phone: boolean, reload: boolean) {
-  const first = await opened(context, url, phone, ["rename"]);
+/** A Create that arrives long after the page has asked for it. "alone": nobody
+ *  presses "Check creation", the page finds it by itself. */
+async function lateCreate(context: BrowserContext, url: string, phone: boolean, how: "reload" | "tab" | "alone", marks = false) {
+  const first = await opened(context, url, phone, ["rename", ...(marks ? ["holdMarks"] : [])]);
   const form = await creation(first, phone);
   const title = "Slow creation";
   await form.getByRole("textbox", { name: "Title", exact: true }).fill(title);
@@ -1929,37 +1962,55 @@ async function lateCreate(context: BrowserContext, url: string, phone: boolean, 
   createAnswer = Promise.withResolvers<void>();
   try {
     await form.getByRole("button", { name: START }).click();
-    if (reload) await first.reload();
-    await until("in flight", () => creates().length === 1);
-    const page = reload ? first : await context.newPage();
-    if (!reload) await page.goto(url);
+    if (how !== "tab") await first.reload();
+    await until("in flight", () => creates().length >= 1);
+    const page = how === "tab" ? await context.newPage() : first;
+    if (how === "tab") await page.goto(url);
     await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
-    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
-    await page.getByRole("button", { name: /new session|create/i }).first().click();
-    const dialog = page.getByRole("dialog", { name: "Create" });
-    await dialog.getByRole("button", { name: "Check creation" }).click();
+    const drawer = async () => { if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click(); };
     const request = creates()[0];
     assert(request);
     const { session, operation } = request;
-    const reads = () => commands.filter(row => row["tag"] === "lookup" && row["operation"] === operation);
-    await until("lookup ahead of Create", () => reads().length >= 1);
-    const firstRead = performance.now();
-    if (!reload) {
-      await until("still checking after ten seconds", () => reads().length >= 2 && performance.now() - firstRead >= 9500);
-      assert(performance.now() - firstRead >= 9500);
+    const open = () => page.getByRole("button", { name: /new session|create/i }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Create" });
+    if (how !== "alone") {
+      await drawer();
+      await open();
+      await dialog.getByRole("button", { name: "Check creation" }).click();
     }
-    await pause(800);
+    const reads = () => commands.filter(row => row["tag"] === "lookup" && row["operation"] === operation);
+    // Only the numbered Create itself may be repeated, and only for a service
+    // that keeps a ledger. Without one the page reads and does nothing else.
+    const asked = () => reads().length + (marks ? creates().length - 1 : 0);
+    // WebKit can drop the first copy with the old page. The new page then sends
+    // it, and needs fifteen seconds to take that one for lost.
+    await until("asks ahead of Create", () => asked() >= 1, marks ? 40_000 : 15_000);
+    await pause(10_500);
+    assert(marks || asked() >= 3, "it goes on asking");
     assert(!sessions.has(String(session)));
-    assert(!(await dialog.innerText()).includes("No creation was found"), "premature final refusal");
+    if (how !== "alone") assert(!(await dialog.innerText()).includes("No creation was found"), "premature final refusal");
     createArrival.resolve();
-    await dialog.getByText("Creation completed. Open " + String(session) + " in Sessions.", { exact: true }).waitFor({ timeout: 25000 });
+    if (marks || how === "alone") createAnswer.resolve();
+    // No further press.
+    if (how === "alone") {
+      await until("found", () => page.evaluate(() =>
+        !Object.keys(sessionStorage).some(key => key.startsWith("matrix.pending-create."))), 25_000);
+      // An open drawer holds its rows still, so it is opened behind the news.
+      await pause(1500);
+      await drawer();
+      await (phone ? page.getByText(title, { exact: true }) : rowOf(page, String(session)).getByText(title))
+        .filter({ visible: true }).first().waitFor();
+      await open();
+      await dialog.getByRole("button", { name: START }).waitFor();
+      assert.equal(await dialog.getByRole("button", { name: "Check creation" }).count(), 0);
+    } else
+      await dialog.getByText("Creation completed. Open " + String(session) + " in Sessions.", { exact: true }).waitFor({ timeout: 25_000 });
     assert.equal(titles.get(String(session)), title);
-    assert(performance.now() - firstRead >= (reload ? 9500 : 19500));
-    // The other tab can also look up the operation. Only Create must be unique.
-    if (reload) assert.equal(reads().length, 2);
-    else assert(reads().length >= 3);
     assert(reads().every(row => row["session"] === session));
-    assert.equal(creates().length, 1);
+    await pause(3000);
+    for (const row of creates()) assert.deepEqual(row, request);
+    if (!marks) assert.equal(creates().length, 1);
+    assert.deepEqual([...sessions.keys()].filter(id => titles.get(id) === title), [session]);
   } finally {
     createArrival.resolve();
     createArrival = undefined;
@@ -1999,6 +2050,66 @@ async function reloadCreate(context: BrowserContext, url: string, phone: boolean
   await settle(page, phone, id, title);
   assert.equal(creates().length, 1);
   assert.equal(titles.get(id), title);
+}
+
+/** The answer to a fork is read only after its line has gone. "down": there is
+ *  no new line yet when it is read. */
+async function forkAcross(context: BrowserContext, url: string, phone: boolean, down: boolean) {
+  const page = await selection(context, url, phone);
+  // Hold the page's read of the successful fork answer across a line replacement.
+  await page.evaluate(() => {
+    const original = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await original(...args);
+      const request = args[0];
+      if (response.ok && String(request instanceof Request ? request.url : request).endsWith("/fork")) {
+        const text = response.text.bind(response);
+        response.text = async () => {
+          const answer = await text();
+          await new Promise<void>(resolve => window.addEventListener("release-answer", () => resolve(), {once:true}));
+          return answer;
+        };
+        Reflect.set(window, "forkAnswered", true);
+      }
+      return response;
+    };
+  });
+  await page.locator(phone ? "[data-review-explain]" : "[data-review-delegate]").filter({visible:true}).first().click();
+  await page.waitForFunction(() => "forkAnswered" in window, undefined, {timeout:6000});
+  assert.equal(copies.size, 1);
+  const id = String([...copies.keys()][0]);
+  commands = [];
+  if (down) unreachable = true;
+  for (const watcher of pages) watcher.end();
+  if (down) {
+    for (const line of lines) line.destroy();
+    await pause(1500);
+  } else {
+    // The first list is asked before the new line is up, the second behind it.
+    await until("replacement line", () => commands.filter(c => c["tag"] === "list").length > 1);
+    await page.waitForFunction(() => Reflect.get(window, "matrixNewAccess") === "ready");
+  }
+  await page.evaluate(() => window.dispatchEvent(new Event("release-answer")));
+  if (down) {
+    // Without a line the question stands in the editor of the fork.
+    const asked = async () => String(await originalText(page, phone).catch(() => "")).includes("src/main.rs");
+    await until("question in the editor of the fork", asked, 9000);
+    unreachable = false;
+    await page.evaluate(() => dispatchEvent(new Event("online")));
+    await until("line back", () => pages.size > 0);
+    await pause(3000);
+    assert(await asked());
+    assert.deepEqual(prompts(), []);
+    assert.deepEqual(draftTexts(id), []);
+    return;
+  }
+  await until("question in the fork's drafts", () => draftTexts(id).length === 1, 9000);
+  await page.getByText(/saved to .*drafts/i).filter({visible:true}).first().waitFor({timeout:10000});
+  assert.deepEqual(prompts(), []);
+  assert.deepEqual(draftTexts("n-second"), []);
+  assert.equal(draftTexts(id).length, 1);
+  assert.match(draftTexts(id)[0]!, phone ? /Explain this code/ : /review\.start/);
+  assert.match(draftTexts(id)[0]!, /src\/main\.rs/);
 }
 
 async function originalText(page: Page, phone: boolean): Promise<string> {
@@ -2053,17 +2164,27 @@ const cases: Readonly<
   },
   async newerDraft(context, url, phone) {
     const page = await opened(context, url, phone, ["uploads", "failUpload"]);
+    uploadRefusal = Promise.withResolvers<void>();
     await type(page, phone, "previous");
     await addFile(page);
     await send(page, phone, 4000);
     await until("clear", async () => (await originalText(page, phone)) === "");
-    await type(page, phone, "newer");
+    // Send on a phone puts the keyboard away a moment later. Keys pressed then
+    // reach no editor, and the refused text rightly returns to the empty one.
+    // This case is about text that is there before the refusal.
+    for (let n = 0; n < 5 && (await originalText(page, phone)) === ""; n++) {
+      await type(page, phone, "newer");
+      await pause(300);
+    }
+    assert.equal(await originalText(page, phone), "newer");
+    uploadRefusal.resolve();
     await page.getByText(/Attachment upload not confirmed/).first().waitFor({timeout:8000});
     await pause(600);
     assert.equal(await originalText(page, phone), "newer");
     assert.equal(prompts().length, 0);
     assert.match(await page.locator("body").innerText(), /previous/);
     assert.doesNotMatch(await page.locator("body").innerText(), /HOLD UNCONFIRMED/i);
+    uploadRefusal = undefined;
   },
   async uploadRefusal(context, url, phone) {
     const page = await opened(context, url, phone, ["uploads", "failUpload"]);
@@ -3075,10 +3196,23 @@ const cases: Readonly<
       await click();
       await until("worker ended", () => recovering === "ended");
       await page.reload();
-      await warning("Reload to resume").waitFor();
+      await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+      await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+      await pause(1500);
+      // Nothing waits, so an ended worker is a session at rest and no alarm.
+      // queuedEnd covers the one with a waiting message.
+      assert.equal(await warning("Reload to resume").count(), 0);
+      assert.equal(await page.getByText(/Prompt delivery unknown|The agent stopped/).filter({ visible: true }).count(), 0);
       await click();
       await until("worker resumed", () => !recovering);
       assert.deepEqual(commands.map(c => c["tag"]).filter(t => ["end_worker","resume","prompt","hibernate"].includes(String(t))), ["end_worker","resume"]);
+      // The phone leaves its settings open.
+      if (phone) await page.reload();
+      await type(page, phone, "after the reload");
+      await send(page, phone, 5000);
+      await until("sent", () => prompts().length > 0);
+      await pause(1500);
+      assert.deepEqual(prompts().map(row => [row["session"], row["text"]]), [["n-second", "after the reload"]]);
     } finally {
       recovering = undefined;
     }
@@ -3378,8 +3512,12 @@ const cases: Readonly<
       createArrival = undefined;
     }
   },
-  createLateReload: (context, url, phone) => lateCreate(context, url, phone, true),
-  createLateTab: (context, url, phone) => lateCreate(context, url, phone, false),
+  createLateReload: (context, url, phone) => lateCreate(context, url, phone, "reload"),
+  createLateTab: (context, url, phone) => lateCreate(context, url, phone, "tab"),
+  createLateAlone: (context, url, phone) => lateCreate(context, url, phone, "alone"),
+  createLateReloadMarked: (context, url, phone) => lateCreate(context, url, phone, "reload", true),
+  createLateTabMarked: (context, url, phone) => lateCreate(context, url, phone, "tab", true),
+  createLateAloneMarked: (context, url, phone) => lateCreate(context, url, phone, "alone", true),
   createImmediate: (context, url, phone) => reloadCreate(context, url, phone, true),
   createReload: (context, url, phone) => reloadCreate(context, url, phone, false),
   async create(context, url, phone) {
@@ -3523,43 +3661,8 @@ const cases: Readonly<
     await said(page, phone, text);
     assert.deepEqual(prompts().map(row => row["session"]), [id]);
   },
-  async forkReconnect(context, url, phone) {
-    const page = await selection(context, url, phone);
-    // Hold the page's read of the successful fork answer across a line replacement.
-    await page.evaluate(() => {
-      const original = window.fetch;
-      window.fetch = async (...args) => {
-        const response = await original(...args);
-        const request = args[0];
-        if (response.ok && String(request instanceof Request ? request.url : request).endsWith("/fork")) {
-          const text = response.text.bind(response);
-          response.text = async () => {
-            const answer = await text();
-            await new Promise<void>(resolve => window.addEventListener("release-answer", () => resolve(), {once:true}));
-            return answer;
-          };
-          Reflect.set(window, "forkAnswered", true);
-        }
-        return response;
-      };
-    });
-    await page.locator(phone ? "[data-review-explain]" : "[data-review-delegate]").filter({visible:true}).first().click();
-    await page.waitForFunction(() => "forkAnswered" in window, undefined, {timeout:6000});
-    assert.equal(copies.size, 1);
-    const id = String([...copies.keys()][0]);
-    commands = [];
-    for (const watcher of pages) watcher.end();
-    await until("replacement line", () => pages.size > 0 && commands.some(c => c["tag"] === "list"));
-    await page.waitForFunction(() => Reflect.get(window, "matrixNewAccess") === "ready");
-    await page.evaluate(() => window.dispatchEvent(new Event("release-answer")));
-    await until("question in the fork's drafts", () => draftTexts(id).length === 1, 9000);
-    await page.getByText(/saved to .*drafts/i).filter({visible:true}).first().waitFor({timeout:10000});
-    assert.deepEqual(prompts(), []);
-    assert.deepEqual(draftTexts("n-second"), []);
-    assert.equal(draftTexts(id).length, 1);
-    assert.match(draftTexts(id)[0]!, phone ? /Explain this code/ : /review\.start/);
-    assert.match(draftTexts(id)[0]!, /src\/main\.rs/);
-  },
+  forkReconnect: (context, url, phone) => forkAcross(context, url, phone, false),
+  forkReconnectDown: (context, url, phone) => forkAcross(context, url, phone, true),
   async offlineForms(context, url, phone) {
     const page = await opened(context, url, phone, ["uploads"]);
     const other = await open(page);
@@ -4627,6 +4730,8 @@ const cases: Readonly<
     const tail = page.getByText(history("n-second")).filter({ visible: true }).first();
     await tail.waitFor();
     await until("stored shell", () => page.evaluate(async () => !!await caches.match("/")));
+    // The page writes the history down a moment after it shows it.
+    await until("stored history", () => stored(page, "n-second", history("n-second")));
     await page.addInitScript(() => {
       const key = "cowboy:auth-status-cache";
       const cached = JSON.parse(localStorage.getItem(key) ?? "null");
@@ -4692,6 +4797,8 @@ const cases: Readonly<
     const other = await context.newPage();
     await other.goto(url + "?session=n-second");
     await other.getByText(history("n-second")).first().waitFor();
+    // The page writes the history down a moment after it shows it.
+    await until("stored history", () => stored(other, "n-second", history("n-second")));
     commands = [];
     offers.add("stallFirst");
     offers.add("stallNext");
@@ -5056,25 +5163,114 @@ const cases: Readonly<
   commandBefore: (...args) => commandOutcome(...args, "before"),
   commandAfter: (...args) => commandOutcome(...args, "after"),
   commandRefused: (...args) => commandOutcome(...args, "refused"),
-  // Without a live list the page says so and sends nothing.
+  // Without a live list the page says so and sends nothing. The text waits in
+  // sight, and goes once when the service answers again.
   async unanswered(context, url, phone) {
-    const page = await opened(context, url, phone);
+    const page = await opened(context, url, phone, ["holdMarks"]);
+    const text = "to a silent service";
     held = 60_000;
     commands = [];
     await page.goto(url + "?session=n-second");
-    await type(page, phone, "to a silent service");
+    await type(page, phone, text);
+    assert.equal(await read(page, phone), text);
+    await send(page, phone, 5000);
+    await until("in the outbox", async () => !(await read(page, phone))?.includes(text));
+    const waits = page.getByText(text, { exact: true }).filter({ visible: true }).first();
     for (const end = Date.now() + 25_000; Date.now() < end; ) {
-      await send(page, phone, 700);
       await pause(1500);
       await page
         .getByText(/Connecting to Matrix|Reconnecting|Can't reach Matrix|Waiting for connection|Restoring (earlier|codex) conversation|Taking a while — retry/)
         .filter({ visible: true })
         .first()
         .waitFor();
+      assert(await waits.isVisible(), "the waiting text is in sight");
+      assert.deepEqual(prompts(), [], "sent without a live list");
     }
-    assert.equal(await read(page, phone), "to a silent service");
-    assert.deepEqual(prompts(), [], "sent without a live list");
     assert(commands.filter(row => row["tag"] === "list").length > 1, "it asks for the list again");
+    held = 0;
+    await until("sent by itself", () => prompts().length > 0, 45_000);
+    await waits.waitFor();
+    await page.reload();
+    await waits.waitFor();
+    await pause(3000);
+    assert.deepEqual(sessions.get("n-second"), [{ operation: prompts()[0]?.["operation"], text }]);
+    assert.equal(new Set(prompts().map(row => row["operation"])).size, 1, "one number");
+  },
+  // A restarting service lets the edge answer for the list of offers. The line
+  // is whole only with the list itself, at a load and at a reconnect.
+  async offersLate(context, url, phone) {
+    const page = await opened(context, url, phone, ["holdMarks", "uploads", "info"]);
+    for (const [round, reload] of [true, false].entries()) {
+      const text = `while it starts ${round}`;
+      projectsBad = 1;
+      commands = [];
+      requests = [];
+      if (reload) await page.goto(url + "?session=n-second");
+      else for (const line of lines) line.destroy();
+      await until("asked again", () => projectsBad > 2, 30_000);
+      await type(page, phone, text);
+      await send(page, phone, 5000);
+      const waits = page.getByText(text, { exact: true }).filter({ visible: true }).first();
+      await waits.waitFor();
+      await pause(2000);
+      assert.deepEqual(prompts(), [], "sent on half a line");
+      const lined = requests.filter(path => path === "/v1/watch").length;
+      projectsBad = 0;
+      await until("sent by itself", () => prompts().length > 0, 30_000);
+      assert.equal(requests.filter(path => path === "/v1/watch").length, lined, "the same line");
+      await waits.waitFor();
+      await page.waitForFunction(() => Reflect.get(globalThis, "matrixOffers")?.info === true);
+      // What the list offers works at once, and a cut is repeated under its number.
+      dropped = true;
+      cuts.length = 0;
+      await type(page, phone, `cut ${round}`);
+      await addFile(page);
+      await send(page, phone, 5000);
+      await until("upload", () => requests.some(path => path.startsWith("/v1/uploads/")));
+      await until("cut twice", () => cuts.length > 1, 30_000);
+      dropped = false;
+      await until("repeated", () => prompts().length > 1, 30_000);
+      assert.equal(new Set([...cuts, prompts()[1]!].map(row => row["operation"])).size, 1);
+      await pause(1500);
+      assert.equal(prompts().length, 2);
+    }
+    assert.deepEqual(sessions.get("n-second")?.map(row => row["text"]).filter(text => /starts|cut/.test(String(text))).length, 4);
+  },
+  // An open page meets the release before the hold fields, after a way back.
+  async wayBack(context, url, phone) {
+    const page = await opened(context, url, phone, ["holdMarks"]);
+    await page.goto(url + "?session=n-second");
+    await destination(page, phone, "n-second");
+    commands = [];
+    cuts.length = 0;
+    dropped = true;
+    await type(page, phone, "before the way back");
+    await send(page, phone, 5000);
+    await until("on its way", () => cuts.length > 0);
+    assert("pause_mark" in cuts[0]!, "this service takes the holds");
+    offers.add("noHolds");
+    dropped = false;
+    for (const line of lines) line.destroy();
+    await until("delivered", async () => (sessions.get("n-second") ?? []).length > 0, 45_000);
+    await pause(1500);
+    commands = [];
+    await type(page, phone, "after the way back");
+    await send(page, phone, 5000);
+    await until("sent", () => prompts().length > 0);
+    await pause(3000);
+    assert.equal(prompts().length, 1, "sent once");
+    assert(!("pause_mark" in prompts()[0]!) && !("own_holds" in prompts()[0]!));
+    assert.deepEqual(sessions.get("n-second")?.map(row => [row["operation"], row["text"]]),
+      [[cuts[0]!["operation"], "before the way back"], [prompts()[0]!["operation"], "after the way back"]]);
+    // The new service again: the same page goes on with the marks.
+    offers.delete("noHolds");
+    for (const line of lines) line.destroy();
+    await pause(3000);
+    commands = [];
+    await type(page, phone, "forward again");
+    await send(page, phone, 5000);
+    await until("sent again", () => prompts().length > 0);
+    assert("pause_mark" in prompts()[0]!);
   },
   // Chosen at creation, changed for the next turn, and disabled on an older service.
   async access(context, url, phone) {
@@ -6590,12 +6786,16 @@ const cases: Readonly<
     offers = new Set(["mode", "rename", "trash", "options", "uploads", "steer", "later"]);
     move("n-third");
     commands = [];
+    requests = [];
     for (const watcher of pages) watcher.end();
     const control = page.getByRole("button", { name: /^Attach/i });
     await until("the new function", async () => (await control.first().getAttribute("aria-disabled")) !== "true");
     await pause(6000);
     assert.equal(await page.getByText(/cannot be reached|Can't reach Matrix/).filter({ visible: true }).count(), 0);
-    assert.equal(commands.filter((row) => row["tag"] === "list").length, 1, "one new connection");
+    assert.equal(requests.filter((path) => path === "/v1/watch").length, 1, "one new connection");
+    // The page asks before the new line is up, to save a round trip, and once
+    // more behind it. Only the second cannot miss a change.
+    assert.equal(commands.filter((row) => row["tag"] === "list").length, 2, "the early list and the one behind the line");
     assert.equal(await read(page, phone), "typed before");
     assert.deepEqual(prompts(), [], "nothing is sent by itself");
     await send(page, phone, 5000);
@@ -7052,8 +7252,8 @@ async function opens(page: Page, phone: boolean): Promise<void> {
 }
 
 /** Sent while the page connects, on a line whose answers take their own time.
- *  The text arrives exactly once or is back in the editor, also when the page is
- *  loaded again or the app is closed in that moment, or when the line is cut. */
+ *  The text stays in sight and arrives exactly once by itself, also when the page
+ *  is loaded again or the app is closed in that moment, or when the line is cut. */
 async function early(
   context: BrowserContext,
   url: string,
@@ -7061,7 +7261,7 @@ async function early(
   then: "stay" | "reload" | "close",
   cut: boolean,
 ): Promise<void> {
-  let page = await opened(context, url, phone, cut ? ["drafts"] : []);
+  let page = await opened(context, url, phone, ["holdMarks", ...(cut ? ["drafts"] : [])]);
   let answers = 0;
   slow = () => (++answers % 3 === 0 ? 4000 : 300);
   dropped = cut;
@@ -7087,53 +7287,33 @@ async function early(
   }
   const seen = (what: string) => page.getByText(what).filter({ visible: true }).first();
   await seen(history("n-second")).waitFor({ timeout: 45_000 });
-  // Until the service has said twice that it never came, it stands in the conversation.
-  const refused = "Your message did not arrive. Nothing was sent.";
-  for (const end = Date.now() + 75_000; prompts().length === 0 && Date.now() < end; ) {
-    assert(await seen(text).isVisible(), "gone");
-    if (await seen(refused).isVisible()) break;
-    await pause(500);
-  }
-  slow = undefined;
   if (cut) {
-    // It stays, is not sent by itself, and goes out once when a person says so.
-    dropped = false;
-    await seen(refused).waitFor();
-    assert.equal(cuts.length, 1);
-    assert.equal(cuts[0]?.["session"], "n-second");
-    assert.equal(cuts[0]?.["text"], text);
-    const checks = commands.filter(row => row["tag"] === "lookup");
-    assert(checks.length >= 2 && checks.every(row =>
-      row["operation"] === cuts[0]?.["operation"] && row["session"] === "n-second"
-    ), "two negative lookups of the original operation");
-    await page.reload();
-    // The original page parks a restored held prompt, preserving its ID in
-    // the recovery draft. Use its own explicit delivery control after reload.
-    await seen("Message wasn't delivered. Saved to drafts.").waitFor();
-    await pause(12_000);
-    assert.deepEqual(prompts(), [], "sent by itself");
-    assert.deepEqual(commands.filter(row => row["tag"] === "save_draft"), [{
-      tag: "save_draft", session: "n-second", text, operation: "recovery-" + String(cuts[0]?.["operation"]),
-    }]);
-    if (!phone) {
-      await page.getByRole("button", { name: "Drafts · saved prompts" }).click();
-      await page.locator('[data-desktop-item="d-recovered"]').hover();
-    }
-    await seen(text).waitFor();
+    // Every copy is lost. It stands in the conversation all the time, and the
+    // page says that it is late.
+    await until("first copy", () => cuts.length > 0, 75_000);
+    // WebKit can take fifteen seconds to notice a lost answer.
+    const begun = Date.now();
+    for (; Date.now() < begun + 12_000 || (cuts.length < 2 && Date.now() < begun + 45_000); await pause(500))
+      assert(await seen(text).isVisible(), "gone");
+    await page.getByRole("button", { name: "Check message", exact: true }).filter({ visible: true }).first().waitFor();
     if (results !== undefined)
-      await page.screenshot({ path: join(results, `refused-${phone ? "phone" : "desktop"}.png`) });
-    const action = page.getByRole("button", { name: /^(Send|Deliver) draft/ }).filter({visible:true}).first();
-    const direct = await action.getAttribute("aria-label") === "Send draft";
-    await action.click();
-    if (!direct) await page.locator("[role=menuitem][data-delivery-command=next]").click();
-  }
+      await page.screenshot({ path: join(results, `late-${phone ? "phone" : "desktop"}.png`) });
+    assert.deepEqual(prompts(), []);
+    assert(cuts.length > 1, "it repeats");
+    dropped = false;
+  } else for (const end = Date.now() + 75_000; prompts().length === 0 && Date.now() < end; await pause(500))
+    assert(await seen(text).isVisible(), "gone");
+  slow = undefined;
   await until("one prompt", () => prompts().length > 0);
+  await seen(text).waitFor();
+  await page.reload();
+  await seen(text).waitFor();
   await pause(6000);
-  assert.deepEqual(prompts().map(row => [row["session"], row["text"]]), [["n-second", text]]);
-  if (cut) {
-    assert.deepEqual(prompts()[0]?.["draft"], { id: "d-recovered", revision: 1 });
-    assert.deepEqual(draftTexts("n-second"), []);
-  }
+  const copies = [...cuts, ...prompts()];
+  for (const copy of copies)
+    assert.deepEqual([copy["session"], copy["operation"], copy["text"]], ["n-second", copies[0]?.["operation"], text]);
+  assert.deepEqual(sessions.get("n-second"), [{ operation: copies[0]?.["operation"], text }]);
+  if (cut) assert(!commands.some(row => row["tag"] === "save_draft"));
   await seen(text).waitFor();
 }
 
@@ -7144,7 +7324,7 @@ async function line(
   delay: () => number,
   told = true,
 ): Promise<void> {
-  const page = await opened(context, url, phone);
+  const page = await opened(context, url, phone, ["holdMarks"]);
   listGate = Promise.withResolvers<void>();
   slow = delay;
   commands = [];
@@ -7161,13 +7341,16 @@ async function line(
     await notice.first().waitFor();
     if (phone) await page.getByRole("button", { name: "Close", exact: true }).last().click();
   }
-  await settle(page, phone, "n-second");
+  await settle(page, phone, "n-second", undefined, true);
   if (told && phone) await status();
   if (told) await page.getByText(phone ? /^Connected$/ : /^LIVE$/).filter({ visible: true }).first().waitFor();
-  // One attempt was enough and nothing was asked twice.
-  assert.equal(commands.filter((row) => row["tag"] === "list").length, 1, "one list");
-  for (const path of ["/v1/me", "/v1/watch"])
-    assert.equal(requests.filter((asked) => asked === path).length, 1, path);
+  // One attempt was enough. Only the list is read twice: early, to save a round
+  // trip, and once more behind the line, where no change can be missed.
+  assert.equal(commands.filter((row) => row["tag"] === "list").length, 2, "the early list and the one behind the line");
+  const count = (path: string) => requests.filter((asked) => asked === path).length;
+  assert.equal(count("/v1/watch"), 1, "one watch");
+  // The person is asked for a second time when three seconds bring no answer.
+  assert(count("/v1/me") >= 1 && count("/v1/me") <= (told ? 2 : 1), "reads of the sign-in: " + count("/v1/me"));
   assert.equal(await notice.count(), 0, "the notice goes away");
 }
 
@@ -7329,8 +7512,34 @@ async function opened(
   await until("saved list", async () => await saved(page));
   return page;
 }
+/** Whether the page has written this text of a session down on the device. */
+async function stored(page: Page, id: string, text: string): Promise<boolean> {
+  return page.evaluate(([id, text]) => new Promise<boolean>((resolve) => {
+    const request = indexedDB.open("shared-utils-sync");
+    request.onerror = () => resolve(false);
+    request.onsuccess = () => {
+      const db = request.result;
+      const names = [...db.objectStoreNames];
+      let left = names.length, found = false;
+      const done = () => { db.close(); resolve(found); };
+      if (left === 0) return done();
+      for (const name of names) {
+        const cursor = db.transaction(name).objectStore(name).openCursor();
+        cursor.onerror = () => { if (--left === 0) done(); };
+        cursor.onsuccess = () => {
+          const at = cursor.result;
+          if (!at) { if (--left === 0) done(); return; }
+          if (JSON.stringify([at.key, at.value]).includes(id!) && JSON.stringify(at.value).includes(text!)) found = true;
+          at.continue();
+        };
+      }
+    };
+  }), [id, text] as const);
+}
 /** What the service holds when a case begins. */
 function start(offered: readonly string[]): void {
+  uploadRefusal = undefined;
+  projectsBad = 0;
   unsent.clear();
   ledgerMark = "a".repeat(24);
   keptBack.clear();
@@ -7435,19 +7644,26 @@ async function destination(page: Page, phone: boolean, id: string, expectedTitle
   await page.locator(title).filter({ visible: true, hasText: expectedTitle }).first().waitFor();
   await page.locator(`[data-transcript-session="${id}"]`).getByText(history(id)).filter({visible:true}).first().waitFor();
 }
-/** Type and send at once, then again once the list is there. */
-async function settle(page: Page, phone: boolean, id: string, expectedTitle?: string): Promise<void> {
+/** Type and send at once. A session that this device knows takes the text into
+ *  the outbox of the page, and it goes when the list is there. For another one
+ *  Send stays off, and the person sends it then. */
+async function settle(page: Page, phone: boolean, id: string, expectedTitle?: string, known = false): Promise<void> {
   const early = "early " + id;
   const waiting = !!listGate || held > 0 || slow !== undefined;
   if (waiting) {
     await editorOf(page, phone).waitFor();
     await type(page, phone, early);
-    if (listGate) {
+    if (listGate && !known) {
       assert(await sendControl(page, phone).isDisabled(), "Send is on before the live list");
       assert.equal(await page.locator("[data-transcript-session]").filter({visible:true}).first().getAttribute("data-transcript-session"), id);
       await page.keyboard.press("Control+Enter");
     }
-    await send(page, phone, 500);
+    await send(page, phone, known ? 5000 : 500);
+    if (known) {
+      await until("in the outbox", async () => !(await read(page, phone))?.includes(early));
+      await page.getByText(early, { exact: true }).filter({ visible: true }).first().waitFor();
+      await pause(1500);
+    }
     assert.deepEqual(prompts(), [], "sent before the live list");
     listGate?.resolve();
     listGate = undefined;
@@ -7460,14 +7676,20 @@ async function settle(page: Page, phone: boolean, id: string, expectedTitle?: st
     throw error;
   });
   await destination(page, phone, id, expectedTitle);
-  if (waiting) await until("Send enabled", () => sendControl(page, phone).isEnabled());
+  if (waiting && !known) await until("Send enabled", () => sendControl(page, phone).isEnabled());
   await pause(600);
   held = 0;
-  if (waiting) {
+  if (waiting && known) {
+    await until("sent by itself", () => prompts().length > 0);
+    await pause(3000);
+    assert.equal((await read(page, phone))?.includes(early), false);
+    await page.getByText(early, { exact: true }).filter({ visible: true }).first().waitFor();
+    assert.deepEqual(sessions.get(id)?.map(row => row.text), [early]);
+  } else if (waiting) {
     assert.deepEqual(prompts(), [], "sent by itself after the live list");
     assert.equal(await read(page, phone), early, "typed text is kept");
   } else await type(page, phone, early);
-  await send(page, phone, 5000);
+  if (!waiting || !known) await send(page, phone, 5000);
   await until("prompt", () => prompts().length > 0);
   await pause(300);
   assert.deepEqual(

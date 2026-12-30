@@ -6,6 +6,9 @@ export function creationTitle(): string | undefined {
   return fields.length === 1 ? fields[0]?.value.trim() : undefined;
 }
 
+/** An open creation form keeps the operation of its tab. */
+export const creationOpen = (): boolean => document.querySelector("#create-variant-panel") !== null;
+
 // Session menus are portals. Guard the legacy entries which have no
 // capability field. The original shortcut dispatcher also checks aria-disabled.
 export function watchSessionMenus(offers: () => Record<string, unknown> | undefined, reason: string): void {

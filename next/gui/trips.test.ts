@@ -36,6 +36,7 @@ class Far {
   items: Json[] = [];
   mark: string | undefined;
   refused = "";
+  stopped = 10;
   #way = 0;
   readonly #open: (() => void)[] = [];
   #stream: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -56,12 +57,19 @@ class Far {
     let done = false;
     let failed: unknown;
     run.then(() => { done = true; }, (error: unknown) => { done = true; failed = error; });
-    for (let count = 0; ; count++) {
+    const deadline = performance.now() + 4000;
+    for (let count = 0; ; ) {
       this.#way = count;
       for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
       if (failed !== undefined) throw failed;
       if (done) return count;
-      if (count > 200) throw new Error("no end");
+      if (count > 200 || performance.now() >= deadline) throw new Error("no end");
+      // Idle ticks are timer waits, not network trips.
+      if (!this.#open.length) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        continue;
+      }
+      count++;
       for (const answer of this.#open.splice(0)) answer();
     }
   }
@@ -86,11 +94,11 @@ class Far {
       first: 1, last: this.length,
     };
   }
-  history(after = 0): Json {
+  history(after = 0, order?: number): Json {
     const items = this.items.slice(after, after + 32);
     const next = after + items.length;
     return {
-      tag: "record", summary: row(session, this.length), items,
+      tag: "record", summary: { ...row(session, this.length), ...(order === undefined ? {} : { order }) }, items,
       ...(this.mark === undefined ? {} : { pause_mark: this.mark }),
       ...(next < this.items.length ? { next: { position: next } } : {}),
     };
@@ -113,7 +121,7 @@ class Far {
       const next = cursor + page.length;
       return Response.json({ tag: "listing", sessions: page, ...(next < rows.length ? { next: { position: next } } : {}) });
     }
-    if (body["tag"] === "stop") return Response.json({ tag: "accepted", session, operation: body["operation"] });
+    if (body["tag"] === "stop") return Response.json({ tag: "accepted", session, operation: body["operation"] }, { headers: { "matrix-order": String(this.stopped) } });
     if (body["tag"] === "history") return Response.json(this.history(cursor));
     return Response.json({ tag: "error", field: "", rule: "unexpected " + String(body["tag"]), value: "" }, { status: 400 });
   }
@@ -271,13 +279,16 @@ test("Stop is one way while the stream shows what came of it", async () => {
   const stop = () => far.trips(line.receive({ type: "cancel", session_id: session }));
   const pressed = stop();
   far.items = [{ ...running, state: { tag: "delivered", reply: "" } }];
-  far.grow({ page: far.page(1, 0), record: far.history() });
+  // Any change before the Stop is no proof of it.
+  far.grow({ page: far.page(1, 0), record: far.history(0, 9), order: 9 });
+  far.grow({ page: far.page(1, 0), record: far.history(0, 11), order: 11 });
   expect(await pressed).toBe(1);
   expect(kinds(far)).toEqual(["commands stop"]);
   // A stream that says nothing is not believed: the page reads.
   far.items = [running];
-  far.grow({ page: far.page(1, 0), record: far.history() });
+  far.grow({ page: far.page(1, 0), record: far.history(0, 12), order: 12 });
   await far.rest();
+  far.stopped = 13;
   const silent = line.receive({ type: "cancel", session_id: session });
   for (let i = 0; i < 30; i++) await far.trips(new Promise((resolve) => setTimeout(resolve, 20)));
   await silent;
@@ -499,4 +510,16 @@ test("a page that dropped its question for older messages is asked again", async
   } finally {
     Object.assign(globalThis, { CSS: before });
   }
+});
+
+test("the pages of a conversation by question are still answered", async () => {
+  const far = new Far();
+  far.length = 10;
+  const line = new Matrix(new Service(far.call));
+  await far.trips(line.connect(() => undefined));
+  const ask = { session, source: session, root: undefined, previous: false, before: Infinity, after: 0, limit: 64 };
+  const answer = line.pages(ask, new AbortController().signal);
+  await far.trips(answer);
+  expect(await answer).toBeDefined();
+  line.close();
 });

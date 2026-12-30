@@ -111,18 +111,20 @@ export function decodeTranscript(raw: unknown): T_Transcript | Refusal {
   return { events: v_events, first: v_first, last: v_last };
 }
 
-export type T_Followed = { readonly page: T_Transcript; readonly record?: T_RecordPage };
+export type T_Followed = { readonly page: T_Transcript; readonly record?: T_RecordPage; readonly order?: T_Count };
 
 export function decodeFollowed(raw: unknown): T_Followed | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["page", "record"];
+  const keys: readonly string[] = ["page", "record", "order"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "page")) return new Refusal("page", "required");
   const v_page = decodeTranscript(raw["page"]);
   if (v_page instanceof Refusal) return v_page.at("page");
   const v_record = Object.hasOwn(raw, "record") ? decodeRecordPage(raw["record"]) : undefined;
   if (v_record instanceof Refusal) return v_record.at("record");
-  return { page: v_page, ...(v_record === undefined ? {} : { record: v_record }) };
+  const v_order = Object.hasOwn(raw, "order") ? decodeCount(raw["order"]) : undefined;
+  if (v_order instanceof Refusal) return v_order.at("order");
+  return { page: v_page, ...(v_record === undefined ? {} : { record: v_record }), ...(v_order === undefined ? {} : { order: v_order }) };
 }
 
 export type T_FoundMessage = { readonly position: T_Count; readonly person: T_CallFlag; readonly text: T_Detail };
@@ -574,11 +576,11 @@ export function decodeMoveDraft(raw: unknown): T_MoveDraft | Refusal {
   return { session: v_session, to_session: v_to_session, draft: v_draft, operation: v_operation };
 }
 
-export type T_Notice = { readonly session?: T_Id; readonly library?: T_CallFlag; readonly beat?: T_CallFlag };
+export type T_Notice = { readonly session?: T_Id; readonly library?: T_CallFlag; readonly beat?: T_CallFlag; readonly order?: T_Count };
 
 export function decodeNotice(raw: unknown): T_Notice | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "library", "beat"];
+  const keys: readonly string[] = ["session", "library", "beat", "order"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   const v_session = Object.hasOwn(raw, "session") ? decodeId(raw["session"]) : undefined;
   if (v_session instanceof Refusal) return v_session.at("session");
@@ -586,7 +588,9 @@ export function decodeNotice(raw: unknown): T_Notice | Refusal {
   if (v_library instanceof Refusal) return v_library.at("library");
   const v_beat = Object.hasOwn(raw, "beat") ? decodeCallFlag(raw["beat"]) : undefined;
   if (v_beat instanceof Refusal) return v_beat.at("beat");
-  return { ...(v_session === undefined ? {} : { session: v_session }), ...(v_library === undefined ? {} : { library: v_library }), ...(v_beat === undefined ? {} : { beat: v_beat }) };
+  const v_order = Object.hasOwn(raw, "order") ? decodeCount(raw["order"]) : undefined;
+  if (v_order instanceof Refusal) return v_order.at("order");
+  return { ...(v_session === undefined ? {} : { session: v_session }), ...(v_library === undefined ? {} : { library: v_library }), ...(v_beat === undefined ? {} : { beat: v_beat }), ...(v_order === undefined ? {} : { order: v_order }) };
 }
 
 export type T_PatchAsk = { readonly session: T_Id; readonly oid: T_UploadDigest; readonly path: T_FileName };

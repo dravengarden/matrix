@@ -108,10 +108,29 @@ export type Changed = "done" | "unclear" | "failed";
 /** Kept while a person wants notices here, so that a lost subscription can be
  *  told from one that was turned off. */
 const WANTED = "matrix.push.wanted";
-/** A sign-out does not wait longer for the service to forget this device. */
-const FORGET_MS = 4000;
+/** The address this browser last had. WebKit can keep the question for it open
+ *  for ever, and a sign-out needs the address at once. */
+const ADDRESS = "matrix.push.address";
+/** Kept from a sign-out until this browser has dropped its subscription. The
+ *  value is an address the service has not confirmed to have forgotten, or
+ *  nothing. */
+const LEAVING = "matrix.push.leaving";
+/** Nothing that a person waits for waits longer for an answer of the browser. */
+const BROWSER_MS = 5000;
+export const within = <T>(answer: PromiseLike<T>, ms: number): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    answer,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("The browser did not answer.")), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+};
 const granted = (): boolean =>
   typeof Notification !== "undefined" && Notification.permission === "granted";
+/** Without the permission a browser holds no subscription. A WebKit without a
+ *  push service stops the whole page at the question, so it is not asked. */
+const mayHold = (): boolean => typeof Notification === "undefined" || granted();
 
 /** The notices of this browser. Never replaces the subscription of another
  *  sender. The browser asks for its permission only after an explicit press. */
@@ -120,8 +139,21 @@ export class Subscription {
   #manager: PushManager | undefined;
   #key: Uint8Array<ArrayBuffer> | undefined;
   #sub: PushSubscription | null = null;
-  constructor(call: Call) {
+  readonly #browserMs: number;
+  constructor(call: Call, browserMs: number = BROWSER_MS) {
     this.#call = call;
+    this.#browserMs = browserMs;
+  }
+
+  /** The subscription of now, or an error when the browser does not say. */
+  async #current(manager?: PushManager): Promise<PushSubscription | null> {
+    const sub = await within((async () => {
+      this.#manager = manager ?? (await navigator.serviceWorker.ready).pushManager;
+      return this.#manager.getSubscription();
+    })(), this.#browserMs);
+    if (sub === null) localStorage.removeItem(ADDRESS);
+    else localStorage.setItem(ADDRESS, sub.endpoint);
+    return sub;
   }
 
   async read(): Promise<Notices> {
@@ -135,8 +167,11 @@ export class Subscription {
     );
     if (key.length !== 65 || key[0] !== 4) return "later";
     this.#key = key;
-    this.#manager = (await navigator.serviceWorker.ready).pushManager;
-    this.#sub = await this.#manager.getSubscription();
+    try {
+      this.#sub = await this.#current();
+    } catch {
+      return "away";
+    }
     // A subscription without the permission shows nothing. It is no "on".
     if (typeof Notification !== "undefined" && Notification.permission === "denied")
       return "denied";
@@ -206,10 +241,14 @@ export class Subscription {
       sessionStorage.removeItem(prefix + "remove");
       if (tag === "remove") {
         await sub.unsubscribe();
-        this.#sub = await manager.getSubscription();
+        this.#sub = await this.#current(manager);
       }
-      if (tag === "subscribe") localStorage.setItem(WANTED, String(Date.now()));
-      else localStorage.removeItem(WANTED);
+      if (tag === "subscribe") {
+        localStorage.setItem(WANTED, String(Date.now()));
+        localStorage.setItem(ADDRESS, sub.endpoint);
+        // The person of now wants what an earlier sign-out had left over.
+        localStorage.removeItem(LEAVING);
+      } else localStorage.removeItem(WANTED);
       return "done";
     } catch {
       return "failed";
@@ -219,6 +258,7 @@ export class Subscription {
   /** Browsers replace or drop a subscription, and the service forgets one that
    *  failed. Once a day, or when it is missing, it is told to the service anew. */
   async renew(): Promise<void> {
+    await this.finishLeaving();
     const wanted = Number(localStorage.getItem(WANTED) ?? "0");
     if (!granted()) return;
     const state = await this.read();
@@ -232,24 +272,42 @@ export class Subscription {
     await this.change("subscribe");
   }
 
-  /** Before a sign-out: this device gets no more notices. It never stops the
-   *  sign-out. A device the service could not forget is gone at its push
-   *  service, and the service drops it after the next notice. */
-  async forget(): Promise<void> {
-    try {
-      const worker = await navigator.serviceWorker?.getRegistration();
-      const sub = await worker?.pushManager?.getSubscription();
-      if (sub === null || sub === undefined) return;
-      const removed = updateSubscription(this.#call, "remove", sub.toJSON(), crypto.randomUUID());
-      await Promise.race([removed, new Promise((resolve) => setTimeout(resolve, FORGET_MS))]);
-      await sub.unsubscribe();
-      this.#sub = null;
-    } catch {
-      /* The sign-out goes on. */
-    }
+  /** What the sign-out tells the service, so that it forgets this device in the
+   *  same step. The browser is not asked: a sign-out never waits for it. */
+  leaving(): string | undefined {
+    const endpoint = this.#sub?.endpoint ?? localStorage.getItem(ADDRESS);
+    if (!endpoint) return undefined;
+    const request = decodeRequest({ tag: "remove", operation: crypto.randomUUID(), endpoint });
+    return request instanceof Refusal ? undefined : JSON.stringify(request);
   }
-  /** After it: only a new press turns them on again. */
-  signedOut(): void {
+
+  /** After it: only a new press turns them on again. `told`: the service ended
+   *  the sign-in with the address in hand. */
+  signedOut(told: boolean): void {
+    const endpoint = this.#sub?.endpoint ?? localStorage.getItem(ADDRESS) ?? "";
+    this.#sub = null;
     localStorage.removeItem(WANTED);
+    localStorage.removeItem(ADDRESS);
+    if (!("serviceWorker" in navigator)) return;
+    if (endpoint === "" && !mayHold()) return;
+    localStorage.setItem(LEAVING, told ? "" : endpoint);
+    void this.finishLeaving().catch(() => undefined);
+  }
+
+  /** Drops what a sign-out left in this browser, now or at a later start. A
+   *  dropped address is gone at its push service, and the service forgets it
+   *  after the next notice. With a sign-in it is told as well. */
+  async finishLeaving(): Promise<void> {
+    const endpoint = localStorage.getItem(LEAVING);
+    if (endpoint === null) return;
+    const told = endpoint === "" ||
+      await updateSubscription(this.#call, "remove", { endpoint }, crypto.randomUUID());
+    if (told && localStorage.getItem(LEAVING) === endpoint) localStorage.setItem(LEAVING, "");
+    const sub = !mayHold() ? null : await within((async () =>
+      (await navigator.serviceWorker?.getRegistration())?.pushManager?.getSubscription())(), this.#browserMs);
+    // The browser may answer after another sign-in and a new wish.
+    if (localStorage.getItem(LEAVING) === null) return;
+    if (sub && !(await sub.unsubscribe())) return;
+    if (told) localStorage.removeItem(LEAVING);
   }
 }

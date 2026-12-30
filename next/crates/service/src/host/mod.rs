@@ -183,6 +183,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         storage::connect(push.clone(), cfg, db.clone(), catalog, stop.clone(), &pins)?;
     let full = room.clone();
     let service = service.with_storage(move || full.low());
+    let device = push.clone();
     let notifications = if let Some(sender) = push {
         let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone());
         tokio::spawn(sender.run(stop.clone()));
@@ -283,7 +284,12 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(account.layer(axum::Extension(auth.clone())))
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
-    let router = access::protect(auth.clone(), http::marked(api, mark), left)
+    let doors = access::protect(auth.clone(), http::marked(api, mark), left);
+    let doors = match device {
+        Some(push) => push::forget_on_sign_out(push, auth.clone(), doors),
+        None => doors,
+    };
+    let router = doors
         .merge(browser_end)
         .merge(routes)
         .route("/healthz", get(health));

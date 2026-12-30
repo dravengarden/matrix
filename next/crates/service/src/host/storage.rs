@@ -600,6 +600,9 @@ fn choices(
     if cfg.queue_control {
         list["queue_control"] = json!(true);
     }
+    // A text may carry what its author knew of the holds. An open page of this
+    // release can meet the release before it, which refuses those fields.
+    list["prompt_holds"] = json!(true);
     if cfg.create_context {
         list["create_context"] = json!(true);
     }
@@ -772,7 +775,7 @@ pub(super) fn connect(
     );
     let authority = Arc::new(Authority::new(store, time.clone()));
     let mut routes = std::collections::BTreeMap::new();
-    let notices = tokio::sync::broadcast::channel(256).0;
+    let notices = join::order::Notices::new();
     let mut members = std::collections::BTreeMap::new();
     // Worker and code connections must share one router, including on a
     // Machine with no local account routes.

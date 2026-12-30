@@ -1,4 +1,5 @@
 import { test, expect } from "bun:test";
+import { logout } from "./address.ts";
 import { choices, choose, sender, Subscription, updateSubscription } from "./push.ts";
 test("no answer about push is a lost connection, not a missing function", async () => {
   expect(await sender(async () => new Response("", { status: 404 }))).toBeUndefined();
@@ -74,36 +75,94 @@ test("a browser chooses its kinds, and only a receipt confirms them", async () =
   expect(await answer([])).toBe(false);
 });
 
-test("a sign-out forgets this device and never waits for a failed removal", async () => {
-  for (const reply of ["stored", "lost", "refused"]) {
-    const sent: unknown[] = [];
-    let gone = 0;
-    const sub = {
-      toJSON: () => ({ endpoint: "https://push.invalid/device", keys: { auth: "a", p256dh: "b" } }),
-      unsubscribe: async () => ++gone > 0,
+// A device with one address. `answers` is how it treats the question for it.
+function device(answers: () => Promise<unknown>) {
+  const kept = new Map<string, string>();
+  const before = ["navigator", "localStorage"].map(
+    (name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+  const set = (name: string, value: unknown) => Object.defineProperty(globalThis, name, { configurable: true, value });
+  set("localStorage", {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => void kept.set(key, value),
+    removeItem: (key: string) => void kept.delete(key),
+  });
+  set("navigator", {
+    serviceWorker: { getRegistration: async () => ({ pushManager: { getSubscription: answers } }) },
+  });
+  return { kept, restore: () => {
+    for (const [name, was] of before)
+      if (was === undefined) Reflect.deleteProperty(globalThis, name);
+      else Object.defineProperty(globalThis, name, was);
+  } };
+}
+const ADDRESS = "https://push.invalid/device";
+const waitingFor = { clear: async () => undefined } as never;
+const request = () => new Request("https://example.test/api/auth/logout", { method: "POST", body: "{}" });
+
+test("a sign-out names the address it knows and never waits for the browser", async () => {
+  // WebKit left this question open for ever.
+  const { kept, restore } = device(() => new Promise(() => undefined));
+  try {
+    kept.set("matrix.push.address", ADDRESS);
+    kept.set("matrix.push.wanted", "1");
+    const sent: [string, unknown][] = [];
+    const network = async (path: string, init: RequestInit) => {
+      sent.push([path, JSON.parse(String(init.body))]);
+      return new Response(null, { status: 204 });
     };
-    const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-    Object.defineProperty(globalThis, "navigator", {
-      configurable: true,
-      value: {
-        serviceWorker: {
-          getRegistration: async () => ({ pushManager: { getSubscription: async () => sub } }),
-        },
-      },
-    });
-    try {
-      await new Subscription(async (_, init) => {
-        const body: unknown = JSON.parse(typeof init.body === "string" ? init.body : "");
-        sent.push(body);
-        if (reply === "lost") throw new Error("cut");
-        return reply === "stored"
-          ? Response.json({ tag: "stored", operation: Reflect.get(Object(body), "operation") })
-          : new Response(null, { status: 409 });
-      }).forget();
-    } finally {
-      if (before !== undefined) Object.defineProperty(globalThis, "navigator", before);
-    }
-    expect(sent).toMatchObject([{ tag: "remove", endpoint: "https://push.invalid/device" }]);
+    let out = 0;
+    const reply = await logout(network, request(), false, new Subscription(network), waitingFor, () => { out++; }, () => false);
+    expect(reply.ok).toBe(true);
+    expect(out).toBe(1);
+    expect(sent).toMatchObject([["/auth/sign-out", { tag: "remove", endpoint: ADDRESS }]]);
+    // The browser still owes its part.
+    expect([...kept]).toEqual([["matrix.push.leaving", ""]]);
+  } finally { restore(); }
+  // The next start finds a browser that answers.
+  let gone = 0;
+  const next = device(async () => ({ unsubscribe: async () => ++gone > 0 }));
+  try {
+    next.kept.set("matrix.push.leaving", "");
+    await new Subscription(async () => { throw new Error("nothing to tell"); }).finishLeaving();
     expect(gone).toBe(1);
-  }
+    expect(next.kept.size).toBe(0);
+  } finally { next.restore(); }
+});
+
+test("an unconfirmed sign-out leaves the notices as they were", async () => {
+  let gone = 0;
+  const { kept, restore } = device(async () => ({ unsubscribe: async () => ++gone > 0 }));
+  try {
+    kept.set("matrix.push.address", ADDRESS);
+    kept.set("matrix.push.wanted", "1");
+    const network = async () => new Response(null, { status: 503 });
+    const reply = await logout(network, request(), false, new Subscription(network), waitingFor, () => { throw new Error("out"); }, () => false);
+    expect(reply.status).toBe(503);
+    expect(gone).toBe(0);
+    expect([...kept.keys()]).toEqual(["matrix.push.address", "matrix.push.wanted"]);
+  } finally { restore(); }
+});
+
+test("an address the service was not told of goes in the browser and with the next sign-in", async () => {
+  let sub: unknown = { unsubscribe: async () => { sub = null; return true; } };
+  const { kept, restore } = device(async () => sub);
+  try {
+    kept.set("matrix.push.address", ADDRESS);
+    const told: unknown[] = [];
+    let signedIn = false;
+    const notices = new Subscription(async (_, init) => {
+      if (!signedIn) return new Response(null, { status: 401 });
+      const body: unknown = JSON.parse(String(init.body));
+      told.push(body);
+      return Response.json({ tag: "stored", operation: Reflect.get(Object(body), "operation") });
+    });
+    notices.signedOut(false);
+    await Bun.sleep(5);
+    expect(sub).toBeNull();
+    expect([...kept]).toEqual([["matrix.push.leaving", ADDRESS]]);
+    signedIn = true;
+    await notices.finishLeaving();
+    expect(told).toMatchObject([{ tag: "remove", endpoint: ADDRESS }]);
+    expect(kept.size).toBe(0);
+  } finally { restore(); }
 });

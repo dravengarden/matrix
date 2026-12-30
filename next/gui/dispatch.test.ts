@@ -1,5 +1,5 @@
 import {expect,test} from "bun:test";
-import {confirmedTakeBack, Delivery, restored, type Entry, type Decision} from "./dispatch.ts";
+import {BrowserJournal, confirmedTakeBack, Delivery, openWaiting, restored, type Entry, type Decision} from "./dispatch.ts";
 import {Memory,locks} from "./fixture/journal.ts";
 import type {Call} from "./service.ts";
 import {Service} from "./service.ts";
@@ -510,4 +510,83 @@ test("only a matched Take back close lets the page return the composer text",asy
   expect(await sending).toMatchObject({tag:"refused",takenBack:true});
   const lookalike=new Service(async()=>fail("not accepted: Taken back. It can never run."));
   expect(await lookalike.command(prompt)).not.toHaveProperty("takenBack");
+});
+
+test("a database that never opens is given up, and one that opens late is closed",async()=>{
+  const before=globalThis.indexedDB;
+  const asked:Record<string,unknown>[]=[];
+  let answer=(_:Record<string,unknown>):void=>undefined;
+  Object.defineProperty(globalThis,"indexedDB",{configurable:true,value:{open:()=>{
+    const request:Record<string,unknown>={}; asked.push(request); queueMicrotask(()=>answer(request)); return request;
+  }}});
+  try {
+    expect(await openWaiting(20).then(()=>"open",String)).toContain("does not answer");
+    let closed=0;
+    const late=asked[0]??{};
+    late["result"]={close:()=>{closed++;}};
+    (late["onsuccess"] as ()=>void)();
+    expect(closed).toBe(1);
+    // The first open fails, the second one brings the rows.
+    answer=request=>{
+      if(asked.length===2)return (request["onerror"] as ()=>void)();
+      const read={result:[]};
+      const tx:Record<string,unknown>={objectStore:()=>({index:()=>({getAll:()=>{queueMicrotask(()=>(tx["oncomplete"] as ()=>void)());return read;}})})};
+      request["result"]={transaction:()=>tx,close:()=>undefined};
+      (request["onsuccess"] as ()=>void)();
+    };
+    expect(await new BrowserJournal().pending("owner")).toEqual([]);
+    expect(asked.length).toBe(3);
+  } finally {
+    Object.defineProperty(globalThis,"indexedDB",{configurable:true,value:before});
+  }
+});
+
+test("after a way back a waiting text is confirmed once by a service without marks",async()=>{
+  const journal=new Memory();
+  let live=true;
+  const sent:string[]=[];
+  // The new service goes away after it stored the text.
+  await box(async()=>{live=false;throw new Error("cut");},journal,()=>live).call(path,post(prompt));
+  expect(journal.rows).toHaveLength(1);
+  const taken=new Set<string>();
+  const back=box(async(_,init)=>{
+    const q=JSON.parse(String(init.body));
+    sent.push(q.tag+":"+q.operation);
+    if(q.operation==="no")return Response.json({tag:"error",field:"operation",rule:"not accepted: unavailable",value:""},{status:409});
+    if(q.tag!=="prompt")return new Response("unknown variant",{status:422});
+    taken.add(q.operation);
+    return Response.json({tag:"accepted",session,operation:q.operation});
+  },journal);
+  back.older=true;
+  await back.resume();
+  await Bun.sleep(30);
+  expect(journal.rows).toHaveLength(0);
+  expect([...taken]).toEqual([operation]);
+  expect((await back.call(path,post({...prompt,operation:"next"}))).status).toBe(200);
+  // It closes no number, so its refusal gives the text back at once.
+  const refused=await back.call(path,post({...prompt,operation:"no"}));
+  expect([refused.status,(await refused.json()).rule]).toEqual([409,"not accepted: unavailable"]);
+  expect(await back.close(session,"next")).toBe(false);
+  expect(sent).toEqual(["prompt:op","prompt:next","prompt:no"]);
+  expect(journal.rows).toHaveLength(0);
+});
+
+test("a service without marks never runs what was taken back, nor an unchecked Resume",async()=>{
+  const journal=new Memory();
+  let live=true;
+  const held={...prompt,operation:"taken"};
+  await box(async()=>{live=false;throw new Error("cut");},journal,()=>live).call(path,post(held));
+  const row=journal.rows[0]!;
+  await journal.update({...row,refusal:{status:409,text:JSON.stringify({tag:"error",field:"operation",rule:"not accepted: Taken back. It can never run.",value:""})}});
+  const sent:string[]=[];
+  live=true;
+  const back=box(async(_,init)=>{sent.push(String(init.body));return Response.json(ok);},journal,()=>live);
+  back.older=true;
+  await back.resume();
+  const resume=await back.call(path,post({tag:"resume",session:"n-other",operation:"r",pause_mark:"a".repeat(64)}));
+  expect(resume.status).toBe(409);
+  await Bun.sleep(20);
+  live=false;
+  expect(sent).toEqual([]);
+  expect(journal.rows.map(r=>JSON.parse(String(r.body)).operation)).toEqual(["taken"]);
 });

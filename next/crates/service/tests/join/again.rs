@@ -253,8 +253,34 @@ async fn pause_mark_survives_restart_during_dead_worker_resume() -> Result<()> {
     kill(&mut l, true, gone).await?;
     assert_eq!(api(&l.host, &resume).await?, receipt);
     quiet(&mut l.ws).await?;
-    let h = history(&l.host, "n-a").await?;
-    assert_eq!(h["summary"]["paused"], true);
-    assert_eq!(h["summary"]["queued"], 2);
+    // The ledger has both texts at once. The count follows when the actor has
+    // taken the one that came while its worker was dead.
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let h = history(&l.host, "n-a").await?;
+            assert_eq!(h["summary"]["paused"], true, "{h}");
+            let items = h["items"].as_array().context("items")?;
+            for (item, text) in items.iter().zip(["hello", "second", "third"]) {
+                assert_eq!(item["text"], text, "{h}");
+            }
+            assert_eq!(items.len(), 3, "{h}");
+            for item in &items[1..] {
+                let state = item["state"]["tag"].as_str();
+                ensure!(matches!(state, Some("waiting" | "held")), "{h}");
+            }
+            if h["summary"]["queued"] == 2 {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("waiting for both texts in the queue")??;
+    quiet(&mut l.ws).await?;
+    // The Resume that the person pressed after this pause sends each of them once.
+    let mut resume = change("resume", "resumed-later");
+    resume["pause_mark"] = pausing::pause_mark(&l).await?;
+    api(&l.host, &resume).await?;
+    goes_on(&mut l).await?;
     l.host.stop().await
 }

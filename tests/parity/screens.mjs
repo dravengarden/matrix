@@ -104,6 +104,10 @@ async function capture(browser, phone, theme, i, screen) {
     await wait(450);
     if (name !== "update-arrival")
       await page.locator("[data-transcript-viewport-restore]").waitFor({ state: "hidden" });
+    // The reading font is chosen in a late part of the page. Until then the
+    // messages stand in another font with other line heights.
+    await page.waitForFunction(() =>
+      document.documentElement.style.getPropertyValue("--cowboy-reading-font") !== "");
     await page.evaluate(() => document.fonts.ready);
     if (name.startsWith("composer-")) {
       // A scrollable transcript casts a shadow on the phone composer. Record

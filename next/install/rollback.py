@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 
@@ -71,7 +72,31 @@ def not_written(raw):
             and isinstance(outcome.get("proof"), str) and bool(outcome["proof"]))
 
 
-def restore(current, saved, target=None):
+def readable(db, cfg, settings, program, label):
+    # Each reader can reconcile its copy. Neither gets the other's changes.
+    if program is None or not program.is_file():
+        raise Refused(f"Missing {label} service reader.")
+    with tempfile.TemporaryDirectory(dir=Path(cfg["ledger"]).parent) as folder:
+        root = Path(folder)
+        (root / "ledger").mkdir(mode=0o700)
+        with closing(sqlite3.connect(root / "ledger/ledger.sqlite")) as snapshot:
+            db.backup(snapshot)
+        (root / "config").write_bytes(settings)
+        for suffix in ("", ".lock"):
+            source = Path(cfg["witness"] + suffix)
+            if source.is_symlink() or not source.is_file():
+                raise Refused("Missing generation witness or lock.")
+            (root / ("generation" + suffix)).write_bytes(source.read_bytes())
+        result = subprocess.run(
+            [program.resolve(strict=True), "--check-return", root],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=300,
+        )
+        if result.returncode or result.stdout.strip() != b"project-ledger-v2 readable":
+            raise Refused(f"The {label} service could not verify the stopped ledger and settings. "
+                          "Returning could run a message already taken back. Do not delete records.")
+
+
+def restore(current, saved, target=None, present=None):
     try:
         original = current.read_bytes()
         replacement = saved.read_bytes()
@@ -88,6 +113,8 @@ def restore(current, saved, target=None):
                 raise Refused("expected a regular ledger file")
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
                 check(db, target)
+                readable(db, cfg, original, present, "current")
+                readable(db, cfg, replacement, target / "bin/service" if target else None, "target")
                 if current.read_bytes() != original:
                     raise Refused("configuration changed during check")
                 with tempfile.NamedTemporaryFile(dir=current.parent, delete=False) as temp:
@@ -100,16 +127,16 @@ def restore(current, saved, target=None):
                         Path(temp.name).unlink(missing_ok=True)
         finally:
             os.close(lock)
-    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as error:
+    except (OSError, subprocess.SubprocessError, sqlite3.Error, ValueError, KeyError, TypeError) as error:
         raise Refused("cannot verify stopped ledger or restore configuration") from error
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3):
-        sys.exit("usage: rollback SAVED_SERVICE_JSON [TARGET_INSTALLATION]")
+    if len(sys.argv) != 4:
+        sys.exit("usage: rollback SAVED_SERVICE_JSON TARGET_INSTALLATION")
     try:
-        restore(Path("/etc/matrix-next/service.json"), Path(sys.argv[1]),
-                Path(sys.argv[2]) if len(sys.argv) == 3 else None)
+        restore(Path("/etc/matrix-next/service.json"), Path(sys.argv[2]),
+                Path(sys.argv[3]), Path(sys.argv[1]))
     except Refused as error:
         sys.exit(f"Rollback refused. Keep the newer installation.\n{error}")
     print("Saved configuration restored. Keep the service stopped until the previous unit is in place.")

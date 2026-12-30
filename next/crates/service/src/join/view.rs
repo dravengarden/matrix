@@ -175,6 +175,7 @@ impl Joined {
             });
         }
         let mut summary = Summary {
+            order: None,
             trash_root: None,
             trash_kept: None,
             trash_kept_reason: None,
@@ -761,7 +762,9 @@ impl Joined {
             .into_iter()
             .map(|(_, session, reg)| {
                 let service = self.reader(&reg);
+                let (_one, order) = self.notices.state(&session);
                 let mut summary = service.read_summary(&session, &reg, owner.signed_in())?;
+                summary.order = Some(order);
                 if !reg.owner.managed_by(owner) {
                     summary.worktree = None;
                     if let Some(call) = &mut summary.call {
@@ -881,7 +884,9 @@ impl Joined {
             }
             _ => 0,
         };
+        let (_one, order) = self.notices.state(session);
         let mut page = self.page(session, &reg, after)?;
+        page.summary.order = Some(order);
         if !owner.signed_in() || !matches!(r, Request::History(_)) {
             page.pause_mark = None;
         }
