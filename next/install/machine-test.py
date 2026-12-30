@@ -12,12 +12,17 @@ for line in ("Restart=on-failure", "RestartSec=15s", "StartLimitBurst=6",
              "RuntimeDirectoryPreserve=no", "RuntimeDirectoryMode=0700"):
     assert line in unit, line
 
-# The code Machine differs only in its name, root and sockets.
+# The resident has its own resource limits. Compare every other directive,
+# including both sides of the different root, environment and socket names.
+limits = ["MemoryMax=3G", "MemorySwapMax=512M", "TasksMax=1024"]
+assert [line for line in unit if line.startswith(("MemoryMax=", "MemorySwapMax=", "TasksMax="))] == limits
+shared = [line for line in unit if not line.startswith("#") and line not in limits]
+expected = [line.replace("Separate Machine resident for the new service",
+                         "Machine that serves files for workers elsewhere")
+            .replace("matrix-next-machine", "matrix-next-code")
+            .replace("matrix-next-01", "matrix-next-code") for line in shared]
 code = (here / "matrix-next-code.service").read_text().splitlines()
-assert [a for a, b in zip(unit, code, strict=True) if a != b] == [
-    "Description=Separate Machine resident for the new service",
-    "WorkingDirectory=%h/.config/matrix-next-machine", "RuntimeDirectory=matrix-next-01",
-    "EnvironmentFile=%h/.config/matrix-next-machine/config/resident.env"]
+assert code == expected
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
