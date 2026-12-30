@@ -1202,7 +1202,10 @@ export class Matrix {
   async follow(notice: string | null, signal: AbortSignal): Promise<void> {
     if (notice === null) await this.refresh(signal);
     else if (newSession(notice)) {
-      if (this.#hidden) {
+      // The page sounds a permission only while hidden. Keep the selected
+      // conversation on its ordinary ordered stream (or notice fallback).
+      if (this.#hidden && this.#growing?.session !== notice &&
+          (!this.#opened.has(notice) || this.looking() !== notice)) {
         this.#deferredSessions.add(notice);
         return;
       }
@@ -1231,21 +1234,26 @@ export class Matrix {
   visible(show: boolean): void {
     if (this.#hidden === !show || this.#closed) return;
     this.#hidden = !show;
-    if (!show) {
-      if (this.#growing) this.#deferredSessions.add(this.#growing.session);
-      this.#cut(false);
-      return;
-    }
+    if (show) this.#resumeChanges();
+  }
+
+  // Bound the return burst even across repeated hide/show transitions.
+  #resuming = 0;
+  #resumeChanges(): void {
     for (const id of this.#deferredSessions) {
+      if (this.#closed || this.#hidden || this.#resuming >= 4) return;
+      this.#deferredSessions.delete(id);
       if (this.#deleted.has(id)) continue;
-      this.#grow(id);
-      if (this.#growing?.session === id) this.#expect(this.#growing, true);
-      else {
-        this.#known(id).owed++;
-        this.#settle(id);
-      }
+      this.#resuming++;
+      this.#known(id).owed++;
+      void this.changed(id).then(
+        () => this.#grow(id),
+        () => this.#settle(id, this.pauseMs),
+      ).finally(() => {
+        this.#resuming--;
+        this.#resumeChanges();
+      });
     }
-    this.#deferredSessions.clear();
   }
   /** The first of the growing pauses after a failed read, how long a stream may
    *  be silent after a notice, and how long none is opened after its end. */
@@ -1310,7 +1318,7 @@ export class Matrix {
   /** One conversation at a time comes as a stream, the one that is seen. A
    *  stream that ended by itself is not opened again at once. */
   #grow(session: string): void {
-    if (this.#hidden || this.#closed || !this.grows || !this.#opened.has(session) || this.#growing?.session === session ||
+    if (this.#closed || !this.grows || !this.#opened.has(session) || this.#growing?.session === session ||
         this.looking() !== session || performance.now() < this.#grewUntil) return;
     this.#cut();
     const end = new AbortController();
@@ -1428,13 +1436,22 @@ export class Matrix {
   }
 
   async #refresh(signal: AbortSignal, listed?: () => void): Promise<void> {
+    // Each cursor sees a different instant. Only rows known at the start
+    // can be proved missing by this walk. A notice may overtake any part,
+    // including the lookup for confirmed deletions.
+    const before = new Map(this.#actions.rows.map(row => [row.session, row]));
     const [listing] = await Promise.all([this.#listing(), this.#folders.read()]);
     if (signal.aborted) return;
-    const lost = await this.#lost(this.#actions.rows.map((row) => row.session), listing);
+    const lost = await this.#lost([...before.keys()], listing);
     if (signal.aborted) return;
     this.#removed(lost);
     // An open conversation can advance while the deletion lookup waits.
-    const rows = listing.filter(row => !this.#deleted.has(row.session)).map(row => this.#newest(row));
+    const current = new Map(listing.map(row => [row.session, row]));
+    for (const row of this.#actions.rows) {
+      if (before.get(row.session) !== row && !older(row, current.get(row.session)))
+        current.set(row.session, row);
+    }
+    const rows = [...current.values()].filter(row => !this.#deleted.has(row.session)).map(row => this.#newest(row));
     this.#titles.clear();
     for (const row of rows) this.#titles.set(row.session,row.title);
     this.#trash.learn(rows);
@@ -1457,7 +1474,7 @@ export class Matrix {
     for (const row of rows) {
       if (signal.aborted) return;
       if (!this.#opened.has(row.session)) continue;
-      if (this.#hidden) {
+      if (this.#hidden && this.#growing?.session !== row.session && this.looking() !== row.session) {
         this.#deferredSessions.add(row.session);
         continue;
       }
@@ -1722,7 +1739,7 @@ export class Matrix {
       }
       queueMicrotask(() => this.#grow(session));
       // What was asked for before the watch may miss a change nobody names.
-      if ((early || late) && !this.#hidden && this.grows && this.looking() === session) {
+      if ((early || late) && this.grows && this.looking() === session) {
         // The first follow line rechecks the record and sends every frame
         // since the snapshot, even if the watch missed the change.
         this.#grow(session);
@@ -1732,7 +1749,7 @@ export class Matrix {
         } else known.owed++;
       } else if (early || late) known.owed++;
       else known.paid = Math.max(known.paid, debt);
-      if (this.#hidden) this.#deferredSessions.add(session);
+      if (this.#hidden && this.looking() !== session) this.#deferredSessions.add(session);
       queueMicrotask(() => this.#settle(session));
       return result;
     }).finally(() => signal?.removeEventListener("abort", ended));

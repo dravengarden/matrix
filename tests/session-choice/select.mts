@@ -54,6 +54,7 @@ let projectsBad = 0;
 let slow: (() => number) | undefined;
 /** What this service offers. An older one offers nothing of it. */
 let offers = new Set<string>();
+const hiddenForm = JSON.parse(await readFile(new URL("../../next/gui/fixture/forms.json", import.meta.url), "utf8"))[0].request;
 const lostAttempt = "a".repeat(64);
 const queuedReason="End is queued. Your background work is still running. Let it finish or stop it yourself. If the worker stays stuck, ask the operator to check it. Do not resend the prompt.";
 let recovering: "lost" | "ended" | undefined;
@@ -219,7 +220,7 @@ function summary(id: string): Json {
     ...(trashed.has(id) ? { trash_root: trashRoots.get(moves.get(id) ?? -1) } : {}),
     ...(trashed.has(id) && offers.has("empty_trash") ? { trash_waited_ms: Date.now() - (trashed.get(id) ?? 0) } : {}),
     ...(kept.get(id)?.includes("review") ? { trash_kept: true, trash_kept_reason: kept.get(id) } : {}),
-    approvals: 0,
+    ...(offers.has("hiddenForm") && id === "n-second" ? { last: 2, approvals: 1 } : { approvals: 0 }),
     questions: 0,
     ...((id === "n-second" && offers.has("manualPause")) || offers.has("paused:" + id) ? { paused: true } : {}),
     queued: (id === running && offers.has("pending")) || (id === "n-second" && offers.has("manualPause")) ? 1 : 0,
@@ -268,6 +269,7 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
   });
   if (id === failedStart?.id) return { events, first: 0, last: 0 };
   if (!copies.has(id) && !offers.has("emptied:" + id)) put(say("agent_message_chunk", offers.has("replaced:" + id) ? "Another history" : history(id)));
+  if (offers.has("hiddenForm") && id === "n-second") put(hiddenForm);
   if (!copies.has(id) && !offers.has("emptied:" + id) && offers.has("presented") && id === presentation.session) {
     put({event:"presentation"});
     events[events.length-1]={...events.at(-1),card:presentation};
@@ -3717,6 +3719,34 @@ const cases: Readonly<
     await until("create", () => commands.some((row) => row["tag"] === "create"));
     const id = String(commands.find((row) => row["tag"] === "create")?.["session"]);
     await settle(page, phone, id, title);
+  },
+  async hiddenPermission(context, url) {
+    const page = await openWorkSession(context, url, []);
+    await page.evaluate(() => {
+      let count = 0;
+      Object.defineProperty(navigator, "vibrate", { configurable: true, value: () => {
+        Reflect.set(window, "decisionBuzz", ++count);
+        return true;
+      } });
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    offers.add("hiddenForm");
+    const signal = () => {
+      for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-second" }) + "\n");
+    };
+    signal();
+    await page.waitForFunction(() => Reflect.get(window, "decisionBuzz") === 1, undefined, {timeout: 6000});
+    signal();
+    await pause(500);
+    assert.equal(await page.evaluate(() => Reflect.get(window, "decisionBuzz")), 1);
+    await page.evaluate(() => {
+      Reflect.deleteProperty(document, "hidden");
+      Reflect.deleteProperty(document, "visibilityState");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.locator("[data-approval-session]").filter({visible:true}).first().waitFor({timeout:5000});
   },
   async notificationTarget(context, url, phone) {
     const page = await opened(context, url, phone);

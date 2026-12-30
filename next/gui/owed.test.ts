@@ -380,7 +380,7 @@ test("in any order the page ends with what the service has", async () => {
   if (seeds > 20) expect(anew).toBeGreaterThan(0);
 }, 120_000);
 
-test("a hidden tab keeps its watch but only reads missed frames on return", async () => {
+test("a hidden tab keeps one selected stream with no extra requests on return", async () => {
   const far = new Truth();
   far.last = 5;
   const line = new Matrix(new Service(far.call));
@@ -401,7 +401,7 @@ test("a hidden tab keeps its watch but only reads missed frames on return", asyn
   line.visible(true);
   await until(() => screen.seen.length >= 15);
   expect(screen.seen).toEqual(all(15));
-  expect(far.asked).toEqual(["transcript/follow"]);
+  expect(far.asked).toEqual([]);
   line.close();
 });
 
@@ -429,5 +429,134 @@ test("a list notice arriving during two probes is checked after their shared rea
   expect(probes).toBe(2);
   expect(far.asked.filter(x => x === "commands list")).toHaveLength(2);
   expect(screen.versions.at(-1)).toBe(far.version);
+  line.close();
+});
+
+test("a session created between directory parts survives the complete list without a later notice", async () => {
+  const far = new Truth();
+  const second = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const rows = Array.from({ length: 59 }, (_, i) => ({ ...far.row(), session: "n-" + String(i) }));
+  let checking = false;
+  let reads = 0;
+  far.way = async (_, body) => {
+    if (body["tag"] === "history" && body["session"] === "n-0")
+      return Response.json({ tag: "record", summary: { ...far.row(), session: "n-0", title: "edited" }, items: [] });
+    if (body["tag"] !== "list") return undefined;
+    if (!checking) return Response.json({ tag: "listing", sessions: rows });
+    reads++;
+    const after = body["after"];
+    const offset = record(after) ? Number(after["position"]) : 0;
+    if (offset === 4) {
+      second.resolve();
+      await finish.promise;
+    }
+    const end = offset + (offset ? 12 : 4);
+    return Response.json({ tag: "listing", sessions: rows.slice(offset, end),
+      ...(end < rows.length ? { next: { position: end } } : {}) });
+  };
+  const line = new Matrix(new Service(far.call));
+  const screen = new Map<string, unknown>();
+  const end = new AbortController();
+  const watch = line.watch(end.signal);
+  await watch.next();
+  await line.connect(message => {
+    if (message["type"] === "sessions" && Array.isArray(message["sessions"])) {
+      screen.clear();
+      for (const row of message["sessions"]) if (record(row)) screen.set(String(row["id"]), row["title"]);
+    }
+    if (message["type"] === "session_updated" && record(message["session"]))
+      screen.set(String(message["session"]["id"]), message["session"]["title"]);
+  });
+  checking = true;
+  const probe = line.refresh(end.signal);
+  await second.promise;
+  far.change(0, true);
+  const notice = await watch.next();
+  await line.follow(notice.value ?? null, end.signal);
+  expect(screen.has(session)).toBe(true);
+  await line.follow("n-0", end.signal);
+  finish.resolve();
+  await probe;
+  expect(screen.has(session)).toBe(true);
+  expect(screen.get("n-0")).toBe("edited");
+  expect(screen.size).toBe(60);
+  expect(reads).toBe(6);
+  end.abort();
+  line.close();
+});
+
+test("one hidden permission reaches the alert handler once across wake", async () => {
+  const far = new Truth();
+  far.last = 5;
+  const original = far.page.bind(far);
+  const forms: unknown = await Bun.file(new URL("./fixture/forms.json", import.meta.url)).json();
+  if (!Array.isArray(forms) || !record(forms[0])) throw new Error("missing permission");
+  const event = forms[0]["request"];
+  far.page = (from, to) => {
+    const page = original(from, to);
+    if (Array.isArray(page["events"])) for (const entry of page["events"]) {
+      if (record(entry) && entry["position"] === 6) Object.assign(entry, { frame: JSON.stringify({
+        type: "runtime", frame: { type: "worker_event", session_id: session, runtime_seq: 6, worker_epoch: "one", event },
+      }) });
+    }
+    return page;
+  };
+  const line = new Matrix(new Service(far.call));
+  quick(line);
+  const end = new AbortController();
+  const watch = line.watch(end.signal);
+  await watch.next();
+  let alerts = 0;
+  const seen = new Screen();
+  await line.connect(message => {
+    seen.take(message);
+    if (message["type"] === "event" && record(message["envelope"]) &&
+        message["envelope"]["kind"] === "permission_request") alerts++;
+  });
+  await line.bootstrap(session);
+  await until(() => far.asked.includes("transcript/follow"));
+  line.visible(false);
+  far.asked = [];
+  far.change(1, true);
+  await line.follow((await watch.next()).value ?? null, end.signal);
+  await until(() => alerts > 0, 500);
+  expect(alerts).toBe(1);
+  line.visible(true);
+  far.change(1);
+  await line.follow((await watch.next()).value ?? null, end.signal);
+  await until(() => seen.seen.includes(7));
+  expect(seen.seen).toEqual([6, 7]);
+  expect(alerts).toBe(1);
+  expect(far.asked).toEqual([]);
+  end.abort();
+  line.close();
+});
+
+test("returning to forty changed sessions admits at most four reads", async () => {
+  const far = new Truth();
+  const line = new Matrix(new Service(far.call));
+  const end = new AbortController();
+  const release = Promise.withResolvers<void>();
+  const ids = Array.from({ length: 40 }, (_, i) => "n-" + String(i));
+  let active = 0, peak = 0, completed = 0;
+  far.way = async (_, body) => {
+    if (body["tag"] === "list")
+      return Response.json({ tag: "listing", sessions: ids.map(session => ({ ...far.row(), session })) });
+    peak = Math.max(peak, ++active);
+    await release.promise;
+    active--;
+    completed++;
+    return Response.json({ tag: "record", summary: { ...far.row(), session: body["session"] }, items: [] });
+  };
+  await line.connect(() => undefined);
+  line.visible(false);
+  for (const id of ids) await line.follow(id, end.signal);
+  expect(active).toBe(0);
+  line.visible(true);
+  await until(() => active >= 4);
+  release.resolve();
+  await until(() => completed === ids.length);
+  expect([peak, completed]).toEqual([4, 40]);
   line.close();
 });
