@@ -42,6 +42,20 @@ impl Rig {
             .filter(|t| t.starts_with("Call "))
             .count()
     }
+    // The Machine counts the refusal before sending its ACK. If the person
+    // presses now, that result can enter the inbox between the empty read
+    // and lane entry. Wait for the host to record it before the one press.
+    async fn refused_wake(&mut self) -> Result<()> {
+        self.until("no notice attempt", |r| r.refused.len() == 1)
+            .await?;
+        for _ in 0..100 {
+            if self.hist("n-a").await?["summary"]["start"]["tag"] == "refused" {
+                return Ok(());
+            }
+            self.pump(20).await?;
+        }
+        anyhow::bail!("notice wake refusal did not reach history")
+    }
     async fn say(&mut self, s: &str, op: &str) -> Result<()> {
         self.person(json!({"tag":"prompt","session":s,"operation":op,"text":op}))
             .await?;
@@ -567,8 +581,7 @@ async fn a_refused_person_wake_does_not_spend_the_rest_of_the_reserve() -> Resul
     .await?;
     r.refuse_start = 20;
     r.finish(&child, "EndTurn").await?;
-    r.until("no notice attempt", |r| r.refused.len() == 1)
-        .await?;
+    r.refused_wake().await?;
     r.say("n-a", "person").await?;
     r.until("no person attempt", |r| r.refused.len() >= 2)
         .await?;
@@ -592,8 +605,7 @@ async fn a_refused_person_wake_retries_with_spacing_when_there_is_room() -> Resu
     let (mut r, child) = asleep(root.path(), |_| {}).await?;
     r.refuse_start = 2;
     r.finish(&child, "EndTurn").await?;
-    r.until("no notice attempt", |r| r.refused.len() == 1)
-        .await?;
+    r.refused_wake().await?;
     r.say("n-a", "person").await?;
     r.until("no person attempt", |r| r.refused.len() == 2)
         .await?;
