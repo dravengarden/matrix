@@ -175,6 +175,7 @@ impl Joined {
             });
         }
         let mut summary = Summary {
+            review_model: None,
             order: None,
             trash_root: None,
             trash_kept: None,
@@ -769,6 +770,7 @@ impl Joined {
                     summary.worktree = None;
                     if let Some(call) = &mut summary.call {
                         call.selection = None;
+                        call.preset = None;
                     }
                     summary.repository = None;
                     summary.extensions = None;
@@ -891,6 +893,10 @@ impl Joined {
             page.pause_mark = None;
         }
         if matches!(owner, Principal::Person(_)) && matches!(r, Request::History(_)) {
+            if reg.owner == *owner && reg.provider == "codex" && !self.offers.selection.is_empty() {
+                page.summary.review_model =
+                    route_review::preview(self, session, &reg).ok().flatten();
+            }
             if self.offers.queue_lease
                 && let Some(queue) = page.queue.as_mut()
             {
@@ -930,6 +936,7 @@ impl Joined {
             page.summary.worktree = None;
             if let Some(call) = &mut page.summary.call {
                 call.selection = None;
+                call.preset = None;
             }
             page.summary.repository = None;
             page.summary.extensions = None;

@@ -136,7 +136,10 @@ async fn rv_selection_gate() -> Result<()> {
     r.ask("n-f", "early", good.clone()).await?;
     let a = r.answered().await?;
     println!("RV before start {a}");
-    ensure!(a["state"] == "error");
+    ensure!(
+        a["state"] == "error" && a["error"]["admission"] == "not_submitted",
+        "{a}"
+    );
     r.ev(
         "n-f",
         "wf",
@@ -146,6 +149,7 @@ async fn rv_selection_gate() -> Result<()> {
     .await?;
     until(&r.host, "n-f", |s| s["last"].as_u64().unwrap_or(0) >= 4).await?;
     for (what, change) in [
+        ("preset", json!({"preset":"luna-6-low"})),
         ("other file", json!({"files":["src/b.rs"]})),
         ("two files", json!({"files":["src/a.rs","src/b.rs"]})),
         ("no file", json!({"files":[]})),
@@ -163,7 +167,10 @@ async fn rv_selection_gate() -> Result<()> {
         r.ask("n-f", &format!("bad-{}", what.replace(' ', "-")), q)
             .await?;
         let a = r.answered().await?;
-        ensure!(a["state"] == "error", "{what} {a}");
+        ensure!(
+            a["state"] == "error" && a["error"]["admission"] == "not_submitted",
+            "{what} {a}"
+        );
         println!("RV refused {what}");
     }
     // the source itself (not a fork) has no such right
@@ -252,7 +259,10 @@ async fn rv_selection_gate() -> Result<()> {
             .await?;
         }
     }
-    ensure!(a["state"] == "error", "{a}");
+    ensure!(
+        a["state"] == "error" && a["error"]["admission"] == "unknown",
+        "{a}"
+    );
     r.ask("n-f", &won, good.clone()).await?;
     let mut same = Value::Null;
     while same.is_null() {
@@ -340,7 +350,12 @@ async fn rv_selection_gate() -> Result<()> {
     println!("RV child prompt: {text}");
     // an agent must not see the path of the selection; the person does
     let token = admin(&r.cfg, "issue", "session", "n-f").await?;
-    let reads = "calls,selection";
+    let reads = "calls,selection,review_model";
+    let forecast = api_reading(&r.host, &json!({"tag":"history","session":"n-f"}), reads).await?;
+    ensure!(
+        forecast["summary"]["review_model"] == "astra-6-3-medium",
+        "{forecast}"
+    );
     let ag = format!(
         "Authorization: Bearer {token}\r\n{}: {reads}\r\n",
         service::http::READS
@@ -355,11 +370,20 @@ async fn rv_selection_gate() -> Result<()> {
         .await?;
     ensure!(
         code == 200
+            && serde_json::from_str::<Value>(&body)?["summary"]["call"]["preset"].is_null()
             && serde_json::from_str::<Value>(&body)?["summary"]["call"]["selection"].is_null()
     );
+    let legacy = api_reading(
+        &r.host,
+        &json!({"tag":"history","session":child}),
+        "calls,selection",
+    )
+    .await?;
+    ensure!(legacy["summary"]["call"]["preset"].is_null());
     let mine = api_reading(&r.host, &json!({"tag":"history","session":child}), reads).await?;
     ensure!(
-        mine["summary"]["call"]["selection"]["captured"]["path"] == "src/a.rs",
+        mine["summary"]["call"]["preset"] == "astra-6-3-medium"
+            && mine["summary"]["call"]["selection"]["captured"]["path"] == "src/a.rs",
         "{}",
         mine["summary"]["call"]
     );

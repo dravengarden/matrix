@@ -466,6 +466,12 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
         _ => return,
     };
     for row in rows {
+        if !reads("review_model") {
+            row.review_model = None;
+            if let Some(call) = &mut row.call {
+                call.preset = None;
+            }
+        }
         if !reads("order") {
             row.order = None;
         }

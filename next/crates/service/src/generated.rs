@@ -1736,6 +1736,8 @@ impl<'de> serde::Deserialize<'de> for CallText {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CallView {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<ReviewSelection>,
     pub id: Id,
     pub purpose: CallPurpose,
@@ -1750,6 +1752,8 @@ impl<'de> serde::Deserialize<'de> for CallView {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            preset: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
             selection: Option<ReviewSelection>,
             id: Id,
             purpose: CallPurpose,
@@ -1759,6 +1763,21 @@ impl<'de> serde::Deserialize<'de> for CallView {
             notice_reason: Option<Detail>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.preset.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "CallView.preset: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
 
         if wire.id.len() > 128
             || !wire.id.starts_with(|c: char| {
@@ -1783,6 +1802,7 @@ impl<'de> serde::Deserialize<'de> for CallView {
             }
         }
         Ok(Self {
+            preset: wire.preset,
             selection: wire.selection,
             id: wire.id,
             purpose: wire.purpose,
@@ -12767,6 +12787,8 @@ impl TryFrom<String> for StoredTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_model: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub order: Option<Count>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automation: Option<Detail>,
@@ -12880,6 +12902,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            review_model: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
             order: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             automation: Option<Detail>,
@@ -12988,6 +13012,21 @@ impl<'de> serde::Deserialize<'de> for Summary {
             worker: Option<WorkerView>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.review_model.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.review_model: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
         for value in wire.order.as_slice() {
             if !(0..=9007199254740991).contains(value) {
                 return Err(serde::de::Error::custom(format!(
@@ -13341,6 +13380,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
         }
 
         Ok(Self {
+            review_model: wire.review_model,
             order: wire.order,
             automation: wire.automation,
             automation_state: wire.automation_state,

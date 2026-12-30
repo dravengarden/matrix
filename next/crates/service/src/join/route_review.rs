@@ -157,6 +157,40 @@ pub(super) fn select(
     })
 }
 
+// Selection reviews always ask for routine Codex. A same-provider fork
+// inherits these rules. This is a forecast, never a grant or a reservation.
+pub(super) fn preview(root: &Joined, session: &str, reg: &Registration) -> Result<Option<String>> {
+    let Principal::Person(owner) = &reg.owner else {
+        return Ok(None);
+    };
+    root.db.read_with(|tx| {
+        let settings = agent_defaults::read(tx, owner, &reg.provider)?.settings;
+        let review = if root.review_routing {
+            let (_, config) = skills::read(tx, owner)?;
+            let q: CallStart = serde_json::from_value(json!({
+                "purpose":"review","provider":"codex","title":"Review","text":"Review"
+            }))?;
+            Some(
+                choose(&config.review, settings.as_ref(), &q, &reg.provider, |p| {
+                    p == "codex"
+                })?
+                .1,
+            )
+        } else {
+            None
+        };
+        let policy = call_presets::Policy {
+            review,
+            tiers: root.session_tiers,
+            options: root.session_options,
+        };
+        let local = call_presets::read(tx, session, "codex")?;
+        Ok(policy
+            .resolve("codex", local, settings.as_ref(), None)?
+            .map(|p| p.id.to_owned()))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::call_presets::{HELIUM, LOW, Policy};

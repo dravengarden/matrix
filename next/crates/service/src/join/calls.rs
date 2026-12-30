@@ -379,6 +379,9 @@ pub(super) fn describe(tx: &Transaction<'_>, row: &mut Summary) -> Result<()> {
         row.parent=Some(parent);
         let mut call:CallView=serde_json::from_value(json!({"id":id,"purpose":purpose,"state":state,"notice":notice}))?;
         call.selection=selection;
+        if call.purpose == CallPurpose::Review {
+            call.preset = tx.query_row("SELECT preset FROM agent_call_models WHERE session=?", [&row.session], |r| r.get::<_,Option<String>>(0)).optional()?.flatten();
+        }
         row.call=Some(call);
     }
     Ok(())

@@ -130,6 +130,15 @@ async fn selection(
     .await
     {
         Ok(v) => ok(v),
+        Err(e) if e.is::<calls::ToolLimit>() => no("tool_limit"),
+        Err(e) if e.is::<calls::PresetDenied>() => refused(
+            "preset_refused",
+            "The review model is outside the session or owner settings.",
+        ),
+        Err(e) if e.is::<calls::selection::BeforeSubmission>() => refused(
+            "selection_not_submitted",
+            "No review was submitted. Use review.start in the active Review fork turn with its original task, checkout and one selected file. Use routine risk and no preset. Check that the snapshot is available.",
+        ),
         Err(_) => uncertain(),
     }
 }

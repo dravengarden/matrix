@@ -117,6 +117,17 @@ fn requested(text: &str, path: &str, task: &str) -> bool {
             })
 }
 
+// Only the read-only preparation below can prove no call was submitted.
+// A receipt lookup failure, conflict or error once invocation begins cannot.
+#[derive(Debug)]
+pub(crate) struct BeforeSubmission;
+impl std::fmt::Display for BeforeSubmission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("selection not submitted")
+    }
+}
+impl std::error::Error for BeforeSubmission {}
+
 pub(crate) async fn start<F: Future<Output = Result<Value>>>(
     root: &Joined,
     parent: &str,
@@ -132,66 +143,69 @@ pub(crate) async fn start<F: Future<Output = Result<Value>>>(
         ensure!(row.digest == digest, "operation conflict");
         return row.view(root);
     }
-    let q: SelectionRequest = serde_json::from_value(args)?;
-    ensure!(
-        matches!(q.provider.as_deref(), None | Some("auto" | "codex"))
-            && matches!(q.risk.as_deref(), None | Some("routine"))
-            && q.notify != Some(false),
-        "unsupported review routing"
-    );
-    let [path] = q.files.as_slice() else {
-        bail!("one selected file required")
-    };
-    let task = q.task.unwrap_or_else(|| op.clone());
-    let (source, place, repo, command) = root.db.read_with(|tx| {
-        let source: String = tx.query_row(
-            "SELECT source FROM service_forks WHERE session=?", [parent], |r| r.get(0)
-        )?;
-        let owner = Joined::registration_in(tx, &source)?.context("missing source")?.owner;
-        let fork = Joined::registration_in(tx, parent)?.context("missing fork")?;
-        ensure!(owner.signed_in() && owner == fork.owner && !manage::resting(tx, &source)?, "another source");
-        same_repository(tx, parent, &source)?;
-        let place = Joined::place_in(tx, &source, &root.offers.selection)?.context("selection unavailable")?;
-        ensure!(q.root.as_ref().is_none_or(|s| s == &place.root), "wrong checkout");
-        let repo: String = tx.query_row(
-            "SELECT root FROM service_projects WHERE session=?", [&source], |r| r.get(0)
-        )?;
-        let command = active(tx, parent, &worker)?;
-        let used: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM selection_reviews WHERE parent=? AND (command=? OR task=?))",
-            (parent, &command, &task), |r| r.get(0)
-        )?;
-        ensure!(!used, "selection already submitted");
-        Ok((source, place, repo, command))
-    })?;
-    let message = root.message(parent, &command)?;
-    ensure!(
-        requested(
-            message["prompt"]["text"].as_str().context("no question")?,
-            path,
-            &task
-        ),
-        "selection mismatch"
-    );
-    let view = CheckoutView::Selection {
-        root: place.root,
-        source: repo,
-        path: path.clone(),
-        base: q.base.clone(),
-    };
-    let c: CapturedSelection = serde_json::from_value(capture(place.machine, source, view).await?)?;
-    ensure!(
-        &c.path == path && c.blob.len() == c.base.len() && q.base.is_none_or(|b| b == c.base),
-        "wrong snapshot"
-    );
-    let request = json!({"provider":"codex","title":q.title.unwrap_or_else(||format!("Review {task}")),"purpose":"review",
-        "text":q.focus.unwrap_or_else(||"Review this selection for concrete defects.".into()),"base":c.base,"commit":c.commit});
-    let plan = Plan {
-        worker,
-        command,
-        digest,
-        selection: ReviewSelection { task, captured: c },
-    };
+    let (request, plan) = async {
+        let q: SelectionRequest = serde_json::from_value(args)?;
+        ensure!(
+            matches!(q.provider.as_deref(), None | Some("auto" | "codex"))
+                && matches!(q.risk.as_deref(), None | Some("routine"))
+                && q.notify != Some(false),
+            "unsupported review routing"
+        );
+        let [path] = q.files.as_slice() else {
+            bail!("one selected file required")
+        };
+        let task = q.task.unwrap_or_else(|| op.clone());
+        let (source, place, repo, command) = root.db.read_with(|tx| {
+            let source: String = tx.query_row(
+                "SELECT source FROM service_forks WHERE session=?", [parent], |r| r.get(0)
+            )?;
+            let owner = Joined::registration_in(tx, &source)?.context("missing source")?.owner;
+            let fork = Joined::registration_in(tx, parent)?.context("missing fork")?;
+            ensure!(owner.signed_in() && owner == fork.owner && !manage::resting(tx, &source)?, "another source");
+            same_repository(tx, parent, &source)?;
+            let place = Joined::place_in(tx, &source, &root.offers.selection)?.context("selection unavailable")?;
+            ensure!(q.root.as_ref().is_none_or(|s| s == &place.root), "wrong checkout");
+            let repo: String = tx.query_row(
+                "SELECT root FROM service_projects WHERE session=?", [&source], |r| r.get(0)
+            )?;
+            let command = active(tx, parent, &worker)?;
+            let used: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM selection_reviews WHERE parent=? AND (command=? OR task=?))",
+                (parent, &command, &task), |r| r.get(0)
+            )?;
+            ensure!(!used, "selection already submitted");
+            Ok((source, place, repo, command))
+        })?;
+        let message = root.message(parent, &command)?;
+        ensure!(
+            requested(
+                message["prompt"]["text"].as_str().context("no question")?,
+                path,
+                &task
+            ),
+            "selection mismatch"
+        );
+        let view = CheckoutView::Selection {
+            root: place.root,
+            source: repo,
+            path: path.clone(),
+            base: q.base.clone(),
+        };
+        let c: CapturedSelection = serde_json::from_value(capture(place.machine, source, view).await?)?;
+        ensure!(
+            &c.path == path && c.blob.len() == c.base.len() && q.base.is_none_or(|b| b == c.base),
+            "wrong snapshot"
+        );
+        let request = json!({"provider":"codex","title":q.title.unwrap_or_else(||format!("Review {task}")),"purpose":"review",
+            "text":q.focus.unwrap_or_else(||"Review this selection for concrete defects.".into()),"base":c.base,"commit":c.commit});
+        let plan = Plan {
+            worker,
+            command,
+            digest,
+            selection: ReviewSelection { task, captured: c },
+        };
+        Ok::<_,anyhow::Error>((request, plan))
+    }.await.context(BeforeSubmission)?;
     invoke_with(
         root,
         Caller::AgentSession {
