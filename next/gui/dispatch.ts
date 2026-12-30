@@ -36,6 +36,7 @@ export interface Entry extends Write {
 export interface Journal {
   hold(key:string, value?:Hold): Hold|undefined;
   update(entry: Entry): Promise<void>;
+  rekey(head: Entry): Promise<void>;
   add(entry: Entry): Promise<void>;
   first(lane: string): Promise<Entry | undefined>;
   remove(id: string): Promise<void>;
@@ -335,12 +336,14 @@ export class Delivery {
   readonly #lock: LockManager;
   readonly #wait: typeof sleep;
   readonly #noticeMs: number;
+  readonly #lockMs: number;
   readonly owner: string;
   readonly mark: string;
 
   constructor(owner: string, mark: string, journal: Journal, call: Call, active: () => boolean,
-    tell: (text: string) => void, lock: LockManager = navigator.locks, wait: typeof sleep = sleep, noticeMs = 10_000) {
+    tell: (text: string) => void, lock: LockManager = navigator.locks, wait: typeof sleep = sleep, noticeMs = 10_000, lockMs = 30_000) {
     this.#noticeMs = noticeMs;
+    this.#lockMs = lockMs;
     this.owner = owner; this.mark = mark;
     this.#journal = journal; this.#call = call; this.#active = active;
     this.#tell = tell; this.#lock = lock; this.#wait = wait;
@@ -426,13 +429,32 @@ export class Delivery {
       void this.#recover(lane).catch(() => this.#tell("Check device storage. Sending is waiting."));
   }
 
+  // A suspended browser can keep its Web Lock even when its timers stop.
+  // Only ordinary prompts can be taken over. Change the local lock key in
+  // place, retaining the operation, ledger, queue position and any Take back.
+  async #promptLock(head: Entry, run: () => Promise<void>): Promise<void> {
+    if (!command(head.path) || message(head.body)["tag"] !== "prompt")
+      return this.#lock.request(head.id, run);
+    const signal = AbortSignal.timeout(this.#lockMs);
+    let acquired = false;
+    try {
+      await this.#lock.request(head.id, {signal}, async () => {
+        acquired = true;
+        await run();
+      });
+    } catch (error) {
+      if (acquired || !signal.aborted) throw error;
+      if (!this.#changed && this.#active()) await this.#journal.rekey(head);
+    }
+  }
+
   // Wait only for predecessors. If their tab goes away, this one owns
   // the Web Lock next and checks the committed head before sending.
   async #recover(lane: string, until?: string): Promise<void> {
     while (!this.#changed && this.#active()) {
       const first = await this.#journal.first(lane);
       if (!first || first.id === until) return;
-      await this.#lock.request(first.id, async () => {
+      await this.#promptLock(first, async () => {
         // Another tab can persist Take back without changing the entry ID.
         const head = await this.#journal.first(lane);
         if (head?.id !== first.id) return;
@@ -455,7 +477,7 @@ export class Delivery {
       const prior=rows.slice(0,at).find(r=>holding(r) && scope(r)===scope(row));
       if (!prior) return current;
       const earlier=rows.find(r=>r.lane===prior.lane)!;
-      await this.#lock.request(earlier.id,async()=>{
+      await this.#promptLock(earlier,async()=>{
         const head=await this.#journal.first(prior.lane);
         if (head?.id===earlier.id) await this.#run(head);
       });
@@ -563,6 +585,10 @@ export class Delivery {
     if (!repeat && !pressed) return unconfirmed();
     const limit = tag === "stop" || tag === "pause" || tag === "close" || row.path.endsWith("/stop") ? 4 : 3;
     for (let delay = 125; !this.#changed && this.#active(); delay = Math.min(delay * 2, 5000)) {
+      if (tag === "prompt") {
+        const head = await this.#journal.first(row.lane);
+        if (head?.id !== row.id || this.#changed || !this.#active()) return new Response(null,{status:503});
+      }
       let result: Response | undefined;
       const busy=row.busy;
       if (this.#sending < limit) {
@@ -660,6 +686,20 @@ export class BrowserJournal implements Journal {
       const key = submitKey(q["session"], q["operation"]);
       if (localStorage.getItem(key) === "waiting:" + row.mark) localStorage.setItem(key,"1");
     }
+  }
+  async rekey(head: Entry): Promise<void> {
+    const id = crypto.randomUUID();
+    await this.#use(s => {
+      const first = s.index("lane").openCursor(head.lane);
+      first.onsuccess = () => {
+        const cursor = first.result;
+        const live: unknown = cursor?.value;
+        if (cursor && valid(live) && live.id === head.id && live.mark === head.mark &&
+            live.owner === head.owner && live.body === head.body && !live.check)
+          cursor.update({...live,id});
+      };
+      return first;
+    });
   }
   async update(row: Entry): Promise<void> {
     await this.#use(s => {

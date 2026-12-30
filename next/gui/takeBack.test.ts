@@ -236,3 +236,41 @@ for (const tabs of [1, 2])
     );
     expect({ bad, newSend, lost, ex }).toEqual({ bad: 0, newSend: 0, lost: 0, ex: [] });
   }, 40000);
+
+test("taking over a frozen prompt honors a Take back stored during the lock wait", async () => {
+  const blocked = Promise.withResolvers<void>(), proceed = Promise.withResolvers<void>();
+  const journal = new class extends Copies {
+    override async rekey(head: Entry) {
+      blocked.resolve();
+      await proceed.promise;
+      await super.rekey(head);
+    }
+  }();
+  const lock = locks(), server = new Server();
+  const entered = Promise.withResolvers<void>();
+  const thaw = Promise.withResolvers<void>();
+  const first = tab(journal, lock, async () => {
+    entered.resolve();
+    await thaw.promise;
+    throw Error("lost reply");
+  });
+  const pending = first.d.call(path, post("one"));
+  await entered.promise;
+  await until(() => first.slow.size > 0);
+  const second = new Delivery("me", mark, journal, async (_, init) =>
+    server.take(JSON.parse(String(init.body))), () => true, () => {}, lock, () => Bun.sleep(2), 10, 80);
+  try {
+    await second.resume();
+    // The pending lock request already saw the old copy.
+    await blocked.promise;
+    await [...first.slow.values()][0]!.stop();
+    proceed.resolve();
+    await until(() => !journal.rows.length);
+    expect(server.log).toEqual(["close one"]);
+    expect(server.ran).toEqual([]);
+  } finally {
+    first.live.on = false;
+    thaw.resolve();
+    await pending;
+  }
+});

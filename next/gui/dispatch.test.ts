@@ -590,3 +590,47 @@ test("a service without marks never runs what was taken back, nor an unchecked R
   expect(sent).toEqual([]);
   expect(journal.rows.map(r=>JSON.parse(String(r.body)).operation)).toEqual(["taken"]);
 });
+
+test("a frozen lock holder cannot strand the head or let the next prompt pass it", async () => {
+  const journal = new Memory(), lock = locks();
+  const release = Promise.withResolvers<void>();
+  const frozen = lock.request("sleeping", () => release.promise);
+  const lane = JSON.stringify(["me",mark,session]);
+  await journal.add({id:"sleeping",owner:"me",lane,mark,path,method:"POST",headers:[],body:JSON.stringify(prompt)});
+  const seen: string[] = [];
+  const delivery = new Delivery("me",mark,journal,async (_,init)=>{
+    const q = JSON.parse(String(init.body));
+    seen.push(q.operation);
+    return reply({...ok,operation:q.operation});
+  },()=>true,()=>undefined,lock,wait,100,20);
+  try {
+    await Promise.race([delivery.call(path,post({...prompt,operation:"later"})),Bun.sleep(500)]);
+    expect(seen).toEqual(["op","later"]);
+    expect(journal.rows).toEqual([]);
+  } finally { release.resolve(); await frozen; }
+});
+
+test("a thawed sender stops when its prompt was already recovered", async () => {
+  const journal=new Memory(), lock=locks();
+  const started=Promise.withResolvers<void>(), thaw=Promise.withResolvers<void>();
+  let old=0, fresh=0;
+  const first=new Delivery("me",mark,journal,async()=>{
+    old++;
+    started.resolve();
+    await thaw.promise;
+    return reply({},503);
+  },()=>true,()=>undefined,lock,wait);
+  const original=first.call(path,post(prompt));
+  await started.promise;
+  const second=new Delivery("me",mark,journal,async(_,init)=>{
+    expect(String(init.body)).toBe(JSON.stringify(prompt));
+    fresh++;
+    return reply(ok);
+  },()=>true,()=>undefined,lock,wait,100,20);
+  await second.resume();
+  for (let i=0;i<200 && !fresh;i++) await wait();
+  thaw.resolve();
+  await original;
+  expect([old,fresh]).toEqual([1,1]);
+  expect(journal.rows).toEqual([]);
+});
