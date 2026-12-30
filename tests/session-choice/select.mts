@@ -1952,7 +1952,9 @@ async function returnUnder(context: BrowserContext, url: string, phone: boolean,
     await until("pointer over the exposed session row", async () => {
       const point = await row.evaluate(el => {
         const box = el.getBoundingClientRect();
-        for (const dy of [0.5, 0.25, 0.75]) {
+        // The bottom-left Undo notice can leave just the bottom
+        // strip of the final row exposed until the notice expires.
+        for (const dy of [0.5, 0.25, 0.75, 0.92]) {
           const x = Math.floor(box.x + box.width / 2), y = Math.floor(box.y + box.height * dy);
           if (el.contains(document.elementFromPoint(x, y))) return { x, y };
         }
@@ -1965,7 +1967,11 @@ async function returnUnder(context: BrowserContext, url: string, phone: boolean,
     }, 4000);
   }
   const before = await topOf(page, below);
-  await undo?.evaluate(button => { (button as HTMLElement).click(); });
+  assert(undo);
+  await undo.evaluate(button => {
+    if (!button.isConnected) throw new Error("Undo expired before the hover precondition");
+    (button as HTMLElement).click();
+  });
   await until("restored", () => !trashed.has("n-second"));
   for (let i = 0; i < 20; i++) {
     const now = await topOf(page, below);
