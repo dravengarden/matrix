@@ -151,6 +151,30 @@ impl Joined {
         self
     }
 
+    /// Settings by their configuration names, for the scripted Machine of an
+    /// opened test build. It also names a newer installed release, which a real
+    /// configuration never does for Claude. No release contains this.
+    #[cfg(all(feature = "claude-open", debug_assertions))]
+    #[must_use]
+    pub fn with_switches(mut self, on: &[&str]) -> Self {
+        let has = |name| on.contains(&name);
+        self.offers.queue_lease = has("queue_lease");
+        self.offers.queue_control = has("queue_control");
+        self.offers.session_replace = has("session_replace");
+        self.offers.fork = has("session_replace");
+        self.offers.fork_target = has("session_replace");
+        self.offers.drafts = has("schedule_draft");
+        self.offers.schedule_draft = has("schedule_draft");
+        self.offers.send_first = has("schedule_draft");
+        self.offers.session_reload = has("session_reload") || has("automatic_updates");
+        self.offers.hibernate = self.offers.session_reload;
+        if has("automatic_updates") {
+            self.auto_machine = Some("node".into());
+            self.installed_update = Some(("999.0.0".into(), "newer".into()));
+        }
+        self
+    }
+
     /// The same operation with the same content changes nothing again.
     pub(super) fn store_once(
         &self,

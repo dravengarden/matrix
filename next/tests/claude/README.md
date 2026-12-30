@@ -59,7 +59,14 @@ bash next/tests/claude/whole/run.sh cuts "$installation" "$inputs"
 bash next/tests/claude/whole/run.sh crash "$installation" "$inputs"
 bash next/tests/claude/whole/run.sh empty "$installation" "$inputs"
 bash next/tests/claude/whole/run.sh shared "$installation" "$inputs"
+bash next/tests/claude/whole/run.sh chain "$installation" "$inputs"
 ```
+
+`chain` follows one press from the sender of the page to the program. At six
+moments it kills or cuts one part, starts it again, opens a new page on the old
+journal, sends the same bytes again and lets an hour pass. No cell may show two
+hand-overs. `CELLS=accepted/service` runs a part of the table. `chain-control`
+is its control: a page that repeats under a new number must turn it red.
 
 `crash` kills the worker during its turn. The account stays closed after it,
 because no Machine can prove how that worker ended. `empty` runs T14 alone. `shared` is its control.
@@ -71,6 +78,23 @@ broken variants of the service rules run with
 `just claude-guards` runs the service rules and then
 `next/crates/service/tests/claude_safety_tests/run.sh`, the suite for "no message
 reaches the program twice". That script names each of its tests, so add a new one there.
+
+## The official program, counted
+
+`official/` is a guest for the unaltered official CLI without an account. It
+has no network card, no driver for one and no route, and it stops before any
+program starts if one of these is not true. All names lead to a counter in the
+guest, which writes a request down before it answers. The CLI is not part of
+the build. `host.sh` packs it, read-only and without any file of a sign-in,
+from the installed package on the one host that may hold it. `rehearse.sh`
+runs the same guest with fakes: `none` must be all as expected, with and without
+`STRICT=1`, and `repeat`, `chatty`, `linger`, `wakes`, `deaf` and `CONTROL=card`
+must each be noticed.
+
+```sh
+nix build --impure -f next/tests/claude/official/build.nix --out-link bundle
+bash next/tests/claude/official/rehearse.sh bundle "$node" "$out" none
+```
 
 ## Evidence required for each case
 

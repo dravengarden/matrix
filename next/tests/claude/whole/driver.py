@@ -663,6 +663,137 @@ def crash(world, count):
     done("T5 T13 a killed worker: one request, nothing again, the account stays closed without a proven end")
 
 
+class Page:
+    """The real sender of the page in a process that can be killed."""
+
+    def __init__(self, world):
+        self.world, self.journal, self.child = world, root / "journal", None
+
+    def open(self, *words):
+        args = [*USER, paths["bun"], "/etc/chain.js", "http://127.0.0.1:8081", NAME, self.journal]
+        self.child = self.world.spawn("page", args + list(words))
+
+    def kill(self):
+        if self.child and self.child.poll() is None:
+            os.killpg(self.child.pid, signal.SIGKILL)
+            self.child.wait(10)
+
+
+def silence(world):
+    """Nothing of the last cell runs any more."""
+    for name in list(world.machines):
+        world.kill_machine(name)
+    if world.service.poll() is None:
+        world.stop(hard=True)
+    for unit in world.units():
+        subprocess.run([*USER, "systemctl", "--user", "kill", "--signal=KILL", unit], env=ENV, stderr=subprocess.DEVNULL)
+
+    def gone():
+        subprocess.run([*USER, "systemctl", "--user", "reset-failed"], env=ENV, check=True)
+        return not world.units()
+    until(gone, 20, world.units)
+
+
+PARTS = ("nothing", "page", "service", "worker line", "code line", "worker Machine", "code Machine", "worker")
+MOMENTS = ("pressed", "accepted", "worker started", "adapter started", "handed over", "answered")
+
+
+def cell(world, moment, part, body):
+    """One press, one cut, every copy that can follow. Returns the hand-overs."""
+    session, text = body["session"], body["first"]
+    handed = lambda: [r["what"] for r in world.launches("claude")].count(text)
+    before = world.requests()
+    page = Page(world)
+    if moment != "answered":
+        write(messages / "wait", b"")
+    page.open(json.dumps(body))
+    reached = dict(zip(MOMENTS, (
+        page.journal.exists, lambda: world.view(session), world.units,
+        lambda: len(world.launches("claude-agent-acp")) > world.adapters,
+        lambda: world.requests() > before,
+        # A session that waits for its first prompt looks settled as well.
+        lambda: world.requests() > before and settled(world, session))))[moment]
+    until(reached, 60, lambda: (moment, world.view(session), world.issue(session)))
+    side = part.split()[0]
+    if part == "page":
+        page.kill()
+    elif part == "service":
+        world.stop(hard=True)
+    elif part.endswith("line"):
+        world.lines[side].cut()
+    elif part.endswith("Machine"):
+        world.kill_machine(side)
+    elif part == "worker":
+        for unit in world.units():
+            user("systemctl", "--user", "kill", "--signal=KILL", unit)
+    time.sleep(.5)
+    (messages / "wait").unlink(missing_ok=True)
+    if part == "service":
+        world.start()
+    elif part.endswith("Machine"):
+        world.machine(side)
+    world.connected()
+    # The page of before goes on by itself. A new one finds its journal, and
+    # the same bytes come twice more, as from a slow line.
+    time.sleep(1.5)
+    page.kill()
+    page.open(*(["again", json.dumps(body)] if paths["scenario"] == "chain-control" else []))
+    for _ in range(2):
+        world.ask("/v1/commands", body)
+    if part == "nothing":
+        until(handed, 60, lambda: world.view(session))
+    time.sleep(5)
+    # Neither a restart nor an hour lets anything go.
+    world.restart(FRESH, hard=True)
+    world.ask("/v1/commands", body)
+    time.sleep(3)
+    page.kill()
+    count, asked = handed(), world.requests() - before
+    assert count == asked and count <= 1, (moment, part, "duplicate hand-over", count, asked)
+    assert count or moment not in ("handed over", "answered"), (moment, part, "the cut came too early")
+    issue = world.issue(session)
+    if count == 0 and str(issue.get("input_id", "")).startswith("unsent:"):
+        # What was never sent is another press of the person, once more.
+        status, _ = world.ask("/v1/commands", world.command("reevaluate", session, input_id=issue["input_id"]))
+        if status != 200:
+            return "0 by the press, Retry refused"
+        until(lambda: handed() or world.holds(), 60, lambda: world.view(session))
+        time.sleep(3)
+        count, asked = handed(), world.requests() - before
+        assert count == asked and count <= 1, (moment, part, "duplicate after Retry", count, asked)
+        return f"0 by the press, {count} by the person's Retry"
+    return str(count) if count else "0, shown as " + json.dumps(issue)[:160]
+
+
+def chain(world):
+    """Page, service, Machine, worker and program. One press never gives two."""
+    silence(world)
+    # Every cell begins with the same accounts, ledger, witness and Machines.
+    kept = Path("/var/lib/kept")
+    subprocess.run(["cp", "-a", root, kept], check=True)
+    world.adapters = len(world.launches("claude-agent-acp"))
+    table, only = {}, paths["cells"]
+    for moment in MOMENTS:
+        for part in PARTS:
+            if only and only not in f"{moment}/{part}" or part == "worker" and moment in ("pressed", "accepted"):
+                continue
+            subprocess.run(["rm", "-rf", root], check=True)
+            subprocess.run(["cp", "-a", kept, root], check=True)
+            world.start()
+            for name in ("worker", "code"):
+                world.machine(name)
+            world.restart(FRESH)
+            until(lambda: b"Machine route not confirmed" not in world.ask(
+                "/v1/commands", world.command("prompt", "n-first", text="closed"))[1], 60, "no confirmed route")
+            body = world.command("create", "n-chain", **NEW, first=f"{moment} {part}")
+            table[moment, part] = found = cell(world, moment, part, body)
+            done(f"chain {moment}, {part} lost: {found}")
+            assert part != "nothing" or found == "1", "without a cut it is sent once"
+            silence(world)
+    assert table
+    print("PASS chain", len(table), "cells, no press gave two hand-overs", flush=True)
+
+
 def finish(world, session):
     for hold in world.holds():
         if hold["releasable"]:
@@ -842,6 +973,8 @@ def main():
             # Identical probe. Only the shared control restores the retry flag.
             return empty(world, 0)
         first(world)
+        if paths["scenario"] in ("chain", "chain-control"):
+            return chain(world)
         if paths["scenario"] == "crash":
             return crash(world, 2)
         if paths["scenario"] == "cuts":

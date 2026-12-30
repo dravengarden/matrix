@@ -80,6 +80,13 @@ impl Pending {
                     fork_target: true,
                     session_replace: true,
                     create_context: true,
+                    // Every other setting that lets the service act later.
+                    queue_lease: true,
+                    queue_control: true,
+                    drafts: true,
+                    schedule_draft: true,
+                    session_reload: true,
+                    hibernate: true,
                     ..Default::default()
                 });
             let routes = http::router(s.clone()).merge(s.handoff_routes(true));
@@ -398,5 +405,103 @@ async fn claude_safety_tests_preferences_and_background_pass_leave_a_notice_owed
             .prepare("SELECT 1 FROM agent_calls WHERE notice='owed'")?
             .exists([])?)
     })?);
+    Ok(())
+}
+
+/// A side question is a message of its own. Both routes ask `side_lane` before
+/// they look at a worker. Allowing it for Claude needs a decision and a review.
+#[tokio::test]
+async fn claude_safety_tests_side_questions_stay_closed() -> Result<()> {
+    let p = Pending::new().await?;
+    let mut s = p.service;
+    let kinds = Arc::make_mut(&mut s.provider_kinds);
+    kinds.insert("claude".into(), ProviderKind::Claude);
+    kinds.insert("codex".into(), ProviderKind::Codex);
+    p.db.write_with(|tx| {
+        for (id, provider, digest) in [
+            ("n-claude", "claude-code", "claude"),
+            // Neither a changed name nor a changed kind opens it.
+            ("n-renamed", "codex", "claude"),
+            ("n-mistaken", "claude-code", "codex"),
+            ("n-unknown", "claude-code", "other"),
+            ("n-codex", "codex", "codex"),
+        ] {
+            let reg = json!({"owner":{"Person":"person"},"provider":provider,
+                "digest":digest,"creation":"one"});
+            tx.execute(
+                "INSERT INTO service_sessions VALUES(?,?)",
+                (id, serde_json::to_vec(&reg)?),
+            )?;
+        }
+        Ok(())
+    })?;
+    for closed in ["n-claude", "n-renamed", "n-mistaken", "n-unknown"] {
+        assert!(s.side_lane(closed).is_err(), "{closed}");
+    }
+    assert!(s.side_lane("n-codex").is_ok());
+    Ok(())
+}
+
+/// The copied session is a new start. It needs the press that made it, and a
+/// repeat of that press is only its receipt.
+#[cfg(feature = "claude-open")]
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn claude_safety_tests_handoff_ends_with_the_sign_out() -> Result<()> {
+    let p = Pending::build(Some(staged::catalog_for("fixture").await?)).await?;
+    let post = |path: &str, body: Value| {
+        let req = Pending::post(path)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let app = p.app.clone();
+        async move {
+            let reply = app.oneshot(req).await.unwrap();
+            let status = reply.status();
+            let body = axum::body::to_bytes(reply.into_body(), crate::MAX_RESPONSE)
+                .await
+                .unwrap();
+            assert!(status.is_success(), "{status} {body:?}");
+            serde_json::from_slice::<Value>(&body).unwrap()
+        }
+    };
+    post(crate::PATH, json!({"tag":"create","operation":"create","session":"n-a","provider":"fixture","project":"demo"})).await;
+    p.db.write_with(|tx| {
+        tx.execute("UPDATE service_runs SET exited=1", [])?;
+        Ok(())
+    })?;
+    p.service.person_left();
+    let target = json!({"provider":"fixture","account":"fixture","linked":true,"project":"demo"});
+    post("/v1/handoff", json!({"action":"stage","session":"n-a","revision":0,"sources":["n-a"],"target":target,"machine":"node"})).await;
+    let send =
+        json!({"action":"send","session":"n-a","revision":1,"operation":"take","text":"carry"});
+    let first = post("/v1/handoff", send.clone()).await;
+    let dest = first["destination"].as_str().unwrap();
+    project::finish(
+        &p.db,
+        dest,
+        "node",
+        "/demo",
+        dest,
+        None,
+        Ok(("/work".into(), true)),
+    )?;
+    assert!(
+        p.service.reserve(dest)?.is_some(),
+        "the press itself starts it"
+    );
+    p.service.person_left();
+    assert!(p.service.reserve(dest)?.is_none());
+    p.service.expire_edits().await?;
+    p.service.wake_queues().await?;
+    p.service.fire_due().await?;
+    p.service.start_again().await?;
+    p.service.reload_ready().await?;
+    let again = post("/v1/handoff", send).await;
+    assert_eq!(again["destination"], first["destination"]);
+    assert!(
+        p.service.reserve(dest)?.is_none(),
+        "a receipt is no new press"
+    );
     Ok(())
 }
