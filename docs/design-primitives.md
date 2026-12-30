@@ -1,9 +1,9 @@
-# Matrix Design Primitives & Storybook 11 Component Architecture
+# Matrix Design Primitives & Story Component Architecture
 
 This document distills Matrix's actual product contracts, frontend codebase
 (`web/src/`, `components/app-shell/`, `components/provider-ui/`, `plugins/*`),
 and UX specifications into concrete **Matrix Design Primitives**, a complete
-**Matrix-level vs. Provider-level component inventory**, and the **Storybook 11**
+**Matrix-level vs. Provider-level component inventory**, and the **story**
 architecture used for rapid visual testing, real-component prototyping, and
 executable design artifacts.
 
@@ -75,9 +75,8 @@ down for passive beginners.
     composer gutters.
   - **Reading Line Height**: default **`1.6`** (`LINE_HEIGHT_DEFAULT = 1.6`,
     presets `1.3`–`2.0`), exposed as `--cowboy-reading-line-height`.
-  - In Storybook 11, all four settings appear as live toolbar globals
-    defaulting to the exact production defaults (`65%`, `Source Serif 4`, `8px`,
-    `1.6`) and compose multiplicatively with Apple Dynamic Type.
+  - Stories read the same persisted settings, so they start from the exact
+    production defaults (`65%`, `Source Serif 4`, `8px`, `1.6`).
 - **OS-native base font size** (`web/src/theme.ts`):
   - macOS desktop: `13px` (native app density like Zed)
   - Windows / Linux desktop: `14px`
@@ -232,7 +231,7 @@ Provider-owned presentation:
 | **Format** | React 19 + MUI 7 components (pure props + callbacks) | **Pure declarative JSON IR (`ProviderUiManifest`)** authored with `@cowboy/provider-authoring` — zero Provider JS executed in the browser |
 | **Rendering** | Direct React components (`MessageBubble`, `ToolCard`, `DesktopModal`, `Sheet`, `WidgetCard`, `MobileSessionsDock`, `ShortcutKeycap`, etc.) | Matrix host interpreters (`ProviderSurface`, `ProviderMark`, `ProviderMarkStack`, `ProviderThoughtSteps`, `AssetActivityMark`, `ProviderQuotaStatus`) |
 | **State & Effects** | Managed by Matrix stores / `ServicesProvider` / hooks | Bounded per-slot `providerUiOwner.ts` state machine; callbacks are core-local references, never serialized Plugin code |
-| **Storybook Strategy** | Stories pass typed props & mock callbacks directly to pure views | Stories load **real first-party `plugins/*/provider.json` fixtures** (Claude Code, Codex, Antigravity, Grok, DeepSeek) through `ProviderSurface` / `ProviderThoughtSteps` / `ProviderMark` |
+| **Story Strategy** | Stories pass typed props & mock callbacks directly to pure views | Stories load **real first-party `plugins/*/provider.json` fixtures** (Claude Code, Codex, Antigravity, Grok, DeepSeek) through `ProviderSurface` / `ProviderThoughtSteps` / `ProviderMark` |
 
 ---
 
@@ -240,7 +239,7 @@ Provider-owned presentation:
 
 Matrix's frontend spans ~350 `.tsx` modules across `components/app-shell/`,
 `components/provider-ui/`, and `web/src/`. Below is their classification into
-the four architectural tiers for Storybook 11 coverage and ongoing extraction.
+the four architectural tiers for story coverage and ongoing extraction.
 
 ### Tier 0 — Platform Shell Primitives (`components/app-shell/`)
 
@@ -307,7 +306,7 @@ All Provider-specific visuals flow through Matrix's closed host renderers:
 | `ProviderQuotaStatus` / `ProviderQuotaStatusRow` / `ProviderUsageCredits` | Sanitized usage windows & rate limits | Compact 5h / Weekly / Extra usage bars and reset timers |
 | `ProviderAccountIdentity` / `ProviderAccountSwitch` / `ProviderUpdateCard` | Provider account & release projections | Named subscription identity, switching, and compatible update notices |
 
-### Tier 3 — Domain Containers, Transport & Conformance Harnesses (Not Storybook Primitives)
+### Tier 3 — Domain Containers, Transport & Conformance Harnesses (Not Story Primitives)
 
 - Root shells & controllers: `App.tsx`, `desktop/DesktopApp.tsx`,
   `desktop/DesktopWorkspaceController.tsx`, `mobile/shell/MobileProductShell.tsx`
@@ -321,68 +320,54 @@ All Provider-specific visuals flow through Matrix's closed host renderers:
 
 ---
 
-## 4. Storybook 11 Workbench Architecture (`storybook/`)
+## 4. Stories (`stories/`)
 
 ### 4.1 Isolation from Production Builds
 
 Matrix's Nix release build (`flake.nix` → `cowboy-web-bundle`) hashes root
 `bun.lock` and `web/package.json` into a fixed-output derivation. To keep
-production builds lean and avoid `depsHash` churn, Matrix's Storybook 11
-workbench lives in a **standalone `storybook/` directory** (outside root
-`workspaces` and `web/package.json`):
+production builds lean and avoid `depsHash` churn, the stories live in a
+**standalone `stories/` directory** (outside root `workspaces` and
+`web/package.json`). [Construct](https://github.com/dravengarden/construct)
+composes, builds and checks them; no other story tool is involved.
 
 ```text
-storybook/
-├── .storybook/
-│   ├── main.ts            # Storybook 11 + Vite 8 + @columbus/storybook-addon-apple-device
-│   └── preview.tsx        # CSF 4 definePreview() wrapping real CowboyThemeProvider + ServicesProvider
+stories/
+├── .construct/
+│   ├── preview.tsx        # definePreview(): the real theme, services and surface
+│   └── vite.config.ts     # Aliases to web/src and to the app's own React and MUI
 ├── src/
-│   ├── fixtures/
-│   │   └── providers.ts   # Real first-party ProviderUiManifest fixtures (Claude, Codex, Antigravity, Grok, DeepSeek)
+│   ├── fixtures/          # Real first-party ProviderUiManifest fixtures
+│   ├── runtime/           # The in-browser mock server, also used by `just visual-test`
 │   └── stories/
-│       ├── Foundations/   # Curlseal palettes, typography, semantic tokens, surfaces
-│       ├── Cowboy/        # Desktop shortcuts, Modals, Sheets, Mobile docks, Transcript, Widgets
-│       ├── Provider/      # ProviderMark, ProviderSurface, ProviderThoughtSteps, ProviderQuotaStatus
-│       └── Prototypes/    # Full-page Mobile & Desktop interactive compositions
-├── package.json           # Storybook 11 (CSF 4) + addon-a11y + addon-vitest + addon-docs + Vitest
+│       ├── matrix.canvas.ts   # Every story on the device that it is made for
+│       ├── App/           # The real DesktopApp and MobileApp
+│       ├── Foundations/   # Palettes, typography, semantic tokens, surfaces
+│       ├── Matrix/        # Shortcuts, modals, sheets, docks, transcript, widgets
+│       ├── Products/      # Full-page Mobile & Desktop compositions
+│       └── Provider/      # ProviderMark, ProviderSurface, ProviderThoughtSteps
+├── package.json
 └── tsconfig.json
 ```
 
-### 4.2 Authoring Standards (Storybook 11 Bleeding-Edge)
+### 4.2 Authoring Standards
 
-1. **CSF 4 Factories only**: Every story imports `preview` from
-   `../../.storybook/preview` and defines `const meta = preview.meta({ ... })` +
+1. **Factories only**: every story imports `preview` from
+   `../../../.construct/preview` and defines `const meta = preview.meta({ ... })` +
    `export const StoryName = meta.story({ ... })`.
-2. **Real theme, zero copied CSS**: Every story runs inside the real
-   `CowboyThemeProvider`, synchronized automatically with the Apple Device
-   toolbar's Light/Dark toggle (`globals.appleDeviceAppearance`) and optional
-   Curlseal colorway switcher (`globals.cowboyAppearance`).
-3. **Non-locking device defaults**: Per-story viewport, orientation, keyboard,
-   and theme presets use `parameters.appleDevice.defaults` (never locked
-   `story.globals`) so reviewers can switch freely across iPhone 18 Pro,
-   iPhone 17, iPhone SE, iPad Pro 11", and Desktop live.
-4. **Hierarchy mirrors ownership**:
-   - `Foundations/*` — Tokens, Curlseal themes, focus geometry, typography
-   - `Matrix/Desktop/*` — Always-visible shortcuts, modals, status/shortcut bars,
-     prompt workbench chrome
-   - `Matrix/Mobile/*` — Bottom floating docks, sheets, context islands
-   - `Matrix/Transcript/*` — Bubbles, thoughts, tools, continuity dividers,
-     handoff strips, widgets
-   - `Provider/*` — Pure-data Provider IR cards, marks, activities, thought
-     variants, and quota displays across all first-party Providers
-   - `Prototypes/*` — Full-page interactive Mobile & Desktop compositions built
-     exclusively from real components + fixtures for owner review before
-     backend wiring.
-5. **Executable visual & interaction testing**:
-   - Every key story runs `@storybook/addon-a11y` and `play()` interaction
-     assertions;
-   - `Apple Debugger` audits 44 px touch targets, horizontal overflow, gesture
-     edges, and WCAG 2.2 contrast live;
-   - Built Storybook (`npm run build-storybook`) + `index.json` + component
-     manifest serve as the machine-readable Design Artifact alongside this
-     Markdown document.
+2. **Real theme, zero copied CSS**: every story runs inside the real theme, and
+   the document rules come from the `<style>` of `web/index.html`. The Frame
+   decides light or dark.
+3. **Devices belong to the Canvas**: `matrix.canvas.ts` gives each story a Frame
+   with its device and orientation. A story declares no device itself.
+4. **Hierarchy mirrors ownership**: `Foundations`, `Matrix`, `Provider`,
+   `Products` and `App`, as above. Compositions use only real components and
+   fixtures.
+5. **A story is checked**: `bun run check --chromium <path>` renders every Frame
+   and fails on an error, a failed `play()` or a page that never settles. A
+   `play()` asserts with `check()` from `src/runtime/check.ts`.
 
-## 5. 4-Layer Decoupling & Pure-View Status (Zero-Drift Production ↔ Storybook)
+## 5. 4-Layer Decoupling & Pure-View Status (Zero-Drift Production ↔ Stories)
 
 Matrix's frontend now enforces a strict 4-layer boundary mechanically via
 `tools/check-ui-boundaries.ts`, `tools/check-structure.ts`, and
@@ -409,10 +394,10 @@ Matrix's frontend now enforces a strict 4-layer boundary mechanically via
   - **0** `web/src/` production files over 800 lines (all 30 former monoliths,
     including `web/src/store.ts` 5,737L → 11 acyclic `web/src/store/*` modules,
     are below the 800-line ceiling) and **0** components over 40 hooks.
-- **Live Storybook 11 CSF 4 workbench (`storybook/`, 44 stories / 88 Dark+Light CDP-verified renders)**:
+- **Live full-app stories (`stories/`)**:
   - **`App/Cowboy Live App` (6 real full-app interactive sandboxes)** — mounts
     the **actual production `<DesktopApp />` and `<MobileApp />`** directly
-    inside Storybook backed by the stateful in-browser `MockCowboyServer`
+    inside a story backed by the stateful in-browser `MockCowboyServer`
     (`MockWebSocket` + `/api/*` REST + streaming Turn/Tool/Approval/Code Review
     simulator + per-boot isolated IDB dataset):
     - `Desktop · Live Interactive App`, `Desktop · Live Approval & Review`,

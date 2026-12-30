@@ -634,8 +634,6 @@
           ./README.zh-CN.md
           ./docs/architecture/09-frontend.md
           ./docs/mobile-spatial-presentation.md
-          ./storybook/.storybook/preview-head.html
-          ./storybook/.storybook/reviewOptions.ts
         ];
       };
       cowboy-web-bundle = buildBunViteApp {

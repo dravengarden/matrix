@@ -30,7 +30,7 @@ At every supported scale and viewport, keep shell exactly the window, no
 unintended clipping, unreadable truncation, overlap, or overflow. Strips
 respect a readable title/control minimum; fold whole items or scroll
 deliberately. Modal content scrolls inside fixed viewport limits. Use actual
-production-like Storybook fixtures and inspect screenshots/geometry and
+production-like story fixtures and inspect screenshots/geometry and
 keyboard slots (`v4-scale-audit`, `v4-key-audit`); historical audit uses
 three physical-root points. Reconcile its fixture input to the current
 display-scale contract at verification if needed; source-only assertions
@@ -319,7 +319,7 @@ layout reflow or change semantic state. Text links/accent/keycap
 foreground retain the accessible contrast contract (at least 4.5:1
 against their intended text surfaces). Use paint-only focus/status
 effects and canonical type/spacing/motion rather than a new styling
-system; Storybook uses the real providers.
+system; stories use the real providers.
 
 Source: `web/src/ui/themes/`, `web/src/ui/tokens/designTokens.ts`.
 

@@ -44,7 +44,7 @@ import { CdpSession, MOD } from "./cdp-v4-keyboard-client.ts";
 // ---------------------------------------------------------------------------
 
 const USAGE = `usage: bun tools/cdp-v4-keyboard-conformance.ts [options]
-  --url <origin>       Storybook origin (dev server or static snapshot)
+  --url <origin>       origin of the stories (dev server or built site)
                        default: build and serve this checkout locally
   --cdp <endpoint>     loopback CDP endpoint (default http://127.0.0.1:9222)
   --out <dir>          absolute output dir (default $TMPDIR/v4-key-audit/<timestamp>)
@@ -120,12 +120,13 @@ if (!opts.url || opts.platform === "both") {
     let url = opts.url;
     if (!url) {
       directory = await mkdtemp(join(process.env.TMPDIR ?? "/tmp", "cowboy-v4-key-"));
-      const build = new Command("npm", {
-        args: ["--prefix", "storybook", "run", "build-storybook", "--", "-o", directory],
+      const build = new Command("node_modules/.bin/construct-build", {
+        cwd: "stories",
+        args: ["--stories", "src/stories", "--public", "../web/public:/", "--out", join(directory, "site")],
       }).spawn();
       const { code } = await build.status;
-      if (code !== 0) throw new Error(`Storybook build exited ${code}`);
-      const root = directory;
+      if (code !== 0) throw new Error(`Story build exited ${code}`);
+      const root = join(directory, "site");
       server = Bun.serve({
         hostname: "127.0.0.1",
         port: 0,
@@ -1059,7 +1060,7 @@ const READY = `!!window.__kc && !!window.__cowboyMockServer && !!document.queryS
 class StateLost extends Error {}
 
 async function load(c: CdpSession, story: string, scale: number) {
-  const url = `${opts.url}/iframe.html?id=${story}&viewMode=story&sbr=1~desktop-1512~p~browser~d`;
+  const url = `${opts.url}/iframe.html?id=${story}&theme=dark&kind=desktop`;
   await c.open(
     url,
     {

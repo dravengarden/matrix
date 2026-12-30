@@ -129,11 +129,11 @@ touch keyboard, navigation, paste, address paste and remote clipboard.
 - Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::start_pages_are_https_pages_the_machine_and_the_launcher_accept
 - Verified-by: test:web/src/sessions/SessionListRows.test.ts::root_browsers_follow_sessions_in_one_section
 - Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::browser_rows_join_the_sessions_tree_in_their_folder
-- Verified-by: story:storybook/src/stories/App/StandaloneBrowser.stories.tsx::CreateBrowser
-- Verified-by: story:storybook/src/stories/App/StandaloneBrowser.stories.tsx::MobileTile
+- Verified-by: story:stories/src/stories/App/StandaloneBrowser.stories.tsx::CreateBrowser
+- Verified-by: story:stories/src/stories/App/StandaloneBrowser.stories.tsx::MobileTile
 - Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::mobile_browser_rows_follow_folder_expansion_and_keep_the_standalone_key
 - Verified-by: test:web/src/standaloneBrowser/browserPresentation.test.ts::mobile_browser_rows_offer_open_only
-- Verified-by: story:storybook/src/stories/App/MatrixLiveApp.stories.tsx::MobileBrowserSessions
+- Verified-by: story:stories/src/stories/App/MatrixLiveApp.stories.tsx::MobileBrowserSessions
 
 ### req-brc4p1: Browser admission keeps a session reserve
 
