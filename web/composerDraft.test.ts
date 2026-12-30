@@ -131,6 +131,11 @@ test("late bytes respect a removal, including a file and a reloaded edited mirro
   for (const hydrated of [text, old]) {
     expect(mergeRestoredDraft(live, record, hydrated)?.attachments).toEqual([first]);
   }
+  // A read for the first image cannot settle the second paste.
+  const typing = { ...live, text };
+  expect(mergeRestoredDraft(typing, { text: old, attachments: [first], savedAt: 1 }, old))
+    .toEqual({ text, attachments: [first] });
+  expect(mergeRestoredDraft(typing, null, old)?.text).toContain("matrix-att:att2");
   const session = "n-encoding";
   setDraft(session, { text: old, attachments: [] });
   handOffSettledAttachments(session, [{ ...second, pending: true }], [second]);
