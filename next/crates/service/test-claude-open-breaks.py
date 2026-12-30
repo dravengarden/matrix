@@ -25,8 +25,64 @@ SECOND = ["--test", "host", "--", "a_similar_machine_never_gets"]
 NAME = ["--test", "host", "--", "a_second_machine_cannot_enrol"]
 POLICY = "crates/machine-floor/src/policy.rs"
 NEON = ["--test", "joined", "--", "--ignored", "person_send::claude_safety_tests::"]
+# The other two languages of the suite in tests/claude_safety_tests.
+PAGE = "page"
+WORKER = "worker"
+HOP = "page_retry_and_late_copies"
+EMPTY = "empty_stream_is_visible_and_never_resubmitted"
 HANDOFF = ["--lib", "--", "--ignored", "claude_safety_tests_handoff"]
 BREAKS = [
+    ("the page repeats under a new number", "gui/dispatch.ts",
+     "        try { result = await settleRefusal(call,row,",
+     "        if (tag === \"prompt\") row={...row,body:JSON.stringify({...q,operation:crypto.randomUUID()})};\n"
+     "        try { result = await settleRefusal(call,row,", OPEN, NEON, HOP),
+    ("a late copy in a ready session is a new message", JOIN + "mod.rs",
+     '        let (op, session) = request.key().context("expected command")?;\n        let mut registration',
+     '        let (op, session) = request.key().context("expected command")?;\n'
+     '        let again = format!("{op}/again");\n'
+     "        let op = if matches!(request, Request::Prompt(_))\n"
+     "            && self.db.item(&key(session), &command(op))?.is_some()\n"
+     "            && self.registration(session).and_then(|reg| self.check_person_send(session, &reg, request)).is_ok()\n"
+     "        {\n            again.as_str()\n        } else {\n            op\n        };\n"
+     "        let mut registration",
+     OPEN, NEON, HOP),
+    ("each copy is a new entry of a closed account", JOIN + "mod.rs",
+     "let mut input_id = command(op);",
+     "let mut input_id = if matches!(request, Request::Prompt(_)) {\n"
+     "            command(&format!(\"{op}/{}\", self.notices.next()))\n        } else {\n            command(op)\n        };",
+     OPEN, NEON, "page_copies_stop_at_the_receipt"),
+    ("a person may force the end", JOIN + "anyway.rs",
+     "            self.provider_kinds.get(&reg.digest),\n            Some(ProviderKind::Codex | ",
+     "            self.provider_kinds.get(&reg.digest),\n            Some(ProviderKind::Claude | ProviderKind::Codex | ",
+     OPEN, NEON, "no_end_anyway_even_after_cutover"),
+    ("the line gives the program a second copy", "crates/machine-link/src/connection/delivery.rs",
+     "        drop(guard);\n        if self\n",
+     "        if matches!(req.action, Action::Prompt(_)) {\n"
+     "            let mut cx = Context::from_waker(std::task::Waker::noop());\n"
+     "            let _ = writer.poll_write(&mut cx, frame.as_bytes());\n        }\n"
+     "        drop(guard);\n        if self\n", OPEN, NEON, HOP),
+    ("the sender repeats a side question", "gui/dispatch.ts",
+     '"/v1/reviews", "/v1/handoff",\n]);', '"/v1/reviews", "/v1/handoff", "/v1/side",\n]);', OPEN, NEON, HOP),
+    ("a lost answer asks the side question again", "gui/side.ts",
+     "worker, question }).catch(() => undefined)",
+     "worker, question }).catch(() => this.#api.ask({ session, operation, worker, question })).catch(() => undefined)",
+     None, PAGE, "claude_safety_tests: losing a side answer"),
+    ("the worker sends an empty stream again", "../src/provider/mod.rs",
+     ".is_some_and(|rule| rule.retry_once_without_visible_update)", ".is_some()", None, WORKER, EMPTY),
+    ("the package of the program allows the resend", "../plugins/claude-code/provider.json",
+     '"classification": "provider-empty-stream",\n          "keep_worker_alive": true,\n          "retry_once_without_visible_update": false',
+     '"classification": "provider-empty-stream",\n          "keep_worker_alive": true,\n          "retry_once_without_visible_update": true',
+     None, WORKER, EMPTY),
+    ("a program resumes like a click", JOIN + "person_send.rs",
+     "        crate::http::action(request)\n", "        crate::http::action(request)\n"
+     "            .or_else(|| Some(crate::http::Browser(Arc::new(|| true))))\n",
+     OPEN, NEON, "stored_resume_and_expired_lease"),
+    ("End kills the turn", JOIN + "end.rs",
+     "let cancel = !v.unreachable", "let cancel = false && !v.unreachable", OPEN, NEON, "end_needs_a_clean_turn"),
+    ("an unknown outcome counts as rest", JOIN + "manage.rs",
+     'phase != Some("uncertain"),\n            "not accepted: an outcome is unknown, review it first"',
+     'true,\n            "not accepted: an outcome is unknown, review it first"',
+     OPEN, UNITS, "claude_safety_tests_preferences_and_background"),
     ("another request inherits the action", "crates/service/src/http.rs",
      "original == request && ", "", OPEN, UNITS, "claude_safety_tests_no_background_authority_or_substitution"),
     ("handoff route drops the browser", JOIN + "handoff.rs",
@@ -243,6 +299,10 @@ EARLIER = {
         "if let Some(receipt) = self.prior(&owner, &request)? {",
         "if let Some(receipt) = None::<Response> {",
     ),
+    "a late copy in a ready session is a new message": (
+        "if let Some(receipt) = self.prior(&owner, &request)? {",
+        "if let Some(receipt) = None::<Response> {",
+    ),
     "a person declares the worker gone": (
         "self.allows_forced_end(&reg),",
         "true,",
@@ -272,11 +332,17 @@ def main(copy):
             variant = text.replace(guard, bypass)
         if features is None:
             path.write_text(text.replace(old, new))
-            # A case of the package's runtime. Each file runs alone.
-            ran = subprocess.run(["node", "--import", "./tools/register-memory-client.mjs", "--test", "--test-reporter=tap",
-                                  "plugins/claude-code/runtime/" + args + ".test.mjs"], cwd=copy.parent, capture_output=True, text=True)
+            # Each file of the package's runtime runs alone.
+            command, where = {
+                PAGE: (["bun", "test", "gui/wire.test.ts", "-t", "claude_safety_tests"], copy),
+                WORKER: (["cargo", "test", "--locked", "-p", "cowboy", "--lib", test], copy.parent),
+            }.get(args, (["node", "--import", "./tools/register-memory-client.mjs", "--test", "--test-reporter=tap",
+                          f"plugins/claude-code/runtime/{args}.test.mjs"], copy.parent))
+            ran = subprocess.run(command, cwd=where, capture_output=True, text=True)
             path.write_text(text)
-            failed = [line for line in ran.stdout.splitlines() if line.startswith("not ok") and test in line]
+            red = {PAGE: lambda line: line.startswith("(fail)"), WORKER: lambda line: line.endswith("FAILED")}.get(
+                args, lambda line: line.startswith("not ok"))
+            failed = [line for line in (ran.stdout + "\n" + ran.stderr).splitlines() if red(line) and test in line]
             print("CAUGHT" if failed else "MISSED", name, flush=True)
             bad += not failed
             continue

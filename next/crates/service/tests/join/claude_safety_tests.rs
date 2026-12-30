@@ -4,6 +4,8 @@ use sha2::{Digest, Sha256};
 use std::os::unix::fs::PermissionsExt;
 use tower::ServiceExt;
 
+const ORIGIN: &str = "https://service.test";
+
 fn grant(lab: &Lab) -> std::path::PathBuf {
     lab.root
         .path()
@@ -13,11 +15,8 @@ fn grant(lab: &Lab) -> std::path::PathBuf {
 pub(super) async fn signed(lab: &Lab, body: Value) -> Result<Result<Response, Problem>> {
     browser_command(lab.root.path(), lab.s.clone(), body).await
 }
-pub(crate) async fn browser_command(
-    root: &std::path::Path,
-    s: Joined,
-    body: Value,
-) -> Result<Result<Response, Problem>> {
+/// The service behind its own sign-in, with one browser that is signed in.
+pub(super) fn signed_in(root: &std::path::Path, s: &Joined) -> Result<Router> {
     let client = root.join("client");
     fs::write(
         &client,
@@ -25,11 +24,10 @@ pub(crate) async fn browser_command(
     )?;
     fs::set_permissions(&client, fs::Permissions::from_mode(0o600))?;
     let issuer = "https://issuer.test/oauth2/v4";
-    let origin = "https://service.test";
     let auth = signin::SignIn::open(serde_json::from_value(json!({
         "issuer":issuer,"owner":"reader","client_id":"AQEBAQEBAQEBAQEBAQEBAQ","account_epoch":5,
         "key_generation":3,"capability_generation":2,"client_secret_file":client,
-        "public_origin":origin,"session_seconds":600,"state_dir":root.join("auth")
+        "public_origin":ORIGIN,"session_seconds":600,"state_dir":root.join("auth")
     }))?)?;
     let expires = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
@@ -40,14 +38,22 @@ pub(crate) async fn browser_command(
             .join(format!("{:x}", Sha256::digest(b"fake"))),
         json!({"issuer":issuer,"subject":"reader","expires":expires}).to_string(),
     )?;
-    let app = service::host::protect(
+    let left = s.clone();
+    Ok(service::host::protect(
         auth,
         Router::new().nest("/accounts/fixture", router(s.clone())),
-        move || s.person_left(),
-    );
+        move || left.person_left(),
+    ))
+}
+pub(crate) async fn browser_command(
+    root: &std::path::Path,
+    s: Joined,
+    body: Value,
+) -> Result<Result<Response, Problem>> {
+    let app = signed_in(root, &s)?;
     let req = axum::http::Request::post("/accounts/fixture/v1/commands")
         .header("content-type", "application/json")
-        .header("origin", origin)
+        .header("origin", ORIGIN)
         .header("cookie", "__Host-session=fake")
         .body(Body::from(body.to_string()))?;
     let response = app.oneshot(req).await?;

@@ -207,8 +207,11 @@ fn code_line(generation: u64) -> machine_link::Line {
 impl Lab {
     /// The two Machines that every such session of an installed service has.
     async fn split() -> Result<(Self, Relay)> {
+        Self::with("claude-code").await?.with_code_machine()
+    }
+    fn with_code_machine(self) -> Result<(Self, Relay)> {
         use machine_link::Ledger;
-        let mut lab = Self::with("claude-code").await?;
+        let mut lab = self;
         lab.s = lab.s.clone().with_execution(split_target())?;
         let store = Store::default();
         let adapter = account::adapter(lab.db.clone(), lab.s.clone(), store.clone());
@@ -699,4 +702,6 @@ async fn only_a_person_ends_the_worker() -> Result<()> {
 
 #[path = "claude_safety_tests.rs"]
 mod claude_safety_tests;
+#[path = "../claude_safety_tests/hop.rs"]
+mod claude_safety_tests_hop;
 pub(crate) use claude_safety_tests::browser_command;
