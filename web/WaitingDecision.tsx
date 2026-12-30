@@ -113,7 +113,7 @@ export function WaitingDecision() {
 
 // The offline queue belongs to the original page until its socket comes
 // back. Show the same decision while the durable row waits here.
-function useOfflinePrompt(session: string | undefined) {
+function useOfflinePrompt(session: string | null) {
   const [waiting, set] = useState<SlowMessage>();
   useEffect(() => {
     set(undefined);

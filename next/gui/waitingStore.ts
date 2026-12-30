@@ -25,9 +25,9 @@ export function openWaiting(ms: number = OPEN_MS): Promise<IDBDatabase> {
   });
 }
 
-export const stopKey = (...parts: unknown[]) => "withdraw:" + JSON.stringify(parts);
+export const stopKey = (...parts: unknown[]): string => "withdraw:" + JSON.stringify(parts);
 
-export function addPrompt(s: IDBObjectStore, key: string, row: object, cancel: string) {
+export function addPrompt(s: IDBObjectStore, key: string, row: object, cancel: string): void {
   const stop = s.get(key);
   stop.onsuccess = () => {
     if (stop.result !== true) return void s.add(row);
