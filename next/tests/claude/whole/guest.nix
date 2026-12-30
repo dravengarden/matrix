@@ -22,6 +22,8 @@ in pkgs.testers.runNixOSTest {
     networking.useDHCP = false;
     networking.dhcpcd.enable = false;
     services.timesyncd.enable = false;
+    # The story lives there. The service refuses new work below 1 GiB of room.
+    services.logind.settings.Login.RuntimeDirectorySize = "3G";
     boot.kernelModules = [ "dummy" ];
     users.users.fixture = { isNormalUser = true; uid = 1000; linger = true; };
     environment.systemPackages = with pkgs; [ git iproute2 openssh openssl util-linux ];
