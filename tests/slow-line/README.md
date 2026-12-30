@@ -44,3 +44,6 @@ For the delivered-history regression run
 with the same tools as above. This standalone Chromium check exits nonzero on failure.
 It checks the page's actual queue-only history and the visible queue count on
 first open, reload and after sending one more prompt to the scripted Machine.
+With follow enabled it also requires the new prompt's operation ID in a
+delivered record on the page's own follow stream. A history reread cannot
+satisfy that assertion.

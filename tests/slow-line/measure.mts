@@ -357,6 +357,43 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
   }
 }
 
+// Observe the page's own NDJSON, without replacing fetch or opening a second stream.
+async function watchDelivery(page: Page, sessionId: string) {
+  const cdp = await page.context().newCDPSession(page);
+  const streams = new Map<string, Buffer[]>();
+  await cdp.send("Network.enable");
+  cdp.on("Network.responseReceived", ({ requestId, response }) => {
+    if (response.url !== url + "v1/transcript/follow" || response.status !== 200) return;
+    const chunks: Buffer[] = [];
+    streams.set(requestId, chunks);
+    void cdp.send("Network.streamResourceContent", { requestId }).then(({ bufferedData }) => {
+      chunks.unshift(Buffer.from(bufferedData, "base64"));
+    }).catch(() => streams.delete(requestId));
+  });
+  cdp.on("Network.dataReceived", ({ requestId, data }) => {
+    if (data) streams.get(requestId)?.push(Buffer.from(data, "base64"));
+  });
+  return async (operation: string) => {
+    for (let i = 0; i < 100; i++) {
+      for (const chunks of streams.values()) {
+        for (const line of Buffer.concat(chunks).toString().split("\n").slice(0, -1)) {
+          const { record } = JSON.parse(line);
+          if (record?.summary.session !== sessionId) continue;
+          const item = record.items.find((row: { prompt: string }) => row.prompt === operation);
+          if (!item || !["held", "delivered"].includes(item.state.tag)) continue;
+          console.log("follow", operation, item.state.tag, record.queue.prompts);
+          assert.equal(item.state.tag, "delivered");
+          assert.equal(item.text, "");
+          assert.deepEqual(record.queue.prompts, []);
+          return;
+        }
+      }
+      await pause(50);
+    }
+    assert.fail("Missing delivered prompt in the page's follow stream");
+  };
+}
+
 // Run alone against a freshly seeded ledger. Keep failures fatal, unlike timing samples.
 async function queueRows(): Promise<void> {
   shape("near");
@@ -364,6 +401,9 @@ async function queueRows(): Promise<void> {
   const id = session(0);
   const queue = page.locator('[data-composer-action="companion-queue"]');
   try {
+    const counts: string[] = [];
+    const streamed = JSON.parse(process.env.SLOW_CONFIG ?? "{}").transcript_follow === true
+      ? await watchDelivery(page, id) : undefined;
     for (const phase of ["fresh", "reload"]) {
       const history = page.waitForResponse((response) => {
         const request = response.request();
@@ -379,7 +419,7 @@ async function queueRows(): Promise<void> {
       const count = await queue.innerText();
       const states = record.items.map((item: { state: { tag: string } }) => item.state.tag);
       console.log(phase, states, count);
-      assert.match(count, /\b0\b/);
+      counts.push(count);
       assert.deepEqual(record.queue.prompts, []);
       assert.ok(states.length > 0 && states.every((tag: string) => tag === "delivered"));
     }
@@ -396,6 +436,7 @@ async function queueRows(): Promise<void> {
     await page.waitForFunction('document.body.innerText.split("mark98765").at(-1).includes("word39")');
     await page.waitForFunction(settled);
     await page.waitForFunction(`![...document.querySelectorAll("button")].some(b => b.getClientRects().length && !b.disabled && /^(Stop|Stop current.*|cancel)$/i.test(b.ariaLabel || b.innerText))`);
+    await streamed?.(operation);
     const answer = await context.request.post(url + "v1/commands", {
       ignoreHTTPSErrors: true, headers: { origin: new URL(url).origin, "matrix-reads": "brief,queue_only" },
       data: { tag: "history", session: id },
@@ -405,7 +446,7 @@ async function queueRows(): Promise<void> {
     assert.deepEqual(record.queue.prompts, []);
     const count = await queue.innerText();
     console.log("delivered", count);
-    assert.match(count, /\b0\b/);
+    for (const badge of [...counts, count]) assert.match(badge, /\b0\b/);
   } finally {
     await context.close();
   }
