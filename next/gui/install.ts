@@ -132,6 +132,11 @@ function same(reply: Response): void {
 const presses = new Presses();
 if (!migrating && main !== undefined)
   Object.assign(globalThis, {
+    matrixOfflineStop: async (session: string, operation: string, mark: string) => {
+      if (!identity || !newSession(session) || state === "signed-out" || page.left ||
+          mark !== page.mark || !mark || outgoing?.older) throw Error("Check sign-in and ledger");
+      await new BrowserJournal().withdraw(identity,mark,session,operation);
+    },
     matrixPress: (session: string) => {
       if (!newSession(session)) return;
       return { ...presses.press(session), ...(page.mark ? { ledger: page.mark } : {}) };

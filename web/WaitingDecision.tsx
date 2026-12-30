@@ -6,7 +6,7 @@ import { useNextAgentQueueState } from "./src/useDeliveryAndQueueStore";
 import { SessionReloadDialog } from "./src/SessionReloadDialog";
 import { ConfirmSheet } from "./src/Sheet";
 import { discardQueued } from "./src/store/queueRecovery";
-import { qClients, subscribe } from "./src/store/state";
+import { qClients, qStatus, subscribe } from "./src/store/state";
 
 interface Decision {
   id: string;
@@ -111,12 +111,56 @@ export function WaitingDecision() {
   return <><LaunchDecision /><MessageDecision /></>;
 }
 
+// The offline queue belongs to the original page until its socket comes
+// back. Show the same decision while the durable row waits here.
+function useOfflinePrompt(session: string | undefined) {
+  const [waiting, set] = useState<SlowMessage>();
+  useEffect(() => {
+    set(undefined);
+    const stop = (window as Window & {
+      matrixOfflineStop?: (session: string, id: string, mark: string) => Promise<void>;
+    }).matrixOfflineStop;
+    if (!session || !stop) return;
+    let shown: string | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read = () => {
+      const item = qClients.get(session)?.pending().find(m =>
+        ["addQueue","frontQueue","submitPrompt"].includes(m.name) && qStatus.get(m.id) === "pending");
+      const args = item?.args as {press?: {ledger?: string}; row?: {
+        origin?: string; currentTurn?: unknown; cmid?: string; text: string; attachments: unknown[];
+      }} | undefined;
+      const row = args?.row;
+      const mark = args?.press?.ledger;
+      const id = row?.origin === "composer" && !row.currentTurn && row.cmid === item?.id && mark ? item?.id : undefined;
+      if (shown === id) return;
+      clearTimeout(timer);
+      shown = id;
+      set(undefined);
+      if (!row || !id || !mark) return;
+      timer = setTimeout(() => set({
+        session, operation:id, text:row.text, files:row.attachments.length,
+        reason:"Waiting for connection.", stopping:false,
+        async stop() {
+          if (shown !== id) return;
+          await stop(session,id,mark);
+          set(m => m?.operation === id ? {...m,stopping:true} : m);
+        },
+      }), 10000);
+    };
+    read();
+    const off = subscribe(read);
+    return () => { off(); clearTimeout(timer); };
+  }, [session]);
+  return waiting?.session === session ? waiting : undefined;
+}
+
 function MessageDecision() {
   const item = useSyncExternalStore(listen, current);
   const slow = useSyncExternalStore(listen, slowMessages);
   const session = useActiveSessionId();
+  const offline = useOfflinePrompt(session);
   if (item) return <WaitingMessage key={item.operation} item={item} />;
-  const waiting = slow?.find((m) => m.session === session) ?? slow?.[0];
+  const waiting = slow?.find((m) => m.session === session) ?? offline ?? slow?.[0];
   if (waiting) return <SlowDelivery key={waiting.operation} item={waiting} />;
   return session ? <WorkerWait key={session} id={session} /> : null;
 }

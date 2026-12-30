@@ -3219,6 +3219,22 @@ const cases: Readonly<
     assert.equal(commands.find(q=>q["tag"]==="close")?.["operation"],prompts()[0]?.["operation"]);
     assert.equal(sessions.get("n-second")?.length,0);
   },
+  async offlineTakeBack(context,url,phone) {
+    const page = await openWorkSession(context,url,["holdMarks","slowReceipt"]);
+    await context.setOffline(true);
+    for (const line of lines) line.destroy();
+    await pause(1500);
+    await type(page,phone,"offline withdrawal");
+    await send(page,phone,5000);
+    await page.getByRole("button",{name:"Check message",exact:true}).click({timeout:17000});
+    const dialog = page.getByRole("dialog").filter({hasText:"offline withdrawal"});
+    await dialog.getByRole("button",{name:"Take back"}).click();
+    await dialog.getByText(/Taking back the message/).waitFor();
+    await context.setOffline(false);
+    await until("close accepted",()=>commands.some(q=>q["tag"]==="close"),20000);
+    await until("editor recovered",async()=>await originalText(page,phone)==="offline withdrawal");
+    assert.equal(prompts().length,0);
+  },
   async slowTakeBack(context,url,phone) {
     const page=await openWorkSession(context,url,["slowReceipt","spaceShort"]);
     await page.evaluate(()=>{

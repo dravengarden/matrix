@@ -1,3 +1,5 @@
+import { addPrompt, openWaiting, stopKey } from "./waitingStore.ts";
+export { openWaiting } from "./waitingStore.ts";
 import { NEVER_READ, type Press } from "./pressed.ts";
 import { type Hold, type Observed, follows, receipt, validMark } from "./holds.ts";
 // A record is the request itself, never instructions to construct another.
@@ -662,33 +664,6 @@ export class Delivery {
   }
 }
 
-// One transaction allocates order across tabs. Resolve only after commit.
-// Web Locks are per entry, never held across a whole session or across Stop.
-const OPEN_MS = 5000;
-/** Nothing is written before the database is open, so giving an open up loses
- *  nothing: the caller hears of it and the text stays with the person. A write
- *  that has begun has no limit, its end must be known. */
-export function openWaiting(ms: number = OPEN_MS): Promise<IDBDatabase> {
-  return new Promise((resolve,reject) => {
-    const request = indexedDB.open("matrix-delivery",1);
-    let late = false;
-    const timer = setTimeout(() => {
-      late = true;
-      reject(new Error("The device storage does not answer."));
-    }, ms);
-    request.onupgradeneeded = () => {
-      const table = request.result.createObjectStore("waiting",{autoIncrement:true});
-      for (const name of ["lane","owner","id"]) table.createIndex(name,name,{unique:name==="id"});
-    };
-    request.onerror = () => { clearTimeout(timer); reject(request.error); };
-    request.onsuccess = () => {
-      clearTimeout(timer);
-      if (late) request.result.close();
-      else resolve(request.result);
-    };
-  });
-}
-
 export class BrowserJournal implements Journal {
   hold(key:string,value?:Hold):Hold|undefined {
     try {
@@ -710,12 +685,43 @@ export class BrowserJournal implements Journal {
       });
     } finally { db.close(); }
   }
+  // The original page can commit an offline prompt before Delivery sees
+  // it. Serialize the press with add, with no copy of the prompt or new send.
+  async withdraw(owner: string, mark: string, session: string, operation: string): Promise<void> {
+    const lane = JSON.stringify([owner,mark,session]);
+    await this.#use(s => {
+      const scan = s.index("lane").openCursor(lane);
+      let found = false;
+      scan.onsuccess = () => {
+        const cursor = scan.result;
+        if (!cursor) {
+          if (!found) s.put(true,stopKey(owner,mark,session,operation));
+          return;
+        }
+        const row: unknown = cursor.value;
+        if (valid(row) && command(row.path)) {
+          const q = message(row.body);
+          if (q["tag"] === "prompt" && q["operation"] === operation) {
+            cursor.update({...row,refusal:{status:409,text:cancel}});
+            found = true;
+          }
+        }
+        cursor.continue();
+      };
+      return scan;
+    });
+  }
   async add(row: Entry): Promise<void> {
     await this.#use(s => {
-      const count = s.count();
+      const count = s.index("owner").count();
       count.onsuccess = () => {
         if (count.result >= (["stop","close"].includes(String(message(row.body)["tag"])) ? 512 : 508)) s.transaction.abort();
-        else s.add(row);
+        else {
+          const q = message(row.body);
+          if (!command(row.path) || q["tag"] !== "prompt") return void s.add(row);
+          const key = stopKey(row.owner,row.mark,q["session"],q["operation"]);
+          addPrompt(s,key,row,cancel);
+        }
       };
       return count;
     });
