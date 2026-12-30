@@ -147,6 +147,9 @@ pkgs.testers.runNixOSTest {
     guest.succeed(f"{store} <${../crates/service/src/host/login/schema.sql}")
     guest.succeed(rollback)
     guest.succeed("cmp /run/saved.json /etc/matrix-next/service.json")
+    guest.succeed("mkdir -p /opt/matrix-next/releases/test"
+                  " && ln -s ${installation} /opt/matrix-next/releases/test/service"
+                  " && ln -s releases/test /opt/matrix-next/current")
     guest.succeed("systemd-analyze verify matrix-next-upload.service matrix-next-upload.timer")
     print(guest.succeed(f"${pkgs.python3}/bin/python3 -u ${./upload-test.py} {share}/upload"))
   '';
