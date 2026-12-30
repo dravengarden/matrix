@@ -793,7 +793,7 @@ fn recent(state: &State, now: &Now, all: &[Stamp]) -> Vec<Stamp> {
         .collect()
 }
 
-/// So many of the starts of an hour are never used by what nobody asked for.
+/// Only a person may use the final starts of an hour.
 pub const KEPT_FOR_PEOPLE: u32 = 5;
 
 fn limits(state: &State, policy: &Policy, now: &Now, attempt: &Attempt) -> Result<(), Refusal> {
@@ -809,7 +809,7 @@ fn limits(state: &State, policy: &Policy, now: &Now, attempt: &Attempt) -> Resul
             }
             let starts = recent(state, now, &state.starts);
             let mut most = limits.starts_per_hour;
-            if attempt.by == By::Unasked {
+            if attempt.by != By::Person {
                 most = most.saturating_sub(KEPT_FOR_PEOPLE);
             }
             if let Some(over) = starts.len().checked_sub(most as usize) {

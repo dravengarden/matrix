@@ -353,7 +353,7 @@ fn a_recovery_lasts_as_long_as_somebody_waits() {
 
 #[test]
 fn a_crash_loop_starts_nothing_but_what_a_person_does_once() {
-    let mut world = World::new();
+    let mut world = roomy();
     world.worker("a", 1);
     world.crash();
     assert!(!world.state().looping);
@@ -575,12 +575,16 @@ fn the_last_five_starts_of_an_hour_are_kept_for_people() {
     assert!(fits());
     world.worker("b", 2);
     world.time.pass(10 * MINUTE);
-    // Two of seven are used, and nobody but a person or his agent goes on.
+    // Two of seven are used, and only a person can start another session.
     assert!(!fits());
     assert_eq!(refused(3).why, Reason::StartsPerHour);
     // The first start has to age, `worker` took 15 s more.
     assert_eq!(refused(3).again_ms, Some(40 * MINUTE - 15 * SECOND));
-    world.send(&by(By::Program, start("c", 4))).unwrap();
+    assert_eq!(
+        why(&world, &by(By::Program, start("c", 4))),
+        Reason::StartsPerHour
+    );
+    world.worker("c", 4);
     world.time.pass(10 * MINUTE);
     for (number, session) in (5..9).zip(["d", "e", "f", "g"]) {
         world.worker(session, number);
@@ -649,7 +653,7 @@ fn a_chain_that_nobody_asked_for_ends_at_its_limit() {
 
 #[test]
 fn a_failed_session_starts_again_once_without_a_person() {
-    let mut world = World::new();
+    let mut world = roomy();
     for number in 1..=2 {
         let start = by(By::Program, start("s", number));
         world.send(&start).unwrap();

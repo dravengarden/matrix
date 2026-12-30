@@ -608,3 +608,30 @@ async fn a_refused_person_wake_retries_with_spacing_when_there_is_room() -> Resu
     ensure!(r.texts("n-a").len() == 3);
     r.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn agent_child_cannot_spend_a_persons_last_five_starts() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = ready(root.path(), |v| {
+        v["account"]["policy"]["limits"]["starts_per_hour"] = json!(6);
+    })
+    .await?;
+    let child = r.child("one", "child work").await?;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            r.pump(50).await?;
+            ensure!(r.launched() == ["n-a"], "child spent a reserved start");
+            let page = r.hist(&child).await?;
+            if page["summary"]["start"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("last 5 are kept for people"))
+            {
+                return Ok(());
+            }
+        }
+    })
+    .await
+    .context("missing hourly wait")??;
+    r.host.stop().await
+}

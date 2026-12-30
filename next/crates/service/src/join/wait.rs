@@ -186,7 +186,7 @@ impl Joined {
             }
             ac::Reason::Pace | ac::Reason::StartsPerHour => {
                 let why = if r.why == ac::Reason::StartsPerHour {
-                    if a.by == ac::By::Unasked {
+                    if a.by != ac::By::Person {
                         "hourly start limit, of which the last 5 are kept for people"
                     } else {
                         "hourly start limit"
