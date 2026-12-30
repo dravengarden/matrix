@@ -42,25 +42,19 @@ pub(super) fn drop_wish(tx: &Transaction<'_>, s: &str) -> Result<()> {
     Ok(())
 }
 
-/// A prompt that no writer ever claimed goes back to the head of the queue
-/// when its worker ends. The state of the Pack and the prompt's receipt.
-pub(super) fn unsent(
+fn unclaimed_prompt<'a>(
     tx: &Transaction<'_>,
     s: &str,
-    state: &mut Value,
-) -> Result<Option<(String, String)>> {
+    state: &'a Value,
+) -> Result<Option<(&'a str, &'a str)>> {
     let cursor = &state["cursor"];
-    let (Some(prompt), Some(attempt), Some(queue)) = (
-        cursor["current"].as_str(),
-        cursor["attempt_id"].as_str(),
-        cursor["queue"].as_array(),
-    ) else {
+    let (Some(prompt), Some(attempt)) = (cursor["current"].as_str(), cursor["attempt_id"].as_str())
+    else {
         return Ok(None);
     };
     // The parent of a call is told that its prompt was not sent. The notice
     // of a call has a rule of its own.
     if !matches!(cursor["phase"].as_str(), Some("writing" | "uncertain"))
-        || queue.len() >= 128
         || prompt.starts_with("notice:")
         || !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=?1 AND id=?2 AND attempt=?3)
@@ -72,6 +66,25 @@ pub(super) fn unsent(
     {
         return Ok(None);
     }
+    Ok(Some((prompt, attempt)))
+}
+
+/// A prompt that no writer ever claimed goes back to the head of the queue
+/// when its worker ends. The state of the Pack and the prompt's receipt.
+pub(super) fn unsent(
+    tx: &Transaction<'_>,
+    s: &str,
+    state: &mut Value,
+) -> Result<Option<(String, String)>> {
+    let Some((prompt, attempt)) = unclaimed_prompt(tx, s, state)? else {
+        return Ok(None);
+    };
+    let Some(queue) = state["cursor"]["queue"]
+        .as_array()
+        .filter(|q| q.len() < 128)
+    else {
+        return Ok(None);
+    };
     let found = (command(prompt), attempt.to_owned());
     let mut queue = queue.clone();
     queue.insert(0, json!(prompt));
@@ -333,6 +346,11 @@ impl Joined {
                 Some(v) => ending(tx, s, v)?,
                 None => false,
             };
+            // The Pack took the head out of its queue before the worker died.
+            // Count it while it still awaits a writer, never after a possible send.
+            if view.as_ref().is_some_and(dead) && unclaimed_prompt(tx, s, state)?.is_some() {
+                row.queued += 1;
+            }
             Ok((view, ends, wished(tx, s)?))
         })?;
         let Some(v) = view else { return Ok(()) };

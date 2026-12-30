@@ -140,6 +140,8 @@ async fn recovers(at: usize) -> Result<()> {
     let row = listed(&l.host, "n-a").await?;
     assert_eq!(row["worker"]["state"], "available", "{row}");
     assert_eq!(row["worker"], page["summary"]["worker"]);
+    assert_eq!(row["queued"], 2, "{row}");
+    assert_eq!(page["summary"]["queued"], 2, "{page}");
     quiet(&mut l.ws).await?;
     let token = admin(&l.cfg, "issue", "session", "n-a").await?;
     let (status, body) = l
@@ -233,6 +235,8 @@ async fn a_dead_worker_gives_its_place_after_the_release() -> Result<()> {
     assert_eq!(row["again"], "offered");
     assert_ne!(row["worker"]["state"], "available", "{row}");
     assert_eq!(row["worker"], page["summary"]["worker"]);
+    assert_eq!(row["queued"], 2, "{row}");
+    assert_eq!(page["summary"]["queued"], 2, "{page}");
     assert!(listed(&l.host, "n-b").await?.get("worker").is_none());
     quiet(&mut l.ws).await?;
     l.host.stop().await
