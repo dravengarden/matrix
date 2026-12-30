@@ -599,6 +599,23 @@ async fn invoke_as(
                 !root.directory_root || project.is_some(),
                 "project required"
             );
+            // An automatic review cannot name an account. For the caller's own
+            // project only, resolve its provider locally, including offline and
+            // held accounts in the count. Never choose between two local logins.
+            if q.account.is_none()
+                && let Some(name) = project.as_deref()
+                && reg.project() == Some(name)
+                && root.member(&reg).is_some_and(|s| s.has_project(name))
+            {
+                let mut local = root
+                    .members
+                    .values()
+                    .filter(|(p, s)| p == &q.provider && s.has_project(name));
+                if let Some((_, service)) = local.next() {
+                    ensure!(local.next().is_none(), "ambiguous account");
+                    q.account = Some(service.scope.clone());
+                }
+            }
             let req = Request::Create(Create {
                 title: None,
                 sources: None,

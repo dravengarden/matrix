@@ -1547,3 +1547,6 @@ async fn docs_present_uses_only_the_granted_checkout_and_one_durable_card() -> R
     assert!(!page.contains("notes/a.md"));
     Ok(())
 }
+
+#[path = "call_placement.rs"]
+mod call_placement;

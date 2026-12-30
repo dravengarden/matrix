@@ -65,6 +65,10 @@ impl Registration {
 }
 
 impl Joined {
+    pub(super) fn has_project(&self, name: &str) -> bool {
+        self.projects.as_ref().is_some_and(|p| p.contains_key(name))
+    }
+
     pub(crate) fn with_projects(mut self, projects: &[Project], machine: &str) -> Self {
         if !projects.is_empty() {
             self.projects = Some(Arc::new(
