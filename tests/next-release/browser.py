@@ -1,0 +1,148 @@
+"""Assemble once, then give each real-duration cut its own select.mts process."""
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import itertools
+import json
+import os
+import re
+import shutil
+import subprocess
+from threading import Lock
+import time
+
+from selection import CASES
+
+SCRIPT = "tests/session-choice/select.mts"
+ORIGIN = "https://localhost:34871"
+
+
+def assemble(root, full):
+    def run(*args, **kwargs):
+        subprocess.run(args, check=True, **kwargs)
+
+    run("node_modules/.bin/vite", "build", "--logLevel", "error", cwd="web")
+    adapter, guard = root / "adapter", root / "guard"
+    run("bash", "next/install/adapter.sh", "next/gui", adapter)
+    guard.write_bytes(b"".join(Path(f"next/gui/{kind}-worker.js").read_bytes()
+                               for kind in ("push", "off")))
+    generation = str(int(time.time()) + 1)
+
+    def build(name, web, *earlier):
+        flags = ["--bundle", ORIGIN] if name == "offline" else []
+        run("python3", "-B", "next/install/assemble.py", *flags, web, adapter,
+            root / name, generation, guard, *earlier)
+
+    if not full:
+        build("current", "web/dist")
+        run("python3", "-B", "next/install/check-pages.py", root / "current")
+        return
+
+    # Three distinct historical inputs. Retain the original hashes on disk.
+    previous, installed, legacy = [Path(os.environ[k]).resolve(strict=True)
+                                   for k in ("PAGE_BEFORE", "PAGE_INSTALLED", "PAGE_MIGRATION")]
+    digest = subprocess.check_output(
+        ["nix", "hash", "path", installed, "--type", "sha256", "--base32"], text=True).strip()
+    if digest != os.environ["PAGE_INSTALLED_HASH"]:
+        raise ValueError("installed page hash differs from the release record")
+    copy = root / "installed"
+    shutil.copytree(installed, copy)
+    copy.chmod(0o755)
+    for name in ("sw.js", "index.html"):
+        file = copy / name
+        data = file.read_text()
+        old = os.environ["BUNDLE_ORIGIN"]
+        if not old.startswith("https://") or old not in data:
+            raise ValueError(f"wrong installed bundle origin in {name}")
+        file.chmod(0o644)
+        file.write_text(data.replace(old, ORIGIN))
+    run("diff", "-qr", installed / "assets", copy / "assets")
+    run("bash", "next/install/bundle/new-assets.sh", "web/dist", root)
+    build("current", root / "web", previous, legacy)
+    for transition in ("offline", "off"):
+        build(transition, root / "web", copy, legacy)
+
+
+def groups(plan, shards):
+    # Round robin layouts at each duration. Start the longest waits first.
+    gaps = sorted((c for c in plan.cases if c.startswith("gap-")),
+                  key=lambda c: (-int(c.split("-")[-2]), c))
+    cuts = [(case, [f"{layout} {case}"]) for case in gaps for layout in plan.layouts]
+    ordinary = sorted(c for c in plan.cases if c not in gaps and
+                      not c.startswith("bundle-") and c != "updateInstalled")
+    pages = [(f"page-{i}", [f"{layout} {c}" for c in ordinary[i::shards]])
+             for i in range(min(shards, len(ordinary))) for layout in plan.layouts]
+    # The second TLS server uses one fixed port, so only this lane is serial.
+    edge = []
+    bundle = sorted(c for c in plan.cases if c.startswith("bundle-"))
+    if bundle:
+        edge.append(("bundle", [f"{layout} {c}" for layout in plan.layouts for c in bundle]))
+    if "updateInstalled" in plan.cases:
+        edge.extend((mode, [f"{layout} updateInstalled" for layout in plan.layouts])
+                    for mode in ("offline", "off"))
+    return cuts, pages, edge
+
+
+def complete(output, labels):
+    observed = re.findall(r"^ok (\S+ \S+) 1$", output, re.M)
+    return bool(labels) and Counter(observed) == Counter(labels) and not re.search(
+        r"^(FAILED |Asset privacy failure\b)", output, re.M)
+
+
+def browser(plan, root, logs, jobs, shards):
+    env = dict(os.environ, FONTCONFIG_FILE=os.environ["MATRIX_VISUAL_FONTS"],
+               ROUNDS="1", PAGE=str(root / "current"))
+    for key in ("BUNDLE_TEST", "BUNDLE_TRANSITION", "PICTURES", "PYTHONOPTIMIZE"):
+        env.pop(key, None)
+    inventory = json.loads(subprocess.check_output(
+        ["node", SCRIPT, "--inventory"], env=dict(env, BUNDLE_TEST="1")))
+    if Counter(inventory) != Counter(CASES):
+        raise RuntimeError(f"case inventory drift: {set(inventory) ^ CASES}")
+    full = "updateInstalled" in plan.cases
+    package = logs / "packages" / "page"
+    if not full and package.is_dir():
+        # Run the narrow page check on the exact Nix output built above.
+        (root / "current").symlink_to(package.resolve(strict=True))
+    else:
+        assemble(root, full)
+    run_groups(plan, root, logs, jobs, shards, env)
+
+
+def run_groups(plan, root, logs, jobs, shards, env):
+
+    # Stagger browser creation so long waits overlap without a burst of TLS
+    # key generation, profile startup and composer presses on the same tick.
+    admission = Lock()
+    last_launch = 0.0
+
+    def run(group):
+        nonlocal last_launch
+        with admission:
+            time.sleep(max(0, last_launch + 1 - time.monotonic()))
+            last_launch = time.monotonic()
+        mode, labels = group
+        directory = logs / (labels[0].split()[0] + "-" + mode)
+        directory.mkdir()
+        settings = dict(env, RESULTS=str(directory))
+        if mode in ("bundle", "offline", "off"):
+            settings.update(BUNDLE_TEST="1", PAGE_BEFORE=str(root / "installed"),
+                            PAGE=str(root / ("off" if mode == "off" else "offline")))
+            if mode != "bundle":
+                settings["BUNDLE_TRANSITION"] = mode
+        log = directory / "run.log"
+        start = time.monotonic()
+        with log.open("w") as stream:
+            result = subprocess.run(["node", SCRIPT, "--exact", *labels], env=settings,
+                                    stdout=stream, stderr=subprocess.STDOUT)
+        ok = result.returncode == 0 and complete(log.read_text(), labels)
+        (directory / "result.json").write_text(json.dumps(dict(
+            labels=labels, seconds=time.monotonic() - start, passed=ok)))
+        return ok
+
+    cuts, pages, edge = groups(plan, shards)
+    with (ThreadPoolExecutor(jobs) as waits, ThreadPoolExecutor(len(plan.layouts)*shards) as normal,
+          ThreadPoolExecutor(1) as serial):
+        outcomes = list(itertools.chain(waits.map(run, cuts), normal.map(run, pages),
+                                        serial.map(run, edge)))
+    if not all(outcomes):
+        raise RuntimeError(f"{outcomes.count(False)} browser groups failed or incomplete")

@@ -29,7 +29,7 @@ interface Prompt {
 const newest = process.env["PAGE"] ?? "";
 assert(newest !== "", "PAGE is the assembled page directory");
 /** An earlier assembled page. The cases with an update need it. */
-const before = process.env["PAGE_BEFORE"];
+let before = process.env["PAGE_BEFORE"];
 const transition = process.env["BUNDLE_TRANSITION"];
 let dist = newest;
 const results = process.env["RESULTS"];
@@ -2928,12 +2928,27 @@ const cases: Readonly<
     activityTimes.length = 0;
     const page = await opened(context, url, phone, ["calls", "activity", "retryTasks"]);
     const session = await open(page);
+    // Inspect the page's own successful poll. An extra concurrent GET is
+    // deliberately refused by the adapter while that poll is in flight.
+    await page.evaluate(id => {
+      const original = window.fetch;
+      window.fetch = async (...args) => {
+        const response = await original(...args);
+        const input = args[0];
+        const path = new URL(input instanceof Request ? input.url : String(input), location.href).pathname;
+        if (response.ok && path === "/api/sessions/" + id + "/tasks") {
+          Reflect.set(window, "observedTaskList", await response.clone().json());
+          window.fetch = original;
+        }
+        return response;
+      };
+    }, session);
     if (phone) await page.locator("[data-mobile-session-activity]").filter({visible:true}).first().click();
     const panel = phone ? page.getByRole("dialog") : page.locator("[data-background-line]");
     await panel.getByText("Worker build").filter({visible:true}).first().waitFor({timeout:24000});
     const [a,b,c] = activityTimes;
     assert(a && b && c && b-a >= 3800 && c-b >= 7800, JSON.stringify(activityTimes));
-    const tasks = await page.evaluate(async id => (await fetch("/api/sessions/" + id + "/tasks")).json(), session);
+    const tasks = await page.evaluate(() => Reflect.get(window, "observedTaskList"));
     assert.equal(tasks.session_id, session);
     assert.equal(tasks.items[0].stop_capability, "supported");
     await panel.getByText("Worker build").filter({visible:true}).first().click();
@@ -7174,7 +7189,7 @@ const cases: Readonly<
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     unreachable = true;
     for (const line of lines) line.destroy();
-    if (phone) {
+    if (context.browser()?.browserType().name() === "webkit") {
       await page.evaluate(() => new Promise<void>((resolve) => {
         const channel = new MessageChannel();
         channel.port1.onmessage = () => resolve();
@@ -7738,6 +7753,10 @@ async function rowMenu(page: Page, phone: boolean, id: string) {
     await menu.waitFor();
   }
   await until(label, own);
+  // The label is present before the popup finishes growing. Wait for the
+  // transition on the menu and its ancestors, then check the target again.
+  await settledControl(menu);
+  assert(await own(), label);
   return menu;
 }
 /** Types a title into the open field and waits until the service has it. */
@@ -8022,6 +8041,11 @@ async function settle(page: Page, phone: boolean, id: string, expectedTitle?: st
   assert(shown.length > 0 && shown.every((text) => text === history(id)), shown.join());
 }
 
+// Release jobs reconcile the complete inventory before launching any shards.
+if (process.argv[2] === "--inventory") {
+  console.log(JSON.stringify(Object.keys(cases)));
+  process.exit(0);
+}
 const dir = await mkdtemp(join(tmpdir(), "matrix-select-"));
 const [key, cert] = [join(dir, "key"), join(dir, "cert")];
 execFileSync(
@@ -8074,18 +8098,24 @@ const edge = bundle ? await secondServer(await readFile(key), await readFile(cer
 edge?.on("connection", reachable);
 edge?.on("secureConnection", counted);
 const chosen = process.argv.slice(2);
+const exact = chosen[0] === "--exact";
+if (exact) chosen.shift();
 let failed = 0;
 try {
   for (const [engine, browser] of [["chromium", chromium], ["webkit", webkit]] as const)
     for (const phone of [true, false])
       for (const [name, run] of Object.entries(cases)) {
-        if (bundle && phone !== (engine === "webkit")) continue;
+        if (!exact && bundle && phone !== (engine === "webkit")) continue;
         if ((name === "updateInstalled") !== Boolean(transition)) continue;
         const label = `${engine}-${phone ? "phone" : "desktop"} ${name}`;
+        // Only the earlier editor writes the legacy joined-draft format.
+        before = ["updateFull", "updateNearlyFull", "updateTabs", "updateSent"].includes(name)
+          ? process.env["PAGE_MIGRATION"] ?? process.env["PAGE_BEFORE"]
+          : process.env["PAGE_BEFORE"];
         if (name.startsWith("update") && before === undefined) continue;
         dist = newest;
         if (name.startsWith("gap-") && !chosen.some(part => part.includes("gap-"))) continue;
-        if (chosen.length > 0 && !chosen.some((part) => label.includes(part))) continue;
+        if (exact ? !chosen.includes(label) : chosen.length > 0 && !chosen.some((part) => label.includes(part))) continue;
         for (let round = 1; round <= rounds; round++) {
           scenario("");
           const context = await browser.launchPersistentContext(join(dir, label + String(round)), {
