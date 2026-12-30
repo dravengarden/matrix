@@ -9,7 +9,7 @@ HERE = Path(__file__).parent
 
 def names(kind):
     listed = (HERE / f"claude-{kind}.txt").read_text().splitlines()
-    size = {"guards": 39, "extended": 25}[kind]
+    size = {"guards": 39, "extended": 39}[kind]
     if len(listed) != size or len(set(listed)) != size or "" in listed:
         raise ValueError(f"expected {size} distinct {kind} names")
     return listed

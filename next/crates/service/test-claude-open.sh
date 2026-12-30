@@ -21,6 +21,7 @@ guards() {
 extended() {
   python3 -B plugins/claude-code/source_test.py
   cargo test --locked -p account-authority
+  cargo test --locked -p machine-floor --lib a_second_host_never_serves_anthropic
   (cd .. && node --import ./tools/register-memory-client.mjs --test --test-reporter=tap \
     --test-name-pattern "background work off" plugins/claude-code/runtime/{launch,context-mod,native-cycle,tools}.test.mjs)
   run --lib

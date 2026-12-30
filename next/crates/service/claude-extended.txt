@@ -23,3 +23,17 @@ calls::calls_never_try_a_claude_parent_again
 line::controls::bh_refuse_protected_create_even_when_installed
 line::controls::cd_person_only_claude
 websocket::r8_off_and_person_only
+host::config::anthropic_placement_is_unique
+host::machine::floor::anthropic_needs_placement_as_well_as_a_valid_observation
+host::storage::dashboard::tests::only_a_person_and_the_subscription_provider_can_reach_the_link
+join::gui_read::r7_preferences_are_person_only_and_use_the_pinned_kind
+line::controls::cd_person_restored_session_and_program_inputs
+line::worker_events::launch::altered_launch_provider_holds_without_claiming
+line::worker_events::launch::journal_refuses_altered_provider_before_claim
+a_returned_sign_in_counts_again_only_after_a_whole_new_handover
+execution::tests::every_line_that_comes_or_goes_counts
+host::access::tests::revoked_and_signed_out_streams_close_while_idle
+a_second_machine_cannot_enrol_under_a_taken_name
+line::released_crash_survives_inventory_and_restart
+line::worker_events::anyway::end_anyway_requires_each_piece_of_evidence
+tests::a_second_host_never_serves_anthropic

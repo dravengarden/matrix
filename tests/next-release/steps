@@ -38,6 +38,7 @@ case "$step" in
     unset CARGO_TARGET_DIR
     just gate ;;
   claude-guards) RUST_TEST_THREADS=1 just claude-guards ;;
+  claude-extended) bash tools/with-c-cache bash crates/service/test-claude-open.sh ;;
   stories)
     node_modules/.bin/tsc -p packs/session/tsconfig.json
     bun test ./packs/session ;;
@@ -54,6 +55,7 @@ case "$step" in
   joined)
     stage
     bash tools/with-c-cache cargo test --locked -p service --test joined -- --ignored --skip recovery --nocapture 2>&1 | tee "$work/test"
+    [[ $(grep -Fxc "test line::controls::bh_protected_restored_session_refuses_all_work ... ok" "$work/test") == 1 ]]
     grep -Fq 'line::obsolete::after_stop_the_person_decides_the_exact_queue_once ... ok' "$work/test"
     grep -Fq 'replacement::waiting_input_uses_the_version_selected_inside_the_lane ... ok' "$work/test" ;;
   websocket)

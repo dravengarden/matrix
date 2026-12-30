@@ -12,25 +12,17 @@ CORE = frozenset("""
 legacyPrompt slowReceipt queuedEnd trash finishedDialog offlineTakeBack reload
 gap-codex-1-5-reload wholeCard answers signInSteps expired ended
 """.split())
-# Each entry lists files, then cases. Keep shared stores, transport, auth,
-# delivery, CSS, build inputs and unclassified files out of this table.
-LEAVES = {
-    "folders": "folders legacyFolder legacyTrashFolder oneFolder emptyFolders empties settings legacyCreate",
-    "selection selectionProbes reviewState reviews explain":
-        "inspectorResult calls callsReload combinedTasks reviews explain checks changes repository",
-    "checks checkouts checkout": "checks checkout reviews pulls repository changes workArea",
-    "documents": "workArea livePages presentedEnglish presentedBilingual links linkKinds",
-    "skills skillDraft library": "sessionTools sessionToolsOpening settings workArea slash",
-    "activity": "liveActivity combinedTasks queuedEnd workArea callsReload",
-    "names": "rename legacyList legacyNavigate legacyInfo info",
-    "diagnostics maintenance": "observeSessions maintain evaluate fleetRelease endAll settings",
-}
-PAGE = {
-    "SessionFolderUi": "folders", "FolderDefaultsSheet": "folders",
-    "FolderDefaultsEditor": "folders", "FolderCreationDefaults": "folders",
-    "ReviewDirectoryPicker": "reviews", "ReviewDirectorySetting": "reviews",
-}
-SERVICE = {"activity", "documents", "folder_defaults", "folders", "search"}
+# Eligibility is only a ceiling. Both Git trees must prove isolation.
+PAGE_CASES = {"next/gui/diagnostics.test.ts": {"observeSessions", "evaluate"}}
+SERVICE = {"next/crates/service/src/host/translation/answer.rs"}
+# Shared entry points, tools, contracts and paths outside these areas stay E.
+GUI = set("""
+accounts activity approval approvalRecovery checks checkout checkouts create dashboard
+delivery diagnostics dispatch documents explain folders holds library line maintenance
+missingWorker names pageLedger pageQueue paid pressed push queue queueLease resend
+reviews reviewState reviewSubmit selection selectionProbes service sessionLogin skills
+skillDraft startPage takeBack waiting waitingStore wire
+""".split())
 MANIFESTS = {"next/packs/session/manifest.json", "next/plugins/codex/manifest.json",
              "next/plugins/antigravity/manifest.json"}
 
@@ -62,34 +54,69 @@ def version_only(old, new):
         return False
 
 
-def classify(path, versions):
+# Compare both additions and removals, including D. Protect entire ownership
+# modules even if the changed line itself only contains a number or a boolean.
+SENSITIVE = re.compile(
+    rb"claude|anthropic|right|grant|permission|privilege|machine_program|cutover|"
+    rb"person_only|person_send|authori[sz]|admi(?:t|ssion)|protected|handover|"
+    rb"allow_|access|default|credential|account_hold|policy|vendor|sign[_-]?in", re.I)
+OWNERS = re.compile(
+    r"claude|anthropic|/account-authority/|/signin/|/provider-plugins/|/machine-floor/|"
+    r"/(?:protected|floor|config|account|login|provider|person_send|permissions|defaults|"
+    r"rights|generated|policy)(?:/|\.rs$)|/[^/]*_defaults\.rs$", re.I)
+PAGE_RISK = re.compile(
+    rb"login|sign[_-]?(?:in|out)|auth|role|account|socket|deliver|folder|route|"
+    rb"prompt|queue|steer|stop|take[_-]?back|send|outbox|dispatch|ledger", re.I)
+
+
+def classify(path, eligible):
     if path in MANIFESTS:
-        return "b" if path in versions else "d"
-    if path == "next/packs/session/view.ts":
-        return "b"
-    if re.fullmatch(r"next/packs/session/(core|session|identity|index)\.ts", path):
-        return "d"
-    if re.fullmatch(r"next/crates/(account-authority|ledger|signin|machine-link|machine-wire|"
-                    r"machine-floor|session-core|provider-plugins|provider-signals|pack-host|"
-                    r"transcript|push|service)/(src|tests)/.+\.rs", path):
-        if path in {f"next/crates/service/src/join/{name}.rs" for name in SERVICE}:
-            return "c"
-        return "d"
-    if re.fullmatch(r"next/gui/[A-Za-z]+(?:\.test)?\.ts", path):
-        leaf = path.split("/")[-1].split(".")[0]
-    elif path in {f"web/src/{name}.tsx" for name in PAGE}:
-        leaf = PAGE[Path(path).stem]
-    else:
+        return "b" if path in eligible else "e"
+    if OWNERS.search(path):
         return "e"
-    for names in LEAVES:
-        if leaf in names.split():
-            return "a"
-    return "d" if leaf in {
-        "reviewSubmit", "dashboard", "dispatch", "line", "delivery", "waiting", "waitingStore", "pageQueue", "queue", "resend",
-        "startPage", "sessionLogin", "accounts", "push", "create",
-        "approvalRecovery", "missingWorker", "paid", "service", "wire", "claudeResend",
-        "pageLedger", "pressed", "holds", "takeBack", "queueLease", "approval",
-    } else "e"
+    if path in PAGE_CASES and path in eligible:
+        return "a"
+    if path in SERVICE and path in eligible:
+        return "c"
+    if re.fullmatch(r"next/packs/session/(core|session|identity|index|view)\.ts", path):
+        return "d"
+    if re.fullmatch(r"next/crates/(ledger|machine-link|machine-wire|session-core|"
+                    r"provider-signals|pack-host|transcript|push|service)/(src|tests)/.+\.rs", path):
+        return "d"
+    match = re.fullmatch(r"next/gui/([A-Za-z]+)(?:\.test)?\.ts", path)
+    return "d" if match and match[1] in GUI else "e"
+
+
+def readers(rev, path):
+    """Reverse edges into a possible leaf. Search all JS/TS readers, including
+    tests, type imports, aliases retaining the basename and lazy imports.
+    Even a non-import mention counts. Unknown GUI loaders also block A.
+    """
+    globs = ["*." + suffix for suffix in ("ts", "tsx", "js", "jsx", "mts", "mjs", "cts", "cjs")]
+    def sources(pattern, scope):
+        try:
+            found = git("grep", "--threads=2", "-lzE", pattern, rev, "--", *scope)
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode != 1:
+                raise
+            return set()
+        return {p.decode(errors="surrogateescape").removeprefix(rev + ":")
+                for p in found.split(b"\0") if p}
+
+    name = re.escape(Path(path).stem)
+    uncertain = r"""(import|require)[[:space:]]*\([[:space:]]*([^'"[:space:]]|$)|import\.meta\.glob"""
+    return sources(name, globs) | sources(uncertain, ["next/gui", "next/packs"])
+
+
+def standalone_decoder(source):
+    # Limit C to the reviewed external namespaces and local generic helper.
+    # pub(super) controls visibility, and does not import anything.
+    if re.search(rb"\b(?:super|crate|self)\s*::|\b(?:mod|include|extern|macro_rules)\b", source):
+        return False
+    if re.search(rb"\buse\s+(?!(?:anyhow|serde)::)", source):
+        return False
+    return set(re.findall(rb"(\w+)\s*::", source)) <= {
+        b"serde", b"serde_json", b"anyhow", b"std", b"mem", b"str", b"Option", b"again"}
 
 
 @dataclass(frozen=True)
@@ -106,7 +133,7 @@ def packages(paths, tier):
     # Pack. The installer consumes the manifests, page and staged Pack.
     if tier == "e":
         return ("service", "web", "page", "session", "installer", "workers", "isolated-worker", "machine")
-    inputs = set()
+    inputs = {"installer"} if tier == "d" else set()
     for path in paths:
         if path.startswith(("web/", "next/gui/")):
             inputs.update(("web", "page"))
@@ -121,9 +148,9 @@ def packages(paths, tier):
     return tuple(name for name in ("service", "web", "page", "session", "installer") if name in inputs)
 
 
-def select(paths, versions=(), full=False):
-    classes = {classify(path, versions) for path in paths}
-    actors = {"/".join(path.split("/")[:3]) for path in paths if classify(path, versions) == "b"}
+def select(paths, eligible=(), full=False):
+    classes = {classify(path, eligible) for path in paths}
+    actors = {"/".join(path.split("/")[:3]) for path in paths if classify(path, eligible) == "b"}
     tier = next(iter(classes)) if len(classes) == 1 and len(actors) <= 1 and not full else "e"
     cases = set(CORE)
     checks = ["packages", "types", "claude-guards", "adapter", "stop", "browser"]
@@ -140,14 +167,11 @@ def select(paths, versions=(), full=False):
         checks.remove("stop")
     if tier == "a":
         for path in paths:
-            name = Path(path).name.split(".")[0]
-            for group, extra in LEAVES.items():
-                if PAGE.get(name, name) in group.split():
-                    cases.update(extra.split())
-                    if "reviews" in extra.split():
-                        cases.update(c for c in CASES if c.startswith("review"))
+            cases.update(PAGE_CASES[path])
+    if tier in "cde":
+        checks += ["rollback", "long-conversation"]
     if tier in "de":
-        checks += ["rollback", "seeds", "pictures", "long-conversation"]
+        checks += ["claude-extended", "seeds", "pictures"]
         cases = CASES
     if tier == "e":
         checks += ["rehearsal"]
@@ -159,22 +183,34 @@ def select(paths, versions=(), full=False):
 
 def plan_for(base, head, full=False):
     paths = changed(base, head)
-    versions = set()
-    for path in set(paths) & MANIFESTS:
-        if all(git("ls-tree", rev, "--", path).startswith(b"100644 ") for rev in (base, head)):
-            if version_only(*(git("show", f"{rev}:{path}") for rev in (base, head))):
-                versions.add(path)
-    if full or any(classify(p, versions) == "e" for p in paths):
-        return paths, select(paths, versions, True)
-    # A leaf gaining a new dependency or changing type needs fresh review.
+    eligible = set()
     for path in paths:
+        if full or classify(path, {path}) == "e":
+            return paths, select(paths, full=True)
         if not all(git("ls-tree", rev, "--", path).startswith(b"100644 ") for rev in (base, head)):
-            full = True
-        if classify(path, versions) == "d":
+            return paths, select(paths, full=True)
+        diff = git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U4", base, head, "--", path)
+        edits = b"\n".join(line[1:] for line in diff.splitlines() if line.startswith((b"+", b"-")))
+        # Context includes multiline defaults and policy expressions. Manifest
+        # equality below already excludes every other byte changing.
+        region = edits if path in MANIFESTS else diff
+        if b"Binary files " in diff or SENSITIVE.search(region):
+            return paths, select(paths, full=True)
+        if path not in MANIFESTS | SERVICE | PAGE_CASES.keys():
             continue
-        diff = git("diff", "--no-ext-diff", "--no-textconv", "-U0", base, head, "--", path)
-        if b"Binary files " in diff or re.search(
-            rb"(?im)^[+-].*(claude|anthropic|\b(import|require|include|mod|use|requested_rights)\b)", diff
-        ):
-            full = True
-    return paths, select(paths, versions, full)
+        old, new = (git("show", f"{rev}:{path}") for rev in (base, head))
+        if path in MANIFESTS:
+            if version_only(old, new):
+                eligible.add(path)
+            continue
+        if re.search(rb"\b(import|export|require|include|mod|use)\b", edits):
+            return paths, select(paths, full=True)
+        if path in SERVICE:
+            if all(standalone_decoder(text) for text in (old, new)) and not re.search(
+                    rb"::|\b(?:super|crate|self)\b|[!#]", edits):
+                eligible.add(path)
+        elif not any(SENSITIVE.search(text) or PAGE_RISK.search(text) for text in (old, new)):
+            # No direct reader means no transitive path from any D module.
+            if all(not readers(rev, path) for rev in (base, head)):
+                eligible.add(path)
+    return paths, select(paths, eligible, full)

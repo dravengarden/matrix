@@ -1,5 +1,7 @@
 """Replay path selection at actual repair commits. Does not execute old code."""
-from selection import plan_for, revision
+from collections import Counter
+import sys
+from selection import git, plan_for, revision
 
 # Browser case names or suite names with a known regression assertion.
 FIXES = {
@@ -26,6 +28,16 @@ FIXES = {
 }
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        ref = revision(sys.argv[1])
+        for options in ([], ["--no-merges"]):
+            counts = Counter()
+            for head in git("rev-list", "-60", *options, ref).decode().splitlines():
+                _, plan = plan_for(revision(head+"^"), head)
+                counts[plan.tier] += 1
+                print(head, plan.tier)
+            print(ref, options, dict(counts))
+        sys.exit(0)
     for change, checks in FIXES.items():
         _, plan = plan_for(revision(change+"^"), revision(change))
         missing = set(checks.split()) - plan.cases - set(plan.checks)

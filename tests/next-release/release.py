@@ -41,7 +41,7 @@ def prepare():
 
 
 def run(plan, head, logs, work, args):
-    env = dict(os.environ, logs=str(logs), work=str(work), head=head, tier=plan.tier, components=" ".join(plan.components),
+    env = dict(os.environ, TMPDIR=str(work), logs=str(logs), work=str(work), head=head, tier=plan.tier, components=" ".join(plan.components),
                SESSION_FIXTURE=str(work / "session"), RUST_TEST_THREADS="3",
                CARGO_BUILD_JOBS="4", MATRIX_VISUAL_WORKERS="4")
     for key in ("FILTER", "PRESS_SEEDS", "SLOW_ROOT", "GAP_BIN", "PYTHONOPTIMIZE"):
@@ -81,7 +81,7 @@ def run(plan, head, logs, work, args):
         if "rehearsal" in plan.checks:
             # Independent Nix artifacts and an isolated guest. No shared web/dist.
             guest = pool.submit(step, "rehearsal")
-        native = ("gate", "claude-guards", "stories", "replay", "stop", "joined",
+        native = ("gate", "claude-guards", "claude-extended", "stories", "replay", "stop", "joined",
                   "websocket", "exchange", "rollback", "seeds")
         step("adapter")
         for name in native:
@@ -144,7 +144,9 @@ def main():
     status = logs / "result.json"
     status.write_text(json.dumps(dict(receipt, passed=False)))
     start = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="release-") as root:
+    # Nix nests its own temporary directory below the caller's. That can
+    # overflow sockaddr_un before a staged service prints its listener.
+    with tempfile.TemporaryDirectory(dir=Path.cwd().parent, prefix="r-") as root:
         results = run(plan, head, logs, Path(root), args)
     passed = set(results) == set(plan.checks) and all(r["passed"] for r in results.values())
     receipt.update(passed=passed, seconds=time.monotonic()-start, results=results)
