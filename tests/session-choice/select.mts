@@ -1160,7 +1160,13 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     // The release before these fields and before the closed numbers.
     if (offers.has("noHolds") && (asked["tag"] === "close" || ["held", "pause_mark", "own_holds"].some((name) => name in asked)))
       return void reply.writeHead(422, { "content-type": "text/plain" }).end("unknown field");
-    if (offers.has("stallForTakeover") && asked["tag"]==="prompt") return;
+    if (offers.has("stallForTakeover") && asked["tag"]==="prompt") {
+      // Release the in-flight requests too when the line returns. Leaving
+      // them open can queue the close behind them in mobile WebKit.
+      while (!reply.destroyed && offers.has("stallForTakeover")) await pause(50);
+      if (!reply.destroyed) json({},503);
+      return;
+    }
     if (offers.has("spaceShort") && asked["tag"]==="prompt")
       return json({error:"not accepted: storage is almost full"},507);
     if (offers.has("closeOffline") && asked["tag"]==="close") return json({},503);
@@ -3177,9 +3183,9 @@ const cases: Readonly<
         open.onerror = () => reject(open.error);
       });
       try {
-        return await new Promise<string | undefined>((resolve,reject) => {
+        return await new Promise<{id:string; refusal?:unknown} | undefined>((resolve,reject) => {
           const get = db.transaction("waiting").objectStore("waiting").getAll();
-          get.onsuccess = () => resolve(get.result[0]?.id);
+          get.onsuccess = () => resolve(get.result[0]);
           get.onerror = () => reject(get.error);
         });
       } finally { db.close(); }
@@ -3190,17 +3196,21 @@ const cases: Readonly<
     await check.click({timeout:15000});
     const button = first.getByRole("button",{name:"Take back",exact:true});
     await button.waitFor();
-    const id = await head();
+    const id = (await head())?.id;
     assert(id);
     const other = await context.newPage();
     await other.goto(url+"?session=n-second");
     await first.bringToFront();
     await until("another tab took the lock",async () => {
-      const now = await head();
+      const now = (await head())?.id;
       return !!now && now !== id;
     },42000);
     await button.click({timeout:3000});
     const count = prompts().length;
+    await until("Take back persisted under the new lock",async () => {
+      const current = await head();
+      return current?.id !== id && !!current?.refusal;
+    },3000);
     offers.delete("stallForTakeover");
     await other.bringToFront();
     await until("close from current sender",()=>commands.some(q=>q["tag"]==="close"),23000);
