@@ -17,6 +17,7 @@ use std::sync::Arc;
 pub(crate) struct Browser(pub Arc<dyn Fn() -> bool + Send + Sync>);
 
 tokio::task_local! {
+    pub(crate) static RECENT: Option<String>;
     pub(crate) static BROWSER: Option<(Browser, Request)>;
 }
 
@@ -273,10 +274,25 @@ async fn command<B: Backend>(
                     "manual_retry",
                 );
             }
+            let owner = match &caller {
+                Caller::Person { subject } if reads(&headers, "versions") => Some(subject.clone()),
+                _ => None,
+            };
+            let recent = (owner.is_some() && reads(&headers, "recent")).then(|| {
+                headers
+                    .get("matrix-focus")
+                    .and_then(|v| v.to_str().ok())
+                    .filter(|id| crate::id("session", id).is_ok())
+                    .unwrap_or_default()
+                    .to_owned()
+            });
             let outcome = BROWSER
                 .scope(
                     browser.map(|Extension(b)| (b, request.clone())),
-                    RETRY.scope(retry.and(fence), backend.execute(caller, input)),
+                    RETRY.scope(
+                        retry.and(fence),
+                        RECENT.scope(recent, backend.execute(caller, input)),
+                    ),
                 )
                 .await;
             let absent =
@@ -296,13 +312,20 @@ async fn command<B: Backend>(
                 (kind != "read" && kind != "lookup" && outcome.is_ok() && reads(&headers, "order"))
                     .then(|| backend.order())
                     .flatten();
-            let reply = reply(request, headers, outcome);
+            let known = headers.get("matrix-known").cloned();
+            let mut reply = reply(request, headers, outcome);
             let reason = if reply.0 == StatusCode::INTERNAL_SERVER_ERROR {
                 REASON.with(std::cell::Cell::get)
             } else {
                 "response_encoding"
             };
-            let mut response = reply.into_response();
+            let mut response = if let Some(owner) = owner
+                && reply.0 == StatusCode::OK
+            {
+                versioned(&owner, &mut reply.1.0, known.as_ref())
+            } else {
+                reply.into_response()
+            };
             if (absent || (kind == "read" && response.status().is_success()))
                 && let Some(value) = mark.and_then(|v| v.parse().ok())
             {
@@ -346,6 +369,77 @@ async fn command<B: Backend>(
         );
     }
     response
+}
+
+// Compare only the authorized, bounded wire view. Order advances even when
+// nothing changed. Return each row's new observation time on a match.
+pub(crate) fn version<T: serde::Serialize>(view: &T) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    Some(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(view).ok()?)
+    ))
+}
+
+fn versioned(
+    owner: &str,
+    view: &mut Response,
+    known: Option<&axum::http::HeaderValue>,
+) -> axum::response::Response {
+    let mut orders = Vec::new();
+    let digest = match view {
+        Response::Listing(page) => {
+            for row in &mut page.sessions {
+                orders.push((
+                    row.order.take(),
+                    std::mem::take(&mut row.changed_ms),
+                    row.trash_waited_ms.take(),
+                ));
+            }
+            let digest = version(&(owner, &*page));
+            for (row, order) in page.sessions.iter_mut().zip(&orders) {
+                (row.order, row.changed_ms, row.trash_waited_ms) = *order;
+            }
+            digest
+        }
+        Response::RecordPage(page) => {
+            let order = page.summary.order.take();
+            let digest = version(&(owner, &*page));
+            page.summary.order = order;
+            digest
+        }
+        _ => None,
+    };
+    let Some(tag) = digest.and_then(|s| s.parse::<axum::http::HeaderValue>().ok()) else {
+        return Json(view).into_response();
+    };
+    // POST uses an explicit empty success, not HTTP cache revalidation.
+    let mut answer = if matches!(view, Response::Listing(_))
+        && Some(&tag) == known
+        && orders.len() <= 100
+        && orders.iter().all(|(order, ..)| order.is_some())
+        && let Ok(times) = orders
+            .iter()
+            .map(|(order, changed, wait)| {
+                let mut value = format!("{}/{changed}", order.unwrap_or_default());
+                if let Some(ms) = wait {
+                    value.push('/');
+                    value.push_str(&ms.to_string());
+                }
+                value
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+            .parse()
+    {
+        let mut empty = StatusCode::NO_CONTENT.into_response();
+        empty.headers_mut().insert("matrix-orders", times);
+        empty
+    } else {
+        Json(view).into_response()
+    };
+    answer.headers_mut().insert("matrix-version", tag);
+    answer
 }
 
 fn reply(
@@ -424,6 +518,11 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
         for item in &mut page.items {
             if let crate::generated::Visible::Delivered(done) = &mut item.state {
                 done.reply.clear();
+                // Only the queue adapter opts in. Delivered text is already
+                // in the transcript. Keep IDs, origins and steer evidence.
+                if reads("queue_only") && item.origin.is_none() {
+                    item.text.clear();
+                }
             }
         }
     }
@@ -648,4 +747,29 @@ async fn diagnostic_codes_do_not_include_error_text() {
     task.abort();
     assert_eq!(classify(&task.await.unwrap_err().into()), "inner_cancelled");
     assert_eq!(classify(&anyhow::anyhow!("private")), "backend_error");
+}
+
+#[test]
+fn quiet_list_changes_in_timestamps_need_no_second_body() {
+    let mut view: Response = serde_json::from_value(serde_json::json!({
+        "tag":"listing","sessions":[{"session":"n-a","title":"title","created_ms":1,
+        "changed_ms":2,"activity":"idle","approvals":0,"questions":0,"queued":0,
+        "last":1,"provider":"codex","start":{"tag":"ready"},"order":4}]
+    }))
+    .unwrap();
+    let initial = versioned("reader", &mut view, None);
+    let known = initial.headers().get("matrix-version");
+    let Response::Listing(rows) = &mut view else {
+        panic!("listing")
+    };
+    rows.sessions[0].changed_ms = 99;
+    rows.sessions[0].order = Some(7);
+    let next = versioned("reader", &mut view, known);
+    assert_eq!(next.status(), 204);
+    assert_eq!(next.headers()["matrix-orders"], "7/99");
+    let Response::Listing(rows) = &mut view else {
+        panic!("listing")
+    };
+    rows.sessions[0].title = "new title".into();
+    assert_eq!(versioned("reader", &mut view, known).status(), 200);
 }

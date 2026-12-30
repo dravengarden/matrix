@@ -129,6 +129,8 @@ glance
 heldReload
 heliumTools
 hibernate
+hiddenPermission
+hiddenVisited
 holderTitle
 info
 inheritedTools

@@ -876,3 +876,113 @@ async fn text_work_stops_at_a_control_and_at_the_received_prefix() -> Result<()>
     assert_eq!(notices.len(), 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn quiet_list_rechecks_access_and_keeps_fresh_orders_without_a_body() -> Result<()> {
+    let (_root, service) = fixture(2)?;
+    let read = |subject: &str, known: &str| {
+        crate::http::router(service.clone())
+            .layer(Extension(Caller::Person {
+                subject: subject.into(),
+            }))
+            .oneshot(
+                HttpRequest::post(crate::PATH)
+                    .header("content-type", "application/json")
+                    .header("matrix-reads", "order,versions")
+                    .header("matrix-known", known)
+                    .body(Body::from(r#"{"tag":"list"}"#))
+                    .unwrap(),
+            )
+    };
+    let first = read("reader", "").await?;
+    let version = first
+        .headers()
+        .get("matrix-version")
+        .context("missing version")?
+        .to_str()?;
+    let next = read("reader", version).await?;
+    assert_eq!(next.status(), 204);
+    assert_eq!(
+        next.headers()["matrix-orders"].to_str()?.split(',').count(),
+        2
+    );
+    assert_eq!(to_bytes(next.into_body(), 0).await?.len(), 0);
+    let other = read("another", version).await?;
+    assert_eq!(other.status(), 200);
+    let data: Value = serde_json::from_slice(&to_bytes(other.into_body(), 4096).await?)?;
+    // People can see shared sessions, but never reuse another person's answer.
+    assert_eq!(data["sessions"].as_array().unwrap().len(), 2);
+    service.db.write_with(|tx| {
+        tx.execute("DELETE FROM service_sessions WHERE session='n-1'", [])?;
+        Ok(())
+    })?;
+    let changed = read("reader", version).await?;
+    assert_eq!(changed.status(), 200);
+    let data: Value = serde_json::from_slice(&to_bytes(changed.into_body(), 4096).await?)?;
+    assert_eq!(data["sessions"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn quiet_recent_list_starts_with_the_newest_and_visits_every_row_once() -> Result<()> {
+    let (_root, service) = fixture(59)?;
+    let mut request = json!({"tag":"list"});
+    let mut sessions = Vec::new();
+    loop {
+        let reply = crate::http::router(service.clone())
+            .layer(Extension(Caller::Person {
+                subject: "reader".into(),
+            }))
+            .oneshot(
+                HttpRequest::post(crate::PATH)
+                    .header("content-type", "application/json")
+                    .header("matrix-reads", "order,versions,recent")
+                    .header("matrix-focus", "n-2")
+                    .body(Body::from(request.to_string()))?,
+            )
+            .await?;
+        let bytes = to_bytes(reply.into_body(), 1 << 20).await?;
+        let page: Listing = serde_json::from_slice(&bytes)?;
+        assert!(page.sessions.len() <= 12);
+        sessions.extend(page.sessions.into_iter().map(|s| s.session));
+        let Some(next) = page.next else { break };
+        assert!(sessions.len() < 59);
+        request["after"] = serde_json::to_value(next)?;
+    }
+    assert_eq!(
+        sessions,
+        std::iter::once(2)
+            .chain((0..59).rev().filter(|i| *i != 2))
+            .map(|i| format!("n-{i}"))
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn quiet_record_preserves_notices_and_recovery_text() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let mut response = s.read(
+        &Principal::Person("reader".into()),
+        &serde_json::from_value(json!({"tag":"history","session":"n-0"}))?,
+    )?;
+    let Response::RecordPage(page) = &mut response else {
+        bail!("history")
+    };
+    page.items = serde_json::from_value(json!([
+        {"prompt":"one","text":"p".repeat(7000),"state":{"tag":"delivered","reply":"r".repeat(7000)}},
+        {"prompt":"two","text":"notice","origin":{"call":"c","child":"n-1"},"state":{"tag":"delivered","reply":""}},
+        {"prompt":"three","text":"recover","state":{"tag":"kept","reason":"stopped"}}
+    ]))?;
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("matrix-reads", "brief,queue_only,call_notes,calls".parse()?);
+    crate::http::readable(&mut response, &headers);
+    let Response::RecordPage(page) = response else {
+        bail!("history")
+    };
+    assert!(serde_json::to_vec(&page)?.len() < 2048);
+    assert!(page.items[0].text.is_empty());
+    assert_eq!(page.items[1].text, "notice");
+    assert_eq!(page.items[2].text, "recover");
+    Ok(())
+}

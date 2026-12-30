@@ -35,6 +35,9 @@ import {
   type T_Folders,
   type T_DeliveryPolicy,
   type T_Response,
+  type T_Request,
+  type T_Listing,
+  type T_RecordPage,
   type T_Summary,
   type T_TrashAsk,
 } from "../crates/service/contract.generated.ts";
@@ -97,12 +100,24 @@ const post = (body: unknown, patience: number | AbortSignal = 15000, reads = REA
 import { download, policy, type Link } from "./link.ts";
 import { put, restore, Attachments } from "./uploads.ts";
 import type { Shelved } from "./trash.ts";
+/** Held by one signed-in page through reconnects. No row is used before
+ * the service confirms the same person, contents and page boundaries. */
+export type Listings = Map<string, {version:string; page:T_Listing}>;
 export class Service {
   readonly children: Children;
   readonly questions: SideQuestions;
   #link: Link | undefined;
   readonly #cache: Attachments;
   progress?: () => void;
+  readonly #lists: Listings;
+  readonly #focus: string | undefined;
+  readonly #listing = new Map<string, Promise<Answer>>();
+  readonly versions: WeakMap<T_RecordPage, string> = new WeakMap();
+  #lastByte = 0;
+  readonly #heard = () => {
+    this.#lastByte = Date.now();
+    this.progress?.();
+  };
 
   configure(offers: unknown): void {
     this.#link = policy(offers);
@@ -125,7 +140,9 @@ export class Service {
       : restore(this.#call, item, session);
   }
   readonly #call: Call;
-  constructor(call: Call, cache: Attachments = new Attachments(), belongs?: (reply: Response) => void) {
+  constructor(call: Call, cache: Attachments = new Attachments(), belongs?: (reply: Response) => void, lists: Listings = new Map(), focus?:string) {
+    this.#focus = focus;
+    this.#lists = lists;
     this.#belongs = belongs;
     this.#cache = cache;
     this.children = new Children(call);
@@ -182,7 +199,11 @@ export class Service {
   earlyList(position: number, call: Call = this.#call): void {
     if (this.#walked.has(position)) return;
     this.#walked.add(position);
-    void this.early("/v1/commands", listPage(position), false, call)?.then(({ reply, text }) => {
+    const page = listPage(position);
+    const key = "/v1/commands" + JSON.stringify(decodeRequest(page));
+    void this.early("/v1/commands", page, false, call)?.then(({ reply, text }) => {
+      // After consumption the regular walk owns the next request.
+      if (!this.#early.has(key)) return;
       const answer: unknown = reply.ok ? strictJson(text, 8_388_608, 64) : undefined;
       const next = record(answer) && record(answer["next"]) ? answer["next"]["position"] : undefined;
       if (typeof next === "number" && next > position) this.earlyList(next, call);
@@ -190,6 +211,7 @@ export class Service {
   }
   /** What another one asked for before this one was there, and still asks. */
   adopt(other: Service): void {
+    other.progress = this.#heard;
     this.#early = other.#early;
     this.#walked = other.#walked;
   }
@@ -202,11 +224,14 @@ export class Service {
   }
   /** Whether the newest frames of a session were asked for already. */
   expects(session: string): boolean {
-    return this.#early.has("/v1/transcript" + JSON.stringify(decodeTranscriptAsk({ session, limit: 128 })));
+    return this.#expected(session) !== undefined;
+  }
+  #expected(session: string): number | undefined {
+    return [32,64,128].find(limit => this.#early.has("/v1/transcript" + JSON.stringify(decodeTranscriptAsk({ session, limit }))));
   }
   /** How many of the newest frames the first read asks for. */
   tail(session: string): number {
-    return this.expects(session) ? 128 : this.#link?.step.frames ?? 128;
+    return this.#expected(session) ?? this.#link?.step.frames ?? 128;
   }
   /** What nobody has taken is too old for a later question. */
   forget(): void {
@@ -237,22 +262,40 @@ export class Service {
   // Only reads feed the estimator. No command can be retried here.
   async #readBody(path: string, request: unknown, brief = false, call = this.#call): Promise<{ reply: Response; text: string }> {
     const link = this.#link;
-    const reads = brief ? READS + ",brief" : READS;
+    const list = record(request) && request["tag"] === "list";
+    const reads = brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent" : READS;
+    const known = list ? this.#lists.get(JSON.stringify(request)) : undefined;
     const start = link ? performance.now() : 0;
     try {
-      if (!link) {
-        const reply = await call(path, post(request, undefined, reads));
-        return { reply, text: await reply.text() };
-      }
       const { reply, data } = await download(
-        (signal) => call(path, post(request, signal, reads)),
-        link.step.timeout_ms,
+        (signal) => {
+          const init = post(request, signal, reads);
+          const headers = new Headers(init.headers);
+          if (known) headers.set("matrix-known", known.version);
+          if (list && this.#focus && /^n-[a-zA-Z0-9_.:-]{1,126}$/.test(this.#focus))
+            headers.set("matrix-focus", this.#focus);
+          return call(path, { ...init, headers });
+        },
+        link?.step.timeout_ms ?? 15000,
         path === "/v1/transcript" ? 2 ** 27 : 8_388_608,
-        this.progress,
+        this.#heard,
+        list,
       );
+      if (known && reply.status === 204 && reply.headers.get("matrix-version") === known.version) {
+        const raw = reply.headers.get("matrix-orders");
+        const orders = raw ? raw.split(",") : [];
+        if (orders.length !== known.page.sessions.length) throw new Error("Missing list orders");
+        const sessions = known.page.sessions.map(({trash_waited_ms: _, ...row}, i) => {
+          const times = orders[i];
+          if (!times || !/^\d+\/\d+(?:\/\d+)?$/.test(times)) throw new Error("Invalid list orders");
+          const [order, changed_ms, waited] = times.split("/").map(Number);
+          return { ...row, order, changed_ms, ...(waited === undefined ? {} : { trash_waited_ms: waited }) };
+        });
+        return {reply, text:JSON.stringify({...known.page, sessions})};
+      }
       const text = new TextDecoder().decode(data);
-      if (reply.ok) link.observe(performance.now() - start, data.byteLength);
-      else if (reply.status >= 500) link.failed();
+      if (reply.ok) link?.observe(performance.now() - start, data.byteLength);
+      else if (reply.status >= 500) link?.failed();
       return { reply, text };
     } catch (error) {
       link?.failed();
@@ -329,11 +372,21 @@ export class Service {
     const request = decodeRequest(raw);
     if (request instanceof Refusal)
       return { tag: "refused", reason: `${request.field}: ${request.rule}` };
+    if (request.tag !== "list") return this.#command(request, seen, brief, fresh);
+    const key = JSON.stringify(request);
+    const active = this.#listing.get(key);
+    if (active) return active;
+    const reading = this.#command(request, seen, brief, fresh).finally(() => this.#listing.delete(key));
+    this.#listing.set(key, reading);
+    return reading;
+  }
+
+  async #command(request: T_Request, seen: string | undefined, brief: boolean, fresh: boolean): Promise<Answer> {
     try {
       const reading = request.tag === "history" || request.tag === "list" || request.tag === "drafts" || request.tag === "lookup";
       const measured = !reading ? undefined :
-        await this.#take("/v1/commands" + JSON.stringify(request), fresh) ??
-        (this.#link || brief ? await this.#readBody("/v1/commands", request, brief) : undefined);
+        await this.#take("/v1/commands" + JSON.stringify(request), fresh || (request.tag === "history" && !brief)) ??
+        (this.#link || brief || request.tag === "list" ? await this.#readBody("/v1/commands", request, brief) : undefined);
       const init:Observed = post(request);
       const hold = (request.tag==="pause" && request.paused) || (request.tag==="stop" && !request.turn_only);
       if (hold) this.onHold?.(request.session, request.operation);
@@ -363,6 +416,17 @@ export class Service {
         )
           return { tag: "refused", reason: clear(answer.reason) };
         return { tag: "unknown" };
+      }
+      const version = reply.headers.get("matrix-version");
+      if (reply.ok && version && /^[a-f0-9]{64}$/.test(version)) {
+        if (body.tag === "listing" && request.tag === "list") {
+          if (this.#lists.size >= 128 && !this.#lists.has(JSON.stringify(request))) {
+            const oldest = this.#lists.keys().next().value;
+            if (oldest !== undefined) this.#lists.delete(oldest);
+          }
+          this.#lists.set(JSON.stringify(request), {version, page: body});
+        }
+        if (body.tag === "record" && brief) this.versions.set(body, version);
       }
       if (body.tag !== "error")
         return reply.ok ? { tag: "ok", response: body, ...orderOf(reply) } : { tag: "unknown" };
@@ -477,7 +541,7 @@ export class Service {
     range: { readonly after?: number; readonly before?: number; readonly limit?: number },
   ): Promise<Page> {
     const first = range.before === undefined && range.after === undefined;
-    const limit = first ? this.tail(session) : 128;
+    const limit = first ? this.tail(session) : range.before !== undefined ? this.#link?.step.frames ?? 128 : 128;
     const ask = decodeTranscriptAsk({ session, limit, ...range });
     if (
       ask instanceof Refusal ||
@@ -533,10 +597,13 @@ export class Service {
 
   /** A conversation as it grows, beginning behind `after`. It ends without a word when
    *  the service cannot vouch for the next line: the caller then reads. */
-  async *follow(session: string, after: number, finished: number | undefined, signal: AbortSignal, heard?: () => void): AsyncGenerator<T_Followed> {
+  async *follow(session: string, after: number, finished: number | undefined, signal: AbortSignal, heard?: () => void, version?: string): AsyncGenerator<T_Followed> {
     const ask = decodeFollowAsk({ session, after, ...(finished === undefined ? {} : { finished }) });
     if (ask instanceof Refusal) throw new Error("Invalid request.");
-    const reply = await this.#call("/v1/transcript/follow", post(ask, signal, READS + ",brief"));
+    const init = post(ask, signal, READS + ",brief,queue_only");
+    const headers = new Headers(init.headers);
+    if (version) headers.set("matrix-known", version);
+    const reply = await this.#call("/v1/transcript/follow", {...init, headers});
     if (!reply.ok || reply.body === null) throw new Error(`follow ${String(reply.status)}`);
     const reader = reply.body.getReader();
     const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -545,6 +612,7 @@ export class Service {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) return;
+        this.#heard();
         heard?.();
         const [first = "", ...lines] = decoder.decode(value, { stream: true }).split("\n");
         parts.push(first);
@@ -573,8 +641,13 @@ export class Service {
         // A suspended phone may resume with a half-open stream. A
         // heartbeat is due every ten seconds. Reconnect for a complete
         // listing if none arrives, even while other reads still succeed.
-        const timer = setTimeout(() => {
-          reader.cancel().catch(() => undefined);
+        // A busy shared connection can hold back the beat. Allow one
+        // additional interval on progress, but never lose a dead watch.
+        const since = Date.now();
+        let timer = setTimeout(() => {
+          const cancel = () => { reader.cancel().catch(() => undefined); };
+          if (this.#lastByte > since) timer = setTimeout(cancel, 20000);
+          else cancel();
         }, 20000);
         const { done, value } = await reader.read().finally(() => clearTimeout(timer));
         if (done) return;

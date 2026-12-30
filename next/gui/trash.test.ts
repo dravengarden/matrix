@@ -877,3 +877,20 @@ test("confirmed erasure drops only the named folder if the follow-up read is los
   expect((await it.yes({...it.plan(), folders:[{id:"f",expected_trashed_at_ms:5,expected_sessions:[],expected_subfolders:[]}]})).status).toBe(200);
   expect(it.told.filter(p=>p["state"]==="folders").at(-1)?.["value"]).toMatchObject({folders:[{id:"safe"}]});
 });
+
+test("a delayed directory and a prefetched opening cannot revive a confirmed deletion", async () => {
+  const { line, connect, told, purge, plan } = world(
+    [trashed("n-a", 7), row("n-b")],
+    [() => state({ done: true, gone: gone("n-a") })],
+  );
+  await connect();
+  line.earlyConversation("n-a");
+  expect((await purge(plan("n-a"))).ok).toBe(true);
+  told.length = 0;
+  // Both answers have the contents they had before the deletion.
+  await line.refresh(new AbortController().signal);
+  const list = told.find(message => message["type"] === "sessions");
+  expect(list?.["sessions"]).toEqual([expect.objectContaining({ id: "n-b" })]);
+  expect(await line.bootstrap("n-a")).toBeUndefined();
+  line.close();
+});
