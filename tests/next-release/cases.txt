@@ -208,6 +208,9 @@ purgeSeen
 queuedEnd
 quickTarget
 reconnectReload
+recoverMissing
+recoverPaidDraft
+recoverPaidSend
 reload
 removedCard
 removedDraft
