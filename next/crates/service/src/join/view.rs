@@ -757,23 +757,52 @@ impl Joined {
     }
 
     fn listing(&self, owner: &Principal, after: u64) -> Result<Response> {
-        let mut directory=self.db.read_with(|tx|{
-            let mut stmt=tx.prepare("SELECT rowid,session,registration FROM service_sessions WHERE rowid>? ORDER BY rowid")?;
-            let mut rows=stmt.query([after])?;
-            let mut out=Vec::new();
-            while let Some(row)=rows.next()?{
-                let reg=serde_json::from_slice(&row.get::<_,Vec<u8>>(2)?)?;
-                if can_read(owner,&reg) && (self.selected.is_none() || self.member(&reg).is_some()){
-                    out.push((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,reg));
-                    if out.len()==201 {break;}
+        // A page can start with the most recently created sessions. Mirror
+        // rowids to keep the existing increasing, JS-safe keyset cursor.
+        const END: u64 = 9_007_199_254_740_991;
+        let focus = crate::http::RECENT.try_with(Clone::clone).ok().flatten();
+        let recent = focus.is_some();
+        let (sql, start, limit) = if recent {
+            ("SELECT rowid,session,registration FROM service_sessions WHERE session=?2 AND ?1=9007199254740991
+              UNION ALL SELECT * FROM (SELECT rowid,session,registration FROM service_sessions
+                WHERE rowid<?1 AND session<>?2 ORDER BY rowid DESC)",
+                END.saturating_sub(after),
+                if after == 0 { 4 } else { 12 },
+            )
+        } else {
+            (
+                "SELECT rowid,session,registration FROM service_sessions WHERE rowid>? ORDER BY rowid",
+                after,
+                200,
+            )
+        };
+        let mut directory = self.db.read_with(|tx| {
+            let mut stmt = tx.prepare(sql)?;
+            let mut rows = if let Some(focus) = focus {
+                stmt.query((start, focus))?
+            } else {
+                stmt.query([start])?
+            };
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                let reg = serde_json::from_slice(&row.get::<_, Vec<u8>>(2)?)?;
+                if can_read(owner, &reg) && (self.selected.is_none() || self.member(&reg).is_some())
+                {
+                    out.push((row.get::<_, u64>(0)?, row.get::<_, String>(1)?, reg));
+                    if out.len() > limit {
+                        break;
+                    }
                 }
             }
             Ok(out)
         })?;
-        let next = (directory.len() > 200).then(|| PageCursor {
-            position: directory[199].0,
+        let next = (directory.len() > limit).then(|| {
+            let id = directory[limit - 1].0;
+            PageCursor {
+                position: if recent { END - id } else { id },
+            }
         });
-        directory.truncate(200);
+        directory.truncate(limit);
         let mut asleep = if matches!(owner, Principal::Person(_)) {
             self.asleep(directory.iter().map(|(_, session, _)| session.as_str()))?
         } else {

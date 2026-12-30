@@ -61,7 +61,7 @@ impl Growing {
         .await??;
         self.replies = replies;
         crate::http::readable(&mut response, &self.headers);
-        let Response::RecordPage(page) = crate::presentation::bounded(response) else {
+        let Response::RecordPage(mut page) = crate::presentation::bounded(response) else {
             anyhow::bail!("no history")
         };
         let mut seen = serde_json::to_value(&page)?;
@@ -71,11 +71,22 @@ impl Growing {
                 .context("summary")?
                 .remove(moving);
         }
-        let seen = Some(seen);
-        Ok((self.told != seen).then(|| {
-            self.told = seen;
-            page
-        }))
+        if self.told.as_ref() == Some(&seen) {
+            return Ok(None);
+        }
+        if self.told.is_none()
+            && let Some(known) = self.headers.get("matrix-known")
+        {
+            let order = page.summary.order.take();
+            let version = crate::http::version(&(subject, &page));
+            page.summary.order = order;
+            if version.as_ref().is_some_and(|v| known == v.as_str()) {
+                self.told = Some(seen);
+                return Ok(None);
+            }
+        }
+        self.told = Some(seen);
+        Ok(Some(page))
     }
 
     async fn next(&mut self) -> Result<Followed> {
