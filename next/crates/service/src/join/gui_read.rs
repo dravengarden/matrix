@@ -876,3 +876,28 @@ async fn text_work_stops_at_a_control_and_at_the_received_prefix() -> Result<()>
     assert_eq!(notices.len(), 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn quiet_list_rechecks_access_and_keeps_fresh_orders_without_a_body() -> Result<()> {
+    let (_root, service) = fixture(2)?;
+    let read = |subject: &str, known: &str| {
+        crate::http::router(service.clone())
+            .layer(Extension(Caller::Person { subject: subject.into() }))
+            .oneshot(HttpRequest::post(crate::PATH)
+                .header("content-type","application/json")
+                .header("matrix-reads","order,versions")
+                .header("matrix-known",known)
+                .body(Body::from(r#"{"tag":"list"}"#)).unwrap())
+    };
+    let first = read("reader", "").await?;
+    let version = first.headers().get("matrix-version").context("missing version")?.to_str()?;
+    let next = read("reader", version).await?;
+    assert_eq!(next.status(), 204);
+    assert_eq!(next.headers()["matrix-orders"].to_str()?.split(',').count(), 2);
+    assert_eq!(to_bytes(next.into_body(), 0).await?.len(), 0);
+    let other = read("another", version).await?;
+    assert_eq!(other.status(), 200);
+    let data: Value = serde_json::from_slice(&to_bytes(other.into_body(), 4096).await?)?;
+    assert_eq!(data["sessions"], json!([]));
+    Ok(())
+}
