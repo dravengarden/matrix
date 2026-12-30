@@ -207,7 +207,10 @@ function summary(id: string): Json {
     ...(offers.has("repository") ? { repository: true, worktree: "/trees/" + id } : {}),
     ...(offers.has("changes") ? { changes: true } : {}),
     ...(offers.has("calls") ? { calls: true } : {}),
-    ...(called.has(id) ? { parent: "n-first", call: { id: "c-" + id, ...(reviewerRead && id === "n-done" ? {purpose:"review",preset:"astra-6-3-low"} : {purpose:"task"}), state: called.get(id), notice: "none" } } : {}),
+    ...(offers.has("inspectorResult") && id === "n-done" ? {parent:"n-first",call:{
+      id:"c-n-done",purpose:"review",state:"finished",notice:"none",
+      selection:{task:"desktop-review-fixture",captured:{path:"src/main.rs",blob:"a".repeat(40),base:"b".repeat(40),commit:"c".repeat(40)}}
+    }} : called.has(id) ? { parent: "n-first", call: { id: "c-" + id, ...(reviewerRead && id === "n-done" ? {purpose:"review",preset:"astra-6-3-low"} : {purpose:"task"}), state: called.get(id), notice: "none" } } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id==="n-second" && recovering==="ended" && offers.has("queuedEnd") ? "stopping" : id === running ? "busy" : offers.has("preparing") ? "starting" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id), trash_content: 1 + (contents.get(id) ?? 0) } : {}),
@@ -956,6 +959,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       runs:[{session:"n-second",revision:2,title:"Morning",created:1,state:"completed",position:1,
         ...(asked["action"]==="seen"?{seen:2}:{})}]});
   }
+  if (offers.has("inspectorResult") && path === "/v1/reviews/read")
+    return json({text:"I read the file.\n"+JSON.stringify({review_complete:true,verdict:"approve",summary:"No issues",findings:[]}),state:"finished"});
   if (offers.has("reviews") && path === "/v1/repository/explain") {
     assert(sessions.has(String(asked["session"])));
     return json({message:"m-2"});
@@ -1109,6 +1114,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (path.startsWith("/v1/repository/")) {
     const oid = "a".repeat(40);
+    if (offers.has("inspectorResult") && path.endsWith("/file-blob")) {
+      assert.equal(asked["path"], "src/main.rs");
+      return json({path:"src/main.rs",oid});
+    }
     const entry = { oid, parents: [], author: "A", date: "2025-01-01T00:00:00Z" };
     if (path.endsWith("/log")) return json({
       worktrees: [{path:"/trees/" + String(asked["session"]),head:oid,branch:"review-branch"}], commits: [{ ...entry, subject: "Initial sample" }], truncated: false, head: oid, branch: "main",
@@ -6178,6 +6187,25 @@ const cases: Readonly<
     const target = phone ? panel : page.locator("[data-inline-agent-tab]");
     await target.getByText("Check n-done").filter({ visible: true }).first().click();
     await page.getByText("Reply of n-done").filter({ visible: true }).first().waitFor();
+  },
+  async inspectorResult(context,url,phone) {
+    await context.addInitScript(()=>localStorage.setItem("matrix.desktop.reviewDelegations.v1",JSON.stringify({
+      "n-second":[{fork:"n-first",task:"desktop-review-fixture",kind:"review",files:[{path:"src/main.rs"}],atMs:Date.now()}]
+    })));
+    const page = await openWorkSession(context,url,["inspectorResult","calls","tree","changes","reviews","repository"]);
+    if (!phone) {
+      await page.getByRole("button",{name:/^New work tab/}).first().click();
+      await page.locator("[role=option],[role^=menuitem]").filter({ hasText:"Code",visible:true }).first().click();
+      if (!await page.locator("[data-review-inspector]").first().isVisible())
+        await page.getByRole("button",{name:/Inspector/}).filter({visible:true}).first().click();
+      await until("Inspector read",()=>requests.includes("/v1/repository/file-blob"));
+      await page.locator("[data-review-ai-status]").first().waitFor({state:"hidden",timeout:3000});
+      assert.doesNotMatch(await page.locator("[data-review-inspector]").first().innerText(),/ended incomplete/);
+    }
+    const detail = await page.evaluate(async()=> (await fetch("/api/sessions/n-first/calls/c-n-done")).json());
+    assert.equal(detail.call.result.structured?.verdict,"approve");
+    assert.match(detail.call.result.text,/I read the file/);
+    assert.equal(detail.call.error,null);
   },
   async calls(context, url, phone) {
     let page = await opened(context, url, phone);

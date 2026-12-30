@@ -8,7 +8,15 @@ const PAGES = 8;
 /** Only a complete, unambiguous answer for the captured file may annotate it. */
 export function reviewResult(text: string, path: string): Json {
   try {
-    const result = decodeReviewCompletion(strictJson(text, 65536, 5));
+    // Keep the bound on the entire answer. Parse the widest possible object
+    // once, so two objects, a broken wrapper or a nested verdict cannot be
+    // mistaken for a single review. Braces inside JSON strings are harmless.
+    if (text.length > 65536 || new TextEncoder().encode(text).length > 65536) return {text};
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    if (start < 0 || end < start ||
+        /[{}[\]]/u.test(text.slice(0,start)) || /[{}[\]]/u.test(text.slice(end+1))) return {text};
+    const result = decodeReviewCompletion(strictJson(text.slice(start,end+1), 65536, 5));
     if (result instanceof Refusal || !result.review_complete ||
         result.verdict !== (result.findings.length ? "needs-attention" : "approve") ||
         result.findings.some((f) => f.file !== path || f.line_start < 1 || f.line_end < f.line_start ||
