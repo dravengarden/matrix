@@ -16,7 +16,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 import { chromium, webkit, type BrowserContext, type Locator, type Page } from "playwright";
 import { answerAll, asking, freeText, Questions, readWhole, starts } from "./answers.mts";
-import { gaps, gap as deliveryGap } from "./gap.mts";
+import { gaps, gap as deliveryGap, pending as pendingPrompts } from "./gap.mts";
 import { Arrangement } from "./folders.mts";
 
 type Json = Readonly<Record<string, unknown>>;
@@ -1183,6 +1183,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       return void reply.destroy();
     }
     commands.push(asked);
+    if (offers.has("delayedAcceptance") && asked["tag"] === "prompt") await pause(500);
     // The release before these fields and before the closed numbers.
     if (offers.has("noHolds") && (asked["tag"] === "close" || ["held", "pause_mark", "own_holds"].some((name) => name in asked)))
       return void reply.writeHead(422, { "content-type": "text/plain" }).end("unknown field");
@@ -2370,8 +2371,12 @@ const cases: Readonly<
           return page;
         },
         async type(text) {
-          if (phone) await editorOf(page, true).fill(text);
-          else await type(page, false, text);
+          if (phone) {
+            // The previous Send dismisses the keyboard again on the next
+            // frame. Finish that pass before Playwright focuses and inserts.
+            await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => done())));
+            await editorOf(page, true).fill(text);
+          } else await type(page, false, text);
           await until("text in composer", async () => await read(page, phone) === text, 4000);
         },
         async send() {
@@ -4796,12 +4801,22 @@ const cases: Readonly<
       await pause(wait);
     }
     assert.deepEqual(prompts(), []);
+    const pending = await pendingPrompts(page);
+    assert.deepEqual(pending.map(row => row.text), ["through reloads"]);
+    offers.add("delayedAcceptance");
     offers.delete("stallIdentity");
     await page.reload({ waitUntil: "commit" });
-    await until("sent", () => prompts().length === 1, 25000);
+    // A POST alone is not a receipt. Reload after acceptance and the
+    // originating queue's durable acknowledgement, even on a slow line.
+    await until("acknowledged", async () => sessions.get("n-second")?.length === 1 &&
+      (await pendingPrompts(page)).length === 0, 25000);
+    assert.deepEqual(sessions.get("n-second"), pending);
+    assert.equal(prompts().length, 1);
     await page.reload({ waitUntil: "commit" });
+    await page.waitForFunction(() => Reflect.get(window, "matrixNewAccess") === "ready");
     await pause(4000);
     assert.equal(prompts().length, 1);
+    assert.deepEqual(sessions.get("n-second"), pending);
   },
   async lateFrozen(context, url, phone) {
     const page = await opened(context, url, phone, ["holdMarks"]);

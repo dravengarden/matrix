@@ -15,7 +15,7 @@ type Harness = {
 
 // Read the original composer numbers, including the second write that can
 // still be waiting for the first before it reaches the delivery journal.
-async function pending(page: Page) {
+export async function pending(page: Page) {
   return page.evaluate(async () => {
     const open = indexedDB.open("shared-utils-sync");
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
