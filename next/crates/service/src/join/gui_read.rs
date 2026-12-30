@@ -962,26 +962,29 @@ async fn quiet_recent_list_starts_with_the_newest_and_visits_every_row_once() ->
 #[tokio::test]
 async fn quiet_record_preserves_notices_and_recovery_text() -> Result<()> {
     let (_root, s) = fixture(1)?;
-    let mut response = s.read(
-        &Principal::Person("reader".into()),
-        &serde_json::from_value(json!({"tag":"history","session":"n-0"}))?,
-    )?;
+    let request = serde_json::from_value(json!({"tag":"history","session":"n-0"}))?;
+    let mut response = s.read(&Principal::Person("reader".into()), &request)?;
     let Response::RecordPage(page) = &mut response else {
         bail!("history")
     };
     page.items = serde_json::from_value(json!([
         {"prompt":"one","text":"p".repeat(7000),"state":{"tag":"delivered","reply":"r".repeat(7000)}},
         {"prompt":"two","text":"notice","origin":{"call":"c","child":"n-1"},"state":{"tag":"delivered","reply":""}},
-        {"prompt":"three","text":"recover","state":{"tag":"kept","reason":"stopped"}}
+        {"prompt":"three","text":"recover","state":{"tag":"kept","reason":"stopped"}},
+        {"prompt":"bad","text":"","state":{"tag":"delivered","reply":"answer"}}
     ]))?;
     let mut headers = axum::http::HeaderMap::new();
     headers.insert("matrix-reads", "brief,queue_only,call_notes,calls".parse()?);
-    crate::http::readable(&mut response, &headers);
+    let (status, axum::Json(response)) = crate::http::reply(request, headers, Ok(response));
+    assert_eq!(status, 200);
     let Response::RecordPage(page) = response else {
         bail!("history")
     };
     assert!(serde_json::to_vec(&page)?.len() < 2048);
+    assert!(matches!(page.items[0].state, Visible::Delivered(_)));
     assert!(page.items[0].text.is_empty());
+    assert!(matches!(page.items[3].state, Visible::Held(_)));
+    assert_eq!(page.items[3].text, "Prompt text unavailable in this view");
     assert_eq!(page.items[1].text, "notice");
     assert_eq!(page.items[2].text, "recover");
     Ok(())

@@ -1,5 +1,6 @@
 // Waiting times of a person on a slow line. Started by stand.sh inside its network.
 // measure.mts [line...] [case...] [phone|desktop|webkit] [rounds=N]
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -356,9 +357,67 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
   }
 }
 
-for (const line of pick(Object.keys(lines) as Line[], ["200", "400", "800"]))
-  for (let round = 1; round <= rounds; round++)
-    for (const kind of pick<Kind>(["desktop", "phone", "webkit"], ["desktop", "phone"]))
-      await measure(line, kind, round, pick(names, names)).catch((error: unknown) => {
-        console.log("FAILED", line, kind, round, "open", String(error).split("\n")[0]);
+// Run alone against a freshly seeded ledger. Keep failures fatal, unlike timing samples.
+async function queueRows(): Promise<void> {
+  shape("near");
+  const { context, page } = await start("desktop", mkdtempSync(join(tmpdir(), "queue-")));
+  const id = session(0);
+  const queue = page.locator('[data-composer-action="companion-queue"]');
+  try {
+    for (const phase of ["fresh", "reload"]) {
+      const history = page.waitForResponse((response) => {
+        const request = response.request();
+        return response.url().endsWith("/v1/commands") && response.ok() &&
+          request.headers()["matrix-reads"]?.includes("queue_only") === true &&
+          request.postDataJSON().tag === "history" && request.postDataJSON().session === id;
       });
+      if (phase === "fresh") await page.goto(url + "?session=" + id, { waitUntil: "commit" });
+      else await page.reload({ waitUntil: "commit" });
+      const record = await (await history).json();
+      await page.waitForFunction(live);
+      await page.waitForFunction(shown("begins", id));
+      const count = await queue.innerText();
+      const states = record.items.map((item: { state: { tag: string } }) => item.state.tag);
+      console.log(phase, states, count);
+      assert.match(count, /\b0\b/);
+      assert.deepEqual(record.queue.prompts, []);
+      assert.ok(states.length > 0 && states.every((tag: string) => tag === "delivered"));
+    }
+    await type(page, false, "mark98765 say something");
+    await page.keyboard.press("Control+Enter");
+    await page.locator("[role=menuitem][data-delivery-command=next]").waitFor();
+    const accepted = page.waitForResponse((response) =>
+      response.url().endsWith("/v1/commands") && response.ok() &&
+      response.request().postDataJSON().tag === "prompt");
+    await press(page, false);
+    const { operation } = await (await accepted).json();
+    assert.ok(operation);
+    await page.waitForFunction(shown("mark98765", id));
+    await page.waitForFunction('document.body.innerText.split("mark98765").at(-1).includes("word39")');
+    await page.waitForFunction(settled);
+    await page.waitForFunction(`![...document.querySelectorAll("button")].some(b => b.getClientRects().length && !b.disabled && /^(Stop|Stop current.*|cancel)$/i.test(b.ariaLabel || b.innerText))`);
+    const answer = await context.request.post(url + "v1/commands", {
+      ignoreHTTPSErrors: true, headers: { origin: new URL(url).origin, "matrix-reads": "brief,queue_only" },
+      data: { tag: "history", session: id },
+    });
+    const record = await answer.json();
+    assert.equal(record.items.find((item: { prompt: string }) => item.prompt === operation)?.state.tag, "delivered");
+    assert.deepEqual(record.queue.prompts, []);
+    const count = await queue.innerText();
+    console.log("delivered", count);
+    assert.match(count, /\b0\b/);
+  } finally {
+    await context.close();
+  }
+}
+
+if (chosen.includes("queueRows")) {
+  await queueRows();
+} else {
+  for (const line of pick(Object.keys(lines) as Line[], ["200", "400", "800"]))
+    for (let round = 1; round <= rounds; round++)
+      for (const kind of pick<Kind>(["desktop", "phone", "webkit"], ["desktop", "phone"]))
+        await measure(line, kind, round, pick(names, names)).catch((error: unknown) => {
+          console.log("FAILED", line, kind, round, "open", String(error).split("\n")[0]);
+        });
+}

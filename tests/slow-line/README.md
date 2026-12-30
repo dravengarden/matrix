@@ -38,3 +38,9 @@ one after the other, and look at the round trips first: they do not depend on it
 `SLOW_CONFIG='{"transcript_follow":true}'` adds settings to the service, and
 `EDGE_RTO_MAX_MS` limits how long the edge waits before it repeats a lost
 segment (Linux 6.15 or later).
+
+For the delivered-history regression run
+`SLOW_CONFIG='{"transcript_follow":true}' bash tests/slow-line/stand.sh /fresh/five /page /results queueRows`
+with the same tools as above. This standalone Chromium check exits nonzero on failure.
+It checks the page's actual queue-only history and the visible queue count on
+first open, reload and after sending one more prompt to the scripted Machine.

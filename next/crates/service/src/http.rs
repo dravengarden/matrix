@@ -442,19 +442,16 @@ fn versioned(
     answer
 }
 
-fn reply(
+pub(crate) fn reply(
     request: Request,
     headers: HeaderMap,
     outcome: Result<Response, Problem>,
 ) -> (StatusCode, Json<Response>) {
-    let outcome = outcome.map(|mut response| {
-        readable(&mut response, &headers);
-        crate::presentation::bounded(response)
-    });
-    match outcome {
-        Ok(response)
+    match outcome.map(crate::presentation::bounded) {
+        Ok(mut response)
             if response.matches_request(&request) && !matches!(response, Response::Problem(_)) =>
         {
+            readable(&mut response, &headers);
             (StatusCode::OK, Json(response))
         }
         Err(error)
@@ -508,6 +505,8 @@ fn reply(
     }
 }
 
+// Project only after bounding and validating the original rows. In queue_only
+// a delivered prompt without attachments intentionally loses its required text.
 pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
     let reads = |field| reads(headers, field);
     // The page shows answers from the conversation. Their copies here are most

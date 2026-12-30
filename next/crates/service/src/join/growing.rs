@@ -52,7 +52,7 @@ impl Growing {
         let owner = Principal::Person(subject.clone());
         let joined = self.joined.clone();
         let mut replies = std::mem::take(&mut self.replies);
-        let (mut response, replies) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (response, replies) = tokio::task::spawn_blocking(move || -> Result<_> {
             request.validate().map_err(|p| anyhow::anyhow!(p.rule))?;
             let service = joined.select_account(&request)?;
             let response = service.read_with_replies(&owner, &request, &mut replies)?;
@@ -60,8 +60,9 @@ impl Growing {
         })
         .await??;
         self.replies = replies;
+        let mut response = crate::presentation::bounded(response);
         crate::http::readable(&mut response, &self.headers);
-        let Response::RecordPage(mut page) = crate::presentation::bounded(response) else {
+        let Response::RecordPage(mut page) = response else {
             anyhow::bail!("no history")
         };
         let mut seen = serde_json::to_value(&page)?;
