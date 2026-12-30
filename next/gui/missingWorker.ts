@@ -1,3 +1,4 @@
+import { offer } from "./recovery.ts";
 import type { T_Summary } from "../crates/service/contract.generated.ts";
 import { acknowledged, type Service } from "./service.ts";
 
@@ -15,28 +16,22 @@ export function watchMissingWorker(
   changed: (session: string) => Promise<unknown>,
   tell: (text: string) => void,
 ): () => void {
-  let button: HTMLButtonElement | undefined;
+  let hide: (() => void) | undefined;
   let live = true;
   let shown: string | undefined;
   const timer = setInterval(() => {
     const session = current();
     const end = session && missingEnd(read(session));
-    const key = end && JSON.stringify([session,end]);
+    const key = JSON.stringify([session, end]);
     if (key === shown) return;
     shown = key;
-    button?.remove();
+    hide?.();
     if (!session || !end) return;
-    const valid = () => live && current() === session && missingEnd(read(session)) === end;
-    const control = document.createElement("button");
-    button = control;
-    control.type = "button";
-    control.textContent = "End anyway";
-    control.style.cssText = "position:fixed;bottom:15%;right:5%;z-index:1200;padding:10px";
-    control.onclick = async () => {
-      if (control.disabled || !valid() ||
-          !window.confirm("Has the operator verified that this worker has stopped? End anyway frees its place. Last output may be missing. Unknown prompts stay unknown. Do not resend them.") ||
-          !valid()) return;
-      control.disabled = true;
+    let busy = false;
+    const valid = () => live && shown === key && current() === session && missingEnd(read(session)) === end;
+    hide = offer("missing", { key, valid, async end() {
+      if (busy || !valid()) return;
+      busy = true;
       const operation = "end-" + crypto.randomUUID();
       try {
         const answer = await service.command({ tag:"end_anyway", session, operation, end_id:end });
@@ -46,10 +41,9 @@ export function watchMissingWorker(
       } catch {
         if (valid()) tell("Check the worker and capacity before continuing.");
       } finally {
-        control.disabled = false;
+        busy = false;
       }
-    };
-    document.body.append(control);
+    }});
   }, 400);
-  return () => { live = false; clearInterval(timer); button?.remove(); };
+  return () => { live = false; clearInterval(timer); hide?.(); };
 }

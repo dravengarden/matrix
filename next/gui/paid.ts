@@ -1,3 +1,4 @@
+import { offer } from "./recovery.ts";
 import type { T_Entry } from "../crates/service/contract.generated.ts";
 import { acknowledged, type Service } from "./service.ts";
 
@@ -35,11 +36,11 @@ export async function decide(service: Pick<Service, "command">, session: string,
 export class PaidReturns {
   readonly #rows = new Map<string, readonly T_Entry[]>();
   #timer: ReturnType<typeof setInterval> | undefined;
-  #panel?: HTMLElement;
+  #hide: (() => void) | undefined;
   #shown: T_Entry | undefined;
   #busy = false;
   readonly current: () => string | undefined;
-    readonly choose: (session: string, item: T_Entry, send: boolean, valid: () => boolean) => Promise<void>;
+  readonly choose: (session: string, item: T_Entry, send: boolean, valid: () => boolean) => Promise<void>;
   constructor(current: PaidReturns["current"], choose: PaidReturns["choose"]) {
     this.current = current;
     this.choose = choose;
@@ -48,48 +49,38 @@ export class PaidReturns {
   update(session: string, items: readonly T_Entry[]): void {
     if (items.length) {
       this.#rows.set(session, items);
-      this.#timer ??= setInterval(() => this.#draw(), 200);
+      this.#timer ??= setInterval(() => this.#sync(), 200);
     } else this.#rows.delete(session);
     if (!this.#rows.size) this.close();
-    else this.#draw();
+    else this.#sync();
   }
 
   close(): void {
     clearInterval(this.#timer);
     this.#timer = undefined;
     this.#rows.clear();
-    this.#panel?.remove();
+    this.#hide?.();
     this.#shown = undefined;
   }
 
-  #draw() {
+  #sync() {
     const session = this.current();
     const item = session && this.#rows.get(session)?.[0];
     if (this.#shown === item) return;
-    this.#panel?.remove();
+    this.#hide?.();
     this.#shown = undefined;
     if (!item || !session) return;
     this.#shown = item;
-    const panel = document.createElement("aside");
-    this.#panel = panel;
-    panel.setAttribute("role","status");
-    panel.style.cssText = "position:fixed;bottom:22%;left:5%;max-width:90%;z-index:1200;background:Canvas;color:CanvasText;padding:10px;border:1px solid;border-radius:8px";
-    const body = document.createElement("div");
-    body.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere;max-height:20vh;overflow:auto";
-    body.textContent = item.text;
-    panel.append("Not sent" + (item.content?.length ? " · Attachments " + item.content.length : ""), body);
-    for (const label of ["Send again","Take back"]) {
-      const button = document.createElement("button");
-      button.textContent = label;
-      const valid = () => this.current() === session && this.#rows.get(session)?.[0]?.prompt === item.prompt;
-      button.onclick = async () => {
+    const valid = () => this.current() === session && this.#rows.get(session)?.[0]?.prompt === item.prompt;
+    this.#hide = offer("paid", {
+      text: item.text,
+      files: item.content?.length ?? 0,
+      choose: async (send) => {
         if (this.#busy || !valid()) return;
         this.#busy = true;
-        try { await this.choose(session, item, label === "Send again", valid); }
+        try { await this.choose(session, item, send, valid); }
         finally { this.#busy = false; }
-      };
-      panel.append(button);
-    }
-    document.body.append(panel);
+      },
+    });
   }
 }

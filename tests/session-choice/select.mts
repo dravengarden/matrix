@@ -187,7 +187,9 @@ function summary(id: string): Json {
     ...(offers.has("unplaced") ? {} : { project: "demo" }),
     created_ms: at + (offers.has("replaced:" + id) ? 1000 : 0) + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
-    ...(id !== "n-second" ? {} : offers.has("workerCheck") ? {
+    ...(id !== "n-second" ? {} : offers.has("missingFixture") ? {
+      issue: { input_id: "worker:missing:confirm:end:n-second:3", state: "held", reason: "Exit unconfirmed" },
+    } : offers.has("workerCheck") ? {
       issue:{input_id:"worker:check:"+lostAttempt,state:"held",reason:"Prompt delivery unknown. Check for an open question."},
       worker:{state:"available",attempt_id:lostAttempt},
     } : recovering === "lost" ? {
@@ -329,6 +331,8 @@ function page(id: string): Json {
     text,
     state: id === failedStart?.id ? { tag: "kept", reason: "Machine full" } : { tag: "ended", reason: "done" },
   }));
+  if (id === "n-second" && offers.has("paidFixture"))
+    items.push({ prompt: "p-paid", text: "Keep this paid text", state: { tag: "kept", reason: "Paid prompt not sent." } });
   if (id==="n-second" && recovering==="lost" && offers.has("lostRow")) {
     items.push({prompt:"lost",text:"lose me",state:{tag:"unknown",attempt_id:lostAttempt,link:"offline"}});
     items.push({prompt:"later",text:"third",state:{tag:"waiting",reason:{tag:"queued"}}});
@@ -457,7 +461,17 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
   };
   if (trashed.has(id) && ["prompt", "save_draft"].includes(String(asked["tag"])))
     return [422, { tag: "error", field: "operation", rule: "not accepted: this session is in Trash, restore it first", value: "" }];
+  if (id === "n-second" && offers.has("paidFixture") && operation.startsWith("paid-")) {
+    if (asked["tag"] === "lookup")
+      return [422, { tag: "error", field: "operation", rule: "never accepted", value: "" }];
+    if (asked["tag"] === "prompt" || asked["tag"] === "save_draft") offers.delete("paidFixture");
+  }
   switch (asked["tag"]) {
+    case "end_anyway":
+      if (id !== "n-second" || !offers.delete("missingFixture"))
+        return [409, { tag: "error", field: "session", rule: "not missing", value: "" }];
+      changed();
+      return [200, { tag: "accepted", session: id, operation }];
     case "approve":
       if (!asks.approve(asked))
         return [409, { tag: "error", field: "request", rule: "not accepted: no open question", value: "" }];
@@ -2200,6 +2214,18 @@ async function rvCached(context: BrowserContext, url: string, phone: boolean): P
   await page.reload({ waitUntil: "commit" });
   await tail.waitFor({ timeout: 4000 });
   return page;
+}
+
+async function paidChoice(context: BrowserContext, url: string, send: boolean) {
+  const page = await openWorkSession(context, url, ["pi", "paidFixture", "drafts"]);
+  const panel = page.locator('aside[role="status"]').filter({ hasText: "Keep this paid text" });
+  await panel.waitFor();
+  assert.match(await panel.innerText(), /Not sent/);
+  await panel.getByRole("button", { name: send ? "Send again" : "Take back" }).click();
+  await panel.waitFor({ state: "detached" });
+  const writes = commands.filter(c => c["tag"] === "prompt" || c["tag"] === "save_draft");
+  assert.deepEqual(writes.map(c => [c["tag"], c["session"], c["text"]]),
+    [[send ? "prompt" : "save_draft", "n-second", "Keep this paid text"]]);
 }
 
 const cases: Readonly<
@@ -4859,6 +4885,24 @@ const cases: Readonly<
     await until("restored file draft", async () => (await originalText(page,phone)).includes("file draft"));
     assert.deepEqual(prompts(),[]);
   },
+  async recoverPaidSend(context, url) {
+    await paidChoice(context, url, true);
+  },
+  async recoverPaidDraft(context, url) {
+    await paidChoice(context, url, false);
+  },
+  async recoverMissing(context, url) {
+    const page = await openWorkSession(context, url, ["pi", "missingFixture"]);
+    const button = page.getByRole("button", { name: "End anyway", exact: true });
+    page.once("dialog", dialog => void dialog.dismiss());
+    await button.click();
+    const ends = () => commands.filter(c => c["tag"] === "end_anyway");
+    assert.equal(ends().length, 0);
+    page.once("dialog", dialog => void dialog.accept());
+    await button.click();
+    await button.waitFor({ state: "detached" });
+    assert.deepEqual(ends().map(c => [c["session"], c["end_id"]]), [["n-second", "end:n-second:3"]]);
+  },
   async lateApproval(context,url,phone) {
     const page=await opened(context,url,phone,["holdMarks"]);
     asks=new Questions(phone ? freeText : starts.slice(2,3));
@@ -4877,6 +4921,7 @@ const cases: Readonly<
     await restoreWhileOpen(page);
     const copy=page.getByRole("textbox",{name:"Recovered approval text"});
     await copy.waitFor({timeout:12000});
+    assert.equal(await copy.isEditable(), false);
     assert.equal(await copy.inputValue(),"a correction before the reload");
     assert.equal(asks.taken.length,0);
     await page.getByRole("button",{name:"Dismiss recovered text"}).click();
