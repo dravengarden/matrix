@@ -98,7 +98,17 @@ def browser(plan, root, logs, jobs, shards):
         ["node", SCRIPT, "--inventory"], env=dict(env, BUNDLE_TEST="1")))
     if Counter(inventory) != Counter(CASES):
         raise RuntimeError(f"case inventory drift: {set(inventory) ^ CASES}")
-    assemble(root, "updateInstalled" in plan.cases)
+    full = "updateInstalled" in plan.cases
+    package = logs / "packages" / "page"
+    if not full and package.is_dir():
+        # Run the narrow page check on the exact Nix output built above.
+        (root / "current").symlink_to(package.resolve(strict=True))
+    else:
+        assemble(root, full)
+    run_groups(plan, root, logs, jobs, shards, env)
+
+
+def run_groups(plan, root, logs, jobs, shards, env):
 
     # Stagger browser creation so long waits overlap without a burst of TLS
     # key generation, profile startup and composer presses on the same tick.
