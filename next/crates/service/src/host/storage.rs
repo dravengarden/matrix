@@ -1,0 +1,1412 @@
+//! A service scope has one native placement. No implicit account or handover.
+#[path = "account.rs"]
+mod admin;
+mod agents;
+mod dashboard;
+mod layout;
+#[path = "login.rs"]
+pub(crate) mod login;
+#[path = "protected.rs"]
+mod protected;
+use super::{Config, machine::Machines, now};
+use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
+use account_authority::{self as ac, Clock};
+use anyhow::{Result, ensure};
+use ledger::Journal;
+use machine_link::{Action, Admission, Error, Gate, Request, Session};
+use machine_wire::StartSession;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::sync::watch;
+
+#[derive(serde::Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Account {
+    policy: ac::Policy,
+    plugin: ac::Extra,
+    place: ac::Place,
+    provider_directory: std::path::PathBuf,
+    service_signer: Option<std::path::PathBuf>,
+    provider_policy: std::path::PathBuf,
+    auth_contract_fingerprint: String,
+    #[serde(skip)]
+    native: Option<Arc<login::Login>>,
+    admitted: bool,
+    /// The one handover this operator approval is for.
+    claude_handover: Option<u64>,
+    provider: String,
+    provider_account_id: machine_wire::ProviderAccountId,
+    provider_version: String,
+    provider_generation_digest: String,
+    generation: String,
+    cwd: String,
+}
+// Preserve the stop obligation across restarts, including workers whose
+// first authenticated snapshot arrives after the refusal.
+const END_WORKERS: &str = "end_account_workers";
+impl Account {
+    pub(super) fn uses_relay(&self, target: &crate::execution::Target) -> bool {
+        target.routes(&self.place.machine, &self.provider)
+    }
+    pub(super) fn uuid(&self) -> &str {
+        self.provider_account_id.as_str()
+    }
+    fn effective(&self) -> Result<ac::Policy> {
+        // Check the host setting before a plugin can mask an unsafe default.
+        ensure!(
+            !provider_signals::claude::matches(&self.provider) || self.policy.unlisted_signal_holds,
+            "Claude requires unlisted_signal_holds"
+        );
+        let policy = join::account_policy(
+            self.policy.clone(),
+            &self.plugin,
+            Some(join::PrivatePlacement {
+                places: self.policy.places.clone(),
+                own_login_allowed: self.policy.own_login_allowed,
+            }),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let rule = ac::SignalRule {
+            reason: END_WORKERS.into(),
+            lift: ac::Lift::Person,
+            least_ms: 0,
+            untold_ms: 0,
+            by_group: false,
+        };
+        let policy = policy.with(&ac::Extra {
+            signals: [
+                ("suspended".into(), rule.clone()),
+                ("policy_violation".into(), rule),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        ensure!(policy.unlisted_signal_holds, "unlisted signals must hold");
+        policy.check().map_err(anyhow::Error::msg)?;
+        if matches!(
+            self.provider.as_str(),
+            "matrix-pi-openai" | "matrix-pi-anthropic"
+        ) {
+            ensure!(
+                policy.limits.turns_at_once <= 1
+                    && policy.limits.sessions_at_once <= 1
+                    && policy.limits.starts_per_hour <= 6
+                    && policy.alone.restarts == 0
+                    && policy.alone.account.full == 0
+                    && policy.aside.per_hour == 0
+                    && policy
+                        .signals
+                        .values()
+                        .flatten()
+                        .all(|rule| rule.lift == ac::Lift::Person),
+                "paid account limits required"
+            );
+        }
+        Ok(policy)
+    }
+    pub fn validate(&self, cfg: &Config) -> Result<()> {
+        if machine_link::vendor(&self.provider) == Some(machine_link::Vendor::Anthropic) {
+            ensure!(
+                super::config::anthropic_machine(&cfg.floors)? == Some(self.place.machine.as_str()),
+                "Anthropic Machine mismatch"
+            );
+            ensure!(
+                !self.admitted || self.claude_handover.is_some_and(|n| n > 0),
+                "missing approved handover"
+            );
+            protected::policy(&self.policy)?;
+            ensure!(
+                cfg.execution.as_ref().is_some_and(|t| self.uses_relay(t)),
+                "Execution route required"
+            );
+        }
+        ensure!(
+            cfg.execution
+                .as_ref()
+                .is_none_or(|t| t.code != self.place.machine)
+                && cfg.machines.contains_key(&self.place.machine)
+                && self.effective()?.places.contains(&self.place)
+                && !self.provider_account_id.is_default()
+                && (matches!(
+                    self.provider.as_str(),
+                    "matrix-pi-openai"
+                        | "codex-deepseek"
+                        | "deepseek-harness"
+                        | "grok"
+                        | "codex"
+                        | "antigravity"
+                ) || protected::admits(&self.provider))
+                && self.provider_directory.is_absolute()
+                && self.provider_policy.is_absolute()
+                && !self.auth_contract_fingerprint.trim().is_empty()
+                && !self.provider.trim().is_empty()
+                && !self.provider_version.trim().is_empty()
+                && !self.provider_generation_digest.trim().is_empty()
+                && !self.generation.trim().is_empty()
+                && std::path::Path::new(&self.cwd).is_absolute(),
+            "invalid account placement"
+        );
+        Ok(())
+    }
+    /// Only Antigravity has more than one usage group.
+    fn groups(&self, db: &Journal, session: &str) -> Option<std::collections::BTreeSet<String>> {
+        if self.provider != "antigravity" {
+            return None;
+        }
+        join::models::session_group(db, session).map(|group| [group.into()].into())
+    }
+    fn pi_ready(&self) -> bool {
+        self.admitted
+            && self
+                .native
+                .as_ref()
+                .is_some_and(|login| login.installed() && login.current().is_some())
+    }
+    fn generation(&self) -> Option<u64> {
+        self.native.as_ref()?.current()
+    }
+    fn binding(&self, scope: &str, r: &Request) -> Session {
+        Session {
+            account: scope.into(),
+            epoch: r.attempt.epoch,
+            worker: None,
+            launch: StartSession {
+                session_id: r.attempt.session.clone(),
+                provider: self.provider.clone(),
+                provider_account_id: self.provider_account_id.clone(),
+                provider_version: self.provider_version.clone(),
+                provider_generation_digest: self.provider_generation_digest.clone(),
+                generation: self.generation.clone(),
+                provider_auth_generation: self.generation(),
+                // Gateway workers report an explicit off policy even when
+                // omitted. Pin it at launch so snapshot equality stays exact.
+                cache_protection: matches!(
+                    self.provider.as_str(),
+                    "codex-deepseek" | "deepseek-harness"
+                )
+                .then_some(false),
+                cwd: self.cwd.clone(),
+                ..Default::default()
+            },
+        }
+    }
+}
+#[derive(Clone)]
+pub(super) struct Time {
+    boot: Option<String>,
+    up: u64,
+    start: Instant,
+}
+impl Time {
+    fn new() -> Self {
+        let up = std::fs::read_to_string("/proc/uptime")
+            .ok()
+            .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok());
+        let boot = up
+            .and_then(|_| std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok())
+            .map(|s| s.trim().to_owned());
+        Self {
+            boot,
+            up: (up.unwrap_or_default() * 1000.) as u64,
+            start: Instant::now(),
+        }
+    }
+}
+impl Clock for Time {
+    fn now(&self) -> ac::Now {
+        ac::Now {
+            boot: self.boot.clone(),
+            up_ms: self.up + self.start.elapsed().as_millis() as u64,
+            day_ms: now(),
+        }
+    }
+}
+#[derive(Clone)]
+pub(super) struct Guard {
+    stop: watch::Receiver<bool>,
+}
+impl Gate for Guard {
+    fn valid(&self) -> bool {
+        !*self.stop.borrow()
+    }
+}
+type Authority = ac::Authority<Journal, Time>;
+#[path = "placed.rs"]
+mod placed;
+pub(super) type Adapter = placed::Placed;
+#[derive(Clone)]
+pub(super) struct Route {
+    pub(super) machine: String,
+    scope: String,
+    service: Joined,
+    guard: Guard,
+    time: Time,
+    account: Option<Arc<Account>>,
+    authority: Arc<Authority>,
+}
+impl Route {
+    fn groups(&self, a: &Account, session: &str) -> Option<std::collections::BTreeSet<String>> {
+        a.groups(self.service.journal(), session)
+    }
+    pub(super) fn login(&self) -> Option<&login::Login> {
+        self.account.as_ref()?.native.as_deref()
+    }
+    pub fn journal(&self) -> MachineJournal<Route> {
+        MachineJournal::new(self.service.clone(), self.clone(), self.authority.clone())
+    }
+    pub(super) fn workspaces(&self, roots: &[machine_wire::MachineWorkspace]) {
+        if let Some(a) = &self.account {
+            self.service.advertise(&a.cwd, roots);
+        }
+    }
+    pub(super) fn clear_line(&self) {
+        self.service.disconnected();
+    }
+    pub fn wake(&self) {
+        self.service.wake_dispatch();
+    }
+}
+impl MachineRoute for Route {
+    type Time = Time;
+    type Guard = Guard;
+    fn machine(&self) -> &str {
+        &self.machine
+    }
+    fn policy(&self) -> Option<(ac::Policy, ac::Now)> {
+        Some((self.account.as_ref()?.policy.clone(), self.time.now()))
+    }
+    fn guard(&self, r: &Request) -> Result<Guard, Error> {
+        let a = self.account.as_ref().ok_or(Error::Account)?;
+        if matches!(r.action, Action::StopSession)
+            || !self.guard.valid()
+            || self.service.provider_id(&r.attempt.session).as_ref().ok() != Some(&a.provider)
+        {
+            return Err(Error::Busy);
+        }
+        // The link serializes controls with signal handling. Starts and prompts
+        // also pass the authority's last check at the writer.
+        if !matches!(r.action, Action::Cancel | Action::Hibernate)
+            && (!a.admitted || {
+                let state = self
+                    .authority
+                    .state(&self.scope)
+                    .map_err(|_| Error::Account)?;
+                state
+                    .hold_for(self.groups(a, &r.attempt.session).as_ref())
+                    .is_some()
+                    || !protected::moved(a, &state)
+            })
+            && !self.service.is_denial(r).unwrap_or(false)
+        {
+            return Err(Error::Busy);
+        }
+        Ok(self.guard.clone())
+    }
+    fn admission(&self, r: &Request) -> Result<Admission, Error> {
+        let a = self.account.as_ref().ok_or(Error::Account)?;
+        let ticket = self
+            .service
+            .reservation_for(r)
+            .map_err(|_| Error::Storage)?
+            .filter(|t| t.request() == r)
+            .ok_or(Error::Unclaimed)?;
+        if matches!(
+            a.provider.as_str(),
+            "matrix-pi-openai" | "matrix-pi-anthropic"
+        ) && (!matches!(ticket.by(), ac::By::Person) || !a.pi_ready())
+        {
+            return Err(Error::Account);
+        }
+        if protected::covers(&a.provider) && ticket.by() != ac::By::Person {
+            return Err(Error::Busy);
+        }
+        Ok(Admission {
+            account: self.scope.clone(),
+            provider: a.provider.clone(),
+            provider_account_id: a.provider_account_id.clone(),
+            place: a.place.clone(),
+            login: a.generation().ok_or(Error::Account)?,
+            by: ticket.by(),
+            groups: self.groups(a, &r.attempt.session),
+            write_ms: a.policy.write_ms,
+        })
+    }
+    fn stop_workers(&self, account: &str) {
+        if account != self.scope {
+            return;
+        }
+        // This runs under the link lock. The dispatcher owns the actual writes.
+        // The authority stores the hold. A second latch would survive its release.
+        self.wake();
+    }
+}
+
+fn choices(
+    pins: &super::extension::Catalog,
+    cfg: &Config,
+    db: Journal,
+    routes: &std::collections::BTreeMap<String, Route>,
+    translation: bool,
+) -> axum::Router {
+    use axum::{Extension, Json, http::StatusCode, routing::get};
+    use serde_json::json;
+    let projects: Vec<_> = cfg
+        .projects
+        .iter()
+        .map(|p| (&p.name, &p.machine))
+        .chain(cfg.execution.iter().map(|t| (&t.workspace, &t.worker)))
+        .map(|(name, machine)| json!({"name":name,"machine":machine}))
+        .collect();
+    let mut portable = Vec::new();
+    let accounts: Vec<_> = routes
+        .values()
+        .filter_map(|r| {
+            let a = r.account.as_ref()?;
+            let mut row = json!({"scope":r.scope,"provider":a.provider,"machine":r.machine});
+            if cfg.offers().session_login {
+                row["version"] = json!(a.provider_version);
+                row["digest"] = json!(a.provider_generation_digest);
+            }
+            if cfg.access_modes
+                && let Some(modes) = crate::join::modes::offer(&a.provider)
+            {
+                row["access_modes"] = modes;
+            }
+            if let Some(login) = a.native.as_ref().filter(|l| l.portable()) {
+                portable.push((
+                    r.scope.clone(),
+                    login.clone(),
+                    a.provider != "matrix-pi-openai" || a.admitted,
+                    (a.provider == "matrix-pi-openai").then(|| r.service.clone()),
+                ));
+            }
+            Some(row)
+        })
+        .collect();
+    let mut list = json!({"projects":projects,"accounts":accounts});
+    if !cfg.display_names.is_empty() {
+        list["display_names"] = json!(cfg.display_names);
+    }
+    if let Some(bounds) = &cfg.link {
+        list["link_v2"] = json!(super::link::table(bounds));
+    }
+    if let Some(reason) = pins.reason {
+        list["extension_management_reason"] = json!(reason);
+    } else if pins.available() && !db.needs_review() {
+        list["settings_extension_management"] = json!(true);
+    }
+    if cfg.settings_sign_out_all {
+        list["settings_sign_out_all"] = json!(true);
+    }
+    if cfg.settings_upgrades {
+        list["settings_upgrades"] = json!(true);
+    }
+    if cfg.settings_maintenance {
+        list["settings_maintenance"] = json!(true);
+    }
+    if cfg.settings_observability {
+        list["settings_observability"] = json!(true);
+    }
+    if cfg.settings_evals {
+        list["settings_evals"] = json!(true);
+    }
+    if cfg.settings_security {
+        list["settings_security"] = json!(true);
+    }
+    if cfg.settings_experiments {
+        list["settings_experiments"] = json!(true);
+    }
+    let routing = cfg.review_routing;
+    let agent_profiles = cfg.agent_profiles && !db.needs_review();
+    let agent_settings = agents::settings(cfg, routes);
+    if cfg.tools_enabled() {
+        list["session_tools"] = json!(true);
+        if cfg.session_tiers {
+            list["session_tiers"] = json!(true);
+        }
+        if cfg.session_memory {
+            list["session_memory"] = json!(true);
+        }
+    }
+    if translation {
+        list["settings_translation"] = json!(true);
+    }
+    if super::skills::enabled(cfg) {
+        list["settings_integration"] = json!(true);
+    }
+    if cfg.settings_about {
+        if cfg.settings_layout {
+            list["settings_layout"] = json!(true);
+        }
+        list["settings_about"] = json!(true);
+    }
+    if cfg.settings_capacity {
+        list["settings_capacity"] = json!(true);
+    }
+    if cfg.settings_machines {
+        list["settings_machines"] = json!(true);
+    }
+    if cfg.offers().session_login {
+        list["session_login"] = json!(true);
+    }
+    if cfg.settings_providers {
+        list["settings_providers"] = json!(true);
+    }
+    if cfg.settings_usage {
+        list["settings_usage"] = json!(true);
+        if cfg.settings_quota {
+            list["settings_quota"] = json!(true);
+            list["settings_limits"] = json!(true);
+        }
+    }
+    if cfg.message_document {
+        list["message_document"] = json!(true);
+    }
+    if cfg.conversation_pages {
+        list["conversation_pages"] = json!(true);
+    }
+    if cfg.conversation_branches {
+        list["conversation_branches"] = json!(true);
+    }
+    if cfg.work_tabs {
+        list["work_tabs"] = json!(true);
+    }
+    if cfg.documents && cfg.message_pins {
+        list["documents"] = json!(true);
+    }
+    if cfg.call_stop
+        && cfg.call_view
+        && cfg
+            .agent_calls
+            .is_some_and(|p| p.mode != super::calls::Mode::List)
+    {
+        list["call_stop"] = json!(true);
+    }
+    if cfg.call_clear && cfg.call_view {
+        list["call_clear"] = json!(true);
+    }
+    if cfg.message_pins {
+        list["message_pins"] = json!(true);
+    }
+    if cfg.side_questions {
+        list["side_questions"] = json!(true);
+    }
+    if cfg.worker_subagents {
+        list["worker_subagents"] = json!(true);
+    }
+    if cfg.activity {
+        list["activity"] = json!(true);
+    }
+    if super::reviews::enabled(cfg) {
+        list["reviews"] = json!(true);
+    }
+    if cfg.uploads {
+        list["uploads"] = json!(true);
+    }
+    if cfg.session_options {
+        list["session_options"] = json!(true);
+    }
+    if cfg.session_info {
+        list["info"] = json!(true);
+    }
+    if cfg.session_reload {
+        list["session_reload"] = json!(true);
+        if cfg.session_provider_update {
+            list["session_provider_update"] = json!(true);
+            if cfg.automatic_updates {
+                list["automatic_updates"] = json!(true);
+            }
+        }
+    }
+    if cfg.steer && cfg.delivery_steer {
+        list["delivery_steer"] = json!(true);
+    }
+    if cfg.steer && cfg.delivery_steer && cfg.checkpoint {
+        list["checkpoint"] = json!(true);
+    }
+    if cfg.fork && cfg.fork_target && cfg.create_context && cfg.session_options {
+        list["fork_target"] = json!(true);
+    }
+    if cfg.fork
+        && cfg.fork_target
+        && cfg.create_context
+        && cfg.session_options
+        && cfg.session_replace
+    {
+        list["session_replace"] = json!(true);
+    }
+    if cfg.hibernate {
+        list["hibernate"] = json!(true);
+    }
+    if cfg.mute {
+        list["mute"] = json!(true);
+    }
+    if cfg.folders {
+        list["folders"] = json!(true);
+        if cfg.sidebar_detach {
+            list["sidebar_detach"] = json!(true);
+        }
+        if cfg.folder_trash && cfg.trash {
+            list["folder_trash"] = json!(true);
+        }
+        if cfg.folder_defaults {
+            list["folder_defaults"] = json!(true);
+        }
+    }
+    if !cfg.selection_review.is_empty() {
+        list["selection_review"] = json!(cfg.selection_review);
+    }
+    if cfg.fork && cfg.review_explain {
+        list["review_explain"] = json!(true);
+    }
+    if cfg.fork {
+        list["fork"] = json!(true);
+    }
+    if cfg.rename {
+        list["rename"] = json!(true);
+    }
+    if cfg.answer_history {
+        list["answer_history"] = json!(true);
+    }
+    if cfg.transcript_search {
+        list["transcript_search"] = json!(true);
+    }
+    if cfg.transcript_follow {
+        list["transcript_follow"] = json!(true);
+    }
+    if cfg.trash {
+        list["trash"] = json!(true);
+        if cfg.trash_children {
+            list["trash_children"] = json!(true);
+        }
+        if cfg.delete_permanently {
+            list["delete_permanently"] = json!(true);
+        }
+        if cfg.empty_trash {
+            list["empty_trash"] = json!(true);
+        }
+    }
+    if cfg.undo {
+        list["undo"] = json!(true);
+    }
+    if cfg.queue_lease {
+        list["queue_lease"] = json!(true);
+    }
+    if cfg.steer && cfg.delivery_steer && cfg.steer_source {
+        list["steer_source"] = json!(true);
+    }
+    if cfg.queue_control {
+        list["queue_control"] = json!(true);
+    }
+    // A text may carry what its author knew of the holds. An open page of this
+    // release can meet the release before it, which refuses those fields.
+    list["prompt_holds"] = json!(true);
+    if cfg.create_context {
+        list["create_context"] = json!(true);
+    }
+    if cfg.send_first {
+        list["send_first"] = json!(true);
+    }
+    if !cfg.project_checks.is_empty() {
+        list["project_checks"] = json!(true);
+    }
+    if cfg.draft_library {
+        list["draft_library"] = json!(true);
+    }
+    if cfg.delivery_policy {
+        list["delivery_policy"] = json!(true);
+    }
+    if cfg.settings_automations && cfg.access_modes {
+        list["settings_automations"] = json!(true);
+    }
+    if cfg.drafts {
+        list["drafts"] = json!(true);
+        if cfg.draft_order {
+            list["draft_order"] = json!(true);
+        }
+        if cfg.schedule_draft {
+            list["schedule_draft"] = json!(true);
+        }
+        if cfg.move_draft {
+            list["move_draft"] = json!(true);
+        }
+    }
+    if cfg.context {
+        list["context"] = json!(true);
+    }
+    if cfg.compact && cfg.slash_commands {
+        list["compact"] = json!(true);
+        if cfg.settings_usage && cfg.settings_quota {
+            // An older page reads the first field only, which names Codex.
+            for (field, provider) in [
+                ("context_display", "codex"),
+                ("context_display_antigravity", "antigravity"),
+            ] {
+                if let Some(display) = routes
+                    .values()
+                    .filter_map(Route::login)
+                    .find_map(|login| login.context_display(provider))
+                {
+                    list[field] = display;
+                }
+            }
+        }
+    }
+    let options = cfg.session_options;
+    axum::Router::new().route(
+        "/v1/projects",
+        get(
+            move |Extension(caller): Extension<crate::http::Caller>| async move {
+                let mut list = list;
+                if !matches!(caller, crate::http::Caller::Person { .. }) {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                for (scope, login, admitted, pi) in portable {
+                    if let Some(row) = list["accounts"]
+                        .as_array_mut()
+                        .and_then(|rows| rows.iter_mut().find(|row| row["scope"] == scope))
+                    {
+                        row["ready"] = json!(admitted && login.ready());
+                        if options
+                            && row["ready"] == true
+                            && let Some(service) = pi.as_ref()
+                        {
+                            row["models"] = service
+                                .paid_models("matrix-pi-openai")
+                                .ok()
+                                .flatten()
+                                .unwrap_or_default();
+                        } else if options
+                            && row["ready"] == true
+                            && pi.is_none()
+                            && let Some(generation) = login.current()
+                            && let Some(provider) = row["provider"].as_str()
+                            && let Ok(Some(models)) = crate::join::models::account_offer(
+                                &db, &scope, provider, generation,
+                            )
+                        {
+                            row["models"] = models;
+                        }
+                    }
+                }
+                if let Some(accounts) = list["accounts"].as_array_mut()
+                    && options
+                {
+                    let mut models = None;
+                    for row in accounts {
+                        if row["provider"] == "antigravity" {
+                            if models.is_none() {
+                                models = crate::join::models::offer(&db).ok();
+                            }
+                            row["models"] = models.clone().unwrap_or_default();
+                        }
+                    }
+                }
+                if let Some(settings) = agent_settings
+                    && let crate::http::Caller::Person { subject } = caller
+                {
+                    if agent_profiles {
+                        list["agent_profiles"] = json!(
+                            db.read_with(|tx| crate::join::profiles::list(tx, &subject))
+                                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                        );
+                    }
+                    if routing {
+                        list["automatic_review"] = db
+                            .read_with(|tx| {
+                                let (_, config) = crate::join::skills::read(tx, &subject)?;
+                                let providers: Vec<_> = list["accounts"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|a| a["provider"].as_str())
+                                    .filter(|p| matches!(*p, "codex" | "antigravity"))
+                                    .map(str::to_owned)
+                                    .collect();
+                                Ok(crate::join::route_review::catalog(
+                                    &config.review,
+                                    &providers,
+                                ))
+                            })
+                            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                    }
+                    list["settings_agents"] = json!(true);
+                    list["agent_catalog"] = settings
+                        .catalog(&db, &subject)
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                }
+                Ok(Json(list))
+            },
+        ),
+    )
+}
+
+pub(super) fn connect(
+    push: Option<session_push::Push>,
+    cfg: &Config,
+    db: Journal,
+    catalog: Arc<pack_host::Catalog>,
+    stop: watch::Receiver<bool>,
+    pins: &super::extension::Catalog,
+) -> Result<(Joined, Arc<Machines>, axum::Router)> {
+    let time = Time::new();
+    let mut configured = cfg.accounts.clone();
+    if let Some(a) = &cfg.account {
+        configured.insert(cfg.scope.clone(), a.clone());
+    }
+    if !db.needs_review() {
+        let matched = pin_routes(&db, cfg, &configured)?;
+        for (scope, a) in &mut configured {
+            if !matched.contains(scope) {
+                eprintln!("Account placement changed, admission closed");
+                continue;
+            }
+            match prepare(a, scope, cfg, &catalog, &db) {
+                Ok(native) => a.native = Some(Arc::new(native)),
+                Err(_) => eprintln!("Account placement unavailable"),
+            }
+        }
+    }
+    let store = login::Login::store(
+        db.clone(),
+        configured.values().filter_map(|a| a.native.as_deref()),
+    );
+    let authority = Arc::new(Authority::new(store, time.clone()));
+    let mut routes = std::collections::BTreeMap::new();
+    let notices = join::order::Notices::new();
+    let mut members = std::collections::BTreeMap::new();
+    // Worker and code connections must share one router, including on a
+    // Machine with no local account routes.
+    let mut execution = None;
+    for (scope, a) in configured {
+        let provider = a.provider.clone();
+        let machine = a.place.machine.clone();
+        let account = if a.native.is_some()
+            && authority
+                .open(&scope, a.policy.clone(), &[], db.older(&scope)?)
+                .is_ok()
+            && authority.admission(&scope, Some(a.admitted)).is_ok()
+        {
+            Some(a)
+        } else {
+            None
+        };
+        let catalog = catalog.clone();
+        let account = account.map(Arc::new);
+        let guard = Guard { stop: stop.clone() };
+        let gate = guard.clone();
+        let gate_db = db.clone();
+        let auth = authority.clone();
+        let key = scope.clone();
+        let configured = account.clone();
+        let logins = account.clone();
+        let notices_account = account.clone();
+        let notices_auth = authority.clone();
+        let notices_key = scope.clone();
+        let notices_time = time.clone();
+        let preview = move |session: &str| {
+            let a = notices_account.clone()?;
+            let state = notices_auth.state(&notices_key).ok()?;
+            let turn = ac::Attempt {
+                id: "preview".into(),
+                number: 0,
+                worker: None,
+                session: session.into(),
+                place: a.place.clone(),
+                login: 0,
+                groups: None,
+                by: ac::By::Unasked,
+                kind: ac::Kind::Turn,
+            };
+            Some((a, state, notices_time.now(), turn))
+        };
+        let places = preview.clone();
+        let clock = time.clone();
+        let service = Joined::new(db.clone(), catalog, scope.clone())
+            .with_profiles(cfg.agent_profiles)
+            .with_steer(cfg.steer)
+            .with_push(push.clone())
+            .with_projects(&cfg.projects, &machine)
+            .with_idle_plugins(cfg.provider_kinds().map(|(digest, _)| digest))
+            .with_idle_delay(cfg.idle_hibernate_ms)
+            .with_options(cfg.session_options)
+            .with_modes(cfg.access_modes)
+            .with_offers(cfg.offers())
+            .with_login_generation(move || logins.as_ref()?.generation())
+            .with_provider_kinds(cfg.provider_kinds())
+            .with_clock(now)
+            .hosted(&cfg.scope)
+            .with_notice_gate(move |session| {
+                preview(session)
+                    .is_some_and(|(a, state, now, turn)| state.notice_fits(&a.policy, &now, &turn))
+            })
+            .with_notice_places(move |session| {
+                let (a, state, now, turn) = places(session).ok_or(ac::Reason::NotOpen)?;
+                state.notice_waits_for(&a.policy, &now, &turn)
+            })
+            .with_admission(move |session| {
+                let Some(a) = &configured else {
+                    return StartGate::Held;
+                };
+                let Ok(state) = auth.state(&key) else {
+                    return StartGate::Held;
+                };
+                if !gate.valid()
+                    || !a.admitted
+                    || (a.provider == "matrix-pi-openai" && !a.pi_ready())
+                    || state.admitted != Some(true)
+                    || state.owner != ac::Owner::New
+                    || !protected::moved(a, &state)
+                {
+                    return StartGate::Held;
+                }
+                if !state
+                    .logins
+                    .get(&a.place.machine)
+                    .is_some_and(|l| l.usable && Some(l.generation) == a.generation())
+                {
+                    return StartGate::LoginPending;
+                }
+                if state
+                    .hold_for(a.groups(&gate_db, session).as_ref())
+                    .is_some()
+                {
+                    return StartGate::AccountHold;
+                }
+                if state.brake_unseen {
+                    return StartGate::Brake;
+                }
+                // The persisted flag only clears on the next authority operation.
+                // Apply the same monotonic window as admission before that operation.
+                if state.looping {
+                    let Some(opened) = state.opened else {
+                        return StartGate::Brake;
+                    };
+                    let at = clock.now();
+                    let left = a
+                        .policy
+                        .brake_window_ms
+                        .saturating_sub(at.up_ms.saturating_sub(opened.up_ms));
+                    if left > 0 {
+                        return StartGate::CrashUntil(at.day_ms.saturating_add(left));
+                    }
+                }
+                StartGate::Open
+            });
+
+        let mut service = if cfg.agent_calls.is_some() {
+            service.with_person_prompts()
+        } else {
+            service
+        };
+        if cfg.uploads {
+            service = service.with_uploads();
+        }
+        if cfg.link.is_some() {
+            service = service.with_link(&cfg.signin.owner)?;
+        }
+        if cfg.session_provider_update && cfg.session_reload {
+            if cfg.automatic_updates {
+                service.auto_machine = Some(machine.clone());
+            }
+            service.installed_update = account
+                .as_ref()
+                .filter(|a| matches!(a.provider.as_str(), "codex" | "antigravity"))
+                .map(|a| {
+                    (
+                        a.provider_version.clone(),
+                        a.provider_generation_digest.clone(),
+                    )
+                });
+        }
+        if cfg.session_memory {
+            service.memory = Some(Arc::default());
+        }
+        if cfg.settings_automations && cfg.access_modes && provider == "codex" {
+            service.automation_account = account
+                .as_ref()
+                .filter(|a| {
+                    a.native
+                        .as_ref()
+                        .is_some_and(|login| login.automation_subscription())
+                })
+                .map(|a| (cfg.signin.owner.clone(), a.uuid().to_owned()));
+        }
+        service.notices = notices.clone();
+        if let Some(target) = &cfg.execution
+            && !db.needs_review()
+        {
+            service = service.attach_execution(target, &machine, &provider, &mut execution)?;
+        }
+        members.insert(scope.clone(), (provider, service.clone()));
+        routes.insert(
+            scope.clone(),
+            Route {
+                machine,
+                service,
+                scope,
+                account,
+                time: time.clone(),
+                guard,
+                authority: authority.clone(),
+            },
+        );
+    }
+    let mut service = Joined::new(db.clone(), catalog, cfg.scope.clone())
+        .with_provider_kinds(cfg.provider_kinds())
+        .with_clock(now)
+        .with_options(cfg.session_options)
+        .with_modes(cfg.access_modes)
+        .with_offers(cfg.offers())
+        .directory(members);
+    if !db.needs_review()
+        && !db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='service_workspace_upgrade')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })?
+    {
+        for route in routes.values().filter(|r| r.account.is_some()) {
+            route.journal().upgrade_workspace()?;
+        }
+        db.write_with(|tx| Ok(tx.execute_batch(UPGRADE_SCHEMA)?))?;
+    }
+    if !db.needs_review() {
+        join::forget_load_readings(&db)?;
+    }
+    if cfg.uploads {
+        service = service.with_uploads();
+    }
+    if cfg.link.is_some() {
+        service = service.with_link(&cfg.signin.owner)?;
+    }
+    service.notices = notices;
+    ensure!(
+        !cfg.review_routing
+            || (cfg.settings_agents
+                && cfg.settings_integration
+                && cfg.session_options
+                && cfg
+                    .agent_calls
+                    .is_some_and(|p| p.mode == super::calls::Mode::Reviews)),
+        "review routing requires settings, session options and review calls"
+    );
+    service.review_routing = cfg.review_routing;
+    service.agent_profiles = cfg.agent_profiles;
+    service.settings_agents = cfg.settings_agents;
+    service.session_tiers = cfg.session_tiers;
+    service.settings_integration = super::skills::enabled(cfg);
+    let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
+        original: cfg.scope.clone(),
+        execution: execution.clone().filter(|network| network.participates(id)),
+        machine: id.into(),
+        db: db.clone(),
+        auth: authority.clone(),
+        routes: routes
+            .iter()
+            .filter(|(_, r)| r.account.is_some() && r.machine == id)
+            .map(|(k, r)| (k.clone(), r.clone()))
+            .collect(),
+    })?;
+    if let Some(policy) = cfg.agent_calls {
+        super::calls::install(cfg, policy, &machines, &service)?;
+    }
+    let translation = super::translation::routes(cfg, db.clone(), stop.clone())?;
+    let mut controls = choices(pins, cfg, db.clone(), &routes, translation.is_some());
+    controls = controls.merge(dashboard::fleet::routes(cfg, &routes, machines.clone()));
+    controls = controls.merge(agents::profiles(cfg, &routes, db.clone())?);
+    controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
+    controls = controls.merge(super::skills::routes(cfg, db.clone()));
+    if let Some(translation) = translation {
+        controls = controls.merge(translation);
+    }
+    controls = controls.merge(dashboard::routes(
+        cfg,
+        &routes,
+        db.clone(),
+        machines.clone(),
+    ));
+    let mut tasks = Vec::new();
+    for (scope, route) in routes {
+        if !cfg.projects.is_empty() || scope != cfg.scope || !cfg.accounts.is_empty() {
+            controls = controls.nest(
+                &format!("/accounts/{scope}"),
+                crate::http::router(service.selected(&scope)),
+            );
+        }
+        // Keep the configured Machine’s evidence visible even when admission is closed.
+        ensure!(
+            route
+                .service
+                .floor
+                .set(machines.link(&route.machine).floor_reader())
+                .is_ok(),
+            "duplicate floor reader"
+        );
+        controls = controls.merge(admin::routes(cfg, machines.clone(), route.clone())?);
+        let Route {
+            account,
+            service,
+            guard,
+            ..
+        } = route;
+        let stop = stop.clone();
+        if let Some(a) = account {
+            let peers = machines.clone();
+            let joined = service.clone();
+            tasks.push(tokio::spawn(async move {
+                let link = peers.link(&a.place.machine);
+                let bind = |request: &Request| {
+                    if request.action == Action::StopSession
+                        || !guard.valid()
+                        || joined.provider_id(&request.attempt.session).as_ref().ok()
+                            != Some(&a.provider)
+                    {
+                        return false;
+                    }
+                    request.action != Action::Start
+                        || (a.generation().is_some()
+                            && peers.prepared(&a.place.machine,&joined,&request.attempt.session,(&a.provider=="antigravity").then_some(&a.provider_account_id))
+                            && joined.memory_switches(&request.attempt.session).is_ok_and(|extensions|{let mut binding=a.binding(&scope,request);binding.launch.extensions=extensions;link.bind(binding).is_ok()}))
+                };
+                let mut stop = stop;
+                while joined
+                    .dispatch_bound(link, stop.clone(), bind)
+                    .await
+                    .is_err()
+                {
+                    eprintln!("Machine recovery pending");
+                    tokio::select! {_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_secs(1))=>{}}
+                }
+
+            }));
+        }
+    }
+    tokio::spawn(async move {
+        for t in tasks {
+            let _ = t.await;
+        }
+        if authority.close().is_err() {
+            eprintln!("account close incomplete")
+        }
+    });
+    Ok((service, machines, controls))
+}
+fn prepare(
+    a: &mut Account,
+    scope: &str,
+    cfg: &Config,
+    catalog: &pack_host::Catalog,
+    db: &Journal,
+) -> Result<login::Login> {
+    let pin = catalog.pin(&a.provider)?;
+    let kind = if a.provider == "matrix-pi-anthropic" {
+        join::ProviderKind::PiAnthropic
+    } else if a.provider == "matrix-pi-openai" {
+        join::ProviderKind::PiOpenAi
+    } else if matches!(a.provider.as_str(), "codex-deepseek" | "deepseek-harness") {
+        join::ProviderKind::DeepSeek
+    } else if matches!(a.provider.as_str(), "grok") {
+        join::ProviderKind::Grok
+    } else if protected::covers(&a.provider) {
+        join::ProviderKind::Claude
+    } else if a.provider == "codex" {
+        join::ProviderKind::Codex
+    } else {
+        join::ProviderKind::Antigravity
+    };
+    ensure!(
+        cfg.provider_kinds()
+            .any(|(d, k)| d == pin.digest() && k == kind)
+            && pin.manifest().machine_program.is_some()
+            && pin.manifest().version == a.provider_version
+            && ["start_worker", "login"].iter().all(|right| pin
+                .manifest()
+                .requested_rights
+                .iter()
+                .any(|s| s == right)),
+        "unavailable provider"
+    );
+    a.policy = a.effective()?;
+    let login = login::Login::open(a, db.clone(), scope)?;
+    ensure!(
+        cfg.settings_logout.is_empty(),
+        "Account logout is unavailable"
+    );
+    Ok(login)
+}
+fn pin_routes(
+    db: &Journal,
+    cfg: &Config,
+    accounts: &std::collections::BTreeMap<String, Account>,
+) -> Result<std::collections::BTreeSet<String>> {
+    db.write_with(|tx| {
+        tx.execute_batch(
+            ROUTES_SCHEMA
+        )?;
+        let service = &cfg.service_id;
+        tx.execute("INSERT OR IGNORE INTO service_identity VALUES(1,?,?)", (service, &cfg.scope))?;
+        let same:bool=tx.query_row("SELECT service=? AND original=? FROM service_identity WHERE id=1",
+            (service,&cfg.scope),|r|r.get(0))?;
+        ensure!(same,"changed service identity");
+
+        let mut matched=std::collections::BTreeSet::new();
+        for (scope,a) in accounts {
+            let values=(scope,&a.provider,a.uuid(),&a.place.machine);
+            tx.execute("INSERT OR IGNORE INTO service_routes VALUES(?,?,?,?)",values)?;
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_routes WHERE scope=? AND provider=? AND account=? AND machine=?)",
+                values, |r|r.get::<_,bool>(0))? {
+                matched.insert(scope.clone());
+            }
+        }
+        Ok(matched)
+    })
+}
+
+#[cfg(test)]
+#[path = "../../tests/join/policy.rs"]
+mod settings;
+
+#[test]
+fn person_release_reopens_the_same_route_without_sending() -> Result<()> {
+    use serde_json::json;
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("ledger"), &root.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let scope = "scope";
+    let session = "n-a";
+    db.write_with(|tx|{
+        let registration=json!({"owner":{"Agent":"creator"},"provider":"fixture","digest":"digest","creation":"setup"});
+        tx.execute("INSERT INTO service_sessions VALUES(?,?)",(session,serde_json::to_vec(&registration)?))?;
+        Ok(())
+    })?;
+    let mut account: Account = serde_json::from_value(
+        json!({"policy":settings::policy(),"place":settings::place(),
+        "plugin":{},"provider_directory":"/test","provider_policy":"/policy","auth_contract_fingerprint":"contract","admitted":true,"provider":"fixture","provider_account_id":"default",
+        "provider_version":"1","provider_generation_digest":"digest","generation":"build","cwd":"/"}),
+    )?;
+    let rule = json!([{"reason":"rate_limited","lift":"person","least_ms":0,"untold_ms":0,"by_group":true}]);
+    let limited = serde_json::from_value(rule)?;
+    account
+        .policy
+        .signals
+        .insert("rate_limited".into(), limited);
+    let time = Time::new();
+    let authority = Arc::new(Authority::new(db.clone(), time.clone()));
+    authority
+        .open(scope, account.effective()?, &[], None)
+        .unwrap();
+    let (_tx, stop) = watch::channel(false);
+    let mut route = Route {
+        machine: "node".into(),
+        scope: scope.into(),
+        service: Joined::new(db.clone(), Arc::default(), scope.into()),
+        guard: Guard { stop },
+        time,
+        account: Some(Arc::new(account)),
+        authority,
+    };
+    let allowed = |route: &Route, action: Action| {
+        route
+            .guard(&Request {
+                attempt: actor_contract::Attempt {
+                    session: session.into(),
+                    epoch: 1,
+                    attempt_id: "op".into(),
+                    number: 1,
+                },
+                action,
+            })
+            .is_ok()
+    };
+    assert!(allowed(&route, Action::Start));
+    route.stop_workers(scope);
+    route
+        .authority
+        .signal(
+            scope,
+            ac::Signal {
+                name: "suspended".into(),
+                group: None,
+                login: None,
+                for_ms: None,
+            },
+        )
+        .unwrap();
+    assert!(!allowed(&route, Action::Start));
+    assert!(!allowed(&route, Action::Prompt("text".into())));
+    assert!(allowed(&route, Action::Cancel));
+    assert!(!allowed(&route, Action::StopSession));
+    let holds = route.authority.state(scope).unwrap().holds;
+    assert!(holds.iter().any(|h| h.reason == END_WORKERS));
+    let mut claude = route.clone();
+    Arc::make_mut(claude.account.as_mut().unwrap()).provider = "claude-code".into();
+    for hold in holds {
+        let release = || {
+            serde_json::from_value(
+                json!({"tag":"release","id":hold.id.to_string(),"reason":hold.reason}),
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            claude.operate("local", release(), false, |_| unreachable!()),
+            Err(axum::http::StatusCode::FORBIDDEN)
+        ));
+        assert!(
+            route
+                .authority
+                .state(scope)
+                .unwrap()
+                .holds
+                .iter()
+                .any(|h| h.id == hold.id)
+        );
+        assert!(
+            route
+                .authority
+                .release(scope, hold.id, ac::By::Program)
+                .is_err()
+        );
+        claude
+            .operate("person:owner", release(), false, |_| unreachable!())
+            .unwrap();
+    }
+    assert!(allowed(&route, Action::Start));
+    assert!(db.unclaimed(0, 1)?.is_empty());
+    // One usage group of Antigravity leaves the other one open.
+    let mut google = route.clone();
+    Arc::make_mut(google.account.as_mut().unwrap()).provider = "antigravity".into();
+    let register = |provider: &str| {
+        db.write_with(|tx| {
+            let body = json!({"owner":{"Agent":"creator"},"provider":provider,"digest":"digest","creation":"setup"});
+            tx.execute("UPDATE service_sessions SET registration=?", [serde_json::to_vec(&body)?])?;
+            Ok(())
+        })
+    };
+    register("antigravity")?;
+    let choose = |model: &str| {
+        db.write_with(|tx| {
+            tx.execute(
+                "INSERT INTO service_options(session,name,desired,revision) VALUES(?,'model',?,1)
+                 ON CONFLICT(session,name) DO UPDATE SET desired=excluded.desired",
+                (session, json!(model).to_string()),
+            )?;
+            Ok(())
+        })
+    };
+    let refuse = |name: &str, group: Option<&str>| {
+        let signal = ac::Signal {
+            name: name.into(),
+            group: group.map(Into::into),
+            login: None,
+            for_ms: None,
+        };
+        google.authority.signal(scope, signal).unwrap();
+    };
+    refuse("rate_limited", Some("gemini"));
+    for (model, open) in [
+        ("gemini-4-neon", false),
+        ("claude-sonnet-5-5", true),
+        ("gemini-pro-orchestrator", false),
+    ] {
+        choose(model)?;
+        assert_eq!(allowed(&google, Action::Start), open, "{model}");
+    }
+    choose("claude-sonnet-5-5")?;
+    refuse("unknown_refusal", Some("gemini"));
+    assert!(!allowed(&google, Action::Start));
+    for hold in google.authority.state(scope).unwrap().holds {
+        google
+            .authority
+            .release(scope, hold.id, ac::By::Person)
+            .unwrap();
+    }
+    register("fixture")?;
+    Arc::make_mut(route.account.as_mut().unwrap()).admitted = false;
+    assert!(!allowed(&route, Action::Start));
+    assert!(allowed(&route, Action::Cancel));
+    assert!(!allowed(&route, Action::StopSession));
+    Ok(())
+}
+
+#[test]
+fn claude_requires_unknown_holds_before_admission() -> Result<()> {
+    use serde_json::json;
+    let mut a: Account = serde_json::from_value(json!({
+        "policy":settings::policy(), "place":settings::place(), "plugin":{},
+        "provider_directory":"/test","provider_policy":"/policy",
+        "auth_contract_fingerprint":"contract","admitted":false,
+        "provider":"claude-code","provider_account_id":"default",
+        "provider_version":"1","provider_generation_digest":"digest",
+        "generation":"build","cwd":"/"
+    }))?;
+    assert!(a.effective()?.unlisted_signal_holds);
+    a.policy.unlisted_signal_holds = false;
+    for name in [
+        "claude",
+        "Claude-Code",
+        "claude-deepseek",
+        "matrix-pi-anthropic",
+        "anthropic",
+    ] {
+        a.provider = name.into();
+        for plugin in [false, true] {
+            a.plugin.unlisted_signal_holds = plugin;
+            assert!(a.effective().is_err(), "{name}, plugin {plugin}");
+        }
+    }
+    a.provider = "codex".into();
+    a.plugin.unlisted_signal_holds = false;
+    // All effective policies must hold unknown signals. For Codex the plugin
+    // may supply that rule. Claude also requires it in the host policy.
+    assert!(a.effective().is_err());
+    a.plugin.unlisted_signal_holds = true;
+    assert!(a.effective()?.unlisted_signal_holds);
+    Ok(())
+}
+
+#[test]
+fn pi_limits_require_a_person() -> Result<()> {
+    let mut policy: ac::Policy = serde_json::from_str(include_str!(
+        "../../../../host/accounts/matrix-pi-openai.json"
+    ))?;
+    policy.places.insert(settings::place());
+    let mut a: Account = serde_json::from_value(serde_json::json!({
+        "policy":policy, "place":settings::place(), "plugin":{},
+        "provider_directory":"/test","provider_policy":"/policy",
+        "auth_contract_fingerprint":"contract","admitted":false,
+        "provider":"matrix-pi-openai","provider_account_id":"default",
+        "provider_version":"1","provider_generation_digest":"digest",
+        "generation":"build","cwd":"/"
+    }))?;
+    a.effective()?;
+    assert!(!a.pi_ready());
+    a.policy.alone.restarts = 1;
+    assert!(a.effective().is_err());
+    a.policy.alone.restarts = 0;
+    a.policy.limits.turns_at_once = 2;
+    assert!(a.effective().is_err());
+    Ok(())
+}
+
+pub const ROUTES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS service_routes(
+                scope TEXT PRIMARY KEY,provider TEXT NOT NULL,account TEXT NOT NULL UNIQUE,machine TEXT NOT NULL
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS service_identity(
+                id INTEGER PRIMARY KEY,service TEXT NOT NULL,original TEXT NOT NULL
+             ) STRICT;";
+
+pub const UPGRADE_SCHEMA: &str = "CREATE TABLE service_workspace_upgrade(done INTEGER) STRICT";
+
+impl Route {
+    pub(super) fn memory_service(&self) -> Option<&Joined> {
+        self.account.as_ref()?;
+        self.service.memory.as_ref()?;
+        Some(&self.service)
+    }
+}

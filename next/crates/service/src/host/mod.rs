@@ -1,0 +1,526 @@
+//! Process boundary. The join owns all session decisions.
+mod access;
+mod activity;
+mod call_stop;
+mod calls;
+mod checkout;
+mod checks;
+mod config;
+pub(crate) mod extension;
+mod files;
+mod folders;
+mod limits;
+mod link;
+mod reviews;
+mod side;
+mod skills;
+mod translation;
+mod trash;
+pub use access::credential;
+#[cfg(any(test, feature = "claude-open"))]
+pub use access::protect;
+pub use config::Config;
+pub(crate) use translation::{forget_pin, forget_session, install_reader_schema};
+mod machine;
+mod pack;
+mod page;
+mod proof;
+mod push;
+mod storage;
+pub(crate) use storage::{ROUTES_SCHEMA, UPGRADE_SCHEMA, login::Binding};
+mod transfers;
+mod trust;
+mod updates;
+
+use crate::{http, join::Joined};
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Json, Router,
+    extract::Request,
+    http::StatusCode,
+    middleware::{self, Next},
+    response::IntoResponse,
+    routing::get,
+};
+use ledger::Journal;
+use std::{
+    fs,
+    path::Path,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::watch;
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+pub async fn initialize(cfg: &Config) -> Result<()> {
+    signin::SignIn::open(cfg.signin.clone())?;
+    cfg.catalog().await?;
+    let _journal = Journal::create(&cfg.ledger, &cfg.witness)?;
+    trust::Keys::initialize(cfg)
+}
+
+/// Numbers kept free above the newest one in a restored copy. The lost service
+/// issued some after that copy was made, at most a few thousand in an hour.
+const LOST_NUMBERS: u64 = 1_000_000;
+
+/// The first opening of a backup on a host without any earlier state. The
+/// ledger file already lies in its directory. It stays blocked, so nothing
+/// is sent. Sign-in starts empty and every Machine has to enrol again.
+pub async fn restore(cfg: &Config) -> Result<String> {
+    // The checks come first, so a refusal leaves nothing behind.
+    ensure!(
+        !holds_files(&cfg.signin.state_dir)?,
+        "the sign-in directory is not empty"
+    );
+    ensure!(
+        trust::Keys::absent(cfg)?,
+        "the registry of the Machines exists"
+    );
+    crate::join::restored::check(&cfg.ledger)?;
+    cfg.catalog().await?;
+    let db = Journal::restore(&cfg.ledger, &cfg.witness)?;
+    trust::Keys::initialize(cfg)?;
+    signin::SignIn::open(cfg.signin.clone())?;
+    newest(&db)
+}
+
+/// An old sign-in or the right of an agent could come back with a file there.
+fn holds_files(dir: &Path) -> Result<bool> {
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || holds_files(&entry.path())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// After a person made sure that the lost service cannot come back. The old
+/// numbers are never issued again, and nothing that waited acts by itself.
+pub async fn release_restored(cfg: &Config) -> Result<String> {
+    let db = Journal::open(&cfg.ledger, &cfg.witness)?;
+    ensure!(db.needs_review(), "the ledger is not blocked");
+    let floor = crate::join::restored::highest(&db)?
+        .checked_add(LOST_NUMBERS)
+        .context("sequence exhausted")?;
+    crate::join::restored::release(&db, &cfg.signin.owner, floor, now())?;
+    newest(&db)
+}
+
+fn newest(db: &Journal) -> Result<String> {
+    let known = db.read_with(|tx| {
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='service_activity')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?)
+    })?;
+    let (sessions, changed) = if known {
+        db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT count(*),coalesce(max(changed),0) FROM service_activity",
+                [],
+                |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?)),
+            )?)
+        })?
+    } else {
+        (0, 0)
+    };
+    Ok(
+        serde_json::json!({"blocked":db.needs_review(),"sessions":sessions,"last_change_ms":changed})
+            .to_string(),
+    )
+}
+
+async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> Result<Router> {
+    let room = limits::Room::new(&cfg.ledger);
+    let auth =
+        signin::SignIn::open(cfg.signin.clone())?.with_origins(cfg.additional_origins.clone())?;
+    let catalog = Arc::new(cfg.catalog().await?);
+    if !db.needs_review() {
+        Joined::install_events(&db)?;
+        let offers = cfg.offers();
+        if offers.delete_permanently || offers.empty_trash {
+            db.write_with(crate::join::project::install_cleanup)?;
+        }
+    }
+    let push = if db.needs_review() {
+        None
+    } else {
+        cfg.push
+            .as_ref()
+            .map(|c| {
+                session_push::Push::open(
+                    db.clone(),
+                    c,
+                    &serde_json::to_string(&(
+                        &cfg.signin.issuer,
+                        &cfg.signin.owner,
+                        &cfg.service_id,
+                    ))?,
+                )
+            })
+            .transpose()?
+    };
+    // Restore the selected Pack before recovery can pin it for a turn.
+    let selection = updates::prepare(cfg, catalog.clone()).await?;
+    let pins = extension::Catalog::prepare(cfg, &db);
+    let (service, peers, account) =
+        storage::connect(push.clone(), cfg, db.clone(), catalog, stop.clone(), &pins)?;
+    let full = room.clone();
+    let service = service.with_storage(move || full.low());
+    let device = push.clone();
+    let notifications = if let Some(sender) = push {
+        let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone());
+        tokio::spawn(sender.run(stop.clone()));
+        routes
+    } else {
+        Router::new()
+    };
+    let hosts = auth.clone();
+    let mut browser_end = Router::new();
+    if cfg.settings_sign_out_all && !db.needs_review() {
+        let journal = db.clone();
+        let person = service.clone();
+        browser_end = auth.all_browsers(move || end_browsers(&person, &journal));
+    }
+    let cfg_uploads = cfg.uploads;
+    let blocked = db.needs_review();
+    let routes = peers.clone().routes();
+    let files = files::routes(service.clone(), peers.clone())
+        .merge(checkout::routes(service.clone(), peers.clone()))
+        .merge(checks::routes(service.clone(), peers.clone())?);
+    let activity = activity::routes(cfg, service.clone(), peers.clone());
+    let side = side::routes(cfg, service.clone(), peers.clone());
+    let folders = folders::routes(service.clone(), cfg.folders && !blocked);
+    let deletes = trash::offered(cfg) && !blocked;
+    let trash = trash::routes(service.clone(), peers.clone(), deletes);
+    if deletes {
+        trash::run(
+            cfg,
+            service.clone(),
+            peers.clone(),
+            auth.clone(),
+            stop.clone(),
+        );
+    }
+    let extensions = extension::routes(cfg, peers.clone(), auth.clone(), db.clone(), pins)?;
+    let health = move || async move {
+        let blocked = db.needs_review();
+        let backup = db.last_backup_ms();
+        let status = if blocked || backup.is_err() {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::OK
+        };
+        let mut body = serde_json::json!({
+            "blocked": blocked,
+            "machine_away_since_ms": peers.away(),
+            "last_backup_ms": backup.ok().flatten()
+        });
+        if room.low() {
+            body["storage_low"] = true.into();
+        }
+        (status, Json(body))
+    };
+    let person = service.clone();
+    let left = move || person.person_left();
+    // Put the fallback behind the same guard as commands, including unknown paths.
+    let browsers = if cfg.settings_security {
+        auth.browser_inventory()
+    } else {
+        Router::new()
+    };
+    let mark = service.restore_mark()?;
+    let api = http::commands(service.clone())
+        .merge(browsers)
+        .merge(extensions)
+        .merge(service.upload_routes())
+        .merge(service.explain_routes(cfg.review_explain && cfg.fork))
+        .merge(reviews::routes(cfg, service.clone()))
+        .merge(call_stop::routes(cfg, service.clone()))
+        .merge(service.visibility_routes(cfg.call_clear && cfg.call_view))
+        .merge(service.linked_routes(cfg.create_context))
+        .merge(service.handoff_routes(!blocked))
+        .merge(service.pin_routes(cfg.message_pins))
+        .merge(service.lease_routes(cfg.queue_lease))
+        .merge(service.delivery_policy_routes(cfg.delivery_policy))
+        .merge(service.draft_order_routes(cfg.drafts && cfg.draft_order))
+        .merge(service.transfer_routes(cfg.drafts && cfg.move_draft))
+        .merge(service.timer_routes(cfg.drafts && cfg.schedule_draft))
+        .merge(service.automation_routes(
+            cfg.settings_automations && cfg.access_modes,
+            auth.clone(),
+            cfg.signin.owner.clone(),
+        ))
+        .merge(service.library_routes(cfg.draft_library))
+        .merge(service.child_routes(cfg.worker_subagents))
+        .merge(service.document_routes(cfg.documents && cfg.message_pins))
+        .merge(
+            service
+                .tools_routes(cfg.tools_enabled(), cfg.session_memory)
+                .layer(axum::Extension(auth.clone())),
+        )
+        .merge(service.read_routes().layer(axum::Extension(stop.clone())))
+        .merge(files)
+        .merge(activity)
+        .merge(side)
+        .merge(folders)
+        .merge(trash)
+        .merge(account.layer(axum::Extension(auth.clone())))
+        .merge(notifications)
+        .fallback(|| async { StatusCode::NOT_FOUND });
+    let doors = access::protect(auth.clone(), http::marked(api, mark), left);
+    let doors = match device {
+        Some(push) => push::forget_on_sign_out(push, auth.clone(), doors),
+        None => doors,
+    };
+    let router = doors
+        .merge(browser_end)
+        .merge(routes)
+        .route("/healthz", get(health));
+    let app = requests(
+        updates::mount(router, cfg, selection, stop)?,
+        cfg_uploads,
+        move |headers| hosts.accepts_host(headers),
+    );
+    let identify = move |req: &Request| auth.identify(req.method(), req.headers()).ok();
+    let app = if cfg.link.is_some() {
+        transfers::limit(app, cfg.pack_reads, identify.clone())
+    } else {
+        app
+    };
+    Ok(limits::Places::new().guard(app, move |req| identify(req).is_some()))
+}
+
+fn requests(
+    router: Router,
+    uploads: bool,
+    accepts: impl Fn(&axum::http::HeaderMap) -> bool + Clone + Send + Sync + 'static,
+) -> Router {
+    router.layer(middleware::from_fn(move |req: Request, next: Next| {
+        let valid = accepts(req.headers());
+        async move {
+            if !valid {
+                return StatusCode::MISDIRECTED_REQUEST.into_response();
+            }
+            let path = req.uri().path();
+            let max = if uploads && path.starts_with("/v1/uploads/") {
+                crate::join::uploads::LIMIT
+            } else if path.ends_with(crate::PATH)
+                || matches!(path, "/v1/commands/retry" | "/v1/drafts/time")
+            {
+                crate::http::COMMAND_LIMIT
+            } else if path == "/v1/drafts/library/mutations" {
+                16 * 1024 * 1024
+            } else if path == "/v1/drafts/library/purge" {
+                256 * 1024
+            } else if path == translation::DOCUMENTS {
+                translation::DOCUMENT_LIMIT
+            } else if path == folders::PATH {
+                folders::LIMIT
+            } else if path == trash::PATH {
+                trash::LIMIT
+            } else {
+                65536
+            };
+            let (parts, body) = req.into_parts();
+            let bytes = match transfers::read(body, max, parts.extensions.get().copied()).await {
+                Ok(data) => data,
+                Err(status) => return status.into_response(),
+            };
+            // A slow upload has no effect yet. Once admitted, let a handler
+            // finish its write even when the client stops reading.
+            let active = HANDLER.try_with(Clone::clone).ok();
+            if let Some(tx) = &active {
+                tx.send_replace(true);
+            }
+            let response = next.run(Request::from_parts(parts, bytes.into())).await;
+            if let Some(tx) = active {
+                tx.send_replace(false);
+            }
+            response
+        }
+    }))
+}
+
+const BODY: Duration = Duration::from_secs(30);
+const HEADERS: Duration = Duration::from_secs(75);
+
+pub async fn serve(cfg: Config) -> Result<()> {
+    ensure!(cfg.witness.is_file(), "missing witness");
+    let db = Journal::open(&cfg.ledger, &cfg.witness)?;
+    let (shutdown, stop) = watch::channel(false);
+    let app = application(&cfg, db.clone(), stop.clone()).await?;
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut listener = tokio::net::TcpListener::bind(cfg.listen).await?;
+    let mut request =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
+    let mut stopping = stop;
+    tokio::spawn(async move {
+        let directory = cfg.backup;
+        let room = limits::Room::new(&cfg.ledger);
+        let mut hourly = backup_schedule();
+        loop {
+            tokio::select! {
+                biased;
+                _ = stopping.changed() => return,
+                _ = request.recv() => {},
+                _ = hourly.tick() => {},
+            }
+            let Some(needed) = room.for_a_copy() else {
+                eprintln!("local ledger backup failed");
+                continue;
+            };
+            // The upload may not read the store. It gives up old copies for this.
+            let note = directory.join("room");
+            if std::fs::read_to_string(&note).ok() != Some(needed.to_string())
+                && std::fs::write(&note, needed.to_string()).is_err()
+            {
+                eprintln!("local ledger backup cannot say how much room it needs");
+            }
+            if !room.has(needed) {
+                eprintln!("local ledger backup skipped, storage is almost full");
+            } else if !db.needs_review() {
+                let journal = db.clone();
+                let path = directory.clone();
+                let during = room.clone();
+                let copy = move || journal.backup_while(&path, || during.copy_goes_on());
+                match tokio::task::spawn_blocking(copy).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) if e.to_string() == "backup stopped" => {
+                        eprintln!("local ledger backup stopped, storage is almost full");
+                    }
+                    _ => eprintln!("local ledger backup failed"),
+                }
+            }
+        }
+    });
+    println!("{}", listener.local_addr()?);
+    let mut newest = limits::Newest::default();
+    loop {
+        let (tcp, _) = tokio::select! {
+            biased;
+            _=term.recv()=>break,
+            accepted=axum::serve::Listener::accept(&mut listener)=>accepted,
+        };
+        tokio::spawn(newest.serve(connection(tcp, app.clone(), shutdown.subscribe())));
+    }
+    drop(listener);
+    drop(app);
+    drain(shutdown).await;
+    Ok(())
+}
+
+tokio::task_local! {
+    static HANDLER: watch::Sender<bool>;
+}
+
+async fn connection(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+    app: Router,
+    mut closing: watch::Receiver<bool>,
+) {
+    let router = hyper_util::service::TowerToHyperService::new(app);
+    let connection = hyper::server::conn::http1::Builder::new()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(HEADERS)
+        .serve_connection(hyper_util::rt::TokioIo::new(stream), router)
+        .with_upgrades();
+    // HTTP/1 runs one handler at a time. Never wait for an idle page,
+    // unfinished request body or backpressured response during a release.
+    let (activity, mut running) = watch::channel(false);
+    HANDLER
+        .scope(activity, async move {
+            tokio::pin!(connection);
+            tokio::select! {
+                _ = &mut connection => {},
+                _ = closing.changed() => {
+                    let admitted = *running.borrow_and_update();
+                    if admitted {
+                        connection.as_mut().graceful_shutdown();
+                        tokio::select! {
+                            _ = &mut connection => {},
+                            _ = running.wait_for(|active| !*active) => {},
+                        }
+                    }
+                }
+            }
+        })
+        .await;
+}
+
+#[cfg(test)]
+mod deadlines;
+
+async fn drain(shutdown: watch::Sender<bool>) {
+    shutdown.send_replace(true);
+    if tokio::time::timeout(Duration::from_secs(10), shutdown.closed())
+        .await
+        .is_err()
+    {
+        eprintln!("service drain timed out");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stuck_receiver_cannot_extend_the_drain() {
+    let (signal, receiver) = watch::channel(false);
+    let start = tokio::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(12), drain(signal))
+        .await
+        .unwrap();
+    assert!(*receiver.borrow());
+    assert_eq!(start.elapsed(), Duration::from_secs(10));
+}
+
+fn backup_schedule() -> tokio::time::Interval {
+    let mut hourly = tokio::time::interval(std::time::Duration::from_secs(3600));
+    hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    hourly
+}
+
+#[tokio::test(start_paused = true)]
+async fn hourly_backup_skips_missed_copies() {
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+    let start = Instant::now();
+    let hour = Duration::from_secs(60 * 60);
+    let mut schedule = backup_schedule();
+    assert_eq!(schedule.tick().await, start);
+    assert_eq!(schedule.tick().await, start + hour);
+    // A slow copy spans two more deadlines. Only one copy is due now.
+    advance(hour * 2 + Duration::from_secs(1)).await;
+    schedule.tick().await;
+    assert_eq!(schedule.tick().await, start + hour * 4);
+}
+
+// Called under the sign-out lock, even on a partial revocation. Never
+// leave a send open just because notification cleanup later fails.
+pub(crate) fn end_browsers(service: &Joined, journal: &Journal) -> bool {
+    service.person_left();
+    clear_push(journal)
+}
+
+fn clear_push(journal: &Journal) -> bool {
+    journal
+        .write_with(|tx| {
+            if tx.table_exists(None, "push_devices")? {
+                tx.execute_batch(
+                    "DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;",
+                )?;
+            }
+            Ok(())
+        })
+        .is_ok()
+}

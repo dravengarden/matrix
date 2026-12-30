@@ -1,0 +1,599 @@
+# Matrix service installation
+
+Before releasing a page, fetch `origin/main` in the full checkout and run
+`nix develop -c just -f next/justfile release-gate /absolute/fresh/directory`
+from the repository root. Keep the sorted comparison and pictures with the
+release evidence. Any difference outside central action dimming blocks
+release. The package assembly check alone cannot verify browser rendering.
+
+Assemble the Linux package with `pkgs.callPackage ./next/install { inherit package page session; }`.
+Use the checked Rust output for `package`, the standalone old-off GUI for `page`
+and the staged session Pack for `session`.
+Set `signin.session_seconds` to 43200 in the private configuration as in the
+template. Leave execution and agent calls unset. Keep Claude disabled.
+Use immutable store inputs. The install output reuses the binaries, includes
+the page, session Pack, replay data and Codex manifest, and contains no
+operator secrets. Test it with `import ./next/install/guest.nix { inherit pkgs installation; }`.
+Here `installation` is the assembled output. The guest uses synthetic data.
+
+`claudeOpen = true` needs a `package` built the same way. It is a separate,
+reviewed release and never an ordinary one. It stays closed until the recorded
+handover is finished and the operator admits the account. Rehearse it with
+`next/tests/claude/whole/run.sh` first. The Claude package itself is made from
+`next/plugins/claude-code/source.py`, which removes the automatic repeats.
+
+The service, the upload and the edge share `matrixnext.slice`. The
+service has a 1 GiB hard memory limit and restarts automatically after a cgroup
+OOM kill. Leave MemoryHigh at infinity. Remove any old
+throttling override and check the effective limits and restart count with
+`systemctl show matrix-next -p MemoryHigh -p MemoryMax -p NRestarts`.
+Investigate repeated restarts and check health after recovery.
+
+The program refuses work before a limit of the host ends it.
+
+| Reached | Answer | Goes on |
+| --- | --- | --- |
+| 416 connections with a request | 503 with `Retry-After` for callers that are not signed in | signed-in callers up to 480, Machines and `/healthz` up to 512 |
+| 1,024 newer connections while one has not sent a request | that silent one is closed | every connection that sends its request |
+| under 1 GiB free, or 2 GiB of ledger | "not accepted: storage is almost full" with 507 for prompts, new uploads and saved drafts, with 409 for new sessions, copies and steers | running turns, stop, approvals, reading, receipts of everything that arrived before |
+| insufficient sampled space for both copies, overhead and 1 GiB | skip the local copy and log it, or stop work when a later sample shows too little space | everything else |
+| under 64 MiB free, no descriptor left | every change fails before the witness changes | reading, and all of it again without a restart once there is room |
+
+The refusal comes after the receipt check: nothing of that operation is stored. While
+another copy of the same operation is under way the answer is "still in progress".
+After a 507 the page keeps text, files and operation number, says that storage is
+full, and sends the same operation again until there is room, also after a reload.
+A 409 is final: the page closes that operation and says why.
+
+The service itself writes the local copy, page by page beside its own work: 1 MiB,
+then a pause, at most 25 MiB a second and about 3 MiB of memory. It therefore counts
+as the service in every limit. `matrix-next-backup.service` only asks for a copy.
+
+`/healthz` then also holds `"storage_low": true` and still answers 200, because a
+restart does not help. The limits are constants, so no setting closes a way back.
+
+## Before first start
+
+1. Pin the installation and its closure. Install the files in
+   `lib/sysusers.d` and `lib/systemd/system` through the system manager,
+   run systemd-sysusers and reload systemd. Use the dedicated service user.
+2. Start from `share/matrix-next/service.example.json`. Fill all placeholders
+   privately. Set `service_id` to the stable Machine enrollment ID
+   (`svc-` followed by 32 lowercase hexadecimal digits). Keep it unchanged
+   across restarts and DNS changes. Set `public_name` separately to the
+   DNS name. Replace the three zero counters with the registration values.
+   Check the digests in `share/matrix-next/digests` against the approved
+   artifacts and compare the provider with the program installed on the
+   Machine. The template deliberately omits account admission. It can serve
+   the page and accept enrollment once configured. For work, also supply the
+   private account policy and placement described in the service README.
+3. Provision root-only `/etc/matrix-next` (0700) with `service.json` and the
+   matching issuer export `signin-key.json` (0600). Keep the credential path
+   inside the JSON as shipped. Never put these files in the package or store.
+4. For a **new installation only**, install the packaged `init.conf` from
+   `share/matrix-next` as `/run/systemd/system/matrix-next.service.d/init.conf`.
+   Reload systemd and start `matrix-next.service` once. Remove that temporary
+   drop-in and reload systemd before normal startup. Stop and investigate any
+   failure. Never initialize on restore or discard a witness.
+5. Enable and start `matrix-next.service` and `matrix-next-backup.timer`.
+   Set Caddy's `PUBLIC_NAME` to the configured HTTPS name. The Caddyfile is
+   a complete configuration. On an existing proxy, add only the site block
+   and adjust its existing global settings separately. Set both client idle
+   and upstream keepalive limits to 60 seconds. Preserve Host and WebSocket upgrades. Keep access
+   and error logs containing callback queries or authorization headers off.
+   Check the page, `/healthz`, the review block and local backup time.
+
+## Replace the public directory
+
+For optional verified delivery from a second origin, see the [static file release procedure](bundle/README.md).
+
+Build the production web directory once. Build the shared adapter once with
+`bash next/install/adapter.sh "$adapter_checkout/next/gui" adapter.js`
+from the target service checkout. The adapter must use that service's
+generated decoders. Older bindings can reject a history reply containing
+the queue and hide open approvals. Choose a numeric generation
+above the installed worker. For `off_worker`, join the adapter checkout’s
+`next/gui/push-worker.js` and `next/gui/off-worker.js` in this order.
+
+```sh
+python3 next/install/assemble.py "$web" adapter.js page "$generation" "$off_worker" "$live_page" "$page_before"
+python3 next/install/check-pages.py page
+```
+
+Name the pages of the last releases at the end. Open pages of an earlier release
+still ask for its parts, and the new page then keeps them.
+
+Serve `share/matrix-next/page` at the new service’s own address. Configure
+`signin.public_origin` as HTTPS with that same `public_name`. Leave additional
+origins unset. The service serves the GUI, sign-in and API together. The shell
+registers the guarded worker at load even when the sign-in check delays the
+main module. Check both a cold browser and a returning browser with a draft.
+Waiting prompts are read-only in this release.
+
+The service binary and the public directory are independent
+inputs. Store only public files in this directory. Use an immutable directory
+with no internal symlinks. Keep the previous directory pinned.
+
+The service registers exact paths at startup. Include `index.html` and either
+`app.js` and `app.css` or bundled JavaScript and CSS under `assets/`. Nested
+assets and app icons, the web manifest and service worker travel together.
+To switch without rebuilding the service, change the absolute `page` path
+in the private configuration or atomically replace its top-level symlink.
+Restart the service and verify the index, its script and stylesheet URLs,
+sign-in and health. To return, restore the previous path and restart.
+Never overwrite files inside a running release.
+
+## Upgrade and return
+
+After the first automation run, keep a service that understands automation
+sessions. The older service cannot list them or start work on the account.
+Ending the worker or removing the run from history does not restore compatibility.
+
+Keep the previous installation and its private configuration together.
+The existing single-account configuration can start without `projects`.
+Adding projects requires the Machine to allow each configured source.
+Keep the original account directory for sessions created before the change.
+
+Before returning to the single-account release, finish or cancel open
+logins. **End every project session first** on the newer service. Verify
+each worker's exit and keep starts closed. If exit is uncertain, postpone
+the rollback. The previous service cannot end a running project worker
+and may refuse its history while it is active.
+
+Stop the newer service and **restore the old service.json first** using
+the newer installation's guarded command. Keep a private copy of the newer
+configuration for recovery. Use the saved target settings without
+`additional_origins`, `transcript_follow` or `transcript_search`. Remove these
+keys entirely, even if disabled.
+Keep the unit stopped throughout the change.
+
+```sh
+systemctl stop matrix-next.service &&
+  "$installation/share/matrix-next/rollback" "$saved_service_json" "$previous_installation"
+```
+
+Use the exact pinned installation you will switch to. The command checks
+both services with `--check-return` on independent private copies of the
+locked snapshot, each with its own settings. Allow disk space for a ledger
+copy. The target program supplies its own supported tables and formats.
+A missing reader or incompatible data blocks return. In particular, after
+the first taken-back operation (`service_closed`), returning to a release
+that ignores it could run that message. Keep the newer installation and
+never remove rows to get past this check.
+
+The command also checks the automation reader marker in that installation's service package. After
+the first run a missing target, missing marker or unknown marker blocks
+the return. The offer can be off on a compatible reader. The separate
+`--check-call-rollback` check is for legacy releases without these features.
+
+Continue only on success. The command checks the stopped unit, locks the
+ledger directory and reads a single snapshot. It names sessions with pending
+prompt replacements or unconfirmed project workers. On refusal it leaves
+the current configuration in place. Restart the newer version, send or
+withdraw the replacements and resolve the named workers before trying again.
+If the newer version cannot start, keep the return blocked. An older version
+could otherwise send the original text after a person replaced it.
+
+On success the saved configuration is in place. Switch to the previous
+unit, binary, Pack and page with the current ledger and witness. Never initialize
+the ledger again. Check health and history. Legacy sessions remain usable.
+Project sessions and sessions on other accounts remain readable and held.
+Their prompts must stay in history until the newer version is available.
+
+The ignored `rollback_with_projects` host test needs `ROLLBACK_INSTALL`
+pointing to the previous install output and `SESSION_FIXTURE` pointing to
+the staged candidate session Pack. It exercises both versions on one
+disposable ledger with synthetic registrations.
+
+## Operations
+
+The service copies the ledger at startup and hourly. Every five minutes the
+timer checks for a completed copy less than 65 minutes old. If overdue it
+requests a backup via SIGUSR1 from the running service. It never starts an
+offline service. A blocked ledger skips copies. Confirm completion using
+`last_backup_ms`, including after a manual SIGUSR1 before an upgrade.
+
+Issue and revoke CLI credentials **as the service user** while the unit is
+running. Running the command as root can leave state the service cannot read.
+Use the active unit's credentials and capture the result in a new private file.
+For example, with the installation path, session name and destination set locally, run the following command.
+
+```sh
+umask 077
+set -C
+runuser -u matrix-next -- "$installation/bin/service" credentials \
+  /run/credentials/matrix-next.service/service.json issue session "$name" > "$destination"
+```
+
+Alert on HTTP 503, stale local copies and a failed upload unit. If a full disk
+allowed the database journal write but prevented the witness write, freeing
+space can leave `blocked=true` and 503. Free space and restart the service.
+This case needs no restore review. If the block persists or the cause is
+unclear, keep sends blocked and investigate before any release.
+
+## Translation
+
+Off unless `service.json` has `settings_translation`. English text of an
+opened document then goes to the [Torres](https://github.com/dravengarden/torres)
+service named there, for each person who turned translation on, and from there
+to its model provider. Nothing is translated here.
+
+```json
+"settings_translation": {
+  "address": "http://<private-name>:<port>",
+  "interface": "<private-network-interface>",
+  "token_file": "/run/credentials/matrix-next.service/torres-token"
+}
+```
+
+The connection is plain HTTP. The service therefore reaches only addresses in
+100.64.0.0/10 through that interface, follows no redirect and uses no proxy.
+The other side needs an entry with `namesOwners`.
+
+Put the token alone in `/etc/matrix-next/torres-token` (root, 0600). To change
+it, replace the file by a rename and restart the service. Without a usable
+file, or with a fault in these settings, the service runs, writes one journal
+line and offers no translation. So before a switch, let the new installation
+read the new configuration. This names such a fault too, but not one of the
+token file:
+
+```sh
+"$installation/bin/service" --check-config service.json
+```
+
+A pinned document that is deleted, and every document of a session deleted for
+good, is erased there too, with `DELETE /v1/documents?library=` (Torres
+`8a94bd3` or later). Each document is a library of its own there. The deletion
+here does not wait for it. The ledger notes in `reader_sent` which documents of
+which session were sent, by hashes only once they are deleted. An erase goes out after a minute and is
+repeated until it answers 204. A copy of the translator's disk can still have
+the text, so each erase is sent again every day for a week, and at every start:
+**after restoring that disk, restart this service**. Erases need translation
+configured with the same address, so finish them before changing either
+(`SELECT count(*) FROM reader_sent WHERE session IS NULL AND erased IS NULL`).
+
+To switch it off, remove the setting and restart. Open erases then wait. A
+release from before this one refuses a ledger with notes in `reader_sent`, also
+with those of finished erases, which stay for a week.
+
+## Encrypted off-site copies
+
+Provision two additional root-only files (0600) under `/etc/matrix-next`.
+The upload unit loads them as systemd credentials. Keep both outside Nix.
+The private age identities stay off the service machine.
+
+- `upload.json` requires `endpoint` (HTTPS origin without a trailing slash),
+  `bucket`, `region` (the signing region), `prefix`, `daily_prefix`, and
+  `recipients` (an array of
+  public native age recipients, hybrid or classic). Check every recipient
+  before enabling uploads. Set `"prefix": "hourly/"` and
+  `"daily_prefix": "daily/"`. Use separate prefixes that do not overlap.
+  Each path segment must contain only ASCII letters, digits, hyphens or
+  underscores and end with a slash. There is no bucket-root default.
+  Check object lock and expiry on both prefixes before enabling the timer.
+  Keep daily copies beyond the two-day hourly retention window.
+- `s3.json` contains `access_key_id` and `secret_access_key` for a dedicated
+  bucket token. Scope GetObject and conditional PutObject to both prefixes. Require
+  support for path-style S3, SigV4, and `If-None-Match: *`. Enforce create-only
+  writes at the bucket too. Remote expiry is a separate operator decision.
+
+Start `matrix-next-upload.service` once and check its result. Enable and start
+`matrix-next-upload.timer` for hourly runs. The unit stages one encrypted
+copy in `/var/cache/matrix-next-upload`. Budget space there for one full
+ledger plus 1% and 16 MiB, preferably on separate storage. The service targets 1 GiB
+of free space for running turns. It samples before starting and after each
+unfinished SQLite step. The uploader samples before encryption and before writing
+each chunk. Concurrent writes or the last step can take free space below 1 GiB
+between checks. No disk space is reserved.
+
+The uploader checks that the ledger copy is intact and marked for review.
+It uploads the newest published copy first. Each hourly object name contains
+the original Unix millisecond timestamp and the ciphertext SHA-256. One PUT
+must fit the bucket's single-object limit.
+A fresh encryption can produce a different hourly name for the same source.
+
+The first successful run for each UTC backup date also stores the same
+ciphertext under `daily_prefix` as `ledger-without-witness-YYYY-MM-DD.sqlite.age`.
+Each run reads back the daily object and checks its SHA-256 against the
+`x-amz-meta-sha256` object metadata. A missing daily object is created
+conditionally on the next run for that date. The unit records pending
+source filenames in `/var/lib/matrix-next-upload`. If a daily transfer
+fails across UTC midnight, the next run also repairs that day from its
+own local copy before pruning. A corrupt object fails the
+unit and remains untouched. Investigate it before retrying.
+
+When the store returns, the uploader sends the newest copy, repairs pending
+daily transfers and works through every other unverified hourly copy, newest
+first. This includes copies that will stay on disk. If the newest copy is over
+three hours old, the unit reports failure even after successful uploads and
+pruning. The next fresh publication and successful run clear the failure
+without a manual reset.
+
+The service adds a P and a 20-digit publication number to each random suffix.
+Gaps are fine. Among numbered copies, a future timestamp, equal timestamps,
+duplicate numbers or a clock reversal fail the unit before transfer or cleanup.
+Older releases wrote no numbers. Those legacy files follow numbered copies in
+the upload queue, ordered by timestamp as a best estimate. A future legacy
+name waits locally so it cannot mask newer work in remote listings. Check
+the clock and the backup schedule if a warning persists.
+
+To recover after a clock error, follow these steps in order.
+
+1. Correct the clock.
+2. Move each `ledger-without-witness-<time>-*.sqlite` whose filename time
+   is still later than now out of `/var/lib/matrix-next/backups` into a
+   separate root-only directory for review.
+3. If times conflict, preserve the affected copies separately for review.
+   Do not rename them to guess an order. Verify that the backup directory
+   contains a fresh, valid copy made after the clock was corrected. Delete nothing.
+4. Run `systemctl start matrix-next-upload.service` and confirm that
+   `systemctl show matrix-next-upload.service -p Result` reports `Result=success`.
+
+Normal pruning requires full read-back of both remote copies. Keep the
+newest dozen completed copies and before them the last one of each hour, at most
+48 and at most 2 GiB, but never fewer than three. An older copy goes only after
+that very file passed its own read-back. If staging or upload fails, the copy
+stays, the journal names it and the unit fails. `/var/lib/matrix-next-upload/remote-*` holds
+the proofs.
+
+If the store does not answer for long, unsent copies pile up. The service writes how
+much free space its next copy and the encryption of it need into `backups/room`.
+Before sending, the unit tries to free that much space and stay within 96 copies
+and 4 GiB. It gives priority to copies with their own remote proof. This emergency
+pass protects the two newest intact **numbered** copies by publication number.
+Legacy copies never count towards those two and can only go with their own
+remote proof and no pending daily transfer. Their presence alone does not stop
+emergency pruning of numbered copies. An inspection error stops emergency
+removal. Only a SQLite corruption or invalid database result proves damage.
+While space is short the service skips new copies. If even staging one
+encryption cannot fit, free space elsewhere.
+
+For each unsent copy it must abandon, the uploader flushes the name to the
+journal as "Given up" before unlinking it. The unit fails even if the transfer
+then succeeds. After an interruption, check whether the named file is still
+present. The hourly schedule continues.
+
+Temporary files must be over two hours old before cleanup. When space is
+short, emergency cleanup can remove them before transfer. Otherwise a failed
+transfer or verification leaves them in place and fails the unit. Check the journal,
+free space elsewhere if necessary, then start the upload unit again.
+Local `last_backup_ms` alone does not prove an off-site copy exists.
+
+To find the newest hourly object by backup timestamp, use a recovery credential
+with ListBucket restricted by `s3:prefix` to the configured prefix. The
+timer needs no list permission. With `installation` pointing to the install
+output, run this command as root.
+
+```sh
+systemd-run --pipe --wait --quiet --collect -p User=matrix-next \
+  -p LoadCredential=upload.json:/etc/matrix-next/upload.json \
+  -p LoadCredential=s3.json:/etc/matrix-next/recovery-s3.json \
+  "$installation/share/matrix-next/upload" --newest
+```
+
+This prints the matching object key without downloading or pruning copies.
+For recovery, verify the ciphertext SHA-256 against the hourly filename
+or daily object metadata. Decrypt with a separate
+recovery identity, and check SQLite integrity in an isolated directory.
+Only restore the ledger copy. Keep the witness, Machine registry and
+spent-token records apart from the ledger. Never back up the sign-in
+directory. Start with empty sign-in state on restore and
+follow the ledger review procedure before allowing sends. A restart or
+upgrade uses the normal unit without the initialization drop-in. Recheck
+the approved paths and digests before changing the private configuration.
+
+On a new host, after the loss of the old one, no witness and no registry
+exist. Two commands of the service replace `--init` there. Run both as the
+service user, with the unit stopped.
+
+1. Check the hash of the copy against the one of the backup. Put it at
+   `<ledger>/ledger.sqlite` in an empty directory of mode 0700. The sign-in
+   directory must be empty as well, never bring the old one along.
+   `service --restore FILE` opens the copy blocked and prints how many sessions
+   it holds and when the last one changed. It refuses, and writes nothing, if
+   the structure of the copy is damaged, if files of an earlier service lie
+   there, or if the copy has a table that this version does not know. Then
+   install the version of the lost service or a newer one. Changed content in
+   an intact structure is only found by the hash.
+2. A person makes sure that the lost service cannot come back. Then
+   `service --release-restored FILE` lets it work. No number and no sign-in
+   generation of the copy is used again, also not after a second restore, and
+   everything that could act by itself is closed in the same step.
+   Translation erasures from the copy stay on hold for manual reconciliation
+   with the translation service. In `reader_sent`, a detached library keeps
+   its original destination digest after `held:<row id>:`. Check the current
+   library before erasing anything. A later deletion has its own record.
+3. Start the unit, sign in and enrol every Machine again.
+4. Each account waits with the hold `older_copy` and belongs to nobody. Take
+   it with the five steps of a handover, in this order, through
+   `service account FILE handover NUMBER STEP`. NUMBER is one more than
+   the id of the hold, STEP is
+   `{"step":"disabled","proof":"host lost"}`,
+   `{"step":"turns_ended","proof":"host lost"}`,
+   `{"step":"uncertain","items":[]}`,
+   `{"step":"recorded","carried":{"holds":[],"usage_limits":[],"verification_open":false,"admitted":true,"stops_open":false,"logins":[],"starts_last_hour":0,"asides_last_hour":0,"aside_unclear":false}}`
+   and `{"step":"enabled"}`.
+   Write down there what is known about the account: `usage_limits` and `holds`
+   that were open, and the real number of starts. `points_used` and `sessions`
+   are left out on purpose. What is left out counts as the worst that could be
+   true, so the first starts can wait a little.
+5. A signed-in person releases the hold and signs in to each account again.
+   The sign-in from before the loss is not accepted.
+
+Claude is not opened by these steps. It stays closed until a person repeats
+the import of its cutover with a new number, which also has to stand as
+`claude_handover` in the configuration. This was not rehearsed after a restore.
+
+Nothing that waited in the copy starts by itself, because the lost service may
+have done it after the copy was made. Look at each conversation, then
+
+- a queue is paused. Resume it, send one prompt now, or remove it
+- a draft with a time keeps its text and the missed time. Send it or set a new one
+- an automation is paused and needs a new confirmation. A run that was under
+  way is unclear
+- a call of another agent that was open is unclear, and its notice is not sent
+- updates of providers and the automatic policy are off
+- an open sign-in has failed, begin it again
+- unsent notifications are dropped
+- the waiting time before the Trash is emptied begins again
+
+New sessions work then. The old conversations stay readable. Those of Codex are
+not continued, because the sign-in changed. Those of Antigravity continue when
+a person resumes them or sends a prompt. What happened after the copy was made
+is lost.
+
+## A second provider
+
+The output also contains the Antigravity manifest at
+`share/matrix-next/provider-antigravity`, listed in `digests`. The example
+configuration does not name it, so an installation without the provider stays
+as it was. To add it, extend the private configuration in one change.
+
+- `plugins`: the manifest directory with its digest and the same `effects` as Codex
+- `provider_kinds`: that digest as `antigravity`
+- `floors`: the network rule of its Machine, see `NEXT_FLOOR` below
+- `accounts`: a scope of its own with its own account identifier and limits
+
+The person signs in on the account page and types the code back. The sign-in
+belongs to this service and Machine only. Never copy a login from another one.
+A hold for one usage group closes only the models of that group. A prompt sent
+during a hold waits in the queue without keeping the worker's place. A prompt
+that was queued while the refused turn still ran keeps the place until the
+hold is released, the model is changed or the session is stopped.
+A stopped session gives its place to one that waits and starts again with the
+next prompt of a person.
+Removing the entries is possible until the first confirmed checkout. After
+that `service --check-call-rollback` refuses.
+
+## Second Machine user unit
+
+The install output includes a separately transferable closure at
+`share/matrix-next/machine`. Resolve that link and pin its target on the
+Machine. The resident and worker keep their separate approved pins. Never
+copy the service credentials or private service configuration to the Machine.
+
+On the service side, generate the private workspace file from the configuration
+that will be activated. Use an unused output path in a private directory.
+
+```sh
+"$installation/share/matrix-next/machine/bin/matrix-next-workspaces" \
+  "$service_config" "$machine_id" "$private/workspaces.json"
+```
+
+Review the generated list against the intended Machine. It includes each
+distinct legacy placement `cwd` and project `source_path` for that Machine.
+Use canonical absolute paths on the Machine. Transfer only this file and
+atomically install it as `config/workspaces.json` (0600, owned by the Machine
+user). Regenerate it when directories change. Check the announced roots
+after reconnect before allowing starts. Keep the prior list for rollback.
+
+Use the second Machine's existing private root. Point
+`~/.config/matrix-next-machine` at that directory. Preserve its own `state`,
+`worktrees`, `pins/machine` (the resident release), provider installation
+and `config/resident.env` (0600). The environment file supplies `NEXT_URL`,
+`NEXT_SERVICE_ID`, `NEXT_MACHINE_ID`, `NEXT_WORKER` (absolute executable)
+and `NEXT_GENERATION`. The unit reserves its own runtime directory and sockets.
+Keep the first resident's state, shared temporary links and their targets
+visible. The default is two sessions. Set `NEXT_MAX_SESSIONS` in the private
+environment file to raise it one place at a time, up to six, after checking
+shared worker headroom under load. Match the service's configured places.
+Regenerate the workspace list whenever project assignments change.
+
+Copy the old Machine's tool settings into that file with a `NEXT_` prefix.
+The launcher passes only the following tool variables without the prefix.
+Use existing absolute directories for TMPDIR, XDG_CACHE_HOME, SCCACHE_DIR,
+BUN_INSTALL_CACHE_DIR, NPM_CONFIG_CACHE, PIP_CACHE_DIR, GOCACHE and GOMODCACHE.
+Use positive integers for CARGO_BUILD_JOBS, RAYON_NUM_THREADS,
+CMAKE_BUILD_PARALLEL_LEVEL, GOMAXPROCS and NIX_BUILD_CORES. Check the
+effective environment in a disposable worker before increasing capacity.
+
+`NEXT_FILES` names the file search program, an absolute path to
+`matrix-next-files` in the pinned Machine unit closure. The resident starts it
+with a private socket at its next start. It finds file names in a session's
+checkout. The same program lists directories, reads files and shows changes of a
+checkout for the `file_view` and `change_view` lists. The unit supplies filtered Git alongside the reader. Name this Machine in `file_search`, `file_view` and
+`change_view` of the service only after that. An earlier program refuses what
+it does not know. Pin a Machine built with the file socket first: an older one refuses to start with it. Without the variable the resident
+runs as before and the page shows the function disabled.
+
+`NEXT_EXECUTION` names the execution configuration in the store. Set it only on
+the Machine that serves files and commands for a worker on another Machine. The
+service names the digest of its executor in `execution.executor_digest`. Such a
+Machine serves no account, and the service refuses a configuration that places
+one there. On a host that already has a Machine use `matrix-next-code.service`
+with a private root of its own at `~/.config/matrix-next-code`. Generate its
+workspace file as above. `execution.workspace` is the name people choose as the
+project. A worker Machine that was enrolled by an earlier service keeps that
+service ID, and `execution.worker_service` names it.
+
+`NEXT_FLOOR` names the network rule of this Machine, a file directly in the
+Nix store. A Google provider cannot start without it. Build it for the public
+key of this Machine and the local IPv4 address its outgoing route uses.
+
+```sh
+key=$(cut -d' ' -f2 state/identity_ed25519.pub | base64 -d | sha256sum | cut -d' ' -f1)
+nix-build -E 'with import <nixpkgs> {};
+  callPackage ./next/install/floor.nix { key = "'"$key"'"; address = "'"$address"'"; }'
+```
+
+The service needs the same file in a store of its own. Add it there with
+`nix-store --add` under the same name and compare both. Name its path and
+SHA-256 for this Machine under `floors` in the private configuration. Both
+sides start with the rule only after a restart. A missing file, another key or
+a changed address closes the Google accounts of this Machine and nothing else.
+Without the variable the resident runs as before.
+
+For first enrollment only, provision `config/enroll.once` (0600). The launcher
+moves it to `config/enroll.pending` before passing its path once. The resident
+writes `state/machine-id` and removes the file. Subsequent starts require the
+matching ID and omit the argument. If an attempt is interrupted without
+a receipt, inspect both sides before provisioning a fresh token. Treat the old
+token as spent. Preserve the identity and never reset the state directory.
+
+Ensure the Machine user's systemd manager starts at boot with lingering
+enabled. At the approved change window follow the Machine update runbook
+before stopping the second resident. As that user, with `machine` set to the
+pinned Machine unit closure, run the following commands.
+
+```sh
+unit=matrix-next-machine.service
+install -Dm644 "$machine/lib/systemd/user/$unit" "$HOME/.config/systemd/user/$unit"
+systemctl --user daemon-reload
+systemctl --user enable --now "$unit"
+systemctl --user is-enabled "$unit"
+systemctl --user show "$unit" -p ActiveState -p MainPID -p NRestarts
+loginctl show-user "$USER" -p Linger
+```
+
+Verify authenticated reconnection and the unchanged first resident. Failures
+retry after 15 seconds with six starts per five minutes. Exit 78 requires
+review. After fixing the cause, reset the failed unit and start it. For
+rollback disable and stop only this user unit and restore the previous unit
+and workspace list together. Preserve state and the enrollment receipt.
+
+Run `python3 next/install/machine-test.py` for export checks. The isolated
+`import ./next/install/machine-guest.nix { inherit pkgs; }` test exercises
+the packaged unit with a fake resident across a kill and guest reboot.
+
+### Review project checks
+
+The empty-by-default `project_checks` list names Machines with the packaged
+checkout reader and sandbox. As on the old page, the inherited Project language
+servers directory default controls project code. An explicit off denies it.
+A folder revision change ends outstanding authorizations. The launcher supplies the local broker path to identify the
+session worker's cgroup. The reader accepts check messages only from its parent
+resident. The service admits only the signed-in owner of an active session.
+
+A check receives a disposable copy-on-write checkout at `/work`, read-only system tools and
+store, private temporary files, a clean environment and no external network.
+Each check runs under `matrixchecks.slice`, with 128 tasks, 1 GiB of memory,
+two CPUs, up to 30 minutes and 8 MiB of output per stream. At most four checks
+run per Machine and one per session. A worker exit closes the authorization
+pipe. Lost service renewals expire within four seconds of the last renewal.
+The checkout is the lower layer of a private tmpfs overlay. Existing Git
+directories and pointer files, including those in submodules, are mounted
+read-only by default. A declaration with `"gitWrite": true` may write Git
+metadata within the disposable overlay. Paths outside the checkout remain
+inaccessible, including external Git directories named by linked worktrees.
+All writes, including new repositories and build output, disappear on exit. Receipts and diagnostics live in the reader
+process. A restart invalidates old requests and never replays them.

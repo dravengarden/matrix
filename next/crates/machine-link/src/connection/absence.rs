@@ -1,0 +1,108 @@
+//! Inventory and elapsed time are meaningful only under the authenticated line lock.
+//! Protocol 81 supplies no host boot ID. A worker's optional account unit and
+//! a gateway's usage spool identify neither the current host nor its boot.
+use super::*;
+use crate::InventoryCheck::{Finished, Waiting};
+use std::{collections::BTreeSet, time::Duration};
+
+#[derive(Default)]
+pub(super) struct Evidence {
+    welcome: Option<Instant>,
+    live: BTreeSet<String>,
+    stops: BTreeMap<String, (String, Instant, Connection)>,
+    detached: BTreeMap<String, (String, Connection)>,
+    opened: Option<Instant>,
+}
+
+impl Evidence {
+    pub(super) fn inventory(&mut self, at: Instant, workers: &[WorkerSnapshot]) {
+        self.welcome = Some(at);
+        self.live.clear();
+        self.detached.clear();
+        for w in workers {
+            self.snapshot(w);
+        }
+    }
+    pub(super) fn snapshot(&mut self, w: &WorkerSnapshot) {
+        if wire::live(w) {
+            self.seen(&w.session_id);
+        }
+    }
+    pub(super) fn ended(&mut self, id: &str) {
+        self.live.remove(id);
+    }
+    pub(super) fn detached(&mut self, id: &str, command: &str, line: Connection) {
+        self.live.remove(id);
+        self.detached
+            .insert(id.to_owned(), (command.to_owned(), line));
+    }
+    pub(super) fn seen(&mut self, id: &str) {
+        self.detached.remove(id);
+        if self.live.len() >= super::MAX_WORKERS && !self.live.contains(id) {
+            self.welcome = None;
+        } else {
+            self.live.insert(id.into());
+        }
+    }
+    pub(super) fn acknowledged(&mut self, session: &str, id: &str, now: Instant, line: Connection) {
+        self.stops.insert(session.into(), (id.into(), now, line));
+    }
+    fn elapsed(&self, session: &str, id: &str, now: Instant) -> bool {
+        let since = match self.stops.get(session) {
+            Some((stop, time, _)) if stop == id => *time,
+            Some(_) => return false,
+            None => self.opened.unwrap_or(now),
+        };
+        now.saturating_duration_since(since) >= Duration::from_secs(60)
+    }
+    fn fresh(&self, session: &str, now: Instant, line: Connection) -> bool {
+        self.welcome
+            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(30))
+            && self
+                .stops
+                .get(session)
+                .is_none_or(|(_, _, conn)| *conn != line)
+    }
+}
+
+impl<L: Ledger + 'static> Link<L> {
+    pub(super) fn register(&self, i: &mut Inner<L>) {
+        let weak = Arc::downgrade(&self.0);
+        i.evidence.opened.get_or_insert_with(|| (i.clock)());
+        i.ledger
+            .register_check(Arc::new(move |session, id, first, decide| {
+                let Some(shared) = weak.upgrade() else {
+                    return Finished;
+                };
+                shared
+                    .with(|inner| {
+                        if inner.phase != Phase::Online {
+                            return Ok(if first { Finished } else { Waiting });
+                        }
+                        let now = (inner.clock)();
+                        if inner.pending.is_some() || !inner.evidence.elapsed(session, id, now) {
+                            return Ok(Finished);
+                        }
+                        // A drain reply is a direct observation on this line. A later
+                        // sighting or a new line invalidates it. The elapsed check still applies.
+                        let detached = inner
+                            .evidence
+                            .detached
+                            .get(session)
+                            .is_some_and(|(stop, line)| stop == id && *line == inner.connection);
+                        if !detached && !inner.evidence.fresh(session, now, inner.connection) {
+                            if first && decide(false) {
+                                inner.close()?;
+                                return Ok(Waiting);
+                            }
+                            return Ok(Finished);
+                        }
+                        if !inner.evidence.live.contains(session) && decide(true) {
+                            inner.retry_reports()?;
+                        }
+                        Ok(Finished)
+                    })
+                    .unwrap_or(Finished)
+            }));
+    }
+}

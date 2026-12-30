@@ -1,0 +1,231 @@
+import { Creation } from "./create.ts";
+import { test, expect } from "bun:test";
+import { agents, choices, machines, options, placement, wanted } from "./placements.ts";
+const placements = (raw: unknown) => ["codex", "antigravity", "deepseek-harness", "matrix-pi-openai", "claude-code"].flatMap((p) => choices(raw, p));
+const projects = [
+  { name: "alpha", machine: "one" },
+  { name: "beta", machine: "two" },
+  { name: "third", machine: "one" },
+];
+const accounts = [
+  { provider: "codex", machine: "one", scope: "first" },
+  { provider: "antigravity", machine: "two", scope: "second" },
+  { provider: "claude", machine: "one", scope: "closed" },
+  { provider: "codex", machine: "absent", scope: "unused" },
+];
+test("cold choices contain only service accounts on the project's Machine", () => {
+  expect(placements({ projects, accounts })).toEqual([
+    { provider: "codex", machine: "one", account: "first", project: "alpha" },
+    { provider: "codex", machine: "one", account: "first", project: "third" },
+    { provider: "antigravity", machine: "two", account: "second", project: "beta" },
+  ]);
+  expect(placements({ projects, accounts: accounts.slice(1) }).map((x) => x.provider)).toEqual([
+    "antigravity",
+  ]);
+});
+test("a protected account appears only when the service offers it", () => {
+  const offered = [...accounts, { provider: "claude-code", machine: "one", scope: "moved" }];
+  expect(placements({ projects, accounts: offered }).filter((x) => x.account === "moved")).toEqual([
+    { provider: "claude-code", machine: "one", account: "moved", project: "alpha" },
+    { provider: "claude-code", machine: "one", account: "moved", project: "third" },
+  ]);
+  expect(placements({ projects, accounts }).some((x) => x.provider === "claude-code")).toBe(false);
+});
+
+test("the models of an account come from the service", () => {
+  const efforts = [{ value: "low", name: "Low" }];
+  const models = [
+    { value: "one", name: "One", efforts, default: "low" },
+    { value: "two", name: "Two", efforts: [] },
+  ];
+  const list = (given: unknown) =>
+    placements({ projects, accounts: [{ ...accounts[1], models: given }] })[0]?.models;
+  expect(list(models)).toEqual(models);
+  for (const bad of [undefined, null, [], [{ value: 1, name: "One" }]])
+    expect(list(bad)).toBeUndefined();
+});
+test("missing, ambiguous and malformed placement lists offer no default", () => {
+  for (const bad of [
+    null,
+    {},
+    { projects: [], accounts },
+    { projects, accounts: [] },
+    { projects, accounts: [...accounts, accounts[0]] },
+    { projects: [...projects, projects[0]], accounts },
+    { projects, accounts: [{ provider: "codex", machine: "one", scope: "../bad" }] },
+  ])
+    expect(placements(bad)).toEqual([]);
+});
+
+test("a project moved after the dialog opened never gets reassigned at submission", async () => {
+  const calls: string[] = [];
+  const creation = new Creation({
+    read: () => null,
+    write: () => undefined,
+    side: () => "new",
+    old: async () => {
+      calls.push("old");
+      return new Response();
+    },
+    call: async (path) => {
+      calls.push(path);
+      return Response.json({ projects: [{ name: "alpha", machine: "two" }], accounts });
+    },
+  });
+  const response = await creation.handle(
+    new Request("https://fixture.invalid/api/sessions", {
+      method: "POST",
+      headers: { "idempotency-key": "operation" },
+      body: JSON.stringify({
+        provider: "codex",
+        provider_account_id: "first",
+        project: "alpha",
+        machine_id: "one",
+      }),
+    }),
+  );
+  expect(response.headers.get("matrix-creation-final")).toBe("1");
+  expect(response.ok).toBe(false);
+  expect(calls).toEqual(["/v1/projects"]);
+});
+
+const offer = { projects, accounts, session_options: true };
+const asked = (change: object = {}) => ({
+  agent_id: "service:codex:first",
+  agent_revision: 1,
+  cwd: "alpha",
+  machine_id: "one",
+  ...change,
+});
+test("the form sees one agent for each account that has a project", () => {
+  expect(agents(offer).map((a) => [a["id"], a["name"], a["account_label"]])).toEqual([
+    ["service:codex:first", "Codex", "first"],
+    ["service:antigravity:second", "Antigravity", "second"],
+  ]);
+  expect(agents({ projects, accounts: [...accounts, accounts[0]] })).toEqual([]);
+  expect(machines(offer).map((m) => [m["id"], m["workspaces"]])).toEqual([
+    ["one", ["alpha", "third"].map((n) => ({ id: n, display_name: n, canonical_path: n }))],
+    ["two", [{ id: "beta", display_name: "beta", canonical_path: "beta" }]],
+    ["absent", []],
+  ]);
+});
+test("an agent is placed only on the Machine of its account", () => {
+  expect(placement(offer, JSON.stringify(asked()))).toMatchObject({
+    ready: true,
+    machine_id: "one",
+    runtime_machine_id: "one",
+    cwd: "alpha",
+  });
+  for (const change of [
+    { cwd: "beta", machine_id: "two" },
+    { cwd: "beta" },
+    { agent_revision: 2 },
+    { agent_id: "service:codex:unknown" },
+    { agent_id: "other" },
+  ])
+    expect(placement(offer, JSON.stringify(asked(change)))["ready"]).toBe(false);
+});
+test("the choices are what the workers named, and none without the offer", () => {
+  const told = [
+    {
+      provider: "codex",
+      options: [
+        {
+          id: "model",
+          currentValue: "a",
+          options: [{ value: "a" }, { options: [{ value: "b" }] }],
+        },
+        { id: "reasoning_effort", currentValue: "low", options: [{ value: "low" }] },
+      ],
+    },
+    { provider: "codex", options: undefined },
+  ];
+  const rows = (raw: unknown) => JSON.stringify(options(raw, told));
+  expect(rows(offer)).toContain(
+    '"choices":[{"model":"a","effort":null},{"model":"b","effort":null},{"model":"a","effort":"low"}]',
+  );
+  expect(rows({ projects, accounts })).not.toContain('"model"');
+});
+test("the request of the form names exactly what the person chose", () => {
+  expect(
+    wanted({
+      ...asked({ overrides: { model: "a" } }),
+      mode: "read-only",
+      context_sources: [],
+      runtime_machine_id: "one",
+      origin: "web",
+    }),
+  ).toEqual({
+    provider: "codex",
+    provider_account_id: "first",
+    project: "alpha",
+    machine_id: "one",
+    model: "a",
+    mode: "read-only",
+    context_sources: [],
+  });
+  const old = { agent_id: "theirs", agent_revision: 3 };
+  expect(wanted(old)).toBe(old);
+});
+test("without an old side an unknown operation was never sent", async () => {
+  const creation = new Creation({
+    alone: true,
+    read: () => null,
+    write: () => undefined,
+    side: () => "new",
+    old: async () => new Response(null, { status: 410 }),
+    call: async () => {
+      throw new Error("sent");
+    },
+  });
+  const reply = await creation.handle(
+    new Request("https://fixture.invalid/api/sessions", {
+      method: "POST",
+      headers: {
+        "idempotency-key": "operation",
+        "matrix-receipt-only": "1",
+        "matrix-creation-receipt": "1",
+      },
+      body: "",
+    }),
+  );
+  expect(reply.headers.has("matrix-creation-final")).toBe(true);
+});
+test("unconfirmed accounts remain available only to account settings", () => {
+  const item = { provider: "deepseek-harness", machine: "two", scope: "new" };
+  expect(placements({ projects, accounts: [{ ...item, ready: false }] })).toEqual([]);
+  expect(placements({ projects, accounts: [{ ...item, ready: true }] })).toHaveLength(1);
+});
+
+test("Pi requires a named placement on the selected Machine", () => {
+  const provider = "matrix-pi-openai";
+  expect(placements({ projects, accounts: [{ provider, scope: "paid", machine: "two", ready: true }] })).toEqual([
+    { provider, machine: "two", account: "paid", project: "beta" },
+  ]);
+  expect(placements({ projects, accounts: [{ provider, scope: "paid", machine: "two" }] })).toEqual([]);
+  expect(placements({ projects, accounts: [{ provider, scope: "", machine: "two" }] })).toEqual([]);
+});
+
+test("the original fork picker compares the same public account id as the session", () => {
+  expect(agents({ ...offer, session_login:true })[0]).toMatchObject({
+    id:"service:codex:first", account_id:"bound-first", account_label:"first",
+  });
+  expect(agents(offer)[0]).toMatchObject({ account_id:"first" });
+});
+
+import { duplicateOptions } from "./placements.ts";
+
+test("a copy previews only the chosen account's supported settings", () => {
+  const raw = { ...offer, session_options:true, fork_target:true, accounts: [
+    { ...accounts[0], models:[{value:"small",name:"Small",efforts:[{value:"low",name:"Low"}],default:"low"}] },
+  ] };
+  const source = { provider:"codex", project:"alpha", options:[{ id:"model", currentValue:"small" }] };
+  const request = { provider:"codex", provider_account_id:"first", machine_id:"one" };
+  expect(duplicateOptions(raw, request, source)).toMatchObject({options:[
+    {id:"model", currentValue:"small"}, {id:"effort", currentValue:"low"},
+  ]});
+  for (const change of [{ machine_id:"two" }, { runtime_machine_id:"two" }, { provider_account_id:"missing" },
+    { preset:"unknown" }, { cwd:"beta" }])
+    expect(duplicateOptions(raw, { ...request, ...change }, source)).toBeUndefined();
+  expect(duplicateOptions({ ...raw, fork_target:false }, request, source)).toBeUndefined();
+});

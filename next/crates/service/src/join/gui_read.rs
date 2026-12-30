@@ -1,0 +1,837 @@
+use super::*;
+use axum::{
+    Extension,
+    body::{Body, to_bytes},
+    http::Request as HttpRequest,
+};
+use futures_util::StreamExt;
+use tower::ServiceExt;
+
+fn fixture(count: usize) -> Result<(tempfile::TempDir, Joined)> {
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx| {
+        for n in 0..count {
+            let reg = json!({"owner":{"Person":"reader"},"provider":"fixture","digest":"digest","creation":"one"});
+            tx.execute("INSERT INTO service_sessions VALUES(?,?)",(format!("n-{n}"),serde_json::to_vec(&reg)?))?;
+        }
+        Ok(())
+    })?;
+    Ok((root, Joined::new(db, Arc::default(), "fixture".into())))
+}
+async fn post(s: &Joined, path: &str, value: Value, person: bool) -> axum::response::Response {
+    let caller = if person {
+        Caller::Person {
+            subject: "reader".into(),
+        }
+    } else {
+        Caller::AgentSession {
+            session: "n-0".into(),
+        }
+    };
+    s.clone()
+        .read_routes()
+        .layer(Extension(caller))
+        .oneshot(
+            HttpRequest::post(path)
+                .header("content-type", "application/json")
+                .body(Body::from(value.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+async fn page(s: &Joined, body: Value) -> Transcript {
+    let r = post(s, "/v1/transcript", body, true).await;
+    assert_eq!(r.status(), 200);
+    serde_json::from_slice(&to_bytes(r.into_body(), 8 << 20).await.unwrap()).unwrap()
+}
+#[tokio::test]
+async fn pages() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    assert!(page(&s, json!({"session":"n-0"})).await.events.is_empty());
+    Ok(())
+}
+#[tokio::test(start_paused = true)]
+async fn notices() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let r = post(&s, "/v1/watch", json!({}), true).await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["content-type"], "application/x-ndjson");
+    let mut lines = r.into_body().into_data_stream();
+    assert_eq!(lines.next().await.unwrap()?, "{}\n");
+    for _ in 0..300 {
+        s.changed("n-0");
+    }
+    assert!(lines.next().await.is_none());
+    let mut lines = post(&s, "/v1/watch", json!({}), true)
+        .await
+        .into_body()
+        .into_data_stream();
+    assert_eq!(lines.next().await.unwrap()?, "{}\n");
+    s.changed("n-1");
+    assert_eq!(lines.next().await.unwrap()?, "{\"session\":\"n-1\"}\n");
+    tokio::time::advance(std::time::Duration::from_secs(10)).await;
+    assert_eq!(lines.next().await.unwrap()?, "{}\n");
+    Ok(())
+}
+#[tokio::test]
+async fn entire_list() -> Result<()> {
+    let (_root, s) = fixture(200)?;
+    let Response::Listing(list) = s
+        .execute(
+            Caller::Person {
+                subject: "reader".into(),
+            },
+            serde_json::from_value(json!({"tag":"list"}))?,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(list.sessions.len(), 200);
+    assert_eq!(list.next, None);
+    Ok(())
+}
+
+fn raw(epoch: &str, seq: u64) -> String {
+    let update = if seq == 2 {
+        "user_message_chunk"
+    } else {
+        "agent_message_chunk"
+    };
+    format!(
+        " {} ",
+        json!({"type":"runtime","frame":{"type":"worker_event","session_id":"n-0","worker_epoch":epoch,"runtime_seq":seq,
+ "event":{"event":"update","cmid":"attempt","update":{"sessionUpdate":update,"content":{"type":"text","text":seq.to_string()}}}}})
+    )
+}
+
+#[tokio::test]
+async fn twenty_thousand_frames() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    s.db.write_with(|tx| {
+        for epoch in ["z", "a"] {
+            tx.execute(
+                "INSERT INTO transcript_heads VALUES('n-0',?,10000,10000,10000,0)",
+                [epoch],
+            )?;
+            tx.execute(
+                "INSERT INTO transcript_streams(session,epoch) VALUES('n-0',?)",
+                [epoch],
+            )?;
+            let mut add = tx.prepare("INSERT INTO transcript_events VALUES('n-0',?,?,?)")?;
+            for seq in 1..=10000 {
+                add.execute((epoch, seq, raw(epoch, seq)))?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO service_ops VALUES('n-0','command:original',?,'attempt')",
+            [b"{}".to_vec()],
+        )?;
+        tx.execute(
+            "INSERT INTO service_begin VALUES('attempt','n-0','z',1)",
+            [],
+        )?;
+        Ok(())
+    })?;
+    Joined::install_events(&s.db)?;
+    Joined::install_events(&s.db)?;
+    let mut after = 0;
+    while after < 20000 {
+        let p = page(&s, json!({"session":"n-0","after":after})).await;
+        assert_eq!((p.first, p.last), (1, 20000));
+        assert!((1..=128).contains(&p.events.len()));
+        for e in p.events {
+            after += 1;
+            assert_eq!(e.position, after);
+            assert_eq!(
+                e.frame,
+                raw(
+                    if after <= 10000 { "z" } else { "a" },
+                    (after - 1) % 10000 + 1
+                )
+            );
+            assert_eq!(e.prompt.as_deref(), (after == 2).then_some("original"));
+        }
+    }
+    let mut before = 20001;
+    while before > 1 {
+        let p = page(&s, json!({"session":"n-0","before":before})).await;
+        assert!(!p.events.is_empty());
+        for e in p.events.iter().rev() {
+            before -= 1;
+            assert_eq!(e.position, before);
+        }
+    }
+    let newest = page(&s, json!({"session":"n-0","limit":1})).await;
+    assert_eq!(newest.events[0].position, 20000);
+    Ok(())
+}
+
+#[tokio::test]
+async fn private_and_strict() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    for p in ["/v1/transcript", "/v1/watch"] {
+        assert_eq!(
+            post(&s, p, json!({"session":"n-0"}), false).await.status(),
+            403
+        );
+    }
+    for ask in [
+        json!({"session":"n-0","before":1,"after":0}),
+        json!({"session":"n-0","limit":0}),
+        json!({"session":"n-0","limit":129}),
+        json!({"session":"n-0","x":1}),
+    ] {
+        assert_eq!(post(&s, "/v1/transcript", ask, true).await.status(), 422);
+    }
+    assert_eq!(
+        post(&s, "/v1/transcript", json!({"session":"n-b"}), true)
+            .await
+            .status(),
+        409
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_and_late() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let r = post(&s, "/v1/watch", json!({}), true).await;
+    let mut lines = r.into_body().into_data_stream();
+    assert_eq!(lines.next().await.unwrap()?, "{}\n");
+    for (epoch, n) in [("z", 1), ("a", 1), ("z", 2)] {
+        s.db.write_with(|tx| {
+            transcript::Stream::new("n-0", epoch)?.receive(tx, raw(epoch, n))?;
+            Ok(())
+        })?;
+        s.follow("n-0", epoch, n + 1).await?;
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), lines.next())
+                .await?
+                .unwrap()?,
+            "{\"session\":\"n-0\"}\n"
+        );
+    }
+    let p = page(&s, json!({"session":"n-0"})).await;
+    assert_eq!(
+        p.events.iter().map(|e| &e.frame).collect::<Vec<_>>(),
+        [&raw("z", 1), &raw("a", 1), &raw("z", 2)]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_large_event_is_never_skipped() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let large = raw("z", 1).replace(
+        "\"text\":\"1\"",
+        &format!("\"text\":\"{}\"", "x".repeat(crate::MAX_RESPONSE)),
+    );
+    s.db.write_with(|tx| {
+        let stream = transcript::Stream::new("n-0", "z")?;
+        stream.receive(tx, large.clone())?;
+        stream.receive(tx, raw("z", 2))?;
+        Ok(())
+    })?;
+    s.follow("n-0", "z", 2).await?;
+    let p = page(&s, json!({"session":"n-0","after":0})).await;
+    assert_eq!(p.last, 2);
+    assert_eq!(p.events.len(), 1);
+    assert_eq!(p.events[0].frame, large);
+    assert_eq!(page(&s, json!({"session":"n-0"})).await.events.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn generated_limits() {
+    for text in [
+        r#"{"session":"n-a","before":9007199254740992}"#,
+        r#"{"session":"n-a","after":null}"#,
+        r#"{"session":"n-a","limit":129}"#,
+    ] {
+        assert!(serde_json::from_str::<TranscriptAsk>(text).is_err());
+    }
+    let mut summary = json!({"session":"n-a","provider":"fixture","start":{"tag":"ready"},"title":"a","created_ms":0,"changed_ms":1,"last":2,"activity":"idle","approvals":0,"questions":0,"queued":1,"options":[{"id":"model","values":[1,true,null]}]});
+    let row: Summary = serde_json::from_value(summary.clone()).unwrap();
+    assert_eq!(serde_json::to_value(row).unwrap(), summary);
+    summary["options"] = json!("🌱".repeat(4096));
+    assert!(serde_json::from_value::<Summary>(summary).is_err());
+}
+
+#[tokio::test]
+async fn metadata_uses_only_applied_frames() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let options = json!([{"id":"mode","values":["fast","slow"]}]);
+    let stream = transcript::Stream::new("n-0", "z")?;
+    for (n, event) in [
+        (
+            1,
+            json!({"event":"context_usage","used":51,"size":1024,"observed_at_ms":123}),
+        ),
+        (2, json!({"event":"config_options","options":options})),
+        (4, json!({"event":"context_usage","used":103,"size":1024})),
+    ] {
+        let mut frame: Value = serde_json::from_str(&raw("z", n))?;
+        frame["frame"]["event"] = event;
+        s.db.write_with(|tx| {
+            stream.receive(tx, frame.to_string())?;
+            Ok(())
+        })?;
+    }
+    s.follow("n-0", "z", 1234).await?;
+    let reg = s.registration("n-0")?;
+    let summary = s.summary("n-0", &reg)?;
+    assert_eq!(summary.options, Some(options));
+    assert_eq!(
+        summary.context,
+        Some(UsageContext {
+            used: 51,
+            size: 1024,
+            observed_at_ms: Some(123),
+        })
+    );
+    assert_eq!((summary.last, summary.changed_ms), (2, 1234));
+    Ok(())
+}
+
+#[test]
+fn r7_preferences_are_person_only_and_use_the_pinned_kind() -> Result<()> {
+    let (_root, service) = fixture(1)?;
+    let person = Principal::Person("reader".into());
+    let agent = Principal::Agent("n-0".into());
+    let set = |value: Value| -> Result<SetOption> {
+        Ok(serde_json::from_value(
+            json!({"tag":"set_option","session":"n-0","operation":"edit","option":"effort","value":value}),
+        )?)
+    };
+    let q = set(json!("high"))?;
+    let service = service.with_provider_kinds([("digest".into(), ProviderKind::Antigravity)]);
+    assert!(service.store_option(&person, &q).is_err());
+    let service = service.with_options(true);
+    assert!(service.store_option(&agent, &q).is_err());
+    let closed = service
+        .clone()
+        .with_provider_kinds([("digest".into(), ProviderKind::Claude)]);
+    assert!(closed.store_option(&person, &q).is_err());
+    for bad in [json!(1), json!({}), json!(" ")] {
+        assert!(service.store_option(&person, &set(bad)?).is_err());
+    }
+    assert!(!service.review_exists("n-0", "edit")?);
+    service.store_option(&person, &q)?;
+    service.db.read_with(|tx| {
+        let mut options = json!([{"id":"thought_level","nextValue":"fake","currentValue":"low"}]);
+        service.describe_choices(tx, "n-0", &mut options)?;
+        assert_eq!(options[0]["nextValue"], "high");
+        assert_eq!(options[0]["currentValue"], "low");
+        options[0].as_object_mut().unwrap().remove("nextValue");
+        options[0]["name"] = json!("");
+        options[0]["name"] = json!("a".repeat(8192 - serde_json::to_vec(&options)?.len()));
+        service.describe_choices(tx, "n-0", &mut options)?;
+        assert_eq!(serde_json::to_vec(&options)?.len(), 8192);
+        assert!(options[0].get("nextValue").is_none());
+        Ok(())
+    })?;
+    assert_eq!(
+        json!(service.initial_options("n-0")?),
+        json!({"thought_level":"high"})
+    );
+    Ok(())
+}
+
+#[test]
+fn accepted_form_text_needs_a_unique_answer_in_this_worker() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = &db.transaction()?;
+    form::install(tx)?;
+    tx.execute_batch(
+        "CREATE TABLE log (receipt,actor,input_id);
+         CREATE TABLE effects (effect_id,receipt);
+         CREATE TABLE attempts (attempt_id,destination,outcome);
+         CREATE TABLE link_targets (id,worker,action);",
+    )?;
+    let frame = |choice: &str| {
+        json!({"frame":{"event":{"event":"permission_resolved","request_id":"q","option_id":choice}}}).to_string()
+    };
+    let text = r#"{"pick":"red"}"#;
+    for n in [1, 2] {
+        let id = format!("answer{n}");
+        let action = machine_link::Action::Permission {
+            answer: id.clone(),
+            request: "q".into(),
+            option: format!("accept:{text}"),
+        };
+        tx.execute("INSERT INTO log VALUES(?,'session:n-0',?)", (n, &id))?;
+        tx.execute("INSERT INTO effects VALUES(?,?)", (&id, n))?;
+        tx.execute("INSERT INTO attempts VALUES(?,'n-0',NULL)", [&id])?;
+        tx.execute(
+            "INSERT INTO link_targets VALUES(?,'w',?)",
+            (&id, serde_json::to_vec(&action)?),
+        )?;
+        form::save(tx, "n-0", &id, text)?;
+        let answer = |worker, choice| form::confirmed(tx, "n-0", worker, &frame(choice));
+        assert_eq!(answer("w", "accept")?.as_deref(), (n == 1).then_some(text));
+        assert_eq!(answer("other", "accept")?, None);
+        assert_eq!(answer("w", "decline")?, None);
+    }
+    Ok(())
+}
+
+#[test]
+fn literal_digest_prompt_needs_no_upload_row() -> Result<()> {
+    let (_root, service) = fixture(0)?;
+    let literal = format!("prompt-sha256:{}", "a".repeat(64));
+    let more = uploads::More {
+        text: "stored separately".into(),
+        content: None,
+    };
+    service.db.write_with(|tx| more.save(tx, "n-a", "other"))?;
+    assert!(service.more("n-a", "plain", &literal)?.is_none());
+    assert!(service.more("n-b", "other", &literal)?.is_none());
+    assert!(service.more("n-a", "other", &literal).is_err());
+    assert_eq!(
+        service
+            .more("n-a", "other", &more.reference()?)?
+            .unwrap()
+            .text,
+        more.text
+    );
+    Ok(())
+}
+
+#[path = "link_tests.rs"]
+mod link_tests;
+
+// The worker has reported the previous turn. No dispatcher is available
+// during this burst, so every command reaches the pre-admission deadline.
+#[tokio::test(start_paused = true)]
+async fn slow_prior_input_refuses_before_admission() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let s = s
+        .hosted("fixture")
+        .with_provider_kinds([("digest".into(), ProviderKind::Codex)]);
+    s.db.write_with(|tx| {
+        tx.execute(
+            "INSERT INTO service_paused(session,since) VALUES('n-0',1)",
+            [],
+        )?;
+        Ok(())
+    })?;
+    s.db.accept(
+        "session:n-0",
+        "prior",
+        &a::Input::WorkerEvent(a::WorkerEvent {
+            tag: a::WorkerEventTag::WorkerEvent,
+            payload: "{}".into(),
+        }),
+    )?;
+    let app = crate::http::router(s.clone()).layer(Extension(Caller::Person {
+        subject: "reader".into(),
+    }));
+    let send = |body: Value| {
+        app.clone().oneshot(
+            HttpRequest::post(crate::PATH)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+    let mut pending = Vec::new();
+    for n in 0..16 {
+        pending.push(tokio::spawn(send(json!({"tag":"prompt","session":"n-0","operation":format!("second-{n}"),"text":"private"}))));
+    }
+    s.dispatch.notified().await;
+    let lookup = |n| json!({"tag":"lookup","session":"n-0","operation":format!("second-{n}")});
+    let body = |r: axum::response::Response| async move {
+        let status = r.status();
+        let v: Value =
+            serde_json::from_slice(&to_bytes(r.into_body(), 8192).await.unwrap()).unwrap();
+        (status, v)
+    };
+    let (_, active) = body(send(lookup(0)).await?).await;
+    assert_eq!(active["rule"], crate::http::IN_PROGRESS);
+    for (n, task) in pending.into_iter().enumerate() {
+        let (status, reply) = body(task.await??).await;
+        let (_, receipt) = body(send(lookup(n)).await?).await;
+        assert_eq!(receipt["rule"], "never accepted");
+        assert_eq!(status, 409, "{reply}");
+        assert_eq!(
+            reply["rule"],
+            "not accepted: previous input still pending, command not sent"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn receipt_guard_survives_a_panicking_holder() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let service = s.clone();
+    assert!(
+        tokio::spawn(async move {
+            let _guard = service.active.lock().unwrap();
+            panic!("scripted registry failure")
+        })
+        .await
+        .unwrap_err()
+        .is_panic()
+    );
+    let q: Request =
+        serde_json::from_value(json!({"tag":"lookup","session":"n-0","operation":"unknown"}))?;
+    let owner = Principal::Person("reader".into());
+    assert!(s.entering(&owner, &q).unwrap().is_none());
+    let command: Request = serde_json::from_value(
+        json!({"tag":"prompt","session":"n-0","operation":"unknown","text":"x"}),
+    )?;
+    let guard = s.entering(&owner, &command).unwrap();
+    assert!(matches!(s.entering(&owner,&q),Err(p) if p.rule==crate::http::IN_PROGRESS));
+    drop(guard);
+    assert!(s.entering(&owner, &q).unwrap().is_none());
+    Ok(())
+}
+
+fn said(seq: u64, update: Value) -> String {
+    json!({"type":"runtime","frame":{"type":"worker_event","session_id":"n-0","worker_epoch":"z","runtime_seq":seq,
+        "event":{"event":"update","cmid":"attempt","update":update}}})
+    .to_string()
+}
+async fn add(s: &Joined, seq: u64, update: Value) -> Result<()> {
+    s.db.write_with(|tx| {
+        transcript::Stream::new("n-0", "z")?.receive(tx, said(seq, update))?;
+        Ok(())
+    })?;
+    s.follow("n-0", "z", seq + 1).await?;
+    Ok(())
+}
+/// As the command does it, in a stream of its own.
+async fn clear(s: &Joined) -> Result<()> {
+    let marker = json!({"sessionUpdate":"context_cleared","at":1});
+    let marker = said(1, marker).replace("\"z\"", "\"cleared:c\"");
+    s.db.write_with(|tx| Ok(transcript::Stream::new("n-0", "cleared:c")?.receive(tx, marker)?))?;
+    s.follow("n-0", "cleared:c", 2).await?;
+    Ok(())
+}
+fn chunk(kind: &str, message: &str, text: &str) -> Value {
+    json!({"sessionUpdate":kind,"messageId":message,"content":{"type":"text","text":text}})
+}
+
+/// The words of a message arrive in pieces, and the oldest one counts as much
+/// as the newest.
+#[tokio::test]
+async fn a_whole_conversation_is_searched() -> Result<()> {
+    let (_root, mut s) = fixture(1)?;
+    let ask = async |s: &Joined, body: Value| -> Result<SearchResult> {
+        let r = post(s, "/v1/transcript/search", body, true).await;
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.headers()["cache-control"], "no-store");
+        Ok(serde_json::from_slice(
+            &to_bytes(r.into_body(), 1 << 20).await?,
+        )?)
+    };
+    let off = post(
+        &s,
+        "/v1/transcript/search",
+        json!({"session":"n-0","text":"a"}),
+        true,
+    )
+    .await;
+    assert_eq!(off.status(), 404);
+    s.offers.transcript_search = true;
+    let mut seq = 0;
+    let mut say = async |s: &Joined, update: Value| {
+        seq += 1;
+        add(s, seq, update).await
+    };
+    say(&s, chunk("user_message_chunk", "u", "Look for the Peli")).await?;
+    say(&s, chunk("agent_message_chunk", "a", "It is a peli")).await?;
+    say(&s, chunk("agent_message_chunk", "a", "can in the")).await?;
+    say(
+        &s,
+        json!({"sessionUpdate":"tool_call_update","content":"pelican"}),
+    )
+    .await?;
+    say(&s, chunk("agent_message_chunk", "a", " harbour")).await?;
+    say(&s, chunk("agent_message_chunk", "b", "Another message")).await?;
+    say(
+        &s,
+        json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"pelican"}),
+    )
+    .await?;
+    for n in 0..600 {
+        say(
+            &s,
+            chunk("agent_message_chunk", &format!("m{n}"), "nothing here"),
+        )
+        .await?;
+    }
+    say(&s, chunk("user_message_chunk", "v", "PELICAN again")).await?;
+    let all = ask(&s, json!({"session":"n-0","text":"  pelican "})).await?;
+    let places: Vec<_> = all.found.iter().map(|f| (f.position, f.person)).collect();
+    // Named by its first frame, as the page names it.
+    assert_eq!(places, [(608, true), (2, false)]);
+    assert_eq!(all.found[1].text, "It is a pelican in the harbour");
+    assert_eq!(all.before, None);
+    // A full answer says where to go on, and nothing is missed or doubled.
+    let mut before: Option<u64> = None;
+    let mut seen = 0;
+    loop {
+        let mut body = json!({"session":"n-0","text":"nothing"});
+        if let Some(before) = before {
+            body["before"] = json!(before);
+        }
+        let part = ask(&s, body).await?;
+        seen += part.found.len();
+        assert!(part.found.len() <= 30);
+        before = part.before;
+        if before.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen, 600);
+    for (path, body, person, status) in [
+        (
+            "/v1/transcript/search",
+            json!({"session":"n-0","text":"a"}),
+            false,
+            403,
+        ),
+        (
+            "/v1/transcript/search",
+            json!({"session":"n-0","text":" "}),
+            true,
+            422,
+        ),
+        ("/v1/transcript/search", json!({"session":"n-0"}), true, 422),
+        (
+            "/v1/transcript/search",
+            json!({"session":"n-b","text":"a"}),
+            true,
+            409,
+        ),
+    ] {
+        assert_eq!(
+            post(&s, path, body.clone(), person).await.status(),
+            status,
+            "{body}"
+        );
+    }
+    // What came before a clear is not shown, so it is not found either.
+    clear(&s).await?;
+    let none = ask(&s, json!({"session":"n-0","text":"pelican"})).await?;
+    assert!(none.found.is_empty() && none.before.is_none());
+    // Nor by a question that goes on from before the clear.
+    let on = ask(&s, json!({"session":"n-0","text":"pelican","before":500})).await?;
+    assert!(on.found.is_empty() && on.before.is_none());
+    add(&s, 609, chunk("agent_message_chunk", "n", "a pelican")).await?;
+    let new = ask(&s, json!({"session":"n-0","text":"pelican"})).await?;
+    assert_eq!(new.found.len(), 1);
+    // A copy may still show the beginning of a deleted session. Its own number
+    // finds nothing.
+    s.db.write_with(|tx| {
+        tx.execute("DELETE FROM service_sessions", [])?;
+        tx.execute(
+            "INSERT INTO service_deletions(session,archive,cleaned) VALUES('n-0',610,1)",
+            [],
+        )?;
+        Ok(())
+    })?;
+    assert!(s.db.read_with(|tx| purge::archive(tx, "n-0"))?.is_some());
+    let gone = json!({"session":"n-0","text":"pelican"});
+    let gone = post(&s, "/v1/transcript/search", gone, true).await;
+    assert_eq!(gone.status(), 409);
+    Ok(())
+}
+
+/// The clear between two reads of one question.
+#[tokio::test]
+async fn a_clear_during_a_search_takes_back_what_was_found() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    for seq in 1..=300 {
+        let text = if seq == 299 { "a needle" } else { "nothing" };
+        add(
+            &s,
+            seq,
+            chunk("agent_message_chunk", &format!("m{seq}"), text),
+        )
+        .await?;
+    }
+    let q = serde_json::from_value(json!({"session":"n-0","text":"needle"}))?;
+    let mut found = search::Search::new(&q);
+    s.db.read_with(|tx| found.read(tx, "n-0"))?;
+    assert_eq!(found.found.len(), 1);
+    clear(&s).await?;
+    s.db.read_with(|tx| found.read(tx, "n-0"))?;
+    assert!(found.end && found.found.is_empty());
+    Ok(())
+}
+
+/// A page compares states by their numbers. One with a higher number than a
+/// notice has what the notice is about.
+#[tokio::test]
+async fn states_and_notices_have_one_order() -> Result<()> {
+    let (_root, mut s) = fixture(1)?;
+    s.offers.transcript_follow = true;
+    let app = s.clone().read_routes().layer(Extension(Caller::Person {
+        subject: "reader".into(),
+    }));
+    let open = async |path: &str, body: Value| -> Result<_> {
+        let request = HttpRequest::post(path)
+            .header("matrix-reads", "order")
+            .body(Body::from(body.to_string()))?;
+        let reply = app.clone().oneshot(request).await?;
+        assert_eq!(reply.status(), 200);
+        Ok(reply.into_body().into_data_stream())
+    };
+    let mut watch = open("/v1/watch", json!({})).await?;
+    let mut lines = open("/v1/transcript/follow", json!({"session":"n-0","after":0})).await?;
+    assert_eq!(&watch.next().await.unwrap()?[..], b"{}\n");
+    let first: Followed = serde_json::from_slice(&lines.next().await.unwrap()?)?;
+    let shown = first.record.unwrap().summary.order.unwrap();
+    assert!(shown > first.order.unwrap());
+    // Nothing that is shown changed. The line still says that it looked.
+    for _ in 0..3 {
+        s.changed("n-0");
+        let notice: Notice = serde_json::from_slice(&watch.next().await.unwrap()?)?;
+        let line: Followed = serde_json::from_slice(&lines.next().await.unwrap()?)?;
+        assert!(line.page.events.is_empty() && line.record.is_none());
+        assert!(line.order.unwrap() > notice.order.unwrap() && notice.order.unwrap() > shown);
+    }
+    let list = Request::ListSessions(serde_json::from_value(json!({"tag":"list"}))?);
+    let Response::Listing(list) = s.read(&Principal::Person("reader".into()), &list)? else {
+        bail!("no list")
+    };
+    assert!(list.sessions[0].order.unwrap() > shown);
+    // A reader that does not know the number must not meet it.
+    let mut old = Response::Listing(list);
+    crate::http::readable(&mut old, &axum::http::HeaderMap::new());
+    assert!(!serde_json::to_string(&old)?.contains("order"));
+    Ok(())
+}
+
+/// Every frame once, in order, without a question for each.
+#[tokio::test]
+async fn an_open_conversation_is_sent_as_it_grows() -> Result<()> {
+    let (_root, mut s) = fixture(1)?;
+    let body = json!({"session":"n-0","after":0});
+    assert_eq!(
+        post(&s, "/v1/transcript/follow", body.clone(), true)
+            .await
+            .status(),
+        404
+    );
+    s.offers.transcript_follow = true;
+    assert_eq!(
+        post(&s, "/v1/transcript/follow", body.clone(), false)
+            .await
+            .status(),
+        403
+    );
+    let other = json!({"session":"n-b","after":0});
+    assert_eq!(
+        post(&s, "/v1/transcript/follow", other, true)
+            .await
+            .status(),
+        409
+    );
+    for seq in 1..=200 {
+        add(&s, seq, chunk("agent_message_chunk", "a", "word ")).await?;
+    }
+    let r = post(&s, "/v1/transcript/follow", body, true).await;
+    assert_eq!(r.status(), 200);
+    let mut lines = r.into_body().into_data_stream();
+    let mut line = async || -> Result<Followed> {
+        let next = tokio::time::timeout(std::time::Duration::from_secs(2), lines.next()).await?;
+        let bytes = next.context("ended")??;
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        Ok(serde_json::from_slice(&bytes)?)
+    };
+    let first = line().await?;
+    assert_eq!((first.page.events.len(), first.page.last), (128, 200));
+    assert!(first.record.is_none());
+    let second = line().await?;
+    assert_eq!(second.page.events[0].position, 129);
+    assert_eq!(second.page.events.len(), 72);
+    assert_eq!(second.record.unwrap().summary.last, 200);
+    add(&s, 201, chunk("agent_message_chunk", "a", "more")).await?;
+    // Another session, and the same one without a change, say nothing.
+    s.changed("n-1");
+    s.changed("n-0");
+    let third = line().await?;
+    assert_eq!(third.page.events.len(), 1);
+    assert_eq!(third.page.events[0].position, 201);
+    // Only its length changed, so the state of its messages stays out.
+    assert!(third.record.is_none());
+    assert!(line().await.is_err());
+    // A missed notice ends the stream.
+    for _ in 0..300 {
+        s.changed("n-1");
+    }
+    assert!(lines.next().await.is_none());
+    Ok(())
+}
+
+#[test]
+fn call_start_refuses_drift_from_the_saved_child_rule() -> Result<()> {
+    for (provider, preset, model, key, effort) in [
+        (
+            "codex",
+            "astra-6-3-medium",
+            "gpt-6.3-astra",
+            "reasoning_effort",
+            "medium",
+        ),
+        (
+            "antigravity",
+            "gemini-helium-low",
+            "gemini-helium",
+            "thought_level",
+            "low",
+        ),
+    ] {
+        let (_root, service) = fixture(2)?;
+        let service = service.with_options(true);
+        let rule = json!({"session":"n-1","provider":provider,"revision":1,"base":0,
+            "rules":{"targets":[provider],(format!("{provider}_preset")):preset}});
+        service.db.write_with(|tx|{
+            let reg=json!({"owner":{"Agent":"n-0"},"provider":provider,"digest":"digest","creation":"one"});
+            tx.execute("UPDATE service_sessions SET registration=? WHERE session='n-1'",[serde_json::to_vec(&reg)?])?;
+            tx.execute("INSERT INTO agent_calls(call,caller,child,operation,input_digest,purpose,account,prompt,text_digest,created_ms)
+             VALUES('c','n-0','n-1','op','hash','review','a','p','text',1)",[])?;
+            tx.execute("INSERT INTO agent_call_models VALUES('n-1',?)",[preset])?;
+            tx.execute("INSERT INTO service_session_tools VALUES('n-1',?)",[rule.to_string()])?;
+            options::create(tx,"n-1",json!({"model":model,(key):effort}).as_object().unwrap())
+        })?;
+        let start = || service.initial_options("n-1");
+        assert_eq!(json!(start()?), json!({"model":model,(key):effort}));
+        for column in ["desired", "initial"] {
+            for (name, correct) in [("model", model), (key, effort)] {
+                let set = |value: &str| {
+                    service.db.write_with(|tx|{
+                    tx.execute(&format!("UPDATE service_options SET {column}=? WHERE session='n-1' AND name=?"),(json!(value).to_string(),name))?;
+                    Ok(())
+                })
+                };
+                set("different")?;
+                assert!(start().is_err(), "{provider} {column} {name}");
+                set(correct)?;
+                assert!(start().is_ok());
+            }
+        }
+        service.db.write_with(|tx| {
+            tx.execute("DELETE FROM service_session_tools WHERE session='n-1'", [])?;
+            Ok(())
+        })?;
+        assert!(start().is_err());
+        // A lost rule and missing options together cannot turn a new
+        // child into an older one or silently select the worker default.
+        service.db.write_with(|tx| {
+            tx.execute("DELETE FROM service_options WHERE session='n-1'", [])?;
+            Ok(())
+        })?;
+        assert!(start().is_err());
+    }
+    Ok(())
+}

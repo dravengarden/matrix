@@ -1,0 +1,1011 @@
+diff --git a/components/store/src/ledger/check-api.sh b/components/store/src/ledger/check-api.sh
+index 2a0b4fede39a3e600429dd1d9973b0450db004cb..f7ed9b91ee331fa8d5d878721dfa6b11c55f98d0 100644
+--- a/components/store/src/ledger/check-api.sh
++++ b/components/store/src/ledger/check-api.sh
+@@ -14,7 +14,7 @@ read -ra run_env <<<"$(just --evaluate rust_test_env)"
+   -- -Z unstable-options --output-format json \
+     -A rustdoc::private_intra_doc_links -A rustdoc::broken_intra_doc_links
+ tool=$(nix build --no-link --print-out-paths --impure --expr \
+-  '(builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.${builtins.currentSystem}.cargo-public-api')
++  '(builtins.getFlake ("git+file://" + toString ./.)).inputs.nixpkgs.legacyPackages.${builtins.currentSystem}.cargo-public-api')
+ # Rustdoc expands the conditions of auto traits into private fields, even
+ # for opaque types. Keep trait polarity and the implementing type. Preserve
+ # all explicit signatures, including their bounds.
+diff --git a/components/store/src/store/provider_accounts/contract_tests/answers.json b/components/store/src/store/provider_accounts/contract_tests/answers.json
+index 5f019d5ea6946fdc698cb2bbce782ca4a42bdd58..01858b253bec48faeefce66c33b69336e3715fd4 100644
+--- a/components/store/src/store/provider_accounts/contract_tests/answers.json
++++ b/components/store/src/store/provider_accounts/contract_tests/answers.json
+@@ -248,7 +248,7 @@
+ {"request":"the stop again","answer":{"ok":null},"changed":[]},
+ {"request":"the transition move","answer":{"ok":{"stage":"stop_confirmed","plan":true,"stop":true,"commit":false,"finished":false}},"changed":[]},
+ {"request":"the transition unknown","answer":{"ok":{"stage":null,"plan":false,"stop":false,"commit":false,"finished":false}},"changed":[]},
+-{"request":"commit","answer":{"ok":null},"changed":[["provider_session_transition_commits <id 14> move",{"value":{"behavior":{"schema_version":1,"permission":"acp_session_mode_bypass_permissions_v1","session":"stable_preset_system_prompt_v1","turn_end":"portable_v1","configuration":"portable_v1","default_preferences":{"effort":"default","mode":"bypassPermissions","model":"opus"},"error_rules":[{"when":{"op":"contains","value":"maximum context length"},"classification":"provider-context-limit","keep_worker_alive":true,"retry_once_without_visible_update":false},{"when":{"op":"contains","value":"prompt is too long"},"classification":"provider-context-limit","keep_worker_alive":true,"retry_once_without_visible_update":false},{"when":{"op":"all","values":[{"op":"contains","value":"context window"},{"op":"any","values":[{"op":"contains","value":"exceed"},{"op":"contains","value":"full"},{"op":"contains","value":"limit reached"}]}]},"classification":"provider-context-limit","keep_worker_alive":true,"retry_once_without_visible_update":false},{"when":{"op":"contains","value":"stream ended without receiving any events"},"classification":"provider-empty-stream","keep_worker_alive":true,"retry_once_without_visible_update":true},{"when":{"op":"all","values":[{"op":"contains","value":"api error:"},{"op":"any","values":[{"op":"contains","value":"connection lost mid-response"},{"op":"contains","value":"server error mid-response"},{"op":"contains","value":"the response stopped arriving"},{"op":"contains","value":"your computer went to sleep mid-response"}]},{"op":"contains","value":"the response above may be incomplete"}]},"classification":"provider-stream-interrupted","keep_worker_alive":true,"retry_once_without_visible_update":false},{"when":{"op":"contains","value":"incomplete_tool_call"},"classification":"provider-incomplete-tool-call","keep_worker_alive":true,"retry_once_without_visible_update":false}],"execution":{"interface":"jsonrpc_v1","executor_digests":["sha256:<hash 31>"]}}}}],["sessions session-native",{"provider_version":"1.1.0","provider_generation_digest":"sha256:newer","provider_auth_generation":"3","status":"exited"}]]},
++{"request":"commit","answer":{"ok":null},"changed":[["provider_session_transition_commits <id 14> move",{"value":{"behavior":{"schema_version":1,"permission":"acp_session_mode_bypass_permissions_v1","session":"stable_preset_system_prompt_v1","turn_end":"portable_v1","configuration":"portable_v1","default_preferences":{"effort":"default","mode":"bypassPermissions","model":"opus"},"error_rules":[{"when":{"op":"contains","value":"maximum context length"},"classification":"provider-context-limit","keep_worker_alive":true,"retry_once_without_visible_update":false},{"when":{"op":"contains","value":"prompt is too long"},"classification":"provider-context-limit","keep_worker_alive":true,"retry_once_without_visible_update":false},{"when":{"op":"all","values":[{"op":"contains","value":"context window"},{"op":"any","values":[{"op":"contains","value":"exceed"},{"op":"contains","value":"full"},{"op":"contains","value":"limit reached"}]}]},"classification":"provider-context-limit","keep_worker_alive":true,"retry_once_without_visible_update":false},{"when":{"op":"contains","value":"stream ended without receiving any events"},"classification":"provider-empty-stream","keep_worker_alive":true,"retry_once_without_visible_update":false},{"when":{"op":"all","values":[{"op":"contains","value":"api error:"},{"op":"any","values":[{"op":"contains","value":"connection lost mid-response"},{"op":"contains","value":"server error mid-response"},{"op":"contains","value":"the response stopped arriving"},{"op":"contains","value":"your computer went to sleep mid-response"}]},{"op":"contains","value":"the response above may be incomplete"}]},"classification":"provider-stream-interrupted","keep_worker_alive":true,"retry_once_without_visible_update":false},{"when":{"op":"contains","value":"incomplete_tool_call"},"classification":"provider-incomplete-tool-call","keep_worker_alive":true,"retry_once_without_visible_update":false}],"execution":{"interface":"jsonrpc_v1","executor_digests":["sha256:<hash 31>"]}}}}],["sessions session-native",{"provider_version":"1.1.0","provider_generation_digest":"sha256:newer","provider_auth_generation":"3","status":"exited"}]]},
+ {"request":"commit again","answer":{"ok":null},"changed":[]},
+ {"request":"the transition move","answer":{"ok":{"stage":"binding_committed","plan":true,"stop":true,"commit":true,"finished":false}},"changed":[]},
+ {"request":"the transition unknown","answer":{"ok":{"stage":null,"plan":false,"stop":false,"commit":false,"finished":false}},"changed":[]},
+diff --git a/plugins/claude-code/provider.json b/plugins/claude-code/provider.json
+index d24114a777d8c0bf9cc006be27b4a3bf8f76fbd2..862928ef53378278ea699dc025a3398e1f7f7cf7 100644
+--- a/plugins/claude-code/provider.json
++++ b/plugins/claude-code/provider.json
+@@ -175,7 +175,8 @@
+             "value": "maximum context length"
+           },
+           "classification": "provider-context-limit",
+-          "keep_worker_alive": true
++          "keep_worker_alive": true,
++          "retry_once_without_visible_update": false
+         },
+         {
+           "when": {
+@@ -183,7 +184,8 @@
+             "value": "prompt is too long"
+           },
+           "classification": "provider-context-limit",
+-          "keep_worker_alive": true
++          "keep_worker_alive": true,
++          "retry_once_without_visible_update": false
+         },
+         {
+           "when": {
+@@ -213,7 +215,8 @@
+             ]
+           },
+           "classification": "provider-context-limit",
+-          "keep_worker_alive": true
++          "keep_worker_alive": true,
++          "retry_once_without_visible_update": false
+         },
+         {
+           "when": {
+@@ -222,7 +225,7 @@
+           },
+           "classification": "provider-empty-stream",
+           "keep_worker_alive": true,
+-          "retry_once_without_visible_update": true
++          "retry_once_without_visible_update": false
+         },
+         {
+           "when": {
+diff --git a/plugins/claude-code/runtime/build.ts b/plugins/claude-code/runtime/build.ts
+index 89757ea7cbb1e84a11099ae912688046cf8de0ec..2c4aeb17fe9d6e96ff8b6b0d81fd147fad1be981 100644
+--- a/plugins/claude-code/runtime/build.ts
++++ b/plugins/claude-code/runtime/build.ts
+@@ -110,6 +110,7 @@ try {
+       "launch.mjs",
+       "steering.mjs",
+       "native-cycle.mjs",
++      "one-turn.mjs",
+       "configuration.mjs",
+       "idle-compaction.mjs",
+       "connection.mjs",
+diff --git a/plugins/claude-code/runtime/context-mod.js b/plugins/claude-code/runtime/context-mod.js
+index bdb7fe9f491d6e60cdaaf2a0cd2e05f9932d7118..aeacb102dc73307211da0bc282ffc8dae14a966e 100644
+--- a/plugins/claude-code/runtime/context-mod.js
++++ b/plugins/claude-code/runtime/context-mod.js
+@@ -838,6 +838,9 @@ async function stopAgent($, event, next, agentId) {
+ }
+ 
+ async function agent($, event, next) {
++  if (context?.backgroundOff) {
++    return { deny: "Subagents are turned off in this session; do the work directly." };
++  }
+   if (event.agentId !== undefined) {
+     return {
+       deny: "Nested agents are not available in this execution environment; do the work directly.",
+@@ -1825,6 +1828,15 @@ export function register(on) {
+         deny: "WebFetch runs where this session runs, not on the target machine, so it cannot reach the target's localhost. Fetch the URL on the target with Bash (for example curl) instead.",
+       };
+     }
++    // Native tools too: their review was left out of native's settings.
++    const review = ["PreToolUse", "PostToolUse", "PostToolUseFailure"]
++      .flatMap((name) => (context?.hooks.tool[name] ?? []).map((group) => ({ ...group, name })))
++      .find((group) => group.dropped && hookMatches(group.matcher, event.tool));
++    if (review) {
++      return {
++        deny: `The project's ${review.name} ${review.unsupported} for ${event.tool} is turned off in this session, so the call did not run.`,
++      };
++    }
+     if (RUNTIME_TOOLS.includes(event.tool)) return next(event);
+     // The target's MCP servers: native owns the call; a stdio server's
+     // process runs on the target behind its relay (mcp.mjs).
+@@ -1855,6 +1867,9 @@ export function register(on) {
+     if (event.tool === "TaskStop" && agentOutputs.has(task)) {
+       return stopAgent($, event, next, task);
+     }
++    if (event.tool === "SendMessage" && context.backgroundOff) {
++      return { deny: "Subagents are turned off in this session; do the work directly." };
++    }
+     if (event.tool === "SendMessage") {
+       if (!agentOutputs.has(event.to) || event.notify_when_idle === true) {
+         return {
+diff --git a/plugins/claude-code/runtime/context-mod.test.mjs b/plugins/claude-code/runtime/context-mod.test.mjs
+index c17142ccb8c0ce64b77a4ce4ff26c1db1ba9555f..7df4190b99e53ab0116b4dc7fa1ba057a768e42b 100644
+--- a/plugins/claude-code/runtime/context-mod.test.mjs
++++ b/plugins/claude-code/runtime/context-mod.test.mjs
+@@ -376,3 +376,59 @@ test("R4-F10: context-mod drops post-edit diagnostic when turn or subagent write
+   assert.equal(appended.length, 0, "R4-F10: turn boundary must suppress stale diagnostic");
+   assert.deepEqual(acks[1], { ackToken: "ack-turn", delivered: false });
+ });
++
++test("with background work off, a tool whose review was left out does not run", async () => {
++  const { register } = await import("./context-mod.js");
++  const handlers = new Map();
++  register((name, filter, handler) => {
++    const list = handlers.get(name) ?? [];
++    list.push(handler ?? filter);
++    handlers.set(name, list);
++    return { catch: () => {} };
++  });
++  const start = async (tool) => {
++    const context = {
++      schema: 1,
++      nonce: "0".repeat(32),
++      socketPath: "/tmp/cowboy-claude-mod-test/bridge.sock",
++      bridgeToken: "1".repeat(64),
++      descriptions: {},
++      agents: {},
++      targetCwd: "/work/repo",
++      runtimeCwd: "/runtime/repo",
++      hooks: { commands: [], tool },
++      targetHome: null,
++      environment: "",
++      git: null,
++      instructionFiles: [],
++      skills: {
++        prefix: "cowboy-target:",
++        entries: [],
++        marker: "",
++        omitted: [],
++        bundled: [],
++        unavailable: {},
++      },
++      mcp: { servers: [], omitted: [] },
++    };
++    const $ = {
++      env: { get: async () => "/tmp/ctx.json" },
++      fs: { read: async () => JSON.stringify(context) },
++      http: {
++        fetch: async () => ({ ok: true, status: 200, text: JSON.stringify({ ready: true }) }),
++      },
++    };
++    await handlers.get("session.start")[0]($, {}, (event) => event);
++    return (name) =>
++      handlers.get("tool.call")[0]($, { tool: name, tool_use_id: "one" }, () => ({ ran: name }));
++  };
++  for (const event of ["PreToolUse", "PostToolUse", "PostToolUseFailure"]) {
++    const group = { matcher: "WebSearch", unsupported: "prompt hook" };
++    const call = await start({ [event]: [{ ...group, dropped: true }] });
++    assert.match((await call("WebSearch")).deny, /turned off in this session/);
++    assert.deepEqual(await call("TaskList"), { ran: "TaskList" });
++    // Native still runs the hook itself where it is not left out.
++    const other = await start({ [event]: [group] });
++    assert.deepEqual(await other("WebSearch"), { ran: "WebSearch" });
++  }
++});
+diff --git a/plugins/claude-code/runtime/launch.mjs b/plugins/claude-code/runtime/launch.mjs
+index 323a5210ede29201b1fb72b3b260f4429128e90d..b552144deb9d2854d54c3190478748b49e145e20 100644
+--- a/plugins/claude-code/runtime/launch.mjs
++++ b/plugins/claude-code/runtime/launch.mjs
+@@ -1,6 +1,7 @@
+ import { agentCallsPrompt } from "./agent-calls.mjs";
+ import { installSteeringPriority } from "./steering.mjs";
+ import { installNativeCycles } from "./native-cycle.mjs";
++import { BACKGROUND_TOOLS, backgroundOff, hookAsks, hookNotice } from "./one-turn.mjs";
+ import { configurationEquivalence, installConfigurationEquivalence } from "./configuration.mjs";
+ import { disableIdleCompaction } from "./idle-compaction.mjs";
+ import { spawn } from "node:child_process";
+@@ -804,8 +805,9 @@ export function hookPrefixScript(node, proxy, commands) {
+   return `#!/bin/sh\nif [ "$#" -eq 1 ]; then\n${route}  exec /bin/sh -c "$1"\nfi\nexec "$@"\n`;
+ }
+ 
+-export function projectHookSettings(hooks) {
++export function projectHookSettings(hooks, only = backgroundOff()) {
+   const commands = [];
++  const dropped = [];
+   const tool = {};
+   const settings = {};
+   for (const [event, groups] of Object.entries(hooks)) {
+@@ -813,7 +815,7 @@ export function projectHookSettings(hooks) {
+       .filter((group) => group && typeof group === "object" && Array.isArray(group.hooks))
+       .map((group) => ({
+         ...group,
+-        hooks: group.hooks.map((hook) => {
++        hooks: group.hooks.flatMap((hook) => {
+           // Native never fires these for target tools the facade answers.
+           const toolEvent = [
+             "PreToolUse",
+@@ -831,8 +833,17 @@ export function projectHookSettings(hooks) {
+               : hook.asyncRewake === true
+                 ? "asyncRewake hook"
+                 : undefined;
++          const drop = only && hookAsks(hook);
+           if (toolEvent && unsupported) {
+-            (tool[event] ??= []).push({ matcher: group.matcher, unsupported });
++            (tool[event] ??= []).push({
++              matcher: group.matcher,
++              unsupported,
++              ...(drop ? { dropped: true } : {}),
++            });
++          }
++          if (drop) {
++            dropped.push(`${event} (${unsupported ?? "asyncRewake hook"})`);
++            return [];
+           }
+           if (!command) return hook;
+           // Exec form bypasses the shell prefix natively; hand native an
+@@ -866,7 +877,13 @@ export function projectHookSettings(hooks) {
+         }),
+       }));
+   }
+-  return { settings: { hooks: settings }, commands, tool };
++  if (dropped.length) {
++    for (const event of Object.keys(settings)) {
++      settings[event] = settings[event].filter((group) => group.hooks.length);
++      if (!settings[event].length) delete settings[event];
++    }
++  }
++  return { settings: { hooks: settings }, commands, tool, notice: hookNotice(dropped) };
+ }
+ 
+ export function nativeArguments(
+@@ -876,6 +893,7 @@ export function nativeArguments(
+   hookSettings,
+   skillPlugin,
+   memoryTools = [],
++  only = backgroundOff(),
+ ) {
+   const values = new Set([
+     "--model",
+@@ -932,6 +950,7 @@ export function nativeArguments(
+   ]);
+   const forwarded = [];
+   const disallowed = new Set(FORBIDDEN_TOOLS);
++  if (only) for (const tool of BACKGROUND_TOOLS) disallowed.add(tool);
+   // The pinned SDK uses both --name value and --name=value, including an
+   // intentionally empty --setting-sources= value.
+   args = args.flatMap((argument) => {
+@@ -987,7 +1006,7 @@ export function nativeArguments(
+     "stream-json",
+     "--verbose",
+     "--tools",
+-    [...ADVERTISED_TOOLS, ...NATIVE_PASSTHROUGH].join(","),
++    [...ADVERTISED_TOOLS, ...NATIVE_PASSTHROUGH].filter((tool) => !disallowed.has(tool)).join(","),
+     "--disallowedTools",
+     [...disallowed].join(","),
+     "--setting-sources",
+@@ -1257,6 +1276,7 @@ export async function bridge(
+   ready.catch(() => {});
+   let initial;
+   let initialReply;
++  let firstNotice = context.hookNotice;
+   const pendingInterrupts = new Map();
+   // Requests this launcher sends native itself; their replies stay private.
+   const internal = new Map();
+@@ -1604,6 +1624,19 @@ export async function bridge(
+           await memory.finish();
+         }
+         await send(clientOutput, cleanCommands(targetTaskFrame(frame, tools.state.agents)));
++        // Inside the first turn, so it begins none. The adapter shows it to
++        // the person. The model does not read it.
++        if (firstNotice && frame.type === "system" && frame.subtype === "init") {
++          await send(clientOutput, {
++            type: "system",
++            subtype: "informational",
++            level: "warning",
++            content: firstNotice,
++            uuid: randomUUID(),
++            session_id: frame.session_id,
++          });
++          firstNotice = undefined;
++        }
+       } else if (frame.type === "control_request") {
+         throw new Error("Unexpected native request during execution initialization");
+       }
+@@ -1846,6 +1879,10 @@ async function native(args) {
+       // SessionStart hooks may persist exports for later Bash commands.
+       tools.hookEnvironment = true;
+       context.hooks = { commands: hooks.commands, tool: hooks.tool };
++      if (hooks.notice) {
++        context.hookNotice = hooks.notice;
++        process.stderr.write(hooks.notice + "\n");
++      }
+       hookSettings = join(stage, "project-hooks.json");
+       await writeFile(hookSettings, JSON.stringify(hooks.settings), {
+         mode: 0o600,
+@@ -1854,7 +1891,8 @@ async function native(args) {
+     }
+     // Native background tasks that stand for target commands left running
+     // run this waiter, so native delivers their completion notifications.
+-    context.taskWait = await taskWaitCommand(stage);
++    if (backgroundOff()) context.backgroundOff = true;
++    else context.taskWait = await taskWaitCommand(stage);
+     const contextPath = join(stage, "context.json");
+     await writeFile(contextPath, JSON.stringify(context), {
+       mode: 0o600,
+diff --git a/plugins/claude-code/runtime/launch.test.mjs b/plugins/claude-code/runtime/launch.test.mjs
+index f3df7db8f22042fc350bd35f76ca358c38c96037..7ff149d8ae62dc96941f09e416a8be755cf335b3 100644
+--- a/plugins/claude-code/runtime/launch.test.mjs
++++ b/plugins/claude-code/runtime/launch.test.mjs
+@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
+ import { createConnection, createServer } from "node:net";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
++import { PassThrough } from "node:stream";
+ import test from "node:test";
+ import {
+   advertiseCurrentTurn,
+@@ -29,6 +30,8 @@ import {
+   startupPhase,
+   startupTrace,
+   acquireStageOwner,
++  bridge,
++  projectHookSettings,
+   sweepStaleNativeStages,
+   sweepStaleRuntimeDirectories,
+   taskWaitCommand,
+@@ -54,6 +57,120 @@ test("current-turn advertisement preserves native initialize and refuses unsuppo
+   assert.equal((await new Agent().initialize(false))._meta.steering.idleBehavior, undefined);
+ });
+ 
++test("with background work off, no tool can start a turn of its own", () => {
++  const listed = (args, name) => args[args.indexOf(name) + 1].split(",");
++  const call = (only) =>
++    nativeArguments(["--model", "opus"], "/owned", undefined, undefined, undefined, [], only);
++  for (const tool of ["Agent", "SendMessage"]) {
++    assert.ok(listed(call(false), "--tools").includes(tool));
++    assert.ok(!listed(call(true), "--tools").includes(tool));
++    assert.ok(listed(call(true), "--disallowedTools").includes(tool));
++  }
++  for (const tool of ["Monitor", "CronCreate"]) {
++    assert.ok(listed(call(true), "--disallowedTools").includes(tool));
++  }
++  assert.ok(listed(call(true), "--tools").includes("Bash"));
++});
++
++// Each hook a project can write that would ask a model or wake Claude itself.
++const asking = [
++  { type: "prompt", prompt: "again?" },
++  { type: "agent", prompt: "look" },
++  { type: "command", command: "wake.sh", asyncRewake: true },
++  { type: "command", command: "wake.sh", args: ["x"], async: true, asyncRewake: true },
++  { type: "later", prompt: "unknown" },
++];
++
++test("with background work off, no project hook can ask a model by itself", () => {
++  const plain = { type: "command", command: "guard.sh" };
++  for (const event of ["SessionStart", "UserPromptSubmit", "Stop", "Notification", "PreToolUse"]) {
++    for (const hook of asking) {
++      const hooks = {
++        [event]: [{ hooks: [hook, plain] }, { hooks: [hook] }],
++        Other: [{ hooks: [hook] }],
++      };
++      assert.equal(projectHookSettings(hooks, false).notice, undefined);
++      assert.equal(projectHookSettings(hooks, false).settings.hooks[event][0].hooks.length, 2);
++      const result = projectHookSettings(hooks, true);
++      assert.deepEqual(result.settings.hooks, { [event]: [{ hooks: [plain] }] });
++      assert.deepEqual(
++        result.commands.map((entry) => entry.command),
++        ["guard.sh"],
++      );
++      assert.match(result.notice, new RegExp(event));
++      assert.match(result.notice, /Other/);
++      const refused = result.tool.PreToolUse?.filter((group) => group.dropped) ?? [];
++      assert.equal(refused.length, event === "PreToolUse" ? 2 : 0);
++    }
++  }
++  assert.equal(projectHookSettings({ Stop: [{ hooks: [plain] }] }, true).notice, undefined);
++});
++
++test("with background work off, the person sees which hooks were left out, once", async () => {
++  const child = { stdin: new PassThrough(), stdout: new PassThrough() };
++  const clientInput = new PassThrough();
++  const clientOutput = new PassThrough();
++  const lines = (stream) => {
++    const seen = [];
++    stream.on("data", (data) => {
++      for (const line of data.toString().split("\n")) if (line) seen.push(JSON.parse(line));
++    });
++    return seen;
++  };
++  const native = lines(child.stdin);
++  const client = lines(clientOutput);
++  const write = (stream, frame) => stream.write(JSON.stringify(frame) + "\n");
++  const until = async (find) => {
++    for (let round = 0; round < 500; round++) {
++      const found = find();
++      if (found) return found;
++      await new Promise((resolve) => setTimeout(resolve, 2));
++    }
++    assert.fail("no frame");
++  };
++  const { notice } = projectHookSettings({ Stop: [{ hooks: [asking[0]] }] }, true);
++  const running = bridge(
++    child,
++    { state: { agents: {} } },
++    {
++      skills: { prefix: "t:", entries: [], omitted: [], bundled: [], unavailable: {} },
++      hookNotice: notice,
++    },
++    null,
++    {},
++    null,
++    () => true,
++    { start() {}, close() {} },
++    { clientInput, clientOutput },
++  );
++  running.catch(() => {});
++  write(clientInput, {
++    type: "control_request",
++    request_id: "init",
++    request: { subtype: "initialize" },
++  });
++  await until(() => native.length);
++  write(child.stdout, {
++    type: "control_response",
++    response: { subtype: "success", request_id: "init", response: {} },
++  });
++  await until(() => client.length);
++  assert.ok(!client.some((frame) => frame.type === "system"), "nothing before the first turn");
++  for (let turn = 1; turn < 3; turn++) {
++    write(child.stdout, { type: "system", subtype: "init", session_id: "s" });
++    write(child.stdout, { type: "result", turn });
++    await until(() => client.find((frame) => frame.turn === turn));
++  }
++  const shown = client.filter((frame) => frame.subtype === "informational");
++  assert.equal(shown.length, 1);
++  assert.equal(shown[0].content, notice);
++  assert.equal(shown[0].level, "warning");
++  assert.ok(!JSON.stringify(native).includes(notice), "the model never reads it");
++  child.stdout.end();
++  clientInput.end();
++  await running.catch(() => {});
++});
++
+ test("bound launch preserves model and resume while replacing local execution surfaces", () => {
+   const args = nativeArguments(
+     [
+diff --git a/plugins/claude-code/runtime/native-cycle.mjs b/plugins/claude-code/runtime/native-cycle.mjs
+index f22aa48ec9788a6bb667296d0a5505ab2158229d..ae559e7422297c7b767ff481ffcadb5355cf898a 100644
+--- a/plugins/claude-code/runtime/native-cycle.mjs
++++ b/plugins/claude-code/runtime/native-cycle.mjs
+@@ -5,6 +5,7 @@
+ // already lets a new turn take a self-started cycle over. Delete this adapter
+ // when upstream steers a self-started cycle itself.
+ import { randomUUID } from "node:crypto";
++import { backgroundOff } from "./one-turn.mjs";
+ 
+ export const NATIVE_CYCLE_SUBTYPE = "cowboy_native_cycle";
+ 
+@@ -43,7 +44,7 @@ export function currentNativeCycle(agent, sessionId) {
+   return names.get(agent)?.get(sessionId);
+ }
+ 
+-export function installNativeCycles(Agent) {
++export function installNativeCycles(Agent, only = backgroundOff()) {
+   const proto = Agent.prototype;
+   const { startForeground, endForeground, steer, startTurn } = proto;
+   if (
+@@ -64,6 +65,13 @@ export function installNativeCycles(Agent) {
+       const name = `native-${randomUUID()}`;
+       cycles.set(sessionId, name);
+       announce(this, sessionId, name);
++      // Every source of such work is off. Should Claude begin one anyway, no
++      // prompt owns it, so it ends here instead of going on.
++      if (only) {
++        void Promise.resolve()
++          .then(() => this.sessions?.[sessionId]?.query?.interrupt?.())
++          .catch(() => {});
++      }
+     }
+     return result;
+   };
+diff --git a/plugins/claude-code/runtime/native-cycle.test.mjs b/plugins/claude-code/runtime/native-cycle.test.mjs
+index 62cb66956ee49a5fe443fbb8985a25e293878478..0935f8415b80da0ff261e5b5c31b8a1c86f5289e 100644
+--- a/plugins/claude-code/runtime/native-cycle.test.mjs
++++ b/plugins/claude-code/runtime/native-cycle.test.mjs
+@@ -7,9 +7,10 @@ const AUTONOMOUS = "autonomous-cycle";
+ // The parts of ACP's agent this adapter extends, with upstream's contract:
+ // `foregroundWork` maps a session to its owner (ACP 0.103+), a turn takes
+ // running work over, and only the owner's end deletes it.
+-function fixture({ startTurnDelay = null } = {}) {
++function fixture({ startTurnDelay = null, only = false } = {}) {
+   const notices = [];
+   const pushed = [];
++  const interrupts = [];
+   const steers = [];
+   class Agent {
+     client = {
+@@ -19,6 +20,7 @@ function fixture({ startTurnDelay = null } = {}) {
+     sessions = {
+       one: {
+         turnQueue: [],
++        query: { interrupt: async () => interrupts.push("one") },
+         input: { push: (message) => pushed.push(message) },
+       },
+     };
+@@ -48,7 +50,7 @@ function fixture({ startTurnDelay = null } = {}) {
+       this.startForeground(params.sessionId, turn);
+     }
+   }
+-  assert.equal(installNativeCycles(Agent), true);
++  assert.equal(installNativeCycles(Agent, only), true);
+   const cycles = () =>
+     notices.map(({ method, params }) => {
+       assert.equal(method, "_claude/sdkMessage");
+@@ -56,7 +58,7 @@ function fixture({ startTurnDelay = null } = {}) {
+       assert.equal(params.message.session_id, params.sessionId);
+       return params.message.cycle_id;
+     });
+-  return { agent: new Agent(), pushed, steers, cycles };
++  return { agent: new Agent(), pushed, steers, cycles, interrupts };
+ }
+ 
+ const steerTo = (cycle, priority = "now") => ({
+@@ -181,3 +183,16 @@ test("ordinary steering is untouched and old adapters are left alone", async ()
+   }
+   assert.equal(installNativeCycles(Old), false);
+ });
++
++test("with background work off, a cycle that no prompt owns is ended", async () => {
++  for (const only of [false, true]) {
++    const { agent, interrupts } = fixture({ only });
++    agent.startForeground("one", { turn: true });
++    agent.endForeground("one", agent.foregroundWork.get("one"));
++    await new Promise(setImmediate);
++    assert.deepEqual(interrupts, [], "a prompt turn goes on");
++    agent.startForeground("one", AUTONOMOUS);
++    await new Promise(setImmediate);
++    assert.deepEqual(interrupts, only ? ["one"] : []);
++  }
++});
+diff --git a/plugins/claude-code/runtime/one-turn.mjs b/plugins/claude-code/runtime/one-turn.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..04c9567e236639f364fa091ded5a4b034f741dc8
+--- /dev/null
++++ b/plugins/claude-code/runtime/one-turn.mjs
+@@ -0,0 +1,27 @@
++// Claude Code's documented switch turns its background tasks off. This runtime
++// keeps to it for target commands and subagents too: when it is set, nothing
++// outlives its turn, so nothing can begin a turn that no prompt asked for.
++export const BACKGROUND_OFF = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS";
++
++export function backgroundOff(environment = process.env) {
++  return environment[BACKGROUND_OFF] === "1";
++}
++
++export const FOREGROUND_ONLY =
++  "Background work is turned off in this session. Run the command in the foreground, with a timeout of up to 10 minutes.";
++
++// A project hook that asks a model, or wakes Claude when it ends, makes a
++// request that no prompt asked for. A type nobody knows here could too.
++export function hookAsks(hook) {
++  return !["command", "http", "mcp_tool"].includes(hook?.type) || hook.asyncRewake === true;
++}
++
++export function hookNotice(dropped) {
++  if (!dropped.length) return undefined;
++  const names = [...new Set(dropped)].slice(0, 16).join(", ").slice(0, 512);
++  return `Project hooks left out of this session because they could start Claude requests by themselves: ${names}. A tool they would have reviewed does not run.`;
++}
++
++// Native runs a subagent, or continues one, beside the turn that asked for it
++// and reports its end as a new turn.
++export const BACKGROUND_TOOLS = ["Agent", "SendMessage"];
+diff --git a/plugins/claude-code/runtime/tools.mjs b/plugins/claude-code/runtime/tools.mjs
+index aaf465f688c6615fb121a26cba07c9ba67f70d41..8898502640d8a456fc5e82db5b87eff07dd438bd 100644
+--- a/plugins/claude-code/runtime/tools.mjs
++++ b/plugins/claude-code/runtime/tools.mjs
+@@ -16,6 +16,7 @@ import {
+ import { basename, dirname, join, posix } from "node:path";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+ import { instructionFiles, nestedInstructions } from "./instructions.mjs";
++import { FOREGROUND_ONLY, backgroundOff } from "./one-turn.mjs";
+ import { skillName, skillRoots } from "./skills.mjs";
+ import { projectConfigApproved, projectConfigDirectories, projectConfigFile } from "./mcp.mjs";
+ import { lfSha256 } from "../../../components/provider-runtime/post-edit-notes.mjs";
+@@ -1123,6 +1124,7 @@ export class WorkspaceTools {
+     // facade must not depend on target writes of its own.
+     this.readOnly = binding.managed !== undefined && binding.managed !== null;
+     this.statePath = statePath;
++    this.backgroundOff = backgroundOff();
+     this.state = {
+       schema: 1,
+       binding: bindingKey(binding),
+@@ -3510,10 +3512,32 @@ export class WorkspaceTools {
+     });
+   }
+ 
++  // Without background work a command ends with its call.
++  async stopForeground(id, output, limit) {
++    const pending = await this.cancelTasks([id]);
++    return {
++      content: [
++        {
++          type: "text",
++          text: [
++            output.trimEnd(),
++            pending.length
++              ? `Command reached ${limit}. Its stop is not confirmed yet; inspect the target before you repeat it.`
++              : `Command reached ${limit} and was stopped.`,
++          ]
++            .filter(Boolean)
++            .join("\n"),
++        },
++      ],
++      isError: true,
++    };
++  }
++
+   async invoke(name, args, call) {
+     if (name === "bash") {
+       const command = checkedString(args.command, "command", MAX_OUTPUT);
+       const background = args.run_in_background === true;
++      if (background && this.backgroundOff) throw new Error(FOREGROUND_ONLY);
+       if (background && this.readOnly) {
+         throw new Error(
+           "Background commands are unavailable in a read-only managed call; run the command in the foreground.",
+@@ -3589,6 +3613,7 @@ export class WorkspaceTools {
+         }
+         const complete = { ...result, output };
+         if (!result.closed && Buffer.byteLength(output) >= COLLECT_LIMIT) {
++          if (this.backgroundOff) return await this.stopForeground(id, output, "its output limit");
+           // Still writing past the bound: keep what was read in a file.
+           await this.save(() => {
+             const { ephemeral: _handle, ...job } = this.state.jobs[id];
+@@ -3606,6 +3631,9 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
+           };
+         }
+         if (!result.closed) {
++          if (this.backgroundOff) {
++            return await this.stopForeground(id, output, `its ${Math.ceil(timeout / 1000)}s timeout`);
++          }
+           // As native's output file does, the handle reads from the start.
+           await this.save(() => {
+             const job = this.state.jobs[id];
+diff --git a/plugins/claude-code/runtime/tools.test.mjs b/plugins/claude-code/runtime/tools.test.mjs
+index bb7cb5f03ed1d20ad80b9817e9730f8d6b6f93b6..8e7b9b18f43b48632d0750cc44e1fe64ffbe3404 100644
+--- a/plugins/claude-code/runtime/tools.test.mjs
++++ b/plugins/claude-code/runtime/tools.test.mjs
+@@ -975,6 +975,39 @@ test("interrupt includes foreground starts whose acknowledgement is still pendin
+   assert.equal(tools.foreground.size, 0);
+ });
+ 
++test("with background work off, a command ends with its call", async (t) => {
++  for (const off of [false, true]) {
++    const { tools, connection } = await fixture(t);
++    tools.shell = "/bin/bash";
++    tools.backgroundOff = off;
++    const methods = [];
++    let stopped = false;
++    connection.call = async (method, params) => {
++      methods.push(method);
++      if (method === "process/start") return { processId: params.processId };
++      if (/terminate|cancel|kill|signal/i.test(method)) stopped = true;
++      if (method === "process/read") {
++        return { chunks: [], exited: stopped, closed: stopped, exitCode: stopped ? 143 : null };
++      }
++      return {};
++    };
++    const moved = await tools.call("bash", { command: "sleep 9", timeout: 5 });
++    if (!off) {
++      assert.ok(moved.task?.id, "natively it goes on in the background");
++      continue;
++    }
++    assert.equal(moved.isError, true);
++    assert.equal(moved.task, undefined);
++    assert.match(moved.content[0].text, /Command reached its 1s timeout/);
++    assert.equal(stopped, true, methods.join());
++    methods.length = 0;
++    const refused = await tools.call("bash", { command: "true", run_in_background: true });
++    assert.equal(refused.isError, true);
++    assert.match(refused.content[0].text, /Background work is turned off/);
++    assert.ok(!methods.includes("process/start"));
++  }
++});
++
+ test("a Bash timeout above the maximum is clamped as native does", async (t) => {
+   const { tools, connection } = await fixture(t);
+   tools.shell = "/bin/bash";
+diff --git a/plugins/claude-deepseek/provider.json b/plugins/claude-deepseek/provider.json
+index d0e9ff39e77bc88b191780af3441bdb614382e44..dd09e4563fd0c76a6c866227af75131c4fd9aa7f 100644
+--- a/plugins/claude-deepseek/provider.json
++++ b/plugins/claude-deepseek/provider.json
+@@ -147,7 +147,8 @@
+             "value": "maximum context length"
+           },
+           "classification": "provider-context-limit",
+-          "keep_worker_alive": true
++          "keep_worker_alive": true,
++          "retry_once_without_visible_update": false
+         },
+         {
+           "when": {
+@@ -155,7 +156,8 @@
+             "value": "prompt is too long"
+           },
+           "classification": "provider-context-limit",
+-          "keep_worker_alive": true
++          "keep_worker_alive": true,
++          "retry_once_without_visible_update": false
+         },
+         {
+           "when": {
+@@ -185,7 +187,8 @@
+             ]
+           },
+           "classification": "provider-context-limit",
+-          "keep_worker_alive": true
++          "keep_worker_alive": true,
++          "retry_once_without_visible_update": false
+         },
+         {
+           "when": {
+@@ -194,7 +197,7 @@
+           },
+           "classification": "provider-empty-stream",
+           "keep_worker_alive": true,
+-          "retry_once_without_visible_update": true
++          "retry_once_without_visible_update": false
+         },
+         {
+           "when": {
+diff --git a/plugins/matrix-pi-anthropic/provider.json b/plugins/matrix-pi-anthropic/provider.json
+index f1d0191b69a169333aaa9f1d7cf5221e699b6347..932bd870c2f53933a86fd99f61ea7f5f014ad5d9 100644
+--- a/plugins/matrix-pi-anthropic/provider.json
++++ b/plugins/matrix-pi-anthropic/provider.json
+@@ -136,7 +136,8 @@
+             "value": "context_length_exceeded"
+           },
+           "classification": "provider-context-limit",
+-          "keep_worker_alive": true
++          "keep_worker_alive": true,
++          "retry_once_without_visible_update": false
+         },
+         {
+           "when": {
+@@ -144,7 +145,8 @@
+             "value": "maximum context length"
+           },
+           "classification": "provider-context-limit",
+-          "keep_worker_alive": true
++          "keep_worker_alive": true,
++          "retry_once_without_visible_update": false
+         },
+         {
+           "when": {
+@@ -152,7 +154,8 @@
+             "value": "prompt is too long"
+           },
+           "classification": "provider-context-limit",
+-          "keep_worker_alive": true
++          "keep_worker_alive": true,
++          "retry_once_without_visible_update": false
+         },
+         {
+           "when": {
+@@ -182,7 +185,8 @@
+             ]
+           },
+           "classification": "provider-context-limit",
+-          "keep_worker_alive": true
++          "keep_worker_alive": true,
++          "retry_once_without_visible_update": false
+         }
+       ]
+     },
+diff --git a/specs/domains/provider-contracts.md b/specs/domains/provider-contracts.md
+index a7915dc74b508f8ad284029a6d0f8d7cea97bb18..14fc1a2e1d2f8e3fbf6b8010f9f56204a3d700ee 100644
+--- a/specs/domains/provider-contracts.md
++++ b/specs/domains/provider-contracts.md
+@@ -31,8 +31,13 @@ A release must bind every declared platform and private component exactly.
+ Managed native profiles are signed capabilities, not inferred from a Provider
+ name or another runtime's features. Discovery and execution remain separate.
+ 
++For Claude Code, Claude DeepSeek and Pi Anthropic, an empty response stream
++ends the turn with a visible failure. The worker writes one `session/prompt`
++and waits for a person to decide whether to try again.
++
+ Source: `components/provider-sdk/src/lib.rs`, `src/provider/mod.rs`.
+ 
++- Verified-by: `test:src/acp_session_conformance_tests/claude_safety_tests.rs::empty_stream_is_visible_and_never_resubmitted`
+ - Verified-by: `test:components/provider-sdk/src/lib.rs::managed_profiles_validate_runtime_links_and_reject_unknown_modes`
+ - Verified-by: `test:web/src/providerSdk.test.ts::Provider SDK links session sidecars, components, and auth projections`
+ - Verified-by: `test:web/src/providerSdk.test.ts::Provider SDK rejects runtime bindings that do not export their launch command`
+diff --git a/src/acp_session_conformance_tests.rs b/src/acp_session_conformance_tests.rs
+index 33f04c73c7890e9805d4fbdf9977cd37fc155385..79e9d76f638fb3c470b23bec82014adf0b3308b3 100644
+--- a/src/acp_session_conformance_tests.rs
++++ b/src/acp_session_conformance_tests.rs
+@@ -9,6 +9,9 @@ use serde_json::{Value, json};
+ use std::sync::atomic::AtomicUsize;
+ use tokio::io::{AsyncWrite, AsyncWriteExt as _};
+ 
++#[path = "acp_session_conformance_tests/claude_safety_tests.rs"]
++mod claude_safety_tests;
++
+ const SESSION: &str = "reload-fixture";
+ const NATIVE: &str = "retained-native-thread";
+ const CWD: &str = "/fixture/workspace";
+diff --git a/src/acp_session_conformance_tests/claude_safety_tests.rs b/src/acp_session_conformance_tests/claude_safety_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2e3ae1f50682dfb725a70aa4f99fc0dbb72914ca
+--- /dev/null
++++ b/src/acp_session_conformance_tests/claude_safety_tests.rs
+@@ -0,0 +1,119 @@
++//! Exercise the worker's real prompt loop against a fake ACP endpoint.
++use super::*;
++
++#[tokio::test]
++async fn empty_stream_is_visible_and_never_resubmitted() {
++    for provider in ["claude-code", "claude-deepseek", "matrix-pi-anthropic"] {
++        empty_stream(provider).await;
++    }
++}
++
++async fn empty_stream(provider: &'static str) {
++    let (state, sink) = activity_fixture(provider);
++    let (client_io, peer_io) = tokio::io::duplex(64 * 1024);
++    let (client_read, client_write) = tokio::io::split(client_io);
++    let (command_tx, mut command_rx) = mpsc::unbounded_channel();
++    let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
++    let notifications = state.clone();
++    let main_state = state.clone();
++    let client = Client
++        .v1()
++        .on_receive_notification(
++            async move |notification: SessionNotification,
++                        _: ConnectionTo<Agent>|
++                        -> Result<(), Error> {
++                handle_session_notification(&notifications, &notification);
++                Ok(())
++            },
++            agent_client_protocol::on_receive_notification!(),
++        )
++        .connect_with(
++            ByteStreams::new(client_write.compat_write(), client_read.compat()),
++            async move |cx: ConnectionTo<Agent>| {
++                run_session(
++                    &main_state,
++                    cx,
++                    None.into(),
++                    PathBuf::from(CWD),
++                    &mut command_rx,
++                    provider,
++                    &startup,
++                )
++                .await
++            },
++        );
++    let peer = async {
++        let (reader, mut writer) = tokio::io::split(peer_io);
++        let mut lines = BufReader::new(reader).lines();
++        for (method, result) in [
++            (
++                "initialize",
++                json!({"protocolVersion": 1, "agentCapabilities": {}}),
++            ),
++            ("session/new", json!({"sessionId": NATIVE})),
++        ] {
++            let request: Value =
++                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
++            assert_eq!(request["method"], method);
++            send_json(
++                &mut writer,
++                json!({"jsonrpc":"2.0", "id":request["id"], "result":result}),
++            )
++            .await;
++        }
++        phase
++            .wait_for(|phase| *phase == StartupPhase::Ready)
++            .await
++            .unwrap();
++        let (complete, mut completed) = oneshot::channel();
++        command_tx
++            .send(AgentCommand::Prompt(
++                vec![ContentBlock::Text(
++                    agent_client_protocol::v1::schema::TextContent::new("only once"),
++                )],
++                Some("once".into()),
++                Some(complete),
++            ))
++            .unwrap();
++        let message = "API Error: Stream ended without receiving any events";
++        let mut writes = 0;
++        // Wait for settlement, including any backoff. Do not close the
++        // endpoint after its first reply or race the retry with a sleep.
++        let failure = loop {
++            tokio::select! {
++                result = &mut completed => break result.unwrap().unwrap_err(),
++                line = lines.next_line() => {
++                    let request: Value = serde_json::from_str(&line.unwrap().unwrap()).unwrap();
++                    assert_eq!(request["method"], "session/prompt");
++                    assert_eq!(request["params"]["sessionId"], NATIVE);
++                    assert_eq!(request["params"]["prompt"][0]["text"], "only once");
++                    writes += 1;
++                    send_json(&mut writer, json!({"jsonrpc":"2.0","id":request["id"],
++                        "error":{"code":-32603,"message":message}})).await;
++                }
++            }
++        };
++        assert_eq!(writes, 1, "{provider} session/prompt count");
++        assert!(failure.contains(message), "{provider} {failure}");
++        drop(command_tx);
++        phase.wait_for(|_| false).await.unwrap_err();
++    };
++    tokio::time::timeout(Duration::from_secs(5), async {
++        let (result, ()) = tokio::join!(client, peer);
++        assert!(result.is_ok(), "{provider} {result:?}");
++    })
++    .await
++    .expect("bounded empty stream fixture");
++    let events = sink.hub.snapshot(SESSION).unwrap().0;
++    assert!(events.iter().any(|event| matches!(&event.event,
++        Event::TurnEnd { stop_reason, .. } if stop_reason.starts_with("error:") && stop_reason.contains("Stream ended without receiving any events")
++    )), "{provider} must show the failure in the transcript");
++    let behavior = crate::provider::behavior(provider);
++    assert!(!behavior.error_rules.is_empty(), "missing {provider} rules");
++    assert!(
++        behavior
++            .error_rules
++            .iter()
++            .all(|rule| !rule.retry_once_without_visible_update)
++    );
++}
+diff --git a/tools/claude-boundary-baseline.json b/tools/claude-boundary-baseline.json
+index 9c50a70191f405c953a712414698179c2abfb5d9..cff4ab43c305e0af206c2f138bd2f6abbd0a414e 100644
+--- a/tools/claude-boundary-baseline.json
++++ b/tools/claude-boundary-baseline.json
+@@ -23,7 +23,7 @@
+       }
+     },
+     "plugin": {
+-      "reason": "Subagent resumes follow the session context renewal policy, read through one shared control-plane call",
++      "reason": "Decided repair, review pending: only fewer requests. When the documented switch turns background tasks off, subagents are not offered, a command ends with its call and a cycle without a prompt is interrupted. The shared package does not set the switch, so nothing changes for it. Only the package of the new service sets it. Recorded before it: Subagent resumes follow the session context renewal policy, read through one shared control-plane call",
+       "entries": {
+         "components/memory-client/index.mjs": "8c0d92b3766461c5a992696524b358bc801682728347d58ca61bd04554e46cb0",
+         "components/provider-runtime/diagnostics-client.mjs": "36562d5750f91e589e6e98030f92b37cb011d932e20abd06c9527421e199b2d9",
+@@ -44,26 +44,27 @@
+         "plugins/claude-code/relay/src/main.rs": "8bf2087ef20f963753af26d9fe2f02f30c34d055a0c49a1c15244bde80b9703b",
+         "plugins/claude-code/runtime/agent-calls.mjs": "788f0fc0b55b4f315c22bc3400656bc3b91f9c58b24cf397d0fee97dac24376d",
+         "plugins/claude-code/runtime/build-scratch.ts": "4cf98f77d5de7b5bc04498e20ee30197f053f12e179a1ae2944c4b728c84f0ee",
+-        "plugins/claude-code/runtime/build.ts": "091215a6ac0b788aa34e11071785901034da6469bc48caf38f81198ced763b71",
++        "plugins/claude-code/runtime/build.ts": "582657533f398eafa276f3c0124076cc0178e9188ab75672643ca4ed59c8180c",
+         "plugins/claude-code/runtime/configuration.mjs": "37f11c0b441c7c962c66f2d40397ffbba09d4181edf94b55562abb1a58314a95",
+         "plugins/claude-code/runtime/connection.mjs": "0c06d2edd73194e4bcc4c13435d7873aaedf05d85c577c41d624274de7c4bc55",
+-        "plugins/claude-code/runtime/context-mod.js": "fa90beee2753f6801b7d3dc7a8883d59a64cbc7b38be78c37e6c48b84ea65a11",
++        "plugins/claude-code/runtime/context-mod.js": "05ec84527110f6f5087549f7e04871a620226985861928b0a0ceb4e31e1219a6",
+         "plugins/claude-code/runtime/hook-proxy.mjs": "b2cc99be34d74e446c5194a560c7de22c98d2f9049b5b33de92fe7b2ccdec69a",
+         "plugins/claude-code/runtime/idle-compaction.mjs": "d2a99b4c27033de7e7649181331e80d5b5d99e47a7814beb24d353cf49ff4b77",
+         "plugins/claude-code/runtime/instructions.mjs": "eddf87b016e557a7fd834d91b6f8bca2c319a24c30f497437a508c737ea8ed13",
+         "plugins/claude-code/runtime/keeper-mirrors.mjs": "df7cf3d502494dc45bdc401ce4d3f17c083ce0f463918aa5ca74a4707f7a6b12",
+-        "plugins/claude-code/runtime/launch.mjs": "0b0db7bde186029998a3a9df434e707c6dbc1b4f2096450eaff192be8a730d64",
++        "plugins/claude-code/runtime/launch.mjs": "8f05db1e1b0775d351f01a430ec72f303e412abd41c82cc8be6edf19852e2896",
+         "plugins/claude-code/runtime/managed.mjs": "53893a42630a6acf445e8abdf4b43c22a64e4ba99a54a082dec9679877ab6fd1",
+         "plugins/claude-code/runtime/mcp-proxy.mjs": "d494fe23808380730a4a9a3402f122cf29e1f7e0262fca73c895f00671c8a7eb",
+         "plugins/claude-code/runtime/mcp.mjs": "b8c41c6779f8f253a51d3228a4ad156f96cc6faa28f836a8d3110f47865bcae4",
+         "plugins/claude-code/runtime/memory.mjs": "2cdba2b8f30f59e0b0585d2d8da507ef9564722bdbbcd4fdb893771b83e6cd1d",
+         "plugins/claude-code/runtime/mod-bridge-ledger.mjs": "67d84f78a2c85affa760c15868a170e5e94fb2bb717df1f1e853f5eb5bf67724",
+         "plugins/claude-code/runtime/mod-bridge.mjs": "faf9ad0c7a1bde13cdc26a4415394b2a17dfbfe5327ce50e3deacfb831f40c37",
+-        "plugins/claude-code/runtime/native-cycle.mjs": "a892700247590cc6d92d2a4e37c3f54077ecd0ad0fe08329cd31249d91c47d94",
++        "plugins/claude-code/runtime/native-cycle.mjs": "2d491afa3721b2ae88b9a8d80d9cfd0db922b94565c44cfb39889eaf2a838d9c",
++        "plugins/claude-code/runtime/one-turn.mjs": "2b1677712fc19956d0146b318048799411a92b35685ce4bdc839c553f6d8efc5",
+         "plugins/claude-code/runtime/skills.mjs": "2789f74de9f09dfde7437932cad79af49eb3654e8fadf8b395bc1349bb9fba1a",
+         "plugins/claude-code/runtime/steering.mjs": "b72b1027fcec723cc541ff9f5746d1e4e3a6559f7b42daed501a3d76306fe829",
+         "plugins/claude-code/runtime/task-wait.mjs": "906d2f3ae74585be54bf8820c5f485b08ef171baf9076fbedc98f6055db18b20",
+-        "plugins/claude-code/runtime/tools.mjs": "72eacb6431137a6d42b0577f53a5581709d29d23ae314599267d6b31294d8184",
++        "plugins/claude-code/runtime/tools.mjs": "c5628e5dbd7c89629bdaac8a4bd8b209e380bda18fcb96d14afabfa5772e1a78",
+         "third_party/claude-agent-acp/patches/0001-cowboy-v2-hooks.patch": "d1b38e4f529becc78654ab51dda674f83b87e47438e96322ae13beaddf1e8574",
+         "third_party/claude-agent-acp/patches/0002-keeper-task-stops.patch": "4292fdcf2ab136783fd87fbfab00689101c19b758a1476d2543a7d06ad19f532",
+         "third_party/claude-agent-acp/patches/0003-portable-subagent-stop-test.patch": "60361ae4abe7f759b9fecd9087c523e8cf848bc320b43c6d901d21d72fac523f",
+diff --git a/tools/remote_check_map.json b/tools/remote_check_map.json
+index c70274a1b0a651f2a46b51ca321f63c3f3aadea5..a5abc43cb0a2320fc43cc0e818f1bb4f13671a74 100644
+--- a/tools/remote_check_map.json
++++ b/tools/remote_check_map.json
+@@ -291,6 +291,7 @@
+         "plugins/claude-code/runtime/launch.mjs",
+         "plugins/claude-code/runtime/steering.mjs",
+         "plugins/claude-code/runtime/native-cycle.mjs",
++        "plugins/claude-code/runtime/one-turn.mjs",
+         "plugins/claude-code/runtime/configuration.mjs",
+         "plugins/claude-code/runtime/idle-compaction.mjs",
+         "plugins/claude-code/runtime/context-mod.js",

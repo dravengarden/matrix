@@ -1,0 +1,98 @@
+import type { T_Meter, T_Quota } from "../crates/service/account/contract.generated.ts";
+import type { Account } from "./accounts.ts";
+import type { Call } from "./service.ts";
+
+function windowReport(m: T_Meter | undefined, minutes: number) {
+  if (!m) return undefined;
+  return { windowDurationMins: minutes, usedPercent: m.used, resetsAt: m.reset };
+}
+
+export function limits(q: T_Quota | undefined, provider = "codex"): Record<string, unknown> | undefined {
+  if (provider === "antigravity") {
+    if (!q?.limits?.length) return undefined;
+    // The shape of the old service: one named bucket per limit of Google.
+    return {
+      provider,
+      status: "available",
+      source: "machine",
+      observed_at_ms: q.read_ms,
+      rate_limits: {
+        rateLimitsByLimitId: Object.fromEntries(q.limits.map((l) => [l.id, {
+          limitName: l.name,
+          primary: { usedPercent: l.used, resetsAt: l.reset, windowDurationMins: l.minutes },
+        }])),
+      },
+    };
+  }
+  if (!q || (!q.short && !q.week)) return undefined;
+  return {
+    provider: "openai",
+    status: "available",
+    source: "worker",
+    observed_at_ms: q.read_ms,
+    rate_limits: {
+      rateLimits: { primary: windowReport(q.short, 300), secondary: windowReport(q.week, 10080) },
+    },
+  };
+}
+
+export const emptyUsage: Record<string, unknown> = {
+  providers: [],
+  refreshed_at_ms: 0,
+  next_refresh_at_ms: 0,
+  refresh_interval_ms: 0,
+};
+
+// The Machine's fixed words for a reading that Google did not give.
+const reasons: Record<string, string> = {
+  authentication_required: "Google asks for a new sign-in.",
+  sign_in_changed: "The sign-in or the provider changed. Sign in again.",
+  throttled: "Google asked to slow down.",
+  location_unsupported: "Google does not report limits for this location.",
+  busy: "The account is busy on its Machine.",
+  on_hold: "The account went on hold. Google was not asked.",
+};
+async function limitsRefusal(result: Response | undefined): Promise<string> {
+  if (result?.status === 409) return "Account on hold or Machine unavailable.";
+  if (result?.status === 429) return "Refresh is limited to once per minute.";
+  const word = result?.status === 502 ? await result.text().catch(() => "") : "";
+  return (Object.hasOwn(reasons, word) && reasons[word]) || "No new reading confirmed.";
+}
+
+// Only the two manual Refresh actions reach this function. Ordinary GETs
+// and reconnects always use stored observations.
+export async function refreshWindows(
+  path: string,
+  placed: readonly Account[],
+  owner: unknown,
+  signal: AbortSignal,
+  call: Call,
+  name: (scope: string) => string,
+  google = false,
+): Promise<Response> {
+  const all = path === "/api/usage";
+  const labels = new Map(placed.filter((a) => (a.provider === "codex" || (google && a.provider === "antigravity")) &&
+    (all || path === "/api/provider-accounts/bound-" + a.scope + "/usage")).map(a => [a.scope, a.provider]));
+  if (!labels.size) return new Response("No account with readable limits is available.", { status: 409 });
+  const errors: string[] = [];
+  let changed = false;
+  await Promise.all([...labels].map(async ([label, provider]) => {
+    if (signal.aborted) return;
+    const codex = provider === "codex";
+    const result = await call((codex ? "/v1/settings/usage/" : "/v1/settings/limits/") + label, {
+      method: "POST", signal, cache: "no-store", redirect: "error",
+      headers: { "content-type": "application/json" }, body: "{}",
+    }).catch(() => undefined);
+    if (result?.status === 204) changed = true;
+    else if (!codex) errors.push(name(label) + " · " + (await limitsRefusal(result)) + " Last reading kept.");
+    else errors.push(name(label) + " · " + (result?.status === 409
+      ? "No compatible Codex worker is running. Last reading kept."
+      : result?.status === 429
+        ? "Refresh is limited to once per minute. Last reading kept."
+        : "No new reading confirmed. Last reading kept."));
+  }));
+  if (changed && all && typeof window !== "undefined")
+    window.dispatchEvent(new CustomEvent("cowboy:account-usage-changed", { detail: owner }));
+  if (errors.length) return new Response(errors.join("\n"), { status: 409 });
+  return all ? Response.json(emptyUsage) : new Response(null, { status: 204 });
+}

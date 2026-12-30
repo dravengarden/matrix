@@ -1,0 +1,62 @@
+{
+  "start_gap_ms": 15000,
+  "first_start_ms": 15000,
+  "recovered_ms": 60000,
+  "brake_crashes": 2,
+  "brake_window_ms": 600000,
+  "brake_lets_person": true,
+  "limits": {
+    "sessions_at_once": 2,
+    "turns_at_once": 2,
+    "starts_per_hour": 12,
+    "sessions_kept": 200
+  },
+  "alone": {
+    "session": {
+      "full": 40,
+      "back_ms": 300000
+    },
+    "account": {
+      "full": 60,
+      "back_ms": 80000
+    },
+    "recovery_gap_ms": 30000,
+    "unasked_gap_ms": 30000,
+    "unasked_in_row": 100,
+    "restarts": 1
+  },
+  "aside": {
+    "gap_ms": 30000,
+    "after_failure_ms": 300000,
+    "per_hour": 20
+  },
+  "admission_needed": false,
+  "confirm_needed": false,
+  "places": [],
+  "signals": {
+    "serverOverloaded": [
+      {
+        "reason": "overloaded",
+        "lift": "time",
+        "least_ms": 60000,
+        "untold_ms": 60000,
+        "by_group": false
+      }
+    ],
+    "usageLimitExceeded": [
+      {
+        "reason": "usage_limit",
+        "lift": "time",
+        "least_ms": 0,
+        "untold_ms": 3600000,
+        "by_group": false
+      }
+    ]
+  },
+  "unlisted_signal_holds": true,
+  "longest_hold_ms": 691200000,
+  "own_login_allowed": false,
+  "lease_ms": 10000,
+  "write_ms": 15000,
+  "cut_ms": 1000
+}

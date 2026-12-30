@@ -1,0 +1,238 @@
+// Take back at every cut point, with a journal that copies rows as IndexedDB does.
+import { expect, test } from "bun:test";
+import { Delivery, type Entry, type Journal, type SlowMessage } from "./dispatch.ts";
+import { Memory, locks } from "./fixture/journal.ts";
+const mark = "a".repeat(24),
+  path = "/v1/commands",
+  session = "n-test";
+class Copies extends Memory implements Journal {
+  override async add(r: Entry) {
+    await Bun.sleep(0);
+    this.rows.push(structuredClone(r));
+  }
+  override async first(l: string) {
+    await Bun.sleep(0);
+    const r = this.rows.find((x) => x.lane === l);
+    return r && structuredClone(r);
+  }
+  override async pending(o: string) {
+    await Bun.sleep(0);
+    return structuredClone(this.rows.filter((x) => x.owner === o));
+  }
+  override async update(r: Entry) {
+    await Bun.sleep(0);
+    const c = structuredClone(r);
+    this.rows = this.rows.map((x) => (x.id === c.id ? c : x));
+  }
+  override async remove(i: string) {
+    await Bun.sleep(0);
+    this.rows = this.rows.filter((x) => x.id !== i);
+  }
+}
+class Server {
+  ran: string[] = [];
+  closed = new Set<string>();
+  log: string[] = [];
+  take(q: { tag: string; operation: string }) {
+    const say = (b: unknown, s = 200) =>
+      Response.json(b, { status: s, headers: { "Matrix-Ledger": mark } });
+    this.log.push(q.tag + " " + q.operation);
+    if (q.tag === "close") {
+      if (this.ran.includes(q.operation))
+        return say({ tag: "accepted", session, operation: q.operation });
+      this.closed.add(q.operation);
+      return say({ tag: "closed", session, operation: q.operation });
+    }
+    if (this.closed.has(q.operation))
+      return say({ tag: "error", field: "operation", rule: "operation closed", value: "" }, 409);
+    if (!this.ran.includes(q.operation)) this.ran.push(q.operation);
+    return say({ tag: "accepted", session, operation: q.operation });
+  }
+}
+const post = (operation: string) => ({
+  method: "POST",
+  body: JSON.stringify({ tag: "prompt", session, operation, text: operation }),
+});
+type Tab = { d: Delivery; notes: string[]; slow: Map<string, SlowMessage>; live: { on: boolean } };
+function tab(
+  j: Copies,
+  lock: LockManager,
+  call: (p: string, i: RequestInit) => Promise<Response>,
+  notice = 8,
+): Tab {
+  const live = { on: true },
+    notes: string[] = [],
+    slow = new Map<string, SlowMessage>();
+  const d = new Delivery(
+    "me",
+    mark,
+    j,
+    async (p, i) => {
+      if (!live.on) throw Error("gone");
+      const r = await call(p, i);
+      if (!live.on) throw Error("gone");
+      return r;
+    },
+    () => live.on,
+    (t) => {
+      notes.push(t);
+    },
+    lock,
+    () => Bun.sleep(2),
+    notice,
+  );
+  d.onSlow = (id, m) => {
+    if (m) slow.set(id, m);
+    else slow.delete(id);
+  };
+  return { d, notes, slow, live };
+}
+const until = async (f: () => unknown, n = 400) => {
+  for (let i = 0; i < n; i++) {
+    if (f()) return;
+    await Bun.sleep(5);
+  }
+  throw Error("never");
+};
+
+test("take back in one tab, that tab reloads while another tab waits for the same message", async () => {
+  const j = new Copies(),
+    lock = locks(),
+    s = new Server();
+  let line = false;
+  const call = async (_: string, i: RequestInit) => {
+    await Bun.sleep(1);
+    if (!line) throw Error("offline");
+    return s.take(JSON.parse(String(i.body)));
+  };
+  const a = tab(j, lock, call);
+  void a.d.call(path, post("one")).catch(() => {});
+  await until(() => a.slow.size);
+  const b = tab(j, lock, call);
+  await b.d.resume();
+  await Bun.sleep(15);
+  await [...a.slow.values()][0]!.stop();
+  expect(j.rows[0]?.refusal).toBeDefined();
+  await Bun.sleep(15);
+  a.live.on = false; // the person reloads tab A, still offline
+  const c = tab(j, lock, call);
+  await c.d.resume();
+  await Bun.sleep(40);
+  line = true;
+  await until(() => !j.rows.length);
+  await Bun.sleep(30);
+  expect(s.log).toEqual(["close one"]);
+  expect(s.ran).toEqual([]);
+  expect([...b.notes, ...c.notes]).toEqual(["Taken back. It can never run."]);
+});
+
+for (const tabs of [1, 2])
+  test("random cuts, " + tabs + " tab(s)", async () => {
+    let bad = 0,
+      silent = 0,
+      back = 0,
+      accepted = 0,
+      pressed = 0,
+      lost = 0,
+      newSend = 0,
+      ranOnlyByIt = 0;
+    const ex: string[] = [];
+    async function run(seed: number) {
+      let x = (seed * 2654435761) % 4294967296;
+      const r = () => {
+        x = (x * 1664525 + 1013904223) % 4294967296;
+        return x / 4294967296;
+      };
+      const j = new Copies(),
+        lock = locks(),
+        s = new Server();
+      const late: Promise<unknown>[] = [];
+      let calm = false,
+        hit = false,
+        after = false;
+      const call = async (_: string, i: RequestInit) => {
+        const q = JSON.parse(String(i.body));
+        if (hit && q.tag === "prompt" && q.operation === "one" && !s.ran.includes("one"))
+          after = true;
+        const k = calm ? 1 : r(),
+          w = Math.floor(r() * 4);
+        await Bun.sleep(w);
+        if (k < 0.25) throw Error("cut before");
+        if (k < 0.45) {
+          late.push(Bun.sleep(Math.floor(r() * 40)).then(() => s.take(q)));
+          throw Error("cut, late copy");
+        }
+        const a = s.take(q);
+        if (k < 0.65) throw Error("cut after");
+        if (k < 0.75) return new Response("", { status: 507 });
+        return a;
+      };
+      const all: Tab[] = [tab(j, lock, call, 3)];
+      void all[0]!.d.call(path, post("one")).catch(() => {});
+      void all[0]!.d.call(path, post("two")).catch(() => {});
+      await Bun.sleep(2);
+      if (tabs === 2) {
+        const t = tab(j, lock, call, 3);
+        all.push(t);
+        await t.d.resume();
+      }
+      for (let n = 0; n < 14; n++) {
+        const live = all.filter((t) => t.live.on),
+          t = live[Math.floor(r() * live.length)]!;
+        const m = [...t.slow.values()].find((m) => m.operation === "one");
+        if (m && !hit && r() < 0.6) {
+          await m.stop();
+          hit = true;
+        } else if (r() < 0.2) {
+          t.live.on = false;
+          t.slow.clear();
+          const n = tab(j, lock, call, 3);
+          all.push(n);
+          await n.d.resume();
+        }
+        await Bun.sleep(Math.floor(r() * 4));
+      }
+      calm = true;
+      await until(() => !j.rows.length);
+      await Promise.all(late);
+      await Bun.sleep(4);
+      const notes = all.flatMap((t) => t.notes),
+        ran = s.ran.includes("one");
+      const said = notes.some((t) => t.startsWith("Taken back")),
+        told = notes.some((t) => t.startsWith("It was already"));
+      if (hit) pressed++;
+      if (said) back++;
+      if (told) accepted++;
+      if (said && ran) {
+        bad++;
+        ex.push(seed + " " + s.log);
+      }
+      if (hit && ran && !told) {
+        silent++;
+      }
+      if (after) newSend++;
+      if (after && ran) ranOnlyByIt++;
+      if (!hit && !ran) lost++;
+      if (!s.ran.includes("two")) lost++;
+      if (s.ran.indexOf("two") < s.ran.indexOf("one")) ex.push("order " + seed);
+    }
+    // Independent stores and locks per seed. Overlap only short simulated cuts.
+    for (let base = 1; base <= 600; base += 8)
+      await Promise.all(Array.from({ length: 8 }, (_, i) => run(base + i)));
+    console.log(
+      "RANDOM tabs",
+      tabs,
+      {
+        pressed,
+        back,
+        accepted,
+        saidBackButRan: bad,
+        pressedRanNotTold: silent,
+        sentAfterThePress: newSend,
+        andRan: ranOnlyByIt,
+        lost,
+      },
+      ex.slice(0, 5),
+    );
+    expect({ bad, newSend, lost, ex }).toEqual({ bad: 0, newSend: 0, lost: 0, ex: [] });
+  }, 40000);

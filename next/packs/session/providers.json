@@ -1,0 +1,4 @@
+[
+  { "id": "codex", "enabled": true, "idle_restart": true },
+  { "id": "antigravity", "enabled": false, "idle_restart": true }
+]

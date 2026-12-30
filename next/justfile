@@ -1,0 +1,68 @@
+default:
+    @just --list
+
+setup:
+    tools/setup
+
+generate: setup
+    just bindings
+
+bindings flag="":
+    bun contract/build.ts contract {{flag}}
+    bun contract/build.ts crates/service {{flag}}
+    bun contract/build.ts crates/push {{flag}}
+    bun contract/build.ts crates/signin {{flag}}
+    bun contract/build.ts crates/service/account {{flag}}
+    bun contract/build.ts crates/service/preferences {{flag}}
+    bash packs/session/generate.sh {{flag}}
+    bash crates/session-core/generate.sh {{flag}}
+    bash crates/service/generate-reader.sh {{flag}}
+
+isolation:
+    tools/check-isolation
+    python3 -B tools/isolation_test.py
+
+build:
+    bash tools/with-c-cache cargo build --locked --workspace
+
+test:
+    bash tools/with-c-cache python3 -B tools/measure test
+
+lint:
+    cargo fmt --all --check
+    bash tools/with-c-cache cargo clippy --locked --workspace --all-targets -- -D warnings
+
+typescript: setup
+    tools/check-ts
+    bun web/build.ts
+    bun test ./contract ./packs ./web
+
+# Fake-only feature tests, including the staged fork and handoff.
+claude-guards:
+    bash tools/with-c-cache bash crates/service/test-claude-open.sh --guards
+
+gate:
+    bash tools/with-c-cache python3 -B tools/measure gate
+
+# Combined page releases require both the service gate and the Web comparison.
+release-gate output: gate
+    cd .. && python3 -B tests/parity/build.py {{quote(output)}} --gate
+
+measure:
+    bash tools/with-c-cache python3 -B tools/measure rust
+
+# Opt in only, pending the first real session.
+record-interfaces: setup
+    bash tools/with-c-cache python3 -B tools/stability.py record
+
+check-interfaces: setup
+    bash tools/with-c-cache python3 -B tools/stability.py check
+
+preview-stability crate="actor-contract":
+    python3 -B tools/stability_test.py
+    bash tools/with-c-cache python3 -B tools/stability.py preview
+    bash tools/with-c-cache python3 -B tools/measure crate {{quote(crate)}}
+
+[positional-arguments]
+dev-speed *args:
+    bash tools/with-c-cache python3 -B tools/dev-speed.py "$@"

@@ -1,0 +1,61 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index ddde7d17e976e353292523ab2ae144f285741b3a..ce7c4894c9810481b0fee966114aab48b30d61f7 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -12,7 +12,7 @@ resolver = "3"
+ members = ["components/cli", "components/codeact-runtime", "components/integration-tests", "components/machine", "components/plugin-sdk", "components/provider-sdk", "components/server", "components/server-accounts",
+   "components/server-auth", "components/server-code",
+   "components/server-code-buffers", "components/server-plugins", "components/server-agent-api", "components/server-routes", "components/server-runtime", "components/server-telemetry", "components/store", "components/wire", "components/sqlite-observe", "components/signal-codes", "components/evals-stats"]
+-exclude = ["plugins/zed/adapter"]
++exclude = ["plugins/zed/adapter", "next"]
+ 
+ [workspace.dependencies]
+ matrix-evals-stats = { version = "0.1.0", path = "components/evals-stats" }
+diff --git a/flake.nix b/flake.nix
+index 8337595b68fb72fb17864c1c40b1d9e95475eb5e..1d77e1c8bd38f502e8b0b149a06be37abb48cddd 100644
+--- a/flake.nix
++++ b/flake.nix
+@@ -590,6 +590,11 @@
+         ./plugins/codex/provider.json
+         ./plugins/claude-code/provider.json
+         ./plugins/antigravity/provider.json
++        ./plugins/codex-deepseek/provider.json
++        ./plugins/deepseek-harness/provider.json
++        ./plugins/grok/provider.json
++        ./plugins/matrix-pi-anthropic/provider.json
++        ./plugins/matrix-pi-openai/provider.json
+         ./tests/fixtures/plugin-lifecycle-history.json
+         ./contracts/code-buffer-client.fixture.json
+         ./contracts/code-buffer-destination.fixture.json
+diff --git a/justfile b/justfile
+index 066908c84e0436b7c264f8b905e56c63fb2577d9..8ae43de263ff7b141e5d71a9f9d5611bd26e9b29 100644
+--- a/justfile
++++ b/justfile
+@@ -85,7 +85,7 @@ dev-web:
+     cd web && bun run dev
+ 
+ # Build the independently deployed frontend bundle.
+-build-web:
++build-web: parity-sources
+     cd web && bun run build
+ 
+ # Optional real IndexedDB gate. Build .#matrix-idb-test-browser and pass its
+@@ -1286,6 +1286,8 @@ test-support: shellfmt-test
+ 
+ test-web:
+     cd web && bun run test
++    cd web && bun test ./readingParts.test.ts ./signIn.test.ts ./press.test.ts
++    bun test ./tests/parity/page.test.ts
+ 
+ # The main workspace's Rust test selections, which share its build directory.
+ test-rust:
+@@ -1973,3 +1975,9 @@ query-benchmark-check:
+ # Offline, unsigned Pack checks. Omit the directory to check every Pack.
+ check-actors directory="" stored="":
+     bash actors/check.sh {{quote(directory)}} {{quote(stored)}}
++
++# The migration inventory covers the complete original page, including tests.
++parity-sources:
++    python3 -B tests/parity/inventory_test.py
++    python3 -B tests/parity/inventory.py
++    bun tools/provider-marks.ts --check

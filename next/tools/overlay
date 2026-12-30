@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Keep what the new Matrix changes outside next/ away from the old one.
+
+main holds the sources of the old Matrix unchanged. Every file outside next/
+that the new Matrix needs in another form is in next/overlay: a patch series,
+and new pictures under files/.
+
+  next/tools/overlay check        apply to HEAD in memory, print the tree
+  next/tools/overlay tree DIR     make a worktree of HEAD with the changes
+  next/tools/overlay record DIR   take edits made in such a worktree back
+
+The commit of a worktree depends only on HEAD, so two hosts make the same one.
+Build the page, the Machine, the worker and the packages of the new Matrix
+only there, never in a plain checkout.
+"""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+OVERLAY = ROOT / "next/overlay"
+OUTSIDE = [".", ":(exclude)next"]
+# In order. A path belongs to the first group that names it, the rest to "tests".
+GROUPS = {
+    "1-providers": ["plugins", "src/acp_session_conformance_tests.rs", "src/acp_session_conformance_tests",
+                    "components/store", "specs/domains", "tools/claude-boundary-baseline.json",
+                    "tools/remote_check_map.json"],
+    "2-worker": ["src"],
+    "3-machine": ["nix"],
+    "4-build": ["Cargo.toml", "flake.nix", "justfile"],
+    "5-page": ["web", "components", "docs", "specs", "tests/parity", "tools/provider-marks.ts"],
+    "6-tests": [],
+}
+
+
+def git(*args, cwd=ROOT, **options):
+    return subprocess.check_output(["git", "-C", str(cwd), *args], **options)
+
+
+def text(*args, **options):
+    return git(*args, text=True, **options).strip()
+
+
+def environment(index):
+    who = {"NAME": "Matrix overlay", "EMAIL": "overlay@matrix.invalid",
+           "DATE": text("show", "-s", "--format=%cI", "HEAD")}
+    return os.environ | {"GIT_INDEX_FILE": index} | {
+        f"GIT_{role}_{key}": value for role in ("AUTHOR", "COMMITTER") for key, value in who.items()}
+
+
+def commit():
+    """Build the changed tree from the committed files alone."""
+    if git("status", "--porcelain", "--", "next/overlay"):
+        sys.exit("commit next/overlay first")
+    with tempfile.TemporaryDirectory() as temp:
+        env = environment(temp + "/index")
+        git("read-tree", "HEAD", env=env)
+        for patch in sorted(OVERLAY.glob("*.patch")):
+            if subprocess.run(["git", "-C", str(ROOT), "apply", "--cached", "--whitespace=nowarn", str(patch)],
+                              env=env).returncode:
+                sys.exit(f"{patch.name} no longer fits. Merge that change by hand in a worktree and record it.")
+        for row in git("ls-tree", "-rz", "HEAD", "next/overlay/files/").split(b"\0"):
+            if row:
+                meta, name = os.fsdecode(row).split("\t", 1)
+                mode, _, blob = meta.split()
+                path = name.removeprefix("next/overlay/files/")
+                git("update-index", "--add", "--cacheinfo", f"{mode},{blob},{path}", env=env)
+        git("rm", "-rqf", "--ignore-unmatch", "--cached", "next/overlay", env=env)
+        tree = text("write-tree", env=env)
+        head = text("rev-parse", "HEAD")
+        return tree, text("commit-tree", tree, "-p", head, "-m", f"Sources of the new Matrix at {head}", env=env)
+
+
+def record(source):
+    source = Path(source).resolve()
+    git("add", "-A", cwd=source)
+    base = text("merge-base", "HEAD", text("rev-parse", "HEAD", cwd=source))
+    if base != text("rev-parse", "HEAD"):
+        sys.exit("that worktree is not made from this HEAD")
+    if git("status", "--porcelain"):
+        sys.exit("commit or remove the changes in this checkout first")
+    inside = git("diff", "--cached", "--binary", "--full-index", base, "--", "next", ":(exclude)next/overlay", cwd=source)
+    changed = git("diff", "--cached", "--name-only", "--no-renames", "-z", base, "--", *OUTSIDE, cwd=source)
+    kinds = git("diff", "--cached", "--numstat", "--no-renames", "-z", base, "--", *OUTSIDE, cwd=source)
+    binary = {row.split("\t", 2)[2] for row in os.fsdecode(kinds).split("\0") if row.startswith("-\t-\t")}
+    groups = {name: [] for name in GROUPS}
+    for path in filter(None, os.fsdecode(changed).split("\0")):
+        if path not in binary:
+            name = next((n for n, roots in GROUPS.items()
+                         if any(path == r or path.startswith(r + "/") for r in roots)), "6-tests")
+            groups[name].append(path)
+    for old in OVERLAY.glob("*.patch"):
+        old.unlink()
+    shutil.rmtree(OVERLAY / "files", ignore_errors=True)
+    OVERLAY.mkdir(exist_ok=True)
+    for name, paths in groups.items():
+        if paths:
+            (OVERLAY / f"{name}.patch").write_bytes(git(
+                "diff", "--cached", "--no-renames", "--full-index", "--no-ext-diff", base, "--",
+                *(f":(literal){p}" for p in paths), cwd=source))
+    for path in sorted(binary):
+        if subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", f"{base}:{path}"],
+                          stderr=subprocess.DEVNULL).returncode == 0:
+            sys.exit(f"a changed picture of the old Matrix cannot be kept apart: {path}")
+        target = OVERLAY / "files" / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / path, target)
+    if inside:
+        subprocess.run(["git", "-C", str(ROOT), "apply", "--whitespace=nowarn"], input=inside, check=True)
+
+
+if __name__ == "__main__":
+    match sys.argv[1:]:
+        case ["check"]:
+            print(commit()[0])
+        case ["tree", target]:
+            made = commit()[1]
+            git("worktree", "add", "--detach", str(Path(target).resolve()), made)
+            print(made)
+        case ["record", source]:
+            record(source)
+        case _:
+            sys.exit(__doc__)

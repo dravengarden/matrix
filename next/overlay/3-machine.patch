@@ -1,0 +1,1639 @@
+diff --git a/nix/next-machine-copy/checkout-test.sh b/nix/next-machine-copy/checkout-test.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..5034113cc04054d36f286c334769add6d9794696
+--- /dev/null
++++ b/nix/next-machine-copy/checkout-test.sh
+@@ -0,0 +1,55 @@
++#!/usr/bin/env bash
++# Run with the checkout-git store path.
++set -euo pipefail
++checkout=${1:?}
++root=$(mktemp -d)
++trap 'rm -rf "$root"' EXIT
++cd "$root"
++export HOME="$root" GIT_CONFIG_NOSYSTEM=1
++git init -q source
++cd source
++git config user.name Test
++git config user.email fixture@example.invalid
++echo test >file
++echo 'file filter=custom' >.gitattributes
++git add .
++git commit -qm initial
++cat >"$root/marker" <<'SCRIPT'
++#!/bin/sh
++echo called >>"$HOME/log"
++SCRIPT
++chmod +x "$root/marker"
++cp "$root/marker" .git/hooks/post-checkout
++git config core.fsmonitor "$root/marker"
++git config filter.custom.smudge "$root/marker"
++git config filter.custom.clean "$root/marker"
++"$checkout" worktree add -qb parent ../parent HEAD
++"$checkout" -C ../parent worktree add -qb child ../child HEAD
++test ! -e "$root/log"
++cmp file ../child/file
++echo changed >../parent/file
++stash=$("$checkout" -C ../parent stash create)
++"$checkout" -C ../child stash apply --index "$stash"
++cmp ../parent/file ../child/file
++test ! -e "$root/log"
++git remote add other https://example.invalid/project
++test "$("$checkout" remote)" = other
++mkfifo .git/blocked
++mv .git/config .git/saved
++mv .git/blocked .git/config
++status=0
++timeout 29 "$checkout" status || status=$?
++test "$status" = 124
++test "$SECONDS" -lt 29
++
++# Match git_transport's -C invocation. Block before Git reads any remote.
++# The parent must see a retryable diagnostic before its own deadline.
++start=$SECONDS
++status=0
++timeout 49 "$checkout" -C "$PWD" fetch --no-recurse-submodules origin HEAD 2>reason || status=$?
++elapsed=$((SECONDS - start))
++echo "fetch status $status after ${elapsed}s: $(cat reason)"
++test "$status" = 124
++test "$elapsed" -gt 30
++test "$elapsed" -lt 49
++grep -F 'git timed out in' reason
+diff --git a/nix/next-machine-copy/checkout.nix b/nix/next-machine-copy/checkout.nix
+new file mode 100644
+index 0000000000000000000000000000000000000000..424ddccde0f2f9a168045a729d0498ba2b396d13
+--- /dev/null
++++ b/nix/next-machine-copy/checkout.nix
+@@ -0,0 +1,55 @@
++# Shared by the resident and its checkout reader. Retain non-origin remotes
++# so a missing origin still fails closed.
++{ pkgs, reader ? false }:
++let
++  git = pkgs.gitMinimal.overrideAttrs (old: {
++    postPatch = (old.postPatch or "") + ''
++      substituteInPlace config.c --replace-fail 'ret = fn(name->buf, value, &ctx, data);' '
++        const char *key = name->buf;
++        if (!strcmp(key, "core.repositoryformatversion") ||
++            !strcmp(key, "core.bare") || !strcmp(key, "core.filemode") ||
++            !strcmp(key, "user.name") || !strcmp(key, "user.email") ||
++            starts_with(key, "extensions.") ||
++            (starts_with(key, "remote.") && ends_with(key, ".url")))
++            ret = fn(key, value, &ctx, data);
++        else
++            ret = 0;'
++    '';
++    # This intentionally lacks general-purpose configuration support.
++    installCheckPhase = ''
++      test "$("$out/bin/git" --version)" != ""
++      printf "[core]\n fsmonitor = ignored\n[user]\n name = Fixture\n" >fixture.config
++      test "$("$out/bin/git" config --file fixture.config --list)" = "user.name=Fixture"
++    '';
++  });
++in if reader then pkgs.writeShellScript "checkout-reader-git" ''
++  # Callers clear the environment and supply their own private index,
++  # object directory and author. Never enable transport for these reads.
++  export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1
++  export GIT_ALLOW_PROTOCOL="" GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1
++  exec ${git}/bin/git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false \
++    -c maintenance.auto=false -c gc.auto=0 "$@"
++'' else pkgs.writeShellScript "checkout-git" ''
++  # git_transport puts -C and the repository before the subcommand.
++  op=$1
++  if [[ $op == -C ]]; then op=$3; fi
++  case "$op" in
++    fetch|ls-remote) limit=45s ;;
++    *) limit=24s ;;
++  esac
++  status=0
++  ${pkgs.coreutils}/bin/timeout --kill-after=1s "$limit" \
++    ${pkgs.coreutils}/bin/env -i PATH=${pkgs.lib.makeBinPath [ git pkgs.openssh ]} \
++      HOME="$HOME" SSH_AUTH_SOCK="''${SSH_AUTH_SOCK-}" \
++      ''${GIT_INDEX_FILE:+GIT_INDEX_FILE="$GIT_INDEX_FILE"} \
++      LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 \
++      GIT_ALLOW_PROTOCOL=ssh:https GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 \
++      GIT_NO_REPLACE_OBJECTS=1 \
++      ${git}/bin/git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false \
++        -c maintenance.auto=false -c gc.auto=0 "$@" || status=$?
++  if [[ $status == 124 || $status == 137 ]]; then
++    # The transport recognises this prefix and retries within its 60s budget.
++    echo "git timed out in $op after $limit" >&2
++  fi
++  exit "$status"
++''
+diff --git a/nix/next-machine-copy/checkout.patch b/nix/next-machine-copy/checkout.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..c970a78ff9c97e97d3071587f8a2942e68ddfd08
+--- /dev/null
++++ b/nix/next-machine-copy/checkout.patch
+@@ -0,0 +1,70 @@
++--- a/components/machine/src/machine_cli.rs
+++++ b/components/machine/src/machine_cli.rs
++@@ -2711,2 +2711,4 @@
+++mod checkout;
++ struct AdapterRequestContext {
+++    manager: Arc<execution::Manager>,
++     observer_grant: Option<Arc<crate::managed_calls::host::LiveGrant>>,
++@@ -2732,2 +2734,3 @@
++     let AdapterRequestContext {
+++        manager,
++         observer_grant,
++@@ -2870,2 +2873,5 @@
++         if adapter == "workspace" {
+++            if payload.get("retire").is_some() {
+++                return checkout::run(payload,&workspaces,&worktree_roots,&manager,&durable_state).await;
+++            }
++             let mut request: crate::session_workspace::PrepareWorkspaceRequest =
++@@ -2886,3 +2892,13 @@
++-            return serde_json::to_value(crate::session_workspace::prepare(request, &root).await?)
++-                .context("encoding prepared workspace");
+++            let id=request.session_id.clone();
+++            anyhow::ensure!(!durable_state.terminal(&id)?,"session was deleted");
+++            let prepared=crate::session_workspace::prepare(request,&root).await?;
+++            let mut result=serde_json::to_value(&prepared)?;
+++            if prepared.created && prepared.isolated && id.starts_with("n-")
+++                && let Ok(proof)=crate::session_workspace::reclaim::checkout_proof(
+++                    &root,&id,Path::new(&prepared.source_path)
+++                ).await
+++            {
+++                result["checkout_proof"]=serde_json::Value::String(proof);
+++            }
+++            return Ok(result);
++         }
++--- a/components/machine/src/machine_cli/command_sessions.rs
+++++ b/components/machine/src/machine_cli/command_sessions.rs
++@@ -190,2 +190,3 @@
++             let ctx = AdapterRequestContext {
+++                manager: execution_manager,
++                 observer_grant,
++--- a/components/machine/src/machine_cli/execution.rs
+++++ b/components/machine/src/machine_cli/execution.rs
++@@ -85,2 +85,10 @@
++ impl Manager {
+++    pub(super) async fn checkout_idle(&self,id:&str) -> anyhow::Result<tokio::sync::MutexGuard<'_,()>> {
+++        let guard=self.prepare.lock().await;
+++        anyhow::ensure!(matches!(self.root.join(id).symlink_metadata(),
+++            Err(e) if e.kind()==std::io::ErrorKind::NotFound),
+++            "execution binding needs review");
+++        Ok(guard)
+++    }
+++
++     /// A bound runtime may use only its exact Machine-prepared private entry.
++--- a/components/machine/src/machine_cli/execution/worktree_cleanup.rs
+++++ b/components/machine/src/machine_cli/execution/worktree_cleanup.rs
++@@ -133,2 +133,5 @@
++             CleanupOperation::Reclaim { candidate } => {
+++                if candidate.session_id.starts_with("n-") {
+++                    return refused;
+++                }
++                 let id = candidate.session_id.clone();
++--- a/components/machine/src/machine_broker/deleted_session_cleanup.rs
+++++ b/components/machine/src/machine_broker/deleted_session_cleanup.rs
++@@ -138,2 +138,7 @@
+++        // Do not pre-empt the new checkout inventory by deleting even
+++        // ignored or marked build files in a session owned by this copy.
+++        if id.starts_with("n-") {
+++            return Ok(Some(Vec::new()));
+++        }
++         if let Some(target) = reclaim {
++             self.require_cleanup_writer(id, true)?;
+diff --git a/nix/next-machine-copy/checkout.rs b/nix/next-machine-copy/checkout.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..943ab15ecf37e228b560715e8813531e7be9d94c
+--- /dev/null
++++ b/nix/next-machine-copy/checkout.rs
+@@ -0,0 +1,32 @@
++// No path from a retirement request is a deletion target. Resolve the session
++// name against the current Machine configuration and compare the original proof.
++use super::*;
++
++#[derive(serde::Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Retirement {
++    retire: String,
++    project: String,
++    checkout: String,
++    proof: String,
++}
++
++pub(super) async fn run(value: serde_json::Value, workspaces: &[MachineWorkspace],
++    roots: &crate::session_workspace::WorktreeRoots, manager:&execution::Manager,
++    state:&crate::machine_broker::DurableStateView) -> anyhow::Result<serde_json::Value> {
++    let q:Retirement=serde_json::from_value(value)?;
++    let id=&q.retire;
++    anyhow::ensure!(id.starts_with("n-") && id.len()>2 && !q.proof.is_empty(),"missing identity");
++    validate_session_workspace_root(&q.project,workspaces)?;
++    let source=Path::new(&q.project);
++    let root=roots.for_source(id,source)?;
++    let path=root.join(id);
++    anyhow::ensure!(path==Path::new(&q.checkout) && roots.all().all(|other| other==root ||
++        matches!(other.join(id).symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound)),
++        "ambiguous location");
++    anyhow::ensure!(!workspaces.iter().any(|item|Path::new(&item.canonical_path).canonicalize()
++        .is_ok_and(|registered|registered.starts_with(&path))),"registered project");
++    let _guard=manager.checkout_idle(id).await?;
++    let (outcome,retained)=state.retire_checkout(id,root,source,&q.proof).await?;
++    Ok(serde_json::json!({"retire":id,"outcome":outcome,"retained":retained}))
++}
+diff --git a/nix/next-machine-copy/copy.patch b/nix/next-machine-copy/copy.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..26074d788b7c39f8000c41f2df28dc8cde210b0a
+--- /dev/null
++++ b/nix/next-machine-copy/copy.patch
+@@ -0,0 +1,302 @@
++# Isolated Machine source delta from 68e580ad7ad79c634f211474a3e522253b27a265
++--- a/components/machine/src/machine_cli.rs
+++++ b/components/machine/src/machine_cli.rs
++@@ -39,4 +39,5 @@
++ mod auth_watch;
++ mod command_browser;
+++mod isolated;
++ mod command_login;
++ use command_login::login_account_store;
++@@ -93,5 +94,5 @@
++     components: Arc<ComponentStore>,
++     providers: Arc<MachinePluginStore>,
++-    browsers: Arc<crate::machine_browser::BrowserManager>,
+++    browsers: Option<Arc<crate::machine_browser::BrowserManager>>,
++     zed_adapter_socket: Option<PathBuf>,
++     code_adapter_socket: Option<PathBuf>,
++@@ -118,5 +119,5 @@
++         LoginSessions,
++         LoginConnection,
++-        crate::machine_browser::UplinkGuard,
+++        Option<crate::machine_browser::UplinkGuard>,
++     ) {
++         let login_sessions: LoginSessions = Arc::default();
++@@ -124,5 +125,6 @@
++         let uplink = self
++             .browsers
++-            .attach(events.clone(), endpoint.clone(), protocol);
+++            .as_ref()
+++            .map(|manager| manager.attach(events.clone(), endpoint.clone(), protocol));
++         (login_sessions, login_connection, uplink)
++     }
++@@ -146,5 +148,5 @@
++             components: Arc::clone(&self.components),
++             providers: Arc::clone(&self.providers),
++-            browsers: Arc::clone(&self.browsers),
+++            browsers: self.browsers.clone(),
++             zed_adapter_socket: self.zed_adapter_socket.clone(),
++             code_adapter_socket: self.code_adapter_socket.clone(),
++@@ -286,4 +288,7 @@
++ #[command(name = "matrix-machine", version)]
++ pub struct Args {
+++    /// Run without browser inventory, commands or display streams.
+++    #[arg(long)]
+++    no_browser: bool,
++     /// Immutable host policy for vendor custody and execution.
++     #[arg(long)]
++@@ -557,4 +562,5 @@
++         return Ok(());
++     }
+++    let (runtime, usage) = isolated::bind(&args)?;
++     args.state_dir = crate::machine_state::canonical_root(&args.state_dir)?;
++     // An invalid Device configuration refuses startup before any state is
++@@ -760,5 +766,5 @@
++         components: Arc::clone(&components),
++         providers,
++-        browsers: Arc::clone(&browsers),
+++        browsers: browsers.clone(),
++         zed_adapter_socket: zed_adapter_socket.clone(),
++         code_adapter_socket: code_adapter_socket.clone(),
++@@ -773,5 +779,5 @@
++     });
++     let provider_usage_listener =
++-        crate::provider_usage_spool::serve(args.provider_usage_socket, provider_usage);
+++        crate::provider_usage_spool::serve(usage, provider_usage);
++     let code_adapter = supervise_code_adapter(
++         Arc::clone(&components),
++@@ -790,5 +796,5 @@
++     let result = tokio::try_join!(
++         crate::machine_broker::run_with_deletion_reader(
++-            browsers,
+++            (browsers, runtime),
++             broker,
++             args.state_dir.join("session-deletions"),
++@@ -2514,5 +2520,5 @@
++     components: Arc<ComponentStore>,
++     providers: Arc<MachinePluginStore>,
++-    browsers: Arc<crate::machine_browser::BrowserManager>,
+++    browsers: Option<Arc<crate::machine_browser::BrowserManager>>,
++     zed_adapter_socket: Option<PathBuf>,
++     code_adapter_socket: Option<PathBuf>,
++--- a/components/machine/src/machine_cli/startup.rs
+++++ b/components/machine/src/machine_cli/startup.rs
++@@ -19,5 +19,5 @@
++     Arc<MachinePluginStore>,
++     tokio::task::JoinHandle<()>,
++-    Arc<crate::machine_browser::BrowserManager>,
+++    Option<Arc<crate::machine_browser::BrowserManager>>,
++ )> {
++     let state_dir = &args.state_dir;
++@@ -31,4 +31,7 @@
++     }
++     let code_maintenance = providers.configure_code_maintenance(device_config.clone())?;
+++    if args.no_browser {
+++        return Ok((providers, code_maintenance, None));
+++    }
++     let browsers = crate::machine_browser::BrowserManager::new(
++         state_dir,
++@@ -39,4 +42,4 @@
++     browsers.reconcile_at_start().await;
++     host_resources::log_browser_pressure(Arc::downgrade(&browsers));
++-    Ok((providers, code_maintenance, browsers))
+++    Ok((providers, code_maintenance, Some(browsers)))
++ }
++--- a/components/machine/src/machine_cli/host_resources.rs
+++++ b/components/machine/src/machine_cli/host_resources.rs
++@@ -403,5 +403,5 @@
++             .get(&crate::config::schema::DEVICE_DISK_LOW_WATERMARK),
++     );
++-    resources.browser = config.browsers.resources();
+++    resources.browser = config.browsers.as_ref().and_then(|manager| manager.resources());
++     Some(resources)
++ }
++--- a/components/machine/src/machine_cli/handshake_frames.rs
+++++ b/components/machine/src/machine_cli/handshake_frames.rs
++@@ -23,5 +23,10 @@
++         collect_inventory(&config.components, config.zed_adapter_socket.as_deref()),
++         config.providers.inventory_for_hello(),
++-        config.browsers.hello_capability_async(),
+++        async {
+++            match &config.browsers {
+++                Some(manager) => manager.hello_capability_async().await,
+++                None => None,
+++            }
+++        },
++     );
++     Ok(PreDialHelloSnapshot {
++--- a/components/machine/src/machine_cli/command_browser.rs
+++++ b/components/machine/src/machine_cli/command_browser.rs
++@@ -16,4 +16,13 @@
++         return;
++     };
++-    browsers.dispatch(request_id, command, context.protocol);
+++    if let Some(manager) = browsers {
+++        manager.dispatch(request_id, command, context.protocol);
+++    } else {
+++        let _ = context.events.send(MachineEvent::CommandResult {
+++            request_id,
+++            accepted: false,
+++            busy: None,
+++            detail: Some("browser disabled".into()),
+++        });
+++    }
++ }
++--- a/components/machine/src/machine_broker.rs
+++++ b/components/machine/src/machine_broker.rs
++@@ -6,5 +6,5 @@
++
++ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
++-use std::os::fd::{AsFd as _, FromRawFd as _, OwnedFd};
+++use std::os::fd::{AsFd as _, OwnedFd};
++ use std::os::unix::process::CommandExt as _;
++ use std::path::{Path, PathBuf};
++@@ -3256,5 +3256,5 @@
++ /// pass its component owner's exact selection and reader-floor admission.
++ pub async fn run_with_deletion_reader(
++-    browsers: Arc<crate::machine_browser::BrowserManager>,
+++    inputs: (Option<Arc<crate::machine_browser::BrowserManager>>, UnixListener),
++     args: MachineBrokerArgs,
++     path: PathBuf,
++@@ -3342,5 +3342,5 @@
++         Some(incarnations),
++         runtime_cleanup,
++-        Some(browsers),
+++        inputs,
++         durable_state,
++     )
++@@ -3356,4 +3356,5 @@
++     durable_state: DurableStateView,
++ ) -> Result<()> {
+++    let listener = UnixListener::bind(&args.socket)?;
++     run_broker_with_runtime_cleanup(
++         args,
++@@ -3362,5 +3363,5 @@
++         incarnations,
++         None,
++-        None,
+++        (None, listener),
++         durable_state,
++     )
++@@ -3374,5 +3375,5 @@
++     incarnations: Option<incarnations::Store>,
++     runtime_cleanup: Option<runtime_cleanup::RuntimeCleanup>,
++-    browsers: Option<Arc<crate::machine_browser::BrowserManager>>,
+++    (browsers, listener): (Option<Arc<crate::machine_browser::BrowserManager>>, UnixListener),
++     durable_state: DurableStateView,
++ ) -> Result<()> {
++@@ -3403,6 +3404,5 @@
++         }
++     }
++-    let inherited = inherited_systemd_listener()?;
++-    let custody = broker.establish_direct_custody(inherited.is_some());
+++    let custody = broker.establish_direct_custody(false);
++     durable_state.attach(&broker);
++     broker.watch_provider_custody(durable_state.clone()).await?;
++@@ -3418,8 +3418,4 @@
++     }
++     broker.resume_deleted_runtime_cleanup();
++-    let listener = match inherited {
++-        Some(listener) => listener,
++-        None => bind_runtime_listener(&broker.args.socket).await?,
++-    };
++     broker.complete_direct_custody(custody);
++     // A cancelled server must not retain the durable namespace's owner lock
++@@ -3531,17 +3527,4 @@
++ }
++
++-async fn bind_runtime_listener(socket: &Path) -> Result<UnixListener> {
++-    if let Some(parent) = socket.parent() {
++-        tokio::fs::create_dir_all(parent)
++-            .await
++-            .with_context(|| format!("creating runtime socket dir {}", parent.display()))?;
++-    }
++-    remove_stale_socket(socket).await?;
++-    let listener = UnixListener::bind(socket)
++-        .with_context(|| format!("binding Machine broker socket {}", socket.display()))?;
++-    tracing::info!(socket = %socket.display(), "cowboy Machine broker listening");
++-    Ok(listener)
++-}
++-
++ async fn accept_runtime_peers(
++     socket: PathBuf,
++@@ -3559,35 +3542,4 @@
++         tracing::trace!(socket = %socket.display(), "accepted Machine runtime peer");
++     }
++-}
++-
++-/// Adopt fd 3 when launched by a systemd `.socket` unit. Socket ownership then
++-/// stays outside Machine broker, so connections queue while the broker binary rolls.
++-#[allow(
++-    unsafe_code,
++-    reason = "systemd transfers ownership of the inherited socket descriptor"
++-)]
++-fn inherited_systemd_listener() -> Result<Option<UnixListener>> {
++-    let listen_pid = std::env::var("LISTEN_PID")
++-        .ok()
++-        .and_then(|value| value.parse::<u32>().ok());
++-    let listen_fds = std::env::var("LISTEN_FDS")
++-        .ok()
++-        .and_then(|value| value.parse::<u32>().ok())
++-        .unwrap_or(0);
++-    if listen_pid != Some(std::process::id()) || listen_fds == 0 {
++-        return Ok(None);
++-    }
++-    if listen_fds != 1 {
++-        anyhow::bail!("expected exactly one systemd socket, received {listen_fds}");
++-    }
++-    // SAFETY: systemd's socket-activation contract assigns the first inherited
++-    // descriptor to fd 3 and transfers ownership to this process.
++-    let listener = unsafe { std::os::unix::net::UnixListener::from_raw_fd(3) };
++-    listener
++-        .set_nonblocking(true)
++-        .context("setting inherited Machine broker socket nonblocking")?;
++-    UnixListener::from_std(listener)
++-        .map(Some)
++-        .context("adopting inherited Machine broker socket")
++ }
++
++@@ -3643,14 +3595,4 @@
++                 .worker_disconnected(session_id, peer, Some(detail))
++                 .await;
++-        }
++-    }
++-}
++-
++-async fn remove_stale_socket(path: &Path) -> Result<()> {
++-    match tokio::fs::remove_file(path).await {
++-        Ok(()) => Ok(()),
++-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
++-        Err(error) => {
++-            Err(error).with_context(|| format!("removing stale socket {}", path.display()))
++         }
++     }
++--- a/components/machine/src/provider_usage_spool.rs
+++++ b/components/machine/src/provider_usage_spool.rs
++@@ -10,6 +10,7 @@
++
++ use std::collections::BTreeMap;
++-use std::os::unix::fs::PermissionsExt as _;
++-use std::path::{Path, PathBuf};
+++use std::path::Path;
+++#[cfg(test)]
+++use std::path::PathBuf;
++ use std::sync::Arc;
++ use std::time::{SystemTime, UNIX_EPOCH};
++@@ -805,16 +806,5 @@
++ }
++
++-pub async fn serve(socket: PathBuf, spool: ProviderUsageSpool) -> Result<()> {
++-    if let Some(parent) = socket.parent() {
++-        tokio::fs::create_dir_all(parent).await?;
++-    }
++-    if socket.exists() {
++-        tokio::fs::remove_file(&socket).await?;
++-    }
++-    let listener = UnixListener::bind(&socket)
++-        .with_context(|| format!("binding provider usage socket {}", socket.display()))?;
++-    tokio::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o660))
++-        .await
++-        .with_context(|| format!("setting provider usage socket mode {}", socket.display()))?;
+++pub async fn serve(listener: UnixListener, spool: ProviderUsageSpool) -> Result<()> {
++     loop {
++         let (mut stream, _) = listener.accept().await?;
+diff --git a/nix/next-machine-copy/default.nix b/nix/next-machine-copy/default.nix
+new file mode 100644
+index 0000000000000000000000000000000000000000..f4587a00c9e6b4d5529b10706c18b45bd4fe9086
+--- /dev/null
++++ b/nix/next-machine-copy/default.nix
+@@ -0,0 +1,60 @@
++# Filtered Machine source from 68e580ad7ad79c634f211474a3e522253b27a265.
++# This expression is deliberately outside the service and the release matrix.
++{ project ? builtins.getFlake ("git+file://" + toString ../..), registeredWorker ? null, checkoutWriter ? false }:
++assert registeredWorker == null || (
++  builtins.match "[a-zA-Z0-9._-]{1,128}" registeredWorker.generation != null
++  && builtins.match "/nix/store/[a-z0-9]{32}-[a-zA-Z0-9+._-]+" (toString registeredWorker.package) != null
++);
++let
++  pkgs = project.inputs.nixpkgs.legacyPackages.x86_64-linux;
++  bun = import ../bun.nix { inherit pkgs; };
++  runtime = pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun pkgs.python3 pkgs.iproute2 ];
++  checkout = import ./checkout.nix { inherit pkgs; };
++  readerGit = import ./checkout.nix { inherit pkgs; reader = true; };
++  machine = project.packages.x86_64-linux.cowboy-machine;
++  select = "--locked --no-default-features --features machine-host -p matrix-machine --bin matrix-machine";
++in
++machine.overrideAttrs (old: {
++  pname = "next-machine-copy-release";
++  NEXT_CHECKOUT_WRITER_REVISION = if checkoutWriter then project.rev else null;
++  patches = (old.patches or []) ++ [ ./copy.patch ./questions.patch ./checkout.patch ]
++    ++ pkgs.lib.optional (registeredWorker != null) ./registered.patch;
++  patchFlags = [ "-p1" "--fuzz=0" ];
++  postPatch = (old.postPatch or "") + ''
++    substituteInPlace components/store/src/session_workspace/{git_transport,fork}.rs \
++      --replace-fail 'let mut command = Command::new("git");' 'let mut command = Command::new("${checkout}");'
++    # Let the process group deadline (45s + 1s to kill) return its reason
++    # before the Rust wait expires. Two remote steps still fit in 240s.
++    substituteInPlace components/store/src/session_workspace/git_transport.rs \
++      --replace-fail 'GIT_TIMEOUT: Duration = Duration::from_secs(30)' 'GIT_TIMEOUT: Duration = Duration::from_secs(50)'
++    substituteInPlace components/machine/src/machine_cli/execution/risk_profile.rs \
++      components/store/src/managed_calls/snapshot.rs \
++      --replace-fail 'Command::new("git")' 'Command::new("${readerGit}")'
++    ${pkgs.lib.optionalString (registeredWorker != null) ''
++      test -x ${registeredWorker.package}/bin/matrix-acp-worker
++      substituteInPlace components/machine/src/machine_broker.rs \
++        --replace-fail '@NEXT_GENERATION@' '${registeredWorker.generation}' \
++        --replace-fail '@NEXT_WORKER@' '${registeredWorker.package}/bin/matrix-acp-worker'
++    ''}
++    cat ${./writer.rs} >> src/session_deletion_admission/owner_writer.rs
++    substituteInPlace src/session_deletion_admission/owner_writer.rs \
++      --replace-fail '    admitted_dataset(Dataset::Deletion, namespace, machine)' \
++        '    if option_env!("NEXT_CHECKOUT_WRITER_REVISION").is_some() { checkout_admitted(namespace,machine) } else { admitted_dataset(Dataset::Deletion, namespace, machine) }'
++    cat ${./retire.rs} >> components/store/src/session_workspace/reclaim.rs
++    cat ${./terminal.rs} >> components/machine/src/machine_broker/deleted_session_cleanup.rs
++    cp ${./checkout.rs} components/machine/src/machine_cli/checkout.rs
++    cp ${./isolated.rs} components/machine/src/machine_cli/isolated.rs
++  '';
++  buildPhase = ''
++    runHook preBuild
++    cargoWithProfile clippy ${select} -- -D warnings -D clippy::let_underscore_future -A clippy::assert_is_empty
++    cargoBuildLog=$(mktemp cargoBuildLogXXXX.json)
++    cargoWithProfile build --message-format json-render-diagnostics ${select} >"$cargoBuildLog"
++    runHook postBuild
++  '';
++  postInstall = ''
++    mv "$out/bin/matrix-machine" "$out/bin/next-machine-copy"
++    wrapProgram "$out/bin/next-machine-copy" --prefix PATH : ${runtime}
++  '';
++  meta = { mainProgram = "next-machine-copy"; };
++})
+diff --git a/nix/next-machine-copy/guest.py b/nix/next-machine-copy/guest.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..61da81e4dca2475fe2e4cc90c2fd0b40932bba92
+--- /dev/null
++++ b/nix/next-machine-copy/guest.py
+@@ -0,0 +1,257 @@
++"""Disposable guest only. Protocol shapes from 68e580ad7ad79c634f211474a3e522253b27a265."""
++import hashlib
++import json
++import os
++from pathlib import Path
++import queue
++import socket
++import subprocess
++import sys
++import threading
++import time
++
++from websockets.sync.server import serve
++from websockets.exceptions import ConnectionClosed
++
++
++def run(*cmd):
++    return subprocess.check_output(cmd, text=True, timeout=20).strip()
++
++
++def unit(name, *cmd):
++    run("systemd-run", "--user", "--quiet", "--unit=" + name,
++        "--property=Type=exec", "--setenv=PATH=" + os.environ["PATH"], *cmd)
++
++
++def ctl(*args):
++    return run("systemctl", "--user", *args)
++
++
++def wait_for(probe):
++    for _ in range(200):
++        if probe():
++            return
++        time.sleep(.05)
++    raise AssertionError(str(probe))
++
++
++def hello(role, **extra):
++    return dict(type="hello", role=role, min_protocol=1, max_protocol=13,
++                build="fixture", **extra)
++
++
++def worker(path, session, ready):
++    stream = socket.socket(socket.AF_UNIX)
++    stream.settimeout(10)
++    stream.connect(path)
++    message = json.dumps(hello("worker", session_id=session,
++                               worker_epoch="epoch-" + session, generation="fixture")).encode()
++    stream.sendall(len(message).to_bytes(4, "big") + message)
++    with stream.makefile("rb") as frames:
++        length = int.from_bytes(frames.read(4), "big")
++        assert 0 < length < 1_000_000
++        result = json.loads(frames.read(length))
++        assert result["type"] == "welcome", result
++        Path(ready).write_text(str(os.getpid()))
++        stream.settimeout(None)
++        # A disconnect or any instruction to the idle worker fails the unit.
++        replay = False
++        while True:
++            header = frames.read(4)
++            if not header:
++                return
++            length = int.from_bytes(header, "big")
++            assert 0 < length < 1_000_000
++            frame = json.loads(frames.read(length))
++            assert not replay and frame == dict(type="replay", session_id=session,
++                worker_epoch="epoch-" + session, after_runtime_seq=0), frame
++            replay = True
++
++
++def controller(ws):
++    ws.send(json.dumps(dict(type="challenge", challenge_id="fixture", nonce="test",
++                            expires_at_ms=int(time.time() * 1000) + 60000)))
++    incoming = json.loads(ws.recv(timeout=15))
++    assert incoming["type"] == "hello"
++    info = incoming["hello"]
++    ws.send(json.dumps(dict(type="welcome", protocol=81, controller_epoch=1,
++                            heartbeat_interval_ms=30000, desired_components=[])))
++    ws.send(json.dumps(dict(type="runtime", frame=hello("core"))))
++    replies = queue.Queue()
++    connections.put((info, ws, replies))
++    try:
++        for message in ws:
++            frame = json.loads(message)
++            if frame["type"] == "event" and frame["event"]["event"] == "command_result":
++                replies.put(frame["event"])
++            if frame["type"] == "event" and frame["event"]["event"] == "browser":
++                browser = frame["event"]["browser"]
++                if browser["kind"] == "state":
++                    replies.put(browser)
++    except ConnectionClosed:
++        pass
++
++
++def machine_args(binary, root, number, runtime, usage):
++    return [binary, "--machine-id", "fixture-" + str(number), "--service-id",
++            "svc-" + str(number) * 32, "--socket", str(runtime),
++            "--provider-usage-socket", str(usage), "--state-dir", str(root / "state"),
++            "--spawn-mode", "systemd-user", "--desired-generation", "fixture", "--worker-command", "/run/current-system/sw/bin/false",
++            "--controller-url", endpoint, "--max-sessions", "6"]
++
++
++def start(binary, root, number, isolated):
++    root.mkdir(exist_ok=True)
++    (root / "state").mkdir(exist_ok=True)
++    runtime, usage = root / "broker", root / "usage"
++    name = "resident-" + str(number)
++    args = machine_args(binary, root, number, runtime, usage)
++    unit(name, *args, *(["--no-browser"] if isolated else []))
++    info, ws, replies = connections.get(timeout=30)
++    assert info["machine_id"] == "fixture-" + str(number), info["machine_id"]
++    wait_for(lambda: runtime.is_socket() and usage.is_socket())
++    ws.send(json.dumps(dict(type="command", command=dict(
++        command="browser", request_id="query",
++        browser=dict(kind="query", account_id="11111111-1111-4111-8111-111111111111")))))
++    reply = replies.get(timeout=10)
++    if isolated:
++        assert info.get("browser") is None
++        assert reply["request_id"] == "query" and reply["accepted"] is False, reply
++        assert reply["detail"] == "browser disabled", reply
++    else:
++        assert reply["request_id"] == "query" and reply.get("kind") == "state", reply
++    namespace = hashlib.sha256(bytes(runtime)).hexdigest()[:12]
++    session = "n-" + str(number)
++    worker_name = "cowboy-worker-" + namespace + "-" + session
++    ready = root / "ready"
++    if (root / "waiting").exists():
++        (root / "resume").touch()
++    else:
++        unit(worker_name, sys.executable, __file__, "worker", str(runtime), session, str(ready))
++    wait_for(ready.exists)
++    assert ctl("show", worker_name, "--value", "-p", "MainPID") == ready.read_text()
++    return name, worker_name, ws
++
++
++def inventory(root, units):
++    result = {}
++    for name in units:
++        assert ctl("is-active", name) == "active"
++        result[name] = ctl("show", name, "-p", "MainPID,InvocationID,ActiveState,ControlGroup")
++    for path in [root, *root.rglob("*")]:
++        meta = path.lstat()
++        data = (os.readlink(path) if path.is_symlink() else
++                hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None)
++        result[str(path)] = (meta.st_dev, meta.st_ino, meta.st_uid, meta.st_gid,
++                             meta.st_mode, meta.st_mtime_ns, meta.st_size, data)
++    return result
++
++
++def compare(phase):
++    current = inventory(first, protected)
++    changes = sorted(k for k in current.keys() | before.keys() if current.get(k) != before.get(k))
++    assert not changes, (phase, changes)
++    assert first_ws.ping().wait(5), "first connection lost"
++    assert connections.empty(), "unexpected reconnect"
++    print(phase, "unchanged", len(current), "entries")
++
++
++def rejections():
++    root = base / "negative"
++    root.mkdir()
++    (root / "state").mkdir()
++    broker, usage = root / "broker", root / "usage"
++    regular = root / "regular"
++    regular.write_text("kept")
++    alias = root / "linked"
++    alias.symlink_to(first)
++    dangling = root / "dangling"
++    dangling.symlink_to("absent")
++
++    def reject(a, b, expected, flag=True, files=None):
++        args = machine_args(candidate, root, 3, a, b)
++        if files:
++            args += ["--code-adapter-socket", str(files)]
++        if flag:
++            args.append("--no-browser")
++        proc = subprocess.run(args, text=True, capture_output=True, timeout=8)
++        assert proc.returncode != 0 and expected in proc.stderr, (args, proc.stderr)
++        assert not list((root / "state").iterdir())
++        assert not broker.exists() and not usage.exists()
++        assert regular.read_text() == "kept" and dangling.is_symlink()
++
++    reject(broker, usage, "requires --no-browser", False)
++    reject(broker, broker, "coincide")
++    reject(alias / "new", usage, "canonical")
++    for path in (regular, dangling, first / "broker", first / "usage"):
++        reject(path, usage, "occupied")
++        reject(broker, path, "occupied")
++    for path in ("/run/matrix/provider-usage.sock", "/run/cowboy/provider-usage.sock",
++                 "/run/user/1000/matrix/matrix-machine.sock",
++                 "/run/user/1000/cowboy/cowboy-machine.sock"):
++        reject(path, usage, "reserved")
++        reject(broker, path, "reserved")
++    reject(broker, usage, "coincide", files=broker)
++    reject(broker, usage, "canonical", files=alias / "new")
++    reject(broker, usage, "occupied", files=regular)
++    compare("refusals")
++
++
++if __name__ == "__main__":
++    if not Path("/run/resident-test-vm").is_file() or os.getuid() != 1000:
++        raise SystemExit("requires disposable test guest")
++    run("systemd-detect-virt", "--vm")
++    if sys.argv[1] == "worker":
++        worker(*sys.argv[2:])
++        if sys.argv[3] == "n-2":
++            home = Path(sys.argv[4]).parent
++            (home / "waiting").touch()
++            wait_for((home / "resume").exists)
++            worker(*sys.argv[2:])
++        raise SystemExit(0)
++    control, candidate = sys.argv[1:]
++    connections = queue.Queue()
++    base = Path("/run/user/1000/residents")
++    base.mkdir(mode=0o700)
++    first = base / "first"
++    with serve(controller, "127.0.0.1", 0, ping_interval=None) as server:
++        endpoint = "http://127.0.0.1:" + str(server.socket.getsockname()[1])
++        threading.Thread(target=server.serve_forever, daemon=True).start()
++        # Red control: the unmodified program inventories an unrecorded fake.
++        probe = "cowboy-browser-control"
++        unit(probe, "/run/current-system/sw/bin/sleep", "infinity")
++        assert ctl("is-active", probe) == "active"
++        first.mkdir()
++        for filename in ("broker", "usage"):
++            (first / filename).write_text("control marker")
++        resident, first_worker, first_ws = start(control, first, 1, False)
++        assert subprocess.call(["systemctl", "--user", "is-active", probe]) != 0
++        print("control replaced both markers, handled a query and removed the browser fixture")
++        browser = "cowboy-browser-protected"
++        unit(browser, "/run/current-system/sw/bin/sleep", "infinity")
++        protected = [resident, first_worker, browser]
++        time.sleep(2)
++        before = inventory(first, protected)
++        rejections()
++        second = base / "second"
++        for action in ("stop", "kill"):
++            name, fake, ws = start(candidate, second, 2, True)
++            compare("start before " + action)
++            pid = ctl("show", name, "-p", "MainPID", "--value")
++            child = (second / "ready").read_text()
++            assert int(pid) > 1 and int(child) > 1
++            if action == "stop":
++                ctl("stop", name)
++            else:
++                assert child == survivor, "the worker must reconnect in place"
++                ctl("kill", "--signal=KILL", name)
++            wait_for(lambda: not Path("/proc", pid).exists())
++            compare(action)
++            if action == "stop":
++                # Only this fixture removes its own stale names. Reuse the state.
++                wait_for((second / "waiting").exists)
++                survivor = child
++
++                for item in ("broker", "usage", "ready"):
++                    (second / item).unlink()
++        print("coexistence passed")
+diff --git a/nix/next-machine-copy/isolated.rs b/nix/next-machine-copy/isolated.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2d6f5ba7f278ab3b964e8bdf0f134673b2d56424
+--- /dev/null
++++ b/nix/next-machine-copy/isolated.rs
+@@ -0,0 +1,61 @@
++//! Startup for the separately packaged resident. The unit owns its private
++//! runtime directory. Never reclaim names here, even after an unclean exit.
++use super::Args;
++use anyhow::{Context as _, Result, ensure};
++use std::os::unix::fs::PermissionsExt as _;
++use std::path::Path;
++use tokio::net::UnixListener;
++
++fn unused(path: &Path) -> Result<()> {
++    let name = path.file_name().context("missing socket name")?;
++    let parent = path.parent().context("missing socket directory")?;
++    ensure!(
++        path.is_absolute() && parent.canonicalize()?.join(name).as_os_str() == path.as_os_str(),
++        "expected canonical socket path"
++    );
++    for reserved in [
++        "/run/user/1000/matrix/matrix-machine.sock",
++        "/run/user/1000/cowboy/cowboy-machine.sock",
++        "/run/matrix/provider-usage.sock",
++        "/run/cowboy/provider-usage.sock",
++    ] {
++        ensure!(path != Path::new(reserved), "reserved socket path");
++    }
++    match path.symlink_metadata() {
++        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
++        Err(e) => Err(e.into()),
++        Ok(_) => anyhow::bail!("socket path already occupied"),
++    }
++}
++
++pub(super) fn bind(args: &Args) -> Result<(UnixListener, UnixListener)> {
++    ensure!(args.no_browser, "this copy requires --no-browser");
++    ensure!(
++        args.zed_adapter_socket.is_none(),
++        "editor adapter socket unavailable"
++    );
++    ensure!(
++        std::env::var_os("LISTEN_FDS").is_none(),
++        "socket activation unavailable"
++    );
++    ensure!(
++        args.state_dir.is_absolute() && args.state_dir.canonicalize()? == args.state_dir,
++        "expected private state directory"
++    );
++    ensure!(args.socket != args.provider_usage_socket, "socket paths coincide");
++    unused(&args.socket)?;
++    unused(&args.provider_usage_socket)?;
++    if let Some(files) = &args.code_adapter_socket {
++        ensure!(
++            files != &args.socket && files != &args.provider_usage_socket,
++            "socket paths coincide"
++        );
++        // The supervised program binds it, and binds it again after a restart.
++        unused(files)?;
++    }
++    // bind itself enforces exclusion if another process wins after preflight.
++    let runtime = UnixListener::bind(&args.socket).context("binding runtime socket")?;
++    let usage = UnixListener::bind(&args.provider_usage_socket).context("binding usage socket")?;
++    std::fs::set_permissions(&args.provider_usage_socket, std::fs::Permissions::from_mode(0o660))?;
++    Ok((runtime, usage))
++}
+diff --git a/nix/next-machine-copy/questions.patch b/nix/next-machine-copy/questions.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e624c59348927be0bfdedc319aa822f36412d9c
+--- /dev/null
++++ b/nix/next-machine-copy/questions.patch
+@@ -0,0 +1,76 @@
++--- a/components/wire/src/runtime_wire.rs
+++++ b/components/wire/src/runtime_wire.rs
++@@ -949,4 +949,6 @@
++     HibernateSession {
++         session_id: String,
+++        #[serde(default, skip_serializing_if = "Option::is_none")]
+++        ended_questions: Option<(u64, Vec<String>)>,
++         command_id: String,
++         #[serde(default, skip_serializing_if = "Option::is_none")]
++--- a/components/machine/src/machine_broker.rs
+++++ b/components/machine/src/machine_broker.rs
++@@ -2686,4 +2686,5 @@
++                 if worker.snapshot.current_turn_id.as_deref() == Some(turn_id) {
++                     worker.snapshot.current_turn_id = None;
+++                    worker.snapshot.pending_permissions.clear();
++                 }
++                 self.dispatched_prompts.lock().mark_acked_by_turn(
++@@ -4163,4 +4164,5 @@
++         }
++         CoreCommand::HibernateSession {
+++            ended_questions,
++             session_id,
++             command_id,
++@@ -4168,5 +4170,5 @@
++         } => {
++             broker
++-                .hibernate_session(session_id, command_id, expected_worker_epoch)
+++                .hibernate_session(session_id, command_id, expected_worker_epoch, ended_questions)
++                 .await
++         }
++--- a/components/machine/src/machine_broker/hibernation.rs
+++++ b/components/machine/src/machine_broker/hibernation.rs
++@@ -50,4 +50,5 @@
++         command_id: String,
++         expected_worker_epoch: Option<String>,
+++        ended_questions: Option<(u64, Vec<String>)>,
++     ) {
++         let cleanup_gate = self.session_lifecycle_gate(&session_id);
++@@ -62,5 +63,5 @@
++         }
++         let (mut snapshot, mut reservation) =
++-            match self.reserve_hibernation(&session_id, expected_worker_epoch.as_deref()) {
+++            match self.reserve_hibernation(&session_id, expected_worker_epoch.as_deref(), ended_questions) {
++                 Ok(snapshot) => snapshot,
++                 Err(reason) => {
++@@ -126,4 +127,5 @@
++         session_id: &'a str,
++         expected_worker_epoch: Option<&str>,
+++        ended_questions: Option<(u64, Vec<String>)>,
++     ) -> Result<(WorkerSnapshot, Reservation<'a>), &'static str> {
++         // Use the prompt dispatch lock order. Fence further dispatch while the
++@@ -151,5 +153,16 @@
++             return Err("session has queued prompts");
++         }
++-        if let Some(reason) = hibernation_refusal(worker) {
+++        // An installed worker can restore obsolete questions on reattach.
+++        // The service attests to the exact inventory from its turn ledger.
+++        // Check it under the dispatch fence, without changing the live peer.
+++        let mut candidate = worker.clone();
+++        if let Some((sequence, ids)) = ended_questions
+++            && expected_worker_epoch.is_some()
+++            && sequence == worker.last_runtime_seq
+++            && ids == worker.pending_permissions
+++        {
+++            candidate.pending_permissions.clear();
+++        }
+++        if let Some(reason) = hibernation_refusal(&candidate) {
++             return Err(reason);
++         }
++@@ -161,5 +174,5 @@
++         peer.hibernating = Arc::downgrade(&sequence);
++         Ok((
++-            worker.clone(),
+++            candidate,
++             Reservation {
++                 broker: self,
+diff --git a/nix/next-machine-copy/quota.rs b/nix/next-machine-copy/quota.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e9897dff36c14d7b649c48001e0d67869074f76
+--- /dev/null
++++ b/nix/next-machine-copy/quota.rs
+@@ -0,0 +1,86 @@
++//! Protocol 81 already carries ephemeral worker control messages in both
++//! directions, fenced by worker epoch. Reserve an ID outside "aside:".
++//! No quota data enters a session update, transcript, or model question.
++use super::{
++    Agent, ClientState, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, WireConnection,
++};
++use crate::runtime_wire::BtwEventPayload;
++use serde::{Deserialize, Serialize};
++use serde_json::{Value, json};
++use std::{sync::Arc, time::Duration};
++
++const ID: &str = "account-windows-v1";
++
++#[derive(Debug, Clone, Serialize, Deserialize, JsonRpcNotification)]
++#[notification(method = "quota/status_update")]
++pub(in crate::acp) struct Update {
++    pub(in crate::acp) pools: Vec<Value>,
++}
++#[derive(Debug, Clone, Serialize, Deserialize, JsonRpcRequest)]
++#[request(method = "quota/status", response = Reply)]
++struct Read {}
++#[derive(Debug, Clone, Serialize, Deserialize, JsonRpcResponse)]
++struct Reply {
++    pub(in crate::acp) pools: Vec<Value>,
++}
++
++fn meter(pool: &Value, window: &str) -> Option<Value> {
++    let m = pool["meters"]
++        .as_array()?
++        .iter()
++        .find(|m| m["window"] == window)?;
++    let used = m["usedPercent"].as_u64().filter(|n| *n <= 100)?;
++    let mut value = json!({"used":used});
++    if let Some(reset) = m["resetsAt"]
++        .as_str()
++        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
++        .map(|date| date.timestamp())
++        .filter(|t| *t > 0)
++    {
++        value["reset"] = json!(reset);
++    }
++    Some(value)
++}
++
++pub(in crate::acp) fn report(state: &ClientState, pools: Option<&[Value]>, request: &str) {
++    if state.provider_id != "codex" {
++        return;
++    }
++    let mut value = json!({"read_ms":super::super::observed_at_ms()});
++    if let Some(pool) = pools.and_then(|ps| ps.iter().find(|p| p["poolId"] == "codex")) {
++        for (name, duration) in [("short", "PT5H"), ("week", "P7D")] {
++            if let Some(m) = meter(pool, duration) {
++                value[name] = m;
++            }
++        }
++    }
++    state.sink.btw_event(
++        &state.session_id,
++        request,
++        ID,
++        BtwEventPayload::Status {
++            status: value.to_string(),
++        },
++    );
++}
++
++pub(super) fn refresh(
++    state: Arc<ClientState>,
++    cx: &WireConnection<Agent>,
++    request: String,
++) -> Result<(), super::Error> {
++    if state.provider_id != "codex" || state.sink.session_is_managed_read_only(&state.session_id) {
++        return Ok(());
++    }
++    let connection = cx.clone();
++    cx.spawn(async move {
++        let result = tokio::time::timeout(
++            Duration::from_secs(10),
++            connection.send_request(Read {}).block_task(),
++        )
++        .await;
++        let reply = result.ok().and_then(Result::ok);
++        report(&state, reply.as_ref().map(|r| r.pools.as_slice()), &request);
++        Ok(())
++    })
++}
+diff --git a/nix/next-machine-copy/registered.patch b/nix/next-machine-copy/registered.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..914051e0cf87f4ef345be3224b187f7232af273d
+--- /dev/null
++++ b/nix/next-machine-copy/registered.patch
+@@ -0,0 +1,40 @@
++--- a/components/machine/src/machine_broker.rs
+++++ b/components/machine/src/machine_broker.rs
++@@ -511,9 +511,14 @@
++     next_lease: AtomicU64,
++ }
++
+++// Only the isolated package can register a second worker. It is selected
+++// by an explicit service launch, never by an implicit fallback.
+++const REGISTERED: &str = "@NEXT_GENERATION@";
+++
++ impl Broker {
++     fn new(args: MachineBrokerArgs) -> Self {
++         let mut generation_commands = HashMap::new();
+++        generation_commands.insert(REGISTERED.to_owned(), PathBuf::from("@NEXT_WORKER@"));
++         if !args.desired_generation.is_empty() {
++             generation_commands
++                 .insert(args.desired_generation.clone(), args.worker_command.clone());
++@@ -1274,7 +1279,7 @@
++         }
++         if let Some(executable) = executable.as_ref() {
++             let mut commands = self.generation_commands.lock();
++-            if generation != desired || !commands.contains_key(&generation) {
+++            if generation != REGISTERED && (generation != desired || !commands.contains_key(&generation)) {
++                 commands.insert(generation.clone(), PathBuf::from(executable));
++             }
++         }
++--- a/components/machine/src/machine_broker/provider_roll.rs
+++++ b/components/machine/src/machine_broker/provider_roll.rs
++@@ -65,7 +65,10 @@
++             .lock()
++             .get(session)
++             .is_some_and(|pin| pin == generation);
++-        let stale = !desired.is_empty() && generation != desired && !pinned;
+++        let stale = !desired.is_empty()
+++            && generation != desired
+++            && generation != super::REGISTERED
+++            && !pinned;
++         if stale {
++             self.previous_generation
++                 .lock()
+diff --git a/nix/next-machine-copy/retire.rs b/nix/next-machine-copy/retire.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..372bc942dcd602f30743ccd58f5cb9cf3c7e2ea8
+--- /dev/null
++++ b/nix/next-machine-copy/retire.rs
+@@ -0,0 +1,112 @@
++
++// Included only in the separate Machine package. RootIdentity includes birth
++// time, so recreating a checkout at the same location does not confer ownership.
++pub async fn checkout_proof(root: &Path, id: &str, source: &Path) -> Result<String> {
++    let tree = capture_cleanup_workspace(root,id,&root.join(id))?;
++    let target = tree.observe_source(Some(source.into()))?;
++    tree.verify_source(&target).await?;
++    let registration = &target.registration;
++    Ok(serde_json::to_string(&(tree.root_identity()?, &registration.git_dir, &registration.branch_ref))?)
++}
++
++async fn local_work(path: &Path, source: &Path, branch: &str) -> Result<Option<String>> {
++    let head = revision(path,branch).await?;
++    let stable = git_output(source,["rev-parse","--verify","HEAD^{commit}"]).await?;
++    ensure!(git_output(source,["symbolic-ref","HEAD"]).await? != branch, "source uses session branch");
++    let changes = git_command(path,["-c","core.fsmonitor=false","status","--porcelain=v1","--no-renames","-z","--untracked-files=all","--ignored=traditional","--ignore-submodules=none"]).await?;
++    ensure!(changes.status.success(),"cannot inspect work");
++    let mut files = Vec::new();
++    let mut count=0;
++    for row in changes.stdout.split(|b|*b==0).filter(|r|!r.is_empty()) {
++        ensure!(row.len()>3,"unknown status");
++        count+=1;
++        if files.len()<5 {
++            files.push(String::from_utf8_lossy(&row[3..]).chars().map(|c| if c.is_control() {'?'} else {c}).take(100).collect::<String>());
++        }
++    }
++    let range=format!("{stable}..{head}");
++    let commits=git_output(path,["rev-list","--count",&range]).await?.parse::<usize>()?;
++    let mut reasons=Vec::new();
++    if count>0 {reasons.push(format!("{count} changed, untracked or ignored paths: {}",files.join(", ")));}
++    if commits>0 {
++        let tips=git_output(path,["rev-list","--max-count=5",&range]).await?;
++        reasons.push(format!("{commits} commits outside the project HEAD: {}",tips.lines().map(|s|s.chars().take(12).collect::<String>()).collect::<Vec<_>>().join(", ")));
++    }
++    Ok((!reasons.is_empty()).then(||reasons.join(". ")))
++}
++
++// These are local to the linked worktree. Unlike a shared branch or stash,
++// Git can remove them along with a clean tree.
++async fn private_work(path: &Path, git_dir: &Path) -> Result<Option<String>> {
++    if git_dir.join("config.worktree").symlink_metadata().map(|_| true).or_else(missing)? {
++        return Ok(Some("This checkout has its own config.worktree.".into()));
++    }
++    let reference = git_output(path,["for-each-ref","--count=1","--format=%(refname)","refs/worktree/"]).await?;
++    if !reference.is_empty() {
++        return Ok(Some(format!("Private Git reference: {}", reference.chars().take(160).collect::<String>())));
++    }
++    let index = git_command(path,["ls-files","--stage","-z"]).await?;
++    ensure!(index.status.success(),"cannot inspect submodules");
++    for entry in index.stdout.split(|b| *b==0).filter(|e|e.starts_with(b"160000 ")) {
++        use std::os::unix::ffi::OsStrExt;
++        let name = entry.splitn(2,|b|*b==b'\t').nth(1).context("invalid gitlink")?;
++        if path.join(OsStr::from_bytes(name)).join(".git").symlink_metadata().map(|_|true).or_else(missing)? {
++            let label = String::from_utf8_lossy(name).chars().map(|c| if c.is_control() {'?'} else {c}).take(120).collect::<String>();
++            return Ok(Some(format!("Initialized submodule: {label}. Git keeps this checkout.")));
++        }
++    }
++    Ok(None)
++}
++
++fn missing(error: std::io::Error) -> std::io::Result<bool> {
++    if error.kind()==std::io::ErrorKind::NotFound {Ok(false)} else {Err(error)}
++}
++
++// Extra veto for visible, unrelated Linux processes. No authority to stop
++// them. This snapshot supplements, and cannot replace, the worker gates.
++fn visible_use(path: &Path) -> Result<bool> {
++    let here = |link: PathBuf| std::fs::read_link(link).is_ok_and(|p| p.starts_with(path));
++    for entry in std::fs::read_dir("/proc")?.flatten() {
++        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {continue};
++        if pid == std::process::id() {continue}
++        if here(entry.path().join("cwd")) {return Ok(true)}
++        if let Ok(files) = std::fs::read_dir(entry.path().join("fd"))
++            && files.flatten().any(|f|here(f.path())) {return Ok(true)}
++    }
++    Ok(false)
++}
++
++pub async fn retire_checkout(root:&Path,id:&str,source:&Path,proof:&str)->Result<(String,bool)>{
++    ensure!(id.starts_with("n-") && id.len()>2,"not a new session");
++    validate_session_id(id)?;
++    ensure!(root.canonicalize()?==root && source.canonicalize()?==source,"linked path");
++    let path=root.join(id);
++    ensure!(!path.starts_with(source) && !source.starts_with(&path),"source overlaps");
++    let _lock=acquire_session_lock(root,id).await?;
++    let present=|| -> Result<bool> {match path.symlink_metadata(){
++        Ok(meta)=>{ensure!(meta.is_dir(),"not a directory");Ok(true)}
++        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),
++        Err(e)=>Err(e.into()),
++    }};
++    if !present()? {return Ok(("absent".into(),false))}
++    let tree=capture_cleanup_workspace(root,id,&path)?;
++    let target=tree.observe_source(Some(source.into()))?;
++    ensure!(checkout_proof(root,id,source).await?==proof,"different checkout");
++    let branch=&target.registration.branch_ref;
++    let head=revision(&path,branch).await?;
++    if let Some(reason)=local_work(&path,source,branch).await? {return Ok((reason,true))}
++    if dirty(&path).await? {return Ok(("Files changed during inspection.".into(),false))}
++    let common=common_dir(source).await?;
++    ensure!(revision(&path,branch).await?==head && checkout_proof(root,id,source).await?==proof,"checkout changed");
++    if let Some(reason)=private_work(&path,&target.registration.git_dir).await? {return Ok((reason,true))}
++    let check=path.clone();
++    if tokio::task::spawn_blocking(move || visible_use(&check)).await?? {
++        return Ok(("Another process is using this checkout. Waiting to check again.".into(),false));
++    }
++    tree.verify_source(&target).await?;
++    if dirty(&path).await? {return Ok(("Files changed during inspection.".into(),false))}
++    tree.verify()?;
++    git_output(&common,[OsStr::new("worktree"),OsStr::new("remove"),OsStr::new("--"),path.as_os_str()]).await?;
++    ensure!(!present()?,"checkout remains");
++    Ok(("absent".into(),false))
++}
+diff --git a/nix/next-machine-copy/terminal.rs b/nix/next-machine-copy/terminal.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9dded48aa6d3a2a8e7ecde0add66ff24c247ba26
+--- /dev/null
++++ b/nix/next-machine-copy/terminal.rs
+@@ -0,0 +1,29 @@
++
++impl DurableStateView {
++    pub(crate) async fn retire_checkout(&self, id: &str, root: &Path, source:&Path, proof:&str) -> Result<(String,bool)> {
++        let broker = self.0.lock().as_ref().and_then(std::sync::Weak::upgrade).context("broker unavailable")?;
++        let gate=broker.session_lifecycle_gate(id);
++        let _guard=gate.lock().await;
++        if broker.require_cleanup_writer(id,true).is_err() {
++            return Ok(("Machine has no admitted deletion writer or durable session end.".into(),false));
++        }
++        let path=root.join(id);
++        let busy=broker.sessions.lock().iter().any(|(key,session)| {
++            key==id || Path::new(&session.cwd).starts_with(&path)
++                || Path::new(&session.cwd).canonicalize().is_ok_and(|cwd|cwd.starts_with(&path))
++        });
++        if busy || broker.launching.lock().contains(id) || broker.workers.lock().contains_key(id) {
++            return Ok(("A session or worker still uses this checkout.".into(),false))
++        }
++        // Check only. Do not stop a process to make the directory removable.
++        if broker.args.spawn_mode!=SpawnMode::SystemdUser {return Ok(("Worker exit is unconfirmed.".into(),false))}
++        let unit=worker_unit_name(&broker.args.socket,id);
++        let out=Command::new("systemctl").args(["--user","show",&unit,"--property=LoadState"]).output().await?;
++        let fields=String::from_utf8_lossy(&out.stdout);
++        if !transient_unit_collected(&systemd_show_value(&fields,"LoadState").unwrap_or_default()) {
++            return Ok(("Worker exit is unconfirmed.".into(),false))
++        }
++        broker.require_cleanup_writer(id,true)?;
++        crate::session_workspace::reclaim::retire_checkout(root,id,source,proof).await
++    }
++}
+diff --git a/nix/next-machine-copy/vm.nix b/nix/next-machine-copy/vm.nix
+new file mode 100644
+index 0000000000000000000000000000000000000000..ffefc025ac3f3d123fa8122bb4f5b8160426bf2a
+--- /dev/null
++++ b/nix/next-machine-copy/vm.nix
+@@ -0,0 +1,38 @@
++# The control is a prebuilt unmodified Machine, supplied by store path.
++{ reference, project ? builtins.getFlake ("git+file://" + toString ../..) }:
++let
++  pkgs = project.inputs.nixpkgs.legacyPackages.x86_64-linux;
++  control = builtins.storePath reference;
++  candidate = import ./default.nix { inherit project; };
++  python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
++in
++pkgs.testers.runNixOSTest {
++  name = "resident-coexistence";
++  nodes.guest = { ... }: {
++    virtualisation.memorySize = 3072;
++    virtualisation.cores = 2;
++    users.users.fixture = {
++      isNormalUser = true;
++      uid = 1000;
++      linger = true;
++    };
++    environment.etc."resident-test".source = ./guest.py;
++    environment.systemPackages = [ pkgs.iproute2 ];
++  };
++  testScript = ''
++    guest.start()
++    guest.wait_for_unit("user@1000.service")
++    guest.succeed("mkdir -p /run/{matrix,cowboy} /run/user/1000/{matrix,cowboy}")
++    guest.succeed("touch /run/resident-test-vm")
++    status, output = guest.execute(
++        "runuser -u fixture -- env XDG_RUNTIME_DIR=/run/user/1000 "
++        "${python}/bin/python3 -u /etc/resident-test "
++        "${control}/bin/matrix-machine ${candidate}/bin/next-machine-copy",
++        timeout=180,
++    )
++    print(output)
++    if status != 0:
++        print(guest.succeed("journalctl -b _UID=1000 --no-pager -n 100"))
++        raise Exception("guest comparison failed")
++  '';
++}
+diff --git a/nix/next-machine-copy/worker.nix b/nix/next-machine-copy/worker.nix
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e8583737e6a003fe36f8af665d1a1917f353e85
+--- /dev/null
++++ b/nix/next-machine-copy/worker.nix
+@@ -0,0 +1,29 @@
++# Select only for new sessions on the isolated Machine.
++{ project ? builtins.getFlake ("git+file://" + toString ../..) }:
++let
++  pkgs = project.inputs.nixpkgs.legacyPackages.x86_64-linux;
++  base = project.packages.x86_64-linux.cowboy;
++  build = base.overrideAttrs (old: {
++    pname = "next-acp-worker";
++    patches = (old.patches or []) ++ [ ./worker.patch ];
++    patchFlags = [ "-p1" "--fuzz=0" ];
++    postPatch = (old.postPatch or "") + ''
++      cp ${./quota.rs} src/acp_quota.rs
++    '';
++    cargoExtraArgs = "--locked -p cowboy --bin matrix-acp-worker";
++    postInstall = "";
++    postFixup = ''
++      test -x "$out/bin/matrix-acp-worker"
++      ln -s matrix-acp-worker "$out/bin/cowboy-acp-worker"
++    '';
++    meta.mainProgram = "matrix-acp-worker";
++  });
++  generation = builtins.hashString "sha256"
++    (base.workerGeneration + ":" + builtins.hashFile "sha256" ./worker.patch
++     + ":" + builtins.hashFile "sha256" ./quota.rs);
++in pkgs.runCommand "next-worker" {
++  passthru.workerGeneration = "worker-" + builtins.substring 0 20 generation;
++  meta.mainProgram = "matrix-acp-worker";
++} ''
++  install -Dm755 ${build}/bin/matrix-acp-worker "$out/bin/matrix-acp-worker"
++''
+diff --git a/nix/next-machine-copy/worker.patch b/nix/next-machine-copy/worker.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..0784949a360f8d0e7fa486c69583b1174f85dfe9
+--- /dev/null
++++ b/nix/next-machine-copy/worker.patch
+@@ -0,0 +1,215 @@
++--- a/src/acp.rs
+++++ b/src/acp.rs
++@@ -3018,6 +3018,8 @@
++ /// outside [`ClientState`] prevents a later Prompt command from erasing the
++ /// progress that makes replaying the current prompt unsafe.
++ struct ActivePrompt {
+++    // A targeted Stop belongs only to this prompt, including its retries.
+++    stop: watch::Sender<u64>,
++     /// Assistant text captured for an internal prompt that requested a direct
++     /// completion result. Ordinary UI prompts leave it off.
++     capture: Mutex<Option<String>>,
++@@ -3035,8 +3037,17 @@
++ }
++ 
++ impl ActivePrompt {
+++    fn claim_interrupt(&self) -> bool {
+++        self.stop.send_if_modified(|value| {
+++            if *value != 0 { return false; }
+++            *value = 1;
+++            true
+++        })
+++    }
+++
++     fn new(capture_completion: bool, turn_id: Option<String>, compacting: bool) -> Self {
++         Self {
+++            stop: watch::channel(0).0,
++             capture: Mutex::new(capture_completion.then(String::new)),
++             visible_update: AtomicBool::new(false),
++             pending_empty_stream_update: Mutex::new(None),
++@@ -3829,9 +3840,6 @@
++     let mut cancelled = *cancellation.borrow_and_update() != cancellation_generation;
++     let mut recycled = false;
++     let mut backoff: Option<String> = None;
++-    if cancelled {
++-        let _ = cx.send_notification(CancelNotification::new(acp_id.clone()));
++-    }
++     loop {
++         let wait = match cancel_deadline {
++             Some(deadline) => deadline.saturating_duration_since(Instant::now()),
++@@ -3846,8 +3854,8 @@
++                 if changed.is_ok()
++                     && *cancellation.borrow_and_update() != cancellation_generation
++                 {
+++                    // The sender owns delivery. A wake only fences retries.
++                     cancelled = true;
++-                    let _ = cx.send_notification(CancelNotification::new(acp_id.clone()));
++                 }
++             }
++             () = tokio::time::sleep(wait) => {
++@@ -3884,7 +3892,9 @@
++                     };
++                     if stop.is_some() {
++                         cancelled = true;
++-                        let _ = cx.send_notification(CancelNotification::new(acp_id.clone()));
+++                        if state.current_prompt().is_some_and(|p| p.claim_interrupt()) {
+++                            let _ = cx.send_notification(CancelNotification::new(acp_id.clone()));
+++                        }
++                         cancel_deadline = Some(Instant::now() + WATCHDOG_CANCEL_GRACE);
++                     }
++                 }
++@@ -4718,6 +4728,8 @@
++                     state.set_status(Status::Busy, None);
++                     let prompt_compacting = echo_prompt_blocks(&state, &sid, &raw_blocks, cmid.as_deref());
++                     let prompt = Arc::new(ActivePrompt::new(capture_completion, prompt_turn_id.clone(), prompt_compacting));
+++                    let mut cancellation = prompt.stop.subscribe();
+++                    let cancellation_generation = 0;
++                     *state.active_prompt.lock() = Some(Arc::clone(&prompt));
++                     let mut retries = 0;
++                     let mut cancelled_during_retry = false;
++@@ -4770,6 +4782,10 @@
++                             Some(gate) => gate,
++                             None => state.steering_gate.lock().await,
++                         };
+++                        if *cancellation.borrow_and_update() != cancellation_generation {
+++                            cancelled_during_retry = true;
+++                            break Err(Error::internal_error().data("cancelled before retry"));
+++                        }
++                         let (attempt_nonce, active_turn_nonce) = crate::acp_wrap_up::begin_attempt_for_diagnostics(&prompt.wrap_up, wrap_up_elig.0, wrap_up_elig.1);
++                         sink.set_active_turn_nonce(&sid, active_turn_nonce);
++                         let prompt_request = crate::acp_wrap_up::attach_prompt_meta(PromptRequest::new(acp.clone(), blocks.clone()), managed_meta.as_ref().ok().and_then(Option::as_ref), attempt_nonce.as_deref());
++@@ -4892,6 +4908,7 @@
++                     let outcome = if same_prompt
++                         && state.sink.delivery_target_is_current(&session_id, &target)
++                         && !state.sink.session_is_managed_read_only(&session_id)
+++                        && expected_prompt.as_ref().is_some_and(|p| p.claim_interrupt())
++                     {
++                         if let Some(runtime) = v2_session {
++                             runtime.mark_cancel_requested();
++@@ -4914,9 +4931,6 @@
++                                 _ => "unknown",
++                             }
++                         } else {
++-                            state
++-                                .prompt_cancellation
++-                                .send_modify(|generation| *generation = generation.wrapping_add(1));
++                             if connection
++                                 .send_notification(CancelNotification::new(acp_id.clone()))
++                                 .is_ok()
++--- a/src/acp_background_tasks.rs
+++++ b/src/acp_background_tasks.rs
++@@ -540,7 +540,9 @@
++     state
++         .prompt_cancellation
++         .send_modify(|generation| *generation = generation.wrapping_add(1));
++-    let _ = cx.send_notification(CancelNotification::new(id.clone()));
+++    if state.current_prompt().is_none_or(|p| p.claim_interrupt()) {
+++        let _ = cx.send_notification(CancelNotification::new(id.clone()));
+++    }
++     // Stop means the whole session, including stoppable SDK child work.
++     for child in state.subagents.lock().cancellable() {
++         let _ = cx.send_notification(CancelNotification::new(SessionId::new(child.as_str())));
++--- a/src/acp_v2.rs
+++++ b/src/acp_v2.rs
++@@ -1135,14 +1135,14 @@
++         cx: &ConnectionTo<Agent>,
++         id: &v1::SessionId,
++     ) -> Result<(), Error> {
++-        let (run_id, cancelled) = {
+++        let (run_id, mut cancellation) = {
++             let pending = self.pending.lock();
++             let Some(context) = pending.as_ref() else {
++                 state.set_status(crate::agent_model::Status::Running, None);
++                 return Ok(());
++             };
++             *state.active_prompt.lock() = Some(Arc::clone(&context.prompt));
++-            (context.run_id.clone(), context.cancelled)
+++            (context.run_id.clone(), context.prompt.stop.subscribe())
++         };
++         *state.last_progress.lock() = std::time::Instant::now();
++         state.set_status(crate::agent_model::Status::Busy, None);
++@@ -1150,12 +1150,8 @@
++         let state = Arc::clone(state);
++         let connection = cx.clone();
++         let id = id.clone();
++-        let mut cancellation = state.prompt_cancellation.subscribe();
++-        let generation = *cancellation.borrow_and_update();
+++        let generation = 0;
++         cx.spawn(async move {
++-            if cancelled {
++-                background_tasks::cancel_session(&state, &connection, &id, Some(&runtime)).await;
++-            }
++             let result = super::await_prompt_with_idle_watchdog(
++                 runtime.wait_for_idle(&run_id),
++                 &connection,
++--- a/src/acp_btw.rs
+++++ b/src/acp_btw.rs
++@@ -1,4 +1,6 @@
++ //! ACP side questions have no prompt, turn, transcript or queue lifetime.
+++#[path = "acp_quota.rs"]
+++pub(super) mod quota;
++ use super::{
++     Agent, AgentCommand, Arc, ClientState, Error, ErrorCode, HashMap, JsonRpcNotification,
++     JsonRpcRequest, JsonRpcResponse, Meta, SessionId, SessionProtocol, WireConnection,
++@@ -141,6 +143,7 @@
++         native: Some(native.clone()),
++         ..Live::default()
++     };
+++    if backend.is_some() { quota::report(state, None, "ready"); }
++     backend.map(Backend::caps)
++ }
++ 
++@@ -489,6 +492,11 @@
++                 Ok(())
++             })
++         }
+++        AgentCommand::BtwDiscard { command_id, conversation_id }
+++            if conversation_id == "account-windows-v1" && command_id.starts_with("windows:") =>
+++        {
+++            quota::refresh(state, cx, command_id)
+++        }
++         AgentCommand::BtwDiscard {
++             conversation_id, ..
++         } => {
++--- a/src/acp_v1_connection.rs
+++++ b/src/acp_v1_connection.rs
++@@ -26,10 +26,18 @@
++     let elicit_state = state.clone();
++     let complete_state = state.clone();
++     let main_state = state.clone();
+++    let quota_state = Arc::clone(state);
++     let btw_state = Arc::clone(state);
++     Client
++         .v1()
++         .name("cowboy")
+++        .on_receive_notification(
+++            async move |update: super::btw::quota::Update, _: ConnectionTo<Agent>| {
+++                super::btw::quota::report(&quota_state, Some(&update.pools), "passive");
+++                Ok(())
+++            },
+++            agent_client_protocol::on_receive_notification!(),
+++        )
++         .on_receive_notification(
++             async move |update: super::btw::Update, _: ConnectionTo<Agent>| {
++                 super::btw::update(&btw_state, update);
++--- a/src/acp_v2.rs
+++++ b/src/acp_v2.rs
++@@ -98,10 +98,18 @@
++     let permission_state = Arc::clone(state);
++     let elicitation_state = Arc::clone(state);
++     let completion_state = Arc::clone(state);
+++    let quota_state = Arc::clone(state);
++     let btw_state = Arc::clone(state);
++     Client
++         .v2()
++         .name("cowboy")
+++        .on_receive_notification(
+++            async move |update: super::btw::quota::Update, _: v2::ConnectionTo<Agent>| {
+++                super::btw::quota::report(&quota_state, Some(&update.pools), "passive");
+++                Ok(())
+++            },
+++            agent_client_protocol::on_receive_notification!(),
+++        )
++         .on_receive_notification(
++             async move |update: super::btw::Update, _: v2::ConnectionTo<Agent>| {
++                 super::btw::update(&btw_state, update);
+diff --git a/nix/next-machine-copy/writer.rs b/nix/next-machine-copy/writer.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ef5fa82f1f04a671a5a24dba065c21684007b4ce
+--- /dev/null
++++ b/nix/next-machine-copy/writer.rs
+@@ -0,0 +1,20 @@
++
++// Only the separately packaged copy can enter this branch. The component
++// selection for the other Machine is never authority over this dataset.
++fn checkout_admitted(namespace: &Path, machine: &str) -> Result<bool> {
++    let Some(revision) = option_env!("NEXT_CHECKOUT_WRITER_REVISION") else { return Ok(false) };
++    let profile=Path::new("/etc/matrix-next/checkout-machine");
++    let receipt=Path::new("/etc/matrix-next/checkout-reader-floor.json");
++    let selected=selected_release(profile)?;
++    let exe=selected.join("bin/.next-machine-copy-wrapped");
++    let meta=exe.symlink_metadata()?;
++    trusted_metadata(&meta,0)?;
++    ensure!(meta.is_file() && exe.canonicalize()? == exe && std::env::current_exe()? == exe,
++        "checkout writer executable not selected");
++    trusted_parents(receipt)?;
++    let floor: Floor=serde_json::from_slice(&read_regular(receipt,0)?)?;
++    floor.validate(namespace,machine)?;
++    ensure!(floor.revision==revision && floor.release==selected && selected_release(profile)?==selected,
++        "checkout reader floor is not for this package");
++    Ok(true)
++}
