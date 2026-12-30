@@ -1445,7 +1445,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 rt.ending.remove(s.session);
             }
         }
-        self.service.wake_dispatch();
+        if s.event.is_some_and(super::dispatch::chunk) {
+            self.service.chunks.notify_one();
+        } else {
+            self.service.wake_dispatch();
+        }
         Ok(())
     }
     fn page(&self, session: &str, cursor: &str) -> Result<a::Page, Error> {

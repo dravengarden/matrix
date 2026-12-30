@@ -784,11 +784,28 @@ impl Joined {
     }
 }
 
+// Only assistant text can share a dispatcher wake. Each frame is still
+// committed and acknowledged by the link before it reads the next one.
+pub(crate) fn chunk(event: &machine_wire::RuntimeEvent) -> bool {
+    matches!(event, machine_wire::RuntimeEvent::Update {update, ..}
+        if update["sessionUpdate"] == "agent_message_chunk")
+}
+
 impl Joined {
     /// Wake the single account dispatcher after inventory or an admission change.
     /// A wake never supplies a payload or grants permission to write.
     pub fn wake_dispatch(&self) {
         self.dispatch.notify_one();
+    }
+
+    async fn next_wake(&self) {
+        tokio::select! {
+            _ = self.dispatch.notified() => {},
+            _ = async {
+                self.chunks.notified().await;
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            } => {},
+        }
     }
 
     async fn dispatch_one<L: machine_link::Ledger>(
@@ -883,11 +900,34 @@ impl Joined {
             }
             tokio::select! {
                 _ = stop.changed() => {},
-                _ = self.dispatch.notified() => {},
+                _ = self.next_wake() => {},
                 // Time-based admission and due inputs can change without I/O.
                 _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {},
             }
         }
         Ok(())
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn words_share_sweeps_but_a_command_wakes_immediately() -> Result<()> {
+    use futures_util::FutureExt;
+    use tokio::time::{Duration, advance};
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    let service = Joined::new(db, Arc::default(), "fixture".into());
+    let mut sweeps = 0;
+    let mut wake = Box::pin(service.next_wake());
+    for _ in 0..100 {
+        service.chunks.notify_one();
+        if wake.as_mut().now_or_never().is_some() {
+            sweeps += 1;
+            wake = Box::pin(service.next_wake());
+        }
+        advance(Duration::from_millis(1)).await;
+    }
+    assert_eq!(sweeps, 2);
+    service.wake_dispatch();
+    assert!(wake.now_or_never().is_some());
+    Ok(())
 }

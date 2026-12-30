@@ -88,7 +88,7 @@ tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY
         let mut remaining = position.received - position.through;
         while remaining > 0 {
             let count = remaining.min(64);
-            self.follow_limit(session, worker, now, usize::try_from(count)?)
+            self.follow_limit(session, worker, now, usize::try_from(count)?, 0)
                 .await?;
             remaining -= count;
             if remaining > 0 {
@@ -103,6 +103,7 @@ tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY
         worker: &str,
         now: u64,
         limit: usize,
+        text_through: u64,
     ) -> Result<()> {
         let stream = Stream::new(session, worker)?;
         let mut notice = None;
@@ -124,6 +125,16 @@ tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY
                 })?;
                 continue;
             };
+            if matches!(body, Body::Text(..)) && event.sequence() < text_through {
+                let extra = self.db.write_with(|tx| {
+                    reads::advance(tx, session, worker, &event, now)?;
+                    more_text(tx, session, worker, now, &event, text_through)
+                })?;
+                for _ in 0..extra {
+                    self.changed(session);
+                }
+                continue;
+            }
             // Only a local terminal already sealed by the person can represent
             // an Exit here. A Machine crash status never seals a stream.
             let body = if matches!(body, Body::Crash)
@@ -260,6 +271,44 @@ tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY
         }
         Ok(())
     }
+}
+
+// Only the dispatcher draining an already received prefix may group text.
+// No effect or actor input can enter the journal between these advances.
+// Stop before any other kind of event and return to the usual inbox check.
+fn more_text(
+    tx: &rusqlite::Transaction<'_>,
+    session: &str,
+    worker: &str,
+    now: u64,
+    first: &Event,
+    target: u64,
+) -> Result<u64> {
+    // Every write arms a future timer. As in Journal::next, only work due
+    // at this sweep's fixed time can run before the next frame.
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM deliveries WHERE recipient=? AND consumed IS NULL
+         AND (due_at_ms<=? OR parked=1))",
+        (key(session), now),
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(0);
+    }
+    let stream = Stream::new(session, worker)?;
+    let mut bytes = first.raw().len();
+    let mut extra = 0;
+    while extra < 15 && first.sequence() + extra < target && bytes < 65536 {
+        let Ok(Some(event)) = stream.next(tx) else {
+            break;
+        };
+        if event.is_opaque() || !matches!(Body::decode(event.raw()), Ok(Body::Text(..))) {
+            break;
+        }
+        reads::advance(tx, session, worker, &event, now)?;
+        bytes += event.raw().len();
+        extra += 1;
+    }
+    Ok(extra)
 }
 
 // A dismissed frame consumes a worker position but no session number.

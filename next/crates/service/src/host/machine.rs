@@ -463,7 +463,11 @@ impl Machines {
                                             let _=login.reconnect(&|c|peer.link.login(id,c).is_ok());
                                         }
                                     }
-                                    for route in &peer.routes {route.wake();}
+                                    // The owning journal already scheduled the text. Do not
+                                    // run recovery on every account for every word.
+                                    if !matches!(&frame,machine_wire::Frame::WorkerEvent{event,..} if crate::join::chunk(event)) {
+                                        for route in &peer.routes {route.wake();}
+                                    }
                                 }
                                 Ok::<_,Error>(())
                             }).await?.map_err(|_|anyhow::anyhow!("link closed"))?;
