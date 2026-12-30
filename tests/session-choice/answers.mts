@@ -45,6 +45,7 @@ const steps: readonly Step[] = [
   { ...form("single choice"), name: "stop", option: "" },
 ].map((row, at) => ({ ...row, request: { ...row.request, request_id: "ask-" + String(at) } }));
 
+export const freeText = steps.filter(step => step.name === "free text");
 export const asking = "n-asks";
 export class Questions {
   #at = 0;

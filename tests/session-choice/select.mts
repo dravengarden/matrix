@@ -15,7 +15,7 @@ import { text as readText } from "node:stream/consumers";
 import { setTimeout as pause } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 import { chromium, webkit, type BrowserContext, type Locator, type Page } from "playwright";
-import { answerAll, asking, Questions, readWhole, starts } from "./answers.mts";
+import { answerAll, asking, freeText, Questions, readWhole, starts } from "./answers.mts";
 import { gaps, gap as deliveryGap } from "./gap.mts";
 import { Arrangement } from "./folders.mts";
 
@@ -2116,6 +2116,16 @@ async function originalText(page: Page, phone: boolean): Promise<string> {
   const editor = phone ? page.locator("[data-mobile-primary-composer] :is(textarea[data-mobile-native-textarea], [contenteditable=true])").filter({visible:true}).first() : editorOf(page, false);
   return editor.evaluate(el => el instanceof HTMLTextAreaElement ? el.value :
     Reflect.get(el, "cmTile").root.view.state.doc.toString());
+}
+async function restoreWhileOpen(page: Page): Promise<void> {
+  ledgerMark="b".repeat(24);
+  for (const line of lines) line.destroy();
+  await page.evaluate(()=> {
+    const key=Object.keys(localStorage).find(k=>k.startsWith("matrix.joined.") && k.endsWith(".ledger"));
+    if (!key) throw new Error("missing ledger");
+    localStorage.setItem(key,"b".repeat(24));
+    dispatchEvent(new StorageEvent("storage",{key,storageArea:localStorage,newValue:"b".repeat(24)}));
+  });
 }
 async function addFile(page: Page): Promise<void> {
   const [picker] = await Promise.all([page.waitForEvent("filechooser"),
@@ -4640,6 +4650,129 @@ const cases: Readonly<
     await page.reload({ waitUntil: "commit" });
     await pause(4000);
     assert.equal(prompts().length, 1);
+  },
+  async lateFrozen(context, url, phone) {
+    const page = await opened(context, url, phone, ["holdMarks"]);
+    const other = await context.newPage();
+    await other.goto(url + "?session=n-second");
+    await other.waitForFunction(() => Reflect.get(globalThis,"matrixNewAccess")==="ready");
+    await other.evaluate(() => new Promise<void>(resolve => {
+      void navigator.locks.request("frozen", () => new Promise<void>(() => resolve()));
+    }));
+    await page.bringToFront();
+    const hex=createHash("sha256").update("matrix.gui.off:fixture").digest("hex");
+    await page.evaluate(async owner=>{
+      const db=await new Promise<IDBDatabase>((resolve,reject)=>{
+        const open=indexedDB.open("matrix-delivery");
+        open.onsuccess=()=>resolve(open.result);
+        open.onerror=()=>reject(open.error);
+      });
+      const session="n-second",mark="a".repeat(24);
+      await new Promise<void>((resolve,reject)=>{
+        const tx=db.transaction("waiting","readwrite");
+        tx.oncomplete=()=>resolve();
+        tx.onabort=()=>reject(tx.error);
+        tx.objectStore("waiting").add({id:"frozen",method:"POST",path:"/v1/commands",
+          headers:[["content-type","application/json"]],owner,mark,
+          lane:JSON.stringify([owner,mark,session]),
+          body:JSON.stringify({session,operation:"earlier",tag:"prompt",text:"first"})});
+      });
+      db.close();
+    },JSON.stringify(["local-"+hex,"dataset-"+hex]));
+    commands=[];
+    await page.goto(url+"?session=n-second");
+    await page.getByText(history("n-second")).filter({visible:true}).first().waitFor();
+    await type(page,phone,"second");
+    await sendNext(page,phone);
+    await until("both through the frozen lock",()=>prompts().length>=2,42000);
+    await other.close();
+    await pause(800);
+    assert.deepEqual(prompts().map(q=>q["text"]),["first","second"]);
+    assert.equal(prompts()[0]?.["operation"],"earlier");
+  },
+  async lateSignedOut(context, url, phone) {
+    const page = await opened(context,url,phone,["holdMarks"]);
+    await page.goto(url+"?session=n-second");
+    await page.getByText(history("n-second")).filter({visible:true}).first().waitFor();
+    await page.waitForFunction(()=>Reflect.get(globalThis,"matrixNewAccess")==="ready");
+    commands=[];
+    await type(page,phone,"just sent");
+    let press=page.getByRole("button",{name:phone?/^send$/i:/Choose delivery mode/}).first();
+    if (!phone) {
+      await press.click();
+      press=page.locator("[role=menuitem][data-delivery-command=next]");
+      await press.waitFor();
+    }
+    let loads=0;
+    page.on("domcontentloaded",()=>loads++);
+    await press.evaluate(el=>{
+      const stored=Reflect.get(globalThis,"matrixStored") as () => boolean;
+      const until=performance.now()+1800;
+      Object.assign(globalThis,{matrixStored:()=>stored() && performance.now()>=until});
+      (el as HTMLElement).click();
+      setTimeout(()=>{
+        localStorage.removeItem("cowboy:auth-status-cache");
+        dispatchEvent(new StorageEvent("storage",{key:"cowboy:auth-status-cache",newValue:null,storageArea:localStorage}));
+      },5);
+    });
+    await pause(850);
+    assert.equal(loads,0);
+    assert.equal(await page.getByText(history("n-second")).filter({visible:true}).count(),0);
+    await until("restart",()=>loads>0);
+    await until("sent after identity check",()=>prompts().length>0);
+    await editorOf(page,phone).waitFor();
+    await pause(800);
+    assert.equal(prompts().length,1);
+    assert(!String(await read(page,phone)).includes("just sent"));
+  },
+  async lateLedgerFile(context,url,phone) {
+    const page=await opened(context,url,phone,["holdMarks","uploads"]);
+    await page.goto(url+"?session=n-second");
+    await page.getByText(history("n-second")).filter({visible:true}).first().waitFor();
+    await type(page,phone,"file draft");
+    await addFile(page);
+    const file=page.getByRole("button",{name:"remove sample.txt"}).first();
+    await file.waitFor();
+    let loads=0;
+    page.on("domcontentloaded",()=>loads++);
+    await page.evaluate(()=>{
+      const stored=Reflect.get(globalThis,"matrixStored") as ()=>boolean;
+      Object.assign(globalThis,{matrixStored:()=>stored() && Reflect.get(globalThis,"fileFinished")===true});
+    });
+    await restoreWhileOpen(page);
+    await pause(5600);
+    assert.equal(loads,0);
+    await page.evaluate(()=>{Object.assign(globalThis,{fileFinished:true});});
+    await until("reload after storage",()=>loads===1);
+    await file.waitFor({timeout:12000});
+    await until("restored file draft", async () => (await originalText(page,phone)).includes("file draft"));
+    assert.deepEqual(prompts(),[]);
+  },
+  async lateApproval(context,url,phone) {
+    const page=await opened(context,url,phone,["holdMarks"]);
+    asks=new Questions(phone ? freeText : starts.slice(2,3));
+    sessions.set(asking,[]);
+    await page.goto(url+"?session="+asking);
+    if (!phone) {
+      const course=page.getByRole("button",{name:/Change course/i}).first();
+      await course.waitFor();
+      // Let the card's initial accidental-click guard expire.
+      await course.evaluate(() => new Promise<number>(resolve => requestAnimationFrame(resolve)));
+      await pause(900);
+      await course.click();
+    }
+    const editor=page.locator("[data-approval-session] textarea").filter({visible:true}).first();
+    await editor.fill("a correction before the reload",{timeout:8000});
+    await restoreWhileOpen(page);
+    const copy=page.getByRole("textbox",{name:"Recovered approval text"});
+    await copy.waitFor({timeout:12000});
+    assert.equal(await copy.inputValue(),"a correction before the reload");
+    assert.equal(asks.taken.length,0);
+    await page.getByRole("button",{name:"Dismiss recovered text"}).click();
+    await page.reload();
+    await page.locator("[data-approval-session]").filter({visible:true}).first().waitFor();
+    assert.equal(await copy.count(),0);
+    assert.equal(asks.taken.length,0);
   },
   async rvReadyTabOut(context, url, phone) {
     // Two ready tabs. One signs out while the other has just typed.

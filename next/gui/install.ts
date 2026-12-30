@@ -1,3 +1,4 @@
+import { keepApproval, offerApproval } from "./approvalRecovery.ts";
 import {guardPending} from "../install/prompt-guard.ts";
 import {submitKey} from "./reviewSubmit.ts";
 import { BrowserJournal, Delivery, ledger, type Decision, type SlowMessage } from "./dispatch.ts";
@@ -103,15 +104,20 @@ if (!migrating) Object.assign(globalThis, {
     Reflect.deleteProperty(globalThis, "matrixPromptRecovery");
   },
 });
-/** After a restore the page starts anew. A text that was just written is
- *  stored first, with the ledger it was written to. */
-async function anew(): Promise<void> {
-  active?.expired();
-  const stored = (): boolean => {
+// A pending database write owns the only complete copy of a new file.
+// Wait for the press and its editor clear as well as the draft writes.
+async function storedBeforeReload(): Promise<void> {
+  for (;;) {
     const ask: unknown = Reflect.get(globalThis, "matrixStored");
-    return typeof ask !== "function" || ask() === true;
-  };
-  for (const end = Date.now() + 5000; !stored() && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 50));
+    if (typeof ask !== "function" || ask() === true) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
+async function anew(): Promise<void> {
+  keepApproval(identity);
+  active?.expired();
+  await storedBeforeReload();
   presses.forget();
   dropScreen();
   location.reload();
@@ -228,7 +234,8 @@ function forgetPage(): void {
   if (returning || started) {
     targetScreen?.reset(true);
     globalThis.dispatchEvent(new Event("matrix-device-closed"));
-    if (descriptor || !started) location.reload();
+    keepApproval(identity);
+    if (descriptor || !started) void storedBeforeReload().then(() => location.reload());
   }
   returning = false;
 }
@@ -408,7 +415,9 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   await opening;
   if (path === "/api/auth/logout" && req.method === "POST") {
-    return logout(network, req, allBrowsers, notices, waiting, signedOut, () => state === "signed-out");
+    const result = await logout(network, req, allBrowsers, notices, waiting, signedOut, () => state === "signed-out");
+    if (result.ok) await storedBeforeReload();
+    return result;
   }
   if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
     return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
@@ -580,6 +589,7 @@ async function check(signal: AbortSignal): Promise<boolean> {
   publish(next);
   confirmed = next === "ready" ? Date.now() : 0;
   if (!migrating && next === "ready" && !started) {
+    if (identity) offerApproval(identity);
     recallCreation();
     started = true;
     void settleCreation();
