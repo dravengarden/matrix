@@ -29,7 +29,7 @@ interface Prompt {
 const newest = process.env["PAGE"] ?? "";
 assert(newest !== "", "PAGE is the assembled page directory");
 /** An earlier assembled page. The cases with an update need it. */
-const before = process.env["PAGE_BEFORE"];
+let before = process.env["PAGE_BEFORE"];
 const transition = process.env["BUNDLE_TRANSITION"];
 let dist = newest;
 const results = process.env["RESULTS"];
@@ -7129,7 +7129,7 @@ const cases: Readonly<
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     unreachable = true;
     for (const line of lines) line.destroy();
-    if (phone) {
+    if (context.browser()?.browserType().name() === "webkit") {
       await page.evaluate(() => new Promise<void>((resolve) => {
         const channel = new MessageChannel();
         channel.port1.onmessage = () => resolve();
@@ -7977,6 +7977,11 @@ async function settle(page: Page, phone: boolean, id: string, expectedTitle?: st
   assert(shown.length > 0 && shown.every((text) => text === history(id)), shown.join());
 }
 
+// Release jobs reconcile the complete inventory before launching any shards.
+if (process.argv[2] === "--inventory") {
+  console.log(JSON.stringify(Object.keys(cases)));
+  process.exit(0);
+}
 const dir = await mkdtemp(join(tmpdir(), "matrix-select-"));
 const [key, cert] = [join(dir, "key"), join(dir, "cert")];
 execFileSync(
@@ -8029,18 +8034,24 @@ const edge = bundle ? await secondServer(await readFile(key), await readFile(cer
 edge?.on("connection", reachable);
 edge?.on("secureConnection", counted);
 const chosen = process.argv.slice(2);
+const exact = chosen[0] === "--exact";
+if (exact) chosen.shift();
 let failed = 0;
 try {
   for (const [engine, browser] of [["chromium", chromium], ["webkit", webkit]] as const)
     for (const phone of [true, false])
       for (const [name, run] of Object.entries(cases)) {
-        if (bundle && phone !== (engine === "webkit")) continue;
+        if (!exact && bundle && phone !== (engine === "webkit")) continue;
         if ((name === "updateInstalled") !== Boolean(transition)) continue;
         const label = `${engine}-${phone ? "phone" : "desktop"} ${name}`;
+        // Only the earlier editor writes the legacy joined-draft format.
+        before = ["updateFull", "updateNearlyFull", "updateTabs", "updateSent"].includes(name)
+          ? process.env["PAGE_MIGRATION"] ?? process.env["PAGE_BEFORE"]
+          : process.env["PAGE_BEFORE"];
         if (name.startsWith("update") && before === undefined) continue;
         dist = newest;
         if (name.startsWith("gap-") && !chosen.some(part => part.includes("gap-"))) continue;
-        if (chosen.length > 0 && !chosen.some((part) => label.includes(part))) continue;
+        if (exact ? !chosen.includes(label) : chosen.length > 0 && !chosen.some((part) => label.includes(part))) continue;
         for (let round = 1; round <= rounds; round++) {
           scenario("");
           const context = await browser.launchPersistentContext(join(dir, label + String(round)), {

@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Root of an isolated checkout, pinned shell. No real provider credentials.
+set -euo pipefail
+repo=$PWD
+export CARGO_TARGET_DIR="$repo/target"
+step=$1
+cd next
+stage(){
+  if [[ ! -d "$SESSION_FIXTURE" ]]; then
+    wasm=$(bash crates/session-core/build-wasm.sh | tail -1)
+    bash packs/session/stage.sh "$wasm" "$SESSION_FIXTURE"
+  fi
+}
+one(){
+  local program=$1 name=$2
+  bash tools/with-c-cache cargo test --locked -p service --test "$program" -- --ignored --exact "$name" --nocapture 2>&1 | tee "$work/test"
+  grep -Fq "test $name ... ok" "$work/test"
+}
+case "$step" in
+  types)
+    node_modules/.bin/tsc -p gui/tsconfig.json
+    cd ..
+    node_modules/.bin/tsc --noEmit -p tests/session-choice/tsconfig.json
+    just typecheck ;;
+  web) cd ..; just test-web ;;
+  parity) cd ..; just parity-sources ;;
+  adapter) bun test ./gui ;;
+  bindings)
+    just bindings --check
+    just bindings
+    git diff --exit-code HEAD -- . ;;
+  gate)
+    # check-isolation requires a physical next/target. Only the gate uses it.
+    [[ $(readlink target) == ../target ]]
+    unlink target
+    mv ../target target
+    trap 'mv target ../target && ln -s ../target target' EXIT
+    CARGO_TARGET_DIR="$PWD/target" just gate ;;
+  claude-guards) RUST_TEST_THREADS=1 just claude-guards ;;
+  stories)
+    node_modules/.bin/tsc -p packs/session/tsconfig.json
+    bun test ./packs/session ;;
+  replay) bash crates/session-core/check.sh --wasm-only ;;
+  exchange)
+    stage
+    bash tools/with-c-cache cargo test --locked -p provider-plugins -p pack-host 2>&1 | tee "$work/test"
+    grep -Fq 'directory_only ... ok' "$work/test"
+    grep -Fq 'turns_change_only_after_detach ... ok' "$work/test"
+    if [[ $tier == b ]]; then
+      one joined replacement::waiting_input_uses_the_version_selected_inside_the_lane
+    fi ;;
+  stop) stage; one joined line::obsolete::after_stop_the_person_decides_the_exact_queue_once ;;
+  joined)
+    stage
+    bash tools/with-c-cache cargo test --locked -p service --test joined -- --ignored --skip recovery --nocapture 2>&1 | tee "$work/test"
+    grep -Fq 'line::obsolete::after_stop_the_person_decides_the_exact_queue_once ... ok' "$work/test"
+    grep -Fq 'replacement::waiting_input_uses_the_version_selected_inside_the_lane ... ok' "$work/test" ;;
+  websocket)
+    stage
+    bash tools/with-c-cache cargo test --locked -p service --test host -- --ignored websocket:: 2>&1 | tee "$work/test"
+    grep -Fq 'the_order_of_presses_holds_for_every_text ... ok' "$work/test" ;;
+  rollback)
+    stage
+    cd ..
+    python3 -B next/install/rollback-test.py -v
+    jq '.transcript_follow=true|.transcript_search=true|del(.pack_reads)' tests/slow-line/offers.json >"$work/offers.json"
+    cd next
+    export SLOW_OFFERS="$work/offers.json" SLOW_ROOT="$work/fixture" SLOW_SESSIONS=2 SLOW_PROMPTS=2
+    one host websocket::slow_guest::seed
+    jq -e '.transcript_follow and .transcript_search and (has("pack_reads") | not)' "$SLOW_ROOT/config" ;;
+  seeds)
+    stage
+    for i in 1 2 3; do
+      one host websocket::projects::gateway::notice_limits::wakes::a_held_caller_is_not_started_again
+    done
+    for batch in 9-16 17-24 25-32 33-40 41-48 49-56 57-60; do
+      PRESS_SEEDS=$batch one host websocket::waits::pausing::the_order_of_presses_holds_for_every_text
+    done ;;
+  pictures) cd ..; unset FILTER; python3 -B tests/parity/build.py "$logs/pictures" ;;
+  long-conversation)
+    stage
+    cd ..
+    bash tests/next-release/long ;;
+  packages) cd ..; bash tests/next-release/packages ;;
+  rehearsal)
+    cd ..
+    "${OFFLINE_REHEARSAL:?offline guest driver required}" "$head" "$logs/packages" "$logs/rehearsal"
+    grep -Fxq "$head passed" "$logs/rehearsal/receipt" ;;
+  *) exit 2 ;;
+esac
