@@ -710,7 +710,9 @@ def cell(world, moment, part, body):
     reached = dict(zip(MOMENTS, (
         page.journal.exists, lambda: world.view(session), world.units,
         lambda: len(world.launches("claude-agent-acp")) > world.adapters,
-        lambda: world.requests() > before, lambda: world.view(session) and settled(world, session))))[moment]
+        lambda: world.requests() > before,
+        # A session that waits for its first prompt looks settled as well.
+        lambda: world.requests() > before and settled(world, session))))[moment]
     until(reached, 60, lambda: (moment, world.view(session), world.issue(session)))
     side = part.split()[0]
     if part == "page":
@@ -748,6 +750,7 @@ def cell(world, moment, part, body):
     page.kill()
     count, asked = handed(), world.requests() - before
     assert count == asked and count <= 1, (moment, part, "duplicate hand-over", count, asked)
+    assert count or moment not in ("handed over", "answered"), (moment, part, "the cut came too early")
     issue = world.issue(session)
     if count == 0 and str(issue.get("input_id", "")).startswith("unsent:"):
         # What was never sent is another press of the person, once more.
