@@ -1202,10 +1202,10 @@ export class Matrix {
   async follow(notice: string | null, signal: AbortSignal): Promise<void> {
     if (notice === null) await this.refresh(signal);
     else if (newSession(notice)) {
-      // The page sounds a permission only while hidden. Keep the selected
+      // The page sounds a permission only while hidden. Keep each opened
       // conversation on its ordinary ordered stream (or notice fallback).
       if (this.#hidden && this.#growing?.session !== notice &&
-          (!this.#opened.has(notice) || this.looking() !== notice)) {
+          !this.#opened.has(notice)) {
         this.#deferredSessions.add(notice);
         return;
       }

@@ -2231,6 +2231,42 @@ async function paidChoice(context: BrowserContext, url: string, send: boolean) {
     [[send ? "prompt" : "save_draft", "n-second", "Keep this paid text"]]);
 }
 
+async function hiddenPermission(context: BrowserContext, url: string, phone: boolean, visited: boolean) {
+  const page = await openWorkSession(context, url, []);
+  const select = async (id: string) => {
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).first().click();
+    await rowOf(page, id).click();
+    await destination(page, phone, id);
+  };
+  if (visited) await select("n-first");
+  await page.evaluate(() => {
+    let count = 0;
+    Object.defineProperty(navigator, "vibrate", { configurable: true, value: () => {
+      Reflect.set(window, "decisionBuzz", ++count);
+      return true;
+    } });
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  offers.add("hiddenForm");
+  const signal = () => {
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-second" }) + "\n");
+  };
+  signal();
+  await page.waitForFunction(() => Reflect.get(window, "decisionBuzz") === 1, undefined, {timeout: 6000});
+  signal();
+  await pause(500);
+  assert.equal(await page.evaluate(() => Reflect.get(window, "decisionBuzz")), 1);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hidden");
+    Reflect.deleteProperty(document, "visibilityState");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  if (visited) await select("n-second");
+  await page.locator("[data-approval-session]").filter({visible:true}).first().waitFor({timeout:5000});
+}
+
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
@@ -3720,34 +3756,8 @@ const cases: Readonly<
     const id = String(commands.find((row) => row["tag"] === "create")?.["session"]);
     await settle(page, phone, id, title);
   },
-  async hiddenPermission(context, url) {
-    const page = await openWorkSession(context, url, []);
-    await page.evaluate(() => {
-      let count = 0;
-      Object.defineProperty(navigator, "vibrate", { configurable: true, value: () => {
-        Reflect.set(window, "decisionBuzz", ++count);
-        return true;
-      } });
-      Object.defineProperty(document, "hidden", { configurable: true, value: true });
-      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    offers.add("hiddenForm");
-    const signal = () => {
-      for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-second" }) + "\n");
-    };
-    signal();
-    await page.waitForFunction(() => Reflect.get(window, "decisionBuzz") === 1, undefined, {timeout: 6000});
-    signal();
-    await pause(500);
-    assert.equal(await page.evaluate(() => Reflect.get(window, "decisionBuzz")), 1);
-    await page.evaluate(() => {
-      Reflect.deleteProperty(document, "hidden");
-      Reflect.deleteProperty(document, "visibilityState");
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    await page.locator("[data-approval-session]").filter({visible:true}).first().waitFor({timeout:5000});
-  },
+  hiddenPermission: (context, url, phone) => hiddenPermission(context, url, phone, false),
+  hiddenVisited: (context, url, phone) => hiddenPermission(context, url, phone, true),
   async notificationTarget(context, url, phone) {
     const page = await opened(context, url, phone);
     const id = "n-notified";
