@@ -3,6 +3,7 @@ from collections import Counter
 import itertools
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 import sys
@@ -88,6 +89,12 @@ class Selection(unittest.TestCase):
                      "service/src/host/login", "service/src/join/provider", "service/src/join/person_send",
                      "machine-link/src/connection/floor", "account-authority/src/rules"):
             self.assertEqual(select([f"next/crates/{path}.rs"]).tier, "e")
+
+    def test_mutation_witnesses_are_named(self):
+        probes = runpy.run_path(str(check_guards.HERE / "test-claude-open-breaks.py"))
+        names = check_guards.names("guards") + check_guards.names("extended")
+        for *_, witness in probes["BREAKS"]:
+            self.assertTrue(any(witness in name for name in names), witness)
 
     def test_guard_receipts(self):
         for kind in ["guards", "extended"]:
@@ -225,6 +232,11 @@ class Selection(unittest.TestCase):
                     old = commit(EXAMPLES["a"], "one")
                     new = commit(EXAMPLES["a"], "two")
                     self.assertEqual(plan_for(old, new)[1].tier, "d")
+                commit("next/gui/selection.ts", 'import "report"')
+                commit("next/tsconfig.json", '{"compilerOptions":{"paths":{"report":["./gui/diagnostics.test.ts"]}}}')
+                old = commit(EXAMPLES["a"], "first")
+                new = commit(EXAMPLES["a"], "last")
+                self.assertEqual(plan_for(old, new)[1].tier, "d")
                 for provider in ("codex", "antigravity"):
                     path = f"next/plugins/{provider}/manifest.json"
                     src = '{\n  "version": "1",\n  "requested_rights": [], "machine_program": "old"\n}'

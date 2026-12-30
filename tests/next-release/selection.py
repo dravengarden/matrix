@@ -93,6 +93,10 @@ def readers(rev, path):
     Even a non-import mention counts. Unknown GUI loaders also block A.
     """
     globs = ["*." + suffix for suffix in ("ts", "tsx", "js", "jsx", "mts", "mjs", "cts", "cjs")]
+    # Include resolution metadata. A reader can use a different spelling via
+    # a paths alias, an import map or a package export.
+    globs += ["*.json", "*.jsonc", "*.toml"]
+
     def sources(pattern, scope):
         try:
             found = git("grep", "--threads=2", "-lzE", pattern, rev, "--", *scope)
