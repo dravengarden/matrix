@@ -13,17 +13,30 @@ if [ "${1-}" = --breaks ]; then
   exit
 fi
 run() { cargo test --locked -p service --features claude-open "$@"; }
-if [ "${1-}" = --guards ]; then
+guards() {
   run --lib -- --skip claude_safety_tests person_send:: protected::
   run --test joined -- --ignored --skip claude_safety_tests person_send::
   bash crates/service/tests/claude_safety_tests/run.sh
-  exit
-fi
-python3 plugins/claude-code/source_test.py
-cargo test --locked -p account-authority
-(cd .. && node --import ./tools/register-memory-client.mjs --test --test-name-pattern "background work off" plugins/claude-code/runtime/{launch,context-mod,native-cycle,tools}.test.mjs)
-run --lib
-run --lib -- --ignored claude_safety_tests_handoff
-run --test host
-run --test joined -- --ignored --skip recovery
-run --test host -- --ignored websocket::
+}
+extended() {
+  python3 -B plugins/claude-code/source_test.py
+  cargo test --locked -p account-authority
+  (cd .. && node --import ./tools/register-memory-client.mjs --test --test-reporter=tap \
+    --test-name-pattern "background work off" plugins/claude-code/runtime/{launch,context-mod,native-cycle,tools}.test.mjs)
+  run --lib
+  run --lib -- --ignored claude_safety_tests_handoff
+  run --test host
+  run --test joined -- --ignored --skip recovery
+  run --test host -- --ignored websocket::
+}
+case "${1-}" in
+  --guards) suite=guards ;;
+  "") suite=extended ;;
+  *) exit 2 ;;
+esac
+# Run outside a pipeline so errexit applies to every individual command.
+trap 'cat "$stage/results"; rm -rf -- "$stage"' EXIT
+"$suite" >"$stage/results" 2>&1
+cat "$stage/results"
+trap 'rm -rf -- "$stage"' EXIT
+python3 -B crates/service/check_guards.py "$suite" "$stage/results"

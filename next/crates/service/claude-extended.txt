@@ -1,0 +1,25 @@
+the strict package holds
+the_protected_account_has_no_automatic_use
+claude_safety_tests_restored_settings_do_not_reopen_an_import
+with background work off, a cycle that no prompt owns is ended
+with background work off, no tool can start a turn of its own
+with background work off, no project hook can ask a model by itself
+with background work off, the person sees which hooks were left out, once
+with background work off, a tool whose review was left out does not run
+with background work off, a command ends with its call
+host::storage::claude_requires_unknown_holds_before_admission
+host::storage::login::tests::a_moved_account_opens_only_after_the_record_and_by_a_person
+join::account::tests::claude_crash
+join::account::tests::claude_inventory
+join::account::tests::claude_start
+join::call_presets::tests::a_call_never_inherits_the_personal_claude_default
+join::provider::tests::matching_registration_cannot_admit_a_protected_launch
+websocket::provider_kind_config
+websocket::moved_account_config
+websocket::a_similar_machine_never_gets_the_moved_account
+websocket::provider_kind_required_at_intake_and_dispatch
+calls::calls_never_start_or_wake_a_claude_parent
+calls::calls_never_try_a_claude_parent_again
+line::controls::bh_refuse_protected_create_even_when_installed
+line::controls::cd_person_only_claude
+websocket::r8_off_and_person_only
