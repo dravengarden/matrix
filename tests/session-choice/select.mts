@@ -2931,8 +2931,8 @@ const cases: Readonly<
     if (phone) {
       await settings(page, true);
       await page.getByRole("button", { name: "Expand queue and view" }).click();
-      const toggle = page.getByText("Page view", { exact: true }).locator("../..").locator("input");
-      await toggle.click();
+      const toggle = page.locator(".MuiCollapse-entered").getByText("Page view", { exact: true }).locator("../..").locator("input");
+      await clickExpanded(toggle);
       assert(await toggle.isChecked());
     } else {
       await page.getByRole("button", { name: "Switch to Explore view" }).first().click();
@@ -3454,7 +3454,7 @@ const cases: Readonly<
         if (phone) {
           await settings(page, phone);
           await page.getByRole("button", { name: "Expand session actions", exact: true }).click();
-          await page.getByRole("button", { name: "reload session from session settings" }).click();
+          await clickExpanded(page.locator(".MuiCollapse-entered").getByRole("button", { name: "reload session from session settings", exact: true }));
         } else {
           await page.locator("[data-dock-action=reload] button, [data-desktop-topbar-action=reload]").filter({visible:true}).first().click();
         }
@@ -3491,7 +3491,7 @@ const cases: Readonly<
     if(phone){
       await settings(page,phone);
       await page.getByRole("button",{name:"Expand session actions",exact:true}).click();
-      await page.getByRole("button",{name:"reload session from session settings"}).click();
+      await clickExpanded(page.locator(".MuiCollapse-entered").getByRole("button", { name: "reload session from session settings", exact: true }));
     }else await page.locator("[data-dock-action=reload] button, [data-desktop-topbar-action=reload]").filter({visible:true}).first().click();
     const box=page.getByRole("checkbox",{name:/Automatically load compatible Provider updates/});
     await box.click();
@@ -3514,7 +3514,8 @@ const cases: Readonly<
     await settings(page,phone);
     const card=page.locator("[data-session-tools] [data-call-target=codex]").filter({visible:true}).first();
     await card.locator("button[aria-expanded]").click();
-    await card.getByText("Astra 6.3 · Medium",{exact:true}).click();
+    const choice = card.locator(".MuiCollapse-entered").getByRole("radio", { name: "Astra 6.3 · Medium", exact: true });
+    await clickExpanded(choice);
     await until("preset policy",()=>commands.some(c=>record(c["change"])));
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{targets:["codex"],codex_preset:"astra-6-3-medium"}]);
   },
@@ -3548,7 +3549,8 @@ const cases: Readonly<
     await settings(page,phone);
     const card=page.locator("[data-session-tools] [data-call-target=codex]").filter({visible:true}).first();
     await card.locator("button[aria-expanded]").click();
-    await card.getByText("Luna 6 · Low",{exact:true}).click({timeout:4000});
+    const choice = card.locator(".MuiCollapse-entered").getByRole("radio", { name: "Luna 6 · Low", exact: true });
+    await clickExpanded(choice, 4000);
     await until("preset policy",()=>commands.some(c=>record(c["change"])));
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{targets:["codex"],codex_preset:"luna-6-low"}]);
   },
@@ -7853,6 +7855,27 @@ async function fileInFirstFolder(page: Page): Promise<void> {
   const pick = page.locator("[data-desktop-folder-row] [data-move-pick-label]").first();
   await page.keyboard.press(String(await pick.getAttribute("data-move-pick-label")));
 }
+
+/** Expansion can scroll a choice between pointer-down and pointer-up.
+ * Charge settling and the click to the same original Playwright deadline. */
+async function clickExpanded(control: Locator, timeout = 30_000): Promise<void> {
+  const deadline = performance.now() + timeout;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      settledControl(control),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Expansion timed out for ${control}`)), timeout);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+  const remaining = deadline - performance.now();
+  assert(remaining > 0, `No click time left for ${control}`);
+  await control.click({ timeout: remaining });
+}
+
 // The settings sheet slides and the desktop menu grows. Wait for the
 // enclosing surface before aiming a pointer at a moving control.
 async function settledControl(control: Locator): Promise<void> {
