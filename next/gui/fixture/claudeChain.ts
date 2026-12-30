@@ -1,13 +1,15 @@
 // The sender of the real page as a process of its own, for the offline guest of
 // tests/claude/whole. It is killed like a browser: only its journal file stays.
-//   claudeChain.js ORIGIN HOST JOURNAL [BODY]
+//   claudeChain.js ORIGIN HOST JOURNAL [BODY | again BODY]
 // BODY is a press of the person. Without it a new page finds the old journal.
+// `again` is a broken page for the control: it sends the text under a new number.
 import { strict as assert } from "node:assert";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { Delivery, ledger } from "../dispatch.ts";
 import { Memory, locks } from "./journal.ts";
 
-const [, , origin, host, file, body] = process.argv;
+const [, , origin, host, file, first, broken] = process.argv;
+const again = first === "again", body = again ? undefined : first;
 assert(origin && host && file && /^http:\/\/127\.0\.0\.1:\d+$/u.test(origin));
 const store: string = file;
 
@@ -55,5 +57,11 @@ if (body) {
 } else {
   await delivery.resume();
   while (journal.rows.length) await Bun.sleep(50);
+  if (again && broken) {
+    const { session, first: text } = JSON.parse(broken) as { session: string; first: string };
+    const operation = crypto.randomUUID();
+    const copy = press(JSON.stringify({ tag: "prompt", session, operation, text }));
+    while (!(await forward("/v1/commands", copy)).ok) await Bun.sleep(100);
+  }
   console.log("nothing waits");
 }

@@ -56,7 +56,7 @@ in pkgs.testers.runNixOSTest {
     guest.succeed("touch /run/real-program-guest", "test \"$(ls /sys/class/net)\" = lo",
                   "test -z \"$(ip -4 route show)\"", "test -z \"$(ip -6 route show default)\"")
     guest.succeed("bash /etc/floor.sh")
-    status, output = guest.execute("${python}/bin/python3 -u /etc/driver.py 2>&1", timeout=${if scenario == "chain" then "5400" else "1500"})
+    status, output = guest.execute("${python}/bin/python3 -u /etc/driver.py 2>&1", timeout=${if chain != null then "5400" else "1500"})
     print(output)
     assert status == 0
   '';

@@ -1,4 +1,4 @@
-# From the repository root in the pinned shell. $1 is whole, cuts, crash, empty, shared or chain, $2 an
+# From the repository root in the pinned shell. $1 is whole, cuts, crash, empty, shared, chain or chain-control, $2 an
 # opened installation, $3 a private file with the other built release inputs
 # (pkgs, previous, machine, worker, executor). Nothing runs on this host.
 set -euo pipefail
@@ -16,11 +16,12 @@ python3 "$here/content.py" "${CARGO_TARGET_DIR:-target}/debug/cowboy-plugin-pack
 export EARLIER=$work/earlier/content
 CUTOVER=$(cd next/tools/cutover && cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/cutover
 export CUTOVER
-if [ "$SCENARIO" = chain ]; then
+if [[ "$SCENARIO" = chain* ]]; then
   # The sender of the page. CELLS picks some of the table, for example accepted/service.
   bun build next/gui/fixture/claudeChain.ts --target=bun --outfile "$work/chain.js" > /dev/null
   export CHAIN=$work/chain.js
 fi
+[ "$SCENARIO" != chain-control ] || CELLS="handed over/nothing"
 export CELLS=${CELLS-}
 code=0
 nix build --impure --no-link --print-out-paths -L --expr '
@@ -34,10 +35,13 @@ nix build --impure --no-link --print-out-paths -L --expr '
     earlier = file "claude-earlier" "EARLIER";
     cutover = file "cutover" "CUTOVER";
     scenario = env "SCENARIO";
-    chain = if env "SCENARIO" == "chain" then file "chain.js" "CHAIN" else null;
+    chain = if env "CHAIN" != "" then file "chain.js" "CHAIN" else null;
     cells = env "CELLS";
   })' 2>&1 | tee "$work/log" || code=$?
-if [ "$SCENARIO" = shared ]; then
+if [ "$SCENARIO" = chain-control ]; then
+  # The broken page must be noticed as a second hand-over of the same press.
+  [ "$code" != 0 ] && grep -q "AssertionError: ('handed over', 'nothing', 'duplicate hand-over', 2, 2)$" "$work/log"
+elif [ "$SCENARIO" = shared ]; then
   # The control must fail, and only for the repeated request.
   [ "$code" != 0 ] && grep -q "AssertionError: duplicate request$" "$work/log"
 else

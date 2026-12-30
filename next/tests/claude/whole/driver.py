@@ -669,9 +669,9 @@ class Page:
     def __init__(self, world):
         self.world, self.journal, self.child = world, root / "journal", None
 
-    def open(self, body=None):
+    def open(self, *words):
         args = [*USER, paths["bun"], "/etc/chain.js", "http://127.0.0.1:8081", NAME, self.journal]
-        self.child = self.world.spawn("page", args + ([json.dumps(body)] if body else []))
+        self.child = self.world.spawn("page", args + list(words))
 
     def kill(self):
         if self.child and self.child.poll() is None:
@@ -706,7 +706,7 @@ def cell(world, moment, part, body):
     page = Page(world)
     if moment != "answered":
         write(messages / "wait", b"")
-    page.open(body)
+    page.open(json.dumps(body))
     reached = dict(zip(MOMENTS, (
         page.journal.exists, lambda: world.view(session), world.units,
         lambda: len(world.launches("claude-agent-acp")) > world.adapters,
@@ -737,7 +737,7 @@ def cell(world, moment, part, body):
     # the same bytes come twice more, as from a slow line.
     time.sleep(1.5)
     page.kill()
-    page.open()
+    page.open(*(["again", json.dumps(body)] if paths["scenario"] == "chain-control" else []))
     for _ in range(2):
         world.ask("/v1/commands", body)
     if part == "nothing":
@@ -973,7 +973,7 @@ def main():
             # Identical probe. Only the shared control restores the retry flag.
             return empty(world, 0)
         first(world)
-        if paths["scenario"] == "chain":
+        if paths["scenario"] in ("chain", "chain-control"):
             return chain(world)
         if paths["scenario"] == "crash":
             return crash(world, 2)

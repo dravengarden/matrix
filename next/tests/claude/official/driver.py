@@ -31,6 +31,9 @@ assert "CLAUDE_CODE_RETRY_WATCHDOG" not in PACKAGE and PACKAGE["CLAUDE_CODE_DISA
 SWITCHES = dict(DISABLE_TELEMETRY="1", DISABLE_ERROR_REPORTING="1", DISABLE_AUTOUPDATER="1",
                 CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
 NO_REPEAT = dict(CLAUDE_CODE_MAX_RETRIES="0")
+# The strict package of the new service. Only a session that is bound to a
+# code Machine takes the tools for background work away as well.
+STRICT = (APP / "provider_adapter-claude/content/app/one-turn.mjs").is_file()
 results = []
 
 
@@ -102,6 +105,8 @@ def finish(name, expected, before, began, answer, **more):
     count = len(asked(found))
     verdict = "as expected" if count == expected else "more" if count > expected else "fewer"
     # Every counted request must have met the answer this case is about.
+    if more.get("by_itself"):
+        verdict = "by itself"
     if more.get("late") or (expected and answer not in {r["mode"] for r in asked(found)}):
         verdict = "unproven"
     row = dict(case=name, expected=expected, requests=count, verdict=verdict, seconds=round(time.monotonic() - began, 1),
@@ -219,18 +224,18 @@ def adapted(name, answer, expected, story, login="key"):
     env, work = home(name, login)
     mode(answer)
     before, began, late, said = len(rows()), time.monotonic(), False, []
-    link = Adapter(env, work)
+    link, alone = Adapter(env, work), 0
     try:
         link.open()
         # Starting a session is no question. Whatever it asked already is reported.
         said.append(f"before the first prompt: {len(asked(settle(before)))} requests")
-        story(link, said, env, before)
+        alone = story(link, said, env, before) or 0
     except (queue.Empty, RuntimeError, OSError) as error:
         late = True
         said.append(f"stopped: {error!r}")
     settle(before)
     link.end()
-    finish(name, expected, before, began, answer, late=late, said=said, updates=link.updates[-6:],
+    finish(name, expected, before, began, answer, late=late, by_itself=alone, said=said, updates=link.updates[-6:],
            errors=(Path(env["HOME"]) / "stderr").read_text()[-800:])
 
 
@@ -252,6 +257,58 @@ def stop(link, said, _, before):
     said.append("after Stop: " + short(link.wait(number, 60)))
     mode("normal")
     said.append(f"{len(asked(settle(before)))} requests after Stop and a wait")
+
+
+def pause(link, said, _, before):
+    """Stop while the program waits before its own repeat."""
+    number = link.prompt()
+    end = time.monotonic() + 90
+    while not asked(rows()[before:]) and time.monotonic() < end:
+        time.sleep(.1)
+    time.sleep(3)
+    try:
+        link.wait(number, .5)
+    except queue.Empty:
+        pass
+    else:
+        raise RuntimeError("the program did not wait, so there was no pause to stop")
+    first = len(asked(rows()[before:]))
+    mode("normal")
+    link.send(method="session/cancel", params=dict(sessionId=link.session))
+    said.append("after Stop: " + short(link.wait(number, 60)))
+    # Longer than the pause it was told.
+    return len(asked(settle(before, max(QUIET, 30)))) - first
+
+
+def resumed(how):
+    """Resume after a turn that did not end well. Alone it must ask nothing."""
+    def story(link, said, env, before):
+        number = link.prompt()
+        if how == "cut":
+            said.append("cut: " + short(link.wait(number)))
+        else:
+            end = time.monotonic() + 90
+            while not asked(rows()[before:]) and time.monotonic() < end:
+                time.sleep(.1)
+            if how == "stop":
+                link.send(method="session/cancel", params=dict(sessionId=link.session))
+                said.append("after Stop: " + short(link.wait(number, 60)))
+            else:
+                for pid, _ in others():
+                    os.kill(pid, signal.SIGKILL)
+        mode("normal")
+        link.end()
+        count = len(asked(settle(before)))
+        again = Adapter(env, link.work)
+        try:
+            again.open(link.session)
+            alone = len(asked(settle(before))) - count
+            said.append(f"{count} requests before Resume, {alone} by Resume alone")
+            said.append(short(again.ask()))
+        finally:
+            again.end()
+        return alone
+    return story
 
 
 def compact(link, said, *_):
@@ -311,11 +368,17 @@ def everything():
         adapted("d adapter " + answer, answer, 1, once)
     adapted("d adapter two prompts", "normal", 2, twice)
     adapted("d adapter Stop", "wait", 1, stop)
+    adapted("d adapter Stop in the pause before a repeat", "429-pause", 1, pause)
+    adapted("d adapter Resume after a cut", "cut-before", 2, resumed("cut"))
+    adapted("d adapter Resume after a kill", "wait", 2, resumed("kill"))
+    adapted("d adapter Resume after Stop", "wait", 2, resumed("stop"))
     adapted("d adapter compact", "normal", 2, compact)
     adapted("d adapter Resume", "normal", 2, resume)
     # The tool call and its result are two requests. A third had no prompt.
     adapted("d adapter background command", "background", 2, once)
-    adapted("d adapter subagent", "subagent", 2, once)
+    # A bound strict session has no such tool: the answer that asks for it never
+    # comes. Otherwise the subagent asks for itself as well.
+    adapted("d adapter subagent", "subagent", 1 if STRICT else 3, once)
     if Path("/app/with-record").exists():
         # A sign-in record of made-up words, only if the readers allowed it.
         for answer in ("normal", "429", "529", "login", "verification"):

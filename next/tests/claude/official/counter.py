@@ -176,6 +176,10 @@ class Requests(BaseHTTPRequestHandler):
         if now == "429-later":
             status, kind, body = endpoint.response("429", False)
             return self.reply(status, kind, body, retry_after="3600")
+        if now == "429-pause":
+            # The program is told to wait, so that Stop can meet the pause.
+            status, kind, body = endpoint.response("429", False)
+            return self.reply(status, kind, body, retry_after="20")
         if now in ASKED and not self.answered(messages):
             name, inputs = ASKED[now]
             if name in row["tools"] and data.get("stream"):

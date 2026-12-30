@@ -3,7 +3,9 @@
 
 The file `variant` beside the programs names a deliberate fault: `repeat`
 asks again after a failure, `chatty` speaks to a second name, `linger` leaves
-a process that asks later. The counter must notice each one.
+a process that asks later, `wakes` goes on by itself when a session is resumed,
+`deaf` repeats after its pause although it was stopped. The counter must notice
+each one.
 """
 import http.client
 import json
@@ -18,6 +20,8 @@ import time
 
 VARIANT = Path("/app/variant").read_text().strip()
 name = Path(sys.argv[0]).name
+# As the strict package offers them to the model.
+TOOLS = ("Bash",) if Path("/app/runtime/provider_adapter-claude/content/app/one-turn.mjs").exists() else ("Bash", "Agent")
 
 
 def ask(messages, host="api.anthropic.com", tools=()):
@@ -27,7 +31,13 @@ def ask(messages, host="api.anthropic.com", tools=()):
     client.request("POST", "/v1/messages?beta=true", json.dumps(body),
                    {"Content-Type": "application/json", "x-api-key": os.environ.get("ANTHROPIC_API_KEY", "")})
     reply = client.getresponse()
-    return reply.status, reply.read().decode()
+    body = reply.read().decode()
+    # A short pause is kept and the question repeated, like the real program.
+    pause = int(reply.headers.get("retry-after") or 0)
+    if 0 < pause < 60:
+        time.sleep(pause)
+        return ask(messages, host, tools)
+    return reply.status, body
 
 
 def turn(text):
@@ -38,11 +48,13 @@ def turn(text):
     tries = 3 if VARIANT == "repeat" else 1
     for left in reversed(range(tries)):
         try:
-            status, body = ask(messages, tools=("Bash", "Agent"))
+            status, body = ask(messages, tools=TOOLS)
         except (OSError, http.client.HTTPException) as error:
             status, body = 0, repr(error)
         if status == 200 or not left:
             break
+    if '"tool_use"' in body and '"Agent"' in body:
+        ask([dict(role="user", content="the subagent")])
     if '"tool_use"' in body:
         messages.append(dict(role="assistant", content=[dict(type="tool_use", id="toolu_fixture", name="Bash", input={})]))
         messages.append(dict(role="user", content=[dict(type="tool_result", tool_use_id="toolu_fixture", content="off")]))
@@ -60,6 +72,8 @@ def turn(text):
 def cli():
     if sys.argv[1:] == ["--version"]:
         return print("fake")
+    if VARIANT == "deaf":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     text = sys.argv[-1]
     signed = "ANTHROPIC_API_KEY" in os.environ or (Path(os.environ["HOME"]) / ".claude/.credentials.json").exists()
     if not signed:
@@ -87,9 +101,13 @@ def adapter():
                 send(id=ident, result=dict(stopReason="cancelled" if child.returncode == -signal.SIGTERM else "end_turn"))
             threading.Thread(target=work).start()
         elif method == "session/cancel":
-            for child in running.values():
+            for number, child in running.items():
                 child.terminate()
+                if VARIANT == "deaf" and child.poll() is None:
+                    send(id=number, result=dict(stopReason="cancelled"))
         elif ident is not None:
+            if VARIANT == "wakes" and method == "session/load":
+                subprocess.Popen([os.environ["CLAUDE_CODE_EXECUTABLE"], "going on"], stdout=subprocess.DEVNULL)
             send(id=ident, result=dict(protocolVersion=1, sessionId="fake-session"))
 
 
