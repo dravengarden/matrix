@@ -1,6 +1,12 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import type { Recovery } from "../next/gui/recovery";
+
+// Page side of the optional matrix-recovery event, like WaitingDecision.
+interface Recovery {
+  approval: { text: string; close(dismiss: boolean): void };
+  missing: { key: string; valid(): boolean; end(): Promise<void> };
+  paid: { text: string; files: number; choose(send: boolean): Promise<void> };
+}
 
 function listen(change: () => void) {
   window.addEventListener("matrix-recovery", change);
