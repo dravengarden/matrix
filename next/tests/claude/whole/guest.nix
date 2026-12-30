@@ -1,7 +1,7 @@
 # One disposable VM without a network card. Every program that belongs to the
 # account is a fake, everything of this repository is the built release.
 { pkgs, installation, previous, machine, worker, cutover, content, earlier, executor, scenario ? "whole", chain ? null, cells ? "" }:
-assert builtins.elem scenario [ "whole" "cuts" "crash" "empty" "shared" "chain" ];
+assert builtins.elem scenario [ "whole" "cuts" "crash" "empty" "shared" "chain" "chain-control" ];
 let
   python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
   tool = pkgs.runCommand "guest-cutover" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
