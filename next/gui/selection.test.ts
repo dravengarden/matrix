@@ -74,6 +74,9 @@ test("the old call list and detail use the original task, file and exact attempt
   const detail = await line.calls({session:parent.session,call:call.id});
   expect(await detail.json()).toMatchObject({call:{input_files:[{path:file,blob:captured.blob}],result:{structured:complete}}});
   // What cannot be read as findings stays readable for the person.
+  answer = "Example: " + JSON.stringify(complete) + "\nThis example is incorrect.";
+  const quoted = await line.calls({session:parent.session,call:call.id});
+  expect(await quoted.json()).toMatchObject({call:{error:{code:"review_incomplete"},result:{text:answer}}});
   answer = "I could not read the file.";
   earlier = 2;
   const prose = await line.calls({session:parent.session,call:call.id});
@@ -92,14 +95,14 @@ test("the old call list and detail use the original task, file and exact attempt
 test("Inspector accepts one review in prose without picking among candidates", async () => {
   const approve = {review_complete:true, verdict:"approve", summary:"Done.", findings:[]};
   const yes = JSON.stringify(approve);
-  const note = "I read the file.\n\n" + yes + "\nNo issues.";
+  const note = "I read the file.\n\n" + yes + "\n  ";
   expect(await selectionResult(paged([[0,note.slice(0,23),23],[23,note.slice(23),0]]),"n-fork","c-one",file))
     .toEqual({text:note,structured:approve,truncated:false});
   const data = {...complete,summary:'braces } { [ ] and a quote " in text'};
   const fenced = "Review:\n```json\n"+JSON.stringify(data)+"\n```";
   expect(reviewResult(fenced,file)).toEqual({text:fenced,structured:data,truncated:false});
   for (const text of [
-    note+yes, note+JSON.stringify(complete), "{} "+note, note+" {", "} "+note,
+    note+yes, note+JSON.stringify(complete), "{\"verdict\":null} "+note, note+" {", "} "+note,
     '['+yes+']', '{"wrapped":'+yes+'}', '{"broken": '+yes, note+']',
     "result "+yes.replace('{"review_complete":','{"review_complete":false,"review_complete":'),
     "result "+JSON.stringify({...complete,findings:[{...issue,file:"elsewhere"}]}),
