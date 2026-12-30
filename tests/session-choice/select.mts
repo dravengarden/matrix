@@ -4897,7 +4897,13 @@ const cases: Readonly<
     try {
       await sendNext(page, phone);
       await waitForPendingPrompt(page, "n-second", "through reloads");
-      await until("empty editor after pending commit", async () => (await read(page, phone)) === "", 5000);
+      await until("empty editor after pending commit", () => editorOf(page, phone).evaluate(el => {
+        if (el instanceof HTMLTextAreaElement) return el.value === "";
+        // CodeMirror renders its placeholder inside the contenteditable.
+        const copy = el.cloneNode(true) as HTMLElement;
+        copy.querySelector(".cm-placeholder")?.remove();
+        return copy.textContent === "";
+      }), 5000);
       console.log("rv committed before reload", await pendingPrompts(page), "editor empty");
     } catch (error) {
       console.error("rv Send failed before reload", error, {
