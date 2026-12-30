@@ -10,13 +10,11 @@ const PAGES = 8;
 // even a nested or escaped "verdict" makes the final answer ambiguous.
 function finalObject(reply: string): string | undefined {
   const text = reply.trimEnd();
-  const lines = text.split(/\r\n?|\n/u);
-  const fences = lines.flatMap((line, i) => /^[\s>+-]*(?:```|~~~)/u.test(line) ? [i] : []);
-  if (fences.length) {
-    const [open, close] = fences;
-    if (fences.length !== 2 || open === undefined || close !== lines.length - 1 ||
-        lines[open]?.trim().toLowerCase() !== "```json" || lines[close]?.trim() !== "```") return;
-    const body = lines.slice(open + 1, close).join("\n").trim();
+  if (text.endsWith("```")) {
+    const lines = text.split(/\r?\n/u);
+    const open = lines.findIndex(line => line.trimEnd().toLowerCase() === "```json");
+    if (open < 0 || lines.at(-1) !== "```") return;
+    const body = lines.slice(open + 1, -1).join("\n").trim();
     const prefix = lines.slice(0, open).join("\n");
     // The whole body must be the result. Scan the preface too, so an
     // earlier verdict cannot be hidden by wrapping the last one in a fence.
@@ -42,18 +40,19 @@ function singleResult(text: string): string | undefined {
       }
     }
   }
-  if (stack.length || start < 0) return;
+  // Only a column-zero result can follow prose. Never trim a line's lead.
+  if (stack.length || start < 0 || (start > 0 && text[start - 1] !== "\n")) return;
   // The preface is prose, so its quotation marks need not obey JSON.
   // Look for earlier keys independently of string boundaries, including
   // quoted examples. Every letter in "verdict" can be a Unicode escape.
   const prefix = text.slice(0, start);
+  if (prefix.includes("```") || prefix.includes("~~~")) return;
   if (prefix.includes("{")) {
+    if (/[{,]\s*(?:verdict|'verdict')\s*:/u.test(prefix)) return;
     for (const [key] of prefix.matchAll(/"(?:[a-z]|\\u[0-9a-fA-F]{4}){7}"(?=\s*:)/gu)) {
       if (JSON.parse(key) === "verdict") return;
     }
   }
-  const lead = text.slice(text.lastIndexOf("\n", start) + 1, start);
-  if (/^\s*[>+-]|["`'“‘]\s*$/u.test(lead)) return;
   return text.slice(start);
 }
 
