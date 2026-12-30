@@ -14,9 +14,9 @@ if [ "${1-}" = --breaks ]; then
 fi
 run() { cargo test --locked -p service --features claude-open "$@"; }
 if [ "${1-}" = --guards ]; then
-  run --lib -- person_send:: protected:: claude_safety_tests
-  run --lib -- --ignored claude_safety_tests_handoff
-  run --test joined -- --ignored person_send::
+  run --lib -- --skip claude_safety_tests person_send:: protected::
+  run --test joined -- --ignored --skip claude_safety_tests person_send::
+  bash crates/service/tests/claude_safety_tests/run.sh
   exit
 fi
 python3 plugins/claude-code/source_test.py

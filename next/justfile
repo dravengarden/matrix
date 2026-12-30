@@ -37,7 +37,8 @@ typescript: setup
     bun web/build.ts
     bun test ./contract ./packs ./web
 
-# Fake-only feature tests, including the staged fork and handoff.
+# Fake-only feature tests, including the staged fork and handoff and the
+# whole claude_safety_tests suite.
 claude-guards:
     bash tools/with-c-cache bash crates/service/test-claude-open.sh --guards
 

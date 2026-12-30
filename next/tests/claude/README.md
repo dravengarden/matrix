@@ -68,6 +68,9 @@ the counter reports the duplicate request. The page cases `closed`, `claudeRetry
 and `moved` of `tests/session-choice/select.sh` cover phone and desktop. The
 broken variants of the service rules run with
 `next/crates/service/test-claude-open.sh --breaks`.
+`just claude-guards` runs the service rules and then
+`next/crates/service/tests/claude_safety_tests/run.sh`, the suite for "no message
+reaches the program twice". That script names each of its tests, so add a new one there.
 
 ## Evidence required for each case
 

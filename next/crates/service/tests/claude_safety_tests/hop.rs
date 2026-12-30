@@ -1,111 +1,126 @@
+//! The ordinary message on the way from the page to the program, with every
+//! copy that a bad line can make of it. The page is the real one, the service
+//! and its dispatcher are the installed ones, and the Machine is scripted.
 use super::*;
-use service::join::ProviderKind;
+
+/// The text that `claudeHop.ts` sends.
+const TEXT: &str = "ordinary message";
+
+impl Lab {
+    fn copies_at_the_endpoint(&self) -> usize {
+        let commands = self.peer.commands();
+        let prompts = commands.iter().filter(|c| c["command"] == "prompt");
+        prompts.filter(|c| c.to_string().contains(TEXT)).count()
+    }
+    async fn assert_one_entry(&self, stage: &str) -> Result<()> {
+        let entries: Vec<String> = self.db.read_with(|tx| {
+            let mut rows = tx.prepare(
+                "SELECT input_id FROM deliveries
+                WHERE recipient='session:n-a' AND input_id LIKE 'command:%' ORDER BY input_id",
+            )?;
+            let ids = rows.query_map([], |row| row.get(0))?;
+            Ok(ids.collect::<Result<_, _>>()?)
+        })?;
+        // A copy under any other number would be one more line.
+        assert_eq!(entries, ["command:one", "command:page"], "{stage}");
+        let shown = history(&self.s).await?;
+        let shown = shown["items"].as_array().unwrap();
+        let shown = shown.iter().filter(|item| item["text"] == TEXT).count();
+        assert_eq!(shown, 1, "messages shown {stage}");
+        Ok(())
+    }
+    async fn assert_one(&self, stage: &str, at_the_endpoint: usize) -> Result<()> {
+        self.assert_one_entry(stage).await?;
+        assert_eq!(self.copies_at_the_endpoint(), at_the_endpoint, "{stage}");
+        Ok(())
+    }
+    /// Two copies at once and a third after them. Each gets the old receipt.
+    async fn late_copies(
+        &self,
+        relay: &Relay,
+        body: &Value,
+        stage: &str,
+        at_the_endpoint: usize,
+    ) -> Result<()> {
+        let (one, two) = tokio::join!(self.person(body.clone()), self.person(body.clone()));
+        let answers = [one, two, self.person(body.clone()).await];
+        self.settle(relay, 1).await;
+        self.assert_one(stage, at_the_endpoint).await?;
+        for refusal in answers.into_iter().filter_map(Result::err) {
+            // A copy that meets another one is told to ask again.
+            assert_eq!(refusal.rule, "still in progress", "{stage}");
+        }
+        Ok(())
+    }
+    /// The first turn of the session is over and nothing waits.
+    async fn ready(&self, relay: &Relay) -> Result<()> {
+        self.person(create_split()).await.unwrap();
+        self.settle(relay, 1).await;
+        self.worker_up();
+        self.settle(relay, 1).await;
+        assert_eq!(self.sent(), ["ensure_session", "prompt"]);
+        self.turn(1).await;
+        Ok(())
+    }
+    /// The program takes the last prompt and answers it.
+    async fn turn(&self, seq: u64) {
+        let prompt = self.peer.commands().last().unwrap()["cmid"].clone();
+        let id = prompt.as_str().unwrap();
+        self.peer
+            .deliver(&self.link, self.line, &started(seq, id), 6)
+            .unwrap();
+        self.work(300).await;
+        self.finish(seq + 1, id).await;
+    }
+}
 
 #[tokio::test]
+#[ignore = "staged Pack"]
 async fn page_retry_and_late_copies_reach_the_endpoint_once() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
-    Joined::install_events(&db)?;
-    let provider = "claude-code";
-    let plugins = catalog_for(provider).await?;
-    let digest = plugins.pin(provider)?.digest().to_owned();
-    let service = fixture_service(db.clone(), plugins, "fixture".into())
-        .with_provider_kinds([(digest, ProviderKind::Claude)]);
-    call(
-        &service,
-        json!({"tag":"create","provider":provider,"session":"n-a","operation":"create"}),
-    )
-    .await?;
+    let (lab, relay) = Lab::split().await?;
+    lab.ready(&relay).await?;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
-    let app = router(service.clone()).layer(axum::Extension(Caller::Person {
-        subject: "reader".into(),
-    }));
+    let app = claude_safety_tests::signed_in(lab.root.path(), &lab.s)?;
     let http = tokio::spawn(async move { axum::serve(listener, app).await });
-    let status = tokio::process::Command::new("bun")
-        .arg("../../gui/fixture/claudeHop.ts")
+    let mut page = tokio::process::Command::new("bun");
+    page.arg("../../gui/fixture/claudeHop.ts")
         .arg(format!("http://{address}"))
-        .status()
-        .await?;
+        .kill_on_drop(true);
+    // The dispatcher works while the copies arrive.
+    let machines = async {
+        for _ in 0..200 {
+            lab.work(150).await;
+            lab.worker_answers();
+            code_answers(&relay, 1);
+        }
+    };
+    let page = tokio::select! {
+        output = page.output() => output?,
+        () = machines => panic!("the page did not finish"),
+    };
     http.abort();
-    assert!(status.success());
-    let count = db.read_with(|tx| {
-        Ok(tx.query_row(
-        "SELECT count(*) FROM deliveries WHERE recipient='session:n-a' AND input_id='command:one'",
-        [], |row|row.get::<_,u64>(0))?)
-    })?;
-    assert_eq!(count, 1);
-    assert_eq!(
-        history(&service).await?["items"].as_array().unwrap().len(),
-        1
-    );
-    let binding = |worker| {
-        let mut s = session("n-a", worker);
-        s.launch.provider = provider.into();
-        s
-    };
-
-    let store = Store::default();
-    store.route(&binding(None).launch);
-    let account = account::adapter(db.clone(), service.clone(), store.clone());
-    let link = machine_link::Link::new("node".into(), account, store.clone());
-    let peer = Machine::new(&store, None);
-    peer.allow_anthropic();
-    link.enroll(enrollment()).unwrap();
-    let c = link.connect(peer.clone(), challenge("first"), 0).unwrap();
-    let feed = |text: String| link.receive(c, &text, 1).unwrap();
-    feed(hello("first").to_string());
-    feed(inventory(vec![]));
-    link.bind(binding(None)).unwrap();
-    let send = || async {
-        let claim = service.reserve("n-a")?.expect("expected committed effect");
-        let attempt = claim.request().attempt.clone();
-        assert_eq!(&attempt, &claim.request().attempt);
-        assert_eq!(claim.by(), account_authority::By::Person);
-        assert!(db.attempt(&attempt.attempt_id)?.is_none());
-        assert!(matches!(claim.send(&link).await?, Outcome::Unknown(_)));
-        assert!(service.reserve("n-a")?.is_none());
-        Ok::<_, anyhow::Error>(attempt)
-    };
-    let start = send().await?;
-    assert_eq!(peer.commands().len(), 1);
-    link.bind(binding(Some("w"))).unwrap();
-    let mut snapshot = worker(0);
-    snapshot["launch"]["provider"] = json!(provider);
-    feed(frame(json!({"type":"snapshot","worker":snapshot})));
-    feed(event(0, json!({"event":"status","state":"running"})));
-    let state = account::state(&db)?;
-    let entry = state.sessions["n-a"].start.as_ref().unwrap();
-    assert_eq!(entry.attempt.id, start.attempt_id);
-    assert_eq!(entry.stage, account_authority::Stage::Began);
-    service.record_result(
-        &start,
-        &Outcome::Written(a::Written {
-            tag: a::WrittenTag::Written,
-        }),
-    )?;
-    service.step("n-a", 1).await?;
-    service.step("n-a", 1).await?;
-    let prompt = send().await?;
-    feed(started(1, &prompt.attempt_id));
-    let proof = link.lookup(&prompt.attempt_id).await;
-    assert!(matches!(proof, Outcome::Written(_)));
-    service.record_result(&prompt, &proof)?;
-    service.step("n-a", 2).await?;
-    service.step("n-a", 2).await?;
-    assert!(service.reserve("n-a")?.is_none());
-    let commands = peer.commands();
-    assert_eq!(
-        commands.iter().filter(|c| c["command"] == "prompt").count(),
-        1
-    );
+    let _ = http.await;
     assert!(
-        commands
-            .last()
-            .unwrap()
-            .to_string()
-            .contains("ordinary message")
+        page.status.success(),
+        "the page failed: {} {}",
+        page.status,
+        String::from_utf8_lossy(&page.stderr)
     );
-    Ok(())
+    let body: Value = serde_json::from_slice(&page.stdout)?;
+    assert_eq!(body["text"], TEXT);
+    lab.settle(&relay, 1).await;
+    lab.assert_one("after the retries of the page", 1).await?;
+    lab.late_copies(&relay, &body, "before the turn", 1).await?;
+
+    lab.turn(3).await;
+    // The session is ready again, so a new message would be sent at once.
+    assert_eq!(history(&lab.s).await?["summary"]["queued"], 0);
+    lab.late_copies(&relay, &body, "after the turn", 1).await?;
+
+    // The new line has its own record of what reached the endpoint.
+    drop(relay);
+    let (lab, relay) = lab.restart()?.with_code_machine()?;
+    lab.late_copies(&relay, &body, "after a restart", 0).await
 }
