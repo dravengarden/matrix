@@ -317,6 +317,8 @@ test("an answer read ahead and the stream only hand on a Stop, with its ledger",
   const shown = (await opened)?.["messages"];
   expect(shown).toContainEqual(expect.objectContaining({ type: "session_updated", session: expect.objectContaining({ matrix_ledger: ledger }) }));
   expect(JSON.stringify(shown)).toContain(`"matrix_hold":"${far.mark}"`);
+  // Let the fake accept the follow request before sending its first line.
+  await far.rest();
   far.mark = "b".repeat(64);
   far.grow({ page: far.page(1, 0), record: far.history() });
   await far.until(() => holds().includes("b".repeat(64)));

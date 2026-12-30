@@ -379,3 +379,55 @@ test("in any order the page ends with what the service has", async () => {
   expect(streams).toBeGreaterThan(seeds);
   if (seeds > 20) expect(anew).toBeGreaterThan(0);
 }, 120_000);
+
+test("a hidden tab keeps its watch but only reads missed frames on return", async () => {
+  const far = new Truth();
+  far.last = 5;
+  const line = new Matrix(new Service(far.call));
+  quick(line);
+  const screen = new Screen();
+  await line.connect(screen.take);
+  const initial = (await line.bootstrap(session))?.["messages"];
+  if (!Array.isArray(initial)) throw new Error("missing opening");
+  for (const message of initial) if (record(message)) screen.take(message);
+  await until(() => far.asked.includes("transcript/follow"));
+  line.visible(false);
+  far.asked = [];
+  for (let n=0; n<10; n++) {
+    far.change(1,true);
+    await line.follow(session,new AbortController().signal);
+  }
+  expect(far.asked).toEqual([]);
+  line.visible(true);
+  await until(() => screen.seen.length >= 15);
+  expect(screen.seen).toEqual(all(15));
+  expect(far.asked).toEqual(["transcript/follow"]);
+  line.close();
+});
+
+test("a list notice arriving during two probes is checked after their shared read", async () => {
+  const far = new Truth();
+  const line = new Matrix(new Service(far.call));
+  const screen = new Screen();
+  await line.connect(screen.take);
+  far.asked = [];
+  const gate = Promise.withResolvers<void>();
+  far.way = async (_, body) => {
+    if (body["tag"] === "list") await gate.promise;
+    return undefined;
+  };
+  const { signal } = new AbortController();
+  let probes = 0;
+  const probe = () => line.refresh(signal, () => { probes++; });
+  const first = probe();
+  await until(() => far.asked.includes("commands list"));
+  const second = probe();
+  far.change(0, true);
+  const notice = line.follow(null, signal);
+  gate.resolve();
+  await Promise.all([first, second, notice]);
+  expect(probes).toBe(2);
+  expect(far.asked.filter(x => x === "commands list")).toHaveLength(2);
+  expect(screen.versions.at(-1)).toBe(far.version);
+  line.close();
+});

@@ -29,7 +29,7 @@ import { translationRequest } from "./translation.ts";
 import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
 import { resources } from "./resources.ts";
-import { followMachines } from "./occupancy.ts";
+import { followMachines, foregroundRead } from "./occupancy.ts";
 import { dashboard, dashboardPath, snapshot } from "./dashboard.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 import { initialInventory, sessionLogin } from "./sessionLogin.ts";
@@ -52,7 +52,7 @@ import { findInConversation } from "../install/find-guard.ts";
 import { Following } from "./following.ts";
 import { Matrix, Pages } from "./line.ts";
 import { Attachments } from "./uploads.ts";
-import { newSession, Service } from "./service.ts";
+import { newSession, Service, type Listings } from "./service.ts";
 import type { Json } from "./wire.ts";
 
 import { agents, duplicateOptions, accountProvider, options, placement, supported } from "./placements.ts";
@@ -122,6 +122,14 @@ async function anew(): Promise<void> {
   dropScreen();
   location.reload();
 }
+// Keep the same directory order for every cursor of this page. The focus
+// is only a sorting hint. All rows pass the usual authorization checks.
+const firstSession = (() => {
+  try { return asked ?? localStorage.getItem("matrix:active-session") ?? localStorage.getItem("cowboy:active-session") ?? undefined; }
+  catch { return asked; }
+})();
+let listings: Listings = new Map();
+let listProgress = 0;
 const page: PageLedger = new PageLedger(saved, () => void anew());
 /** Every answer passes here before anything of it is taken over. */
 function same(reply: Response): void {
@@ -231,6 +239,8 @@ function signedOut(): void {
 function forgetPage(): void {
   signOutGeneration++;
   // Asked for by the page that ends here.
+  providers = undefined;
+  listings = new Map();
   prepared = undefined;
   preparedProjects = undefined;
   clearTimeout(timer);
@@ -345,11 +355,20 @@ function offerRead(list: unknown): void {
 async function waitForList(signal: AbortSignal): Promise<void> {
   if (!signal.aborted && active?.connected() === undefined)
     await new Promise<void>((resolve) => {
-      const end = AbortSignal.any([signal, AbortSignal.timeout(ANSWER_MS)]);
-      end.addEventListener("abort", () => resolve(), { once: true });
+      const idle = new AbortController();
+      const end = AbortSignal.any([signal, idle.signal]);
+      const started = Date.now();
+      const check = () => {
+        const left = Math.max(started, listProgress) + ANSWER_MS - Date.now();
+        if (left > 0) wait = setTimeout(check, left);
+        else idle.abort();
+      };
+      let wait = setTimeout(check, ANSWER_MS);
+      end.addEventListener("abort", () => { clearTimeout(wait); resolve(); }, { once: true });
       // A superseded line can finish its list while its replacement is opening.
       const ready = (): void => {
         if (!active?.connected()) return;
+        idle.abort();
         globalThis.removeEventListener(CONNECTED, ready);
         resolve();
       };
@@ -661,7 +680,28 @@ async function direct(path: string, init: RequestInit): Promise<Response> {
   return reply;
 }
 
+let providers: Promise<Response> | undefined;
 async function call(path: string, init: RequestInit): Promise<Response> {
+  const wait = !migrating && foregroundRead(path, init);
+  if (wait) {
+    const generation = signOutGeneration;
+    await wait;
+    if (generation !== signOutGeneration || page.left) throw new Error("Sign in again.");
+  }
+  if (path !== "/v1/settings/providers" || (init.method ?? "GET") !== "GET")
+    return checked(path, init);
+  // The account menu and usage strip open together. Never retain a result
+  // after either the read or the signed-in session ends.
+  const owner = identity;
+  const reading: Promise<Response> = providers ??= checked(path, init).finally(() => {
+    if (providers === reading) providers = undefined;
+  });
+  const reply = await reading;
+  if (identity !== owner || state !== "ready" || page.left) throw new Error("Sign in again.");
+  return reply.clone();
+}
+
+async function checked(path: string, init: RequestInit): Promise<Response> {
   if (path === "/api/agents") return migrating ? network(path, init) : no(LATER);
   if (path === "/v1/projects" && !(await check(init.signal ?? AbortSignal.timeout(4000))))
     return no("Sign in to the new Matrix.", 401);
@@ -820,8 +860,12 @@ globalThis.addEventListener("beforeunload", () => {
 let sessionTools = new SessionTools();
 async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : input, location.href);
-  if (leaving && url.origin === location.origin && url.pathname === "/" &&
-      url.searchParams.has("cowboy-bundle-probe")) await leaving;
+  if (url.origin === location.origin && url.pathname === "/" && url.searchParams.has("cowboy-bundle-probe")) {
+    if (leaving) await leaving;
+    // A timestamp would discard the static shell's validator on each check.
+    if (!migrating && !(input instanceof Request) && (init?.method ?? "GET") === "GET")
+      return network("/", {...init, cache: "no-cache"});
+  }
   // Only its version is read. Asked with what is held, that is a few bytes.
   if (!migrating && url.origin === location.origin && url.pathname === "/sw.js" && init?.cache === "no-store")
     return network(input, { ...init, cache: "no-cache" });
@@ -1057,7 +1101,7 @@ class Line extends EventTarget {
       this.#same(reply);
       if (reply.ok) this.#answered();
       return reply;
-    }, uploads, (reply) => this.#same(reply)),
+    }, uploads, (reply) => this.#same(reply), listings, firstSession),
     undefined, undefined, undefined, reviewState, undefined, presses,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
@@ -1083,7 +1127,17 @@ class Line extends EventTarget {
   constructor(url: string, protocols: readonly string[]) {
     super();
     activate(this);
-    if (!migrating) this.#matrix.navigation = () => leaving;
+    if (!migrating) {
+      this.#matrix.navigation = () => leaving;
+      this.#matrix.progress = () => {
+        if (active === this && !this.#end.signal.aborted) listProgress = Date.now();
+        this.#heard = Date.now();
+        this.#answered();
+      };
+      const visibility = () => this.#matrix.visible(!document.hidden);
+      visibility();
+      document.addEventListener("visibilitychange", visibility, {signal:this.#end.signal});
+    }
     if (targetScreen) {
       this.#matrix.watchPaid(() => active === this && this.connected() ? screen() : undefined, text => this.tell(text));
       this.#matrix.recover = (...args) => recover?.(...args);
@@ -1308,6 +1362,9 @@ class Line extends EventTarget {
         },
         offers.finally(() => this.#answered()),
         ((migrating ? saved() : page.shelf).read("new") ?? []).map((row) => String(row["id"])),
+        migrating ? undefined : message => {
+          if (!this.#end.signal.aborted && state === "ready" && !page.left && !document.hidden) this.#emit(message);
+        },
       );
       this.#matrix.broken = () => this.#lost("new");
       this.#matrix.looking = screen;
@@ -1366,8 +1423,8 @@ class Line extends EventTarget {
   #remember(): void {
     const store = saved();
     this.#matrix.listPages = new Pages({
-      load: () => store.load("list-pages"),
-      save: (text) => store.save("list-pages", text),
+      load: () => store.load("recent-list-pages"),
+      save: (text) => store.save("recent-list-pages", text),
     });
   }
   /** Reads the conversation the page asked for while the line still opens. */
@@ -1469,7 +1526,7 @@ const projects = (signal: AbortSignal): Promise<Response> => {
 function prepare(): void {
   preparedProjects = projects(AbortSignal.timeout(ANSWER_MS));
   preparedProjects.catch(() => undefined);
-  prepared = new Service(network);
+  prepared = new Service(network, undefined, undefined, listings, firstSession);
   prepared.earlyList(0);
   prepared.earlyFolders();
 }

@@ -72,7 +72,7 @@ test("a confirmed upload survives reconnect only in the same enabled page cache"
   await expect(connect(true).attachment("n-a", file.part)).rejects.toThrow("Signed out");
 });
 
-test("bad offers stay off, fixed limits only shrink the initial window", async () => {
+test("bad offers stay off, fixed limits size the visible and older windows", async () => {
   const limits: number[] = [];
   const service = new Service(async (_, init) => {
     if (typeof init.body !== "string") throw new Error("Expected a JSON request");
@@ -87,7 +87,7 @@ test("bad offers stay off, fixed limits only shrink the initial window", async (
   }
   await service.transcript("n-a", { after: 0 });
   await service.transcript("n-a", { before: 1 });
-  expect(limits).toEqual([128, 128, 32, 128, 128]);
+  expect(limits).toEqual([128, 128, 32, 128, 32]);
 });
 
 test("failed writes are never retried by the policy", async () => {
@@ -648,7 +648,7 @@ test("list probes share one read and use the current orders on an unchanged page
   const service = new Service(async (_,init) => {
     requests++;
     if (new Headers(init.headers).get("matrix-known") === version)
-      return new Response(null,{status:204, headers:{"matrix-orders":"7","matrix-version":version}});
+      return new Response(null,{status:204, headers:{"matrix-orders":"7/99","matrix-version":version}});
     bytes += data.length;
     return new Response(data,{headers:{"matrix-version":version}});
   });
@@ -656,5 +656,42 @@ test("list probes share one read and use the current orders on an unchanged page
   await Promise.all([read(),read()]);
   const next = await read();
   expect([requests,bytes]).toEqual([2,data.length]);
-  expect(next).toMatchObject({response:{sessions:[{order:7}]}});
+  expect(next).toMatchObject({response:{sessions:[{order:7,changed_ms:99}]}});
 });
+
+test("a reconnect validates each list page, and a progressing 237 KB list survives forty seconds", () => onWeakLine(async () => {
+  const lists: import("./service.ts").Listings = new Map();
+  const version = "b".repeat(64);
+  const page = {tag:"listing", sessions:Array.from({length:59}, (_,i) => ({
+    ...summary, session:"n-"+String(i), order:i+1, options:[{id:"model", description:"a".repeat(3750)}],
+  }))};
+  const data = new TextEncoder().encode(JSON.stringify(page).padEnd(237495));
+  let requests = 0;
+  let bytes = 0;
+  const connect = () => new Service(async (_,init) => {
+    requests++;
+    if (new Headers(init.headers).get("matrix-known") === version)
+      return new Response(null,{status:204,headers:{"matrix-version":version,
+        "matrix-orders":page.sessions.map((_,i)=>String(i+100)+"/99").join(",")}});
+    let offset = 0;
+    return new Response(new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await new Promise(resolve => setTimeout(resolve,5000));
+        init.signal?.throwIfAborted();
+        const chunk = data.slice(offset,offset+30000);
+        bytes += chunk.length;
+        offset += chunk.length;
+        controller.enqueue(chunk);
+        if (offset === data.length) controller.close();
+      },
+    }),{headers:{"matrix-version":version}});
+  },undefined,undefined,lists);
+  const first = connect();
+  first.earlyList(0);
+  const initial = await first.command({tag:"list"});
+  expect(initial.tag).toBe("ok");
+  first.forget();
+  const again = await connect().command({tag:"list"});
+  expect(Number(again.tag === "ok" && again.response.tag === "listing" && again.response.sessions.at(-1)?.order)).toBe(158);
+  expect([requests,bytes]).toEqual([2,237495]);
+}));

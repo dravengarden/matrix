@@ -55,6 +55,7 @@ export async function download(
   headerMs: number,
   limit: number,
   progress?: () => void,
+  silenceOnly = false,
 ): Promise<{ reply: Response; data: ArrayBuffer }> {
   const start = performance.now();
   const controller = new AbortController();
@@ -65,7 +66,7 @@ export async function download(
     let received = 0;
     const arm = () => {
       clearTimeout(timer);
-      const left = transferMs(received) - (performance.now() - start);
+      const left = silenceOnly ? 15_000 : transferMs(received) - (performance.now() - start);
       if (left <= 0) throw new Error("Transfer timed out");
       timer = setTimeout(() => controller.abort(), Math.min(15_000, left));
     };
