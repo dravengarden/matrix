@@ -32,4 +32,4 @@ OOMScoreAdjust=800
 LogRateLimitIntervalSec=30s
 LogRateLimitBurst=200
 TimeoutStartSec=50min
-ExecStart=@upload@
+ExecStart=/opt/matrix-next/current/service/share/matrix-next/upload

@@ -294,6 +294,14 @@ The private age identities stay off the service machine.
   support for path-style S3, SigV4, and `If-None-Match: *`. Enforce create-only
   writes at the bucket too. Remote expiry is a separate operator decision.
 
+Before starting the timer, publish the installer as
+`/opt/matrix-next/current/service` through the root-owned release link.
+The unit starts its uploader through this link. Each launcher pins its own
+service reader in PATH. Keep the old closure until its upload finishes.
+To check two builds, run `python3 -B next/install/stable-upload-test.py
+FIRST_INSTALLER SECOND_INSTALLER GATE_DIRECTORY` with different service
+programs and the directory containing the release gate’s `gate.py`.
+
 Start `matrix-next-upload.service` once and check its result. Enable and start
 `matrix-next-upload.timer` for hourly runs. The unit stages one encrypted
 copy in `/var/cache/matrix-next-upload`. Budget space there for one full
