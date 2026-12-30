@@ -77,7 +77,7 @@ impl Lab {
         })
     }
     /// Only the journal survives, like after a cut of the service.
-    fn restart(self) -> Result<Self> {
+    async fn restart(self) -> Result<Self> {
         let Self {
             root,
             provider,
@@ -86,10 +86,26 @@ impl Lab {
             db,
             s,
             link,
-            ..
+            peer,
+            line,
         } = self;
-        drop((s, link, db));
-        let db = Journal::open(&root.path().join("db"), &root.path().join("stamp"))?;
+        drop((s, link, db, peer, line));
+        // A background reader may still have the journal open. Let it finish.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let db = loop {
+            match Journal::open(&root.path().join("db"), &root.path().join("stamp")) {
+                Ok(db) => break db,
+                Err(e)
+                    if matches!(
+                        e.downcast_ref::<std::fs::TryLockError>(),
+                        Some(std::fs::TryLockError::WouldBlock)
+                    ) && std::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                Err(e) => return Err(e),
+            }
+        };
         let s = protected(&db, &catalog, provider, &closed);
         let (link, peer, line) = connect(&db, &s);
         Ok(Self {
@@ -380,7 +396,7 @@ async fn one_send_is_one_turn_and_nothing_queues() -> Result<()> {
 async fn a_restart_before_the_start_sends_nothing_until_a_person_retries() -> Result<()> {
     let lab = Lab::new().await?;
     lab.person(create()).await.unwrap();
-    let lab = lab.restart()?;
+    let lab = lab.restart().await?;
     assert!(lab.s.reserve(SESSION)?.is_none());
     lab.work(1300).await;
     assert!(lab.sent().is_empty(), "{:?}", lab.sent());
@@ -565,7 +581,12 @@ async fn an_old_send_expires() -> Result<()> {
 async fn a_cut_during_the_turn_is_never_sent_again() -> Result<()> {
     let lab = Lab::new().await?;
     lab.running().await?;
-    let lab = lab.restart()?;
+    // Model a dispatcher that has one last reference at the cut. On this
+    // current-thread runtime it cannot release the lock until restart yields.
+    let last_reader = lab.db.clone();
+    let release = tokio::spawn(async move { drop(last_reader) });
+    let lab = lab.restart().await?;
+    release.await?;
     lab.work(1300).await;
     assert!(lab.sent().is_empty(), "{:?}", lab.sent());
     lab.person(create()).await.unwrap();

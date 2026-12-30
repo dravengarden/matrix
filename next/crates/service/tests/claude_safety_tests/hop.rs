@@ -121,6 +121,6 @@ async fn page_retry_and_late_copies_reach_the_endpoint_once() -> Result<()> {
 
     // The new line has its own record of what reached the endpoint.
     drop(relay);
-    let (lab, relay) = lab.restart()?.with_code_machine()?;
+    let (lab, relay) = lab.restart().await?.with_code_machine()?;
     lab.late_copies(&relay, &body, "after a restart", 0).await
 }
