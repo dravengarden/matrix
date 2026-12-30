@@ -86,7 +86,7 @@ def groups(plan, shards):
 def complete(output, labels):
     observed = re.findall(r"^ok (\S+ \S+) 1$", output, re.M)
     return bool(labels) and Counter(observed) == Counter(labels) and not re.search(
-        r"^(FAILED |Asset privacy failure )", output, re.M)
+        r"^(FAILED |Asset privacy failure\b)", output, re.M)
 
 
 def browser(plan, root, logs, jobs, shards):

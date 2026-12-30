@@ -2902,12 +2902,27 @@ const cases: Readonly<
     activityTimes.length = 0;
     const page = await opened(context, url, phone, ["calls", "activity", "retryTasks"]);
     const session = await open(page);
+    // Inspect the page's own successful poll. An extra concurrent GET is
+    // deliberately refused by the adapter while that poll is in flight.
+    await page.evaluate(id => {
+      const original = window.fetch;
+      window.fetch = async (...args) => {
+        const response = await original(...args);
+        const input = args[0];
+        const path = new URL(input instanceof Request ? input.url : String(input), location.href).pathname;
+        if (response.ok && path === "/api/sessions/" + id + "/tasks") {
+          Reflect.set(window, "observedTaskList", await response.clone().json());
+          window.fetch = original;
+        }
+        return response;
+      };
+    }, session);
     if (phone) await page.locator("[data-mobile-session-activity]").filter({visible:true}).first().click();
     const panel = phone ? page.getByRole("dialog") : page.locator("[data-background-line]");
     await panel.getByText("Worker build").filter({visible:true}).first().waitFor({timeout:24000});
     const [a,b,c] = activityTimes;
     assert(a && b && c && b-a >= 3800 && c-b >= 7800, JSON.stringify(activityTimes));
-    const tasks = await page.evaluate(async id => (await fetch("/api/sessions/" + id + "/tasks")).json(), session);
+    const tasks = await page.evaluate(() => Reflect.get(window, "observedTaskList"));
     assert.equal(tasks.session_id, session);
     assert.equal(tasks.items[0].stop_capability, "supported");
     await panel.getByText("Worker build").filter({visible:true}).first().click();
@@ -7693,6 +7708,10 @@ async function rowMenu(page: Page, phone: boolean, id: string) {
     await menu.waitFor();
   }
   await until(label, own);
+  // The label is present before the popup finishes growing. Wait for the
+  // transition on the menu and its ancestors, then check the target again.
+  await settledControl(menu);
+  assert(await own(), label);
   return menu;
 }
 /** Types a title into the open field and waits until the service has it. */
