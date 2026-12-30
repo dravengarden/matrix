@@ -34,13 +34,14 @@ limits=(--collect --quiet -p PrivateNetwork=yes -p IPAddressDeny=any -p MemorySw
   -p IOWeight=1 -p Nice=19 -p OOMScoreAdjust=1000 -p NoNewPrivileges=yes -p ProtectSystem=strict -p PrivateTmp=yes
   -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectControlGroups=yes -p LimitCORE=0)
 
-# The packer sees the program folders and nothing else of that home.
+# The packer sees the program folders and nothing else of that home. The
+# package is private to its owner there. In the guest another user runs it.
 mkdir "$scratch/disk"
 systemd-run --wait --unit "$name-pack" "${limits[@]}" -p MemoryMax=768M -p CPUQuota=100% -p RuntimeMaxSec=600 \
   -p ProtectHome=tmpfs -p "BindReadOnlyPaths=$runtime:/run/package/runtime" -p "ReadWritePaths=$scratch/disk" \
   -p "RestrictAddressFamilies=AF_UNIX" -p "BindReadOnlyPaths=-/nix/store" \
   "$(command -v mksquashfs)" /run/package "$scratch/disk/app" -all-root -noD -noI -noF -noX -no-xattrs -processors 1 \
-  -mem 256M -no-progress -quiet \
+  -mem 256M -no-progress -quiet -action "chmod(go+rX)@true" \
   -p "variant f 444 0 0 echo ${VARIANT:-none}" ${record:+-p "with-record f 444 0 0 echo yes"}
 [ -s "$scratch/disk/app" ] || stop "the program disk was not made"
 # Only the programs may be on it.

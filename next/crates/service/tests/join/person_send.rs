@@ -33,6 +33,17 @@ fn protected(db: &Journal, cat: &Arc<Catalog>, provider: &str, closed: &Arc<Atom
             }
         })
 }
+/// Only a debug build of the service has the setter. The release builds that run
+/// these tests leave the settings to the ordinary ones.
+fn settings_on(s: Joined, on: &[&str]) -> Joined {
+    #[cfg(debug_assertions)]
+    return s.with_switches(on);
+    #[cfg(not(debug_assertions))]
+    {
+        assert!(on.is_empty(), "a release has no such setter");
+        s
+    }
+}
 fn connect(
     db: &Journal,
     s: &Joined,
@@ -72,7 +83,7 @@ impl Lab {
         Joined::install_events(&db)?;
         let catalog = catalog_for(provider).await?;
         let closed = Arc::new(AtomicBool::new(false));
-        let mut s = protected(&db, &catalog, provider, &closed).with_switches(switches);
+        let mut s = settings_on(protected(&db, &catalog, provider, &closed), switches);
         change(&mut s);
         let (link, peer, line) = connect(&db, &s);
         Ok(Self {
@@ -103,7 +114,7 @@ impl Lab {
         } = self;
         drop((s, link, db));
         let db = Journal::open(&root.path().join("db"), &root.path().join("stamp"))?;
-        let s = protected(&db, &catalog, provider, &closed).with_switches(switches);
+        let s = settings_on(protected(&db, &catalog, provider, &closed), switches);
         let (link, peer, line) = connect(&db, &s);
         Ok(Self {
             root,
@@ -718,6 +729,7 @@ async fn only_a_person_ends_the_worker() -> Result<()> {
 mod claude_safety_tests;
 #[path = "../claude_safety_tests/hop.rs"]
 mod claude_safety_tests_hop;
+#[cfg(debug_assertions)]
 #[path = "../claude_safety_tests/settings.rs"]
 mod claude_safety_tests_settings;
 pub(crate) use claude_safety_tests::browser_command;

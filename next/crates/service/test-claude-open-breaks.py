@@ -1,7 +1,7 @@
 """Remove one rule at a time in a disposable copy. Each test must notice.
 
 Every entry names the file, the exact text, its replacement, the features of
-the build and the test that has to fail.
+the build and the test that has to fail. ONLY="part of a name|another" picks some.
 """
 import os
 from pathlib import Path
@@ -332,7 +332,8 @@ BREAKS = [
 ]
 
 
-# These rules now have an earlier, independent guard in the same file.
+# These rules now have an earlier, independent guard, in the same file unless
+# a third value names another one.
 # Exercise the original rule behind it. The named witness must still pass
 # with just the earlier guard absent before we remove the original rule.
 EARLIER = {
@@ -348,6 +349,22 @@ EARLIER = {
         "self.allows_forced_end(&reg),",
         "true,",
     ),
+    # The copy is cleared when it is made, and again when it is opened.
+    "a restored copy keeps the moved account": (
+        "        state.owner = Owner::Unknown;\n        state.steps.clear();\n"
+        "        // Both or neither. A gate alone would make the account unreadable.\n"
+        "        state.imported = None;\n        state.import_gate = None;\n",
+        "",
+        "crates/ledger/src/snapshots.rs",
+    ),
+    # A due message is kept for Claude, and would be no press either.
+    "a setting counts as a person": (
+        "            && !service.person_only(&reg.provider, Some(&reg.digest))\n"
+        "            && matches!(\n                service.provider_kinds.get(&reg.digest),\n"
+        "                Some(ProviderKind::Codex | ProviderKind::Antigravity)\n            ),",
+        ",",
+        JOIN + "timers.rs",
+    ),
 }
 
 
@@ -362,15 +379,20 @@ def main(copy):
     only = os.environ.get("ONLY", "")
     bad = 0
     for name, file, old, new, features, args, test in BREAKS:
-        if only not in name:
+        if not any(part in name for part in only.split("|")):
             continue
         path = copy / file
         text = path.read_text()
         variant = text
         if name in EARLIER:
-            guard, bypass = EARLIER[name]
-            assert text.count(guard) == 1, name
-            variant = text.replace(guard, bypass)
+            guard, bypass, *elsewhere = EARLIER[name]
+            other = copy / elsewhere[0] if elsewhere else path
+            whole = other.read_text()
+            assert whole.count(guard) == 1, name
+            if elsewhere:
+                other.write_text(whole.replace(guard, bypass))
+            else:
+                variant = text.replace(guard, bypass)
         if features is None:
             path.write_text(text.replace(old, new))
             # Each file of the package's runtime runs alone.
@@ -407,6 +429,8 @@ def main(copy):
         assert built.returncode == 0, (name, built.stderr[-3000:])
         ran = subprocess.run([*build, *witness], cwd=copy, capture_output=True, text=True)
         path.write_text(text)
+        if name in EARLIER:
+            other.write_text(whole)
         failed = [line for line in ran.stdout.splitlines() if line.endswith("FAILED") and test in line]
         print("CAUGHT" if failed else "MISSED", name, flush=True)
         bad += not failed
