@@ -1728,6 +1728,30 @@ async function sendNext(page: Page, phone: boolean): Promise<void> {
   const next = page.locator("[data-delivery-command=next]").filter({ visible: true }).first();
   if (await next.isVisible()) await next.click();
 }
+/** The editor and a saved draft can both show the text before Send commits.
+ *  Read the session outbox in a separate transaction, before going online. */
+async function waitForPendingPrompt(page: Page, session: string, text: string): Promise<void> {
+  type Mutation = { name: string; args: { row?: { text: string }; press?: { ledger: string } } };
+  const hex = createHash("sha256").update("matrix.gui.off:fixture").digest("hex");
+  const key = `cowboy:dataset:dataset-${hex}:session:${session}:queue`;
+  await page.waitForFunction(({ key, text, mark }) => new Promise<boolean>((resolve, reject) => {
+    const open = indexedDB.open("shared-utils-sync");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction("clients");
+      const read = tx.objectStore("clients").get(key);
+      db.close();
+      tx.onabort = () => reject(tx.error);
+      tx.oncomplete = () => {
+        const snapshot: { pending: Mutation[] } | undefined = read.result;
+        resolve(snapshot?.pending.some(item => item.name === "submitPrompt" &&
+          item.args.row?.text === text && item.args.press?.ledger === mark) ?? false);
+      };
+    };
+  }), { key, text, mark: ledgerMark }, { timeout: 5000, polling: 100 });
+}
+
 /** After a restore no text leaves by itself. The person sends one of them. */
 async function decided(page: Page, phone: boolean, id: string, texts: readonly string[], title = "The service was restored"): Promise<void> {
   const open = (): Promise<string | undefined> => page.evaluate(() => {
@@ -4878,12 +4902,25 @@ const cases: Readonly<
     for (const line of lines) line.destroy();
     await page.reload({waitUntil:"commit"});
     await tail.waitFor({timeout:5000});
-    await type(page, phone, "offline after expiry");
+    const text = "offline after expiry";
+    await type(page, phone, text);
+    await page.evaluate(phone => {
+      const selector = phone
+        ? '[data-mobile-primary-composer] button:is([aria-label="send"],[aria-label="Choose delivery"],[aria-label="Enqueue message"])'
+        : "[data-delivery-command=next]";
+      document.addEventListener("click", event => {
+        if (event.target instanceof Element && event.target.closest(selector))
+          Reflect.set(window, "observedSend", true);
+      }, true);
+    }, phone);
     await sendNext(page, phone);
-    const held = page.getByText("offline after expiry", {exact:true}).filter({visible:true}).first();
+    assert.equal(await page.evaluate(() => Reflect.get(window, "observedSend")), true, "Send click missed");
+    const held = page.getByText(text, {exact:true}).filter({visible:true}).first();
     await held.waitFor({timeout:5000});
+    await waitForPendingPrompt(page, "n-second", text);
     await page.reload({waitUntil:"commit"});
     await held.waitFor({timeout:5000});
+    await waitForPendingPrompt(page, "n-second", text);
     assert.deepEqual(prompts(), []);
     ledgerMark = "b".repeat(24);
     unreachable = false;
