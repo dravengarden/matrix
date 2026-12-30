@@ -1160,6 +1160,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     // The release before these fields and before the closed numbers.
     if (offers.has("noHolds") && (asked["tag"] === "close" || ["held", "pause_mark", "own_holds"].some((name) => name in asked)))
       return void reply.writeHead(422, { "content-type": "text/plain" }).end("unknown field");
+    if (offers.has("stallForTakeover") && asked["tag"]==="prompt") return;
     if (offers.has("spaceShort") && asked["tag"]==="prompt")
       return json({error:"not accepted: storage is almost full"},507);
     if (offers.has("closeOffline") && asked["tag"]==="close") return json({},503);
@@ -3166,6 +3167,47 @@ const cases: Readonly<
     assert(closes().every(c=>c["operation"]===prompts()[0]?.["operation"]));
     assert.equal(sessions.get("n-second")?.length,0);
     await b.getByText(/Taken back. It can never run/).filter({visible:true}).first().waitFor({timeout:5000});
+  },
+  async takeBackAfterHandoff(context,url,phone) {
+    const first = await openWorkSession(context,url,["holdMarks","stallForTakeover"]);
+    const head = () => first.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve,reject) => {
+        const open = indexedDB.open("matrix-delivery");
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      });
+      try {
+        return await new Promise<string | undefined>((resolve,reject) => {
+          const get = db.transaction("waiting").objectStore("waiting").getAll();
+          get.onsuccess = () => resolve(get.result[0]?.id);
+          get.onerror = () => reject(get.error);
+        });
+      } finally { db.close(); }
+    });
+    await type(first,phone,"withdraw after takeover");
+    await send(first,phone,5000);
+    const check = first.getByRole("button",{name:"Check message",exact:true});
+    await check.click({timeout:15000});
+    const button = first.getByRole("button",{name:"Take back",exact:true});
+    await button.waitFor();
+    const id = await head();
+    assert(id);
+    const other = await context.newPage();
+    await other.goto(url+"?session=n-second");
+    await first.bringToFront();
+    await until("another tab took the lock",async () => {
+      const now = await head();
+      return !!now && now !== id;
+    },42000);
+    await button.click({timeout:3000});
+    const count = prompts().length;
+    offers.delete("stallForTakeover");
+    await other.bringToFront();
+    await until("close from current sender",()=>commands.some(q=>q["tag"]==="close"),23000);
+    await until("close committed",async () => !(await head()));
+    assert.equal(prompts().length,count);
+    assert.equal(commands.find(q=>q["tag"]==="close")?.["operation"],prompts()[0]?.["operation"]);
+    assert.equal(sessions.get("n-second")?.length,0);
   },
   async slowTakeBack(context,url,phone) {
     const page=await openWorkSession(context,url,["slowReceipt","spaceShort"]);

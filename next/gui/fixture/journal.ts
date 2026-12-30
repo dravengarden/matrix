@@ -1,5 +1,5 @@
 import type { Hold } from "../holds.ts";
-import type { Entry, Journal } from "../dispatch.ts";
+import { journalUpdate, takeBackHead, type Entry, type Journal } from "../dispatch.ts";
 export class Memory implements Journal {
   rows: Entry[] = [];
   #holds = new Map<string,Hold>();
@@ -10,10 +10,20 @@ export class Memory implements Journal {
   async add(row: Entry): Promise<void> { this.rows.push(row); }
   async first(lane: string): Promise<Entry | undefined> { return this.rows.find(x=>x.lane===lane); }
   async pending(owner: string): Promise<Entry[]> { return this.rows.filter(x=>x.owner===owner); }
+  async takeBack(row: Entry): Promise<boolean> {
+    const index = this.rows.findIndex(x=>x.lane===row.lane);
+    const head = this.rows[index];
+    const stopped = head && takeBackHead(head,row);
+    if (!stopped) return false;
+    this.rows[index] = stopped;
+    return true;
+  }
   async rekey(head: Entry): Promise<void> {
     this.rows = this.rows.map(x=>x.id===head.id ? {...x,id:crypto.randomUUID()} : x);
   }
-  async update(row: Entry): Promise<void> { this.rows = this.rows.map(x=>x.id===row.id?row:x); }
+  async update(row: Entry, accepted = false): Promise<void> {
+    this.rows = this.rows.map(x => x.id === row.id ? journalUpdate(x,row,accepted) : x);
+  }
   async remove(id: string): Promise<void> { this.rows = this.rows.filter(x=>x.id!==id); }
 }
 

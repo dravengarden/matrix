@@ -35,7 +35,8 @@ export interface Entry extends Write {
 }
 export interface Journal {
   hold(key:string, value?:Hold): Hold|undefined;
-  update(entry: Entry): Promise<void>;
+  update(entry: Entry, accepted?: boolean): Promise<void>;
+  takeBack(row: Entry): Promise<boolean>;
   rekey(head: Entry): Promise<void>;
   add(entry: Entry): Promise<void>;
   first(lane: string): Promise<Entry | undefined>;
@@ -205,7 +206,7 @@ async function settleRefusal(call: Call, row: Entry, journal: Journal, older: ()
     return result;
   }
   delete row.refusal;
-  await journal.update(row);
+  await journal.update(row, true);
   return;
 }
 
@@ -229,6 +230,22 @@ export interface SlowMessage {
 
 const takenBack = "not accepted: Taken back. It can never run.";
 const cancel = JSON.stringify({tag:"error",field:"operation",rule:takenBack,value:""});
+// A busy reply in flight cannot undo a concurrent Take back. Only a
+// confirmed acceptance can reopen retries on this operation for its receipt.
+export function journalUpdate(live: Entry, row: Entry, accepted: boolean): Entry {
+  return !accepted && live.lane === row.lane && live.refusal?.text === cancel ? live : row;
+}
+// Match the message the button was shown for, even when another tab has
+// replaced its lock. Never transfer the press to a successor or a new ledger.
+export function takeBackHead(live: Entry, shown: Entry): Entry | undefined {
+  if (live.check || live.owner !== shown.owner || live.mark !== shown.mark ||
+      live.lane !== shown.lane || live.path !== shown.path || !command(live.path)) return;
+  const a = message(live.body), b = message(shown.body);
+  if (a["tag"] !== "prompt" || b["tag"] !== "prompt" || a["session"] !== b["session"] ||
+      typeof a["operation"] !== "string" || a["operation"] !== b["operation"]) return;
+  return {...live, refusal:{status:409,text:cancel}};
+}
+
 const closedPrompts = new WeakMap<Response, {session:unknown; operation:unknown}>();
 export function confirmedTakeBack(response: Response, session: string, operation: string): boolean {
   const proof = closedPrompts.get(response);
@@ -401,7 +418,7 @@ export class Delivery {
       row.providers=this.resends.capture(path,q,new Headers(write.headers));
     const seen=(init as Observed).observedHold;
     if (validMark(seen)) row.observedHold=seen;
-    return this.#lock.request(row.id, async () => {
+    return this.#track(row.id, this.#lock.request(row.id, async () => {
       const release = releasing(row);
       if (release || holding(row)) {
         // Serialize only journal edits with hold retirement. Never hold this
@@ -415,7 +432,7 @@ export class Delivery {
       } else await this.#journal.add(row);
       await this.#recover(lane, row.id);
       return this.#run(row,true);
-    });
+    }));
   }
 
   async resume(): Promise<void> {
@@ -429,12 +446,27 @@ export class Delivery {
       void this.#recover(lane).catch(() => this.#tell("Check device storage. Sending is waiting."));
   }
 
+  // Reconnects and receipt lookups share this page's sender, including
+  // while it waits for another tab. They must never time out our own lock.
+  readonly #local = new Map<string, Promise<unknown>>();
+  async #track<T>(id: string, work: Promise<T>): Promise<T> {
+    this.#local.set(id,work);
+    try { return await work; }
+    finally { this.#local.delete(id); }
+  }
+
   // A suspended browser can keep its Web Lock even when its timers stop.
   // Only ordinary prompts can be taken over. Change the local lock key in
   // place, retaining the operation, ledger, queue position and any Take back.
   async #promptLock(head: Entry, run: () => Promise<void>): Promise<void> {
     if (!command(head.path) || message(head.body)["tag"] !== "prompt")
       return this.#lock.request(head.id, run);
+    const local = this.#local.get(head.id);
+    if (local) { await local; return; }
+    return this.#track(head.id,this.#acquire(head,run));
+  }
+
+  async #acquire(head: Entry, run: () => Promise<void>): Promise<void> {
     const signal = AbortSignal.timeout(this.#lockMs);
     let acquired = false;
     try {
@@ -533,9 +565,12 @@ export class Delivery {
       }
       // From here on, even after reload, finish close before deciding
       // whether this message was taken back or had already been accepted.
+      if (!await this.#journal.takeBack(row).catch(() => false)) {
+        this.#tell("Could not save Take back. Check the conversation before sending again.");
+        return;
+      }
       stopping=true;
       row.refusal={status:409,text:cancel};
-      await this.#journal.update(row);
       show();
     };
     const timer=setTimeout(show,stopping?0:this.#noticeMs);
@@ -546,6 +581,10 @@ export class Delivery {
     };
     try {
       const result=await this.#repeat(row,async(path,init)=>{
+        if (!stopping && row.refusal?.text === cancel) {
+          stopping=true;
+          show();
+        }
         try {
           const reply=await this.#call(path,init);
           update(delayReason(reply));
@@ -588,6 +627,7 @@ export class Delivery {
       if (tag === "prompt") {
         const head = await this.#journal.first(row.lane);
         if (head?.id !== row.id || this.#changed || !this.#active()) return new Response(null,{status:503});
+        if (head.refusal) row.refusal = head.refusal;
       }
       let result: Response | undefined;
       const busy=row.busy;
@@ -687,26 +727,34 @@ export class BrowserJournal implements Journal {
       if (localStorage.getItem(key) === "waiting:" + row.mark) localStorage.setItem(key,"1");
     }
   }
-  async rekey(head: Entry): Promise<void> {
-    const id = crypto.randomUUID();
+  async #edit(index: "lane" | "id", key: string, change: (live: Entry) => Entry | undefined): Promise<boolean> {
+    let changed = false;
     await this.#use(s => {
-      const first = s.index("lane").openCursor(head.lane);
-      first.onsuccess = () => {
-        const cursor = first.result;
+      const entry = s.index(index).openCursor(key);
+      entry.onsuccess = () => {
+        const cursor = entry.result;
         const live: unknown = cursor?.value;
-        if (cursor && valid(live) && live.id === head.id && live.mark === head.mark &&
-            live.owner === head.owner && live.body === head.body && !live.check)
-          cursor.update({...live,id});
+        if (!cursor || !valid(live)) return;
+        const next = change(live);
+        if (next) {
+          cursor.update(next);
+          changed = true;
+        }
       };
-      return first;
+      return entry;
     });
+    return changed;
   }
-  async update(row: Entry): Promise<void> {
-    await this.#use(s => {
-      const key = s.index("id").getKey(row.id);
-      key.onsuccess = () => { if (key.result !== undefined) s.put(row,key.result); };
-      return key;
-    });
+  async rekey(head: Entry): Promise<void> {
+    await this.#edit("lane",head.lane,live =>
+      live.id === head.id && live.mark === head.mark && live.owner === head.owner &&
+      live.body === head.body && !live.check ? {...live,id:crypto.randomUUID()} : undefined);
+  }
+  takeBack(row: Entry): Promise<boolean> {
+    return this.#edit("lane",row.lane,live => takeBackHead(live,row));
+  }
+  async update(row: Entry, accepted = false): Promise<void> {
+    await this.#edit("id",row.id,live => journalUpdate(live,row,accepted));
   }
   async remove(id: string): Promise<void> {
     await this.#use(s => {

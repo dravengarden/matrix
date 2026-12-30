@@ -19,10 +19,10 @@ class Copies extends Memory implements Journal {
     await Bun.sleep(0);
     return structuredClone(this.rows.filter((x) => x.owner === o));
   }
-  override async update(r: Entry) {
+  override async update(r: Entry, accepted = false) {
     await Bun.sleep(0);
     const c = structuredClone(r);
-    this.rows = this.rows.map((x) => (x.id === c.id ? c : x));
+    await super.update(c,accepted);
   }
   override async remove(i: string) {
     await Bun.sleep(0);
@@ -273,4 +273,60 @@ test("taking over a frozen prompt honors a Take back stored during the lock wait
     thaw.resolve();
     await pending;
   }
+});
+
+for (const same of [true, false]) test(same
+  ? "a reconnect joins its own pending prompt without taking over"
+  : "Take back on the first tab closes the operation after another tab took over", async () => {
+  const journal = new Copies(), lock = locks(), server = new Server();
+  const thaw = Promise.withResolvers<void>();
+  let sends = 0;
+  const make = () => new Delivery("me", mark, journal, async (_, init) => {
+    const q = JSON.parse(String(init.body));
+    if (q.tag === "prompt" && ++sends <= (same ? 1 : 2)) {
+      await thaw.promise;
+      throw Error("line down");
+    }
+    return server.take(q);
+  }, () => true, () => {}, lock, () => Bun.sleep(1), 5, 25);
+  const first = make();
+  const button = Promise.withResolvers<SlowMessage>();
+  first.onSlow = (_, item) => { if (item) button.resolve(item); };
+  const pending = first.call(path, post("one"));
+  const original = await button.promise;
+  const id = journal.rows[0]!.id;
+  try {
+    await (same ? first : make()).resume();
+    if (same) {
+      await Bun.sleep(100);
+      expect(journal.rows[0]?.id).toBe(id);
+      expect(sends).toBe(1);
+    } else {
+      await until(() => sends === 2);
+      expect(journal.rows[0]?.id).not.toBe(id);
+    }
+    await original.stop();
+    expect(journal.rows[0]?.refusal).toBeDefined();
+  } finally {
+    thaw.resolve();
+    await pending;
+    await until(() => !journal.rows.length);
+  }
+  expect(server.log).toEqual(["close one"]);
+  expect(server.ran).toEqual([]);
+});
+
+test("a late busy reply cannot erase Take back or transfer it to a successor", async () => {
+  const journal = new Copies();
+  const entry = { ...post("one"), headers: [], id:"old", owner:"me", mark, lane:"lane", path };
+  await journal.add(entry);
+  await journal.rekey(entry);
+  const active = (await journal.first(entry.lane))!;
+  expect(await journal.takeBack(entry)).toBe(true);
+  await journal.update({...active,busy:1});
+  expect((await journal.first(entry.lane))?.refusal).toBeDefined();
+  await journal.remove(active.id);
+  await journal.add({...entry,...post("two"),id:"next"});
+  expect(await journal.takeBack(entry)).toBe(false);
+  expect((await journal.first(entry.lane))?.refusal).toBeUndefined();
 });
