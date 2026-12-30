@@ -835,3 +835,44 @@ fn call_start_refuses_drift_from_the_saved_child_rule() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn text_work_stops_at_a_control_and_at_the_received_prefix() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let stream = transcript::Stream::new("n-0", "z")?;
+    s.db.write_with(|tx| {
+        for seq in 1..=28 {
+            let update = if seq == 20 {
+                json!({"sessionUpdate":"available_commands_update","availableCommands":[]})
+            } else {
+                chunk("agent_message_chunk", "m", "word")
+            };
+            stream.receive(tx, said(seq, update))?;
+        }
+        Ok(())
+    })?;
+    let mut notices = s.notices.subscribe();
+    for expected in [16, 19, 20, 24] {
+        s.follow_limit("n-0", "z", 1, 1, 24).await?;
+        let pos = s.db.read_with(|tx| Ok(stream.position(tx)?))?;
+        assert_eq!(pos.through, expected);
+    }
+    assert_eq!(notices.len(), 24);
+    while notices.try_recv().is_ok() {}
+    let p = page(&s, json!({"session":"n-0","after":0})).await;
+    assert_eq!(p.events.len(), 24);
+    assert!(p.events[19].frame.contains("available_commands_update"));
+    s.follow_limit("n-0", "z", 1, 1, 0).await?;
+    s.db.accept(
+        "session:n-0",
+        "pending",
+        &a::Input::Message(a::Message {
+            tag: a::MessageTag::Message,
+            payload: "{}".into(),
+        }),
+    )?;
+    s.follow_limit("n-0", "z", 1, 1, 28).await?;
+    assert_eq!(s.db.read_with(|tx| Ok(stream.position(tx)?))?.through, 26);
+    assert_eq!(notices.len(), 2);
+    Ok(())
+}

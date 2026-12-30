@@ -441,7 +441,7 @@ impl Joined {
             "pending input changed"
         );
         if let Some(worker) = worker {
-            self.follow_limit(session, &worker, now, 1).await?;
+            self.follow_limit(session, &worker, now, 1, 0).await?;
         } else {
             self.durable(session, now, None, Some(&row.input_id))
                 .await?;
@@ -546,7 +546,7 @@ impl Joined {
                 {
                     self.step(session, now).await?;
                 } else {
-                    self.follow_limit(session, &worker, now, 1).await?;
+                    self.follow_limit(session, &worker, now, 1, target).await?;
                     ensure!(
                         self.db.read_with(|tx| Ok(stream.position(tx)?.through))? > through,
                         "no progress"
