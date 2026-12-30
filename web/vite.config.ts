@@ -22,8 +22,9 @@ const storeEntry = resolve(webRoot, "src/store.ts");
 const queueRecovery = resolve(webRoot, "src/store/queueRecovery.ts");
 const queueCore = resolve(webRoot, "src/store/queueCore.ts");
 // Who sends a text, what it imports and what stands between them.
+const composer = resolve(webRoot, "src/composer/useComposerDraftController.ts");
 const presses = [
-  [resolve(webRoot, "src/composer/useComposerDraftController.ts"), "../draftStore", resolve(webRoot, "composerDraft.ts")],
+  [composer, "../draftStore", resolve(webRoot, "composerDraft.ts")],
   [storeEntry, "./store/queueActions", resolve(webRoot, "press.ts")],
   [queueActions, "./queueCore", resolve(webRoot, "pressedCore.ts")],
   [queueRecovery, "./queueCore", resolve(webRoot, "pressedCore.ts")],
@@ -222,6 +223,22 @@ export default defineConfig({
           if (!deps?.includes(resolve(webRoot, "steerDraft.ts")))
             this.error(`Steer draft explanation bypassed in ${file}`);
         }
+      },
+    },
+    {
+      name: "matrix-composer-restore",
+      enforce: "pre",
+      transform(code, id) {
+        if (id !== composer) return;
+        const open = "subscribeDraftRestore(sessionId, (restored) => {";
+        const cleanup = "if (!restoredIds.has(token.id)";
+        const close = "editorRef.current?.refreshImages();\n      }),";
+        for (const anchor of [open, cleanup, close]) {
+          if (code.split(anchor).length !== 2) this.error("Composer restore effect changed");
+        }
+        return code.replace(open, "subscribeDraftRestore(sessionId, (restored, allowCleanup = true) => {")
+          .replace(cleanup, "if (allowCleanup && !restoredIds.has(token.id)")
+          .replace(close, "editorRef.current?.refreshImages();\n      }, seed.attachments, attachmentsRef.current),");
       },
     },
     {
