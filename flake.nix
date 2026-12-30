@@ -577,6 +577,8 @@
         ./bun.lock
         ./bunfig.toml
         ./web
+        # Shared page types can live anywhere in the adapter tree.
+        ./next/gui
         ./components/app-shell
         ./components/provider-authoring
         ./components/provider-ui
@@ -602,10 +604,16 @@
         ./contracts/code-buffer-sync.fixture.json
         ./plugins/zed/adapter/fixtures/content.json
       ];
-      web-build-src = pkgs.lib.fileset.toSource {
-        root = ./.;
-        fileset = web-build-fileset;
-      };
+      web-build-src =
+        let
+          missing = pkgs.lib.fileset.toList (pkgs.lib.fileset.difference ./next/gui web-build-fileset);
+        in
+        assert pkgs.lib.assertMsg (missing == [])
+          "Web sources omit GUI input: ${toString (builtins.head missing)}";
+        pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = web-build-fileset;
+        };
       # Narrow web unit-test closure: adds only the repository fixtures and
       # contract files web/src/*.test.ts read directly, excluding almost all
       # Rust code. Runs concurrently with cowboy-web-bundle during releases.
