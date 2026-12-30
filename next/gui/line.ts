@@ -911,7 +911,6 @@ export class Matrix {
     this.#closed = false;
     const [listed, offered] = await Promise.all([this.#listing(), offers]);
     if (generation !== this.#generation) return;
-    const rows = listed.map((row) => this.#newest(row));
     this.#service.configure(offered);
     this.#leases?.close();
     this.#leases = record(offered) && offered["queue_lease"] === true ? new QueueLeases(this.#service) : undefined;
@@ -933,8 +932,9 @@ export class Matrix {
     this.#trash.empty = record(offered) && offered["empty_trash"] === true;
     this.#library = record(offered) && offered["draft_library"] === true;
     const arranged = await this.#folders.open(offered);
-    const lost = await this.#lost(shelf, rows);
+    const lost = await this.#lost(shelf, listed);
     if (generation !== this.#generation) return;
+    const rows = listed.map((row) => this.#newest(row));
     // First, so that the list does not count them as a failed read.
     for (const { session } of lost) send({ type: "session_removed", session_id: session });
     this.#titles.clear();
@@ -1357,10 +1357,12 @@ export class Matrix {
   async refresh(signal: AbortSignal, listed?: () => void): Promise<void> {
     const [listing] = await Promise.all([this.#listing(), this.#folders.read()]);
     if (signal.aborted) return;
-    const rows = listing.map((row) => this.#newest(row));
     this.#listed = Date.now();
-    this.#removed(await this.#lost(this.#actions.rows.map((row) => row.session), rows));
+    const lost = await this.#lost(this.#actions.rows.map((row) => row.session), listing);
     if (signal.aborted) return;
+    this.#removed(lost);
+    // An open conversation can advance while the deletion lookup waits.
+    const rows = listing.map((row) => this.#newest(row));
     this.#titles.clear();
     for (const row of rows) this.#titles.set(row.session,row.title);
     this.#trash.learn(rows);

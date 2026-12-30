@@ -581,3 +581,14 @@ for (const link of [false, true]) {
     expect(rejected).toEqual(["fresh"]);
   });
 }
+
+test("a joined notice already knows the last order when the reader starts", async () => {
+  const service = new Service(async () => new Response(
+    '{"session":"n-a","order":1099}\n{"session":"n-a","order":1200}\n{"beat":true}\n{"session":"n-a","order":1300}\n',
+  ));
+  service.configure({link_v2: table});
+  const seen = [];
+  for await (const key of service.watch(new AbortController().signal))
+    seen.push([key, service.noticed.get("n-a")]);
+  expect(seen).toEqual([["n-a",1200],["beat",1200],["n-a",1300]]);
+});

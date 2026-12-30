@@ -161,3 +161,33 @@ test("a refresh tells a changed model of a closed session once", async () => {
   await refresh();
   expect(told()).toEqual([model("one"), model("two")]);
 });
+
+test("a deletion lookup cannot put an older busy row over newer idle history", async () => {
+  const busy = {...parent, activity:"busy", order:1};
+  const idle = {...parent, order:2};
+  const lookup = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let first = true;
+  const it = new Matrix(new Service(async (path, init) => {
+    if (path === "/v1/trash") {
+      lookup.resolve();
+      await finish.promise;
+      return new Response(null, {status:503});
+    }
+    if (path === "/v1/transcript") return Response.json({events:[],first:0,last:0});
+    const q = JSON.parse(String(init.body));
+    return Response.json(q.tag === "list" ? {tag:"listing",sessions:first?[busy,free]:[busy]}
+      : {tag:"record",summary:idle,items:[]});
+  }));
+  const sent: Json[] = [];
+  await it.connect(m=>sent.push(m), {...offer,delete_permanently:true});
+  first = false;
+  const refresh = it.refresh(new AbortController().signal);
+  await lookup.promise;
+  await it.bootstrap(parent.session);
+  sent.length = 0;
+  finish.resolve();
+  await refresh;
+  expect(sent.find(m=>m["type"]==="sessions")?.["sessions"]).toMatchObject([{id:parent.session,status:"running"}]);
+  it.close();
+});

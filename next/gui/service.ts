@@ -583,15 +583,17 @@ export class Service {
         if (rest.length > 4096) throw new Error("Watch notice too large.");
         // Every complete hint here predates the first ensuing read. Never
         // merge across a heartbeat, another session or a later network read.
-        let previous: string | undefined;
-        for (const line of lines) {
+        const batch = lines.map(line => {
           const row = fromService(() => decodeNotice(strictJson(line, 4096, 3)));
           if (row instanceof Refusal || (row.session !== undefined && !newSession(row.session)))
             throw new Error("Invalid notice.");
+          return row;
+        });
+        for (const [index, row] of batch.entries()) {
           if (row.session !== undefined && row.order !== undefined)
             this.noticed.set(row.session, Math.max(row.order, this.noticed.get(row.session) ?? 0));
-          if (this.#link && previous !== undefined && previous === row.session) continue;
-          previous = row.session;
+          // Yield the last member so the handler sees the whole group's order.
+          if (this.#link && row.session !== undefined && batch[index + 1]?.session === row.session) continue;
           if (row.beat === true) {
             yield "beat";
             continue;
