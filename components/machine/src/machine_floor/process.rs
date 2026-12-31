@@ -163,6 +163,7 @@ fn main_pid_matches(text: &str, pid: Option<u32>) -> bool {
     pid.is_some_and(|p| p > 0 && text.lines().any(|s| s == format!("MainPID={p}")))
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn verify_unit_pid_output(status_success: bool, text: &str, pid: Option<u32>) -> Result<()> {
     ensure!(
         status_success && main_pid_matches(text, pid),
@@ -171,6 +172,7 @@ fn verify_unit_pid_output(status_success: bool, text: &str, pid: Option<u32>) ->
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 pub async fn verify_unit_pid(unit: &str, pid: Option<u32>) -> Result<()> {
     let output = tokio::time::timeout(
         Duration::from_secs(3),

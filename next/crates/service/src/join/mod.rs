@@ -8,7 +8,7 @@ mod call_presets;
 mod call_visibility;
 pub mod calls;
 mod calls_notice;
-mod control;
+pub(crate) mod control;
 mod delivery_policy;
 mod direct;
 mod documents;
@@ -108,6 +108,7 @@ mod summary;
 mod transfer;
 pub(crate) mod uploads;
 mod view;
+pub(crate) mod widgets;
 mod wrap;
 
 use crate::{
@@ -273,7 +274,9 @@ struct Intake {
     draft: Option<DraftMark>,
     answer: Option<String>,
     call: Option<calls::Record>,
+    widget: Option<widgets::Click>,
     notice: Option<calls_notice::Notice>,
+    control: Option<control::Order>,
     initial: serde_json::Map<String, Value>,
     limited: bool,
     edit: Option<Request>,
@@ -286,6 +289,27 @@ struct Intake {
     fork: Option<fork::Order>,
     stop: Option<String>,
     choice: Option<QueueChoice>,
+}
+
+impl Intake {
+    /// The person for whom a session asks, or who asked.
+    fn author(&self) -> &Principal {
+        match &self.control {
+            Some(_) => &self.registration.owner,
+            None => &self.caller,
+        }
+    }
+}
+
+impl Intake {
+    /// Who asked for it. A session acts with the rights of its owner, but
+    /// under its own name.
+    fn sender(&self) -> Principal {
+        self.control.as_ref().map_or_else(
+            || self.caller.clone(),
+            |order| Principal::Agent(order.caller.clone()),
+        )
+    }
 }
 
 impl Joined {
@@ -514,7 +538,7 @@ impl Joined {
                     .db
                     .read_with(|tx| form::stored(tx, session, &command.id))?
                     == command.answer
-                && self.command_sender(session, &command.id, None)? == command.caller,
+                && self.command_sender(session, &command.id, None)? == command.sender(),
             "operation conflict"
         );
         Ok(true)
@@ -541,6 +565,18 @@ impl Joined {
         notice: Option<calls_notice::Notice>,
         fork: Option<fork::Order>,
     ) -> Result<Response> {
+        self.accept_all(caller, request, call, notice, fork, None)
+            .await
+    }
+    async fn accept_all(
+        &self,
+        caller: Principal,
+        request: &Request,
+        call: Option<calls::Record>,
+        notice: Option<calls_notice::Notice>,
+        fork: Option<fork::Order>,
+        control: Option<control::Order>,
+    ) -> Result<Response> {
         let (op, session) = request.key().context("expected command")?;
         let mut registration = self.find_registration(session)?;
         let create = matches!(request, Request::Create(_));
@@ -563,7 +599,10 @@ impl Joined {
             let provider = self.catalog.pin(&c.provider)?;
             registration = Some(Registration {
                 scope: self.create_scope(c)?,
-                owner: caller.clone(),
+                owner: match &control {
+                    Some(order) => self.registration(&order.caller)?.owner,
+                    None => caller.clone(),
+                },
                 provider: c.provider.clone(),
                 digest: provider.digest().into(),
                 creation: op.into(),
@@ -597,9 +636,9 @@ impl Joined {
             .filter(|r| {
                 editing
                     || r.owner == caller
-                    || (notice.is_some()
+                    || ((notice.is_some() || control.is_some())
                         && r.owner.signed_in()
-                        && matches!(request, Request::Prompt(_)))
+                        && (matches!(request, Request::Prompt(_)) || (create && control.is_some())))
                     || (self.person_prompts
                         && caller.signed_in()
                         && matches!(r.owner, Principal::Agent(_))
@@ -654,9 +693,14 @@ impl Joined {
             }));
         }
         let by = caller.sender();
+        // Its text is as long as one of the person for whom both sessions work.
+        let author = match &control {
+            Some(_) => reg.owner.clone(),
+            None => caller.clone(),
+        };
         let more = match call.as_ref().and_then(|c| c.long_text(request)) {
             Some(body) => Some(body),
-            None => self.prepare_more(&caller, request)?,
+            None => self.prepare_more(&author, request)?,
         };
         let reference = more.as_ref().map(uploads::More::reference).transpose()?;
         let submit =
@@ -700,7 +744,7 @@ impl Joined {
                     );
                 }
                 if c.front == Some(true) {
-                    ensure!(by == "person", "person required");
+                    ensure!(by == "person" || control.is_some(), "person required");
                     ensure!(
                         self.offers.send_first
                             || self.db.item(&key(session), &command(op))?.is_some(),
@@ -823,7 +867,7 @@ impl Joined {
             _ => bail!("not a command"),
         };
         let initial = if let Request::Create(c) = request {
-            let mut initial = self.creation_options(&caller, reg, c)?;
+            let mut initial = self.creation_options(&author, reg, c)?;
             if let Some(call) = call.as_ref() {
                 call_presets::apply(
                     call.preset,
@@ -847,8 +891,10 @@ impl Joined {
                 input_id = format!("command:notice-retry/{row}");
             }
         }
-        let limited =
-            notice.is_none() && matches!(request, Request::Create(_) | Request::Prompt(_));
+        // A message refuses a wider session instead, see `control::Order`.
+        let limited = notice.is_none()
+            && control.is_none()
+            && matches!(request, Request::Create(_) | Request::Prompt(_));
         let intake = Intake {
             pause_mark: match request {
                 Request::Resume(q) => q.pause_mark.clone(),
@@ -864,7 +910,7 @@ impl Joined {
                 Request::Create(c) => {
                     if let Some(title) = &c.title {
                         ensure!(
-                            caller.signed_in() && self.offers.rename && manage::readable(title),
+                            author.signed_in() && self.offers.rename && manage::readable(title),
                             "not accepted: title unavailable or invalid"
                         );
                     }
@@ -875,7 +921,7 @@ impl Joined {
             sources: match request {
                 Request::Create(c) if c.sources.is_some() => {
                     ensure!(
-                        caller.signed_in() && self.offers.create_context,
+                        author.signed_in() && self.offers.create_context,
                         "not accepted: context unavailable"
                     );
                     c.sources.clone().unwrap_or_default()
@@ -885,7 +931,7 @@ impl Joined {
             profile: match request {
                 Request::Create(c) if c.agent.is_some() => {
                     ensure!(
-                        self.agent_profiles && caller.signed_in(),
+                        self.agent_profiles && author.signed_in(),
                         "not accepted: agent unavailable"
                     );
                     c.agent.clone()
@@ -902,7 +948,9 @@ impl Joined {
                 _ => None,
             },
             call,
+            widget: widgets::current(session, op),
             notice,
+            control,
             initial,
             limited,
             // A cold start is several decisions, each checked by its own rules.

@@ -60,6 +60,13 @@ git merge-base --is-ancestor "$revision" origin/main || {
   echo "release revision $revision is not on origin/main" >&2
   exit 1
 }
+# Main also holds the commits of the new system. Their trees have next/ without
+# next/overlay, and this script releases the old Machine only.
+if git cat-file -e "$revision:next" 2>/dev/null &&
+  ! git cat-file -e "$revision:next/overlay" 2>/dev/null; then
+  echo "release revision $revision is a commit of the new system" >&2
+  exit 1
+fi
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 short=${revision:0:12}
 receipt=/var/lib/columbus/ovh-machine-$short-$stamp

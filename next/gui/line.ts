@@ -95,6 +95,8 @@ interface Known {
   savedEdits: Set<string>;
   refusedSteers: Set<string>;
   notices: Map<string, T_Entry>;
+  /** What other sessions added to a running turn. */
+  added: Set<string>;
   memoryNotice?: string;
   missedDrafts?: string;
   record: T_RecordPage | undefined;
@@ -219,7 +221,7 @@ const row = async (item: T_Entry, service: Service, session: string): Promise<Js
     content,
     ...(detail === undefined ? {} : kept ? { kept_reason: detail } : { wait_reason: detail }),
     ...(item.origin === undefined
-      ? { cmid: item.prompt, origin: {kind:"owner"} }
+      ? { cmid: item.prompt, origin: item.from_session === undefined ? { kind: "owner" } : { kind: "peer", from_session: item.from_session } }
       : { origin: { kind: "cowboy", source: "call" } }),
   };
 };
@@ -420,6 +422,7 @@ export class Matrix {
       savedEdits: new Set(),
       refusedSteers: new Set(),
       notices: new Map(),
+      added: new Set(),
       record: undefined,
       owed: 0,
       paid: 0,
@@ -546,8 +549,10 @@ export class Matrix {
     if (known.record && older(complete.summary, known.record.summary)) return known.record;
     this.#observeDispatch(known, complete);
     known.record = complete;
+    for (const steer of complete.items.flatMap((item) => item.steers ?? []))
+      if (steer.from_session !== undefined) known.added.add(steer.operation);
     for (const item of complete.items)
-      if (item.origin !== undefined) known.notices.set(item.prompt, item);
+      if (item.origin !== undefined || item.from_session !== undefined) known.notices.set(item.prompt, item);
     return complete;
   }
 
@@ -1658,7 +1663,8 @@ export class Matrix {
       pages.some((page) =>
         page.events.some(
           (e) =>
-            e.prompt?.startsWith("notice:") === true &&
+            (e.prompt?.startsWith("notice:") === true || e.prompt?.startsWith("agent-") === true) &&
+            !known.added.has(e.prompt) &&
             known.record?.items.some((item) => item.prompt === e.prompt) !== true,
         ),
       );
@@ -1678,6 +1684,8 @@ export class Matrix {
       entry?.origin === undefined
         ? undefined
         : { entry, href: this.#children.link(session, entry.origin.child) },
+      entry?.from_session !== undefined ||
+        (event.prompt !== undefined && this.#sessions.get(session)?.added.has(event.prompt) === true),
     );
     if (result.tag === "envelope" && result.envelope.kind === "update" &&
         result.envelope.update["sessionUpdate"] === "available_commands_update") {
@@ -2306,6 +2314,8 @@ export class Matrix {
   async #receive(session: string, message: Json): Promise<void> {
     if (queueFrame(message["type"])) return this.#pageQueue(session, message);
     switch (message["type"]) {
+      case "btw_cancel":
+        return this.#service.questions.cancel(session, message);
       case "btw_discard":
         return this.#service.questions.discard(session, message["conversation_id"]);
       case "btw_ask":

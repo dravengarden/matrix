@@ -491,6 +491,9 @@ impl Joined {
             } else {
                 None
             };
+            let from_session = self
+                .db
+                .read_with(|tx| control::from_session(tx, session, &id))?;
             if dropped {
                 if self
                     .db
@@ -503,6 +506,7 @@ impl Joined {
                     moved: Some(moved),
                     content,
                     origin,
+                    from_session,
                     steers: None,
                     prompt: op.into(),
                     text,
@@ -626,6 +630,7 @@ impl Joined {
                 moved,
                 content,
                 origin,
+                from_session,
                 steers,
                 prompt: op.into(),
                 text,

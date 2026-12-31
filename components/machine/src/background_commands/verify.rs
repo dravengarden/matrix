@@ -7,7 +7,11 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, bail, ensure};
+#[cfg(target_os = "linux")]
+use anyhow::Context as _;
+#[cfg(any(test, target_os = "linux"))]
+use anyhow::ensure;
+use anyhow::{Result, bail};
 
 #[derive(Debug, Clone)]
 pub struct VerifyExpectations<'a> {
@@ -102,6 +106,7 @@ fn unescape_mountinfo(raw: &str) -> String {
 }
 
 /// Find the effective (most specific / last mounted) entry covering `path`.
+#[cfg(any(test, target_os = "linux"))]
 fn effective_mount<'a>(mounts: &'a [MountEntry], path: &str) -> Option<&'a MountEntry> {
     let norm = path.trim_end_matches('/');
     let norm = if norm.is_empty() { "/" } else { norm };
@@ -122,6 +127,7 @@ fn effective_mount<'a>(mounts: &'a [MountEntry], path: &str) -> Option<&'a Mount
     best.map(|(_, entry)| entry)
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn check_ro_tmpfs_mask<'a>(mounts: &'a [MountEntry], path: &Path) -> Result<&'a MountEntry> {
     let path_str = path.to_string_lossy();
     let Some(entry) = effective_mount(mounts, &path_str) else {
@@ -141,6 +147,7 @@ fn check_ro_tmpfs_mask<'a>(mounts: &'a [MountEntry], path: &Path) -> Result<&'a 
 /// Pre-existing host sub-mounts underneath an overmounted ro-tmpfs mask keep
 /// their original underlying `parent_id` and are unreachable inside the
 /// namespace, so they do NOT descend from the overmounting `mask_mount_id`.
+#[cfg(any(test, target_os = "linux"))]
 fn is_descendant_of(mounts: &[MountEntry], entry: &MountEntry, ancestor_id: u32) -> bool {
     let mut cur = entry;
     for _ in 0..=mounts.len() {
@@ -158,6 +165,7 @@ fn is_descendant_of(mounts: &[MountEntry], entry: &MountEntry, ancestor_id: u32)
     false
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn validate_state_dir_submounts(
     child_mounts: &[MountEntry],
     state_dir: &Path,

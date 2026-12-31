@@ -396,7 +396,11 @@ export default async function ({ cowboy }) {
 
 #[test]
 fn ensure_private_run_root_rejects_symlinks_and_permissive_modes() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    // Nested Nix shells can put TMPDIR beyond the Unix socket path limit.
+    let dir = tempfile::tempdir_in("/tmp").expect("short private tempdir");
+    let long = dir.path().join("x".repeat(80));
+    let err = ensure_private_run_root(&long).expect_err("oversized socket path");
+    assert!(err.contains("path too long"), "unexpected error: {err}");
 
     let target = dir.path().join("real");
     std::fs::create_dir(&target).expect("create target");

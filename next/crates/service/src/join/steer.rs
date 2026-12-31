@@ -191,6 +191,10 @@ impl Joined {
         })
     }
 
+    pub(super) fn steer(&self, owner: &Principal, q: &Steer) -> Result<Response> {
+        self.steer_with(owner, q, None)
+    }
+
     pub(super) fn steer_by(&self, effect: &str) -> Result<account_authority::By> {
         let who: Vec<u8> = self.db.read_with(|tx| {
             Ok(tx.query_row(
@@ -202,8 +206,14 @@ impl Joined {
         Ok(serde_json::from_slice::<Principal>(&who)?.by())
     }
 
-    pub(super) fn steer(&self, owner: &Principal, q: &Steer) -> Result<Response> {
-        ensure!(owner.signed_in(), "person required");
+    /// With an order it is the message of another session.
+    pub(super) fn steer_with(
+        &self,
+        owner: &Principal,
+        q: &Steer,
+        order: Option<&control::Order>,
+    ) -> Result<Response> {
+        ensure!(owner.signed_in() || order.is_some(), "person required");
         let s = &q.session;
         let person = serde_json::to_vec(owner)?;
         let receipt = Response::Accepted(Accepted {
@@ -291,6 +301,9 @@ impl Joined {
                 ),
             )?;
             delivery::bind(tx, s, &q.operation, &delivery::digest(q)?, owner)?;
+            if let Some(order) = order {
+                order.save(tx, self, s, &q.operation, (self.now)())?;
+            }
             tx.execute("INSERT INTO service_steers(session,operation,scope,person,prompt,epoch,worker,turn,effect,text,google,state)
                VALUES(?,?,?,?,?,?,?,?,?,?,?,'waiting')",rusqlite::params![s,q.operation,self.scope,person,prompt,epoch,worker,turn,effect,q.text,google])?;
             Ok(())
@@ -321,11 +334,15 @@ impl Joined {
     }
     pub(super) fn steers(&self, s: &str, prompt: &str) -> Result<Option<Vec<SteerView>>> {
         self.db.read_with(|tx|{
-            let mut stmt=tx.prepare("SELECT operation,text,state FROM service_steers WHERE session=? AND prompt=? AND operation NOT GLOB 'wrap/*' ORDER BY rowid")?;
+            let mut stmt=tx.prepare("SELECT operation,text,state,person FROM service_steers WHERE session=? AND prompt=? AND operation NOT GLOB 'wrap/*' ORDER BY rowid")?;
             let mut items=vec![];
             let mut rows=stmt.query((s,prompt))?;
             while let Some(r)=rows.next()?{
-                items.push(SteerView{operation:r.get(0)?,text:r.get(1)?,state:serde_json::from_value(Value::String(r.get(2)?))?,reason:None});
+                let from_session=match serde_json::from_slice(&r.get::<_,Vec<u8>>(3)?)? {
+                    Principal::Agent(from)=>Some(from),
+                    _=>None,
+                };
+                items.push(SteerView{operation:r.get(0)?,text:r.get(1)?,state:serde_json::from_value(Value::String(r.get(2)?))?,reason:None,from_session});
             }
             Ok((!items.is_empty()).then_some(items))
         })

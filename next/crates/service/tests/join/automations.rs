@@ -109,6 +109,10 @@ async fn due(
     v["access_modes"] = json!(true);
     v["settings_automations"] = json!(true);
     v["extension_view"] = json!(["fixture"]);
+    let key = root.join("push-key");
+    fs::write(&key, [7; 32])?;
+    fs::set_permissions(&key, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    v["push"] = json!({"private_key_file":key,"subject":"mailto:test@example.invalid","origins":["https://push.invalid"]});
     if capabilities {
         v["agent_calls"] = json!({"mode":"tasks"});
         for field in ["settings_agents", "session_tools", "session_memory"] {
@@ -241,6 +245,12 @@ async fn a_run_never_accepts_an_extra_person_prompt() -> Result<()> {
     host.stop().await
 }
 
+/// How many notices the runs caused, whoever listens.
+fn notices(root: &Path) -> Result<usize> {
+    Journal::open(&root.join("ledger"), &root.join("witness"))?
+        .read_with(|tx| Ok(tx.query_row("SELECT count(*) FROM push_seen", [], |r| r.get(0))?))
+}
+
 async fn failed_run(cause: &str, expected: &str) -> Result<()> {
     let root = tempfile::tempdir()?;
     let (host, mut ws, s, id) = due(root.path(), false, cause == "refused").await?;
@@ -272,7 +282,9 @@ async fn failed_run(cause: &str, expected: &str) -> Result<()> {
         "{cause} start {}",
         page["summary"]["start"]
     );
-    host.stop().await
+    host.stop().await?;
+    assert_eq!(notices(root.path())?, 1, "{cause}");
+    Ok(())
 }
 #[tokio::test]
 #[ignore = "staged Pack"]
@@ -657,6 +669,46 @@ async fn unknown_prompt_releases_only_after_exit() -> Result<()> {
     drop(ws);
     host.stop().await?;
     next_slot(root.path(), &s, "ended").await
+}
+/// The old Matrix accepts only `EndTurn` as a run that worked.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_turn_that_ends_with_an_error_is_a_failed_run() -> Result<()> {
+    for (reason, want) in [
+        ("error: Internal error: {}", "failed"),
+        ("MaxTokens", "failed"),
+        ("EndTurn", "completed"),
+    ] {
+        let root = tempfile::tempdir()?;
+        let (host, mut ws, s, id) = due(root.path(), false, false).await?;
+        projects::reply(&mut ws, id, &format!("/worktrees/{s}"), true).await?;
+        let start = workers::next(&mut ws, "ensure_session").await?;
+        boot(&mut ws, &s, &start).await?;
+        let prompt = workers::next(&mut ws, "prompt").await?;
+        let turn = prompt["command_id"].clone();
+        let ev = |seq: u64, body: Value| json!({"type":"worker_event","session_id":s,"worker_epoch":"w","runtime_seq":seq,"event":body});
+        send(
+            &mut ws,
+            ev(
+                3,
+                json!({"event":"turn_started","command_id":turn,"turn_id":turn}),
+            ),
+        )
+        .await?;
+        send(&mut ws, ev(4, json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"half"}}}))).await?;
+        send(
+            &mut ws,
+            ev(
+                5,
+                json!({"event":"turn_ended","turn_id":turn,"stop_reason":reason}),
+            ),
+        )
+        .await?;
+        until(&host, want).await?;
+        host.stop().await?;
+        assert_eq!(notices(root.path())?, 1, "{reason}");
+    }
+    Ok(())
 }
 /// Several definitions become due in one tick.
 #[tokio::test]

@@ -176,16 +176,16 @@ describe("check-ui-boundaries", () => {
     expect(regressed.errors[0]).toContain("web/src/New.tsx");
   });
 
-  test("enforces --no-drafts on EVERY file under storybook/src/stories/Drafts while staying permissive by default", () => {
+  test("enforces --no-drafts on EVERY file under stories/src/stories/Drafts while staying permissive by default", () => {
     const dir = makeFixture({
-      "storybook/src/stories/Drafts/fixtureHelper.ts": "export const x = 1;\n",
-      "storybook/src/stories/Drafts/Demo.stories.tsx": "export default {};\n",
+      "stories/src/stories/Drafts/fixtureHelper.ts": "export const x = 1;\n",
+      "stories/src/stories/Drafts/Demo.stories.tsx": "export default {};\n",
     });
     try {
       const scan = scanUiBoundaries(dir);
       expect(scan.draftFiles).toEqual([
-        "storybook/src/stories/Drafts/Demo.stories.tsx",
-        "storybook/src/stories/Drafts/fixtureHelper.ts",
+        "stories/src/stories/Drafts/Demo.stories.tsx",
+        "stories/src/stories/Drafts/fixtureHelper.ts",
       ]);
       const baseline: UiBoundariesBaseline = {
         version: 1,
