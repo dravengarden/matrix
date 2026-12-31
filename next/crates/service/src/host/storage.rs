@@ -4,6 +4,7 @@ mod admin;
 mod agents;
 mod dashboard;
 mod layout;
+mod ui_history;
 #[path = "login.rs"]
 pub(crate) mod login;
 #[path = "protected.rs"]
@@ -411,6 +412,7 @@ fn choices(
     }
     if cfg.settings_observability {
         list["settings_observability"] = json!(true);
+        list["ui_history"] = json!(true);
     }
     if cfg.settings_evals {
         list["settings_evals"] = json!(true);
@@ -1021,6 +1023,9 @@ pub(super) fn connect(
     let translation = super::translation::routes(cfg, db.clone(), stop.clone())?;
     let mut controls = choices(pins, cfg, db.clone(), &routes, translation.is_some());
     controls = controls.merge(dashboard::fleet::routes(cfg, &routes, machines.clone()));
+    if cfg.settings_observability {
+        controls = controls.merge(ui_history::routes(cfg));
+    }
     controls = controls.merge(agents::profiles(cfg, &routes, db.clone())?);
     controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
     controls = controls.merge(super::skills::routes(cfg, db.clone()));

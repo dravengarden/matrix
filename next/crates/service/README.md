@@ -956,3 +956,16 @@ configuration. To adopt these values, set the following on each applicable
 Keep concurrent session and turn limits, recovery and automatic work budgets,
 places, login requirements and existing holds. The old settings remain valid
 on return. A failed prompt is never resent by changing these settings.
+
+### UI anomaly history
+
+With `settings_observability` enabled, the original UI spool submits only
+catalogued anomaly labels, time, severity, surface, build and optional trace
+ID, deduplicated by batch digest and event index. The signed-in person can
+read up to 1024 anomalies from the last seven days across their devices.
+The cache is scoped to service, issuer and owner. A new page on an older
+service continues to show page-local anomalies only.
+
+The cache is `ui-history.sqlite` beside the ledger database. It is disposable,
+outside ledger backups and recovery. Old entries age out of reads and are
+pruned on the next write. It imports no previous collector logs.

@@ -506,11 +506,15 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     const translated = await automationRequest(req.clone(), path, choice, call);
     if (translated) return translated;
   }
-  if (path === "/api/telemetry/ui-logs" && req.method === "POST" &&
-      record(choice) && choice["settings_observability"] === true)
-    return uiLogs.submit(req, descriptor["user_id"], descriptor["dataset_id"]);
-  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice), choice, uiLogs).catch(() => no("Settings could not be read."));
-  if (report !== undefined) return report;
+  const reader = descriptor;
+  const diagnosticsCall = path.startsWith("/api/observability/") ? call : network;
+  const report = await operationalRead(req, diagnosticsCall,
+    () => active?.connected() === undefined ? undefined : located(call, choice), choice, uiLogs)
+    .catch(() => no("Settings could not be read."));
+  if (report !== undefined) {
+    if (reader !== descriptor || state !== "ready" || Date.now() >= expires) return no(away("new"));
+    return report;
+  }
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
     if (choice === undefined) await readChoice(req.signal);
     if (!timingTrash()) return library.request(req, choice);
@@ -960,6 +964,21 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   // consume them, and only in the shell with no legacy server.
   if (!migrating && !url.search && /^\/api\/automations\/[\w-]+\/runs\/n-[\w-]+(?:\/(?:seen|continue))?$/.test(url.pathname))
     return old(req);
+  // The spool may contain a session reference in a discarded field. Only
+  // the signed-in, content-free projection may cross this boundary.
+  if (!migrating && !url.search && url.pathname === "/api/telemetry/ui-logs" && req.method === "POST") {
+    const signed = descriptor;
+    if (state !== "ready" || !signed || Date.now() >= expires || choice === undefined)
+      return new Response(null, { status: 503 });
+    if (!record(choice) || choice["settings_observability"] !== true)
+      return new Response(null, { status: 404 });
+    const save: typeof call = async (target, init) => {
+      if (descriptor !== signed || req.signal.aborted) return new Response(null, {status: 403});
+      return call(target, { ...init, keepalive: req.keepalive });
+    };
+    return uiLogs.submit(req, signed["user_id"], signed["dataset_id"],
+      choice["ui_history"] === true ? save : undefined);
+  }
   if (!migrating && !url.search && url.pathname === "/api/web-push/subscription") {
     if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
     const answer = await notices.existing(req);
