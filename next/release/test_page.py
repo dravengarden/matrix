@@ -60,15 +60,17 @@ class Test(unittest.TestCase):
         main, scope = tool["main"], tool["main"].__globals__
         for used, stays in (([], []), (["service --config HOME/.rehearsal-ab12_cde/x"], names[:1]), (["HOME/.read-ab12cd_4/ledger.sqlite"], names[2:]),
                             (["ReadWritePaths=HOME/.sixteenth-check-ab12cd_3"], names[1:2]), (["python3 -I /opt/matrix-next/kit/rehearse.py a b"], names),
-                            (["bash /var/tmp/matrix-next-sixteenth-tools/back.sh"], names), (["sudo python3 -IB /opt/matrix-next/kit/leftovers.py"], [])):
+                            (["bash /var/tmp/matrix-next-sixteenth-tools/back.sh"], names),
+                            (["python3 -I reader.py a b c d"], names), (["sudo python3 -IB /opt/matrix-next/kit/leftovers.py"], [])):
             with self.subTest(used), tempfile.TemporaryDirectory() as home:
-                for name in [*names, "pages", ".read-me", "kit"]:
+                for name in [*names, "pages", ".read-me", ".read-settings", "kit"]:
                     os.mkdir(f"{home}/{name}")
                     Path(home, name, "ledger.sqlite").touch()
+                Path(home, ".read-settings/notes").touch()
                 os.symlink(f"{home}/pages", f"{home}/.read-linkto12")
                 with patch.dict(scope, HOME=Path(home), running=lambda: [x.replace("HOME", home) for x in used]), patch("builtins.print"):
                     main()
-                self.assertEqual({p.name for p in Path(home).iterdir()}, {*stays, "pages", ".read-me", "kit", ".read-linkto12"})
+                self.assertEqual({p.name for p in Path(home).iterdir()}, {*stays, "pages", ".read-me", ".read-settings", "kit", ".read-linkto12"})
                 self.assertTrue(Path(home, "pages/ledger.sqlite").exists())
 
     def test_the_service_lane(self):

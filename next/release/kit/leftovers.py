@@ -13,7 +13,9 @@ import sys
 
 HOME, PROC = Path("/opt/matrix-next"), Path("/proc")
 COPY = re.compile(r"\.(rehearsal|sixteenth-check|read)-[a-z0-9_]{8}")      # the names of tempfile
-TOOL = re.compile(r"/(kit|matrix-next-[a-z0-9-]+-tools)/(?!leftovers\.py)[a-z]+\.(py|sh)\b")
+INSIDE = re.compile(r"ledger|witness|copies|signin|[0-9a-f]{12}|generation(\.lock)?|config|ledger\.sqlite(-wal|-shm|-journal)?")
+# However they are started: from a kit, from the tools of an older one, or by hand in their folder.
+TOOL = re.compile(r"\b(rehearse|reader|snapshot|counts|quiet|pair)\.py|\b(switch|back|setting|recover|look)\.sh")
 
 
 def running():
@@ -46,6 +48,8 @@ def main():
     for path in copies:
         if any(str(path) in line for line in used):
             print(f"{path.name} stays, it is in use")
+        elif not all(INSIDE.fullmatch(name) for name in os.listdir(path)):
+            print(f"{path.name} stays, it holds something else")
         else:
             shutil.rmtree(path)
             print(f"{path.name} was left by a killed check, deleted")
