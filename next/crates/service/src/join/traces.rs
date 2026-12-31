@@ -194,7 +194,17 @@ impl Traces {
         }
     }
     pub(crate) fn emit(&self, j: Option<&Journey>, stage: Stage, code: ResultCode, since: Instant) {
-        let duration = since.elapsed();
+        self.interval(j, stage, code, since, Instant::now());
+    }
+    pub(super) fn interval(
+        &self,
+        j: Option<&Journey>,
+        stage: Stage,
+        code: ResultCode,
+        since: Instant,
+        end: Instant,
+    ) {
+        let duration = end.saturating_duration_since(since);
         let blank = Journey::default();
         let j = j.unwrap_or(&blank);
         self.out.runtime(Measurement {
@@ -204,7 +214,7 @@ impl Traces {
             span: &j.span,
             stage,
             code,
-            at_ms: timings::now_ms().saturating_sub(duration.as_millis() as u64),
+            at_ms: timings::now_ms().saturating_sub(since.elapsed().as_millis() as u64),
             duration,
         });
     }

@@ -893,7 +893,7 @@ impl Joined {
             if !matches!(code, ResultCode::Waiting) {
                 t.emit(Some(j), Stage::Dispatch, code, since);
                 if let Some(at) = j.start {
-                    t.emit(Some(j), Stage::Queue, code, at);
+                    t.interval(Some(j), Stage::Queue, code, at, since);
                 }
             }
         }

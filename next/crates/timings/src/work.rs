@@ -71,9 +71,14 @@ pub(crate) fn measured<F: Future>(
 /// For a task that a request starts and awaits: count its work to the request.
 pub fn carry<F: Future>(inner: F) -> impl Future<Output = F::Output> {
     let current = CURRENT.try_with(Clone::clone).ok();
+    let trace = crate::runtime::current_trace();
     async move {
         match current {
-            Some((work, clock)) => measured(work, clock, inner).await,
+            Some((work, clock)) => {
+                crate::runtime::TRACE
+                    .scope(trace, measured(work, clock, inner))
+                    .await
+            }
             None => inner.await,
         }
     }
@@ -82,12 +87,13 @@ pub fn carry<F: Future>(inner: F) -> impl Future<Output = F::Output> {
 /// The same for blocking work, which can also wait for a thread.
 pub fn carry_call<T>(run: impl FnOnce() -> T) -> impl FnOnce() -> T {
     let current = CURRENT.try_with(Clone::clone).ok();
+    let trace = crate::runtime::current_trace();
     let asked = Instant::now();
     move || match current {
         Some((work, clock)) => {
             work.pool
                 .fetch_add(asked.elapsed().as_nanos() as u64, Relaxed);
-            work.during(clock, run)
+            crate::runtime::TRACE.sync_scope(trace, || work.during(clock, run))
         }
         None => run(),
     }

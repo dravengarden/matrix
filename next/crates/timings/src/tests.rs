@@ -77,10 +77,14 @@ async fn a_request_is_reported_with_its_template_database_and_bytes() {
             get(|| async {
                 // As the service does: a task of its own, and blocking work in it.
                 tokio::spawn(carry(async {
+                    assert_eq!(runtime::current_trace().as_deref(), Some(TRACE));
                     database(20);
-                    tokio::task::spawn_blocking(carry_call(|| database(30)))
-                        .await
-                        .unwrap();
+                    tokio::task::spawn_blocking(carry_call(|| {
+                        assert_eq!(runtime::current_trace().as_deref(), Some(TRACE));
+                        database(30)
+                    }))
+                    .await
+                    .unwrap();
                 }))
                 .await
                 .unwrap();
