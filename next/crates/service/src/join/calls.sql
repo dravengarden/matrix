@@ -38,3 +38,8 @@ CREATE TABLE IF NOT EXISTS agent_image_rounds(
  binding BLOB NOT NULL, artifacts BLOB, failure TEXT,
  CHECK(artifacts IS NULL OR failure IS NULL)
 ) STRICT;
+
+-- No foreign keys: these reserved IDs outlive both the call and its sessions.
+CREATE TABLE IF NOT EXISTS agent_image_cleanup(
+ child TEXT PRIMARY KEY, caller TEXT NOT NULL, machine TEXT NOT NULL
+) STRICT;
