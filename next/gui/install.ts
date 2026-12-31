@@ -496,13 +496,13 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
               detail: { provider_accounts: 1 },
             }));
         });
-        return withBrowsers(choice, initial);
+        return withBrowsers(choice, initial, call);
       }
     }
     const response = await dashboard(req, path, choice, descriptor, call).catch(() => no("Account status unavailable."));
     if (response)
       return path === "/api/provider-accounts" && req.method === "GET"
-        ? withBrowsers(choice, response).catch(() => no("Account status unavailable.")) : response;
+        ? withBrowsers(choice, response, call).catch(() => no("Account status unavailable.")) : response;
   }
   if (path === "/api/automations" || path.startsWith("/api/automations/") || path === "/api/cards/query") {
     if (choice === undefined) await readChoice(req.signal).catch(() => false);
@@ -534,7 +534,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     const browser = descriptor && await browserRequest(req, path, choice, descriptor, call);
     if (browser) return browser;
     const login = await sessionLogin(req,choice,descriptor,call,sessionStorage,showLoginSteps);
-    if (login) return path === "/api/provider-accounts" ? withBrowsers(choice, login) : login;
+    if (login) return path === "/api/provider-accounts" ? withBrowsers(choice, login, call) : login;
   }
   // A document can open before the first list.
   if (path.startsWith("/api/doc-translation/") && choice === undefined)

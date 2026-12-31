@@ -1,3 +1,4 @@
+import { type LeftBrowser, validLeftBrowsers } from "./machineBrowser/leftBrowserApi";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { type ClientFailure, createRecoveringRead, readControllerJson } from "./networkRecovery";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
@@ -66,6 +67,8 @@ export interface SubscriptionSnapshot {
   session_providers?: string[];
   /** The Service gate of the optional Machine browser (`accounts.machine_browser`). */
   machine_browser?: "enabled" | "not_enabled";
+  /** Browser profiles that no configured account can open any more. */
+  left_browsers?: LeftBrowser[];
   browser_shares?: BrowserShare[];
   /** The Service's static family table (`browser_families`): Provider id
    * → family. Nothing else may ever share a browser. */
@@ -199,6 +202,7 @@ export function validSubscriptionSnapshot(value: unknown, owner: string | undefi
     (value.agent_initiated_use === undefined || (record(value.agent_initiated_use) &&
       Object.values(value.agent_initiated_use).every((use) => use === "allow" || use === "deny"))) &&
     (value.machine_browser === undefined || value.machine_browser === "enabled" || value.machine_browser === "not_enabled") &&
+    (value.left_browsers === undefined || validLeftBrowsers(value.left_browsers)) &&
     (value.browser_shares === undefined || (Array.isArray(value.browser_shares) && value.browser_shares.every(validBrowserShare))) &&
     (value.browser_share_families === undefined || validShareFamilies(value.browser_share_families)) &&
     (value.portable_providers === undefined || (Array.isArray(value.portable_providers) && value.portable_providers.every(text))) &&

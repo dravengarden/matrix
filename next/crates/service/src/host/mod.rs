@@ -210,7 +210,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let (browser, pictures) = if blocked {
         Default::default()
     } else {
-        browser::routes(cfg, peers.clone(), stop.clone())
+        browser::routes(cfg, peers.clone(), stop.clone())?
     };
     let activity = activity::routes(cfg, service.clone(), peers.clone());
     let side = side::routes(cfg, service.clone(), peers.clone());

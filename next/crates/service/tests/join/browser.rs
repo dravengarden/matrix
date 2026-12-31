@@ -347,16 +347,88 @@ async fn browsers_stay_with_their_person_and_account() -> Result<()> {
     tokio::time::sleep(Duration::from_millis(200)).await;
     let one = open(&host, &mut ws, "bound-fixture", UUID).await?;
     let (mut page, _half, _) = attach(&host, &mut ws, "bound-fixture", UUID, &one, "").await?;
-    fs::remove_file(
-        root.join("auth/persons")
-            .join(format!("{:x}", Sha256::digest(b"synthetic"))),
-    )?;
+    let session = root
+        .join("auth/persons")
+        .join(format!("{:x}", Sha256::digest(b"synthetic")));
+    let signed_in = fs::read(&session)?;
+    fs::remove_file(&session)?;
     assert_eq!(ended(&mut page).await?, Some(4001));
     host.stop().await?;
+    fs::write(&session, signed_in)?;
+    left_profiles_can_be_reset(&path, cfg, &key, &encryption).await?;
     assert!(
         !holds(root, SECRET.as_bytes()),
         "typed text or address kept"
     );
     assert!(!holds(root, token.as_bytes()), "stream token kept");
+    Ok(())
+}
+
+/// Accounts leave the configuration, one after the other. The page still finds
+/// and deletes their profiles, and only theirs.
+async fn left_profiles_can_be_reset(
+    path: &Path,
+    mut cfg: Value,
+    key: &Path,
+    encryption: &str,
+) -> Result<()> {
+    let row =
+        |uuid: &str, scope: &str| json!({"machine_id":"fixture","account_id":uuid,"scope":scope});
+    let named = |uuid: &str| json!({"machine_id":"fixture","account_id":uuid});
+    cfg["machine_browsers"] = json!({"other":"fixture"});
+    fs::write(path, cfg.to_string())?;
+    let host = Process::start(path).await?;
+    let list = host.request("/v1/projects", None, &person()).await?.1;
+    assert!(list.contains("\"machine_browser_left\":true"), "{list}");
+    let (code, left) = ask(&host, "left", "", None).await;
+    assert_eq!(
+        (code, &left["profiles"]),
+        (200, &json!([row(UUID, "fixture")]))
+    );
+    // Not without a sign-in, not one that is still configured.
+    assert_eq!(host.http("/v1/machine-browser/left", None).await?.0, 401);
+    let (code, _) = ask(&host, "left", "/reset", Some(named(accounts::SECOND))).await;
+    assert_eq!(code, 404);
+    // Without the Machine nothing is taken for deleted.
+    let (code, no) = ask(&host, "left", "/reset", Some(named(UUID))).await;
+    assert_eq!(
+        (code, &no["error"]["code"]),
+        (409, &json!("browser_machine_unavailable"))
+    );
+
+    // The whole setting may be gone, too.
+    host.stop().await?;
+    cfg.as_object_mut().unwrap().remove("machine_browsers");
+    fs::write(path, cfg.to_string())?;
+    let host = Process::start(path).await?;
+    let left = ask(&host, "left", "", None).await.1;
+    assert_eq!(left["profiles"].as_array().unwrap().len(), 2);
+    assert_eq!(ask(&host, "bound-other", "", None).await.0, 404);
+    let mut ws = online(&host, key, encryption).await?;
+    for (reason, code, remaining) in [("failed", 409, 2), ("owner_request", 200, 1)] {
+        let (reply, told) = tokio::join!(ask(&host, "left", "/reset", Some(named(UUID))), async {
+            let (id, command) = next(&mut ws).await?;
+            assert_eq!(
+                (&command["kind"], &command["account_id"]),
+                (&json!("query"), &json!(UUID))
+            );
+            tell(&mut ws, state(&id, UUID, "", "hibernated")).await?;
+            let (id, command) = next(&mut ws).await?;
+            assert_eq!(command["kind"], "reset");
+            assert_eq!(command["expected_profile_revision"], 3);
+            let mut event = state(&id, UUID, "", "hibernated");
+            event["reason"] = json!(reason);
+            tell(&mut ws, event).await
+        });
+        told?;
+        assert_eq!(reply.0, code, "{}", reply.1);
+        let left = ask(&host, "left", "", None).await.1;
+        assert_eq!(left["profiles"].as_array().unwrap().len(), remaining);
+    }
+    host.stop().await?;
+    let host = Process::start(path).await?;
+    let left = ask(&host, "left", "", None).await.1;
+    assert_eq!(left["profiles"], json!([row(accounts::SECOND, "other")]));
+    host.stop().await?;
     Ok(())
 }

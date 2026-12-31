@@ -635,9 +635,12 @@ plugin must be installed: pin its release in `extension_catalog` and install it
 under Manage extensions. Set `ipv4_per_unit = true` under `[browser]` in
 `config/matrix-device.toml` of the state directory. Without both switches no
 browser is offered or opened. Before removing an
-account from `machine_browsers`, reset its browser in the page. Afterwards the
-page no longer reaches it and the saved sign-in stays on the Machine. Remove
-the whole setting before going back to a service without it.
+account from `machine_browsers`, reset its browser in the page. If that was
+forgotten, the saved sign-in stays on the Machine: the service remembers it in
+the witness path plus `.browsers`, and Accounts in the page offers to delete it
+while the Machine is still configured and connected. A service without this
+list cannot, so before going back to one reset every browser, then remove the
+whole setting. Remove the Machine from `machines` last.
 
 On ovh-us the old Machine keeps its browser. The new one runs as a system user
 of its own, so neither sees the units, sockets or profiles of the other, and

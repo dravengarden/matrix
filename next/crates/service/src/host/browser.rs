@@ -2,6 +2,8 @@
 //! (docs/machine-browser.md): the same paths, answers, times and rules. A
 //! person opens and uses it, never an agent. The service passes picture and
 //! input on without looking at them, and keeps and prints nothing about it.
+mod kept;
+
 use super::{
     Config,
     access::Access,
@@ -23,6 +25,7 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::StreamExt;
+use kept::{Kept, Profile};
 use machine_link::Connection;
 use machine_wire::{
     BrowserNetwork, ProviderAccountId, Reason,
@@ -34,7 +37,11 @@ use machine_wire::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{sync::watch, time::timeout};
 
 const PROTOCOL: &str = "cowboy-browser-v1";
@@ -58,6 +65,7 @@ struct Place {
 struct Door {
     machines: Arc<Machines>,
     places: BTreeMap<String, Place>,
+    kept: Kept,
     owner: String,
     stop: watch::Receiver<bool>,
 }
@@ -67,9 +75,10 @@ pub(super) fn routes(
     cfg: &Config,
     machines: Arc<Machines>,
     stop: watch::Receiver<bool>,
-) -> (Router, Router) {
-    if cfg.machine_browsers.is_empty() {
-        return (Router::new(), Router::new());
+) -> anyhow::Result<(Router, Router)> {
+    let kept = Kept::read(cfg)?;
+    if cfg.machine_browsers.is_empty() && kept.left(&configured(cfg)).is_empty() {
+        return Ok((Router::new(), Router::new()));
     }
     let places = cfg
         .browser_accounts()
@@ -86,10 +95,13 @@ pub(super) fn routes(
     let door = Arc::new(Door {
         machines,
         places,
+        kept,
         owner: cfg.signin.owner.clone(),
         stop,
     });
     let person = Router::new()
+        .route("/v1/machine-browser/left", get(left))
+        .route("/v1/machine-browser/left/reset", post(reset_left))
         .route("/v1/machine-browser/{account}", get(read))
         .route("/v1/machine-browser/{account}/stream", get(stream))
         .route("/v1/machine-browser/{account}/{action}", post(act))
@@ -98,12 +110,22 @@ pub(super) fn routes(
     let machine = Router::new()
         .route(STREAM_PATH, get(machine_stream))
         .with_state(door);
-    (person, machine)
+    Ok((person, machine))
+}
+
+fn configured(cfg: &Config) -> BTreeSet<(String, String)> {
+    cfg.browser_accounts()
+        .map(|(_, machine, account)| (machine.to_owned(), account.as_str().to_owned()))
+        .collect()
+}
+/// Whether a profile of an account that has left the configuration remains.
+pub(super) fn left_behind(cfg: &Config) -> bool {
+    Kept::read(cfg).is_ok_and(|kept| !kept.left(&configured(cfg)).is_empty())
 }
 
 fn refuse(code: Refused) -> Response {
     let status = match code {
-        "unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+        "unavailable" | "browser_list_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
         "human_required" => StatusCode::FORBIDDEN,
         "account_unavailable" | "browser_not_placed" => StatusCode::NOT_FOUND,
         "invalid_argument" | "invalid_viewport" => StatusCode::BAD_REQUEST,
@@ -126,13 +148,16 @@ fn present(event: &StateEvent, shown: &str) -> Value {
 }
 
 impl Door {
-    fn place(&self, caller: &Caller, account: &str) -> Result<&Place, Refused> {
-        let Caller::Person { subject } = caller else {
-            return Err("human_required");
-        };
-        if *subject != self.owner {
-            return Err("account_unavailable");
+    fn person(&self, caller: &Caller) -> Result<(), Refused> {
+        match caller {
+            Caller::Person { subject } if *subject == self.owner => Ok(()),
+            Caller::Person { .. } => Err("account_unavailable"),
+            _ => Err("human_required"),
         }
+    }
+
+    fn place(&self, caller: &Caller, account: &str) -> Result<&Place, Refused> {
+        self.person(caller)?;
         // The page calls an account "bound-" and its scope.
         self.places
             .get(account.strip_prefix("bound-").unwrap_or(account))
@@ -246,13 +271,74 @@ impl Door {
             network: Some(BrowserNetwork::Ipv4OnlyV1),
             policy_variant: self.variant(place)?,
         };
+        self.remember(place)?;
         let event = self
             .machines
             .browser_command(&place.machine, None, command, OPEN)
             .await
             .ok_or("browser_open_failed")?;
+        // A reset may have ended in between.
+        self.remember(place)?;
         self.verified(place, &event)?;
         Ok(event)
+    }
+
+    fn remember(&self, place: &Place) -> Result<(), Refused> {
+        let account = place.account.as_str();
+        let (scope, _) = (self.places.iter())
+            .find(|(_, p)| p.account == place.account)
+            .ok_or("account_unavailable")?;
+        self.kept.add(Profile {
+            machine_id: place.machine.clone(),
+            account_id: account.to_owned(),
+            scope: scope.clone(),
+        })
+    }
+
+    /// True once the Machine says that the profile is gone.
+    fn emptied(&self, machine: &str, event: &StateEvent) -> Result<bool, Refused> {
+        let done = event.state == State::Hibernated && event.reason == Some(Reason::OwnerRequest);
+        if done {
+            self.machines.browser_answered(machine, event);
+            self.kept
+                .remove(machine, event.instance.account_id.as_str())?;
+        }
+        Ok(done)
+    }
+
+    fn left(&self) -> Vec<Profile> {
+        let configured = (self.places.values())
+            .map(|p| (p.machine.clone(), p.account.as_str().to_owned()))
+            .collect();
+        self.kept.left(&configured)
+    }
+
+    /// Deletes a profile that no account of the configuration can open.
+    async fn reset_left(&self, caller: &Caller, text: &str) -> Result<Value, Refused> {
+        self.person(caller)?;
+        let q: Left = body(text)?;
+        let account_id = (self.left().iter())
+            .find(|p| p.machine_id == q.machine_id && p.account_id == q.account_id)
+            .and_then(|p| serde_json::from_value(json!(p.account_id)).ok())
+            .ok_or("browser_not_placed")?;
+        let ask = |command, patience| {
+            (self.machines).browser_command(&q.machine_id, None, command, patience)
+        };
+        let query = Command::Query {
+            account_id: ProviderAccountId::clone(&account_id),
+        };
+        let seen = ask(query, QUERY)
+            .await
+            .ok_or("browser_machine_unavailable")?;
+        let command = Command::Reset {
+            account_id,
+            expected_profile_revision: seen.profile_revision.unwrap_or(0),
+        };
+        let event = ask(command, RESET).await.ok_or("browser_command_failed")?;
+        if !self.emptied(&q.machine_id, &event)? {
+            return Err("browser_command_failed");
+        }
+        Ok(json!({"profiles":self.left()}))
     }
 
     /// Takes the display and waits until the Machine has confirmed it.
@@ -355,6 +441,13 @@ struct Emptied {
     expected_browser: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Left {
+    machine_id: String,
+    account_id: String,
+}
+
 fn body<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, Refused> {
     serde_json::from_str(text).map_err(|_| "invalid_argument")
 }
@@ -366,6 +459,17 @@ fn own(expected: Option<&String>) -> Result<(), Refused> {
     }
 }
 
+async fn left(Shared(door): Shared<Arc<Door>>, Extension(caller): Extension<Caller>) -> Response {
+    let list = door.person(&caller);
+    respond(list.map(|()| json!({"profiles":door.left()})))
+}
+async fn reset_left(
+    Shared(door): Shared<Arc<Door>>,
+    Extension(caller): Extension<Caller>,
+    text: String,
+) -> Response {
+    respond(door.reset_left(&caller, &text).await)
+}
 async fn act(
     Shared(door): Shared<Arc<Door>>,
     Extension(caller): Extension<Caller>,
@@ -414,9 +518,7 @@ impl Door {
                     .browser_command(&place.machine, None, command, RESET)
                     .await
                     .ok_or("browser_command_failed")?;
-                if event.state == State::Hibernated && event.reason == Some(Reason::OwnerRequest) {
-                    self.machines.browser_answered(&place.machine, &event);
-                }
+                self.emptied(&place.machine, &event)?;
                 Ok(self.result(place, account, &event))
             }
             "navigate" | "snapshot" | "hibernate" => {

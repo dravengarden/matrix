@@ -416,6 +416,9 @@ fn choices(
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if browsers && super::browser::left_behind(cfg) {
+        list["machine_browser_left"] = json!(true);
+    }
     if !cfg.display_names.is_empty() {
         list["display_names"] = json!(cfg.display_names);
     }

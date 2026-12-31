@@ -49,7 +49,7 @@ test("the inventory names the browser of exactly these accounts", async () => {
   const inventory = async (raw: unknown) => {
     const reply = await sessionLogin(get, raw, dataset, no, store);
     if (!reply) throw new Error("no inventory");
-    const same = await withBrowsers(raw, reply);
+    const same = await withBrowsers(raw, reply, no);
     const data: unknown = await same.json();
     return data;
   };
@@ -58,4 +58,26 @@ test("the inventory names the browser of exactly these accounts", async () => {
   const off = { ...list, accounts: list.accounts.map(({ machine_browser: _, ...a }) => a) };
   expect(JSON.stringify(await inventory(off))).not.toContain("browser");
   expect(browsersOffered(off)).toBe(false);
+});
+
+test("the page lists and deletes what an account without a browser left behind", async () => {
+  const profile = { machine_id: "ovh", account_id: "uuid", scope: "three" };
+  const raw = { accounts: [], machine_browser_left: true };
+  const sent: [string, unknown][] = [];
+  const call = (path: string, init: RequestInit) => {
+    sent.push([path, init.body]);
+    return Promise.resolve(Response.json({ profiles: [profile] }));
+  };
+  const inventory = () => Response.json({ registry: { accounts: [{ id: "bound-one" }] } });
+  const data: unknown = await (await withBrowsers(raw, inventory(), call)).json();
+  expect(data).toEqual({ left_browsers: [profile], registry: { accounts: [{ id: "bound-one" }] } });
+  // A list that cannot be read hides no account.
+  expect(await (await withBrowsers(raw, inventory(), no)).json()).toEqual({ registry: { accounts: [{ id: "bound-one" }] } });
+  const path = "/api/provider-accounts/left-browsers/reset";
+  const reset = (shown: string) => browserRequest(new Request("https://service.invalid" + path,
+    { method: "POST", body: JSON.stringify({ dataset: shown, machine_id: "ovh", account_id: "uuid" }) }), path, raw, dataset, call);
+  expect((await reset("other"))?.status).toBe(409);
+  expect((await reset("data"))?.status).toBe(200);
+  expect(sent).toEqual([["/v1/machine-browser/left", undefined],
+    ["/v1/machine-browser/left/reset", '{"machine_id":"ovh","account_id":"uuid"}']]);
 });
