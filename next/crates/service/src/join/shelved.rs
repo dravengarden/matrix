@@ -207,7 +207,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_command_says_what_it_does_in_the_trash() -> Result<()> {
-        let source = include_str!("../generated.rs");
+        let source = include_str!("../../../service-wire/src/generated.rs");
         let (_, list) = source.split_once("pub enum Request {").context("list")?;
         let (list, _) = list.split_once('}').context("list")?;
         let mut left: std::collections::BTreeSet<&str> = list
@@ -334,7 +334,7 @@ mod tests {
 
     /// Every route that a page can use. `Adds` asks for the guard in its own file.
     const ROUTES: &[(Does, &str, &str)] = &[
-        (Else, "/v1/commands", "lib.rs"),
+        (Else, "/v1/commands", "../../service-wire/src/lib.rs"),
         (Else, "/v1/me", "../../signin/src/oidc.rs"),
         (Else, "/v1/timings", "../../timings/src/lib.rs"),
         (Else, "/v1/account", "host/account.rs"),

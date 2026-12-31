@@ -1,7 +1,7 @@
 //! CLI adapter. Both the binary and tests use the same HTTP client.
 pub mod legacy;
 use clap::{Parser, Subcommand};
-use service::{MAX_RESPONSE, generated::*};
+use service_wire::{MAX_RESPONSE, generated::*};
 mod transport;
 use std::{path::PathBuf, time::Duration};
 use transport::{Destination, Endpoint};

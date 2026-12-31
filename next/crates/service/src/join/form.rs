@@ -3,7 +3,9 @@
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 
-const ACCEPT: &str = "accept";
+#[cfg(test)]
+pub(crate) use service_wire::form::validate;
+use service_wire::form::{ACCEPT, check};
 
 pub(super) struct Form {
     /// The agent marked a field as a credential.
@@ -69,21 +71,6 @@ pub(super) fn split(option: &str) -> (&str, Option<&str>) {
         Some(content) if content.starts_with('{') => (ACCEPT, Some(content)),
         _ => (option, None),
     }
-}
-
-fn check(content: &str) -> Result<()> {
-    ensure!(
-        content.starts_with('{')
-            && serde_json::from_str::<Value>(content).is_ok_and(|v| v.is_object()),
-        "expected one JSON object"
-    );
-    Ok(())
-}
-pub(crate) fn validate(option: &str, content: &str) -> Result<(), Problem> {
-    if option != ACCEPT {
-        return Err(problem("answer", "only possible with accept", option));
-    }
-    check(content).map_err(|e| problem("answer", &e.to_string(), ""))
 }
 
 impl Joined {

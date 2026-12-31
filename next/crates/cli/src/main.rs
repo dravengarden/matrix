@@ -7,7 +7,7 @@ async fn main() -> ExitCode {
     if let [cmd, path, rest @ ..] = args.as_slice()
         && cmd == "account"
     {
-        return match service::account(std::path::Path::new(path), rest) {
+        return match service_wire::account(std::path::Path::new(path), rest) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
