@@ -112,10 +112,12 @@ def assemble(base, adapter, output, generation, guard=None, earlier=(), bundle=N
         file.write_bytes(contents)
     if bundle:
         from bundle.history import retain
+        from bundle.packed import pack
         from bundle.release import bind_entry, enable
         bind_entry(output, main)
         retain(output, earlier)
         enable(output, bundle)
+        pack(output, earlier)
     else:
         keep_earlier(output, earlier)
 

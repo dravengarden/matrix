@@ -90,7 +90,23 @@ async fn outcomes(source: &str) -> Result<()> {
     Ok(())
 }
 
+/// Unoptimized, one function this long needs most of the 2 MiB of a test
+/// thread. The service itself has its usual threads in the staged tests.
 async fn scenario(whole: &str) -> Result<()> {
+    std::thread::scope(|threads| {
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn_scoped(threads, || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(run(whole))
+            })?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+async fn run(whole: &str) -> Result<()> {
     eprintln!("case {whole}");
     let (source, case) = whole.split_once(':').unwrap_or((
         if matches!(whole, "queued" | "draft") {

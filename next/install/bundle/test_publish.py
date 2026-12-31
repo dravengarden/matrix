@@ -1,19 +1,32 @@
 """Exercise the command without an account, network access or real Wrangler."""
 import base64
+import gzip
 import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import chdir
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from email.message import Message
 
-import publish
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from bundle import packed, publish
+
+
+def brotli(data):
+    return subprocess.run(["node", "-e", "process.stdout.write(require('zlib').brotliCompressSync("
+                           "require('fs').readFileSync(0)))"], input=data, stdout=subprocess.PIPE, check=True).stdout
+
+
+SMALL = brotli(b"good")
 
 
 class Public(io.BytesIO):
@@ -36,6 +49,10 @@ def release(page):
     (page / "index.html").write_text(
         '<meta name="matrix-bundle" content="https://files.test">'
         f'<script type="application/json" id="bundle-hashes">{manifest}</script>')
+    (page / "packed").mkdir()
+    (page / "packed/main-12345678.js.br").write_bytes(SMALL)
+    (page / "packed/hashes.json").write_text(json.dumps({
+        "main-12345678.js.br": base64.b64encode(hashlib.sha256(SMALL).digest()).decode()}))
 
 
 def negative(request):
@@ -138,6 +155,35 @@ class Publisher(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "mismatched"):
                 publish.stage(root, [root], "https://files.test", "https://page.test")
 
+    def test_packed_file_of_another(self):
+        """The list beside the packed files fits them. Only their contents tell."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            release(root)
+            for out, data in enumerate([brotli(b"other"), b"not packed at all"]):
+                (root / str(out)).mkdir()
+                (root / "packed/main-12345678.js.br").write_bytes(data)
+                (root / "packed/hashes.json").write_text(json.dumps({
+                    "main-12345678.js.br": base64.b64encode(hashlib.sha256(data).digest()).decode()}))
+                with self.assertRaisesRegex(ValueError, "holds other bytes"):
+                    publish.stage(root / str(out), [root], "https://files.test", "https://page.test")
+
+    def test_earlier_packed_file_of_another(self):
+        with tempfile.TemporaryDirectory() as directory:
+            earlier, page = Path(directory, "earlier"), Path(directory, "page")
+            for root in (earlier, page):
+                (root / "assets").mkdir(parents=True)
+                (root / "assets/one-12345678.js").write_bytes(b"one()")
+                (root / "assets/two-12345678.js").write_bytes(b"two()")
+            (earlier / "packed").mkdir()
+            kept = brotli(b"two()")
+            for name in ["one", "two"]:
+                (earlier / f"packed/{name}-12345678.js.br").write_bytes(kept)
+            packed.pack(page, [earlier])
+            self.assertEqual({path.name[:3]: held for path, held in publish.unpacked(page.glob("packed/*.br")).items()},
+                             {name[:3]: hashlib.sha256(name.encode()).hexdigest() for name in ["one()", "two()"]})
+            self.assertEqual((page / "packed/two-12345678.js.br").read_bytes(), kept)
+
     def test_names(self):
         with tempfile.TemporaryDirectory() as directory, chdir(directory), \
                 patch.object(publish, "check_profile"), patch.object(publish, "inventory") as inspect, \
@@ -192,7 +238,9 @@ if test "$1" = auth; then echo '{"token":"fixture"}'; exit; fi
 test "$1" = deploy
 grep -q 11111111111111111111111111111111 wrangler.jsonc
 test "$(find public -type f | wc -l)" = 2
-grep -q https://page.test public/_headers
+cmp public/packed/main-12345678.js.br "$HOME"/one/packed/main-12345678.js.br
+test -s host.js
+grep -q https://page.test wrangler.jsonc
 grep -q files.test wrangler.jsonc
 test -z "${SSH_AUTH_SOCK-}${SERVICE_TOKEN-}${OUT-}"
 test "$CLOUDFLARE_AUTH_PROFILE" = fixture
@@ -206,11 +254,27 @@ cp public/assets/main-12345678.js "$HOME/copied"
                             CLOUDFLARE_AUTH_PROFILE="fixture"), \
                     patch.object(sys, "argv", args), patch.object(publish, "build_opener") as opener:
                 queries = []
+                coding = ["br"]
+                shown = []
                 def respond(request, timeout):
                     self.assertEqual(request.get_header("User-agent"), "Static-Asset-Verifier/1.0")
                     if request.host == "files.test":
                         self.assertIsNone(request.get_header("Authorization"))
-                        return Public(out.read_bytes())
+                        if "/packed/" in request.full_url:
+                            if shown:
+                                return Public(SMALL)
+                            raise HTTPError(request.full_url, 404, "", Message(), io.BytesIO())
+                        if request.get_header("Accept-encoding") == "gzip":
+                            answer = Public(gzip.compress(out.read_bytes()))
+                            answer.headers = deepcopy(Public.headers)
+                            answer.headers["Content-Encoding"] = "gzip"
+                            return answer
+                        if request.get_header("Accept-encoding") != publish.BROWSER:
+                            return Public(out.read_bytes())
+                        answer = Public(SMALL)
+                        answer.headers = deepcopy(Public.headers)
+                        answer.headers["Content-Encoding"] = coding[0]
+                        return answer
                     if request.host in ("dns.google", "cloudflare-dns.com"):
                         self.assertIsNone(request.get_header("Authorization"))
                         self.assertEqual(request.get_header("Accept"), "application/dns-json")
@@ -238,6 +302,20 @@ cp public/assets/main-12345678.js "$HOME/copied"
                 ])
                 self.assertIn("assets/main-12345678.js", Path("SHA256SUMS").read_text())
                 args.append("--verify-only")
+                shown.append("packed")
+                with self.assertRaisesRegex(ValueError, "not a public path"):
+                    publish.main()
+                shown.clear()
+                publish.main()
+                # Packed twice, or by the host itself.
+                coding[0] = "gzip"
+                with self.assertRaisesRegex(ValueError, "verification"):
+                    publish.main()
+                coding[0] = "br"
+                Path("one/packed/main-12345678.js.br").write_bytes(b"other")
+                with self.assertRaisesRegex(ValueError, "unexpected packed"):
+                    publish.main()
+                Path("one/packed/main-12345678.js.br").write_bytes(SMALL)
                 out.write_bytes(b"bad")
                 with self.assertRaisesRegex(ValueError, "verification"):
                     publish.main()

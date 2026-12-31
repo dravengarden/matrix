@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -147,7 +148,7 @@ def local(page):
     return KEEP / Path(page).parent.name / "page" if page.startswith(PAGES + "/") else Path(page)
 
 
-def build(rev, base, read=()):
+def build(rev, base, read=(), here=False):
     rev = run("git", "rev-parse", rev + "^{commit}")
     was = live_page()
     base = base or released()["commit"] or no("the live page comes from a full release, name its commit with --base")
@@ -160,8 +161,12 @@ def build(rev, base, read=()):
         no(f"{out} exists")
     out.mkdir(parents=True)
     step(f"{len(changed)} files changed since {base[:12]}, all page code")
-    where = f"git+file:///home/draven/columbus/matrix?rev={rev}&allRefs=1#cowboy-web"
-    web = run("ssh", "falcon", f"cd columbus/matrix && flock .git/release-fetch git fetch -q origin && nix build --no-link --print-out-paths '{where}'")
+    if here:
+        web = run("nix", "build", "--no-link", "--print-out-paths", "--cores", "8", "--option", "substituters", "https://cache.nixos.org",
+                  f"git+file://{HERE.parents[1]}?rev={rev}&allRefs=1#cowboy-web")
+    else:
+        where = f"git+file:///home/draven/columbus/matrix?rev={rev}&allRefs=1#cowboy-web"
+        web = run("ssh", "falcon", f"cd columbus/matrix && flock .git/release-fetch git fetch -q origin && nix build --no-link --print-out-paths '{where}'")
     run("nix-store", "-r", web, "--add-root", out / "web")
     step("web " + web)
     with tempfile.TemporaryDirectory() as t:
@@ -195,25 +200,36 @@ def build(rev, base, read=()):
     step(f"built and tried: page.py live {rev[:12]}")
 
 
-def publish(out, old):
-    """Everything is uploaded, so no old file can go. Read back what is new and some of what was there."""
-    sys.path.insert(0, str(INSTALL / "bundle"))
-    import publish as tool
-    from urllib.error import HTTPError
-    look = tool.verify
+# The publisher's own check, run on ovh. It reads there what a browser gets, in seconds, while a slow line of this host cuts
+# large files short and makes them look wrong.
+CHECK = """
+import json, sys
+given = json.load(sys.stdin)
+tool = {"__name__": "publish", "__file__": "/publish.py"}
+exec(compile(given["code"], "publish.py", "exec"), tool)
+try:
+    tool["verify"](*given["what"])
+except Exception as error:
+    sys.exit(print(type(error).__name__, error, getattr(error, "url", "")) or 1)
+"""
 
-    def verify(origin, site, hashes):
-        have = {"assets/" + f.name for f in (old / "assets").iterdir()}
-        some = {k: v for i, (k, v) in enumerate(sorted(hashes.items())) if k not in have or i % 50 == 0}
-        for pause in (0, 20, 60, None):
-            try:
-                time.sleep(pause or 0)
-                look(origin, site, some)
-                return step(f"{len(some)} of {len(hashes)} public files read back")
-            except (HTTPError, TimeoutError) as error:
-                if pause is None:
-                    raise
-                print("again:", error, flush=True)
+
+def publish(out, bundle=INSTALL / "bundle"):
+    """Everything is uploaded, so no old file can go. Then every file is read back, until one whole pass is right."""
+    sys.path.insert(0, str(bundle))
+    import publish as tool
+    given = {"code": (bundle / "publish.py").read_text()}
+
+    def verify(*what):
+        # For some seconds after it the edge still answers as before.
+        for pause in (20, 60, 60, None):
+            code, text = remote("nice -n 15 python3 -IBc " + shlex.quote(CHECK), json.dumps({**given, "what": what}))
+            if code == 0:
+                return step("every public file read back from ovh")
+            print("again:", (text.strip().splitlines() or ["no answer"])[-1], flush=True)
+            if pause is None:
+                no("the public files are not right")
+            time.sleep(pause)
     tool.verify = verify
     os.environ.update(CLOUDFLARE_AUTH_PROFILE="draven", WRANGLER_SEND_METRICS="false")
     os.chdir(KEEP)      # .published-assets.json, the receipt that this Worker is ours
@@ -296,7 +312,7 @@ def live(name, minutes, hot=False):
     under = state if state.get("kind") == "service" else state.get("under")
     if base and (out / "base").exists() and base != run("git", "rev-parse", (out / "base").read_text().strip()):
         no("this was built on another release than the one that is live")
-    publish(out, local(was))
+    publish(out)
     there = f"{PAGES}/{name}"
     asked(f"sudo mkdir -p {there}")
     old = was if was.startswith("/opt/") else asked(f"sudo readlink -f {was}")
@@ -369,6 +385,7 @@ if __name__ == "__main__":
     one.add_argument("rev")
     one.add_argument("--base")
     one.add_argument("--read", nargs="*", default=[], help="a file outside, or with a name of lane 3, that you have read")
+    one.add_argument("--here", action="store_true", help="build on this host, while Falcon is not to be used")
     two = does.add_parser("live")
     two.add_argument("id")
     two.add_argument("--alone", action="store_true")
@@ -376,7 +393,7 @@ if __name__ == "__main__":
     does.add_parser("back")
     a = parser.parse_args()
     if a.do == "build":
-        build(a.rev, a.base, a.read)
+        build(a.rev, a.base, a.read, a.here)
     else:
         with locked(a.do + " page"):
             live(a.id, a.wait, a.alone) if a.do == "live" else back()

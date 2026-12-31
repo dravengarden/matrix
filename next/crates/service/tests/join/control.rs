@@ -983,6 +983,59 @@ async fn an_open_interrupt_survives_a_return_to_the_release_before() -> Result<(
     r.host.stop().await
 }
 
+/// Release 31 accepts no message this large, but reads and delivers one.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_large_picture_survives_a_return_to_the_release_before() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let before = std::env::var_os("RETURN_SERVICE").map(PathBuf::from);
+    let binary = before.as_deref().unwrap_or(Path::new(BIN));
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| v["uploads"] = json!(true)).await?;
+    let data = "*".repeat(9 * 1024 * 1024 + 1);
+    let digest = format!("{:x}", Sha256::digest(&data));
+    let mut stream = tokio::net::TcpStream::connect(r.host.addr).await?;
+    let request = format!(
+        "PUT /v1/uploads/{digest} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+        data.len()
+    );
+    stream.write_all(request.as_bytes()).await?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await?;
+    ensure!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    for operation in ["large", "later"] {
+        r.person(
+            json!({"tag":"prompt","session":TARGET,"operation":operation,"text":operation,
+            "content":[{"type":"image","digest":digest,"name":"picture"}]}),
+        )
+        .await?;
+    }
+    r.host.child.kill().await?;
+    r.check_return(binary)?;
+    r.restart_as(binary, "").await?;
+    for (count, forward) in [(2, false), (3, true)] {
+        if forward {
+            r.restart("").await?;
+        }
+        r.finish(TARGET, "EndTurn").await?;
+        r.until("the picture did not arrive", |r| {
+            r.texts(TARGET).len() == count
+        })
+        .await?;
+        let picture = r
+            .blocks
+            .as_array()
+            .context("no blocks")?
+            .iter()
+            .find_map(|block| block["data"].as_str())
+            .context("no picture")?;
+        assert_eq!(picture.len(), data.len().div_ceil(3) * 4);
+    }
+    ensure!(r.texts(TARGET) == ["keep", "large", "later"]);
+    r.host.stop().await
+}
+
 /// Without the setting the operation is as if missing, and nothing is stored.
 #[tokio::test]
 #[ignore = "staged service"]
