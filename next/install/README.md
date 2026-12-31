@@ -253,6 +253,18 @@ It cannot recover anything already deleted.
 
 ## Translation
 
+Before carrying translation forward, identify the previous translator and
+the store holding its results. The old Matrix `doc_translation` preference
+alone is insufficient. Its block API can use a named account or a provider
+endpoint and cache verified blocks in the Matrix Store or Home. Enabling
+Torres would send the document to a different service in that case. Leave
+`settings_translation` absent. No block cache is imported by this setting.
+
+For an existing Torres installation, retain the original service ID, owner,
+Torres address and client identity. Changing the address does not carry
+over a person's consent. Torres retains the results. The local ledger stores
+the preference, receipts and references used for erasure.
+
 Off unless `service.json` has `settings_translation`. English text of an
 opened document then goes to the [Torres](https://github.com/dravengarden/torres)
 service named there, for each person who turned translation on, and from there

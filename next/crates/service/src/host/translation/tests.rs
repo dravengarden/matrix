@@ -299,6 +299,32 @@ async fn persons_are_apart_and_nothing_leaves_for_one_who_has_it_off() -> Result
 }
 
 #[tokio::test]
+async fn a_saved_choice_never_sends_a_document_to_a_different_translator() -> Result<()> {
+    let original = lab(|_| opened(json!({}))).await?;
+    let mut other = lab(|_| opened(json!({}))).await?;
+    original.turn("a", true)?;
+    let first = text(original.open("a").await).await;
+    assert!(first.contains("计划"));
+
+    // Reuse the same service ledger with a fresh in-memory settings cache.
+    // A changed destination must not inherit the original opt-in.
+    other.reading.db = original.reading.db.clone();
+    assert_eq!(other.open("a").await.status(), 409);
+    assert!(other.lines().is_empty());
+
+    let mut back = original.reading.clone();
+    back.on = Arc::default();
+    let again = ask(&back, "a", "POST", "", sent(TEXT)).await;
+    assert_eq!(text(again).await, first);
+    let seen = original.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].owner, seen[1].owner);
+    assert_eq!(seen[0].body["library"], seen[1].body["library"]);
+    assert_eq!(seen[0].body["path"], seen[1].body["path"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn every_refusal_there_is_one_the_page_understands() -> Result<()> {
     for (there, here) in [
         (400, 422),
