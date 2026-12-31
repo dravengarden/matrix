@@ -4,7 +4,7 @@ import {guardPending} from "../install/prompt-guard.ts";
 import {submitKey} from "./reviewSubmit.ts";
 import { BrowserJournal, Delivery, ledger, type Decision, type SlowMessage } from "./dispatch.ts";
 import { showLoginSteps } from "../install/login-guard.ts";
-import { catalog } from "./providerMarks.ts";
+import { catalog, hosts } from "./providerMarks.ts";
 import { labelled } from "./names.ts";
 import { guardSheetOpening, phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
@@ -455,7 +455,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   if (path === "/api/plugins" && req.method === "GET" && choice === undefined)
     await readChoice(req.signal).catch(() => false);
   if (record(choice) && choice["settings_extension_management"] === true) {
-    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines }), catalog(choice, active?.connected()?.providers())).catch(() => no("Extension status unavailable."));
+    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines }), catalog(choice, active?.connected()?.providers()), hosts(choice, active?.connected()?.providers())).catch(() => no("Extension status unavailable."));
     if (reply !== undefined) return reply;
   }
   if (req.method === "GET")
@@ -472,7 +472,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
           providers: catalog(choice, active?.connected()?.providers()),
           authentications: [],
           authentication_executors: [],
-          platform: { hosts: [] },
+          platform: { hosts: hosts(choice, active?.connected()?.providers()) },
         });
     }
   if (dashboardPath(path)) {
