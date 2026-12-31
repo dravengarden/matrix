@@ -291,7 +291,9 @@ async fn one_sign_in_serves_two_machines_and_ends_no_session() -> Result<()> {
     let snap = snapshot(&here);
     send(&mut near, json!({"type":"snapshot","worker":snap})).await?;
     turn(&mut near, "n-new", 1, json!({"event":"ready"})).await?;
-    prompted(&host, &mut near, "n-new", "still").await?;
+    let id = prompted(&host, &mut near, "n-new", "still").await?;
+    let began = json!({"event":"turn_started","turn_id":id,"command_id":id});
+    turn(&mut near, "n-new", 2, began).await?;
 
     // The far Machine refreshes. The near one gets it, and so does a line that
     // was not there, after a restart of the service.
@@ -559,8 +561,19 @@ async fn a_prompt_waits_while_its_machine_takes_a_credential() -> Result<()> {
     send(&mut near, json!({"type":"snapshot","worker":snap})).await?;
     turn(&mut near, "n-new", 1, json!({"event":"ready"})).await?;
 
+    // The other way round: a prompt that is on its way arrives first.
+    let id = prompted(&host, &mut near, "n-new", "first").await?;
     sign_in(&host, &mut near, "more", "two").await?;
+    let early = timeout(
+        Duration::from_millis(1500),
+        asked(&mut near, "apply_provider_auth"),
+    );
+    assert!(early.await.is_err(), "sent before the prompt began");
+    let began = json!({"event":"turn_started","turn_id":id,"command_id":id});
+    turn(&mut near, "n-new", 2, began).await?;
     let frame = asked(&mut near, "apply_provider_auth").await?;
+    let ended = json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"});
+    turn(&mut near, "n-new", 3, ended).await?;
     api(
         &host,
         &json!({"tag":"prompt","session":"n-new","operation":"text","text":"text"}),

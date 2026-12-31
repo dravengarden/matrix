@@ -14,6 +14,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use machine_wire::{NativeIdentity, ProviderMaterializationState as Files, ProviderReplicaState};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::atomic::AtomicBool,
     time::{Duration, Instant},
 };
 
@@ -27,6 +28,7 @@ const ADDRESSES: [&str; 2] = [
 ];
 
 const TICK: Duration = Duration::from_secs(10);
+const SOON: Duration = Duration::from_millis(100);
 /// An answer that did not come in this time does not come any more.
 const ANSWER: Duration = Duration::from_secs(60);
 const DELAYS: [u64; 6] = [5, 15, 60, 300, 900, 3600];
@@ -64,6 +66,8 @@ pub(in crate::host) struct Shared {
     sign_ins: Records,
     backoff: Mutex<Backoff>,
     changed: tokio::sync::Notify,
+    /// A delivery waits for a prompt only.
+    soon: AtomicBool,
     /// The wipe on its way to a Machine without a place, with its enrolment.
     gone: Mutex<BTreeMap<String, (String, u64, Instant, String)>>,
 }
@@ -73,6 +77,20 @@ pub(super) struct Place {
     shared: Arc<Shared>,
     /// The first credential of each sign-in that its Machine confirmed.
     first: Records,
+    db: Journal,
+    order: Mutex<Order>,
+}
+
+/// A Machine ends its idle workers when it takes a credential. A prompt that
+/// meets such a worker comes back unsent. So only one of both is on its way.
+#[derive(Default)]
+struct Order {
+    /// Until then the Machine may be taking a credential.
+    taking: u64,
+    /// The prompts sent since, by attempt.
+    prompts: BTreeMap<String, u64>,
+    /// A prompt waits for the end of it.
+    waits: bool,
 }
 
 #[derive(Default)]
@@ -131,6 +149,7 @@ impl Shared {
             sign_ins: Records::install(db, &format!("one:{scope}"), &b.machine)?,
             backoff: Mutex::default(),
             changed: tokio::sync::Notify::new(),
+            soon: AtomicBool::new(false),
             gone: Mutex::default(),
         })
     }
@@ -139,9 +158,10 @@ impl Shared {
     }
     /// Something is to be delivered, or the time for another try has come.
     pub async fn due(&self) {
+        let soon = self.soon.swap(false, Ordering::AcqRel);
         tokio::select! {
             () = self.changed.notified() => {}
-            () = tokio::time::sleep(TICK) => {}
+            () = tokio::time::sleep(if soon { SOON } else { TICK }) => {}
         }
     }
     fn failed(&self, machine: &str, generation: u64) {
@@ -259,12 +279,61 @@ impl Login {
         db: Journal,
         scope: &str,
     ) -> Result<()> {
-        let first = Records::install(db, &format!("at:{scope}"), &self.binding.machine)?;
+        let first = Records::install(db.clone(), &format!("at:{scope}"), &self.binding.machine)?;
         if let Some(row) = first.read(None)? {
             self.generation.store(row.generation, Ordering::Release);
         }
-        self.place = Some(Place { shared, first });
+        self.place = Some(Place {
+            shared,
+            first,
+            db,
+            order: Mutex::default(),
+        });
         Ok(())
+    }
+    /// Asked for each prompt before it is claimed.
+    pub(in crate::host) fn may_prompt(&self, attempt: &str) -> bool {
+        let Some(place) = &self.place else {
+            return true;
+        };
+        let mut order = place.order.lock().unwrap();
+        let now = now();
+        order.prompts.retain(|_, until| now < *until);
+        if now < order.taking {
+            order.waits = true;
+            return false;
+        }
+        let until = now + TICK.as_millis() as u64;
+        order.prompts.entry(attempt.into()).or_insert(until);
+        true
+    }
+    /// No prompt is between its claim and its turn. None is sent from now on.
+    /// One that does not begin within a tick holds nothing back.
+    fn take(place: &Place) -> Result<bool> {
+        let mut order = place.order.lock().unwrap();
+        let now = now();
+        for (id, until) in &order.prompts {
+            if now < *until
+                && let Some((.., outcome)) = place.db.attempt(id)?
+                && matches!(outcome, None | Some(actor_contract::Outcome::Unknown(_)))
+            {
+                return Ok(false);
+            }
+        }
+        order.taking = now + TICK.as_millis() as u64;
+        Ok(true)
+    }
+    /// A prompt waited, and nothing holds it any more.
+    pub(in crate::host) fn released(&self) -> bool {
+        self.place.as_ref().is_some_and(|place| {
+            let mut order = place.order.lock().unwrap();
+            now() >= order.taking && std::mem::take(&mut order.waits)
+        })
+    }
+    pub(super) fn taken(&self) {
+        if let Some(place) = &self.place {
+            place.order.lock().unwrap().taking = 0;
+        }
     }
     pub(in crate::host) fn shared(&self) -> Option<&Arc<Shared>> {
         self.place.as_ref().map(|p| &p.shared)
@@ -453,7 +522,8 @@ impl Login {
                 .is_some_and(|(id, ..)| id == request_id) =>
             {
                 if let Some((_, generation, _)) = live.delivering.apply.take() {
-                    self.taking.store(0, Ordering::Release);
+                    self.taken();
+                    route.wake();
                     shared.failed(&self.binding.machine, generation);
                 }
                 return Ok(());
@@ -711,16 +781,19 @@ impl Login {
         }
         let envelope = vault.seal(provider, recipient, true, &shared.signer)?;
         let (request_id, generation) = (nonce()?, envelope.auth_generation);
-        // A line that is just busy is asked again with the next look.
-        let until = now() + TICK.as_millis() as u64;
-        self.taking.store(until, Ordering::Release);
+        if !Self::take(place)? {
+            shared.soon.store(true, Ordering::Release);
+            return Ok(());
+        }
+        // A line that is just busy is asked again soon.
         if send(Out::ApplyProviderAuth {
             request_id: request_id.clone(),
             envelope: Box::new(envelope),
         }) {
             live.delivering.apply = Some((request_id, generation, Instant::now()));
         } else {
-            self.taking.store(0, Ordering::Release);
+            self.taken();
+            shared.soon.store(true, Ordering::Release);
         }
         Ok(())
     }
@@ -755,7 +828,7 @@ impl Login {
         }) else {
             return Ok(());
         };
-        self.taking.store(0, Ordering::Release);
+        self.taken();
         route.wake();
         let wiped = vault
             .status(provider)

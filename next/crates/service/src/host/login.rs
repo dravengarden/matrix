@@ -51,8 +51,6 @@ pub(in crate::host) struct Login {
     package: Package,
     signer: Option<portable::SigningKey>,
     generation: AtomicU64,
-    /// Until then the Machine may be taking a credential of the vault.
-    taking: AtomicU64,
     live: Mutex<Live>,
     limits: Mutex<Option<limits::Reading>>,
     /// One sign-in serves this and other Machines.
@@ -127,7 +125,6 @@ impl Login {
             package,
             binding: b,
             generation,
-            taking: AtomicU64::new(0),
             live: Mutex::default(),
             limits: Mutex::default(),
             place: None,
@@ -165,12 +162,8 @@ impl Login {
             self.one_reconnected(place);
         }
     }
-    /// Its workers end with it. A prompt sent now could meet one that ends.
-    pub fn taking(&self) -> bool {
-        now() < self.taking.load(Ordering::Acquire)
-    }
     pub fn disconnected(&self) {
-        self.taking.store(0, Ordering::Release);
+        self.taken();
         *self.live.lock().unwrap() = Live::default();
         // A lost line ends the reading. It is never repeated on the next one.
         *self.limits.lock().unwrap() = None;

@@ -251,13 +251,19 @@ impl Machines {
             let mut places = peer
                 .routes
                 .iter()
-                .filter_map(Route::login)
-                .filter(|login| login.stands_for() == Some(&account.scope))
+                .filter_map(|route| Some((route, route.login()?)))
+                .filter(|(_, login)| login.stands_for() == Some(&account.scope))
                 .peekable();
             let sent = if places.peek().is_none() {
                 account.wipe(machine, state.recipient.as_deref(), &send)
             } else {
-                places.try_for_each(|login| login.deliver(&send))
+                places.try_for_each(|(route, login)| {
+                    let sent = login.deliver(&send);
+                    if login.released() {
+                        route.wake();
+                    }
+                    sent
+                })
             };
             if sent.is_err() {
                 eprintln!("Credential not delivered, tried again later");
