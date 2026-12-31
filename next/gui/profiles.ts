@@ -1,3 +1,4 @@
+import { isTruthy, nonEmpty } from "./truth.ts";
 // The form uses the stable agent id. Only the service resolves and pins the
 // selected revision under the session creation lock.
 import { array, record, decodeAgentRef, Refusal } from "../crates/service/contract.generated.ts";
@@ -43,15 +44,15 @@ export function selectProfile(rows: Json[], asked: Json): Json | undefined {
       a["id"] === asked["agent_id"] &&
       a["revision"] === asked["agent_revision"] &&
       a["usable"] === true &&
-      !a["archived"],
+      !isTruthy(a["archived"]),
   );
-  if (!agent) return undefined;
+  if (agent == null) return undefined;
   // agents() obtains this scope from the matching placement. Never infer it
   // by stripping a prefix from a caller-supplied account ID.
   const scope = agent["account_label"];
   if (typeof scope !== "string") return undefined;
   const overrides = record(asked["overrides"]) ? asked["overrides"] : {};
-  if (!agent["allow_session_override"] && Object.keys(overrides).length) return undefined;
+  if (!isTruthy(agent["allow_session_override"]) && Object.keys(overrides).length > 0) return undefined;
   const model = overrides["model"] ?? agent["model"];
   const effort = overrides["effort"] ?? agent["effort"];
   return {
@@ -74,15 +75,15 @@ export async function profileRequest(
   update: (next: unknown) => void,
 ): Promise<Response | undefined> {
   const list = profiles(raw);
-  if (!list) return undefined;
+  if (list == null) return undefined;
   const match = /^\/api\/agents\/(agt_[a-z0-9]+)(?:\/(archive|duplicate|slug))?$/.exec(path);
-  if (!match && !(path === "/api/agents" && req.method === "POST")) return undefined;
+  if (match == null && !(path === "/api/agents" && req.method === "POST")) return undefined;
   const id = match?.[1],
     verb = match?.[2];
   const source = rows.find((p) => p["id"] === id);
-  if (match && !source) return error("Agent not found", 404);
-  if (req.method === "GET" && !verb) return Response.json(source && labelled(raw, [source])[0]);
-  if ((match && !verb ? "PATCH" : "POST") !== req.method)
+  if (match != null && source == null) return error("Agent not found", 404);
+  if (req.method === "GET" && (verb == null || verb === "")) return Response.json(isTruthy(source) ? labelled(raw, [source])[0] : undefined);
+  if ((match != null && (verb == null || verb === "") ? "PATCH" : "POST") !== req.method)
     return error("Unsupported agent change", 405);
   const input: unknown = await req.json().catch(() => null);
   if (!record(input)) return error("Invalid agent", 422);
@@ -96,9 +97,9 @@ export async function profileRequest(
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "");
-    return Response.json({ slug: slug || source?.["slug"] });
+    return Response.json({ slug: nonEmpty(slug) ?? source?.["slug"] });
   }
-  if ((!match || !verb) && raw["session_login"] === true) {
+  if ((match == null || (verb == null || verb === "")) && raw["session_login"] === true) {
     const accounts = raw["accounts"];
     if (!array(accounts)) return error("Account unavailable.");
     const found = accounts.filter(record).filter(a =>
@@ -107,7 +108,7 @@ export async function profileRequest(
     if (found.length !== 1) return error("Account unavailable.");
     draft["account_id"] = found[0]?.["scope"];
   }
-  const edit = !match
+  const edit = match == null
     ? { action: "create", draft }
     : verb === "duplicate"
       ? { action: verb, id, expected_revision: source?.["revision"], name: input["name"] }
@@ -128,7 +129,7 @@ export async function profileRequest(
   if (!response.ok) return response;
   const result: unknown = await response.json();
   const saved = profiles({ ...raw, agent_profiles: [result] })?.[0];
-  if (!saved) return error("Agent change unconfirmed. Reload the list.", 503);
+  if (saved == null) return error("Agent change unconfirmed. Reload the list.", 503);
   const next = [...list];
   const i = next.findIndex((p) => p["id"] === saved["id"]);
   if (i === -1) next.push(saved);
@@ -137,7 +138,7 @@ export async function profileRequest(
   return Response.json({
     ...saved,
     backend: pageBackend(raw, String(saved["runtime"])),
-    usable: !saved["archived"],
+    usable: !isTruthy(saved["archived"]),
     account_id: accountId(raw, String(saved["account_id"])),
     account_label: accountName(raw, String(saved["account_id"])),
   });

@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { copyId, fork, notForkable } from "./fork.ts";
 import { Matrix } from "./line.ts";
@@ -47,7 +48,7 @@ function service(rows: readonly Json[], replies: ((asked: Json) => Response)[] =
   const asked: Json[] = [];
   const ranges: Json[] = [];
   const it = new Service((path, init) => {
-    const body: Json = JSON.parse(String(init.body));
+    const body: Json = readObject(init.body);
     if (path === "/v1/transcript") {
       ranges.push(body);
       return Promise.resolve(Response.json({ events: [answer(1, "one")], first: 1, last: 1 }));
@@ -194,8 +195,8 @@ test("only a native copy of the pinned agent inherits its saved revision", async
 });
 
 test("a managed call cannot be forked even when it has a worktree", () => {
-  const source = { provider: "codex", project: "demo" };
-  const reason = (r: Json) => notForkable(r as Parameters<typeof notForkable>[0]);
+  const source = { provider: "codex", project: "demo" } as const;
+  const reason = <T extends Parameters<typeof notForkable>[0]>(r:T) => notForkable(r);
   expect(reason(source)).toBeUndefined();
   expect(reason({ ...source, parent: "n-source" })).toBeUndefined();
   expect(reason({ ...source, parent: "n-source", call: { id: "c-one" } })).toBe("A managed call cannot be forked");

@@ -54,6 +54,9 @@ export async function runInfoMetricsBrowserConformance(
     session_admission: "enabled",
   };
   let socket: FixtureSocket | undefined;
+  function connectSocket(opened: FixtureSocket): void {
+    socket = opened;
+  }
   const service: ServiceMetrics = {
     db_bytes: 190.6 * 1024 ** 2,
     events_rows: 67_396,
@@ -156,7 +159,7 @@ export async function runInfoMetricsBrowserConformance(
     onclose: (() => void) | null = null;
     onerror = null;
     constructor() {
-      socket = this;
+      connectSocket(this);
       setTimeout(() => {
         this.onopen?.();
         this.onmessage?.({

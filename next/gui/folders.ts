@@ -47,7 +47,7 @@ function ask(message: Json, enabled: boolean): T_FolderAsk | undefined {
         const values = defaults === undefined ? [] : settings(defaults);
         if (!enabled && values.length > 0) return undefined;
         change = { tag: "create", ...target, name: args["name"], ...given({ parent, project }),
-          ...(values.length ? { defaults: values } : {}) };
+          ...(values.length > 0 ? { defaults: values } : {}) };
         break;
       }
       case "defaults":
@@ -159,15 +159,15 @@ export class Folders {
   async #trashChange(id: string, restore: boolean, only: boolean, receipt?: string, owner?: unknown): Promise<Response> {
     const before = this.#known;
     const folder = before?.folders.find((f) => f.id === id);
-    if (!this.#offered || !this.#trash || !before || !folder)
+    if (!this.#offered || !this.#trash || before == null || folder == null)
       return new Response(LATER, { status: 409 });
-    if (restore !== (folder.trashed_ms !== undefined) || (restore && only && !receipt))
+    if (restore !== (folder.trashed_ms !== undefined) || (restore && only && (receipt == null || receipt === "")))
       return new Response("The folder changed. Check the list.", { status: 409 });
     const operation = "t-" + crypto.randomUUID();
     const asked = decodeFolderAsk({
       operation,
       change: { id, revision: before.revision, ...(restore
-        ? { tag: "folder_restore", ...(receipt ? { receipt } : {}) }
+        ? { tag: "folder_restore", ...((receipt != null && receipt !== "") ? { receipt } : {}) }
         : { tag: "folder_trash", only }) },
     });
     if (asked instanceof Refusal) return new Response("Invalid folder.", { status: 400 });
@@ -177,7 +177,7 @@ export class Folders {
       return new Response(answer.tag === "refused" ? answer.reason : "Not confirmed. Check the list.", { status: 409 });
     }
     const now = answer.folders;
-    if (!this.#known || now.revision >= this.#known.revision) {
+    if (this.#known == null || now.revision >= this.#known.revision) {
       this.#known = now;
       for (const patch of patches(now)) this.#send(patch);
     }
@@ -205,7 +205,7 @@ export class Folders {
     if (asked instanceof Refusal) return new Response("Invalid session.", { status: 400 });
     const answer = await this.#service.arrange(asked);
     if (answer.tag !== "ok") return new Response("Sidebar change unconfirmed.", { status: 409 });
-    if (!this.#known || answer.folders.revision >= this.#known.revision) {
+    if (this.#known == null || answer.folders.revision >= this.#known.revision) {
       this.#known = answer.folders;
       for (const patch of patches(answer.folders)) this.#send(patch);
     }
@@ -216,10 +216,10 @@ export class Folders {
    * hide a newer move or invent a service revision. */
   erased(plan: T_FolderPlan): void {
     const known = this.#known;
-    if (!known || known.revision !== plan.revision) return;
+    if (known == null || known.revision !== plan.revision) return;
     const ids = new Set(plan.items.map(item => item.id));
     const next = { ...known, folders: known.folders.filter(f => !ids.has(f.id)),
-      places: known.places.filter(p => !p.folder || !ids.has(p.folder)) };
+      places: known.places.filter(p => (p.folder == null || p.folder === "") || !ids.has(p.folder)) };
     this.#known = next;
     for (const patch of patches(next, undefined, true)) if (patch.state === "folders") this.#send(patch);
   }
@@ -229,7 +229,7 @@ export class Folders {
     if (!this.#offered) return;
     const before = this.#known;
     const now = await this.#service.folders();
-    if (this.#known !== before && now && this.#known && now.revision <= this.#known.revision) return;
+    if (this.#known !== before && now != null && this.#known != null && now.revision <= this.#known.revision) return;
     // The first answer of this line, and one from an earlier copy of the ledger, replace all.
     if (now === undefined || now.revision === this.#known?.revision) return;
     const older = this.#known === undefined || now.revision < this.#known.revision;

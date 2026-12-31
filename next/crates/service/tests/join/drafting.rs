@@ -710,3 +710,55 @@ async fn timer_removal_on_two_pages_survives_restart_and_reports_admission() -> 
     assert_eq!(queue(&l).await?.as_array().unwrap().len(), 1);
     l.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn overdue_drafts_keep_the_account_gap_across_restart() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    let due = Time.now().day_ms + 2000;
+    let plan = |id: &str, at: u64| {
+        json!({"session":"n-a","operation":id,"text":id,
+        "schedule":{"fire_at_ms":at,"delivery":"back"}})
+    };
+    for id in ["earlier", "later"] {
+        let q = plan(id, due);
+        assert_eq!(settings(&l, "/v1/drafts/time", q).await?.0, 200);
+    }
+    l.host.child.kill().await?;
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    let before = Time.now().day_ms;
+    l.host = Process::start(&l.cfg).await?;
+    l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 3)]).await?;
+    async fn wait_for(l: &Lab, n: usize) -> Result<Value> {
+        timeout(Duration::from_secs(20), async {
+            loop {
+                let q = queue(l).await?;
+                if q.as_array().unwrap().len() >= n {
+                    return Ok(q);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await?
+    }
+    assert_eq!(wait_for(&l, 1).await?.as_array().unwrap().len(), 1);
+    assert_eq!(drafts(&l).await?[0]["text"], "later");
+    kill_host(&mut l, true, 3).await?;
+    // A schedule arriving late while running must also wait, but a
+    // future appointment still fires on time. The waiting one can cancel.
+    let now = Time.now().day_ms;
+    for req in [plan("late", now), plan("regular", now + 800)] {
+        assert_eq!(settings(&l, "/v1/drafts/time", req).await?.0, 200);
+    }
+    let next = timeout(Duration::from_secs(5), wait_for(&l, 2)).await??;
+    assert_eq!(next.as_array().unwrap().len(), 2);
+    let cancel = json!({"session":"n-a","operation":"cancel","draft":mark("late",1)});
+    assert_eq!(settings(&l, "/v1/drafts/time", cancel).await?.0, 200);
+    assert_eq!(wait_for(&l, 3).await?.as_array().unwrap().len(), 3);
+    assert!(Time.now().day_ms >= before + 15_000);
+    assert_eq!(
+        drafts(&l).await?,
+        json!([{"id":"late","revision":2,"text":"late"}])
+    );
+    l.host.stop().await
+}

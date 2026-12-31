@@ -5,7 +5,7 @@ class Ring<T> {
   private head = 0;
   length = 0;
   constructor(capacity: number) {
-    this.slots = new Array(capacity);
+    this.slots = Array.from({ length: capacity });
   }
   push(value: T): void {
     this.slots[(this.head + this.length) % this.slots.length] = value;

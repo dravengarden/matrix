@@ -529,6 +529,7 @@ impl<L: Ledger> Link<L> {
         if matches!(
             command,
             machine_wire::MachineCommand::CollectNativeUsage { .. }
+                | machine_wire::MachineCommand::CollectPortableUsage { .. }
         ) {
             return Err(Error::Protocol);
         }
@@ -597,6 +598,32 @@ impl<L: Ledger> Link<L> {
             request_id,
             profile,
         };
+        self.usage(conn, command, gate)
+    }
+
+    pub fn read_shared_limits(
+        &self,
+        conn: Connection,
+        request_id: String,
+        request: Box<machine_wire::PortableUsageRequest>,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<bool, Error>) -> Option<Result<bool, Error>>,
+    ) -> Result<(), Error> {
+        self.usage(
+            conn,
+            machine_wire::MachineCommand::CollectPortableUsage {
+                request_id,
+                request,
+            },
+            gate,
+        )
+    }
+
+    fn usage(
+        &self,
+        conn: Connection,
+        command: machine_wire::MachineCommand,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<bool, Error>) -> Option<Result<bool, Error>>,
+    ) -> Result<(), Error> {
         self.login_when(conn, command, |i, command| {
             let text = wire::encode(&machine_wire::MachineFrame::Command { command })?;
             let socket = i.socket.as_mut().ok_or(Error::Closed)?;
@@ -654,6 +681,13 @@ impl<L: Ledger> Link<L> {
                     || cfg!(feature = "claude-open") && provider == "claude-code")
                     && !account_id.is_default()
                     && *generation > 0
+            }
+            CollectPortableUsage { request, .. } => {
+                vault = Some((request.plugin_id.clone(), request.account_id.clone()));
+                request.plugin_id == "antigravity"
+                    && !request.account_id.is_default()
+                    && request.auth_generation > 0
+                    && request.payload["token_refresh"] == false
             }
             CollectNativeUsage { profile, .. } => {
                 profile.provider_id == "antigravity"
@@ -734,6 +768,7 @@ impl<L: Ledger> Link<L> {
                 BeginNativeLogin { provider, .. } | QueryNativeProfile { provider, .. } => {
                     super::vendor(provider)
                 }
+                CollectPortableUsage { .. } => Some(crate::Vendor::Google),
                 CollectNativeUsage { profile, .. } => super::vendor(&profile.provider_id),
                 BeginLogin { provider, .. } if provider == "antigravity" => {
                     Some(crate::Vendor::Google)

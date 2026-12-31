@@ -1,3 +1,4 @@
+import { readCommand } from "./fixture/inspect.ts";
 import {expect,test} from "bun:test";
 import {Delivery} from "./dispatch.ts";
 import {Memory,locks} from "./fixture/journal.ts";
@@ -15,7 +16,7 @@ for (const again of [true,false]) test("refused paid send then " + (again ? "Sen
   const writes:string[]=[];
   const tab=()=> {
     const d=new Delivery("me", mark,new Memory(),async(_,init)=>{
-      const {tag,session,operation}=JSON.parse(String(init?.body));
+      const {tag,session,operation}=readCommand(init?.body);
       const receipt=(tag:string)=>reply({tag,session,operation});
       if(tag==="close"){
         if(got.has(operation)) return receipt("accepted");

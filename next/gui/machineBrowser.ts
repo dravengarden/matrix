@@ -31,14 +31,14 @@ export async function withBrowsers(raw: unknown, reply: Response, call: Call): P
   const open = scopes(raw);
   if (!reply.ok) return reply;
   const left = await leftBrowsers(raw, call).catch(() => []);
-  if (!open.length && !left.length) return reply;
+  if (open.length === 0 && left.length === 0) return reply;
   const data: unknown = await reply.json();
   if (!record(data) || !record(data["registry"]) || !array(data["registry"]["accounts"]))
     throw new Error("Invalid inventory");
   const accounts = data["registry"]["accounts"].map(a =>
     record(a) && open.some(scope => a["id"] === "bound-" + scope) ? { ...a, browser_enabled: true } : a);
-  return Response.json({ ...data, ...(open.length ? { machine_browser: "enabled" } : {}),
-    ...(left.length ? { left_browsers: left } : {}), registry: { ...data["registry"], accounts } },
+  return Response.json({ ...data, ...(open.length > 0 ? { machine_browser: "enabled" } : {}),
+    ...(left.length > 0 ? { left_browsers: left } : {}), registry: { ...data["registry"], accounts } },
     { headers: { "cache-control": "no-store" } });
 }
 

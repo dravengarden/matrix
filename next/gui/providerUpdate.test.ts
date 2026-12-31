@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { decodeUpdatePlan, Refusal } from "../crates/service/contract.generated.ts";
 import { Service } from "./service.ts";
@@ -9,7 +10,7 @@ test("an update cannot stop work, follow a changed digest or repeat an uncertain
   let requests=0;
   const service=new Service(async(_,init)=>{
     requests++;
-    expect(JSON.parse(String(init.body))).toMatchObject({tag:"hibernate",session:"n-test",reload:true,
+    expect(readObject(init.body)).toMatchObject({tag:"hibernate",session:"n-test",reload:true,
       update:{epoch:2,source:"first",target:"second",when_idle:true}});
     throw Error("lost reply");
   });

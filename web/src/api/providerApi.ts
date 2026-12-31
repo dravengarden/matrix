@@ -26,9 +26,7 @@ export function fetchProviderUsageActivityRaw(
   queryString: string,
   signal?: AbortSignal,
 ): Promise<Response> {
-  return apiFetch(`/api/usage/${encodeURIComponent(provider)}/activity?${queryString}`, {
-    ...(signal === undefined ? {} : { signal }),
-  });
+  return apiFetch(`/api/usage/${encodeURIComponent(provider)}/activity?${queryString}`, (signal === undefined ? {} : { signal }));
 }
 
 export function fetchDiagnosticLogsRaw(url: string, signal?: AbortSignal): Promise<Response> {

@@ -1,3 +1,7 @@
+import { ExternalSignInButton } from "../auth/ExternalSignInButton";
+import { isRecentProductAuthRequired } from "../auth/authApi";
+import { newServiceOnly } from "../auth/probeLater";
+import { rememberReview, takeReview } from "./reviewReturn";
 import { useAgents } from "../agents/useAgents";
 import type { AgentBinding } from "../api/agents";
 import { Alert, Box, Button, Chip, Stack, Typography } from "@mui/material";
@@ -65,9 +69,12 @@ function IntentApprovalBody({
   onClose: () => void;
   onConfirm: () => void;
 }) {
+  const needsSignIn = newServiceOnly() && !intentData.step_up_fresh;
+  const [redirectError, setRedirectError] = useState<string | null>(null);
   const files = parseContextFiles(intentData.revision?.context_files_json);
   return (
     <>
+      {redirectError && <Alert severity="error">{redirectError}</Alert>}
       <RestageNotice automation={intentData.automation} />
       {intentData.colocated_trusted_unattended && (
         <Alert severity="warning">
@@ -78,7 +85,9 @@ function IntentApprovalBody({
       )}
       {!intentData.step_up_fresh && !doneMessage && (
         <Alert severity="info">
-          Fresh Passkey or primary login step-up verification will be requested when you confirm.
+          {needsSignIn
+            ? "Sign in again, then review this revision and confirm. Signing in alone makes no changes."
+            : "Fresh Passkey or primary login step-up verification will be requested when you confirm."}
         </Alert>
       )}
       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
@@ -94,14 +103,14 @@ function IntentApprovalBody({
         )}
       </Stack>
       {intentData.revision && (
-        <Stack spacing={1.5}>
+        <Stack spacing={1.5} sx={{ overflowWrap: "anywhere" }}>
           <Typography variant="caption" color="text.secondary" sx={{ fontFamily: "monospace" }}>
-            Revision {intentData.revision.id} · Def {intentData.revision.definition_digest} · Tree{" "}
-            {intentData.revision.context_tree_digest}
+            Revision {intentData.revision.id} · Def {intentData.revision.definition_digest}
+            {intentData.revision.context_tree_digest && ` · Tree ${intentData.revision.context_tree_digest}`}
           </Typography>
           <Typography variant="caption" color="text.secondary" sx={{ fontFamily: "monospace" }}>
-            Exec FP: {intentData.revision.execution_machine_fingerprint} · Workspace:{" "}
-            {intentData.revision.workspace_canonical_path || "(context_only)"}
+            {intentData.revision.execution_machine_fingerprint && `Exec FP: ${intentData.revision.execution_machine_fingerprint} · `}
+            Workspace: {intentData.revision.workspace_canonical_path || "(context_only)"}
           </Typography>
           {files.map(([rel, content]) => (
             <Box key={rel}>
@@ -131,7 +140,24 @@ function IntentApprovalBody({
         <Button onClick={onClose} disabled={submitting}>
           Close
         </Button>
-        {!doneMessage && (
+        {!doneMessage && needsSignIn && (
+          <ExternalSignInButton
+            href="/auth/sign-in"
+            variant="contained"
+            onRedirectError={setRedirectError}
+            onClick={(event) => {
+              try {
+                rememberReview(location.search, sessionStorage, Date.now());
+              } catch {
+                event.preventDefault();
+                setRedirectError("Could not save the review link. Allow tab storage and try again.");
+              }
+            }}
+          >
+            Sign in again
+          </ExternalSignInButton>
+        )}
+        {!doneMessage && !needsSignIn && (
           <Button
             variant="contained"
             color={
@@ -226,6 +252,15 @@ export function AutomationDeepLinkDialog() {
   const [target, setTarget] = useState<AutomationDeepLinkTarget | null>(() =>
     typeof window !== "undefined" ? parseAutomationDeepLink(window.location.search) : null,
   );
+  useEffect(() => {
+    if (!newServiceOnly()) return;
+    try {
+      const search = takeReview(sessionStorage, Date.now());
+      if (!search || location.pathname !== "/" || location.search || location.hash) return;
+      history.replaceState(history.state, "", search);
+      setTarget(parseAutomationDeepLink(search));
+    } catch { /* Storage can be disabled. Keep the current page. */ }
+  }, []);
   const handleClose = useCallback((): void => {
     setTarget(null);
     const nextSearch = clearAutomationDeepLinkSearch(window.location.search);
@@ -283,19 +318,22 @@ function ActiveAutomationDeepLinkDialog({ target, onClose }: {
     setSubmitting(true);
     setError(null);
     try {
-      await retryWithRecentProductAuth(
-        () =>
-          automationApi.confirmActionWithFreshChallenge(intentData.automation.id, {
-            action: intentData.intent.action,
-            revision_id: intentData.intent.revision_id,
-            operation_id: intentData.intent.operation_id,
-          }),
-        reauthenticate,
-        { purpose: "recent", resumeLabel: formatActionLabel(intentData.intent.action) },
-      );
+      const confirm = () => automationApi.confirmActionWithFreshChallenge(intentData.automation.id, {
+        action: intentData.intent.action,
+        revision_id: intentData.intent.revision_id,
+        operation_id: intentData.intent.operation_id,
+      });
+      if (newServiceOnly()) await confirm();
+      else await retryWithRecentProductAuth(confirm, reauthenticate, {
+        purpose: "recent", resumeLabel: formatActionLabel(intentData.intent.action),
+      });
       setDoneMessage(`Confirmed: ${formatActionLabel(intentData.intent.action)}`);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Confirmation failed");
+      if (newServiceOnly() && isRecentProductAuthRequired(err)) {
+        setIntentData({ ...intentData, step_up_fresh: false });
+      } else {
+        setError(err instanceof Error ? err.message : "Confirmation failed");
+      }
     } finally {
       setSubmitting(false);
     }

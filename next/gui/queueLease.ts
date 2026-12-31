@@ -33,7 +33,7 @@ export class QueueLeases {
     this.#forget(session);
     const { id, token } = message;
     if (id === null) {
-      if (previous) await this.#service.lease({ ...previous, action: "release" });
+      if (previous != null) await this.#service.lease({ ...previous, action: "release" });
       return;
     }
     if (typeof id !== "string" || typeof token !== "string") return;
@@ -48,7 +48,7 @@ export class QueueLeases {
     if (this.#claims.get(session) !== claim) return;
     if (!ok) return this.#forget(session);
     this.#timers.set(session, setTimeout(() => {
-      void this.#request(claim, "renew");
+      void this.#request(claim, "renew").catch(error => globalThis.reportError(error));
     }, this.#interval));
   }
 }

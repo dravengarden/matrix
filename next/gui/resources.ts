@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 // The original desktop reads the same person-scoped data through resource cards.
 // Do not pass service rows through verbatim: some contain admission evidence.
 import { record } from "../crates/service/contract.generated.ts";
@@ -41,7 +42,7 @@ async function rows(kind: string, raw: Json, call: Call, signal: AbortSignal) {
           kind,
           String(a["id"]),
           String(a["name"]),
-          a["usable"] ? "ready" : "unavailable",
+          isTruthy(a["usable"]) ? "ready" : "unavailable",
           { runtime: a["runtime"], account: a["account_label"], model: a["model"] ?? "Default" },
           String(a["revision"]),
         ),
@@ -67,14 +68,14 @@ async function rows(kind: string, raw: Json, call: Call, signal: AbortSignal) {
           hold(r) ?? (r.signed_in ? "Signed in" : "Not signed in"),
           {
             provider: r.provider,
-            ...(limit
+            ...(limit != null
               ? {
                   machine: machineName(raw, limit.machine),
                   places: limit.holders.length + " of " + limit.maximum,
                   sessions: limit.holders.join(", "),
                 }
               : {}),
-            ...(turn ? { usage: reading(turn) } : {}),
+            ...(turn != null ? { usage: reading(turn) } : {}),
           },
           r.generation,
         );
@@ -90,7 +91,7 @@ async function rows(kind: string, raw: Json, call: Call, signal: AbortSignal) {
           {
             since: new Date(r.since_ms).toISOString(),
             used: r.used,
-            ...(r.version ? { version: r.version } : {}),
+            ...((r.version != null && r.version !== "") ? { version: r.version } : {}),
             ...(r.maximum === undefined ? {} : { maximum: r.maximum }),
           },
           r.since_ms,
@@ -121,7 +122,7 @@ async function rows(kind: string, raw: Json, call: Call, signal: AbortSignal) {
           p.provider,
           p.provider,
           catalog.enabled && p.settings?.enabled !== false ? "enabled" : "disabled",
-          p.settings
+          p.settings != null
             ? {
                 targets: p.settings.targets.join(", "),
                 preferred: p.settings.preferred,
@@ -155,7 +156,7 @@ export async function resources(
   const send = (v: unknown) => Response.json(v, { headers: { "cache-control": "no-store" } });
   if (ref !== undefined) {
     const match = all.find((r) => r.ref === ref);
-    return match ? send(match) : refuse();
+    return match != null ? send(match) : refuse();
   }
   const start = q["cursor"] ?? "0",
     take = q["take"] ?? 8;

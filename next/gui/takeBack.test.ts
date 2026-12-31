@@ -1,3 +1,5 @@
+import { required, readCommand } from "./fixture/inspect.ts";
+import { isTruthy } from "./truth.ts";
 // Take back at every cut point, with a journal that copies rows as IndexedDB does.
 import { expect, test } from "bun:test";
 import { Delivery, type Entry, type Journal, type SlowMessage } from "./dispatch.ts";
@@ -13,7 +15,7 @@ class Copies extends Memory implements Journal {
   override async first(l: string) {
     await Bun.sleep(0);
     const r = this.rows.find((x) => x.lane === l);
-    return r && structuredClone(r);
+    return isTruthy(r) ? structuredClone(r) : undefined;
   }
   override async pending(o: string) {
     await Bun.sleep(0);
@@ -82,14 +84,14 @@ function tab(
     notice,
   );
   d.onSlow = (id, m) => {
-    if (m) slow.set(id, m);
+    if (m != null) slow.set(id, m);
     else slow.delete(id);
   };
   return { d, notes, slow, live };
 }
 const until = async (f: () => unknown, n = 400) => {
   for (let i = 0; i < n; i++) {
-    if (f()) return;
+    if (isTruthy(f())) return;
     await Bun.sleep(5);
   }
   throw Error("never");
@@ -103,7 +105,7 @@ test("take back in one tab, that tab reloads while another tab waits for the sam
   const call = async (_: string, i: RequestInit) => {
     await Bun.sleep(1);
     if (!line) throw Error("offline");
-    return s.take(JSON.parse(String(i.body)));
+    return s.take(readCommand(i.body));
   };
   const a = tab(j, lock, call);
   void a.d.call(path, post("one")).catch(() => {});
@@ -111,7 +113,7 @@ test("take back in one tab, that tab reloads while another tab waits for the sam
   const b = tab(j, lock, call);
   await b.d.resume();
   await Bun.sleep(15);
-  await [...a.slow.values()][0]!.stop();
+  await required([...a.slow.values()][0]).stop();
   expect(j.rows[0]?.refusal).toBeDefined();
   await Bun.sleep(15);
   a.live.on = false; // the person reloads tab A, still offline
@@ -119,7 +121,7 @@ test("take back in one tab, that tab reloads while another tab waits for the sam
   await c.d.resume();
   await Bun.sleep(40);
   line = true;
-  await until(() => !j.rows.length);
+  await until(() => j.rows.length === 0);
   await Bun.sleep(30);
   expect(s.log).toEqual(["close one"]);
   expect(s.ran).toEqual([]);
@@ -151,8 +153,8 @@ for (const tabs of [1, 2])
         hit = false,
         after = false;
       const call = async (_: string, i: RequestInit) => {
-        const q = JSON.parse(String(i.body));
-        if (hit && q.tag === "prompt" && q.operation === "one" && !s.ran.includes("one"))
+        const q = readCommand(i.body);
+        if (hit && q["tag"] === "prompt" && q["operation"] === "one" && !s.ran.includes("one"))
           after = true;
         const k = calm ? 1 : r(),
           w = Math.floor(r() * 4);
@@ -168,8 +170,8 @@ for (const tabs of [1, 2])
         return a;
       };
       const all: Tab[] = [tab(j, lock, call, 3)];
-      void all[0]!.d.call(path, post("one")).catch(() => {});
-      void all[0]!.d.call(path, post("two")).catch(() => {});
+      void required(all[0]).d.call(path, post("one")).catch(() => {});
+      void required(all[0]).d.call(path, post("two")).catch(() => {});
       await Bun.sleep(2);
       if (tabs === 2) {
         const t = tab(j, lock, call, 3);
@@ -178,9 +180,9 @@ for (const tabs of [1, 2])
       }
       for (let n = 0; n < 14; n++) {
         const live = all.filter((t) => t.live.on),
-          t = live[Math.floor(r() * live.length)]!;
+          t = required(live[Math.floor(r() * live.length)]);
         const m = [...t.slow.values()].find((m) => m.operation === "one");
-        if (m && !hit && r() < 0.6) {
+        if (m != null && !hit && r() < 0.6) {
           await m.stop();
           hit = true;
         } else if (r() < 0.2) {
@@ -193,7 +195,7 @@ for (const tabs of [1, 2])
         await Bun.sleep(Math.floor(r() * 4));
       }
       calm = true;
-      await until(() => !j.rows.length);
+      await until(() => j.rows.length === 0);
       await Promise.all(late);
       await Bun.sleep(4);
       const notes = all.flatMap((t) => t.notes),
@@ -258,14 +260,14 @@ test("taking over a frozen prompt honors a Take back stored during the lock wait
   await entered.promise;
   await until(() => first.slow.size > 0);
   const second = new Delivery("me", mark, journal, async (_, init) =>
-    server.take(JSON.parse(String(init.body))), () => true, () => {}, lock, () => Bun.sleep(2), 10, 80);
+    server.take(readCommand(init.body)), () => true, () => {}, lock, () => Bun.sleep(2), 10, 80);
   try {
     await second.resume();
     // The pending lock request already saw the old copy.
     await blocked.promise;
-    await [...first.slow.values()][0]!.stop();
+    await required([...first.slow.values()][0]).stop();
     proceed.resolve();
-    await until(() => !journal.rows.length);
+    await until(() => journal.rows.length === 0);
     expect(server.log).toEqual(["close one"]);
     expect(server.ran).toEqual([]);
   } finally {
@@ -282,8 +284,8 @@ for (const same of [true, false]) test(same
   const thaw = Promise.withResolvers<void>();
   let sends = 0;
   const make = () => new Delivery("me", mark, journal, async (_, init) => {
-    const q = JSON.parse(String(init.body));
-    if (q.tag === "prompt" && ++sends <= (same ? 1 : 2)) {
+    const q = readCommand(init.body);
+    if (q["tag"] === "prompt" && ++sends <= (same ? 1 : 2)) {
       await thaw.promise;
       throw Error("line down");
     }
@@ -291,10 +293,10 @@ for (const same of [true, false]) test(same
   }, () => true, () => {}, lock, () => Bun.sleep(1), 5, 25);
   const first = make();
   const button = Promise.withResolvers<SlowMessage>();
-  first.onSlow = (_, item) => { if (item) button.resolve(item); };
+  first.onSlow = (_, item) => { if (item != null) button.resolve(item); };
   const pending = first.call(path, post("one"));
   const original = await button.promise;
-  const id = journal.rows[0]!.id;
+  const id = required(journal.rows[0]).id;
   try {
     await (same ? first : make()).resume();
     if (same) {
@@ -310,7 +312,7 @@ for (const same of [true, false]) test(same
   } finally {
     thaw.resolve();
     await pending;
-    await until(() => !journal.rows.length);
+    await until(() => journal.rows.length === 0);
   }
   expect(server.log).toEqual(["close one"]);
   expect(server.ran).toEqual([]);
@@ -321,7 +323,7 @@ test("a late busy reply cannot erase Take back or transfer it to a successor", a
   const entry = { ...post("one"), headers: [], id:"old", owner:"me", mark, lane:"lane", path };
   await journal.add(entry);
   await journal.rekey(entry);
-  const active = (await journal.first(entry.lane))!;
+  const active = required((await journal.first(entry.lane)));
   expect(await journal.takeBack(entry)).toBe(true);
   await journal.update({...active,busy:1});
   expect((await journal.first(entry.lane))?.refusal).toBeDefined();

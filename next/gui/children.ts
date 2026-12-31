@@ -25,7 +25,7 @@ export class Children {
     if ((this.#seen.get(key)?.position ?? 0) >= target.position) return;
     if (this.#seen.size >= 2048) {
       const oldest = this.#seen.keys().next();
-      if (!oldest.done) this.#seen.delete(oldest.value);
+      if (oldest.done !== true) this.#seen.delete(oldest.value);
     }
     this.#seen.set(key, { session, worker: target.worker, sequence: target.sequence, position: target.position });
   }
@@ -41,7 +41,7 @@ export class Children {
   async stop(session: string, child: unknown): Promise<void> {
     if (typeof child !== "string") throw new Error("Missing child");
     const target = this.#seen.get(JSON.stringify([session, child]));
-    if (!target) throw new Error("No observed assignment");
+    if (target == null) throw new Error("No observed assignment");
     await activity(this.#call).stop({
       session, operation: crypto.randomUUID(), worker: target.worker, position: target.sequence, slot: 0,
     });

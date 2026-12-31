@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 import { MARKS } from "./providerMarks.generated.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 
@@ -11,10 +12,10 @@ export function presets(id: string, choice: unknown): readonly unknown[] {
   const models = choice["accounts"].filter(record).find(a => a["provider"] === id)?.["models"];
   const model = array(models) && models.filter(record).find(m => typeof m["default"] === "string");
   const others = rows.map(p => ({...p, is_default:false}));
-  if (!model || typeof model["value"] !== "string" || typeof model["name"] !== "string" ||
+  if (!isTruthy(model) || typeof model["value"] !== "string" || typeof model["name"] !== "string" ||
       !array(model["efforts"])) return others;
   const effort = model["efforts"].filter(record).find(e => e["value"] === model["default"]);
-  if (!effort || typeof effort["name"] !== "string") return others;
+  if (effort == null || typeof effort["name"] !== "string") return others;
   const name = model["name"] + " · " + effort["name"];
   return [...others, {id:model["value"] + "-" + model["default"], name, detail:name, is_default:true,
     values:{model:model["value"],thought_level:model["default"]}}];

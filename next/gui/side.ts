@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 import {
   decodeSideAsk,
   decodeSideControl,
@@ -23,10 +24,10 @@ export function side(call: Call, supports: (session: string) => boolean) {
     async read(session: string, operation?: string): Promise<T_SideReply> {
       // The global offer enables polling even while viewing another provider.
       // A prior operation still needs its authoritative receipt.
-      if (!operation && !supports(session)) throw new Error("No side question provider");
+      if ((operation == null || operation === "") && !supports(session)) throw new Error("No side question provider");
       const response = await post(
         "/v1/side/read",
-        decodeSideRead({ session, ...(operation ? { operation } : {}) }),
+        decodeSideRead({ session, ...((operation != null && operation !== "") ? { operation } : {}) }),
       );
       if (!response.ok) throw new Error("No live worker");
       const raw: unknown = await response.json();
@@ -96,7 +97,7 @@ export class SideQuestions {
       if (!this.#again.has(session)) {
         this.#again.set(session, setTimeout(() => {
           this.#again.delete(session);
-          void this.probe(session, changed);
+          void this.probe(session, changed).catch(error => globalThis.reportError(error));
         }, Number.isFinite(delay) ? delay : this.#interval));
       }
       return;
@@ -109,11 +110,11 @@ export class SideQuestions {
     if (generation !== this.#generation) return;
     this.#checking.set(session, Date.now() + this.#interval);
     const before = this.#workers.get(session);
-    if (result?.worker) this.#workers.set(session, result.worker);
+    if ((result?.worker != null && result?.worker !== "")) this.#workers.set(session, result.worker);
     else this.#workers.delete(session);
     const prior = this.#caps.get(session);
-    const caps = result?.worker ? { streaming: result.streaming === true, cancel: result.cancel === true, multi_turn: result.multi_turn === true } : undefined;
-    if (caps) this.#caps.set(session, caps);
+    const caps = (result?.worker != null && result?.worker !== "") ? { streaming: result.streaming === true, cancel: result.cancel === true, multi_turn: result.multi_turn === true } : undefined;
+    if (caps != null) this.#caps.set(session, caps);
     else this.#caps.delete(session);
     if (before !== result?.worker || JSON.stringify(prior) !== JSON.stringify(caps)) changed();
   }
@@ -125,7 +126,7 @@ export class SideQuestions {
   }
   cancel(session: string, message: Json): void {
     const pending = this.#pending.get(JSON.stringify([session, message["conversation_id"]]));
-    if (pending && pending.operation === message["request_id"] && this.#caps.get(session)?.["cancel"])
+    if (pending != null && pending.operation === message["request_id"] && isTruthy(this.#caps.get(session)?.["cancel"]))
       pending.stop(false);
   }
   async ask(session: string, message: Json, send: (event: Json) => void): Promise<void> {
@@ -133,14 +134,14 @@ export class SideQuestions {
     const worker = this.#workers.get(session);
     const emit = (event: Json) => send({ type: "btw_event", session_id: session, conversation_id: conversation, request_id: operation, event });
     const fail = (message: string) => emit({ kind: "error", message });
-    if (!worker || typeof operation !== "string" || typeof conversation !== "string" ||
-        typeof question !== "string" || !question.trim() || new TextEncoder().encode(question).length > 65536 ||
-        (history !== undefined && (!array(history) || (history.length !== 0 && !this.#caps.get(session)?.["multi_turn"])))) return fail(unavailable);
+    if ((worker == null || worker === "") || typeof operation !== "string" || typeof conversation !== "string" ||
+        typeof question !== "string" || question.trim() === "" || new TextEncoder().encode(question).length > 65536 ||
+        (history !== undefined && (!array(history) || (history.length !== 0 && !isTruthy(this.#caps.get(session)?.["multi_turn"]))))) return fail(unavailable);
     const key = JSON.stringify([session, conversation]);
     if (this.#pending.get(key)?.operation === operation) return;
     if (this.#pending.has(key) || this.#pending.size >= 32) return fail(unavailable);
     const submitted = this.#api.ask({ session, operation, worker, question,
-      ...(array(history) && history.length ? { history } : {}),
+      ...(array(history) && history.length > 0 ? { history } : {}),
     }).catch(() => undefined);
     const stop = (discard: boolean) => {
       void submitted.then(accepted => {
@@ -163,12 +164,12 @@ export class SideQuestions {
         const reply = await this.#api.read(session, operation);
         if (!current()) return;
         if (reply.operation !== operation || reply.question !== question) return fail(uncertain);
-        if (reply.cancelled) return emit({ kind: "cancelled" });
-        if (reply.status && reply.status !== status) {
+        if (reply.cancelled === true) return emit({ kind: "cancelled" });
+        if ((reply.status != null && reply.status !== "") && reply.status !== status) {
           status = reply.status;
           emit({ kind: "status", status });
         }
-        if (reply.partial && reply.partial.startsWith(partial) && reply.partial.length > partial.length) {
+        if ((reply.partial != null && reply.partial !== "") && reply.partial.startsWith(partial) && reply.partial.length > partial.length) {
           emit({ kind: "delta", text: reply.partial.slice(partial.length) });
           partial = reply.partial;
         }

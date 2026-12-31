@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { reviews } from "./reviews.ts";
 import { offered } from "./manage.ts";
@@ -9,7 +10,7 @@ test("a lost review answer is never posted again and reads use the original pare
   const client = reviews((path, init) => {
     paths.push(path);
     if (path === "/v1/reviews") return Promise.reject(new Error("lost"));
-    expect(JSON.parse(String(init.body))).toEqual({ session: "n-parent" });
+    expect(readObject(init.body)).toEqual({ session: "n-parent" });
     return Promise.resolve(Response.json({ calls: [] }));
   });
   await expect(

@@ -1,13 +1,19 @@
+/** @type {MatrixWorker} */
+const pushWorker = /** @type {typeof self & MatrixWorker} */ (self);
 // Prepend in both builds. Leave original notification payloads to the existing worker.
+/** @param {unknown} value @returns {value is Record<string,unknown>} */
+function noticeData(value) { return value !== null && typeof value === "object"; }
+/** @param {unknown} id @returns {id is string} */
 const newNotice = (id) => typeof id === "string" && /^n-[A-Za-z0-9_-]{1,126}$/.test(id);
 // The number on the app icon while no page is open. An open page corrects it.
 async function countNewNotices() {
-  if (!("setAppBadge" in self.navigator)) return;
-  const shown = await self.registration.getNotifications();
-  const waiting = shown.filter(({ data }) => newNotice(data?.sessionId) && data.waits === true);
-  await self.navigator.setAppBadge(waiting.length);
+  if (!("setAppBadge" in pushWorker.navigator)) return;
+  const shown = await pushWorker.registration.getNotifications();
+  const waiting = shown.filter(({ data }) => noticeData(data) && newNotice(data["sessionId"]) && data["waits"] === true);
+  await pushWorker.navigator.setAppBadge(waiting.length);
 }
-self.addEventListener("push", (event) => {
+pushWorker.addEventListener("push", (event) => {
+  /** @type {unknown} */
   let notice;
   try {
     notice = event.data?.json();
@@ -21,38 +27,41 @@ self.addEventListener("push", (event) => {
     ["finished", "Turn finished"],
     ["failed", "Turn failed"],
   ]);
-  const title = labels.get(notice?.kind);
-  const sessionId = notice?.session;
-  if (!title || !newNotice(sessionId)) return;
+  if (!noticeData(notice) || typeof notice["kind"]!=="string") return;
+  const title = labels.get(notice["kind"]);
+  const sessionId = notice["session"];
+  if (title === undefined || !newNotice(sessionId)) return;
   event.stopImmediatePropagation();
-  const waits = notice.kind === "approval" || notice.kind === "question";
+  const waits = notice["kind"] === "approval" || notice["kind"] === "question";
   event.waitUntil(
-    self.registration
+    pushWorker.registration
       .showNotification(title, {
         icon: "/matrix-app-icon-192-v1.png",
         // One notice per session: the end of a turn replaces its question.
         tag: "matrix-" + sessionId,
-        renotify: true,
+        ...{ renotify: true },
         data: { sessionId, waits },
       })
       .then(() => countNewNotices().catch(() => undefined)),
   );
 });
-self.addEventListener("notificationclick", (event) => {
-  const sessionId = event.notification.data?.sessionId;
+pushWorker.addEventListener("notificationclick", (event) => {
+  /** @type {unknown} */
+  const data=event.notification.data;
+  const sessionId = noticeData(data)?data["sessionId"]:undefined;
   if (!newNotice(sessionId)) return;
   event.stopImmediatePropagation();
   event.notification.close();
-  const target = new URL("/?session=" + sessionId, self.location.origin).href;
+  const target = new URL("/?session=" + sessionId, pushWorker.location.origin).href;
   event.waitUntil(
     (async () => {
-      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      const windows = await pushWorker.clients.matchAll({ type: "window", includeUncontrolled: true });
       for (const client of windows) {
         // A page that this worker does not control cannot be sent anywhere.
         const moved = await client.navigate(target).catch(() => null);
-        if (moved) return moved.focus();
+        if (moved != null) return moved.focus();
       }
-      return self.clients.openWindow(target);
+      return pushWorker.clients.openWindow(target);
     })(),
   );
 });

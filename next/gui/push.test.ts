@@ -1,3 +1,4 @@
+import { fieldAt, readObject } from "./fixture/inspect.ts";
 import { test, expect } from "bun:test";
 import { logout } from "./address.ts";
 import { choices, choose, presence, sender, Subscription, updateSubscription } from "./push.ts";
@@ -61,7 +62,7 @@ test("a browser chooses its kinds, and only a receipt confirms them", async () =
   const answer = (replies: ((body: Record<string, unknown>) => Response)[]) =>
     choose(
       async (_, init) => {
-        const body: Record<string, unknown> = JSON.parse(String(init.body));
+        const body: Record<string, unknown> = readObject(init.body);
         asked.push(body);
         return replies.shift()?.(body) ?? new Response("", { status: 502 });
       },
@@ -96,7 +97,7 @@ function device(answers: () => Promise<unknown>) {
   } };
 }
 const ADDRESS = "https://push.invalid/device";
-const waitingFor = { clear: async () => undefined } as never;
+const waitingFor = { clear: async () => undefined };
 const request = () => new Request("https://example.test/api/auth/logout", { method: "POST", body: "{}" });
 
 test("a sign-out names the address it knows and never waits for the browser", async () => {
@@ -107,7 +108,7 @@ test("a sign-out names the address it knows and never waits for the browser", as
     kept.set("matrix.push.wanted", "1");
     const sent: [string, unknown][] = [];
     const network = async (path: string, init: RequestInit) => {
-      sent.push([path, JSON.parse(String(init.body))]);
+      sent.push([path, readObject(init.body)]);
       return new Response(null, { status: 204 });
     };
     let out = 0;
@@ -152,9 +153,9 @@ test("an address the service was not told of goes in the browser and with the ne
     let signedIn = false;
     const notices = new Subscription(async (_, init) => {
       if (!signedIn) return new Response(null, { status: 401 });
-      const body: unknown = JSON.parse(String(init.body));
+      const body: unknown = readObject(init.body);
       told.push(body);
-      return Response.json({ tag: "stored", operation: Reflect.get(Object(body), "operation") });
+      return Response.json({ tag: "stored", operation: fieldAt(body,"operation") });
     });
     notices.signedOut(false);
     await Bun.sleep(5);
@@ -170,7 +171,7 @@ test("an address the service was not told of goes in the browser and with the ne
 test("attention renews the visible session and releases just the device on blur", async () => {
   const calls: unknown[] = [];
   const request = (method:string, body:unknown) => presence(async (url, init) => {
-    calls.push([url, init.method, init.keepalive, JSON.parse(String(init.body))]);
+    calls.push([url, init.method, init.keepalive, readObject(init.body)]);
     return new Response(null, {status:204});
   }, new Request("https://example.test/api/notifications/presence", {method, body:JSON.stringify(body)}));
   const here = {device_id:"phone",session_id:"n-a"}, away = {device_id:"phone"};

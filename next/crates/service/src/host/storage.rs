@@ -1073,7 +1073,7 @@ pub(super) fn connect(
             .with_modes(cfg.access_modes)
             .with_offers(cfg.offers())
             .with_login_generation(move || logins.as_ref()?.generation())
-            .with_vault(vault)
+            .with_vault(vault)?
             .with_first_login(move || {
                 let a = firsts.0.as_ref()?;
                 a.native

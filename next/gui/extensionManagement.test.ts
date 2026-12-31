@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { ExtensionManagement } from "./extensionManagement.ts";
 import type { Call } from "./service.ts";
@@ -16,7 +17,7 @@ test("no dispatch without a displayed target, no replay on loss or expired verif
     expect(path).toBe("/v1/extension-management/demo/tools/install");
     if (typeof init.body !== "string") throw new Error("Expected JSON");
     const body: unknown = await install.clone().json();
-    expect(JSON.parse(init.body)).toEqual({ target: "revision", install: body });
+    expect(readObject(init.body)).toEqual({ target: "revision", install: body });
     seen.push(path);
     if (seen.length === 1) throw new Error("Lost");
     return new Response(null, { status: 428 });

@@ -1,3 +1,4 @@
+import { readObject, objects } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { record } from "../crates/service/contract.generated.ts";
 import { Delivery, type Entry, type SlowMessage } from "./dispatch.ts";
@@ -22,7 +23,7 @@ const until = async (done: () => boolean): Promise<void> => {
 
 for (const files of [0, 1]) for (const reloads of ["same page", "second tab", "reload"])
   test(`a prompt refused for lack of space arrives once with its number, ${reloads}, files ${files}`, async () => {
-    const content = files ? [{ type: "resource", resource: { uri: "attachment:///one.txt", mimeType: "text/plain", text: "one" } }] : [];
+    const content = (files !== 0 && !Number.isNaN(files)) ? [{ type: "resource", resource: { uri: "attachment:///one.txt", mimeType: "text/plain", text: "one" } }] : [];
     const kept = new Map<string, string>();
     const receipts = {
       getItem: (key: string) => kept.get(key) ?? null,
@@ -48,16 +49,16 @@ for (const files of [0, 1]) for (const reloads of ["same page", "second tab", "r
         stored.add(digest);
         return reply({ digest, bytes: 3, media: new Headers(init.headers).get("content-type") });
       }
-      const body: unknown = JSON.parse(String(init.body));
+      const body: unknown = readObject(init.body);
       if (!record(body)) throw new Error("fixture");
       const known = accepted.find((p) => p["operation"] === body["operation"]);
       switch (body["tag"]) {
         case "list": return reply({ tag: "listing", sessions: [summary] });
         case "history": return reply({ tag: "record", summary, items: [] });
-        case "lookup": return known ? reply({ tag: "accepted", session, operation: number })
+        case "lookup": return known != null ? reply({ tag: "accepted", session, operation: number })
           : reply({ tag: "error", field: "operation", rule: "never accepted", value: "" }, 409);
         case "prompt":
-          if (known) expect(body).toEqual(known);
+          if (known != null) expect(body).toEqual(known);
           else if (full) { refused++; return reply({ tag: "error", field: "operation", rule, value: "" }, 507); }
           else accepted.push(body);
           return reply({ tag: "accepted", session, operation: body["operation"] });
@@ -65,10 +66,10 @@ for (const files of [0, 1]) for (const reloads of ["same page", "second tab", "r
       }
     };
     const page = async () => {
-      const at = { live: true, said: [] as string[], results: [] as Json[] };
+      const at = { live: true, said: new Array<string>(), results: objects([]) };
       const out = new Delivery("me", mark, journal, service, () => at.live, (t) => at.said.push(t), lock,
         () => Bun.sleep(1), 5);
-      out.onSlow = (_: string, item?: SlowMessage) => { if (item) at.said.push(item.reason); };
+      out.onSlow = (_: string, item?: SlowMessage) => { if (item != null) at.said.push(item.reason); };
       const line = new Matrix(new Service((path, init) => out.call(path, init)), receipts, 1);
       line.ledger = () => mark;
       await line.connect((m) => { if (at.live) at.results.push(m); }, { uploads: true });
@@ -94,7 +95,7 @@ for (const files of [0, 1]) for (const reloads of ["same page", "second tab", "r
     await Promise.all(pages.filter((p) => p.at.live).map((p) => p.sending));
     expect(accepted).toHaveLength(1);
     expect(accepted[0]).toMatchObject({ tag: "prompt", operation: number, session, text: "  words\n" });
-    expect((accepted[0]?.["content"] as unknown[] | undefined)?.length ?? 0).toBe(files);
+    expect(objects(accepted[0]?.["content"] ?? []).length).toBe(files);
     expect(stored.size).toBe(files);
     await until(() => journal.rows.length === 0);
     for (const { at } of pages) at.live = false;

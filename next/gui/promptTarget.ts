@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 // The original page falls back to sessions[0] as soon as the device list
 // paints. Keep a link in this tab until the page has selected its own row.
 // Neither the link nor a storage entry is evidence for sending.
@@ -58,7 +59,7 @@ export class PromptTarget {
     window.addEventListener("pagehide", () => {
       if (this.#opening !== undefined) return;
       const shown = screen();
-      if (shown && this.#listed.has(shown)) remember(shown);
+      if ((shown != null && shown !== "") && this.#listed.has(shown)) remember(shown);
     });
     for (const event of ["offline", "matrix-new-access"]) window.addEventListener(event, () => this.#schedule());
     watchOutbox();
@@ -105,8 +106,8 @@ export class PromptTarget {
   // list permits the submission itself, see permits().
   #away(): { readonly dataset: string; readonly rows: ReadonlySet<string> } | undefined {
     if (this.#received) return;
-    const kept = this.#shelf ? undefined : this.kept?.();
-    if (kept) this.#shelf = { dataset: kept.dataset, rows: new Set(kept.rows.filter(writable).map(row => String(row["id"]))) };
+    const kept = this.#shelf != null ? undefined : this.kept?.();
+    if (kept != null) this.#shelf = { dataset: kept.dataset, rows: new Set(kept.rows.filter(writable).map(row => String(row["id"]))) };
     return this.#shelf;
   }
   #known(id: string): boolean {
@@ -128,8 +129,8 @@ export class PromptTarget {
     if (message["type"] !== "submit" || typeof id !== "string" || typeof op !== "string" ||
         !/^(review|explain)-/.test(op) || typeof message["text"] !== "string") return;
     const fork = this.#expected.get(id)?.shift();
-    if (!fork) return;
-    if (!this.#expected.get(id)?.length) this.#expected.delete(id);
+    if (fork == null) return;
+    if (!isTruthy(this.#expected.get(id)?.length)) this.#expected.delete(id);
     if (!fork.live) return "draft";
     if (this.#opening === fork.source) this.#opening = undefined;
     this.#bound.set(op, id);

@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 const URL_LIKE = /^(?:\/\/|#|[a-z][a-z0-9+.-]*:(?!\d))/i;
 const LINE = /(?::(\d{1,9})(?::\d+)?(?:-\d+(?::\d+)?)?|#L(\d{1,9})(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/;
 
@@ -15,21 +16,21 @@ export function fileLink(
   worktree?: string,
 ): FileLink | "outside" | undefined {
   let text = href.trim();
-  if (!text || text === "/" || URL_LIKE.test(text)) return;
+  if (text === "" || text === "/" || URL_LIKE.test(text)) return;
   const found = LINE.exec(text);
   const line = Number(found?.[1] ?? found?.[2] ?? 0);
-  if (found) text = text.slice(0, found.index);
+  if (found != null) text = text.slice(0, found.index);
   try {
     text = decodeURIComponent(text);
   } catch {
     // A file name may have a plain percent sign.
   }
   if (text.startsWith("/")) {
-    if (worktree) {
+    if ((worktree != null && worktree !== "")) {
       if (!text.startsWith(worktree + "/")) return "outside";
       text = text.slice(worktree.length + 1);
     } else {
-      const top = "/" + session + "/" + (folder ? folder + "/" : "");
+      const top = "/" + session + "/" + (folder !== "" ? folder + "/" : "");
       const at = text.indexOf(top);
       if (at < 0) return "outside";
       text = text.slice(at + top.length);
@@ -38,13 +39,13 @@ export function fileLink(
   if (text.startsWith("~") || /[\\\p{Cc}]/u.test(text)) return "outside";
   const parts: string[] = [];
   for (const part of text.split("/")) {
-    if (!part || part === ".") continue;
+    if (part === "" || part === ".") continue;
     if (part === "..") {
-      if (!parts.pop()) return "outside";
+      if (!isTruthy(parts.pop())) return "outside";
     } else parts.push(part);
   }
-  if (!parts.length) return "outside";
-  return { path: parts.join("/"), ...(line ? { line } : {}) };
+  if (parts.length === 0) return "outside";
+  return { path: parts.join("/"), ...((line !== 0 && !Number.isNaN(line)) ? { line } : {}) };
 }
 
 const host = (text: string): string | undefined => {
@@ -81,7 +82,7 @@ export function linkTarget(event: Event): void {
   const link = event.target instanceof Element
     ? event.target.closest("[data-transcript-session^='n-'] [data-md-root] a[target='_blank']") : null;
   const href = link?.getAttribute("href");
-  if (link && href && /^(?:https?|mailto|tel):/i.test(href)) link.setAttribute("title", href);
+  if (link != null && (href != null && href !== "") && /^(?:https?|mailto|tel):/i.test(href)) link.setAttribute("title", href);
 }
 
 // Only links in transcript Markdown belong to this adapter. Leave file
@@ -98,9 +99,9 @@ export function transcriptLink(
     ?.closest("[data-transcript-session]")
     ?.getAttribute("data-transcript-session");
   const href = link?.getAttribute("href");
-  if (!link || !session?.startsWith("n-") || href === undefined || href === null) return;
+  if (link == null || session?.startsWith("n-") !== true || href === undefined || href === null) return;
   const doubt = linkDoubt(link.textContent, href);
-  if (doubt && !(doubt.again && warned?.link === link && warned.until > Date.now())) {
+  if (doubt != null && !(doubt.again && warned?.link === link && warned.until > Date.now())) {
     if (doubt.again) warned = { link, until: Date.now() + 15_000 };
     event.preventDefault();
     event.stopPropagation();

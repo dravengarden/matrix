@@ -945,6 +945,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("namedMachine") ? { display_names: { machines: { fixture: "Studio" } } } : {}),
       ...(offers.has("noHolds") ? {} : { prompt_holds: true }),
       ...(offers.has("blocks") ? { translation_blocks: true } : {}),
       ...(offers.has("translation") ? { settings_translation: true } : {}),
@@ -979,6 +980,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("drafts") ? { drafts: true } : {}),
     });
   if (path.startsWith("/v1/uploads/") && offers.has("uploads")) {
+    if (offers.has("stallAttachment")) {
+      if (body === "slow text" && requests.filter(r => r === path).length === 1)
+        await uploadRefusal?.promise;
+      return json({ digest: path.split("/").at(-1), bytes: Buffer.byteLength(body), media: "text/plain" });
+    }
     assert.equal(body, "sample text");
     if (offers.has("failUpload")) {
       await (uploadRefusal ? uploadRefusal.promise : pause(1600));
@@ -1027,7 +1033,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     if (action !== "list") assert.equal(asked["id"],"morning");
     const plan = {title:"Morning", account:"fixture", project:"demo", machine:"fixture", text:"Morning report", every_ms:3600000, window_ms:0};
     if (action === "stage") assert.deepEqual(asked["plan"], plan);
-    if (action === "approve") assert.equal(asked["token"], "proof");
+    if (action === "challenge" && offers.delete("expiredReview")) return json({}, 428);
+    if (action === "approve") {
+      assert.equal(asked["token"], "proof");
+      commands.push(asked);
+    }
     return json({rows:[{id:"morning",title:"Morning",state:"pending",revision:1}],fresh:true,
       plan, digest:"a".repeat(64), ...(action === "challenge" ? {token:"proof"} : {}),
       runs:[{session:"n-second",revision:2,title:"Morning",created:1,state:"completed",position:1,
@@ -2468,6 +2478,44 @@ const cases: Readonly<
     assert.doesNotMatch(await page.locator("body").innerText(), /HOLD UNCONFIRMED/i);
     uploadRefusal = undefined;
   },
+  async uploadProgress(context, url, phone) {
+    const page = await opened(context, url, phone, ["uploads", "stallAttachment"]);
+    uploadRefusal = Promise.withResolvers<void>();
+    try {
+      await type(page, phone, "two attachments");
+      const [picker] = await Promise.all([page.waitForEvent("filechooser"),
+        page.getByRole("button", {name:/attach image or file/i}).first().click()]);
+      await picker.setFiles([
+        { name:"sample.txt", mimeType:"text/plain", buffer:Buffer.from("sample text") },
+        { name:"slow.txt", mimeType:"text/plain", buffer:Buffer.from("slow text") },
+      ]);
+      await page.getByRole("button", {name:"remove slow.txt"}).first().waitFor();
+      await send(page, phone, 4000);
+      const uploads = () => requests.filter(r => r.startsWith("/v1/uploads/"));
+      await until("two transfers", () => uploads().length >= 2);
+      await page.getByText(/sample.txt.*11 of 11 bytes confirmed/).first().waitFor({timeout:4000});
+      await page.getByText(/slow.txt.*0 of 9 bytes confirmed/).first().waitFor();
+      const retry = page.getByRole("button", { name:"Retry slow.txt", exact:true }).first();
+      await retry.waitFor({ timeout:12000 });
+      assert.equal(await page.getByRole("button", { name:"Retry sample.txt" }).count(), 0);
+      await shot(page, "stalled-file", phone);
+      assert.equal(prompts().length, 0);
+      await retry.click();
+      await until("one prompt", () => prompts().length === 1, 5000);
+      uploadRefusal.resolve();
+      await pause(500);
+      assert.equal(prompts().length, 1);
+      const content = prompts()[0]?.["content"];
+      assert(Array.isArray(content));
+      assert.deepEqual(content.map((part:Json) => part["name"]), ["sample.txt","slow.txt"]);
+      const path = (s:string) => "/v1/uploads/" + createHash("sha256").update(s).digest("hex");
+      assert.deepEqual(uploads().sort(), [path("sample text"),path("slow text"),path("slow text")].sort());
+      assert.equal(await retry.count(), 0);
+    } finally {
+      uploadRefusal.resolve();
+      uploadRefusal = undefined;
+    }
+  },
   async uploadRefusal(context, url, phone) {
     const page = await opened(context, url, phone, ["uploads", "failUpload"]);
     await type(page, phone, "keep text");
@@ -3081,7 +3129,7 @@ const cases: Readonly<
     assert.equal(requests.filter(p => p.endsWith("/tools/install")).length,1);
     assert.equal(requests.filter(p => p.endsWith("/tools/uninstall")).length,1);
   },
-  async emptyExperiments(context, url, phone) {
+  async emptyExperiments(context, url, _phone) {
     const page = await openWorkSession(context, url, ["experiments"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "experiments" } }));
@@ -3106,7 +3154,7 @@ const cases: Readonly<
     await page.getByText(/Sessions with a held/).filter({ visible: true }).first().waitFor();
     assert(requests.includes("/v1/settings/evals"));
   },
-  async observeSessions(context, url, phone) {
+  async observeSessions(context, url, _phone) {
     const page = await openWorkSession(context, url, ["observe"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "logs" } }));
@@ -3126,7 +3174,7 @@ const cases: Readonly<
     }
     assert(!requests.some(path => path.endsWith("/fixture/maintenance")));
   },
-  async fleetRelease(context, url, phone) {
+  async fleetRelease(context, url, _phone) {
     const page = await openWorkSession(context, url, ["fleet"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "upgrades" } }));
@@ -4450,7 +4498,7 @@ const cases: Readonly<
     assert.equal(await originalText(page,phone),"banana");
     assert.deepEqual(commands.filter(q=>q["tag"]==="steer" || q["tag"]==="prompt").map(q=>q["text"]),["apple"]);
   },
-  async steerWait(context, url, phone) {
+  async steerWait(context, url, _phone) {
     start(["steeringNow","settings","quota","admitted"]);
     running = "n-first";
     const page = context.pages()[0] ?? await context.newPage();
@@ -4458,7 +4506,7 @@ const cases: Readonly<
     await page.getByText(/Wait for this Steer/).filter({visible:true}).first().waitFor({timeout:10000});
     assert.doesNotMatch(await page.locator("body").innerText(), /Steer · taken/);
   },
-  async holderTitle(context, url, phone) {
+  async holderTitle(context, url, _phone) {
     start(["settings","quota","admitted"]);
     titles.set("n-second","Build index");
     failedStart = {id:"n-first",start:{tag:"waiting",reason:"Waiting for a free start place. Occupied by n-second"}};
@@ -5751,7 +5799,7 @@ const cases: Readonly<
   },
   // The stylesheet of the reading font never comes. What is drawn meanwhile
   // still has its look: WebKit holds new rules back for a pending sheet.
-  async textFont(context, url, phone) {
+  async textFont(context, url, _phone) {
     start([]);
     sessions.set("n-second", [spoken]);
     gap = { file: /\/wght-.*css$/, times: 1000, how: "later" };
@@ -6832,9 +6880,25 @@ const cases: Readonly<
     });
     await form.getByRole("button",{name:"Stage for approval"}).click();
     await page.getByText("Revision 1 staged for approval.").waitFor();
-    await page.goto(url + "?automation=morning&approval_intent=approve-1");
-    await page.getByRole("button",{name:"Approve & Activate Revision"}).click();
+    await page.getByRole("link",{name:"Review staged revision"}).click();
+    // The five-minute approval window can expire after the review opens.
+    const approve = page.getByRole("button",{name:"Approve & Activate Revision"});
+    const revision = page.getByText(/Revision 1 · Def/).first();
+    await revision.waitFor();
+    assert(await revision.evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.doesNotMatch(await revision.innerText(), /Tree/);
+    offers.add("expiredReview");
+    await approve.click();
+    await page.locator('a[href="/auth/sign-in"]').filter({visible:true}).first().click();
+    issuer = "approve";
+    await page.getByRole("link",{name:"Continue",exact:true}).click();
+    await approve.waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("approval_intent"),"approve-1");
+    const approvals = () => commands.filter(q => q["action"] === "approve").length;
+    assert.equal(approvals(),0);
+    await approve.click();
     await page.getByText("Confirmed: Approve & Activate Revision").waitFor();
+    assert.equal(approvals(),1);
     await page.goto(url + "?automation=morning&run=n-second");
     await page.getByText("Automation Run · Morning",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Mark Seen"}).click();
@@ -6976,7 +7040,7 @@ const cases: Readonly<
     if (!phone) await page.locator("[data-session-trash-confirm]").click();
     await pause(500);
     assert(!commands.some((row) => row["tag"] === "trash"));
-    page = await opened(context, url, phone, ["trash"]);
+    page = await opened(context, url, phone, ["trash", "namedMachine"]);
     const sent = () => commands.map((row) => row["tag"]).filter((tag) => ["stop", "trash", "restore", "restore_shown", "erase"].includes(String(tag)));
     menu = await rowMenu(page, phone, "n-second");
     commands = [];
@@ -7012,6 +7076,7 @@ const cases: Readonly<
     await close.waitFor({ state: "detached" });
     await row.click();
     await page.getByText("Kept in Trash. Deleting permanently is switched off here.").waitFor();
+    assert.match(await page.locator("body").innerText(), /demo · Studio\. It stays asleep/);
     assert.equal(await remove.count(), 0);
     assert.equal(await page.getByText(/^Deleted permanently|^\d+d$/).count(), 0);
     assert.deepEqual(sent(), []);
@@ -7818,7 +7883,7 @@ const cases: Readonly<
   },
   // A device without anything, on a slow line. No file comes twice, and what
   // the first conversation does not need comes after it.
-  async firstVisitSlow(context, url, phone) {
+  async firstVisitSlow(context, url, _phone) {
     start(["shellValidator"]);
     rate = RATE;
     latency = LATENCY;

@@ -105,7 +105,7 @@ pub(super) fn routes(
                             .account
                             .as_ref()
                             .filter(|a| a.provider == "antigravity")
-                        && let Some(g) = a.generation()
+                        && let Some(g) = a.native.as_ref().and_then(|l| l.usage_login())
                     {
                         let quota = db.read_with(|tx| crate::join::quota::latest(tx, label, g))?;
                         let refresh = paced(label)?;

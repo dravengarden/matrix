@@ -298,17 +298,16 @@ class DashboardFixture {
   }
 
   async mount() {
-    const fixture = this;
-    function Settings() {
+    const Settings = () => {
       const [open, setOpen] = useState(true);
       const [initialTab, setInitialTab] = useState<ControlCenterTab>(
-        fixture.compact ? "settings" : "logs",
+        this.compact ? "settings" : "logs",
       );
-      fixture.reopen = (next) => {
+      this.reopen = (next) => {
         setInitialTab(next);
         setOpen(true);
       };
-      fixture.closeSettings = () => setOpen(false);
+      this.closeSettings = () => setOpen(false);
       return (
         <SettingsShell
           open={open}

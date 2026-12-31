@@ -29,7 +29,7 @@ test("a hidden tab defers auxiliary reads and drops expired ones without holding
     await Promise.all(pending);
     expect(requests).toBe(6);
   } finally {
-    if (original) Object.defineProperty(globalThis, "document", original);
+    if (original != null) Object.defineProperty(globalThis, "document", original);
     else Reflect.deleteProperty(globalThis, "document");
   }
 });

@@ -45,6 +45,21 @@ import {
   type SymbolPoint,
 } from "./documentViewTypes";
 
+function useLineSelection() {
+  const [lineSelection, setLineSelection] = useState<ReviewLineSelection>();
+  const toggleSelectedLine = useCallback((line: number): void => {
+    setLineSelection((current) => nextReviewLineSelection(current, line));
+  }, []);
+  return { lineSelection, setLineSelection, toggleSelectedLine };
+}
+
+function selectionMessage(target: Exclude<ReviewTarget, { kind: "changes" }>, text: string, selection: ReviewLineSelection): string {
+  return reviewSelectionMessage({
+    path: target.path, text, kind: target.kind, selection,
+    comparison: target.kind === "diff" ? target.comparison : undefined,
+  });
+}
+
 export function DocumentView({
   sessionId,
   reviewStateId = sessionId,
@@ -112,18 +127,7 @@ export function DocumentView({
   onOutlineSelect: (line: number) => void;
 }): React.JSX.Element {
   const surface = useSurfaceProfile();
-  const [lineSelection, setLineSelection] = useState<ReviewLineSelection>();
-  const selectionMessage = (selection: ReviewLineSelection): string =>
-    reviewSelectionMessage({
-      path: target.path,
-      text: displayText,
-      kind: target.kind,
-      selection,
-      comparison: target.kind === "diff" ? target.comparison : undefined,
-    });
-  const toggleSelectedLine = useCallback((line: number): void => {
-    setLineSelection((current) => nextReviewLineSelection(current, line));
-  }, []);
+  const { lineSelection, setLineSelection, toggleSelectedLine } = useLineSelection();
   const mutateMobileReview: typeof mutateReviewState = useCallback((_context, name, args) => mutateReviewState(reviewStateId, name, args), [reviewStateId]);
   const settings = useReviewSettings();
   const previewKind = reviewPreviewKind(target.path);
@@ -618,12 +622,12 @@ export function DocumentView({
             selection={lineSelection}
             onClear={() => setLineSelection(undefined)}
             onSend={() => {
-              onSendSelection(selectionMessage(lineSelection));
+              onSendSelection(selectionMessage(target, displayText, lineSelection));
               setLineSelection(undefined);
             }}
             onExplain={onExplainSelection
               ? async (kind) => {
-                await onExplainSelection(target.path, selectionMessage(lineSelection), kind);
+                await onExplainSelection(target.path, selectionMessage(target, displayText, lineSelection), kind);
                 setLineSelection(undefined);
               }
               : undefined}

@@ -172,7 +172,7 @@ function prepareItem<T>(item: FuzzySearchItem<T>): PreparedItem {
 }
 
 function span(start: number, length: number): number[] {
-  const out = new Array<number>(length);
+  const out = Array.from<number>({ length });
   for (let i = 0; i < length; i++) out[i] = start + i;
   return out;
 }
@@ -246,7 +246,7 @@ function align(
   let end = 0;
   for (let i = 1; i < n; i++) if (prev[i]! > prev[end]!) end = i;
   const score = Math.max(1, prev[end]! + Math.max(0, 12 - n));
-  const indices = new Array<number>(m);
+  const indices = Array.from<number>({ length: m });
   for (let q = m - 1; q >= 0; q--) {
     indices[q] = end;
     end = alignPaths[q * n + end]!;
