@@ -221,10 +221,19 @@ export class Service {
     this.#early = other.#early;
     this.#walked = other.#walked;
   }
+  #directory(): Promise<void> | undefined {
+    return this.#focus && newSession(this.#focus) ? this.#priority?.directory() : undefined;
+  }
+
   earlyFolders(call: Call = this.#call): void {
     if (this.#early.has("folders")) return;
-    const { method: _, body: __, ...init } = post({});
-    const answer = call("/v1/folders", init).then(async (reply) => ({ reply, text: await reply.text() }));
+    const read = async () => {
+      const { method: _, body: __, ...init } = post({});
+      const reply = await call("/v1/folders", init);
+      return { reply, text: await reply.text() };
+    };
+    const wait = this.#directory();
+    const answer = wait ? wait.then(read) : read();
     answer.catch(() => undefined);
     this.#early.set("folders", answer);
   }
@@ -269,8 +278,11 @@ export class Service {
   async #readBody(path: string, request: unknown, brief = false, call = this.#call, cancel?: AbortSignal): Promise<{ reply: Response; text: string }> {
     const link = this.#link;
     const list = record(request) && request["tag"] === "list";
-    if (list && this.#priority !== undefined && cancel === undefined)
+    if (list && this.#priority !== undefined && cancel === undefined) {
+      const wait = this.#directory();
+      if (wait) await wait;
       return this.#priority.background(signal => this.#readBody(path, request, brief, call, signal));
+    }
     cancel?.throwIfAborted();
     const reads = brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent" : READS;
     const known = list ? this.#lists.get(JSON.stringify(request)) : undefined;
