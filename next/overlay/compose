@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# compose DIRECTORY [COMMIT]: a worktree of the new system, to work, merge,
+# test and release in. A conflict leaves its marks there to be resolved.
+source "$(dirname "$0")/lib.sh"
+source=$(git rev-parse --verify "${2:-HEAD}^{commit}")
+status=0
+commit=$(composed "$source") || status=$?
+((status <= 1)) || exit "$status"
+git worktree add --quiet --detach "$1" "$commit"
+echo "$1 $commit from $source"
+exit "$status"

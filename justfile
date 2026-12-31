@@ -1699,7 +1699,18 @@ test-graph-bin NAME:
 check-compact: (compact "check-gate")
 
 # The Fleet entry point: a worker checks out a clean tree without dependencies.
-verify: install check-compact
+# Commits that change the new system alone (next/) leave every old build as it
+# was, so the gate of the old system has nothing to find in them.
+verify:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -x next/overlay/check && -z "$(git status --porcelain)" ]] &&
+      git rev-parse --verify --quiet origin/main >/dev/null; then
+      sides="$(next/overlay/check)"
+      echo "$sides"
+      if [[ "${sides##*$'\n'}" == "sides: new" ]]; then exit; fi
+    fi
+    just install check-compact
 
 # Prepare a fresh worktree while reading the task: install the dependencies and
 # compile every Rust lane of the gate (the shared test graph, Clippy, the

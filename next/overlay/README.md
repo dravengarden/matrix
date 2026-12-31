@@ -1,0 +1,33 @@
+# Two systems on one main
+
+Outside `next/`, main is the old system. Nothing there changes because of the
+new one, so every old build keeps its inputs. The new system is the same tree
+with `next/overlay/files` laid over it, and `next/`.
+
+- **Repair the old system** as always: change files outside `next/`, run
+  `just verify`, build, release.
+- **Work on the new system** in a composed worktree. There `web/`, `src/`,
+  `plugins/` and `tests/` are the new ones, and every command of `next/` and
+  `tests/next-release` runs as it is written.
+
+```sh
+next/overlay/compose /absolute/new/directory     # a worktree of the new system
+# work, commit, merge a branch of the new line, test and build in it
+next/overlay/split COMMIT_OF_THAT_WORKTREE       # commits it here, on top of main
+git worktree remove /absolute/new/directory
+```
+
+`compose` gives the same commit for the same source on every host. It continues
+the line of the new system, so a branch of that line merges in the composed
+worktree like before. `split` wants a commit that holds what main has now. If
+main moved on, it names the commit to merge first. The overlay stores each file as
+`NAME.overlay`, so that no tool takes it for a manifest. `old` names the commit the
+overlay was cut from and `new` the last commit of the new line.
+
+A change to an old file reaches the new system too, also when the overlay
+holds that file: `compose` joins both changes. If they conflict it fails and
+leaves the marks in the worktree. Resolve them there, commit and `split`.
+A change that only the new system needs belongs in a composed worktree.
+
+`next/overlay/check [BASE]` says which side a change touches and compares the
+derivations of the products.
