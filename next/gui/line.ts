@@ -223,6 +223,15 @@ const row = async (item: T_Entry, service: Service, session: string): Promise<Js
   };
 };
 
+/** What the Machine settles by itself within seconds, in the words of the old
+ *  page (src/core/wait_reason.rs). Every other refusal of the floor needs a person. */
+const NETWORK_WAIT: ReadonlyMap<string, string> = new Map([
+  ["Machine disconnected", "waiting for Machine connection"],
+  ["Waiting for a signed floor observation", "waiting for the Machine network check"],
+  ["The Machine withdrew its floor observation", "waiting for the Machine network check"],
+  ["The floor observation is stale or the clocks disagree", "waiting for the Machine network check"],
+]);
+
 // A doubtful send is neither a draft nor a queued prompt. Keep its text
 // beside the warning without making it available to the queue dispatcher.
 function waitingReason({ state, text, origin }: T_Entry): string[] {
@@ -642,7 +651,10 @@ export class Matrix {
             steer.text,
         );
       }
-    if (summary.issue !== undefined && (!confirming || summary.queued > 0)) {
+    // As in the old page, only a prompt waits for the Machine. No notice follows
+    // when it has proved its network, so an idle session would keep the text.
+    const floor = summary.issue?.input_id === "floor" ? summary.issue.reason : undefined;
+    if (summary.issue !== undefined && ((!confirming && floor === undefined) || summary.queued > 0)) {
       const last = this.#sessions
         .get(summary.session)
         ?.record?.items.findLast((item) => !queued(item));
@@ -662,6 +674,11 @@ export class Matrix {
     // A start under way is progress. The page says so itself, beside a spinner.
     else if (start.tag !== "ready" && start.tag !== "starting") reasons.add(start.reason ?? "Start unconfirmed.");
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
+    // Only alone is it no warning about the account.
+    const network = NETWORK_WAIT.get(floor ?? "");
+    const waits = network !== undefined && reasons.delete(floor ?? "");
+    const transient = waits && reasons.size === 0;
+    if (waits) reasons.add(network);
     return {
       ...this.#actions.show(summary),
       ...this.#service.questions.metadata(summary.session),
@@ -711,6 +728,7 @@ export class Matrix {
           : { attention: { approvals, questions } }),
       ...(queuedEnd(summary) || summary.issue?.input_id?.startsWith("worker:check:") ? { next_delivery_check: true }
         : (reload || recovery || deliveryAttempt(summary)) && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
+      ...(transient ? { resource_wait_kind: "transient" } : {}),
       ...(reasons.size === 0 ? {} : { resource_wait: [...new Set([...reasons].map(reason => this.#wait(reason)))].join(deliveryAttempt(summary) ? " · " : "\n") }),
       ...(usage === undefined
         ? {}
