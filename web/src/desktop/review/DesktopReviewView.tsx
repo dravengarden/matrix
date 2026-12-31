@@ -49,7 +49,7 @@ function useWorkbenchLanguage(review: ReviewWorkbench): ReviewLanguage {
     review.changes.dataRevision,
   );
 }
-import { useDelegate } from "./reviewDelegation";
+import { type Delegation, useDelegate } from "./reviewDelegation";
 import { type ReviewFindings, useReviewFindings } from "./useReviewFindings";
 import { focusOutline, REVIEW_INSPECTOR_REGION, REVIEW_RUN_CHECK_EVENT, ReviewInspector } from "./ReviewInspector";
 import { ReviewSettingsContent } from "../../mobile/review/ReviewSettings";
@@ -311,7 +311,7 @@ function ReviewDocumentRegion({
   active,
   review,
   diagnostics,
-  onDelegate,
+  delegation,
   streamMode,
   unreadOnly,
   commentTarget,
@@ -327,7 +327,7 @@ function ReviewDocumentRegion({
   active: boolean;
   review: ReviewWorkbench;
   diagnostics: readonly CodeDiagnostic[];
-  onDelegate: (kind: "explain" | "review") => void;
+  delegation: Delegation;
   streamMode: boolean;
   unreadOnly: boolean;
   commentTarget: ReviewCommentTarget | null;
@@ -425,7 +425,7 @@ function ReviewDocumentRegion({
           canComment={isDocumentBufferReady(review)}
           onComment={() => onOpenComment()}
           onRetry={review.retryDocument}
-          onDelegate={onDelegate}
+          delegation={delegation}
           agentSessionId={agentSessionId}
           onFocusPrompt={focusPrompt}
           commentComposer={composer}
@@ -598,11 +598,11 @@ export function DesktopReviewView({ active, sourceRef }: { active: boolean; sour
   };
   const inspector = useInspectorPanel(width, () => setOverlay(false));
   const language = useWorkbenchLanguage(review);
-  const delegate = useDelegate(review);
+  const delegation = useDelegate(review);
   const findings = useReviewFindings(review.context.agentSessionId, review.changes.queue, active);
   useReviewViewCommands(review, {
     active,
-    delegate,
+    delegate: delegation.delegate,
     inspector: inspector.commands,
     openContext: () => {
       showNavigator(tab);
@@ -690,7 +690,7 @@ export function DesktopReviewView({ active, sourceRef }: { active: boolean; sour
         <ReviewToolbar navigatorShown={navigatorShown} streamMode={streamMode} inspectorShown={inspector.shown} onNavigator={() => compact ? setOverlay(!overlay) : setFolded(!folded)} onStream={toggleStream} onInspector={inspector.commands.toggle} onSettings={() => setSettingsOpen(true)} />
         <Box sx={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0, position: "relative", overflow: "hidden" }}>
       <ReviewNavigatorShell navigator={navigator} navigatorShown={navigatorShown} compact={compact} overlay={overlay} navigatorWidth={navigatorWidth} width={width} onWidth={setNavigatorWidth} onShow={() => showNavigator(tab)} />
-      <ReviewDocumentRegion active={active} review={review} diagnostics={language.diagnostics} onDelegate={(kind) => delegate(kind)} streamMode={streamMode} unreadOnly={unreadOnly} commentTarget={comment.target} commentDraft={comment.draft} onCommentDraftChange={comment.setDraft} onOpenComment={comment.open} onCloseComment={comment.close} onToggleStream={toggleStream} streamScrollerRef={streamScrollerRef} streamCommentGetterRef={streamCommentGetterRef} markFocusedStreamRef={markFocusedStreamRef} />
+      <ReviewDocumentRegion active={active} review={review} diagnostics={language.diagnostics} delegation={delegation} streamMode={streamMode} unreadOnly={unreadOnly} commentTarget={comment.target} commentDraft={comment.draft} onCommentDraftChange={comment.setDraft} onOpenComment={comment.open} onCloseComment={comment.close} onToggleStream={toggleStream} streamScrollerRef={streamScrollerRef} streamCommentGetterRef={streamCommentGetterRef} markFocusedStreamRef={markFocusedStreamRef} />
       {review.target && <InspectorRegion review={review} panel={inspector} language={language} findings={findings} />}
         </Box>
       <ReviewLanguageLayer review={review} language={language} />

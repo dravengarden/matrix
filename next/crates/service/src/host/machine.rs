@@ -147,6 +147,7 @@ struct Peer {
     presence: Mutex<Presence>,
 }
 pub(super) struct Machines {
+    traces: Option<crate::join::traces::Traces>,
     memory: Arc<memory::Relay>,
     memory_home: Option<String>,
     peers: BTreeMap<String, Arc<Peer>>,
@@ -162,6 +163,7 @@ impl Machines {
         db: Journal,
         stop: watch::Receiver<bool>,
         shared: Vec<Arc<Shared>>,
+        traces: Option<crate::join::traces::Traces>,
         make: impl Fn(&str) -> Adapter,
     ) -> Result<Arc<Self>> {
         let keys = Keys::open(cfg)?;
@@ -198,6 +200,7 @@ impl Machines {
             })
             .collect();
         Ok(Arc::new(Self {
+            traces,
             memory: Arc::default(),
             memory_home: cfg.memory_home.clone().filter(|_| cfg.session_memory),
             peers,
@@ -338,6 +341,7 @@ impl Machines {
     }
 
     async fn serve(self: &Arc<Self>, io: Socket) -> Result<()> {
+        let connecting = std::time::Instant::now();
         let random = || -> Result<String> {
             let mut bytes = [0; 32];
             getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;
@@ -461,6 +465,14 @@ impl Machines {
             Ok::<_, anyhow::Error>((Session { peer, id }, access))
         })
         .await??;
+        if let Some(traces) = &self.traces {
+            traces.emit(
+                None,
+                timings::runtime::Stage::Connect,
+                timings::runtime::ResultCode::Ok,
+                connecting,
+            );
+        }
         let mut refresh = session.refresh()?;
         let revoked = access.revoked();
         tokio::pin!(revoked);
@@ -507,6 +519,9 @@ impl Machines {
                                     }
                                 }
                                 if let Ok(MachineFrame::Runtime{frame})=decoded{
+                                    if let Some(traces)=&host.traces && let machine_wire::Frame::WorkerEvent{session_id,diagnostics,..}=&frame {
+                                        traces.diagnostics(session_id,diagnostics);
+                                    }
                                     if matches!(frame,machine_wire::Frame::Welcome{..}) {
                                         if state.away.is_some(){state.connected_since=now();}
                                         state.away=None;

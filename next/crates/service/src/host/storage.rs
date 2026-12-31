@@ -592,6 +592,9 @@ fn choices(
         list["settings_observability"] = json!(true);
         list["ui_history"] = json!(true);
     }
+    if cfg.timings.is_some() {
+        list["timings"] = json!(true);
+    }
     if cfg.settings_evals {
         list["settings_evals"] = json!(true);
     }
@@ -946,6 +949,7 @@ pub(super) fn connect(
     catalog: Arc<pack_host::Catalog>,
     stop: watch::Receiver<bool>,
     pins: &super::extension::Catalog,
+    traces: Option<crate::join::traces::Traces>,
 ) -> Result<(Joined, Arc<Machines>, axum::Router)> {
     let time = Time::new();
     let mut configured = cfg.accounts.clone();
@@ -1051,6 +1055,7 @@ pub(super) fn connect(
         let places = preview.clone();
         let clock = time.clone();
         let service = Joined::new(db.clone(), catalog, scope.clone())
+            .with_traces(traces.clone())
             .with_profiles(cfg.agent_profiles)
             .with_steer(cfg.steer)
             .with_push(push.clone())
@@ -1206,6 +1211,7 @@ pub(super) fn connect(
         let _ = places.set(all);
     }
     let mut service = Joined::new(db.clone(), catalog, cfg.scope.clone())
+        .with_traces(traces.clone())
         .with_provider_kinds(cfg.provider_kinds())
         .with_clock(now)
         .with_options(cfg.session_options)
@@ -1251,8 +1257,13 @@ pub(super) fn connect(
     service.settings_agents = cfg.settings_agents;
     service.session_tiers = cfg.session_tiers;
     service.settings_integration = super::skills::enabled(cfg);
-    let machines = Machines::new(cfg, db.clone(), stop.clone(), shared.clone(), |id| {
-        Adapter {
+    let machines = Machines::new(
+        cfg,
+        db.clone(),
+        stop.clone(),
+        shared.clone(),
+        traces,
+        |id| Adapter {
             shared: shared.clone(),
             original: cfg.scope.clone(),
             execution: execution.clone().filter(|network| network.participates(id)),
@@ -1264,8 +1275,8 @@ pub(super) fn connect(
                 .filter(|(_, r)| r.account.is_some() && r.machine == id)
                 .map(|(k, r)| (k.clone(), r.clone()))
                 .collect(),
-        }
-    })?;
+        },
+    )?;
     if let Some(policy) = cfg.agent_calls {
         super::mcp::install(cfg, policy, &machines, &service, &routes)?;
     }

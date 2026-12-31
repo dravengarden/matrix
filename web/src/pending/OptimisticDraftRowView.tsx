@@ -1,3 +1,4 @@
+import { SendingLabel } from "./SendingLabel";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Close, CloudUpload, ErrorOutline, Refresh, Undo } from "@mui/icons-material";
 import {
@@ -119,7 +120,7 @@ export function OptimisticDraftRowView({
         )}
         {(saving || sending) && (
           <Typography variant="caption" sx={{ color: "text.secondary" }}>
-            {kind === "draft" || saving ? "Saving…" : "Sending…"}
+            {kind === "draft" || saving ? "Saving…" : <SendingLabel session={sessionId} operation={message.cmid} />}
           </Typography>
         )}
         {failed && (

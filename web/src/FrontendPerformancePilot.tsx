@@ -14,7 +14,11 @@ import {
 import { startPerformanceCapture } from "./performanceCapture";
 import { ServicesProvider } from "./services/context";
 import { createPerformanceMonitor } from "./services/performanceMonitor";
-import type { PerformanceSurface } from "./services/performanceMonitor";
+import type { PerformanceMonitor, PerformanceSurface } from "./services/performanceMonitor";
+
+declare global {
+  var matrixTimings: PerformanceMonitor | undefined;
+}
 
 export function FrontendPerformancePilot({
   surface,
@@ -55,5 +59,7 @@ export function FrontendPerformancePilot({
   }, [monitor, surface, identity, scheduleCheck, uiResponse]);
   // Keep the provider mounted across live flag changes so the app does not
   // remount or lose focused editor state during a policy refresh.
-  return <ServicesProvider services={monitor ? { performanceMonitor: monitor } : {}}>{children}</ServicesProvider>;
+  // The adapter of the new service installs its own monitor before this bundle.
+  const installed = monitor ?? globalThis.matrixTimings;
+  return <ServicesProvider services={installed ? { performanceMonitor: installed } : {}}>{children}</ServicesProvider>;
 }

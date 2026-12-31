@@ -132,7 +132,7 @@ pub fn command(
                     command_id,
                     content: text.content(),
                     expected_worker_epoch: Some(worker_epoch),
-                    trace: None,
+                    trace: ledger.prompt_trace(&stream.binding, &req.attempt.attempt_id),
                     echo_artifacts: false,
                     observe_subagents: ledger.observe_subagents(&stream.binding),
                     acknowledged_uncertain_sequence: None,

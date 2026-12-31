@@ -48,6 +48,7 @@ pub(crate) mod manage;
 pub(crate) mod models;
 pub(crate) mod modes;
 pub(crate) mod quota;
+pub(crate) mod traces;
 mod usage;
 pub(crate) mod usage_totals;
 pub(crate) use machine::forget_load_readings;
@@ -145,6 +146,7 @@ type Places = dyn Fn(&str) -> Result<Vec<String>, account_authority::Reason> + S
 
 #[derive(Clone)]
 pub struct Joined {
+    pub(crate) traces: Option<traces::Traces>,
     push: Option<session_push::Push>,
     db: Journal,
     catalog: Arc<Catalog>,
@@ -319,6 +321,10 @@ impl Intake {
 }
 
 impl Joined {
+    pub(crate) fn with_traces(mut self, traces: Option<traces::Traces>) -> Self {
+        self.traces = traces;
+        self
+    }
     pub(crate) fn with_profiles(mut self, on: bool) -> Self {
         self.agent_profiles = on;
         self
@@ -326,6 +332,7 @@ impl Joined {
     /// The fixture routes one host-approved account per journal.
     pub fn new(db: Journal, catalog: Arc<Catalog>, scope: String) -> Self {
         let service = Self {
+            traces: None,
             push: None,
             now: Arc::new(|| {
                 std::time::SystemTime::now()
@@ -1034,6 +1041,11 @@ impl Joined {
             let (reg, id) = (intake.registration.clone(), intake.id.clone());
             self.check_person_send(session, &reg, request)?;
             self.person_sent(session, &reg, request, &id)?;
+            if let Some(traces) = &self.traces
+                && matches!(request, Request::Create(_) | Request::Prompt(_))
+            {
+                traces.queued(session, &id);
+            }
             let result = self
                 .run_input(session, (self.now)(), None, Some(intake))
                 .await;

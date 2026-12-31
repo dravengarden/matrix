@@ -525,3 +525,30 @@ test("the pages of a conversation by question are still answered", async () => {
   expect(await answer).toBeDefined();
   line.close();
 });
+
+test("returning to a painted conversation resumes at its cursor before the first notice", async () => {
+  const far = new Far();
+  far.length = 50;
+  const line = new Matrix(new Service(far.call));
+  const seen: number[] = [];
+  line.grows = true;
+  await far.trips(line.connect(message => {
+    if (record(message["envelope"])) seen.push(Number(message["envelope"]["seq"]));
+  }));
+  await begin(far, line);
+  // open_session precedes the DOM change. The page already has the rows
+  // and will not ask for another snapshot on this switch.
+  line.looking = () => "n-other";
+  line.select(session);
+  await far.trips(Promise.resolve());
+  expect(far.asked.map(a => [a.path, a.body["after"]])).toEqual([["/v1/transcript/follow", 50]]);
+  await far.rest();
+  line.looking = () => session;
+  far.length = 52;
+  far.grow({ page: far.page(51, 52) });
+  await far.trips(line.follow(session, new AbortController().signal));
+  await far.until(() => seen.length === 2);
+  expect(seen).toEqual([51, 52]);
+  expect(kinds(far)).toEqual([]);
+  line.close();
+});
