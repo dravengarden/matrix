@@ -9,18 +9,27 @@ pub(in crate::join) struct Progress {
     running: Option<String>,
     completed: Option<String>,
     reply: GoalReply,
-    last: Option<(String, String)>,
+    last: Option<(String, Reply)>,
+    terminal: bool,
     sealed: bool,
 }
 
 impl Progress {
+    fn finish(&mut self, reason: String) {
+        let text = self.reply.take_text();
+        // The worker contract stays exact. Neither it nor the more
+        // permissive notification rule may be evaluated on a prefix or tail.
+        self.terminal = terminal_delegation_status(&text).is_some();
+        self.last = Some((reason, tail(&text)));
+    }
+
     fn observe(&mut self, e: &Value) {
         if e["event"] == "turn_ended" {
             let reason = e["stop_reason"].as_str().unwrap_or("end_turn").to_owned();
             if let Some(last) = &mut self.last {
                 last.0 = reason;
             } else {
-                self.last = Some((reason, self.reply.take_text()));
+                self.finish(reason);
             }
         } else if e["event"] == "update" {
             let u = &e["update"];
@@ -56,16 +65,14 @@ impl Progress {
                         self.running = None;
                         self.completed = Some(id.into());
                         let reason = turn["stopReason"].as_str().unwrap_or("end_turn");
-                        self.last = Some((reason.into(), self.reply.take_text()));
+                        self.finish(reason.into());
                     }
                     _ => {}
                 }
             }
         }
-        self.sealed = self.running.is_none()
-            && self.last.as_ref().is_some_and(|(_, text)| {
-                !self.active || terminal_delegation_status(text).is_some()
-            });
+        self.sealed =
+            self.running.is_none() && self.last.is_some() && (!self.active || self.terminal);
     }
 }
 
@@ -106,13 +113,9 @@ impl Joined {
         }
         if progress.sealed {
             return Ok(Some(match progress.last {
-                Some((reason, text)) => Outcome::Finished(reason, tail(&text)),
+                Some((reason, reply)) => Outcome::Finished(reason, reply),
                 None => Outcome::Ended,
             }));
-        }
-        // All terminal lines of a completed turn have already been checked.
-        if let Some((_, text)) = &mut progress.last {
-            *text = tail(text);
         }
         self.runtime
             .lock()
@@ -189,4 +192,20 @@ impl GoalReply {
     pub fn take_text(&mut self) -> String {
         std::mem::take(self).text
     }
+}
+
+#[test]
+fn notification_urgency_does_not_complete_an_active_worker_goal() {
+    let mut p = Progress { active: true, ..Progress::default() };
+    p.reply.text = format!("Status: blocked - waiting\n{}", "字".repeat(2000));
+    p.observe(&serde_json::json!({"event":"turn_ended"}));
+    assert!(!p.sealed);
+    p.observe(&serde_json::json!({"event":"update","update":{
+        "sessionUpdate":"cowboy_goal_update","_meta":{"cowboyGoal":{"status":"paused"}}
+    }}));
+    assert!(p.sealed);
+    let (_, reply) = p.last.unwrap();
+    assert_eq!(reply.urgent, Some("STATUS: blocked"));
+    assert!(reply.inline().starts_with("STATUS: blocked\n…"));
+    assert_eq!(reply.inline().chars().count(), EXCERPT_CHARS + 1);
 }
