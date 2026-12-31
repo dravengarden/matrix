@@ -2140,14 +2140,18 @@ pub(crate) mod tests {
         filed_with(0)
     }
 
-    fn filed_with(extra: usize) -> Result<Shelf> {
-        let mut shelf = Shelf::new()?;
+    fn folder_offers(mut shelf: Shelf) -> Shelf {
         shelf.joined.offers = manage::Offers {
             folders: true,
             folder_trash: true,
             draft_library: true,
             ..shelf.joined.offers.clone()
         };
+        shelf
+    }
+
+    fn filed_with(extra: usize) -> Result<Shelf> {
+        let shelf = folder_offers(Shelf::new()?);
         shelf.run(
             "INSERT INTO service_folders VALUES('f','First',NULL,0,NULL),('inner','Inner','f',0,NULL);",
         )?;
@@ -2364,8 +2368,9 @@ pub(crate) mod tests {
                 (2, 2, 3),
             ),
         ];
+        let seed = filed()?.close();
         for (name, change, left) in news {
-            let shelf = filed()?;
+            let shelf = folder_offers(Shelf::copy_from(&seed)?);
             let plan = shelf.all("stale")?;
             change(&shelf).context(name)?;
             assert_ne!(
@@ -2594,12 +2599,14 @@ pub(crate) mod tests {
             // The page is off, so nobody could take it back.
             |_| Ok(()),
         ];
+        let shelf = filed()?;
+        shelf.draft("loose", None, "alone")?;
+        shelf.mutate("loose", 1, json!({"type":"trash"}))?;
+        let seed = shelf.close();
         for (n, change) in news.into_iter().enumerate() {
             // Before the last look, and between the last look and the deletion.
             for looks in [1, 2] {
-                let mut shelf = filed()?;
-                shelf.draft("loose", None, "alone")?;
-                shelf.mutate("loose", 1, json!({"type":"trash"}))?;
+                let mut shelf = folder_offers(Shelf::copy_from(&seed)?);
                 shelf.looks(2)?;
                 shelf.all_waited(31)?;
                 if n < 3 {
@@ -3148,13 +3155,18 @@ pub(crate) mod tests {
                 shelf.db().accept("steer:a", "two", &input).map(|_| ())
             },
         ];
+        // Content versions belong to the connection. Write the two sessions
+        // only after opening the copy, before starting the retention clock.
+        let seed = Shelf::new()?.close();
         for (n, write) in writes.into_iter().enumerate() {
             for looks in 0..3 {
-                let shelf = Shelf::new()?;
+                let shelf = Shelf::copy_from(&seed)?;
                 for s in ["a", "b"] {
                     shelf.add(s, &json!([]), &json!([]))?;
                 }
-                shelf.run("INSERT INTO service_activity(session,created,changed,title) VALUES('a',0,0,'one')")?;
+                shelf.run(
+            "INSERT INTO service_activity(session,created,changed,title) VALUES('a',0,0,'one')",
+        )?;
                 let ms = |s: &'static str| shelf.joined.db.read_with(move |tx| waited(tx, s));
                 shelf.look()?;
                 shelf.look()?;
