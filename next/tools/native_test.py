@@ -114,6 +114,16 @@ class Native(unittest.TestCase):
                 for name in native.SOURCE:
                     self.assertIn(name, run.call_args.args)
 
+    def test_rehearsal_settings_on_config_or_fixture_change(self):
+        for path in [native.HOST + "config.rs", "tests/all-on-2/choice.json",
+                     "tests/all-on-2/rehearsal.test.js", native.HOST + "files.rs"]:
+            with patch.object(native, "git", return_value=path), \
+                    patch.object(native, "output", return_value=json.dumps(dict(packages=[]))), \
+                    patch.object(native, "clean_tree", return_value=None), patch.object(native, "run") as run:
+                native.check("related", "base", {}, [])
+                selected = [c for c in run.call_args_list if "./tests/all-on-2/rehearsal.test.js" in c.args]
+                self.assertEqual(len(selected), int(not path.endswith("files.rs")), path)
+
     def test_feedback_before_lint_and_both_failures_propagate(self):
         for failure in ["clippy", "nextest", "fmt", None]:
             started, reported = Event(), Event()
