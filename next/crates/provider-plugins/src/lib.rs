@@ -2,9 +2,11 @@
 //! Selection never writes to a worker or grants account admission.
 mod login;
 mod package;
+mod seal;
 pub use login::*;
 use machine_wire::{PluginInstallationState, PluginInventory, PluginKind};
 pub use package::{Package, Policy};
+pub use seal::{Sealing, seal};
 use std::collections::BTreeMap;
 
 pub type Result<T> = std::result::Result<T, &'static str>;
