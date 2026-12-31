@@ -585,6 +585,9 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
             }
             if !reads("senders") {
                 item.from_session = None;
+                for steer in item.steers.iter_mut().flatten() {
+                    steer.from_session = None;
+                }
             }
         }
     }

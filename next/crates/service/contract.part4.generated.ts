@@ -695,11 +695,11 @@ export function decodeSteerState(raw: unknown): T_SteerState | Refusal {
   return raw === "waiting" || raw === "sending" || raw === "taken" || raw === "not_delivered" || raw === "unclear" ? raw : new Refusal("", "waiting | sending | taken | not_delivered | unclear", raw);
 }
 
-export type T_SteerView = { readonly operation: T_Id; readonly text: T_Body; readonly state: T_SteerState; readonly reason?: T_Detail };
+export type T_SteerView = { readonly operation: T_Id; readonly text: T_Body; readonly state: T_SteerState; readonly reason?: T_Detail; readonly from_session?: T_Id };
 
 export function decodeSteerView(raw: unknown): T_SteerView | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["operation", "text", "state", "reason"];
+  const keys: readonly string[] = ["operation", "text", "state", "reason", "from_session"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
   const v_operation = decodeId(raw["operation"]);
@@ -712,7 +712,9 @@ export function decodeSteerView(raw: unknown): T_SteerView | Refusal {
   if (v_state instanceof Refusal) return v_state.at("state");
   const v_reason = Object.hasOwn(raw, "reason") ? decodeDetail(raw["reason"]) : undefined;
   if (v_reason instanceof Refusal) return v_reason.at("reason");
-  return { operation: v_operation, text: v_text, state: v_state, ...(v_reason === undefined ? {} : { reason: v_reason }) };
+  const v_from_session = Object.hasOwn(raw, "from_session") ? decodeId(raw["from_session"]) : undefined;
+  if (v_from_session instanceof Refusal) return v_from_session.at("from_session");
+  return { operation: v_operation, text: v_text, state: v_state, ...(v_reason === undefined ? {} : { reason: v_reason }), ...(v_from_session === undefined ? {} : { from_session: v_from_session }) };
 }
 
 export type T_Steers = readonly T_SteerView[];
