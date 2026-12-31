@@ -323,6 +323,7 @@ updateSlow
 updateTabs
 updateTap
 updateTyped
+uploadProgress
 uploadRefusal
 viewRefused
 wayBack

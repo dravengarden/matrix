@@ -448,7 +448,8 @@ test("only confirmed attachments count while a prompt waits, and a refusal clear
   const line: Matrix = new Matrix(
     new Service(async (path, init) => {
       if (init.method !== "PUT") return Response.json(listing);
-      seen.push(line.uploadProgress(session, "photos"));
+      const files = line.uploadProgress(session, "photos");
+      seen.push({ done: files?.filter(row => row.state === "confirmed").length, total: files?.length });
       // Hold the other lane while the first gets a receipt and starts the last file.
       if (seen.length === 2) await other.promise;
       else if (seen.length === 3) {

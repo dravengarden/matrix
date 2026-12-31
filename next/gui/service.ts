@@ -156,10 +156,10 @@ export class Service {
   get adaptive(): boolean {
     return this.#link !== undefined;
   }
-  upload(session: string, item: Parameters<typeof put>[1], refused?: (status: number) => void): ReturnType<typeof put> {
-    if (this.#link == null) return put(this.#call, item, undefined, undefined, refused);
+  upload(session: string, item: Parameters<typeof put>[1], refused?: (status: number) => void, cancel?: AbortSignal): ReturnType<typeof put> {
+    if (this.#link == null) return put(this.#call, item, undefined, undefined, refused, cancel);
     return this.#cache.run(async () => {
-      const accepted = await put(this.#call, item, session, this.#cache, refused);
+      const accepted = await put(this.#call, item, session, this.#cache, refused, cancel);
       if (accepted) this.#cache.remember(session, item);
       return accepted;
     });
