@@ -61,9 +61,9 @@ def asked(command, stdin=None):
     return out if code == 0 else no(f"{command.split()[1]} on the host ended with {code}: {out[-300:]}")
 
 
-def outside(paths):
+def outside(paths, read=()):
     """The changed files that make this more than a page release."""
-    return [p for p in paths if not PAGE.match(p) or (not p.startswith(("tests/", "docs/")) and CAREFUL.search(p))]
+    return [p for p in paths if p not in read and (not PAGE.match(p) or not p.startswith(("tests/", "docs/")) and CAREFUL.search(p))]
 
 
 def live_page():
@@ -112,13 +112,13 @@ def local(page):
     return KEEP / Path(page).parent.name / "page" if page.startswith(PAGES + "/") else Path(page)
 
 
-def build(rev, base):
+def build(rev, base, read=()):
     rev = run("git", "rev-parse", rev + "^{commit}")
     was = live_page()
     base = base or released()["commit"] or no("the live page comes from a full release, name its commit with --base")
     run("git", "merge-base", "--is-ancestor", base, rev)
     changed = run("git", "diff", "--name-only", "--no-renames", base, rev).splitlines()
-    if bad := outside(changed):
+    if bad := outside(changed, read):
         no("more than the page changed: " + " ".join(bad))
     out = KEEP / rev[:12]
     if out.exists():
@@ -297,13 +297,14 @@ if __name__ == "__main__":
     one = does.add_parser("build")
     one.add_argument("rev")
     one.add_argument("--base")
+    one.add_argument("--read", nargs="*", default=[], help="a file outside, or with a name of lane 3, that you have read")
     two = does.add_parser("live")
     two.add_argument("id")
     two.add_argument("--wait", type=int, default=15, help="minutes")
     does.add_parser("back")
     a = parser.parse_args()
     if a.do == "build":
-        build(a.rev, a.base)
+        build(a.rev, a.base, a.read)
     else:
         with locked(a.do + " page"):
             live(a.id, a.wait) if a.do == "live" else back()
