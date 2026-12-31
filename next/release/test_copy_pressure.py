@@ -13,6 +13,41 @@ from kit import reader
 
 
 class Copy(unittest.TestCase):
+    def test_commit_restarts_backup_and_publishes_a_matching_witness(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            for directory in ("store/ledger", "witness", "ledger"):
+                (root / directory).mkdir(parents=True)
+            source = root / "store/ledger/ledger.sqlite"
+            witness = root / "witness/generation"
+            witness.write_bytes(b"a"*32)
+            real = sqlite3.connect
+            with closing(real(source)) as writer:
+                writer.executescript("CREATE TABLE home(singleton, generation, padding);"
+                                     "INSERT INTO home VALUES(1, zeroblob(32), zeroblob(1000000))")
+                commits = []
+
+                class Busy(sqlite3.Connection):
+                    def backup(self, target, *, progress, **kw):
+                        def commit(*args):
+                            if not commits:
+                                commits.append(1)
+                                writer.execute("UPDATE home SET generation=?", (b"b"*32,))
+                                writer.commit()
+                                tmp = witness.with_suffix(".new")
+                                tmp.write_bytes(b"b"*32)
+                                tmp.replace(witness)
+                            progress(*args)
+                        super().backup(target, progress=commit, **kw)
+
+                with patch.object(reader, "STATE", root), patch.object(
+                    sqlite3, "connect", lambda *a, **kw: real(*a, **kw, factory=Busy)
+                ):
+                    reader.capture(root)
+            self.assertEqual((root/"generation").read_bytes(), b"b"*32)
+            with closing(real(root/"ledger/ledger.sqlite")) as copied:
+                self.assertEqual(copied.execute("SELECT generation FROM home").fetchone(), (b"b"*32,))
+
     def test_only_the_target_decides(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder)/"store/ledger").mkdir(parents=True)

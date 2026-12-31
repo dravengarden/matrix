@@ -37,13 +37,24 @@ def capture(work, *, watchdog=False):
             signal.setitimer(signal.ITIMER_REAL, 1.5)
 
     progress()
-    with witness.open("rb") as handle, closing(
-        sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=.1)
-    ) as db, closing(sqlite3.connect(work / "ledger/ledger.sqlite")) as output:
-        db.backup(output, pages=64, progress=progress, sleep=.025)
-        if not os.path.samestat(os.fstat(handle.fileno()), witness.stat()):
-            raise SystemExit("Ledger generation changed, release cancelled")
-        (work / "generation").write_bytes(handle.read())
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=.1)) as db, \
+            closing(sqlite3.connect(work / "ledger/ledger.sqlite")) as output:
+        while True:
+            with witness.open("rb") as handle:
+                db.backup(output, pages=64, progress=progress, sleep=.025)
+                if os.path.samestat(os.fstat(handle.fileno()), witness.stat()):
+                    stamp = handle.read()
+                    break
+            # SQLite may have restarted the copy after a commit. Accept
+            # only a separately published witness matching the final copy.
+            # If a writer has moved ahead again, use the original deadline.
+            stamp = witness.read_bytes()
+            if len(stamp) == 32 and output.execute(
+                "SELECT generation FROM home WHERE singleton=1"
+            ).fetchone() == (stamp,):
+                break
+            progress()
+        (work / "generation").write_bytes(stamp)
 
 
 def check(label, configuration, online=False):
