@@ -1,0 +1,579 @@
+"""Offline planning experiment. No execution, gate or release state."""
+
+import argparse
+from collections import defaultdict
+from functools import lru_cache
+import json
+from pathlib import Path
+import re
+import subprocess
+
+REF = "0b670d77b66d39459be19946c1ada50d191bc437"
+HARNESS = "tests/session-choice/select.mts"
+SVC = "next/crates/service/"
+GUI = "next/gui/"
+QUIET = "quiet_record_preserves_notices_and_recovery_text"
+FOLLOW = [
+    "states_and_notices_have_one_order",
+    "an_open_conversation_is_sent_as_it_grows",
+]
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args]).decode(errors="replace")
+
+
+@lru_cache(maxsize=512)
+def source(ref, path):
+    return git("show", f"{ref}:{path}")
+
+
+def hunks(diff):
+    for a, b, c, d in re.findall(r"^@@ -(\d+),?(\d*) \+(\d+),?(\d*) @@", diff, re.M):
+        yield int(a), int(b or 1), int(c), int(d or 1)
+
+
+def blocks(text, regex):
+    """Named top-level declarations and line intervals (inclusive)."""
+    matches = list(re.finditer(regex, text, re.M))
+    starts = [text.count("\n", 0, m.start()) + 1 for m in matches] + [
+        text.count("\n") + 2
+    ]
+    for i, match in enumerate(matches):
+        yield (
+            match[1],
+            starts[i],
+            starts[i + 1] - 1,
+            text[
+                match.start() : matches[i + 1].start() if i + 1 < len(matches) else None
+            ],
+        )
+
+
+def overlaps(changes, start, end):
+    return any(
+        count and first <= end and first + count > start for first, count in changes
+    )
+
+
+def names_in(text):
+    # Bare call edges only. A field named page or an object property named
+    # type is not a call to the stand-in's page() or type() helper.
+    return set(re.findall(r"(?<![.\w])([a-zA-Z_]\w*)\s*\(", text))
+
+
+def callers(changed, helpers, cases):
+    active = set(changed)
+    while True:
+        more = {name for name, body in helpers.items() if names_in(body) & active}
+        if more <= active:
+            return {case for case, body in cases.items() if names_in(body) & active}
+        active.update(more)
+
+
+@lru_cache(maxsize=32)
+def browser_index(text):
+    start = text.index("const cases:")
+    end = text.index("\n};", start)
+    before = text.count("\n", 0, start)
+    pattern = (
+        r"^  (?:async )?(\w+|\.\.\.Object\.fromEntries\((?:gaps|\(bundle))(?=[:( ]|\.)"
+    )
+    out = []
+    for name, a, b, body in blocks(text[start:end], pattern):
+        if name.startswith("..."):
+            name = "@gaps" if "gaps" in name else "@bundle"
+        out.append((name, a + before, b + before, body))
+    helpers = list(
+        blocks(text, r"^(?:(?:export )?(?:async )?function |const |class )(\w+)")
+    )
+    trimmed = []
+    for n, a, b, body in helpers:
+        if n == "cases":
+            continue
+        close = re.search(r"^}", body, re.M)
+        if close:
+            body = body[: close.end()]
+            b = a + body.count("\n")
+        trimmed.append((n, a, b, body))
+    return out, trimmed
+
+
+def browser_edit(text, changes):
+    rows, helpers = browser_index(text)
+    cases = {n: body for n, _, _, body in rows}
+    hit = {n for n, a, b, _ in rows if overlaps(changes, a, b)}
+    dep = {n for n, a, b, _ in helpers if overlaps(changes, a, b)}
+    fragment = "\n".join(
+        line
+        for start, count in changes
+        for line in text.splitlines()[start - 1 : start - 1 + count]
+    )
+    flags = set(re.findall(r'offers.has\("([^"]+)"', fragment))
+    hit.update(
+        n
+        for n, body in cases.items()
+        if any('"' + flag + '"' in body for flag in flags)
+    )
+    # Routes are server callbacks, not helpers invoked by every browser.
+    return hit | callers(dep, {n: v for n, _, _, v in helpers}, cases)
+
+
+def rust_blocks(text):
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(r"^( *)(?:pub(?:\(\w+\))? )?(?:async )?fn (\w+)", line)
+        if not m:
+            continue
+        j = i
+        while j and lines[j - 1].strip().startswith("#["):
+            j -= 1
+        test = re.search(r"#\[(?:tokio::)?test\b", "\n".join(lines[j:i]))
+        end = next(
+            (
+                k + 1
+                for k in range(i, len(lines))
+                if lines[k].startswith(m[1] + "}") or (k == i and line.endswith("}"))
+            ),
+            len(lines),
+        )
+        yield m[2], j + 1, end, "\n".join(lines[i:end]), bool(test)
+
+
+def bun_cases(text):
+    return list(blocks(text, r"""^.*?\btest(?:\.\w+)?\(\s*["'`]([^"'\n`]+)"""))
+
+
+# Audited edges. The witness is the call, route, assertion or build consumer.
+# No commit IDs, outcomes, fault table or class labels are inputs to selection.
+def native_edges(path, symbols, plan):
+    add = plan.add
+    if path == SVC + "src/http.rs" and symbols & {"reply", "readable", "command"}:
+        add("gate:" + QUIET, "gui_read.rs:978 calls http::reply with queue_only")
+        add(
+            "real:queueRows", "measure.mts:411,441 POST history -> http.rs:316 -> reply"
+        )
+    if path == SVC + "src/join/growing.rs":
+        for name in FOLLOW:
+            add(
+                "gate:" + name,
+                "gui_read.rs:689,742 POST follow -> reads.rs:354 -> Growing",
+            )
+        add(
+            "real:queueRows",
+            "measure.mts:363 observes /v1/transcript/follow with follow enabled",
+        )
+    if path == SVC + "src/join/events.rs" and symbols & {
+        "follow_limit",
+        "more_text",
+        "follow",
+    }:
+        add(
+            "gate:text_work_stops_at_a_control_and_at_the_received_prefix",
+            "gui_read.rs:840 bounds received text",
+        )
+    if path.startswith(SVC + "src/join/"):
+        # Same fixture inputs as the recorded paced and burst experiment.
+        if symbols & {
+            "follow_limit",
+            "more_text",
+            "sent_changes",
+            "pending",
+            "read_with_replies",
+        }:
+            add(
+                "measure:queue_gap",
+                "long fixture exercises received prefix, option lookups and follower reply reads",
+            )
+    if path == SVC + "src/join/person_send.rs":
+        probes = source(REF, SVC + "src/join/person_send/browser_tests.rs")
+        for test, first, _, body, is_test in rust_blocks(probes):
+            for symbol in sorted(symbols):
+                if is_test and f".{symbol}(" in body:
+                    add(
+                        "guard:join::person_send::browser_tests::" + test,
+                        f"browser_tests.rs:{first} calls {symbol}",
+                    )
+        if "person_left" in symbols:
+            for test in source(REF, SVC + "claude-guards.txt").splitlines():
+                if test.startswith("join::person_send::browser_tests::browser_"):
+                    add(
+                        "guard:" + test,
+                        "browser_tests.rs:99 binds revocation to person_left",
+                    )
+    if path.endswith("/join/person_send/browser_tests.rs"):
+        add(
+            "check:guard-inventory",
+            "test-claude-open.sh filters person_send:: and compares names",
+        )
+
+
+class Plan:
+    def __init__(self):
+        self.links = defaultdict(set)
+        self.unknown = {}
+        self.add(
+            "real:walk",
+            "release invariant: real page, HTTP service, Pack and scripted Machine",
+        )
+
+    def add(self, case, evidence):
+        self.links[case].add(evidence)
+
+    def gap(self, key, group):
+        self.unknown[key] = group
+        self.add("group:" + group, "missing link: " + key)
+
+    def as_dict(self):
+        return dict(
+            tests={k: sorted(v) for k, v in sorted(self.links.items())},
+            unknown=self.unknown,
+        )
+
+
+@lru_cache(maxsize=1)
+def imports():
+    # Static module dependency (upper bound). Do not infer browser use from a Bun import.
+    result = defaultdict(set)
+    for line in git(
+        "grep",
+        "--threads=1",
+        "-nE",
+        r"""from ["']\.""",
+        REF,
+        "--",
+        "next/gui/*.test.ts",
+        "web/*.test.ts",
+        "web/*.test.tsx",
+    ).splitlines():
+        _, path, num, body = line.split(":", 3)
+        m = re.search(r"""from ["'](\.[^"']+)""", body)
+        if m and "import type " not in body:
+            import posixpath
+
+            src = posixpath.normpath(posixpath.join(posixpath.dirname(path), m[1]))
+            result[re.sub(r"\.tsx?$", "", src)].add((path, num))
+    return result
+
+
+def product_page(path, text, changes, plan):
+    plan.add("build:page", "adapter.sh: install.ts graph + Vite page")
+    plan.add("check:types", "page/adapter compiler inputs")
+    for reader, num in imports()[re.sub(r"\.tsx?$", "", path)]:
+        plan.add(
+            "bun:" + reader,
+            f"{reader}:{num} directly imports {path} (module granularity)",
+        )
+    # Without a per-case trace only fixture routes seen on both sides give evidence.
+    lines = text.splitlines()
+    body = "\n".join(
+        line for a, b in changes for line in lines[max(0, a - 5) : a + b + 3]
+    )
+    literals = set(re.findall(r"""["'`](/(?:v1|api)/[\w./-]+)["'`]""", body))
+    rows, _ = browser_index(source(REF, HARNESS))
+    for name, _, _, test in rows:
+        for route in literals:
+            if route in test:
+                plan.add(
+                    "stand:" + name,
+                    "literal endpoint " + route + " in " + path + " and case",
+                )
+    if "queue_only" in body or "/v1/transcript/follow" in body:
+        plan.add(
+            "real:queueRows",
+            "measure.mts observes both follow and history through " + path,
+        )
+    plan.gap(
+        path + " JS trace",
+        "direct importers of " + path
+        if imports()[re.sub(r"\.tsx?$", "", path)]
+        else "page build + types for " + path,
+    )
+
+
+def rust_edit(path, text, changes, plan):
+    rows = list(rust_blocks(text))
+    tests = {n: v for n, _, _, v, t in rows if t}
+    hit = {n for n, a, b, _, _ in rows if overlaps(changes, a, b)}
+    direct = hit & tests.keys()
+    helper = {n: v for n, _, _, v, t in rows if not t}
+    affected = direct | callers(hit - tests.keys(), helper, tests)
+    for case in affected:
+        guards = [
+            name
+            for name in source(REF, SVC + "claude-guards.txt").splitlines()
+            if name.endswith("::" + case)
+        ]
+        if guards:
+            for name in guards:
+                plan.add("guard:" + name, path + " changed guard or helper")
+            continue
+        plan.add(
+            ("native:" if "/tests/" in path else "gate:") + case,
+            path + " test body or local helper",
+        )
+    # A test embedded in a production module is not a service edit.
+    prod = [
+        (i, n)
+        for i, n in changes
+        if n and not any(t and a <= i and i + n - 1 <= b for _, a, b, _, t in rows)
+    ]
+    if path.endswith("/join/person_send/browser_tests.rs"):
+        native_edges(path, hit, plan)
+    if "/tests/" in path or path in (
+        SVC + "src/join/gui_read.rs",
+        SVC + "src/join/person_send/browser_tests.rs",
+    ):
+        # join/mod.rs and join/person_send.rs compile these modules only for tests.
+        if prod and not affected:
+            plan.gap(path + " fixture", "native fixture " + path)
+        return
+    if not prod:
+        return
+    plan.add("build:service", "next/default.nix:32-37 Rust workspace input " + path)
+    native_edges(path, hit, plan)
+    # Narrow fallback even when we have no instrumentation: the test
+    # declarations of this module or its fixture, never every service test.
+    group = (
+        "module tests " + path
+        if tests
+        else "service compile + local caller probe " + path
+    )
+    if path == SVC + "src/http.rs" and hit & {"reply", "readable"}:
+        group = "HTTP reply + queueRows"
+    elif path == SVC + "src/join/growing.rs":
+        group = "transcript/follow + queueRows"
+    else:
+        for n in tests:
+            plan.add("gate:" + n, "enclosing inline module " + path)
+    for symbol in sorted(hit - tests.keys() or {"module"}):
+        plan.gap(path + "::" + symbol + " LLVM trace", group)
+
+
+def route(plan, path, text, changes):
+    if not any(n for _, n in changes):
+        return
+    if path in (
+        "tests/slow-line/README.md",
+        "tests/next-release/README.md",
+    ):
+        return
+    if path == HARNESS:
+        plan.add(
+            "check:harness-types",
+            "tests/session-choice/tsconfig.json includes select.mts",
+        )
+        names = browser_edit(text, changes)
+        for name in names:
+            plan.add("stand:" + name, "select.mts registration or reachable helper")
+        rows, helpers = browser_index(text)
+        if not names or any(
+            not any(
+                a <= first and first + count - 1 <= b for _, a, b, _ in rows + helpers
+            )
+            for first, count in changes
+        ):
+            plan.gap(path + " shared fixture", "stand-in inventory + typecheck")
+        for n, a, b, _ in helpers:
+            if overlaps(changes, a, b) and not callers(
+                {n}, {k: v for k, _, _, v in helpers}, {k: v for k, _, _, v in rows}
+            ):
+                plan.gap(path + "::" + n, "stand-in fixture declarations + typecheck")
+    elif path.startswith("tests/session-choice/"):
+        rows, _ = browser_index(source(REF, HARNESS))
+        symbols = {
+            n
+            for n, a, b, _ in blocks(
+                text, r"^(?:export )?(?:async )?(?:function|class|const) (\w+)"
+            )
+            if overlaps(changes, a, b)
+        }
+        hits = {n for n, _, _, v in rows if names_in(v) & symbols}
+        if path.endswith("/gap.mts") and symbols & {"gap", "pending"}:
+            hits.add("@gaps")
+        for name in hits:
+            plan.add("stand:" + name, "fixture export in " + path)
+        if not hits:
+            plan.gap(path, "fixture consumers " + path)
+    elif path == "tests/slow-line/measure.mts":
+        if "function queueRows" in text and any(
+            a >= text[: text.index("function queueRows")].count("\n")
+            or (
+                "function watchDelivery" in text
+                and a >= text[: text.index("function watchDelivery")].count("\n")
+            )
+            for a, b in changes
+            if b
+        ):
+            plan.add("real:queueRows", "measure.mts queueRows and watchDelivery")
+        else:
+            plan.gap(path + " dispatch", "slow-line near cold (dispatch control)")
+    elif path.endswith((".test.ts", ".test.tsx")):
+        hits = [n for n, a, b, _ in bun_cases(text) if overlaps(changes, a, b)]
+        for n in hits:
+            plan.add("bun:" + path + "#" + n, "edited declaration")
+        if not hits:
+            plan.gap(path, "Bun fixture " + path)
+    elif (
+        path.startswith("next/crates/")
+        and path.endswith(".rs")
+        and not path.endswith("/generated.rs")
+    ):
+        rust_edit(path, text, changes, plan)
+    elif path.startswith(("next/crates/", "next/contract/")) and path.endswith(
+        (".tsp", ".generated.ts", "/generated.rs", "/descriptor.json")
+    ):
+        plan.add(
+            "check:bindings", "next/justfile bindings and generated source comparison"
+        )
+        plan.add("build:page", "adapter.sh copies generated client decoders")
+        plan.add("build:service", "Rust generated types and descriptors")
+        fields = set()
+        if path.endswith(".tsp"):
+            lines = text.splitlines()
+            for a, b in changes:
+                fields.update(
+                    re.findall(
+                        r"(?:model|alias|enum|union) (\w+)",
+                        "\n".join(lines[a - 1 : a + b - 1]),
+                    )
+                )
+        for field in sorted(fields or {"unresolved"}):
+            plan.add(
+                "contract:producer:" + field,
+                "encode and validate changed messages in Rust",
+            )
+            plan.add(
+                "contract:consumer:" + field,
+                "decode same examples with generated TS reader",
+            )
+        plan.gap(path + " changed fields", "contract round trip " + path)
+    elif path == "next/gui/fixture/claudeChain.ts":
+        plan.gap(path, "offline chain fixture")
+    elif path == "next/gui/fixture/forms.json":
+        plan.add(
+            "stand:hiddenPermission", "select.mts:57 reads forms.json for hiddenForm"
+        )
+    elif path.startswith(GUI + "fixture/"):
+        plan.gap(path, "direct fixture callers of " + path)
+    elif path.startswith((GUI, "web/")) and path.endswith((".ts", ".tsx", ".js")):
+        product_page(path, text, changes, plan)
+    elif path == "tests/next-release/cases.txt":
+        plan.add("check:inventory", "compare cases.txt to select.mts --inventory")
+    elif path == "tests/next-release/test_selection.py":
+        for n, a, b, _ in blocks(text, r"^    def (test_\w+)"):
+            if overlaps(changes, a, b):
+                plan.add("selector:" + n, "edited test declaration")
+        if not any(t.startswith("selector:") for t in plan.links):
+            plan.gap(path, "selector fixture")
+    elif path.startswith("tests/next-release/"):
+        if path.endswith(("/selection.py", "/release.py", "/browser.py")):
+            plan.add(
+                "check:selector",
+                "test_selection.py imports release, browser and selection",
+            )
+        else:
+            plan.gap(path, "runner dry run " + Path(path).name)
+    elif path.startswith("next/tests/claude/"):
+        plan.gap(path, "offline guest " + path.split("/")[3])
+    elif path in {SVC + "claude-guards.txt", SVC + "claude-extended.txt"}:
+        plan.add("check:guard-inventory", "check_guards.py reads the named inventory")
+        for a, b in changes:
+            for name in text.splitlines()[a - 1 : a + b - 1]:
+                plan.add("guard:" + name, "edited expected pass name in " + path)
+    elif path.startswith(SVC) and (
+        "claude" in path or path.endswith("/check_guards.py")
+    ):
+        plan.add("check:guard-inventory", "check_guards.py and fake-only script wiring")
+        plan.gap(path, "changed guard fixture " + path)
+    elif path == "next/install/stable-upload-test.py":
+        for n, a, b, _ in blocks(text, r"^    def (test_\w+)"):
+            if overlaps(changes, a, b):
+                plan.add("installer:" + n, "changed installer test")
+        if not any(t.startswith("installer:") for t in plan.links):
+            plan.gap(path, "stable upload fixture")
+    elif path.startswith("next/install/"):
+        plan.gap(path, "installer fixture " + Path(path).name)
+    elif path == "flake.nix":
+        plan.gap(path, "evaluate changed Nix output and compare source closure")
+    elif path == "next/default.nix":
+        plan.add("build:service", "release-package.nix calls next/default.nix")
+    else:
+        plan.gap(path, "input consumer check " + path)
+
+
+def select(base, head, edges=(), product_only=False):
+    plan = Plan()
+    paths = (
+        git("diff", "--name-only", "--no-renames", "-z", base, head, "--")
+        .strip("\0")
+        .split("\0")
+    )
+    for path in filter(None, paths):
+        if product_only and (
+            path.startswith(("tests/", "next/tests/"))
+            or "/tests/" in path
+            or path.endswith((".test.ts", ".test.tsx"))
+        ):
+            continue
+        diff = git(
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-renames",
+            "-U0",
+            base,
+            head,
+            "--",
+            path,
+        )
+        spans = list(hunks(diff))
+        if not spans:
+            plan.gap(path, "metadata or binary input " + path)
+            continue
+        for rev, offset in ((base, 0), (head, 2)):
+            ranges = [(h[offset], h[offset + 1]) for h in spans if h[offset + 1]]
+            if not ranges:
+                continue
+            text = source(rev, path)
+            if "deleted file mode" in diff and path.endswith((".test.ts", ".test.tsx")):
+                plan.gap(path + " removed tests", "review missing assertions " + path)
+            else:
+                route(plan, path, text, ranges)
+            if "deleted file mode" in diff:
+                plan.gap(path + " removed", "surviving callers of " + path)
+            for edge in edges:
+                if edge["input"] != path or edge["tree"] != rev:
+                    continue
+                if overlaps(ranges, edge["first"], edge["last"]):
+                    plan.add(edge["case"], edge["proof"])
+    for alias, prefix in [("@gaps", "gap-"), ("@bundle", "bundle-")]:
+        evidence = plan.links.pop("stand:" + alias, set())
+        if evidence:
+            for name in source(REF, "tests/next-release/cases.txt").splitlines():
+                if name.startswith(prefix):
+                    plan.links["stand:" + name].update(evidence)
+    # Subsumption: a file group already contains these individual tests.
+    for key in list(plan.links):
+        if key.startswith("bun:") and "#" in key and key.split("#")[0] in plan.links:
+            plan.links[key.split("#")[0]].update(plan.links.pop(key))
+    return plan
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("base")
+    cli.add_argument("head")
+    cli.add_argument("--edges", type=Path)
+    args = cli.parse_args()
+    revs = [
+        git("rev-parse", "--verify", "--end-of-options", r + "^{commit}").strip()
+        for r in (args.base, args.head)
+    ]
+    edges = (
+        [json.loads(line) for line in args.edges.read_text().splitlines()]
+        if args.edges
+        else []
+    )
+    print(json.dumps(select(*revs, edges).as_dict(), indent=2))
