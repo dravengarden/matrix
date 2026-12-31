@@ -383,12 +383,19 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
                 // The way to one sign-in for all Machines, and it ends nothing.
                 || a.one_sign_in.is_some()
                 || state.holds.iter().any(|h| h.lift == ac::Lift::Login)),
-        can_logout: available
-            && !pending
-            && signed_in
-            && a.provider == "codex"
-            && login.can_logout()?
-            && state.sessions.values().all(|s| s.start.is_none()),
+        sign_out: login.shared().map(|one| SignOut {
+            waiting: one.waiting(),
+        }),
+        can_logout: if let Some(one) = login.shared() {
+            one.can_sign_out()?
+        } else {
+            available
+                && !pending
+                && signed_in
+                && a.provider == "codex"
+                && login.can_logout()?
+                && state.sessions.values().all(|s| s.start.is_none())
+        },
     })
 }
 

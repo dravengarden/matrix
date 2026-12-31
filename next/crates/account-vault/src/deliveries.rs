@@ -1,6 +1,9 @@
 //! Which generation every Machine has applied. The resend pass delivers again
-//! wherever an acknowledgement is missing. Losing this file costs a resend.
-use crate::{Account, files};
+//! wherever an acknowledgement is missing. Losing this file costs a resend, and
+//! the wipe of a Machine that has no place in the settings any more.
+//!
+//! Generation 0: the Machine may hold a copy and confirmed none.
+use crate::{Account, State, files};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -91,6 +94,31 @@ impl Deliveries {
 }
 
 impl Account {
+    /// Before anything leaves for `machine`: from here on it may hold a copy.
+    pub fn offered(&self, provider: &str, (machine, enrolment): (&str, &str)) -> Result<()> {
+        let known = self.delivery(provider, machine);
+        if known.is_some_and(|known| known.delivery.enrolment == enrolment) {
+            return Ok(());
+        }
+        self.delivered(provider, (machine, enrolment), 0)
+    }
+
+    /// After a sign-out: every Machine that may still hold a copy.
+    pub fn unwiped(&self, provider: &str) -> Vec<String> {
+        let Some(wipe) = self
+            .status(provider)
+            .filter(|status| status.state == State::SignedOut)
+        else {
+            return Vec::new();
+        };
+        let deliveries = self.deliveries.lock().unwrap();
+        let machines = deliveries.0.get(provider).into_iter().flatten();
+        machines
+            .filter(|(_, known)| known.delivery.generation < wipe.generation)
+            .map(|(machine, _)| machine.clone())
+            .collect()
+    }
+
     /// `machine` applied `generation`. An older receipt changes nothing.
     pub fn delivered(
         &self,
@@ -131,7 +159,13 @@ impl Account {
         if machines.get(machine) != Some(observed) {
             return Ok(false);
         }
-        machines.remove(machine);
+        machines.insert(
+            machine.into(),
+            Observed::new(Delivery {
+                generation: 0,
+                enrolment: observed.delivery.enrolment.clone(),
+            }),
+        );
         deliveries.save(&self.root)?;
         Ok(true)
     }

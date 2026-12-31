@@ -247,6 +247,7 @@ fn a_sign_out_reaches_a_machine_that_was_away() {
     let vault = Vault::open(root.path()).unwrap();
     let account = vault.existing(&id('1')).unwrap();
     assert_eq!(account.missing("codex", &machines), ["falcon"]);
+    assert_eq!(account.unwiped("codex"), ["falcon"], "also after a restart");
     // It comes back with a refresh of the old generation: too late.
     assert_eq!(
         account.refresh(&codex(), &token("late"), 1).unwrap(),

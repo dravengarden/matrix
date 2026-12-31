@@ -318,6 +318,91 @@ async fn one_sign_in_serves_two_machines_and_ends_no_session() -> Result<()> {
     host.stop().await
 }
 
+async fn row(host: &Process) -> Result<Value> {
+    let list = page(host, "/v1/settings/providers").await?;
+    Ok(list["providers"][0].clone())
+}
+/// These Machines did not confirm the end of the sign-in.
+async fn waits(host: &Process, names: Value) -> Result<()> {
+    let mut last = Value::Null;
+    for _ in 0..200 {
+        last = row(host).await?;
+        if last["sign_out"]["waiting"] == names {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    anyhow::bail!("expected {names}: {last}")
+}
+
+/// The person ends the sign-in while a Machine is away, and that Machine loses
+/// its place in the settings. It is named until it comes back and confirms.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    let mut far = second_line(&host, root.path()).await?;
+    installed(&mut near).await?;
+    installed(&mut far).await?;
+    sign_in(&host, &mut near, "all", "one").await?;
+    applied(&mut near).await?;
+    applied(&mut far).await?;
+    create(&host, &mut far, "other", "n-far").await?;
+    drop(far);
+
+    let before = row(&host).await?;
+    assert_eq!(before["can_logout"], true, "{before}");
+    assert_eq!(before["sign_out"], json!({}), "{before}");
+    let out = json!({"tag":"logout","operation":"out","generation":before["generation"]});
+    let person = format!(
+        "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nx-matrix-account: fixture\r\n"
+    );
+    let (status, seen) = host
+        .request("/v1/account", Some(&out.to_string()), &person)
+        .await?;
+    assert_eq!(status, 200, "{seen}");
+    waits(&host, json!(["fixture", "second"])).await?;
+    let frame = asked(&mut near, "apply_provider_auth").await?;
+    assert_eq!(frame["envelope"]["action"], "wipe");
+    let gone = |frame: &Value| {
+        json!({"event":"provider_auth_receipt","request_id":frame["request_id"],
+        "provider_id":"codex","account_id":UUID,"auth_generation":frame["envelope"]["auth_generation"],
+        "replica_state":"current","materialization_state":"not_installed"})
+    };
+    say(&mut near, gone(&frame)).await?;
+    waits(&host, json!(["second"])).await?;
+    let after = row(&host).await?;
+    assert_eq!(
+        (
+            &after["can_logout"],
+            &after["signed_in"],
+            &after["can_login"]
+        ),
+        (&json!(false), &json!(false), &json!(true)),
+        "{after}"
+    );
+    drop(near);
+    host.stop().await?;
+
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["accounts"].as_object_mut().unwrap().remove("other");
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    installed(&mut near).await?;
+    waits(&host, json!(["second"])).await?;
+    let mut far = second_again(&host, root.path()).await?;
+    let frame = asked(&mut far, "apply_provider_auth").await?;
+    assert_eq!(frame["envelope"]["action"], "wipe");
+    say(&mut far, gone(&frame)).await?;
+    waits(&host, json!([])).await?;
+    host.stop().await
+}
+
 /// Its Machine replaces a worker because of another credential.
 fn replaced(old: &Value, epoch: &str) -> Value {
     let mut w = snapshot(old);

@@ -468,6 +468,7 @@ each placement.
 | auth_contract_fingerprint | Expected native authentication contract from the installed release |
 | provider, provider_account_id, provider_version | `codex` or `antigravity`, named lowercase account UUID and installed manifest version |
 | provider_generation_digest, generation, cwd | Machine provider digest, worker build and absolute working directory on that Machine |
+| one_sign_in | Optional. Scope of the account whose sign-in this entry shares, see below |
 
 When one scope serves a provider, use `/v1/commands` as before. With
 multiple scopes serving the same provider, create via
@@ -476,6 +477,29 @@ one account is usable. The create transaction records the scope. Later
 requests follow that binding. Removing the placement leaves history readable
 and prevents dispatch. Reassigning its UUID, Machine or provider closes
 that placement. Existing single-account sessions retain the original scope.
+
+**One sign-in for several Machines (Codex).** Set `account_vault` to an absolute
+private directory on the service host and give the entries of all places of the
+account the same `one_sign_in`, the scope of the entry people see. These entries
+share the account UUID, version, digest, contract and policy. The policy names
+every place. The service then keeps the credential encrypted, seals it for each
+Machine and is the only writer. A Machine reports a renewed credential with the
+generation it started from, and an older one is refused. A Machine that is away
+gets the current one when it returns. A refused session stops alone, and the
+account stays signed in. Without `one_sign_in` nothing changes. A new scope is
+needed for a Machine that served another account before. Never back up the
+vault's `providers/*.json` together with its `vault.key` files.
+
+A person signs the account out on its card. The vault forgets the credential at
+once, and every Machine that may have a copy gets the wipe until it confirmed
+it. The card names those that did not. This also reaches a Machine whose place
+was removed, as long as it stays under `machines`: sign out, wait for the
+confirmation, and only then remove the Machine or `one_sign_in`. A native
+sign-in from before stays in its profile on its own Machine, unused. A stolen
+Machine must also be ended at the provider.
+
+On the installed host the directory is `/var/lib/matrix-next/vault`. The unit of
+the service creates it, and the upload unit cannot see it.
 
 Before switching back to the first version, finish or cancel every open login
 while the multi-account service is still running.

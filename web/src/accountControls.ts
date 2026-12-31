@@ -31,6 +31,8 @@ export interface AccountControl {
   admitted: boolean;
   requires_admission?: boolean;
   supports_logout?: boolean;
+  /** One sign-in for every Machine, held by Matrix: signing out needs no block. */
+  shared_sign_in?: boolean;
   state: AccountControlState | string;
   reason?: string | null;
   until_ms?: number | null;
@@ -62,6 +64,7 @@ function validControl(value: unknown): value is AccountControl {
   return record(value) && text(value.account_id) && text(value.provider_id) && typeof value.admitted === "boolean" &&
     optional(value.requires_admission, (v) => typeof v === "boolean") &&
     optional(value.supports_logout, (v) => typeof v === "boolean") &&
+    optional(value.shared_sign_in, (v) => typeof v === "boolean") &&
     text(value.state) && optional(value.reason, (reason) => typeof reason === "string") &&
     optional(value.quota_holds, (holds) => record(holds) && record(holds.groups) && Object.values(holds.groups).every(number) &&
       optional(holds.account_wide_until_ms, number)) &&
@@ -331,7 +334,8 @@ export function controlActions(control: AccountControl, now = Date.now()): Contr
     clear: (control.state !== "ok" && !blocked) || (heldLimits(control, now)?.length ?? 0) > 0,
     block: !blocked,
     unblock: blocked,
-    logout: controlSupportsLogout(control) && blocked && control.stop_confirmed && !loggedOutThisBlock,
+    logout: controlSupportsLogout(control) &&
+      (control.shared_sign_in === true || (blocked && control.stop_confirmed && !loggedOutThisBlock)),
     stopUnits: control.fences.some((fence) => fence.state !== "confirmed"),
   };
 }

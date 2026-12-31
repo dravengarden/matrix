@@ -89,6 +89,15 @@ function identity(row: T_ProviderRow): string {
   return JSON.stringify([row.provider, row.generation, clearable(row)]);
 }
 
+// The Machines that did not confirm yet, a removed or unreachable one too.
+const signedOut = (raw: unknown, waiting: readonly string[]) => ({
+  operation_id: "sign-out",
+  revision: 0,
+  requested_at_ms: 0, // not in the account snapshot
+  state: waiting.length ? "pending" : "signed_out",
+  targets: waiting.map((machine) => ({ machine_id: machineName(raw, machine), state: "pending" })),
+});
+
 function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
   presented.set(dataset, new Map(rows.filter(clearable).map((row) => [row.label, identity(row)])));
   const defaults = Object.fromEntries(
@@ -137,6 +146,8 @@ function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
         admitted: !r.holds.some((reason) => reason === "Account not admitted"),
         requires_admission: false,
         supports_logout: r.can_logout,
+        ...(r.sign_out === undefined ? {} : { shared_sign_in: true }),
+        ...(r.sign_out?.waiting === undefined ? {} : { logout: signedOut(raw, r.sign_out.waiting) }),
         state: hold(r) ? "needs_attention" : "ok",
         reason: hold(r),
         revision: Number(clearable(r)?.id ?? 0),
@@ -261,11 +272,17 @@ export async function dashboard(
   };
   if (req.method === "POST" && path.endsWith("/controls")) {
     const body: unknown = await req.json();
-    if (!record(body) || body["action"] !== "clear" || Object.keys(body).length !== 2)
+    const out = record(body) && body["action"] === "logout" && body["confirm"] === true;
+    if (!record(body) || (!out && (body["action"] !== "clear" || Object.keys(body).length !== 2)))
       return refusal();
     const row = (await providers()).find(
       (r) => path === "/api/provider-accounts/" + id(r.label) + "/controls",
     );
+    if (out) {
+      if (!row?.can_logout || req.signal.aborted) return refusal();
+      await accountActionForPerson(row, { tag: "logout", operation: crypto.randomUUID(), generation: row.generation }, call);
+      return new Response(null, { status: 204 });
+    }
     const item = row && clearable(row);
     if (!row || !item || body["expected_revision"] !== Number(item.id) || req.signal.aborted)
       return refusal();

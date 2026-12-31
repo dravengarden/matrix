@@ -1138,17 +1138,20 @@ pub(super) fn connect(
     service.settings_agents = cfg.settings_agents;
     service.session_tiers = cfg.session_tiers;
     service.settings_integration = super::skills::enabled(cfg);
-    let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
-        original: cfg.scope.clone(),
-        execution: execution.clone().filter(|network| network.participates(id)),
-        machine: id.into(),
-        db: db.clone(),
-        auth: authority.clone(),
-        routes: routes
-            .iter()
-            .filter(|(_, r)| r.account.is_some() && r.machine == id)
-            .map(|(k, r)| (k.clone(), r.clone()))
-            .collect(),
+    let machines = Machines::new(cfg, db.clone(), stop.clone(), shared.clone(), |id| {
+        Adapter {
+            shared: shared.clone(),
+            original: cfg.scope.clone(),
+            execution: execution.clone().filter(|network| network.participates(id)),
+            machine: id.into(),
+            db: db.clone(),
+            auth: authority.clone(),
+            routes: routes
+                .iter()
+                .filter(|(_, r)| r.account.is_some() && r.machine == id)
+                .map(|(k, r)| (k.clone(), r.clone()))
+                .collect(),
+        }
     })?;
     if let Some(policy) = cfg.agent_calls {
         super::mcp::install(cfg, policy, &machines, &service)?;

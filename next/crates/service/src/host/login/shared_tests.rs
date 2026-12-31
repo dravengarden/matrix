@@ -513,3 +513,147 @@ fn a_refused_credential_of_one_session_is_only_counted() -> Result<()> {
     assert_eq!(world.holds(), 0);
     Ok(())
 }
+
+impl World {
+    fn sign_out(&self, who: &str, generation: u64) -> Result<()> {
+        let cmd = json!({"tag":"logout","operation":"out","generation":generation});
+        let (route, send) = (&self.routes[NEAR], self.send(NEAR));
+        let cmd = serde_json::from_value(cmd)?;
+        self.login(NEAR).operate(route, cmd, who, false, &send)?;
+        Ok(())
+    }
+    fn waiting(&self) -> Option<Vec<String>> {
+        self.login(NEAR).shared().unwrap().waiting()
+    }
+}
+
+#[test]
+fn a_person_signs_out_everywhere_and_a_machine_is_named_until_it_confirms() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    let shared = || world.login(NEAR).shared().unwrap().clone();
+    assert!(!shared().can_sign_out()?);
+    world.sign_in("first", "one")?;
+    let near = world.settle(NEAR)?.unwrap();
+    world.settle(FAR)?;
+    for (who, seen) in [
+        ("agent:one", near),
+        ("local", near),
+        ("person:", near),
+        ("person:owner", near + 1),
+    ] {
+        assert!(world.sign_out(who, seen).is_err(), "{who} {seen}");
+    }
+    assert!(world.waiting().is_none() && shared().can_sign_out()?);
+    // Not in the middle of another sign-in.
+    world.op(json!({"tag":"begin_login","operation":"second"}))?;
+    assert!(world.sign_out("person:owner", near).is_err());
+    world.receive(
+        NEAR,
+        json!({"event":"command_result","request_id":"second","accepted":false}),
+    )?;
+
+    // The far Machine is away, and one never confirmed what it was sent.
+    world.login(FAR).disconnected();
+    world.vault.offered("codex", ("gone", "earlier"))?;
+    let before = world.generation();
+    world.sign_out("person:owner", near)?;
+    world.sign_out("person:owner", near)?;
+    assert_eq!(world.generation(), before + 1);
+    assert_eq!(world.waiting().unwrap(), ["far", "gone", "node"]);
+    assert!(!shared().can_sign_out()?);
+    let state = world.routes[NEAR].authority.state("scope").unwrap();
+    assert!(state.logins.values().all(|l| !l.usable) && state.holds.is_empty());
+    assert!(world.login(NEAR).current().is_none() && world.login(FAR).current().is_none());
+    assert!(
+        world.op(json!({"tag":"login_status"})).is_err(),
+        "no sign-in"
+    );
+    let file = fs::read_to_string(
+        root.path()
+            .join("account-vault/accounts")
+            .join(UUID)
+            .join("providers/codex.json"),
+    )?;
+    let stored: Value = serde_json::from_str(&file)?;
+    assert_eq!(
+        STANDARD
+            .decode(stored["ciphertext"].as_str().unwrap())?
+            .len(),
+        16
+    );
+
+    let wipe = world.deliver(NEAR)?.unwrap();
+    assert_eq!(wipe["envelope"]["action"], "wipe");
+    // A failed wipe keeps the Machine on the list.
+    world.answer(NEAR, &wipe, "failed")?;
+    assert_eq!(world.waiting().unwrap(), ["far", "gone", "node"]);
+    drop(world);
+
+    let world = World::open(root.path())?;
+    assert_eq!(world.waiting().unwrap(), ["far", "gone", "node"]);
+    let wipe = world.deliver(NEAR)?.unwrap();
+    world.answer(NEAR, &wipe, "not_installed")?;
+    assert_eq!(world.waiting().unwrap(), ["far", "gone"]);
+    let wipe = world.deliver(FAR)?.unwrap();
+    assert_eq!(wipe["envelope"]["action"], "wipe");
+    world.answer(FAR, &wipe, "not_installed")?;
+    assert_eq!(world.waiting().unwrap(), ["gone"]);
+
+    // The next sign-in opens every place again.
+    world.sign_in("third", "two")?;
+    assert!(world.waiting().is_none());
+    assert_eq!(world.settle(NEAR)?, Some(world.generation()));
+    assert_eq!(world.settle(FAR)?, Some(world.generation()));
+    assert_eq!(world.holds(), 0);
+    assert!(world.login(FAR).current().is_some());
+    Ok(())
+}
+
+#[test]
+fn a_machine_without_a_place_gets_the_wipe_and_never_the_credential() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    let shared = world.login(NEAR).shared().unwrap().clone();
+    let key = STANDARD.encode([9; 32]);
+    let sent = RefCell::new(Vec::new());
+    let send = |frame| {
+        sent.borrow_mut().push(serde_json::to_value(frame).unwrap());
+        true
+    };
+    let answer = |id: &Value, generation: u64, files: &str| -> Result<()> {
+        let event = json!({"event":"provider_auth_receipt","request_id":id,"provider_id":"codex",
+            "account_id":UUID,"auth_generation":generation,"replica_state":"current",
+            "materialization_state":files});
+        shared.wiped("gone", &serde_json::from_value(event)?)
+    };
+    world.sign_in("first", "one")?;
+    let near = world.settle(NEAR)?.unwrap();
+    world.vault.offered("codex", ("gone", "earlier"))?;
+    shared.wipe("gone", Some(&key), &send)?;
+    assert!(sent.borrow().is_empty());
+    world.sign_out("person:owner", near)?;
+    shared.wipe("never", Some(&key), &send)?;
+    assert!(shared.wipe("gone", None, &send).is_err() && sent.borrow().is_empty());
+    shared.wipe("gone", Some(&key), &send)?;
+    shared.wipe("gone", Some(&key), &send)?;
+    assert_eq!(sent.borrow().len(), 1, "one at a time");
+    assert_eq!(sent.borrow()[0]["envelope"]["action"], "wipe");
+    // A cut line, then a refusal, then the confirmation.
+    shared.reconnected("gone");
+    shared.wipe("gone", Some(&key), &send)?;
+    let wipe = world.generation();
+    let last = || sent.borrow().last().unwrap()["request_id"].clone();
+    answer(&json!("another"), wipe, "not_installed")?;
+    answer(&last(), wipe, "failed")?;
+    shared.wipe("gone", Some(&key), &send)?;
+    assert_eq!(sent.borrow().len(), 2, "it waits before the next try");
+    shared.deliver_again("gone");
+    shared.wipe("gone", Some(&key), &send)?;
+    assert!(world.waiting().unwrap().contains(&"gone".to_owned()));
+    answer(&last(), wipe, "not_installed")?;
+    assert!(!world.waiting().unwrap().contains(&"gone".to_owned()));
+    shared.wipe("gone", Some(&key), &send)?;
+    assert_eq!(sent.borrow().len(), 3);
+    Ok(())
+}

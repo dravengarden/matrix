@@ -1015,6 +1015,7 @@ fn placed_checks_the_registered_vendor_and_shares_the_relay() -> Result<()> {
             worker_service: None,
         })?;
     let adapter = super::super::Adapter {
+        shared: Vec::new(),
         original: "scope".into(),
         machine: "node".into(),
         db,
@@ -1226,6 +1227,7 @@ fn relay_worker_also_accepts_antigravity() -> Result<()> {
         .with_provider_kinds([("google".into(), crate::join::ProviderKind::Antigravity)])
         .attach_execution(&target, "node", "antigravity", &mut shared)?;
     let adapter = super::super::Adapter {
+        shared: Vec::new(),
         original: "scope".into(),
         machine: "node".into(),
         db,

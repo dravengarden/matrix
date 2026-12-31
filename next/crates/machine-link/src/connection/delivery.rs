@@ -577,6 +577,7 @@ impl<L: Ledger> Link<L> {
         // Set when the credential would leave its Machine. Only an account the
         // host configured with one sign-in for all its Machines may do that.
         let mut vault = None;
+        let mut wipe = false;
         let allowed = match &command {
             NativeLogout { logout, .. } => {
                 logout.provider_id == "codex"
@@ -646,6 +647,7 @@ impl<L: Ledger> Link<L> {
             ApplyProviderAuth { envelope, .. } => {
                 if envelope.provider_id == "codex" {
                     vault = Some(envelope.account_id.clone());
+                    wipe = envelope.action == machine_wire::ProviderAuthAction::Wipe;
                 }
                 matches!(
                     envelope.provider_id.as_str(),
@@ -675,7 +677,11 @@ impl<L: Ledger> Link<L> {
             if i.floor(vendor).is_err() {
                 return Err(Error::Untrusted);
             }
-            if !allowed || vault.is_some_and(|account| !i.ledger.one_sign_in(&account)) {
+            if !allowed
+                || vault.is_some_and(|account| {
+                    !(i.ledger.one_sign_in(&account) || wipe && i.ledger.signed_out(&account))
+                })
+            {
                 return Err(Error::Protocol);
             }
             if i.connection != conn {

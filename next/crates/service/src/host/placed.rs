@@ -12,6 +12,7 @@ pub(in crate::host) struct Placed {
     pub routes: BTreeMap<String, Route>,
     pub db: Journal,
     pub auth: Arc<Authority>,
+    pub shared: Vec<Arc<login::Shared>>,
 }
 type Lane = MachineJournal<Route>;
 impl Placed {
@@ -53,6 +54,11 @@ impl Ledger for Placed {
             .values()
             .filter_map(Route::login)
             .any(|login| login.has_account(account))
+    }
+    fn signed_out(&self, account: &machine_wire::ProviderAccountId) -> bool {
+        self.shared
+            .iter()
+            .any(|one| one.account == *account && one.signed_out())
     }
     fn observe_subagents(&self, session: &Session) -> bool {
         self.target(session)

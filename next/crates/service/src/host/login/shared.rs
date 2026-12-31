@@ -57,12 +57,15 @@ impl Backoff {
 pub(in crate::host) struct Shared {
     /// The scope of the place where a person signs in.
     pub scope: String,
+    pub account: machine_wire::ProviderAccountId,
     vault: Option<Arc<Vaulted>>,
     contract: Contract,
     signer: portable::SigningKey,
     sign_ins: Records,
     backoff: Mutex<Backoff>,
     changed: tokio::sync::Notify,
+    /// The wipe on its way to a Machine without a place, with its enrolment.
+    gone: Mutex<BTreeMap<String, (String, u64, Instant, String)>>,
 }
 
 /// This place of the account.
@@ -114,6 +117,7 @@ impl Shared {
         }
         Ok(Self {
             scope: scope.into(),
+            account: b.account_id.clone(),
             vault: account,
             contract: Contract {
                 provider: b.provider.clone(),
@@ -127,6 +131,7 @@ impl Shared {
             sign_ins: Records::install(db, &format!("one:{scope}"), &b.machine)?,
             backoff: Mutex::default(),
             changed: tokio::sync::Notify::new(),
+            gone: Mutex::default(),
         })
     }
     fn vault(&self) -> Result<&Vaulted> {
@@ -146,10 +151,105 @@ impl Shared {
             .failed(machine, generation, Instant::now());
         eprintln!("Credential {generation} not confirmed by {machine}, tried again later");
     }
-    fn deliver_again(&self, machine: &str) {
+    fn status(&self) -> Option<account_vault::Status> {
+        self.vault.as_ref()?.status(&self.contract.provider)
+    }
+    pub fn signed_out(&self) -> bool {
+        self.status().is_some_and(|s| s.state == State::SignedOut)
+    }
+    fn over(&self, row: &Row) -> bool {
+        !row.open()
+            && self
+                .status()
+                .is_some_and(|s| s.state == State::SignedOut && row.generation <= s.generation)
+    }
+    /// The Machines whose copy may still be there after the sign-out.
+    pub fn waiting(&self) -> Option<Vec<String>> {
+        let vault = self.vault.as_ref().filter(|_| self.signed_out())?;
+        Some(vault.unwiped(&self.contract.provider))
+    }
+    pub fn can_sign_out(&self) -> Result<bool> {
+        Ok(self.status().is_some_and(|s| s.state != State::SignedOut)
+            && !self.sign_ins.read(None)?.is_some_and(|r| r.open()))
+    }
+    /// Send the wipe to a Machine that has no place for this account any more.
+    pub fn wipe(&self, machine: &str, recipient: Option<&str>, send: &SendFrame) -> Result<()> {
+        if !self
+            .waiting()
+            .is_some_and(|w| w.iter().any(|m| m == machine))
+        {
+            return Ok(());
+        }
+        let vault = self.vault()?;
+        let recipient: [u8; 32] = recipient
+            .and_then(|key| STANDARD.decode(key).ok()?.try_into().ok())
+            .context("no recipient")?;
+        let mut gone = self.gone.lock().unwrap();
+        if let Some((_, generation, at, _)) = gone.get(machine) {
+            if at.elapsed() < ANSWER {
+                return Ok(());
+            }
+            self.failed(machine, *generation);
+            gone.remove(machine);
+        }
+        let envelope = vault.seal(&self.contract.provider, recipient, false, &self.signer)?;
+        let (id, generation) = (nonce()?, envelope.auth_generation);
+        let due = |b: &Backoff| b.due(machine, generation, Instant::now());
+        if due(&self.backoff.lock().unwrap())
+            && send(Out::ApplyProviderAuth {
+                request_id: id.clone(),
+                envelope: Box::new(envelope),
+            })
+        {
+            let sent = (id, generation, Instant::now(), sealed_for(&recipient));
+            gone.insert(machine.into(), sent);
+        }
+        Ok(())
+    }
+    /// The answer of such a Machine.
+    pub fn wiped(&self, machine: &str, event: &Event) -> Result<()> {
+        let id = match event {
+            Event::ProviderAuthReceipt { request_id, .. } => request_id,
+            Event::CommandResult {
+                request_id,
+                accepted: false,
+                ..
+            } => request_id,
+            _ => return Ok(()),
+        };
+        let mut gone = self.gone.lock().unwrap();
+        if gone.get(machine).is_none_or(|(sent, ..)| sent != id) {
+            return Ok(());
+        }
+        let Some((_, generation, _, enrolment)) = gone.remove(machine) else {
+            return Ok(());
+        };
+        if !wipe_applied(event, generation) {
+            self.failed(machine, generation);
+            return Ok(());
+        }
+        let provider = &self.contract.provider;
+        self.vault()?
+            .delivered(provider, (machine, &enrolment), generation)
+    }
+    /// A new line: what was on its way there is not coming any more.
+    pub fn reconnected(&self, machine: &str) {
+        self.gone.lock().unwrap().remove(machine);
+        self.deliver_again(machine);
+    }
+    pub(super) fn deliver_again(&self, machine: &str) {
         self.backoff.lock().unwrap().forget(machine);
         self.changed.notify_one();
     }
+}
+
+/// This receipt says that nothing of the credential is left there.
+fn wipe_applied(event: &Event, generation: u64) -> bool {
+    matches!(event, Event::ProviderAuthReceipt {
+        auth_generation, replica_state, materialization_state, ..
+    } if *auth_generation == generation
+        && *replica_state != ProviderReplicaState::Failed
+        && *materialization_state != Files::Failed)
 }
 
 impl Login {
@@ -206,6 +306,10 @@ impl Login {
         ensure!(self.signs_in(place, route), "sign in at the account");
         let records = &place.shared.sign_ins;
         let mut live = self.live.lock().unwrap();
+        if let Command::Logout(q) = cmd {
+            self.one_sign_out(place, route, q.generation)?;
+            return Ok(None);
+        }
         let id = match cmd {
             Command::BeginLogin(q) => {
                 if records.read(Some(&q.operation))?.is_none() {
@@ -222,6 +326,10 @@ impl Login {
             ensure!(id.is_none(), "unknown login");
             return Ok(None);
         };
+        // A sign-out ends whatever was tried before it.
+        if id.is_none() && place.shared.over(&row) {
+            return Ok(None);
+        }
         ensure!(row.who == who, "different requester");
         if matches!(cmd, Command::CancelLogin(_)) && row.open() {
             // Only the line that began it can still complete it.
@@ -241,6 +349,29 @@ impl Login {
             }
         }
         Ok(Some(view(&row, &mut live, now())))
+    }
+
+    /// The credential leaves the vault at once. Its wipe goes to every Machine
+    /// that may have a copy, until each confirmed it. Work that runs meets the
+    /// end of its sign-in there, exactly as with a lost one.
+    fn one_sign_out(&self, place: &Place, route: &Route, seen: u64) -> Result<()> {
+        let shared = &place.shared;
+        if shared.signed_out() {
+            return Ok(());
+        }
+        ensure!(
+            shared.can_sign_out()?,
+            "not signed in, or a sign-in is open"
+        );
+        ensure!(self.current().unwrap_or(0) == seen, "another sign-in");
+        shared.vault()?.sign_out(&self.binding.provider)?;
+        eprintln!("Account signed out, its Machines are to confirm");
+        shared.changed.notify_one();
+        // What is not marked here is marked when its Machine confirms.
+        for machine in authority_state(route)?.logins.keys() {
+            let _ = route.authority.logged_out(&route.scope, machine);
+        }
+        Ok(())
     }
 
     fn one_begin(
@@ -574,6 +705,9 @@ impl Login {
         {
             return Ok(());
         }
+        if !signed_out {
+            vault.offered(provider, (machine, &enrolment))?;
+        }
         let envelope = vault.seal(provider, recipient, true, &shared.signer)?;
         let (request_id, generation) = (nonce()?, envelope.auth_generation);
         // A line that is just busy is asked again with the next look.
@@ -620,8 +754,7 @@ impl Login {
             .status(provider)
             .is_some_and(|s| s.state == State::SignedOut && s.generation == generation);
         let applied = if wiped {
-            *replica_state != ProviderReplicaState::Failed
-                && *materialization_state != Files::Failed
+            wipe_applied(event, generation)
         } else {
             *replica_state == ProviderReplicaState::Current
                 && *materialization_state == Files::Current

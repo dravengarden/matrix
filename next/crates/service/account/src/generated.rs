@@ -1445,6 +1445,8 @@ pub struct ProviderRow {
     pub can_login: Flag,
     pub can_logout: Flag,
     pub uncertain: Flag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_out: Option<SignOut>,
 }
 impl<'de> serde::Deserialize<'de> for ProviderRow {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1463,6 +1465,8 @@ impl<'de> serde::Deserialize<'de> for ProviderRow {
             can_login: Flag,
             can_logout: Flag,
             uncertain: Flag,
+            #[serde(default, deserialize_with = "present")]
+            sign_out: Option<SignOut>,
         }
         let wire: Wire = object(d)?;
         if wire.label.len() > 128
@@ -1533,6 +1537,7 @@ impl<'de> serde::Deserialize<'de> for ProviderRow {
             can_login: wire.can_login,
             can_logout: wire.can_logout,
             uncertain: wire.uncertain,
+            sign_out: wire.sign_out,
         })
     }
 }
@@ -1747,6 +1752,50 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SignOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<WaitingMachines>,
+}
+impl<'de> serde::Deserialize<'de> for SignOut {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            waiting: Option<WaitingMachines>,
+        }
+        let wire: Wire = object(d)?;
+        for value in wire.waiting.as_slice() {
+            if value.len() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "SignOut.waiting: expected length <= 1024, got {:?}",
+                    value.len()
+                )));
+            }
+            for item in value {
+                if item.len() > 128
+                    || !item.starts_with(|c: char| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                    })
+                    || !item.chars().skip(1).all(|c| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-"
+                            .contains(c)
+                    })
+                {
+                    return Err(serde::de::Error::custom(format!(
+                        "SignOut.waiting[]: expected Id token up to 128, got {:?}",
+                        item
+                    )));
+                }
+            }
+        }
+        Ok(Self {
+            waiting: wire.waiting,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String")]
 pub enum StatusTag {
@@ -1906,3 +1955,5 @@ impl<'de> serde::Deserialize<'de> for TurnReading {
         })
     }
 }
+
+pub type WaitingMachines = Vec<Id>;

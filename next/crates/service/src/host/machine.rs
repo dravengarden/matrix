@@ -1,4 +1,4 @@
-use super::storage::{Adapter, Route};
+use super::storage::{Adapter, Route, login::Shared};
 use super::{Config, now, trust::Keys};
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -131,6 +131,8 @@ struct Presence {
     preparing: workspace::Pending,
     searches: search::Searches,
     views: search::Searches,
+    /// Its key from the proof, for the wipe of an account without a place here.
+    recipient: Option<String>,
     active: Option<Connection>,
     away: Option<u64>,
 }
@@ -148,6 +150,7 @@ pub(super) struct Machines {
     keys: Keys,
     db: Journal,
     stop: watch::Receiver<bool>,
+    shared: Vec<Arc<Shared>>,
     reclaims: Mutex<reclaim::Reclaims>,
 }
 impl Machines {
@@ -155,6 +158,7 @@ impl Machines {
         cfg: &Config,
         db: Journal,
         stop: watch::Receiver<bool>,
+        shared: Vec<Arc<Shared>>,
         make: impl Fn(&str) -> Adapter,
     ) -> Result<Arc<Self>> {
         let keys = Keys::open(cfg)?;
@@ -180,6 +184,7 @@ impl Machines {
                             preparing: Default::default(),
                             searches: search::Searches::names(),
                             views: search::Searches::views(),
+                            recipient: None,
                             active: None,
                             away: Some(now()),
                         }),
@@ -194,6 +199,7 @@ impl Machines {
             keys,
             db,
             stop,
+            shared,
             reclaims: Default::default(),
         }))
     }
@@ -231,21 +237,30 @@ impl Machines {
         })
     }
     /// Send the current credential of an account to each Machine that is there
-    /// and does not have it. What fails concerns that Machine only.
-    pub(super) fn deliver(&self, account: &super::storage::login::Shared) {
-        for peer in self.peers.values() {
+    /// and does not have it. What fails concerns that Machine only. After a
+    /// sign-out also to one that has no place for the account any more.
+    pub(super) fn deliver(&self, account: &Shared) {
+        for (machine, peer) in &self.peers {
             let state = peer.presence.lock().unwrap();
             let Some(id) = state.active.filter(|_| {
                 state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review()
             }) else {
                 continue;
             };
-            for login in peer.routes.iter().filter_map(Route::login) {
-                if login.stands_for() == Some(&account.scope)
-                    && login.deliver(&|c| peer.link.login(id, c).is_ok()).is_err()
-                {
-                    eprintln!("Credential not delivered, tried again later");
-                }
+            let send = |c| peer.link.login(id, c).is_ok();
+            let mut places = peer
+                .routes
+                .iter()
+                .filter_map(Route::login)
+                .filter(|login| login.stands_for() == Some(&account.scope))
+                .peekable();
+            let sent = if places.peek().is_none() {
+                account.wipe(machine, state.recipient.as_deref(), &send)
+            } else {
+                places.try_for_each(|login| login.deliver(&send))
+            };
+            if sent.is_err() {
+                eprintln!("Credential not delivered, tried again later");
             }
         }
     }
@@ -347,6 +362,7 @@ impl Machines {
             .get(&hello.machine_id)
             .context("unknown Machine")?
             .clone();
+        let name: Arc<str> = hello.machine_id.as_str().into();
         let (session, access) = spawn_blocking(move || {
             // An unproven challenger must never evict the live connection.
             let (access, key) = keys.check(&challenge, &hello)?;
@@ -400,6 +416,7 @@ impl Machines {
                 login.inventory(&hello.plugins);
                 login.recipient(hello.encryption_public_key.as_deref());
             }
+            state.recipient = hello.encryption_public_key.clone();
             state.extensions = extensions::Inventory::from_hello(&hello);
             state.preparing.clear();
             state.searches.disconnected();
@@ -451,7 +468,7 @@ impl Machines {
                             let floor=text.starts_with(machine_link::FLOOR_PREFIX);
                             let peer=session.peer.clone();
                             let id=session.id;
-                            let host=self.clone();
+                            let host=self.clone();let name=name.clone();
                             let relay=self.memory.clone();let home=self.memory_home.as_ref().and_then(|m|self.peers.get(m).cloned());
                             spawn_blocking(move||{
                                 let mut state=peer.presence.lock().unwrap();
@@ -470,6 +487,7 @@ impl Machines {
                                         work.wake_dispatch();
                                         return Ok(())
                                     }
+                                    for one in &host.shared {let _=one.wiped(&name,event);}
                                     for route in &peer.routes {
                                         if let Some(login)=route.login(){let _=login.receive(route,event,&text,&|c|route.send_login(&peer.link,id,c));}
                                     }
@@ -478,6 +496,7 @@ impl Machines {
                                     if matches!(frame,machine_wire::Frame::Welcome{..}) {
                                         if state.away.is_some(){state.connected_since=now();}
                                         state.away=None;
+                                        for one in &host.shared {one.reconnected(&name);}
                                         for login in peer.routes.iter().filter_map(Route::login){
                                             let _=login.reconnect(&|c|peer.link.login(id,c).is_ok());
                                         }

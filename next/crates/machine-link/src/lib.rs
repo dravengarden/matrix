@@ -113,6 +113,11 @@ pub trait Ledger: Send {
     fn one_sign_in(&self, _account: &machine_wire::ProviderAccountId) -> bool {
         false
     }
+    /// This account is signed out. A Machine without a place for it any more
+    /// still gets the wipe of its copy, and nothing else.
+    fn signed_out(&self, _account: &machine_wire::ProviderAccountId) -> bool {
+        false
+    }
     /// The Machine replaced the worker of `view` because of the vault. With a
     /// position its exit follows there. Without one the replacement was seen.
     fn rolled(&self, _view: &View, _exit: Option<u64>) -> Result<(), Error> {

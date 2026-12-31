@@ -46,7 +46,9 @@ model AccountReading { label: Id; since_ms?: Count; quota?: Quota; turn?: TurnRe
 alias Readings = List<AccountReading, 1024>;
 model SettingsSnapshot { about?: Detail; capacity?: CapacityRows; machines?: MachineRows; providers?: ProviderRows; usage?: Readings; }
 alias Reasons = List<Detail, 1024>;
-model ProviderRow { label: Id; provider: Id; primary: Flag; signed_in: Flag; generation: Count; holds: Reasons; release?: Holds; pending: Flag; can_login: Flag; can_logout: Flag; uncertain: Flag; }
+alias WaitingMachines = List<Id, 1024>;
+model SignOut { waiting?: WaitingMachines; }
+model ProviderRow { label: Id; provider: Id; primary: Flag; signed_in: Flag; generation: Count; holds: Reasons; release?: Holds; pending: Flag; can_login: Flag; can_logout: Flag; uncertain: Flag; sign_out?: SignOut; }
 alias ProviderRows = List<ProviderRow, 1024>;
 model MachineRow { machine: Id; connected: Flag; since_ms: Count; version?: Detail; generation?: Id; maximum?: Count; used: Count; }
 alias MachineRows = List<MachineRow, 1024>;
