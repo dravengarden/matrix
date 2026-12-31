@@ -5,6 +5,16 @@ use crate::join::{profiles, skills};
 pub(super) fn collect(h: &Reader<'_>, kinds: &BTreeSet<&str>) -> Result<Vec<Value>> {
     let sources = &h.door.sources;
     let mut rows = Vec::new();
+    if kinds.contains("service") {
+        rows.push(card(
+            "service",
+            "controller",
+            "Matrix",
+            "ok",
+            json!({"active":true}),
+            vec![],
+        ));
+    }
     if kinds.contains("provider") {
         let mut providers = BTreeMap::<&str, Vec<String>>::new();
         for (id, a) in &sources.accounts {
@@ -38,8 +48,12 @@ pub(super) fn collect(h: &Reader<'_>, kinds: &BTreeSet<&str>) -> Result<Vec<Valu
             vec![],
         ));
     }
-    if kinds.contains("agent") {
+    if kinds.contains("agent") || kinds.contains("runtime") {
+        let mut runtimes = BTreeMap::<String, bool>::new();
         let profiles = h.read(|tx| profiles::list(tx, &h.owner))?;
+        if profiles.len() > 300 {
+            return Err(EXPENSIVE);
+        }
         for p in profiles {
             let p = json!(p);
             let id = p["id"].as_str().ok_or(UNAVAILABLE)?;
@@ -48,15 +62,37 @@ pub(super) fn collect(h: &Reader<'_>, kinds: &BTreeSet<&str>) -> Result<Vec<Valu
                 && sources.accounts.get(account).is_some_and(|a| {
                     a.provider == p["runtime"] && reads::accounts::state(sources, account, a).2
                 });
-            let links = sources
-                .accounts
-                .contains_key(account)
-                .then(|| format!("account:{account}"))
-                .into_iter()
-                .collect();
-            if safe(id) {
-                rows.push(card("agent",id,p["name"].as_str().unwrap_or(id),state(usable),
-                json!({"revision":p["revision"],"runtime":p["runtime"],"backend":p["backend"],"usable":usable}),links));
+            let runtime = p["runtime"].as_str().ok_or(UNAVAILABLE)?;
+            if !safe(runtime) || !safe(id) {
+                continue;
+            }
+            *runtimes.entry(runtime.to_owned()).or_default() |= usable;
+            if !kinds.contains("agent") {
+                continue;
+            }
+            let mut links = vec![format!("runtime:{runtime}")];
+            if sources.accounts.contains_key(account) {
+                links.push(format!("account:{account}"));
+            }
+            rows.push(card(
+                "agent",
+                id,
+                p["name"].as_str().unwrap_or(id),
+                state(usable),
+                json!({"revision":p["revision"],"runtime":runtime,"backend":p["backend"],"usable":usable}),
+                links,
+            ));
+        }
+        if kinds.contains("runtime") {
+            for (runtime, available) in runtimes {
+                rows.push(card(
+                    "runtime",
+                    &runtime,
+                    &runtime,
+                    state(available),
+                    json!({"available":available}),
+                    vec![],
+                ));
             }
         }
     }

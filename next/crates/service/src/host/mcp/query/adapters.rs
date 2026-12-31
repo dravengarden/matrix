@@ -9,6 +9,15 @@ use crate::{
 use std::sync::LazyLock;
 
 mod catalog;
+const OWNER_CATALOG: &[&str] = &[
+    "agent",
+    "route",
+    "provider",
+    "skill",
+    "mcp_server",
+    "service",
+    "runtime",
+];
 const UNAVAILABLE: &str = "source_unavailable";
 
 /// The person of this worker, and what they may read. The person who owns
@@ -22,7 +31,7 @@ pub(super) fn profile(door: &Door) -> Option<(String, Profile)> {
     let all = owner == door.sources.owner;
     let mut names = cards::VERIFIED.to_vec();
     if door.sources.resources {
-        names.extend(["agent", "route", "provider", "skill", "mcp_server"]);
+        names.extend_from_slice(OWNER_CATALOG);
     }
     Some((owner, Profile::verified(&names).scoped(all)))
 }
@@ -110,10 +119,7 @@ impl Plan {
         let mut inputs = Inputs::default();
         let sources = &h.door.sources;
         let has = |name| self.cost.kinds.contains(name);
-        if ["agent", "route", "provider", "skill", "mcp_server"]
-            .into_iter()
-            .any(has)
-        {
+        if OWNER_CATALOG.iter().copied().any(has) {
             inputs.catalog = catalog::collect(h, &self.cost.kinds)?;
             reads += inputs.catalog.len() + sources.accounts.len();
         }
