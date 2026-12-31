@@ -5,7 +5,8 @@
  * pastes (or types) into the field. Send sets the remote clipboard and
  * presses Ctrl+V on exactly the viewer that was bound when it opened. When
  * the text is one web link (a sign-in link, for example), "Open as address"
- * pastes it into the address bar and presses Return instead. */
+ * asks the Machine to open it, as a sign-in link does. Pressing keys for it
+ * could put the address into a field of the page and submit it there. */
 import { Button, Stack, TextField, Typography } from "@mui/material";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ConfirmSheet } from "../Sheet";
@@ -19,7 +20,10 @@ interface PasteDraft {
 }
 
 /** `start` must run inside the menu tap: the clipboard read needs it. */
-export function useDevicePaste(controls: ViewerControls | undefined): {
+export function useDevicePaste(
+  controls: ViewerControls | undefined,
+  onAddress?: (url: string, controls: ViewerControls) => void,
+): {
   start: () => void;
   dialog: ReactNode;
 } {
@@ -53,10 +57,10 @@ export function useDevicePaste(controls: ViewerControls | undefined): {
     draft.controls.paste(draft.text);
     close();
   };
-  const address = draft ? pastedAddress(draft.text) : undefined;
+  const address = draft && onAddress ? pastedAddress(draft.text) : undefined;
   const open = (): void => {
-    if (!draft || !current || !address) return;
-    draft.controls.openAddress(address);
+    if (!draft || !current || !address || !onAddress) return;
+    onAddress(address, draft.controls);
     close();
   };
   const dialog = draft ? (
@@ -84,7 +88,7 @@ export function useDevicePaste(controls: ViewerControls | undefined): {
     >
       <Typography variant="body2" color="text.secondary">
         Paste or type the text here. Send puts it on the remote clipboard and presses Ctrl+V in the
-        browser. For a link, Open as address puts it in the address bar and opens it.
+        browser. For a link, Open as address opens it in the current tab.
       </Typography>
       <TextField
         multiline

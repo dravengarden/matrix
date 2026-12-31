@@ -1028,3 +1028,23 @@ test("activate all takes only shown ordinary drafts in order and stops at a lost
   ]);
   expect(messages.some(m=>m["type"]==="error")).toBe(true);
 });
+
+test("only a proven dispatch parks a late edit as a draft", async () => {
+  for (const [rule, drafts, outcome] of [
+    ["not accepted: prompt already dispatched", true, "stale"],
+    ["not accepted: prompt already dispatched", false, "rejected"],
+    ["not accepted: queue changed", true, "rejected"],
+    ["not accepted: prompt already dispatched elsewhere?", true, "rejected"],
+  ] as const) {
+    const { line, ready, messages, sent } = open([waiting("a")], { prompts: ["a"] },
+      () => Response.json({ tag: "error", field: "prompt", rule, value: "" }, { status: 409 }),
+      { drafts });
+    await ready;
+    await line.receive({ type: "edit_queued", session_id: session, id: "a", text: "new",
+      content: [], cmid: "late" });
+    expect(sent.map((q) => q["tag"])).toEqual(["replace"]);
+    expect(messages.filter((m) => m["type"] === "command_result")).toMatchObject([
+      { session_id: session, cmid: "late", outcome },
+    ]);
+  }
+});

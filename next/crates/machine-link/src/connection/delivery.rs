@@ -829,12 +829,12 @@ impl<L: Ledger> Link<L> {
         conn: Connection,
         command: machine_wire::MachineCommand,
     ) -> Result<(), Error> {
-        use machine_wire::{MachineCommand as Cmd, PluginKind};
+        use machine_wire::MachineCommand as Cmd;
         match &command {
             Cmd::ObservePluginInstallation { .. } | Cmd::UninstallPluginStep { .. } => {}
             Cmd::InstallPluginStep { step, plugin, .. }
-                if step.plugin_kind == PluginKind::WorkspaceExtension
-                    && plugin.release.plugin_kind == PluginKind::WorkspaceExtension => {}
+                if step.plugin_kind.managed() && plugin.release.plugin_kind == step.plugin_kind => {
+            }
             _ => return Err(Error::Protocol),
         }
         self.with(|i| {
@@ -845,6 +845,30 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Busy);
             }
             i.send(machine_wire::MachineFrame::Command { command })
+        })
+    }
+
+    /// A browser command is never kept or repeated. A write in progress goes
+    /// first, the caller asks again.
+    pub fn browser(
+        &self,
+        conn: Connection,
+        request_id: String,
+        browser: machine_wire::browser::Command,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            i.send(machine_wire::MachineFrame::Command {
+                command: machine_wire::MachineCommand::Browser {
+                    request_id,
+                    browser,
+                },
+            })
         })
     }
 

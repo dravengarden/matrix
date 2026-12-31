@@ -11,7 +11,7 @@ mod overflow;
 use super::{
     Ask, Door,
     answer::{NO, no},
-    dispatch, help,
+    dispatch, help, query,
 };
 use crate::host::machine::{Machines, Refusal};
 use admission::{ADMISSION, Admission};
@@ -92,11 +92,17 @@ pub(super) async fn read(door: Door, program: Program) -> Value {
     if timeout_ms == 0 {
         return error("timeout");
     }
+    let sdk = {
+        let door = door.clone();
+        let kinds = tokio::task::spawn_blocking(move || query::kinds(&door)).await;
+        let kinds = json!(kinds.unwrap_or_default()).to_string();
+        BLITZ_SDK.replace("/*query-kinds*/[]", &kinds)
+    };
     let step = ProgramStep::Start {
         source: program.source(),
         typescript: program.language.as_deref() != Some("js"),
         timeout_ms,
-        sdk: BLITZ_SDK.into(),
+        sdk,
     };
     let mut value = match run(&door, session, step).await {
         Ok(value) => value,
@@ -171,6 +177,7 @@ async fn run(door: &Door, session: String, start: ProgramStep) -> Result<Value, 
         let id = run_ref.id.clone();
         Box::pin(run_ref.step(ProgramStep::Poll { run: id }))
     };
+    let budget = Arc::new(query::Budget::default());
     let mut answers = FuturesUnordered::new();
     let mut news = poll();
     let done = loop {
@@ -187,9 +194,10 @@ async fn run(door: &Door, session: String, start: ProgramStep) -> Result<Value, 
                         return Err(Refusal::Unavailable);
                     };
                     let (door, operation) = (door.clone(), operation.to_owned());
+                    let budget = budget.clone();
                     let arguments = call["arguments"].take();
                     answers.push(async move {
-                        let reply = answer(door, operation, arguments).await;
+                        let reply = answer(door, budget, operation, arguments).await;
                         run_ref
                             .step(ProgramStep::Reply {
                                 run: run_ref.id.clone(),
@@ -212,7 +220,12 @@ async fn run(door: &Door, session: String, start: ProgramStep) -> Result<Value, 
 }
 
 /// One operation of a program: `{ok}` or `{error:{code,message}}`.
-async fn answer(door: Door, operation: String, arguments: Value) -> Value {
+async fn answer(
+    door: Door,
+    budget: Arc<query::Budget>,
+    operation: String,
+    arguments: Value,
+) -> Value {
     let echo = arguments.to_string();
     let refuse =
         |code: &str| json!({"error":errors::call_error(&operation, &echo, code.to_owned())});
@@ -229,7 +242,14 @@ async fn answer(door: Door, operation: String, arguments: Value) -> Value {
     if !open.await.unwrap_or(false) {
         return refuse("permission_denied");
     }
-    if operation == "query.batch" || !help::READ_OPERATIONS.contains(&operation.as_str()) {
+    if operation == query::OPERATION {
+        let found = tokio::task::spawn_blocking(move || query::batch(&door, &budget, &arguments));
+        return match found.await.unwrap_or_else(|_| Err("unavailable".into())) {
+            Ok(value) => json!({"ok":value}),
+            Err(code) => refuse(&code),
+        };
+    }
+    if !help::READ_OPERATIONS.contains(&operation.as_str()) {
         return refuse("unknown_operation");
     }
     let mut answer = match operation.as_str() {

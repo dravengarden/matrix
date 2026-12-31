@@ -148,6 +148,12 @@ impl Account {
             .map_or(0, |known| known.delivery.wipe)
     }
 
+    /// A wipe left for `machine`, and it confirmed nothing after it.
+    pub fn owes_since_wipe(&self, provider: &str, machine: &str) -> bool {
+        self.delivery(provider, machine)
+            .is_some_and(|known| known.delivery.generation < known.delivery.wipe)
+    }
+
     pub(crate) fn wiping(&self, provider: &str, machine: &str, number: u64) -> Result<()> {
         self.note(provider, machine, |known| {
             known.wipe = number;

@@ -8,6 +8,7 @@ async fn setup(root: &Path) -> Result<(Process, Socket, Value)> {
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     v["agent_calls"] = json!({"mode":"tasks"});
     v["agent_programs"] = json!(["fixture"]);
+    v["agent_widgets"] = json!(true);
     fs::write(&cfg, v.to_string())?;
     let host = Process::start(&cfg).await?;
     let (key, enc) = enroll(&host, root).await?;
@@ -135,7 +136,7 @@ async fn a_scripted_program_gets_reads_and_never_an_effect() -> Result<()> {
     assert!(read_list.contains(&json!("api.help")) && answers[0]["ok"].get("note").is_none());
     assert_eq!(answers[1]["error"]["code"], "unknown_operation");
     assert_eq!(answers[2]["ok"]["widgets"], json!([]));
-    assert_eq!(answers[3]["error"]["code"], "unknown_operation");
+    assert_eq!(answers[3]["error"]["code"], "invalid_query");
     assert!(read_list.contains(&json!("configuration.read")));
     assert_eq!(answers[4]["ok"]["page"]["data"], "n-a", "{answers:?}");
     assert_eq!(answers[5]["ok"]["machines"][0]["connected"], true);
@@ -310,6 +311,29 @@ async fn sandboxed_program_of_an_agent() -> Result<()> {
             "{r}"
         );
     }
+
+    // The cards: one batch per step, and only what this caller may read.
+    let r = ask(json!({"code":r#"
+        const m = matrix as any, refused: string[] = [];
+        const [card, list, types] = await Promise.all([m.query({ref:"session:n-a"}), m.query({from:"session"}), m.describe("session")]);
+        for (const read of [() => m.query({ref:"session:n-b"}), () => m.query({from:"route"}), () => m.query({from:"session",take:0})])
+          try { const v = await read(); refused.push(v?.error ?? "answered"); } catch (e: any) { refused.push(e.code); }
+        return { ref: card.ref, cards: typeof m.cards, total: list.total, types, refused };
+    "#}))
+    .await?;
+    let value = &r["value"];
+    assert_eq!(value["ref"], "session:n-a", "{r}");
+    assert_eq!(value["cards"], "object", "{r}");
+    assert!(value["total"].as_u64() >= Some(1), "{r}");
+    assert!(
+        value["types"].as_str().unwrap().contains("SessionCard"),
+        "{r}"
+    );
+    assert_eq!(
+        value["refused"],
+        json!(["not_found", "not_found", "invalid_query"]),
+        "{r}"
+    );
 
     // The line would not take these. It stays, as the next programs show.
     let deep = "let v = 0; for (let i = 0; i < 80; i++) v = [v];";

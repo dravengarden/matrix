@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 pub(super) const PART: Part = Part {
-    open: |_| true,
+    open: |door| door.root.writes_to_sessions(),
     operations: &[Operation {
         name: "queue.submit",
         write: true,
