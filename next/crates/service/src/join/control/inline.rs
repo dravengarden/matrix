@@ -69,7 +69,7 @@ impl Joined {
             notice_text(&w.child, &self.title_of(&w.child)?, &w.prompt, &outcome)
         );
         let (code, reason, reply) = match &outcome {
-            Outcome::Finished(reason, reply) => ("finished", Some(&**reason), Some(reply)),
+            Outcome::Finished(reason, reply) => ("finished", Some(&**reason), Some(reply.inline())),
             Outcome::Stopped(status) => ("stopped", Some(*status), None),
             Outcome::Ended => ("ended", None, None),
             Outcome::Withdrawn => ("withdrawn", None, None),
