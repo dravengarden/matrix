@@ -35,4 +35,5 @@ export function waitStep(row: T_Summary, reasons: ReadonlySet<string>): string |
     case "Waiting for the worker to confirm the access mode before the next prompt.":
       if (issue?.state === "waiting") return "Waiting for the agent to confirm settings";
   }
+  return undefined;
 }
