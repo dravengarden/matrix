@@ -3761,8 +3761,16 @@ const cases: Readonly<
     await settings(page,phone);
     const card=page.locator("[data-session-tools] [data-call-target=codex]").filter({visible:true}).first();
     await card.locator("button[aria-expanded]").click();
-    const choice = card.locator(".MuiCollapse-entered").getByRole("radio", { name: "Luna 6 · Low", exact: true });
-    await clickExpanded(choice, 4000);
+    // On both pages the expanding card can scroll the label out from under
+    // a pressed pointer. Finish revealing it before waiting for motion to end.
+    const deadline = performance.now() + 4000;
+    const label = card.locator(":scope > .MuiCollapse-entered")
+      .getByRole("radio", { name: "Luna 6 · Low", exact: true })
+      .getByText("Luna 6 · Low", { exact: true });
+    await label.scrollIntoViewIfNeeded({ timeout: 4000 });
+    const remaining = deadline - performance.now();
+    assert(remaining > 0, "Luna preset did not settle in time");
+    await clickExpanded(label, remaining);
     await until("preset policy",()=>commands.some(c=>record(c["change"])));
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{targets:["codex"],codex_preset:"luna-6-low"}]);
   },
