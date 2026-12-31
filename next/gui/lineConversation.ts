@@ -6,7 +6,7 @@ import { answerCalls } from "./called.ts";
 import { explain } from "./explain.ts";
 import { record } from "../crates/service/contract.generated.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
-import { agentId, placeIn } from "./placements.ts";
+import { agentId } from "./placements.ts";
 import { details } from "./manage.ts";
 import type { T_RecordPage, T_Summary } from "../crates/service/contract.generated.ts";
 import { type Found } from "./service.ts";
@@ -54,7 +54,7 @@ export abstract class Conversation extends Following {
     const copied = !linked && this.actions.explain && record(body) && body["latest_completed"] === true
       ? await explain(this.service, source, body)
       : await fork(this.service, source, body, linked, this.actions.row(source)?.agent,
-          (account, project) => placeIn(this.choice, account, project ?? this.actions.row(source)?.project));
+          this.choice, this.actions.row(source)?.project);
     if (copied.state !== "done") return copied;
     const history = await this.history(copied.session).catch(() => undefined);
     return history === undefined ? copied : { ...copied, row: this.meta(history.summary) };

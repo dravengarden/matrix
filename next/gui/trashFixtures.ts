@@ -45,7 +45,7 @@ export function world(rows: Json[], replies: ((ask: Json) => Response)[] = [], o
   const commands: Json[] = [];
   const service = new Service((path, init) => {
     const body = init.method === "POST" ? readObject(init.body) : undefined;
-  
+
     if (path === "/v1/folders" && folders != null) return Promise.resolve(Response.json(folders()));
     if (path === "/v1/trash") {
       asked.push(body);
@@ -108,4 +108,3 @@ export const said = async (reply: Response): Promise<[number,unknown]> => [reply
 export const DRAFT = { id: "d", expected_revision: 1, expected_trashed_at_ms: 5 };
 export const drafts = (...revisions: number[]): void =>
   learnDrafts({ entries: revisions.map((revision) => ({ id: "d", revision, deleted: true, trashed_at_ms: 5 })), purged: [] });
-

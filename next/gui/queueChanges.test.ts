@@ -529,3 +529,10 @@ test("only a proven dispatch parks a late edit as a draft", async () => {
     ]);
   }
 });
+
+test("a late cancellation reports admission without claiming the worker ran", async () => {
+  const reason = "Matrix already accepted this draft for sending. Check the queue or conversation.";
+  const service = new Service(async () => new Response(reason, { status: 409 }));
+  const request = { session, operation: "cancel", draft: { id: "due", revision: 1 } };
+  expect(await service.timeDraft(request)).toEqual({ tag: "refused", reason });
+});

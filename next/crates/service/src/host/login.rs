@@ -20,7 +20,7 @@ use provider_plugins::{Package, Policy, ProfileCheck};
 pub(crate) use records::Binding;
 use records::{Records, Row};
 use sha2::{Digest, Sha256};
-pub(in crate::host) use shared::Shared;
+pub(in crate::host) use shared::{Shared, google_ready};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -38,6 +38,7 @@ struct Live {
     challenge: Option<(String, String, Option<String>, u64)>,
     // A browser challenge belongs only to the line that sent the begin.
     awaiting_browser: Option<String>,
+    google_submitted: Option<String>,
     unsupported_address: bool,
     query: Option<(String, ProfileCheck)>,
     cancel: Option<(String, String)>,
@@ -150,10 +151,13 @@ impl Login {
         self.live.try_lock().is_ok_and(|live| live.installed)
     }
     pub fn current(&self) -> Option<u64> {
-        if self.shared().is_some_and(|s| s.signed_out() || !s.fits()) {
+        let n = self.generation.load(Ordering::Acquire);
+        // A Machine may still report the previous sign-in until it confirms the new one.
+        if self.shared().is_some_and(|s| {
+            s.signed_out() || !s.fits() || s.begins(&self.binding.machine) > Some(n)
+        }) {
             return None;
         }
-        let n = self.generation.load(Ordering::Acquire);
         // What it had is wiped, although it has a place again.
         let gone = self.wiped_up_to();
         (n > gone).then_some(n)

@@ -114,7 +114,8 @@ impl Login {
     ) -> Result<Option<oneshot::Receiver<Answer>>> {
         let mut limits = self.limits.lock().unwrap();
         ensure!(
-            self.google() && self.live.lock().unwrap().installed,
+            // A native profile left on the Machine cannot speak for a vault login.
+            self.google() && self.shared().is_none() && self.live.lock().unwrap().installed,
             "unavailable"
         );
         ensure!(!self.records.uncertain()?, "sign-out unconfirmed");

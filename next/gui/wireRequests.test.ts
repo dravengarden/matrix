@@ -582,4 +582,3 @@ test("structured plan progress reaches both a live page and a reopened conversat
   expect(object(snapshot[0])["events"]).toMatchObject([{}, expected]);
   line.close();
 });
-

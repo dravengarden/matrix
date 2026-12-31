@@ -280,4 +280,3 @@ export function plainTail(session: string, page: Page): boolean {
       (kind === "user_message_chunk" && frame.prompt !== undefined);
   });
 }
-

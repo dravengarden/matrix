@@ -379,8 +379,12 @@ export class Service {
     const q = decodeTimeDraft(raw);
     if (q instanceof Refusal) return { tag: "refused", reason: "Invalid draft or time." };
     const response = await this.#call("/v1/drafts/time", post(q));
-    if (response.status === 409)
-      return { tag: "refused", reason: (await response.text()) === IN_TRASH ? TRASHED : "Cannot schedule this draft. Check the session and the draft." };
+    if (response.status === 409) {
+      const reason = await response.text();
+      if (reason === "Matrix already accepted this draft for sending. Check the queue or conversation.")
+        return { tag: "refused", reason };
+      return { tag: "refused", reason: reason === IN_TRASH ? TRASHED : "Cannot schedule this draft. Check the session and the draft." };
+    }
     if (!response.ok) return { tag: "unknown" };
     const receipt = decodeStored(strictJson(await response.text(), 4096, 8));
     return !(receipt instanceof Refusal) && receipt.session === q.session && receipt.operation === q.operation

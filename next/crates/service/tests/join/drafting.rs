@@ -646,3 +646,67 @@ async fn shared_draft_order_serializes_devices_and_preserves_content() -> Result
     assert_eq!(queue(&l).await?, json!([]));
     l.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn timer_removal_on_two_pages_survives_restart_and_reports_admission() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    async fn post(host: &Process, q: &Value) -> Result<(u16, String)> {
+        let path = if q.get("action").is_some() {
+            "/v1/drafts/library/session/change"
+        } else {
+            "/v1/drafts/time"
+        };
+        let binding = format!("{:x}", Sha256::digest("matrix.gui.off:person"));
+        host.request(path, Some(&q.to_string()), &format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nMatrix-Library: {binding}\r\n")).await
+    }
+    let plan = json!({"delivery":"back","fire_at_ms":Time.now().day_ms+2000});
+    let set = |id: &str| json!({"session":"n-a","operation":id,"text":id,"schedule":plan});
+    let trash = |id: &str| json!({"action":"trash","session":"n-a","id":id,"operation_id":format!("remove-{id}"),"expected_text":id,"expected_content":[],"expected_schedule":plan,"title":id,"attachments":[]});
+    let cancel =
+        |id: &str| json!({"session":"n-a","operation":format!("cancel-{id}"),"draft":mark(id,1)});
+    for id in ["park", "keep", "sent"] {
+        assert_eq!(post(&l.host, &set(id)).await?.0, 200);
+    }
+    let mut stale = trash("park");
+    stale["expected_schedule"]["delivery"] = json!("front");
+    assert_eq!(post(&l.host, &stale).await?.0, 409);
+    stale["expected_schedule"] = plan.clone();
+    stale["expected_schedule"]["fire_at_ms"] = json!(1);
+    assert_eq!(post(&l.host, &stale).await?.0, 409);
+    stale["expected_schedule"] = Value::Null;
+    assert_eq!(post(&l.host, &stale).await?.0, 409);
+    let remove = trash("park");
+    let (a, b) = tokio::try_join!(post(&l.host, &remove), post(&l.host, &remove))?;
+    assert_eq!(a.0, 200, "{a:?}");
+    assert_eq!(a, b);
+    let stop = cancel("keep");
+    let (a, b) = tokio::try_join!(post(&l.host, &stop), post(&l.host, &stop))?;
+    assert_eq!(a.0, 200);
+    assert_eq!(a, b);
+    // Dispatch may already have read the due revision on another connection.
+    for id in ["park", "keep"] {
+        let late = with(more(id), "draft", mark(id, 1));
+        refused(&l.host, &late, "another device").await?;
+    }
+    assert_eq!(post(&l.host, &trash("keep")).await?.0, 409);
+    kill_host(&mut l, true, 3).await?;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    assert_eq!(post(&l.host, &remove).await?.0, 200);
+    assert_eq!(post(&l.host, &stop).await?.0, 200);
+    assert_eq!(
+        drafts(&l).await?,
+        json!([{"id":"keep","revision":2,"text":"keep"}])
+    );
+    assert_eq!(queue(&l).await?.as_array().unwrap().len(), 1);
+    kill_host(&mut l, true, 3).await?;
+    for (request, code) in [(cancel("sent"), 409), (trash("sent"), 410)] {
+        let (status, reason) = post(&l.host, &request).await?;
+        assert!(
+            status == code && reason.contains("already accepted"),
+            "{status} {reason}"
+        );
+    }
+    assert_eq!(queue(&l).await?.as_array().unwrap().len(), 1);
+    l.host.stop().await
+}

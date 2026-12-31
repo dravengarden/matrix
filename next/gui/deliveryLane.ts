@@ -46,4 +46,3 @@ export function group({ path, method, body, headers }: Write, legacy=false): str
   if (!numbered.has(path) || typeof q["operation"] !== "string" || (path === "/v1/handoff" && q["action"] !== "send")) return;
   return path.endsWith("/stop") ? "stop:" + session : session;
 }
-
