@@ -9,8 +9,10 @@ python3 -B next/install/assemble.py --bundle "$ASSET_ORIGIN" "$web" adapter.js p
 python3 next/install/check-pages.py page
 ```
 
-The page names the digests of all kept files. The worker learns them from the
-page and carries none itself.
+The page names the digests of its own files. `bundle-hashes.json` beside it
+names those of all kept releases: the service checks every file against it, and
+the worker reads it only when a tab of an earlier release asks for a file that
+no stored page names. The worker itself carries no digests.
 
 The service still serves the complete page. The browser requests local URLs,
 so relative imports, fonts, styles and cache keys never move. The service
@@ -31,7 +33,7 @@ An independent reviewer from the other model family must include a security
 section before activation. Keep delivery off while any security finding
 remains open. Latency and recovery never justify skipping verification.
 
-- The worker trusts only the SHA-256 digests of the service page. Unknown names
+- The service page and its list carry the same SHA-256 digests. Unknown names
   first restore the stored service shell and check cached bytes, then
   consult the service if necessary. Verified releases refuse unknown names.
   A complete service shell without the bundle switch restores ordinary

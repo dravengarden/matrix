@@ -13,6 +13,9 @@ export async function open(page: Page, boot: Boot = {}, settings: Record<string,
   await page.addInitScript(installTracker);
   await page.addInitScript(
     ([value, stored]) => {
+      // Playwright blocks installation. Model a browser without workers so the
+      // reading assets never wait for a controller that cannot arrive.
+      Reflect.deleteProperty(Navigator.prototype, "serviceWorker");
       Object.assign(window, { matrixVisualBoot: value });
       for (const [key, item] of Object.entries(stored)) localStorage.setItem(key, item);
     },
@@ -35,6 +38,7 @@ export const layout = (page: Page): Promise<string> =>
  * fonts) are in. A busy host loads them late, so wait for rest, not for a time. */
 export async function ready(page: Page): Promise<void> {
   await expect(page.getByText(LAST_REPLY).first()).toBeVisible();
+  await expect(page.locator("[data-markdown-fallback]")).toHaveCount(0);
   await page.evaluate(() => document.fonts.ready);
   let before = await layout(page);
   for (let calm = 0, tries = 0; calm < 4 && tries < 60; tries += 1) {

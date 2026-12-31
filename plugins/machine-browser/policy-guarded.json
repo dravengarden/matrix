@@ -4,6 +4,8 @@
   "DownloadRestrictions": 3,
   "AllowFileSelectionDialogs": false,
   "URLBlocklist": [
+    "file://*",
+    "chrome://*",
     "claude.ai",
     "claude.com",
     "anthropic.com"

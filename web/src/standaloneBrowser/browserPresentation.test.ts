@@ -117,7 +117,6 @@ test("standalone touch tools bind only the browser stream and show no account co
     attachmentId: "demo",
     chord: noop,
     paste: noop,
-    openAddress: noop,
     toggleKeyboard: noop,
   };
   assertEquals(controlsFor(controls, id, model), controls);
