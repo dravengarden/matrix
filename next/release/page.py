@@ -80,7 +80,7 @@ def released():
 
 
 def remember(state):
-    asked(f"sudo install -m 644 /dev/stdin {STATE}", json.dumps(state) + "\n")
+    asked(f"sudo rm -f {STATE} && sudo install -m 644 /dev/stdin {STATE}", json.dumps(state) + "\n")
 
 
 @contextmanager

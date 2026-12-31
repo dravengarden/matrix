@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Release only the service program of the new Matrix (lane 2). Run on Hawk inside `nix develop`.
 
-  service.py build REV [--read FILE...]   build and pack it (--read: a file with a name of lane 3 that you have read)
+  service.py build REV [--read FILE...]   build and pack it (--read: another file, or one with a name of lane 3, that you have read)
   service.py live ID                      stage, rehearse on a copy of the ledger, switch, check; goes back when a check is red
 
 `page.py back` is the way back for this too. Page, Pack, settings, Machine and workers stay.
@@ -17,13 +17,13 @@ from page import KEEP, KIT, asked, no, remote, run, step
 
 HERE = Path(__file__).resolve().parent
 HOME = "/opt/matrix-next"
-SERVICE = re.compile(r"next/crates/service/(src|tests)/|(tests|docs|next/release)/|.*\.md$")
+SERVICE = re.compile(r"next/crates/(service|machine-(wire|link|fake))/(src/|tests/)|(tests|docs|next/release)/|.*\.md$")
 CAREFUL = re.compile(r"log-?in|sign|account|claude|auth|access|trust|trash|purge|erase|deliver|dispatch|queue|steer|link|push|migrat|schema|restored", re.I)
 
 
 def outside(paths, read=()):
     """The changed files that make this more than a release of the service program."""
-    return [p for p in paths if not SERVICE.match(p) or (p.startswith("next/crates/service/src/") and CAREFUL.search(p) and p not in read)]
+    return [p for p in paths if p not in read and (not SERVICE.match(p) or (re.match("next/crates/[^/]+/src/", p) and CAREFUL.search(p)))]
 
 
 def moved(config, old, new):
@@ -43,7 +43,8 @@ def live_config():
 
 
 def put(config, name):
-    asked(f"sudo install -m 600 /dev/stdin /etc/matrix-next/{name}", json.dumps(config, indent=1) + "\n")
+    # install on ovh cannot write over a file from its input.
+    asked(f"sudo rm -f /etc/matrix-next/{name} && sudo install -m 600 /dev/stdin /etc/matrix-next/{name}", json.dumps(config, indent=1) + "\n")
 
 
 def manifest(label):
@@ -87,7 +88,7 @@ def build(rev, read):
     step(f"packed: service.py live {label}")
 
 
-def live(label, minutes):
+def live(label, minutes, hidden=None):
     out = KEEP / label
     made = json.loads((out / "from.json").read_text())
     old, pack = made["old"], f"/var/tmp/matrix-next-{label}"
@@ -100,13 +101,19 @@ def live(label, minutes):
     # The tool of this release drives the switch, as before.
     asked(f"sudo install -m 644 {HOME}/releases/{label}/release.py {KIT}/release.py")
     old_home, new_home = manifest(old)["service"], manifest(label)["service"]
-    put(moved(live_config(), old_home, new_home), f"service.to-{label}.json")
+
+    def wanted():
+        config = moved(live_config(), old_home, new_home)
+        if hidden:
+            config["projects"] = [p for p in config["projects"] if p["machine"] != hidden]
+        return config
+    put(wanted(), f"service.to-{label}.json")
     before = page.counts()
     print(asked(f"sudo python3 -IB {KIT}/rehearse.py {label} {old} /etc/matrix-next/service.to-{label}.json /etc/matrix-next/service.json"))
     step("rehearsed forward and back, waiting for a moment without a running turn")
 
     def switch():
-        put(moved(live_config(), old_home, new_home), f"service.to-{label}.json")
+        put(wanted(), f"service.to-{label}.json")
         code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/switch.sh {old} {label}")
         print(text)
         return code
@@ -138,9 +145,10 @@ if __name__ == "__main__":
     two = does.add_parser("live")
     two.add_argument("id")
     two.add_argument("--wait", type=int, default=15, help="minutes")
+    two.add_argument("--hide-projects", metavar="MACHINE", help="take the projects of this Machine out of the settings with the same restart")
     a = parser.parse_args()
     if a.do == "build":
         build(a.rev, a.read)
     else:
         with page.locked(f"service release {a.id}"):
-            live(a.id, a.wait)
+            live(a.id, a.wait, a.hide_projects)
