@@ -57,6 +57,8 @@ in runCommand "matrix-next-install" {
   cp ${../plugins/codex/manifest.json} "$share/provider/manifest.json"
   mkdir "$share/provider-codex-deepseek"
   cp ${../plugins/codex-deepseek/manifest.json} "$share/provider-codex-deepseek/manifest.json"
+  mkdir "$share/provider-claude-deepseek"
+  cp ${../plugins/claude-deepseek/manifest.json} "$share/provider-claude-deepseek/manifest.json"
   mkdir "$share/provider-deepseek-harness"
   cp ${../plugins/deepseek-harness/manifest.json} "$share/provider-deepseek-harness/manifest.json"
   mkdir "$share/provider-grok"

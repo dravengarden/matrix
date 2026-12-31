@@ -142,6 +142,7 @@ pub(super) fn profiles(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal)
                     | "grok"
                     | "codex-deepseek"
                     | "deepseek-harness"
+                    | "claude-deepseek"
                     | "matrix-pi-openai"
             )
             .then(|| (a.provider.clone(), r.scope.clone()))

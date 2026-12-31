@@ -203,6 +203,14 @@ impl Package {
         Some([&p.portable_schema, &p.projection_schema, pin])
     }
 
+    /// A key-only package has no native-only method to strip. As in
+    /// Pending::seal, its signed full fingerprint is the portable one.
+    pub fn key_schemas(&self) -> Option<[&str; 2]> {
+        let p = &self.program;
+        (p.method == "api-key" && p.portable_fingerprint.is_none())
+            .then_some([&p.portable_schema, &p.projection_schema])
+    }
+
     /// Only for an offline, dedicated state tree. Components are addressed by
     /// hex digest in the staging directory. Never follow a URL from a release.
     pub fn preload(&self, state: &Path, source: &Path, target: &PlatformTarget) -> Result<()> {

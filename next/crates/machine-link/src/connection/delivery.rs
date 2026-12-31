@@ -623,7 +623,7 @@ impl<L: Ledger> Link<L> {
                 ..
             } => {
                 if provider == "codex" {
-                    vault = Some(account_id.clone());
+                    vault = Some((provider.clone(), account_id.clone()));
                 }
                 matches!(
                     (provider.as_str(), auth_method.as_deref()),
@@ -637,7 +637,7 @@ impl<L: Ledger> Link<L> {
                 ..
             } => {
                 if provider_id == "codex" {
-                    vault = Some(account_id.clone());
+                    vault = Some((provider_id.clone(), account_id.clone()));
                 }
                 matches!(
                     (provider_id.as_str(), auth_method.as_str()),
@@ -645,13 +645,27 @@ impl<L: Ledger> Link<L> {
                 ) && !account_id.is_default()
             }
             ApplyProviderAuth { envelope, .. } => {
-                if envelope.provider_id == "codex" {
-                    vault = Some(envelope.account_id.clone());
+                if envelope.provider_id == "codex"
+                    || (matches!(
+                        envelope.provider_id.as_str(),
+                        "grok"
+                            | "matrix-pi-openai"
+                            | "codex-deepseek"
+                            | "deepseek-harness"
+                            | "claude-deepseek"
+                    ) && envelope.action != machine_wire::ProviderAuthAction::Apply)
+                {
+                    vault = Some((envelope.provider_id.clone(), envelope.account_id.clone()));
                     wipe = envelope.action == machine_wire::ProviderAuthAction::Wipe;
                 }
                 matches!(
                     envelope.provider_id.as_str(),
-                    "codex-deepseek" | "deepseek-harness" | "grok" | "matrix-pi-openai" | "codex"
+                    "codex-deepseek"
+                        | "deepseek-harness"
+                        | "claude-deepseek"
+                        | "grok"
+                        | "matrix-pi-openai"
+                        | "codex"
                 ) && !envelope.account_id.is_default()
                     && envelope.auth_generation > 0
                     && (vault.is_some()
@@ -678,8 +692,9 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Untrusted);
             }
             if !allowed
-                || vault.is_some_and(|account| {
-                    !(i.ledger.one_sign_in(&account) || wipe && i.ledger.vaulted(&account))
+                || vault.is_some_and(|(provider, account)| {
+                    !(i.ledger.one_sign_in(&provider, &account)
+                        || wipe && i.ledger.vaulted(&provider, &account))
                 })
             {
                 return Err(Error::Protocol);

@@ -113,17 +113,21 @@ pub trait Ledger: Send {
     ) -> Option<machine_wire::TraceCarrier> {
         None
     }
+    /// Exact package, key account and Machine checked again at launch.
+    fn deepseek_gateway(&self, _launch: &machine_wire::StartSession) -> bool {
+        false
+    }
     fn observe_subagents(&self, _session: &Session) -> bool {
         false
     }
     fn windows(&self, _binding: &Session, _id: &str, _report: &str) {}
     /// The vault of the service holds the credential of this account.
-    fn one_sign_in(&self, _account: &machine_wire::ProviderAccountId) -> bool {
+    fn one_sign_in(&self, _provider: &str, _account: &machine_wire::ProviderAccountId) -> bool {
         false
     }
     /// The vault holds this account, with or without a place on this Machine. A
     /// Machine without one still gets the wipe of its copy, and nothing else.
-    fn vaulted(&self, _account: &machine_wire::ProviderAccountId) -> bool {
+    fn vaulted(&self, _provider: &str, _account: &machine_wire::ProviderAccountId) -> bool {
         false
     }
     /// The Machine replaced the worker of `view` because of the vault. With a

@@ -75,6 +75,15 @@ impl Login {
             .map_err(anyhow::Error::msg)?;
         let b = Binding::new(a);
         let r = &package.desired().release;
+        if b.provider == "claude-deepseek" {
+            ensure!(
+                a.one_sign_in.is_some()
+                    && b.method == "api-key"
+                    && package.key_schemas()
+                        == Some(["deepseek-api-key-v1", "claude-deepseek-gateway-v1"]),
+                "only a shared DeepSeek gateway key is accepted"
+            );
+        }
         ensure!(
             (matches!(
                 r.plugin_id.as_str(),
@@ -82,6 +91,7 @@ impl Login {
                     | "matrix-pi-openai"
                     | "codex-deepseek"
                     | "deepseek-harness"
+                    | "claude-deepseek"
                     | "grok"
                     | "codex"
                     | "antigravity"
@@ -300,6 +310,9 @@ impl Login {
         // decision, never a repair of this handover.
         ensure!(
             !protected::covers(&self.binding.provider)
+                || (self.binding.provider == "claude-deepseek"
+                    && self.binding.method == "api-key"
+                    && self.shared().is_some())
                 || matches!(
                     cmd,
                     Command::AdoptLogin(_) | Command::LoginStatus(_) | Command::CancelLogin(_)

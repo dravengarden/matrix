@@ -19,7 +19,7 @@ export const browsersOffered = (raw: unknown): boolean => scopes(raw).length > 0
 const LEFT = "/v1/machine-browser/left";
 
 /** Saved profiles whose account has left the configuration. */
-async function leftBrowsers(raw: unknown, call: Call): Promise<unknown[]> {
+async function leftBrowsers(raw: unknown, call: Call): Promise<readonly unknown[]> {
   if (!record(raw) || raw["machine_browser_left"] !== true) return [];
   const reply = await call(LEFT, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10_000) });
   const data: unknown = reply.ok ? await reply.json() : undefined;

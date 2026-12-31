@@ -479,7 +479,7 @@ test("a transient activity failure holds off other readers, but a refusal ends t
 });
 
 test("named provider accounts show holds and sign-in without inventing quota or refreshing", async () => {
-  const names = ["grok", "codex-deepseek", "deepseek-harness", "matrix-pi-openai"];
+  const names = ["grok", "codex-deepseek", "deepseek-harness", "claude-deepseek", "matrix-pi-openai"];
   const accounts = names.map(provider => ({ provider, scope: provider, machine: "work" }));
   const choice = { ...raw, settings_quota: true, accounts };
   const read = (path: string, method = "GET") =>
