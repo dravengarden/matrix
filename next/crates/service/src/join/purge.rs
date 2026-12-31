@@ -2924,6 +2924,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn expiry_forgets_translations_without_a_person_row() -> Result<()> {
+        let shelf = Shelf::new()?;
+        shelf.add("alone", &json!([]), &json!([]))?;
+        shelf.run(
+            "UPDATE service_sessions SET registration=CAST(json_set(CAST(registration AS TEXT),
+             '$.owner',json_object('Agent','missing')) AS BLOB) WHERE session='alone';
+             INSERT INTO reader_cache VALUES('reader','block','route','model','translation');
+             INSERT INTO reader_sources VALUES('reader','block','alone');",
+        )?;
+        shelf.waited("alone", 30)?;
+        assert!(shelf.look()?.is_empty());
+        assert!(shelf.look()?.is_empty());
+        assert_eq!(shelf.look()?, ["alone"]);
+        assert!(shelf.left()?.is_empty());
+        assert_eq!(shelf.count("reader_sources")?, 0);
+        assert_eq!(shelf.count("reader_cache")?, 0);
+        Ok(())
+    }
+
+    #[test]
     fn each_session_waits_for_its_own_time() -> Result<()> {
         let shelf = Shelf::new()?;
         for s in ["alone", "child", "parent", "root", "used", "waits"] {
