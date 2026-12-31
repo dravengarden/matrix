@@ -314,7 +314,8 @@ export async function hydrateSession(
   reuseFresh = false,
 ): Promise<void> {
   const existing = sessionHydrations.get(sessionId);
-  if (existing && !replace) return existing.promise;
+  // A tap can open the same session whose speculative read it just aborted.
+  if (existing && !replace && !existing.controller.signal.aborted) return existing.promise;
   // Only foreground opens may adopt a completed bootstrap. Recovery callers
   // and explicit retries still contact the Controller.
   if (reuseFresh && !replace && !strict && hydrationIsLive(sessionId) && !rt.ops.needsDraftSource(sessionId) &&

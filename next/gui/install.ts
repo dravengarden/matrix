@@ -378,6 +378,9 @@ function drawn(): Drawn[] {
     typeof row["provider"] === "string" ? [{ provider: row["provider"] }] : []);
 }
 const priority = new OpenFirst();
+if (!migrating) Object.assign(globalThis, {
+  matrixWeakLine: () => active?.reading()?.weak === true,
+});
 const READABLE = "matrix-readable";
 async function waitForList(signal: AbortSignal, conversation = false): Promise<void> {
   const readyLine = () => conversation ? active?.reading() : active?.connected();
