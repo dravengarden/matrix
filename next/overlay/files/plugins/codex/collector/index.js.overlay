@@ -425,7 +425,9 @@ export const TRANSLATION_OUTPUT_SCHEMA = {
 
 export function parseTranslations(raw, blocks) {
   if (typeof raw !== "string") throw new Error("missing translation");
-  const parsed = JSON.parse(raw);
+  const trimmed = raw.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(trimmed);
+  const parsed = JSON.parse(fenced ? fenced[1] : trimmed);
   if (!Array.isArray(parsed?.translations) || Object.keys(parsed).length !== 1)
     throw new Error("invalid translation");
   const ids = new Set(blocks.map((b) => b.id));
@@ -441,6 +443,17 @@ export function parseTranslations(raw, blocks) {
     out[item.id] = item.translated_md;
   }
   return out;
+}
+
+// Codex may announce its answer in a separate message. Never replace a
+// structured answer with a second one, even if they agree.
+function isTranslationAnswer(text, blocks) {
+  try {
+    parseTranslations(text, blocks);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const TRANSLATION_AUTHENTICATION_REQUIRED =
@@ -520,7 +533,8 @@ export async function translate(rpc, request, cwd) {
             !turn ||
             params.threadId !== threadId ||
             params.turnId !== turn ||
-            final !== undefined
+            typeof params.item.text !== "string" ||
+            (final !== undefined && isTranslationAnswer(final, blocks))
           )
             throw new Error("wrong translation turn");
           final = params.item.text;
