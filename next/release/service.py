@@ -55,9 +55,9 @@ def current():
     return Path(asked(f"readlink {HOME}/current")).name
 
 
-def build(rev, read):
+def build(rev, read, base=None):
     rev = run("git", "rev-parse", rev + "^{commit}")
-    base = page.released()["commit"]
+    base = run("git", "rev-parse", base + "^{commit}") if base else page.released()["commit"]
     run("git", "merge-base", "--is-ancestor", base, rev)
     changed = run("git", "diff", "--name-only", "--no-renames", base, rev).splitlines()
     if bad := outside(changed, read):
@@ -141,6 +141,7 @@ if __name__ == "__main__":
     does = parser.add_subparsers(dest="do", required=True)
     one = does.add_parser("build")
     one.add_argument("rev")
+    one.add_argument("--base", metavar="REV", help="the page that goes live before this, so that both can be built at once")
     one.add_argument("--read", nargs="*", default=[])
     two = does.add_parser("live")
     two.add_argument("id")
@@ -148,7 +149,7 @@ if __name__ == "__main__":
     two.add_argument("--hide-projects", metavar="MACHINE", help="take the projects of this Machine out of the settings with the same restart")
     a = parser.parse_args()
     if a.do == "build":
-        build(a.rev, a.read)
+        build(a.rev, a.read, a.base)
     else:
         with page.locked(f"service release {a.id}"):
             live(a.id, a.wait, a.hide_projects)
