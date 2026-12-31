@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { array, record } from "../crates/service/contract.generated.ts";
-import { catalog } from "./providerMarks.ts";
+import { catalog, hosts } from "./providerMarks.ts";
 
 const drawn = (choice: unknown, sessions: string[] = []) =>
   new Map(catalog(choice, sessions.map((provider) => ({ provider }))).filter(record).map((row) => [row["provider_id"], row]));
 
-test("every provider of an account or a session has a mark without the quota display", () => {
+test("every provider of an account or a session has a mark", () => {
   const choice = {
     accounts: [
       { machine: "m-one", provider: "codex", scope: "one" },
@@ -55,4 +55,22 @@ test("a session pinned to another release has an entry of exactly that release",
     artifact_digest: digest,
     manifest: { version: "1.2.3", display: { name: "Codex" } },
   });
+});
+
+test("the status bar can show the quota of an account, and of a session on another release", () => {
+  const digest = "sha256:" + "a".repeat(64);
+  const rows = hosts(
+    { accounts: [{ machine: "m-one", provider: "codex", scope: "one" }] },
+    [{ provider: "codex", version: "1.2.3", digest }],
+  ).filter(record);
+  // The page draws no quota for an entry without a shape or without this renderer.
+  for (const row of rows)
+    expect(row).toMatchObject({
+      id: "codex",
+      usage: { account: "openai", widget_shape: "percent", top_bar_windows: [300, 10080] },
+      ui: { renderers: { "provider.usage": "provider-usage-v1" } },
+    });
+  expect(rows.map((row) => row["default_for_id"])).toEqual([true, false]);
+  expect(rows[1]).toMatchObject({ plugin_version: "1.2.3", artifact_digest: digest });
+  expect(hosts(undefined)).toEqual([]);
 });
