@@ -138,6 +138,8 @@ const QUIET: &[(&str, &[&str])] = &[
             "work_events",
             "work_scan",
             "work_stops",
+            "session_widgets",
+            "widget_receipts",
             "message_pins",
             "presented_files",
             "child_positions",
