@@ -196,8 +196,23 @@ impl<L: Ledger> Inner<L> {
         if getrandom::fill(&mut random).is_err() {
             return Ok(());
         }
+        // The nonce is always fresh. Only the scope may survive a line cut.
+        use sha2::{Digest as _, Sha256};
+        let scope = serde_json::to_vec(&(
+            &self.calls.service,
+            &self.machine,
+            id,
+            &v.binding.account,
+            v.binding.epoch,
+            &v.binding.launch.provider,
+        ))
+        .map_err(|_| Error::Protocol)?;
         let grant = Grant {
-            grant_id: format!("g-{:032x}", u128::from_be_bytes(random)),
+            grant_id: format!(
+                "g-{:x}-{:032x}",
+                Sha256::digest(scope),
+                u128::from_be_bytes(random)
+            ),
             parent_session_id: id.clone(),
             agent_api: true,
             agent_actions: true,

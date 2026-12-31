@@ -167,6 +167,11 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
             }
             "managed.result" => {
                 if value["state"] == "delivery_pending" {
+                    // A read program can resume on a new line. It must never
+                    // transfer files. Delivery requires an explicit invocation.
+                    if operation.is_none() {
+                        return ok(value);
+                    }
                     return images::deliver(&door, value).await;
                 }
                 if matches!(value["state"].as_str(), Some("running" | "waiting_input")) {

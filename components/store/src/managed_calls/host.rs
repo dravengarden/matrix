@@ -5,8 +5,8 @@
 //! `COWBOY_CALL_CONTEXT`; the file is atomically replaced when a new grant
 //! (for example a replacement worker incarnation) supersedes the old one.
 //! Every action is forwarded to the Controller over the authenticated Machine
-//! channel, which re-derives authority before acting. A lost uplink fails the
-//! waiting action; it never queues the request for later delivery.
+//! channel, which re-derives authority before acting. Only scoped reads can cross
+//! a lost uplink. A write is never queued or repeated.
 
 use std::collections::HashMap;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
@@ -44,10 +44,12 @@ struct Installed {
     mcp: bool,
     confirmed_on: Option<u64>,
     lifetime: Arc<live_grant::Lifetime>,
-    _gateway: Gateway,
+    gateway: Gateway,
+    _retired: Option<Gateway>,
 }
 
 mod live_grant;
+mod resume;
 pub use live_grant::LiveGrant;
 
 struct Connection {
@@ -184,6 +186,18 @@ impl CallHost {
         }
     }
 
+    pub fn reply_on(
+        &self,
+        events: &mpsc::UnboundedSender<MachineEvent>,
+        id: &str,
+        response: Value,
+    ) {
+        let line = self.uplink.lock();
+        if line.as_ref().is_some_and(|c| c.events.same_channel(events)) {
+            self.reply(id, response);
+        }
+    }
+
     /// Complete one forwarded action. Unknown or late replies are ignored.
     pub fn reply(&self, request_id: &str, response: Value) {
         if let Some(waiter) = self.pending.lock().remove(request_id) {
@@ -239,7 +253,19 @@ impl CallHost {
         }
         // Revoke first: a tool must never read a context that names a socket
         // whose grant the Controller has already replaced.
-        if installed.remove(&grant.parent_session_id).is_some() {
+        let mut retired = None;
+        if let Some(old) = installed.remove(&grant.parent_session_id) {
+            if confirmed_on.is_some()
+                && old.confirmed_on.is_some()
+                && confirmed_on != old.confirmed_on
+                && old.agent_api == grant.agent_api
+                && old.agent_actions == grant.agent_actions
+                && old.mcp == grant.mcp
+                && resume::same_scope(&old.grant_id, &grant.grant_id)
+            {
+                old.gateway.retire()?;
+                retired = Some(old.gateway);
+            }
             let _ = std::fs::remove_file(
                 self.sessions
                     .join(format!("{}.json", grant.parent_session_id)),
@@ -287,7 +313,8 @@ impl CallHost {
                 mcp: grant.mcp,
                 confirmed_on,
                 lifetime: Arc::new(live_grant::Lifetime::default()),
-                _gateway: gateway,
+                gateway,
+                _retired: retired,
             },
         );
         Ok(())
@@ -343,6 +370,9 @@ impl CallHost {
             self.instance,
             self.next.fetch_add(1, Ordering::Relaxed)
         );
+        if resume::eligible(&grant, &action) {
+            return self.read_across_cut(grant, action, request_id, wait).await;
+        }
         let (sender, receiver) = oneshot::channel();
         {
             let installed = self.installed.lock();
