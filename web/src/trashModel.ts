@@ -22,6 +22,9 @@ import { isManagedChild } from "./managedCalls";
 import { waitingOnBackground } from "./backgroundActivity";
 
 export const DAY_MS = 86_400_000;
+export const TRASH_BACKUP_NOTICE =
+  "Backups may keep a copy for up to 30 days. A deleted conversation can be read only by manually opening a backup. It cannot be restored to Matrix.";
+
 /** The Controller's default (`preferences.trash.retention_days`). */
 export const DEFAULT_TRASH_RETENTION_DAYS = 30;
 /** Choices offered by the retention picker; any 1–365 value is accepted. */

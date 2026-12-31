@@ -12,6 +12,7 @@ import { dayLabel, rowTitle, TrashItemDetails } from "./TrashItemDetails";
 import { sessionTrashSubject, subSessionLabel, trashedDescendantCount } from "./sessions/sessionChildGroups";
 import {
   DEFAULT_TRASH_RETENTION_DAYS,
+  TRASH_BACKUP_NOTICE,
   TRASH_RETENTION_CHOICES,
   type TrashRow,
   type TrashTree,
@@ -78,7 +79,7 @@ function TrashItemSheetBody({
   if (confirming) {
     return (
       <Typography variant="body2" color="text.secondary" sx={{ pb: 1 }}>
-        {trashDeleteConfirmationCopy(row, descendants)}
+        {trashDeleteConfirmationCopy(row, descendants)} {TRASH_BACKUP_NOTICE}
       </Typography>
     );
   }
@@ -378,7 +379,7 @@ export function TrashMenuSheet({
       >
         {confirming ? (
           <Typography variant="body2" color="text.secondary">
-            {`${String(count)} sessions, ${String(tree.drafts.length)} drafts, ${String(tree.pinnedDocs?.length ?? 0)} pinned documents and ${String(tree.folders.length)} folders are deleted now. This cannot be undone.`}
+            {`${String(count)} sessions, ${String(tree.drafts.length)} drafts, ${String(tree.pinnedDocs?.length ?? 0)} pinned documents and ${String(tree.folders.length)} folders are deleted now. This cannot be undone.`} {TRASH_BACKUP_NOTICE}
             {kept > 0 && ` ${String(kept)} kept sessions and the folders that hold them stay.`}
           </Typography>
         ) : (
