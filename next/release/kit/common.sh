@@ -32,7 +32,7 @@ steady() { # healthy, then 12 s later still the same process, answering at once:
   [ "$(same_run)" = "$was" ] && grep -q ActiveState=active <<<"$was" && answers && [ "$(same_run)" = "$was" ]; }
 machine_back() { # information only: a Machine that is away does not make a version red
   local i; for i in $(seq "${MACHINE_WAIT:-90}"); do
-    answer | python3 -I -c 'import json,sys; sys.exit(any(v is not None for v in json.load(sys.stdin)["machine_away_since_ms"].values()))' 2>/dev/null && { echo "the Machine is connected"; return; }
+    answer | python3 -IB "$HERE/availability.py" 2>/dev/null && { echo "required Machines connected"; return; }
     sleep 1; done; echo "NOTE: the Machine is not back after ${MACHINE_WAIT:-90} s, look at it"; }
 last_copy() { answer | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["last_backup_ms"] or 0)' 2>/dev/null || echo 0; }
 fresh_copy() { # the service copies its ledger; then the copy is there, whatever comes
@@ -44,7 +44,7 @@ quiet() { # $1 = --busy: running turns, questions and waiting prompts are accept
   local rc i
   for i in 1 2 3; do
     fresh_copy || no "no fresh copy of the ledger"
-    python3 -I "$HERE/quiet.py"; rc=$?
+    python3 -IB "$HERE/quiet.py" "$E/service.json" "$(answer || echo INVALID)"; rc=$?
     [ $rc = 0 ] && return 0
     [ $rc = 3 ] && [ "${1:-}" = --busy ] && return 0
     [ $rc = 4 ] || break

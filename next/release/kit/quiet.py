@@ -14,9 +14,11 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from snapshot import latest
+from availability import sleeping
 try:
     with latest() as (stamp,path):
         db = sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True)
+        away = sleeping(db, sys.argv[1], json.loads(sys.argv[2])) if len(sys.argv) == 3 else set()
         writing = 0
         busy = False
         print(f"copy of {time.time() - stamp / 1000:.0f} s ago")
@@ -60,7 +62,10 @@ try:
             waits = [p for p in c["queue"]]
             if waits and not c["stopped"]:
                 says.append(f"{len(waits)} prompt(s) wait")
-            busy |= bool(says)
+            if name in away and says and not unsettled.get(name):
+                says.append("portable offline, retain its version")
+            else:
+                busy |= bool(says)
             if waits and c["stopped"]:
                 says.append(f"{len(waits)} prompt(s) kept until a person presses Resume (no reason to wait)")
             if c["phase"] == "uncertain":

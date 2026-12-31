@@ -22,6 +22,9 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from kit.availability import ready
+
 INSTALL = HERE.parent / "install"
 KEEP = Path.home() / ".local/state/matrix-next-pages"
 PAGES = "/opt/matrix-next/pages"
@@ -217,7 +220,7 @@ def healthy(page, before):
     curl = lambda path: subprocess.run(["curl", "-sS", "-m", "20", "--compressed", SITE + path], capture_output=True).stdout
     bad = [f"{path} is another file" for path, file in (("/", "index.html"), ("/sw.js", "sw.js")) if curl(path) != (page / file).read_bytes()]
     health = json.loads(curl("/healthz") or "{}")
-    if health.get("blocked") is not False or any(health.get("machine_away_since_ms", {"?": 1}).values()):
+    if not ready(health):
         bad.append(f"health {health}")
     after = counts()
     bad += [f"{k}: {v} before, {after.get(k)} now" for k, v in before.items() if after.get(k, 0) < v]
