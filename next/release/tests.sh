@@ -17,7 +17,14 @@ git -C "$work" clean -fdq
 git -C "$work" checkout -q --detach "$rev"
 tool=$(mktemp -d -p "${TMPDIR:?}")
 trap 'rm -rf "$tool"' EXIT
-git archive origin/main next/overlay | tar -x -C "$tool"
+# The selection of the newest main that the commit contains. A later one can call tools the commit does not have.
+chosen=
+while read -r land _ composed _; do
+  if [[ $composed ]] && git merge-base --is-ancestor "$composed" "$rev"; then chosen=$land; break; fi
+done < <(git rev-list --first-parent --parents -n 1000 origin/main)
+[[ $chosen ]] || { echo "no landed main is contained in $rev"; exit 1; }
+echo "tests chosen by main $chosen"
+git archive "$chosen" next/overlay | tar -x -C "$tool"
 # The shell of the tested commit. The Pack needs a Rust with the Wasm target, which that shell does not hold.
 export WASM_TOOLCHAIN=/nix/store/2yhb985pk1li9ixgd26kcybcj95m33is-rust-minimal-1.99.1
 # Each shell nests a folder in TMPDIR, and sockets need short paths.
