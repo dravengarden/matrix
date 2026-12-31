@@ -348,3 +348,31 @@ async fn what_waits_has_a_limit_in_bytes_and_so_has_each_text() {
     }
     assert!(lost > 500.0, "{lost} of 2000 lost");
 }
+
+#[tokio::test]
+async fn runtime_rows_join_by_trace_and_exclude_free_text() {
+    use runtime::{Measurement, ResultCode, Stage};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("collector");
+    let listener = UnixListener::bind(&path).unwrap();
+    let t = Timings::start(path, clock);
+    t.runtime(Measurement {
+        session: "n-example",
+        operation: "private text /home/example",
+        trace: TRACE,
+        span: SPAN,
+        stage: Stage::FirstOutput,
+        code: ResultCode::Ok,
+        at_ms: now_ms(),
+        duration: Duration::from_millis(23),
+    });
+    let rows = tokio::time::timeout(Duration::from_secs(3), collected(&listener))
+        .await
+        .unwrap();
+    let r = &rows[0];
+    assert_eq!(r["eventName"], "cowboy.worker.first_output");
+    assert_eq!(r["traceId"], TRACE);
+    assert_eq!(number(r, "duration_ms"), 23.0);
+    assert_eq!(field(r, "matrix.session.id"), "n-example");
+    assert!(!r.to_string().contains("private"));
+}

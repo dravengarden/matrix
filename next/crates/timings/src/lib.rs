@@ -114,7 +114,7 @@ impl Row {
     }
 }
 
-pub(crate) fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |t| t.as_millis() as u64)
@@ -237,7 +237,12 @@ impl Timings {
                     work: work.clone(),
                     outcome: "aborted",
                 };
-                let response = runtime::TRACE.scope(open.trace.clone(),work::measured(work, timings.clock, next.run(request))).await;
+                let response = runtime::TRACE
+                    .scope(
+                        open.trace.clone(),
+                        work::measured(work, timings.clock, next.run(request)),
+                    )
+                    .await;
                 open.first = Some(open.since.elapsed());
                 open.status = Some(response.status());
                 // A stream behind an announced length ends without being asked again.

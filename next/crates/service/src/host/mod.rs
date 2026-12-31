@@ -185,8 +185,20 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     // Restore the selected Pack before recovery can pin it for a turn.
     let selection = updates::prepare(cfg, catalog.clone()).await?;
     let pins = extension::Catalog::prepare(cfg, &db);
-    let (service, peers, account) =
-        storage::connect(push.clone(), cfg, db.clone(), catalog, stop.clone(), &pins)?;
+    let timings = cfg
+        .timings
+        .clone()
+        .map(|socket| timings::Timings::start(socket, ledger::spent));
+    let traces = timings.clone().map(crate::join::traces::Traces::new);
+    let (service, peers, account) = storage::connect(
+        push.clone(),
+        cfg,
+        db.clone(),
+        catalog,
+        stop.clone(),
+        &pins,
+        traces,
+    )?;
     let full = room.clone();
     let service = service.with_storage(move || full.low());
     let device = push.clone();
@@ -260,10 +272,6 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         Router::new()
     };
     let mark = service.restore_mark()?;
-    let timings = cfg
-        .timings
-        .clone()
-        .map(|socket| timings::Timings::start(socket, ledger::spent));
     let api = http::commands(service.clone())
         .merge(browsers)
         .merge(extensions)
