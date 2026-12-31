@@ -123,16 +123,43 @@ test("detached wheel input only requests the armed oldest-edge fallback", () => 
   }
 });
 
-test("a trailing wheel tick at the live edge keeps following after the smooth return", () => {
-  const f = scrollFixture();
-  try {
-    f.refs.stick.current = true;
-    f.state.magneticSettling = true;
-    f.el.scrollTop = 0;
-    f.input.onWheel({ deltaY: 1, deltaX: 0, target: null } as WheelEvent);
-    assertEquals(f.refs.stick.current, true);
-  } finally {
-    f.core.resetStuckInteraction();
+for (const gesture of ["wheel", "touch", "pointer"] as const) {
+  test(`a trailing ${gesture} at the live edge keeps following after the smooth return`, () => {
+    const f = scrollFixture();
+    try {
+      f.refs.stick.current = true;
+      f.state.magneticSettling = true;
+      f.el.scrollTop = 0;
+      if (gesture === "wheel") f.input.onWheel({ deltaY: 1, deltaX: 0, target: null } as WheelEvent);
+      if (gesture === "touch") f.input.onTouchStart();
+      if (gesture === "pointer") f.input.onPointerDown({ pointerType: "mouse", button: 0, clientX: 20 } as PointerEvent);
+      assertEquals(f.refs.stick.current, true);
+    } finally {
+      f.core.resetStuckInteraction();
+    }
+  });
+}
+
+test("blur during the settle delay saves the same follow decision as a completed gesture", () => {
+  for (const [offset, focused, expected] of [[-2, false, true], [-200, false, false], [-2, true, false]] as const) {
+    const f = scrollFixture();
+    const target = new EventTarget();
+    const unbind = bindScrollInteractionReset(target, f.input.resetStuckInteraction);
+    const id = f.refs.sessionIdRef.current;
+    try {
+      if (focused) f.focusMessage();
+      f.el.scrollTop = offset;
+      f.core.markNativeScrollActive("wheel");
+      f.onScroll();
+      target.dispatchEvent(new Event("blur"));
+      assertEquals(f.refs.stick.current, expected);
+      assertEquals(getTranscriptViewport(id, "history")?.following, expected);
+      assertEquals(f.el.scrollTop, expected ? 0 : offset);
+    } finally {
+      unbind();
+      f.core.resetStuckInteraction();
+      clearTranscriptViewport(id);
+    }
   }
 });
 
