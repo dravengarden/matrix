@@ -22,6 +22,11 @@ cat "$delta/retire.rs" >>components/store/src/session_workspace/reclaim.rs
 cat "$delta/terminal.rs" >>components/machine/src/machine_broker/deleted_session_cleanup.rs
 # This probe has no checkout writer, worker or Git transport. No project is attached.
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$scratch/target}"
+# No inherited git login. A private dependency must stop the check.
+unset SSH_AUTH_SOCK SSH_AGENT_PID GIT_ASKPASS SSH_ASKPASS GIT_CONFIG_COUNT
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+export GIT_ALLOW_PROTOCOL=https CARGO_NET_GIT_FETCH_WITH_CLI=true
+export CARGO_HOME="$(dirname "$CARGO_TARGET_DIR")/machine-cargo"
 CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --no-default-features --features machine-host \
     --jobs 2 -p matrix-machine --bin matrix-machine
 bin=$scratch/next-machine-copy
