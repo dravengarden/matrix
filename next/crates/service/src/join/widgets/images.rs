@@ -254,6 +254,15 @@ fn walk(value: &Value, pointer: &str, path: &str, out: &mut Vec<SourceAt>) {
     }
 }
 
+fn valid_artifact_name(name: &str) -> bool {
+    let Some((hash, extension)) = name.split_once('.') else {
+        return false;
+    };
+    hash.len() == 64
+        && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && matches!(extension, "png" | "jpg" | "webp" | "gif" | "avif")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,13 +368,4 @@ mod tests {
             Some(&sources[1].source)
         );
     }
-}
-
-fn valid_artifact_name(name: &str) -> bool {
-    let Some((hash, extension)) = name.split_once('.') else {
-        return false;
-    };
-    hash.len() == 64
-        && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && matches!(extension, "png" | "jpg" | "webp" | "gif" | "avif")
 }
