@@ -1705,6 +1705,28 @@ async fn docs_present_uses_only_the_granted_checkout_and_one_durable_card() -> R
     assert_eq!(done["state"], "ok", "{done}");
     let pin = &done["value"]["doc_id"];
     assert!(pin.as_str().unwrap().starts_with("n-pin-"));
+    let list = observation(&mut ws, &g, "docs.list", json!({})).await?;
+    assert_eq!(list["value"]["docs"][0]["id"], *pin, "{list}");
+    let doc = observation(
+        &mut ws,
+        &g,
+        "docs.read",
+        json!({"doc_id":pin,"offset":2,"chars":2}),
+    )
+    .await?;
+    assert_eq!(doc["value"]["text"], "Pl", "{doc}");
+    assert_eq!(doc["value"]["range"]["next"], 4);
+    for (args, code) in [
+        (
+            json!({"doc_id":pin,"session":"n-other"}),
+            "invalid_argument",
+        ),
+        (json!({"doc_id":"missing"}), "not_found"),
+    ] {
+        let a = observation(&mut ws, &g, "docs.read", args).await?;
+        assert_eq!(a["error"]["code"], code, "{a}");
+    }
+
     assert_eq!(ask(&mut ws, &g, action.clone()).await?, done);
     let mut conflict = action.clone();
     conflict["arguments"]["title"] = json!("Changed");
