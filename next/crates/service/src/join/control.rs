@@ -422,9 +422,10 @@ impl Joined {
         let by = Principal::Agent(order.caller.clone());
         let text = &*message.text;
         if let Way::Turn(target, checkpoint) = way {
-            let probe = Request::Info(serde_json::from_value(
-                json!({"tag":"info","session":session}),
-            )?);
+            let probe = Request::Info(Info {
+                tag: InfoTag::Info,
+                session: session.into(),
+            });
             let service = self.select_account(&probe)?;
             let reg = service.registration(session)?;
             let running = service.steer_target(session, &reg)?.context(NO_TURN)?;
@@ -432,12 +433,16 @@ impl Joined {
                 running.target.is_some() && (!checkpoint || running.checkpoint == Some(true)),
                 NO_TURN
             );
-            let mut raw = json!({"tag":"steer","operation":prompt,"session":session,
-                "prompt":running.prompt,"text":text,"target":target.or(running.target)});
-            if checkpoint {
-                raw["checkpoint"] = json!(true);
-            }
-            let q: Steer = serde_json::from_value(raw)?;
+            let q = Steer {
+                tag: SteerTag::Steer,
+                consume_source: None,
+                operation: prompt.into(),
+                session: session.into(),
+                prompt: running.prompt,
+                text: text.into(),
+                checkpoint: checkpoint.then_some(true),
+                target: target.or(running.target),
+            };
             let request = Request::Steer(q.clone());
             ensure!(request.validate().is_ok(), INVALID);
             let _guard = service
