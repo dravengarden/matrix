@@ -86,6 +86,33 @@ fn lock<T>(of: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     of.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Longer than any ID, route or word that belongs in a record.
+const TEXT: usize = 160;
+
+impl Row {
+    /// Nothing in a row is longer than it has to be, whoever filled it.
+    fn bounded(mut self) -> Self {
+        self.trace = self.trace.filter(|id| hex(id, 32));
+        self.span = self.span.filter(|id| hex(id, 16));
+        self.attributes.retain(|name, _| name.len() <= TEXT);
+        for value in self.attributes.values_mut() {
+            if value.as_str().is_some_and(|text| text.len() > TEXT)
+                || value.is_object()
+                || value.is_array()
+            {
+                *value = json!("too_long");
+            }
+        }
+        self
+    }
+    /// About its size in memory.
+    fn size(&self) -> usize {
+        let texts = self.attributes.iter();
+        let texts = texts.map(|(name, value)| 96 + name.len() + value.as_str().map_or(0, str::len));
+        256 + texts.sum::<usize>()
+    }
+}
+
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -111,6 +138,44 @@ fn parent(headers: &HeaderMap) -> (Option<String>, Option<String>) {
                 .then(|| (trace.to_owned(), span.to_owned()))
         });
     found.map_or((None, None), |(trace, span)| (Some(trace), Some(span)))
+}
+
+/// How the route of a request is named in a record. Accounts are mounted under
+/// their own names, and the files of the page are routes too. Any other route
+/// is a template already. A test of the service goes through all of them.
+pub fn recorded(route: &str) -> String {
+    let known = matches!(
+        route,
+        "/" | "/version" | "/healthz" | "/sw.js" | "/device-proof.js"
+    );
+    if route.starts_with("/v1/account/") {
+        "/v1/account/{scope}".into()
+    } else if let Some(rest) = route.strip_prefix("/accounts/") {
+        let below = rest.rfind("/v1/").map_or("", |at| &rest[at..]);
+        format!("/accounts/{{scope}}{below}")
+    } else if known
+        || ["/v1/", "/auth/", "/api/"]
+            .iter()
+            .any(|p| route.starts_with(p))
+    {
+        route.into()
+    } else {
+        "file".into()
+    }
+}
+
+/// A method is free text of anybody who reaches the port.
+fn method(of: &Method) -> &'static str {
+    match *of {
+        Method::GET => "GET",
+        Method::HEAD => "HEAD",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::PATCH => "PATCH",
+        Method::DELETE => "DELETE",
+        Method::OPTIONS => "OPTIONS",
+        _ => "other",
+    }
 }
 
 impl Timings {
@@ -145,11 +210,9 @@ impl Timings {
     pub fn watch(&self, app: Router) -> Router {
         let timings = self.clone();
         app.layer(middleware::from_fn(move |request: Request, next: Next| {
-            let route = request
-                .extensions()
-                .get::<MatchedPath>()
-                .map(|path| path.as_str().to_owned());
-            let quiet = matches!(route.as_deref(), Some(PATH | "/healthz"));
+            let route = request.extensions().get::<MatchedPath>();
+            let quiet = route.is_some_and(|r| matches!(r.as_str(), PATH | "/healthz"));
+            let route = recorded(route.map_or("", MatchedPath::as_str));
             let timings = timings.clone();
             async move {
                 if quiet {
@@ -160,8 +223,8 @@ impl Timings {
                 let head = request.method() == Method::HEAD;
                 let mut open = Open {
                     out: timings.out.clone(),
-                    route: route.unwrap_or_else(|| "file".into()),
-                    method: request.method().clone(),
+                    route,
+                    method: method(request.method()),
                     trace,
                     span,
                     at_ms: now_ms(),
@@ -204,7 +267,7 @@ impl Timings {
 struct Open {
     out: ship::Sender,
     route: String,
-    method: Method,
+    method: &'static str,
     trace: Option<String>,
     span: Option<String>,
     at_ms: u64,
@@ -228,7 +291,7 @@ impl Drop for Open {
             |n: &std::sync::atomic::AtomicU64| ms(Duration::from_nanos(n.load(Ordering::Relaxed)));
         let mut attributes = Map::new();
         attributes.insert("http.route".into(), json!(self.route));
-        attributes.insert("http.request.method".into(), json!(self.method.as_str()));
+        attributes.insert("http.request.method".into(), json!(self.method));
         attributes.insert("outcome".into(), json!(self.outcome));
         attributes.insert("duration_ms".into(), ms(self.since.elapsed()));
         attributes.insert("bytes".into(), json!(self.bytes));

@@ -24,11 +24,13 @@ async fn collected(listener: &UnixListener) -> Vec<Value> {
     let (mut line, _) = listener.accept().await.unwrap();
     let mut text = Vec::new();
     loop {
-        let mut part = [0; 4096];
+        let mut part = vec![0; 1 << 16];
         let n = line.read(&mut part).await.unwrap();
         text.extend_from_slice(&part[..n]);
-        let whole = String::from_utf8_lossy(&text);
-        if let Some((_, body)) = whole.split_once("\r\n\r\n")
+        // The body is one JSON object, so only its end can close it.
+        if text.ends_with(b"}")
+            && let whole = String::from_utf8_lossy(&text)
+            && let Some((_, body)) = whole.split_once("\r\n\r\n")
             && let Ok(body) = serde_json::from_str::<Value>(body)
         {
             line.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
@@ -150,20 +152,20 @@ async fn a_client_that_leaves_is_reported_as_aborted() {
     let socket = dir.path().join("in.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let app = Router::new()
-        .route("/never", get(std::future::pending::<()>))
-        .route("/unread", get(|| async { "text" }))
-        .route("/empty", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/v1/never", get(std::future::pending::<()>))
+        .route("/v1/unread", get(|| async { "text" }))
+        .route("/v1/empty", get(|| async { StatusCode::NO_CONTENT }))
         .route(
-            "/broken",
+            "/v1/broken",
             get(|| async { StatusCode::BAD_GATEWAY.into_response() }),
         );
     let app = Timings::start(socket, clock).watch(app);
     let waiting = tokio::time::timeout(
         Duration::from_millis(10),
-        app.clone().oneshot(ask("/never")),
+        app.clone().oneshot(ask("/v1/never")),
     );
     assert!(waiting.await.is_err());
-    for path in ["/unread", "/empty", "/broken"] {
+    for path in ["/v1/unread", "/v1/empty", "/v1/broken"] {
         drop(app.clone().oneshot(ask(path)).await.unwrap());
     }
     let logs = collected(&listener).await;
@@ -181,10 +183,10 @@ async fn a_client_that_leaves_is_reported_as_aborted() {
     assert_eq!(
         seen,
         [
-            "/never aborted 9",
-            "/unread aborted 9",
-            "/empty ok 9",
-            "/broken ok 17"
+            "/v1/never aborted 9",
+            "/v1/unread aborted 9",
+            "/v1/empty ok 9",
+            "/v1/broken ok 17"
         ]
     );
 }
@@ -264,4 +266,85 @@ async fn a_page_reports_ids_and_numbers_but_no_text() {
     assert_eq!(log["eventName"], "network.http_completed");
     assert_eq!(field(log, "http.route"), "/v1/transcript");
     assert_eq!(field(log, "vela.key"), format!("{SPAN}.1"));
+}
+
+#[tokio::test]
+async fn an_account_and_a_free_method_are_not_in_the_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("in.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let inner = Router::new().route("/v1/commands", get(|| async { "text" }));
+    let app = Router::new()
+        .nest("/accounts/draven-work", inner)
+        .route("/v1/account/draven-work", get(|| async { "text" }));
+    let app = Timings::start(socket, clock).watch(app);
+    let words = "PRIVATE-WORDS".repeat(1000);
+    for (method, path) in [
+        ("GET", "/accounts/draven-work/v1/commands"),
+        ("GET", "/v1/account/draven-work"),
+        (&*words, "/v1/account/draven-work"),
+        ("GET", "/draven-work"),
+    ] {
+        let ask = Request::builder().method(method).uri(path);
+        app.clone()
+            .oneshot(ask.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+    }
+    let logs = collected(&listener).await;
+    let seen: Vec<_> = logs
+        .iter()
+        .map(|l| (field(l, "http.request.method"), field(l, "http.route")))
+        .map(|(a, b)| format!("{} {}", a.as_str().unwrap(), b.as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            "GET /accounts/{scope}/v1/commands",
+            "GET /v1/account/{scope}",
+            "other /v1/account/{scope}",
+            "GET file",
+        ]
+    );
+}
+
+/// Without a collector the rows wait in memory, whoever sent them.
+#[tokio::test]
+async fn what_waits_has_a_limit_in_bytes_and_so_has_each_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("in.sock");
+    let out = ship::start(socket.clone());
+    let row = |text: &str| Row {
+        service: "matrix-next",
+        event: "http.server.request",
+        at_ms: 1,
+        trace: Some(text.into()),
+        span: Some(text.into()),
+        bad: false,
+        attributes: (0..20)
+            .map(|n| (format!("{n}{text}"), json!(text)))
+            .collect(),
+    };
+    // Longer than any ID.
+    out.put(row(&"y".repeat(100_000)));
+    // Fewer than the queue has places.
+    for _ in 0..2000 {
+        out.put(row(&"x".repeat(150)));
+    }
+    tokio::task::yield_now().await;
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut size = 0;
+    let mut lost = 0.0;
+    while lost == 0.0 && size < 2000 {
+        let logs = collected(&listener).await;
+        for log in &logs {
+            if log["eventName"] == "timings.lost" {
+                lost = number(log, "records");
+                continue;
+            }
+            size += 1;
+            assert!(log.to_string().len() < 12_000, "{}", log.to_string().len());
+        }
+    }
+    assert!(lost > 500.0, "{lost} of 2000 lost");
 }

@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
     time::Duration,
 };
@@ -16,8 +16,9 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-/// About 1 KB each. More than that is lost while the collector is away.
+/// More than that is lost while the collector is away.
 const QUEUE: usize = 2048;
+const BYTES: usize = 4 * 1024 * 1024;
 const BATCH: usize = 256;
 const GATHER: Duration = Duration::from_secs(1);
 const ANSWER: Duration = Duration::from_secs(3);
@@ -27,11 +28,17 @@ const AWAY: Duration = Duration::from_secs(10);
 pub(crate) struct Sender {
     rows: mpsc::Sender<Row>,
     lost: Arc<AtomicU64>,
+    /// Of the queue and of the batch on its way.
+    held: Arc<AtomicUsize>,
 }
 
 impl Sender {
     pub(crate) fn put(&self, row: Row) {
-        if self.rows.try_send(row).is_err() {
+        let row = row.bounded();
+        let size = row.size();
+        let fits = self.held.fetch_add(size, Relaxed) + size <= BYTES;
+        if !fits || self.rows.try_send(row).is_err() {
+            self.held.fetch_sub(size, Relaxed);
             self.lost.fetch_add(1, Relaxed);
         }
     }
@@ -40,12 +47,22 @@ impl Sender {
 pub(crate) fn start(socket: PathBuf) -> Sender {
     let (rows, queue) = mpsc::channel(QUEUE);
     let lost = Arc::new(AtomicU64::new(0));
-    tokio::spawn(run(socket, queue, lost.clone()));
-    Sender { rows, lost }
+    let held = Arc::new(AtomicUsize::new(0));
+    tokio::spawn(run(socket, queue, lost.clone(), held.clone()));
+    Sender { rows, lost, held }
 }
 
-async fn run(socket: PathBuf, mut queue: mpsc::Receiver<Row>, lost: Arc<AtomicU64>) {
-    let mut batch = Vec::new();
+async fn run(
+    socket: PathBuf,
+    mut queue: mpsc::Receiver<Row>,
+    lost: Arc<AtomicU64>,
+    held: Arc<AtomicUsize>,
+) {
+    let mut batch: Vec<Row> = Vec::new();
+    let done = |batch: &mut Vec<Row>| {
+        held.fetch_sub(batch.iter().map(Row::size).sum(), Relaxed);
+        batch.clear();
+    };
     loop {
         if batch.is_empty() && queue.recv_many(&mut batch, BATCH).await == 0 {
             return;
@@ -60,7 +77,7 @@ async fn run(socket: PathBuf, mut queue: mpsc::Receiver<Row>, lost: Arc<AtomicU6
         let missing = lost.load(Relaxed);
         match timeout(ANSWER, send(&socket, body(&batch, missing))).await {
             Ok(Ok(())) => {
-                batch.clear();
+                done(&mut batch);
                 lost.fetch_sub(missing, Relaxed);
             }
             // It has seen nothing of this batch.
@@ -68,7 +85,7 @@ async fn run(socket: PathBuf, mut queue: mpsc::Receiver<Row>, lost: Arc<AtomicU6
             // It may have stored them. A second time would count them twice.
             Ok(Err(Failed::Unsure)) | Err(_) => {
                 lost.fetch_add(batch.len() as u64, Relaxed);
-                batch.clear();
+                done(&mut batch);
                 sleep(AWAY).await;
             }
         }

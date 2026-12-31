@@ -332,6 +332,21 @@ fn reports(timings: &timings::Timings) -> Router {
     Router::new().route(timings::PATH, axum::routing::post(take))
 }
 
+/// Every route of the application as `timings` names it, next to the original.
+#[cfg(feature = "test-fixture")]
+pub async fn recorded_routes(cfg: &Config) -> Result<Vec<(String, String)>> {
+    let db = Journal::open(&cfg.ledger, &cfg.witness)?;
+    let (_shutdown, stop) = watch::channel(false);
+    let app = application(cfg, db, stop).await?;
+    // The router tells its paths only here.
+    let text = format!("{app:?}");
+    let quoted = text.split('"').skip(1).step_by(2);
+    Ok(quoted
+        .filter(|path| path.starts_with('/'))
+        .map(|path| (path.to_owned(), timings::recorded(path)))
+        .collect())
+}
+
 fn requests(
     router: Router,
     uploads: bool,
