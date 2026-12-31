@@ -506,6 +506,26 @@ async fn add(s: &Joined, seq: u64, update: Value) -> Result<()> {
     s.follow("n-0", "z", seq + 1).await?;
     Ok(())
 }
+// Receive the historical prefix in one transaction. Use the dispatcher's
+// text batching for catch-up. Live frames still arrive through add().
+async fn history(s: &Joined, first: u64, last: u64, update: impl Fn(u64) -> Value) -> Result<()> {
+    s.db.write_with(|tx| {
+        let stream = transcript::Stream::new("n-0", "z")?;
+        for seq in first..=last {
+            stream.receive(tx, said(seq, update(seq)))?;
+        }
+        Ok(())
+    })?;
+    s.follow_limit(
+        "n-0",
+        "z",
+        last + 1,
+        usize::try_from(last - first + 1)?,
+        last,
+    )
+    .await
+}
+
 /// As the command does it, in a stream of its own.
 async fn clear(s: &Joined) -> Result<()> {
     let marker = json!({"sessionUpdate":"context_cleared","at":1});
@@ -560,14 +580,21 @@ async fn a_whole_conversation_is_searched() -> Result<()> {
         json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"pelican"}),
     )
     .await?;
-    for n in 0..600 {
-        say(
-            &s,
-            chunk("agent_message_chunk", &format!("m{n}"), "nothing here"),
+    let first = seq + 1;
+    history(&s, first, seq + 600, |n| {
+        chunk(
+            "agent_message_chunk",
+            &format!("m{}", n - first),
+            "nothing here",
         )
-        .await?;
-    }
-    say(&s, chunk("user_message_chunk", "v", "PELICAN again")).await?;
+    })
+    .await?;
+    add(
+        &s,
+        seq + 601,
+        chunk("user_message_chunk", "v", "PELICAN again"),
+    )
+    .await?;
     let all = ask(&s, json!({"session":"n-0","text":"  pelican "})).await?;
     let places: Vec<_> = all.found.iter().map(|f| (f.position, f.person)).collect();
     // Named by its first frame, as the page names it.
@@ -649,15 +676,11 @@ async fn a_whole_conversation_is_searched() -> Result<()> {
 #[tokio::test]
 async fn a_clear_during_a_search_takes_back_what_was_found() -> Result<()> {
     let (_root, s) = fixture(1)?;
-    for seq in 1..=300 {
+    history(&s, 1, 300, |seq| {
         let text = if seq == 299 { "a needle" } else { "nothing" };
-        add(
-            &s,
-            seq,
-            chunk("agent_message_chunk", &format!("m{seq}"), text),
-        )
-        .await?;
-    }
+        chunk("agent_message_chunk", &format!("m{seq}"), text)
+    })
+    .await?;
     let q = serde_json::from_value(json!({"session":"n-0","text":"needle"}))?;
     let mut found = search::Search::new(&q);
     s.db.read_with(|tx| found.read(tx, "n-0"))?;
@@ -736,9 +759,7 @@ async fn an_open_conversation_is_sent_as_it_grows() -> Result<()> {
             .status(),
         409
     );
-    for seq in 1..=200 {
-        add(&s, seq, chunk("agent_message_chunk", "a", "word ")).await?;
-    }
+    history(&s, 1, 200, |_| chunk("agent_message_chunk", "a", "word ")).await?;
     let r = post(&s, "/v1/transcript/follow", body, true).await;
     assert_eq!(r.status(), 200);
     let mut lines = r.into_body().into_data_stream();
