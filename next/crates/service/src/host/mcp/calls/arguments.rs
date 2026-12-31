@@ -368,7 +368,36 @@ mod tests {
             ("calls.continue", "CallContinue"),
             ("calls.cancel", "CallCancel"),
         ];
-        let told = named(HELP);
+        let (managed, gateway) = HELP.split_once("Older gateway form with text:").unwrap();
+        let methods = named(managed);
+        for name in [
+            "calls.start",
+            "review.start",
+            "calls.list",
+            "calls.inspect",
+            "calls.wait",
+            "calls.observe",
+            "calls.result",
+            "calls.capabilities",
+        ] {
+            assert!(methods.contains_key(name), "{name}");
+        }
+        assert_eq!(
+            methods["calls.start"],
+            super::super::input::CALL_INPUT_KEYS
+                .iter()
+                .filter(|k| **k != "design"
+                    && **k != "capability"
+                    && **k != "ask"
+                    && **k != "sessions"
+                    && **k != "files"
+                    && **k != "root"
+                    && **k != "task"
+                    && **k != "base")
+                .map(|k| format!("{k}?"))
+                .collect()
+        );
+        let told = named(gateway);
         assert_eq!(
             told.keys().copied().collect::<BTreeSet<_>>(),
             actions.iter().map(|a| a.0).collect()

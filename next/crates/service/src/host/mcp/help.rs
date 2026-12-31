@@ -248,6 +248,8 @@ export type SkillLoad={id:SkillId;uri:string;digest:string;skill_md:string;confi
 // Explicit invocation only. load returns immutable skill text and live owner config together; reuse it.
 "#;
 
+type Card = (&'static str, fn(&Door) -> String);
+
 /// One topic of the help, declared by the family that answers its operations.
 pub(super) struct Topic {
     pub(super) name: &'static str,
@@ -258,7 +260,7 @@ pub(super) struct Topic {
     /// Its lines in the topic `actions`.
     pub(super) actions: fn(&Door) -> String,
     /// Exact help for one operation.
-    pub(super) cards: &'static [(&'static str, &'static str)],
+    pub(super) cards: &'static [Card],
 }
 
 const TOPICS: &[Topic] = &[
@@ -428,7 +430,7 @@ fn single(door: &Door, name: &str, revision: &str) -> Result<Value, Value> {
         .flat_map(|topic| topic.cards)
         .find(|(op, _)| *op == name);
     let mut value = if let Some((_, types)) = card {
-        json!({"operation":name,"types":types})
+        json!({"operation":name,"types":types(door)})
     } else {
         // Agents ask for the operation they are about to call; answer with
         // the topic that documents it.
@@ -551,7 +553,7 @@ fn revision(door: &Door) -> String {
         hash.update((topic.value)(door).to_string());
         for (op, text) in topic.cards {
             hash.update(op);
-            hash.update(text);
+            hash.update(text(door));
         }
     }
     format!("{:x}", hash.finalize())[..16].to_owned()

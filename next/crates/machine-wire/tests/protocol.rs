@@ -167,6 +167,39 @@ fn bounded_text_and_tree() {
 }
 
 #[test]
+fn only_the_named_value_may_be_beyond_the_limits() {
+    let deep = format!("{}0{}", "[".repeat(5000), "]".repeat(5000));
+    let call = |extra: &str, action: &str| {
+        format!(
+            r#"{{"type":"event","event":{{"event":"managed_call","request_id":"r",{extra}"grant":{{"grant_id":"g","parent_session_id":"n-a"}},"action":{action}}}}}"#
+        )
+    };
+    let found = oversized_call(&call("", &deep)).expect("refusable");
+    let MachineEvent::ManagedCall {
+        request_id, action, ..
+    } = found
+    else {
+        panic!("another event")
+    };
+    assert_eq!((request_id.as_str(), action), ("r", Value::Null));
+    // A second action, an unknown field or a deep neighbour is no such call.
+    for extra in [
+        format!(r#""action":{deep},"#),
+        r#""action":1,"#.into(),
+        format!(r#""more":{deep},"#),
+    ] {
+        assert!(
+            oversized_call(&call(&extra, &deep)).is_none(),
+            "{:.40}",
+            extra
+        );
+    }
+    assert!(oversized_call(&deep).is_none());
+    let long = call("", &format!("\"{}\"", " ".repeat(MAX_FRAME_BYTES)));
+    assert!(oversized_call(&long).is_none());
+}
+
+#[test]
 fn resident_reports_unavailable_background_commands_after_welcome() {
     let text = r#"{"type":"event","event":{"event":"background_command_capability","capability":{"ready":false,"max_concurrent":0},"observed_at_ms":1}}"#;
     let frame = decode_from(FromPeer::Machine, text).unwrap();
