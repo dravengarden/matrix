@@ -210,7 +210,7 @@ impl World {
     /// The delivery that this Machine gets now, if it is to get one.
     fn deliver(&self, at: usize) -> Result<Option<Value>> {
         let before = self.sent[at].borrow().len();
-        self.login(at).deliver(&self.send(at))?;
+        self.login(at).deliver(&self.routes[at], &self.send(at))?;
         let sent = self.sent[at].borrow();
         assert!(sent.len() <= before + 1);
         Ok(sent
@@ -1489,6 +1489,17 @@ fn shared_google_on_two_authorized_machines() -> Result<()> {
         json!({"event":"command_result","accepted":true,"request_id":finish["request_id"]}),
     )?;
     let first = w.generation();
+    w.routes[NEAR]
+        .authority
+        .admission("scope", Some(false))
+        .unwrap();
+    for _ in 0..3 {
+        assert!(w.deliver(FAR)?.is_none(), "sealed without admission");
+    }
+    w.routes[NEAR]
+        .authority
+        .admission("scope", Some(true))
+        .unwrap();
     for at in [NEAR, FAR] {
         assert_eq!(w.settle(at)?, Some(first));
     }

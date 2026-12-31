@@ -266,7 +266,7 @@ impl Machines {
                 account.wipe(machine, state.recipient.as_deref(), &send)
             } else {
                 places.try_for_each(|(route, login)| {
-                    let sent = login.deliver(&|command| {
+                    let sent = login.deliver(route, &|command| {
                         // Revocation must never obstruct the wipe.
                         if login.google()
                             && let machine_wire::MachineCommand::ApplyProviderAuth {

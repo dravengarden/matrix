@@ -1062,7 +1062,7 @@ impl Login {
     }
 
     /// Send the current credential if this Machine does not have it.
-    pub(in crate::host) fn deliver(&self, send: &SendFrame) -> Result<()> {
+    pub(in crate::host) fn deliver(&self, route: &Route, send: &SendFrame) -> Result<()> {
         let Some(place) = &self.place else {
             return Ok(());
         };
@@ -1111,6 +1111,11 @@ impl Login {
             && self.current().is_none()
             && vault.owes_since_wipe(provider, machine)
             && shared.backoff.lock().unwrap().before(machine, status.made);
+        // Missing proof is not a busy connection. Leave the ordinary timer in charge.
+        // A revocation still has to reach the Machine, including a repeated wipe.
+        if !signed_out && !again && self.google() && !google_ready(route) {
+            return Ok(());
+        }
         let envelope = if again {
             vault.seal_wipe(provider, machine, recipient, &shared.signer)?
         } else {
