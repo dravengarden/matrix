@@ -355,3 +355,57 @@ test("a deferred prefix gets one near-edge presentation during a continuous whee
     f.core.resetStuckInteraction();
   }
 });
+
+test("a direct jump to the oldest edge of a long reply pages instead of snapping back", () => {
+  const f = scrollFixture();
+  const frame = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = () => 1;
+  try {
+    f.refs.stick.current = true;
+    f.el.scrollTop = 0;
+    f.refs.lastLayoutGeometryRef.current = { ...f.core.sGeom(), scrollHeight: 2400 };
+    f.el.scrollTop = -1500;
+    f.onScroll();
+    assertEquals(f.requests(), 1);
+    assertEquals(f.refs.stick.current, false);
+    assertEquals(f.el.scrollTop, -1500);
+  } finally {
+    globalThis.requestAnimationFrame = frame;
+    f.core.resetStuckInteraction();
+  }
+});
+
+test("only movement toward history starts one early read at four screens", () => {
+  const f = scrollFixture();
+  try {
+    Object.defineProperty(f.el, "scrollHeight", { value: 4000 });
+    f.el.scrollTop = -1800;
+    f.input.onTouchStart();
+    assertEquals(f.requests(), 0);
+    f.el.scrollTop = -1400;
+    f.onScroll();
+    assertEquals(f.requests(), 0);
+    f.el.scrollTop = -1500;
+    f.onScroll();
+    assertEquals(f.requests(), 1);
+    f.el.scrollTop = -1600;
+    f.onScroll();
+    assertEquals(f.requests(), 1);
+  } finally {
+    f.core.resetStuckInteraction();
+  }
+});
+
+test("at the oldest edge a tap or drawer swipe waits for a vertical pull toward history", () => {
+  const f = scrollFixture();
+  try {
+    f.el.scrollTop = -1500;
+    for (const [x, y] of [[0, 0], [80, 20], [0, -40], [0, 60]] as const) {
+      f.input.onTouchStart({ touches: [{ clientX: 0, clientY: 0 }] } as unknown as TouchEvent);
+      f.input.onTouchEnd({ type: "touchend", changedTouches: [{ clientX: x, clientY: y }] } as unknown as TouchEvent);
+      assertEquals(f.requests(), y === 60 ? 1 : 0);
+    }
+  } finally {
+    f.core.resetStuckInteraction();
+  }
+});
