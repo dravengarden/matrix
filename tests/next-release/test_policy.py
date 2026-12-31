@@ -237,6 +237,39 @@ class Policy(unittest.TestCase):
                 "group:screen mapping for next/gui/selection.ts", p["checks"]
             )
 
+            file.write_text(
+                json.dumps(dict(edge, case="picture:desktop-light-missing"))
+            )
+            self.refused(head + "^", head, "--edges", str(file))
+
+    def test_picture_batch(self):
+        from focused import pictures
+
+        self.assertEqual(len(policy.SCREENS), 148)
+        with TemporaryDirectory() as tmp, patch("focused.subprocess.run") as run:
+            out = Path(tmp) / "pictures"
+            out.mkdir()
+            names = sorted(policy.SCREENS)[:2]
+            for name in names:
+                for kind in ("old", "new", "new-undimmed", "diff"):
+                    (out / f"{name}-{kind}.png").write_bytes(b"x")
+            out.with_suffix(".md").write_text(
+                "".join(f"| {n} | 0.0 | 0 |\n" for n in names)
+            )
+            pictures(names, {"logs": tmp}, None)
+            run.assert_called_once()
+            import re
+
+            pattern = run.call_args.kwargs["env"]["FILTER"]
+            self.assertEqual(
+                sorted(filter(re.compile(pattern).search, policy.SCREENS)), names
+            )
+            with self.assertRaises(RuntimeError):
+                pictures(names[:1], {"logs": tmp}, None)
+            (out / f"{names[0]}-diff.png").unlink()
+            with self.assertRaises(RuntimeError):
+                pictures(names, {"logs": tmp}, None)
+
     def test_failed_shard_does_not_erase_other_passes(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

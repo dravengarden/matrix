@@ -127,17 +127,6 @@ def execute(name, env, stream, args):
         output.check_returncode()
         if not re.search(r"^\(pass\) " + re.escape(prefix), output.stdout, re.M):
             raise RuntimeError("no named Bun pass")
-    elif name.startswith("picture:"):
-        screen = name.split(":")[1]
-        env = dict(env, FILTER="^" + re.escape(screen) + "$")
-        out = Path(env["logs"]) / screen
-        command(sys.executable, "-B", "tests/parity/build.py", out)
-        if {p.name for p in out.glob("*-old.png")} != {screen + "-old.png"} or not (
-            out / (screen + "-new.png")
-        ).is_file():
-            raise RuntimeError("unexpected picture selection")
-    elif name == "pictures":
-        command("bash", HERE / "steps", "pictures")
     elif name.startswith("gate:") and name[5:] in {
         "states_and_notices_have_one_order",
         "an_open_conversation_is_sent_as_it_grows",
@@ -177,3 +166,25 @@ def execute(name, env, stream, args):
             "passed": True,
         }:
             raise RuntimeError("wrong or missing focused receipt")
+
+
+def pictures(screens, env, stream):
+    out = Path(env["logs"]) / "pictures"
+    pattern = "^(?:" + "|".join(map(re.escape, sorted(screens))) + ")$"
+    subprocess.run(
+        [sys.executable, "-B", "tests/parity/build.py", out],
+        env=dict(env, FILTER=pattern),
+        check=True,
+        stdout=stream,
+        stderr=subprocess.STDOUT,
+    )
+    for suffix in ("-old.png", "-new.png", "-new-undimmed.png", "-diff.png"):
+        if {p.name for p in out.glob("*" + suffix) if p.stat().st_size} != {
+            s + suffix for s in screens
+        }:
+            raise RuntimeError("unexpected picture selection " + suffix)
+    rows = re.findall(
+        r"^\| ([^ ]+) \| [0-9.]+ \|", out.with_suffix(".md").read_text(), re.M
+    )
+    if sorted(rows) != sorted(screens):
+        raise RuntimeError("missing or duplicate comparison")

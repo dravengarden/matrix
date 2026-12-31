@@ -12,6 +12,7 @@ sys.path.insert(0, str(HERE.parent / "related"))
 import related
 
 NIGHTLY_REASON = "Nightly integration baseline measures interactions across all components and refreshes coverage for every test."
+SCREENS = frozenset((HERE / "pictures.txt").read_text().splitlines())
 WALK = "real:walk"
 # Seconds from the reference round. Other figures below are planning allowances.
 PHASE = dict(
@@ -226,11 +227,8 @@ def build(args):
     if screens and (
         not page
         or any(not files[key].issubset(page) for key in screens)
-        or len(screens) >= 148
-        or any(
-            not re.fullmatch(r"picture:(desktop|phone)-(light|dark)-[\w-]+", k)
-            for k in screens
-        )
+        or len(screens) >= len(SCREENS)
+        or any(k[8:] not in SCREENS for k in screens)
     ):
         raise ValueError(
             "pictures require a changed page and individual baseline screens"
@@ -319,6 +317,9 @@ def build(args):
         omitted=dict(
             whole_lanes=omitted,
             browser_cases=sorted(CASES - cases),
+            screens=[]
+            if picture_reason
+            else sorted(SCREENS - {k[8:] for k in screens}),
             policy="All other tests lack a recorded link to this delta.",
         ),
         carried=carried,

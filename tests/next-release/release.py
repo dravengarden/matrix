@@ -14,7 +14,7 @@ import traceback
 from browser import browser, groups, case_passes
 from selection import HERE, git, revision
 from policy import build
-from focused import execute
+from focused import execute, pictures
 
 
 def pristine(head):
@@ -66,13 +66,17 @@ def run(plan, head, logs, work, args):
         env.pop(key, None)
     results = {}
 
+    screens = {k[8:] for k in plan.checks if k.startswith("picture:")}
+
     def step(name, focused=False):
         filename = f"focused-{plan.checks.index(name)}" if focused else name
         start = time.monotonic()
         ok = False
         with (logs / f"{filename}.log").open("w") as stream:
             try:
-                if focused:
+                if name == "filtered-pictures":
+                    pictures(screens, env, stream)
+                elif focused:
                     execute(name, env, stream, args)
                 elif name == "browser":
                     browser(plan, work, logs, args.wait_jobs, args.shards)
@@ -93,6 +97,13 @@ def run(plan, head, logs, work, args):
         (logs / f"{filename}.json").write_text(json.dumps(results[name]))
         print(name, results[name], flush=True)
         return ok
+
+    def compare():
+        if screens:
+            step("filtered-pictures")
+            batch = results.pop("filtered-pictures")
+            for screen in screens:
+                results["picture:" + screen] = batch.copy()
 
     prepare()
     # An unbuildable component must fail before any long test lane starts.
@@ -116,6 +127,7 @@ def run(plan, head, logs, work, args):
                     passes = set()  # Unattributed failure must stay visible.
                 for case in plan.cases:
                     results["stand:" + case] = dict(outcome, passed=case in passes)
+            compare()
             dependencies = {
                 "group:stand-in inventory + typecheck": [
                     "check:inventory",
@@ -195,6 +207,7 @@ def run(plan, head, logs, work, args):
             guest.result()
     # Isolate timing-sensitive probes from browser contention. Pictures rebuild
     # web/dist and must never race assembly. Packages consume committed Git only.
+    compare()
     for name in ("pictures", "long-conversation"):
         if name in plan.checks:
             step(name)
