@@ -103,6 +103,7 @@ impl Write {
             turn: None,
             plain: false,
             asleep: None,
+            helps: false,
         }
     }
 

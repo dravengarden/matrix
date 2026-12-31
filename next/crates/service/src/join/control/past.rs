@@ -152,8 +152,22 @@ impl Joined {
     }
 
     async fn push_once(&self, session: &str, prompt: &str, turn: Option<&str>) -> Result<()> {
-        // Stopping and sending past a pause belong to the owner of both.
-        let owner = self.registration(session)?.owner;
+        // Stopping and sending past a pause belong to the owner of both. The
+        // record names the session that sent the message.
+        let Principal::Agent(caller) = self.command_sender(session, &command(prompt), None)? else {
+            bail!("unknown sender")
+        };
+        let order = Order {
+            helps: true,
+            plain: true,
+            caller,
+            operation: prompt.into(),
+            digest: String::new(),
+            receipt: Value::Null,
+            watch: None,
+            turn: None,
+            asleep: None,
+        };
         let (state, held) = self
             .db
             .read_with(|tx| Ok((state(tx, session)?, pausing::mark(tx, session)?.is_some())))?;
@@ -172,7 +186,7 @@ impl Joined {
                 session: session.into(),
                 prompt: prompt.into(),
             });
-            self.accept(owner.clone(), &now).await?;
+            self.act(session, &now, &order).await?;
         }
         if let Some(turn) = turn
             && cursor["current"] == turn
@@ -185,7 +199,7 @@ impl Joined {
                 prompt: turn.into(),
                 turn_only: Some(true),
             });
-            self.accept(owner, &stop).await?;
+            self.act(session, &stop, &order).await?;
         }
         Ok(())
     }

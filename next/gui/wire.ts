@@ -102,8 +102,9 @@ function noticeUpdate(id: string, { entry, href }: Notice): Json {
   };
 }
 
-/** One stored worker frame becomes at most one message for the GUI. */
-export function shown(session: string, stored: Frame, notice?: Notice): Shown {
+/** One stored worker frame becomes at most one message for the GUI. `peer`:
+ *  its prompt came from another session, not from the owner. */
+export function shown(session: string, stored: Frame, notice?: Notice, peer = false): Shown {
   const raw: unknown = JSON.parse(stored.frame);
   if (
     !record(raw) ||
@@ -211,8 +212,13 @@ export function shown(session: string, stored: Frame, notice?: Notice): Shown {
         update["autoResumed"] = true;
         return { tag: "envelope", envelope: { ...base, kind: "update", update } };
       }
-      update["promptOrigin"] = { actor: "human", source: "composer" };
-      delete update["autoResumed"];
+      if (peer) {
+        update["promptOrigin"] = { actor: "cowboy", source: "agent_message" };
+        update["autoResumed"] = true;
+      } else {
+        update["promptOrigin"] = { actor: "human", source: "composer" };
+        delete update["autoResumed"];
+      }
       return {
         tag: "envelope",
         envelope: { ...base, cmid: stored.prompt, kind: "update", update },

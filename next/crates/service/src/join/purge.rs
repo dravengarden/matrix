@@ -1196,7 +1196,7 @@ impl Joined {
 
     /// Only uploads that nothing else names. A command that would name one
     /// again checks in its own commit that it is still there.
-    fn drop_uploads(
+    pub(super) fn drop_uploads(
         &self,
         tx: &Transaction<'_>,
         tables: &[ledger::Table],

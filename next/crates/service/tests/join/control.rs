@@ -50,6 +50,48 @@ impl Rig {
         db.execute_batch(sql)?;
         Ok(())
     }
+    /// What the calling session did there. The record names that session, and
+    /// never the person for whom it acts.
+    fn acts(&self, session: &str) -> Result<Vec<String>> {
+        let path = self.cfg.parent().context("no root")?;
+        let db = rusqlite::Connection::open(path.join("ledger/ledger.sqlite"))?;
+        let mut rows = db.prepare(
+            "SELECT (SELECT CAST(payload AS TEXT) FROM deliveries WHERE recipient='session:'||?1 AND input_id=o.id),
+               CAST(principal AS TEXT) FROM service_ops o WHERE session=?1 AND id GLOB '*agent-*'
+             UNION ALL SELECT CASE WHEN operation GLOB 'request/*' THEN 'request' ELSE input_id END,
+               CAST(principal AS TEXT) FROM service_reviews WHERE session=?1 AND operation GLOB '*agent-*'",
+        )?;
+        let mut acts = Vec::new();
+        for row in rows.query_map([session], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            let (what, by): (String, String) = row?;
+            ensure!(
+                by.contains(r#"{"Agent":"n-a"}"#) && !by.contains("Person"),
+                "{what} is of {by}"
+            );
+            let what = match serde_json::from_str::<Value>(&what) {
+                Ok(input) => {
+                    let command = input["payload"].as_str().context("no command")?;
+                    serde_json::from_str::<Value>(command)?["tag"]
+                        .as_str()
+                        .context("no tag")?
+                        .to_owned()
+                }
+                Err(_) => what,
+            };
+            acts.push(what);
+        }
+        acts.retain(|act| act != "request" && act != "submit");
+        acts.sort();
+        Ok(acts)
+    }
+    fn uploads(&self) -> Result<Vec<String>> {
+        let path = self.cfg.parent().context("no root")?;
+        let db = rusqlite::Connection::open(path.join("ledger/ledger.sqlite"))?;
+        let mut rows = db.prepare("SELECT digest FROM service_uploads ORDER BY digest")?;
+        Ok(rows
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
     /// The service dies at once and starts again. Both workers live on.
     async fn restart(&mut self, between: &str) -> Result<()> {
         self.restart_as(Path::new(BIN), between).await
@@ -330,6 +372,8 @@ async fn an_interrupt_replaces_the_turn_it_names() -> Result<()> {
     r.until("the queue did not go on", |r| r.texts(TARGET).len() == 3)
         .await?;
     ensure!(r.texts(TARGET) == ["keep", "now", "later"] && r.other.len() == 1);
+    let acts = r.acts(TARGET)?;
+    ensure!(acts == ["stop"], "{acts:?}");
     r.host.stop().await
 }
 
@@ -366,6 +410,8 @@ async fn a_forced_message_passes_the_turn_and_the_pause() -> Result<()> {
     r.finish(TARGET, "EndTurn").await?;
     r.pump(1000).await?;
     ensure!(r.texts(TARGET) == ["keep", "cut", "idle"] && r.other.len() == 1);
+    let acts = r.acts(TARGET)?;
+    ensure!(acts == ["send_now", "send_now", "stop"], "{acts:?}");
     let both = submit(TARGET, "x", json!({"force":true,"notify":true}));
     let both = r.apply("both", both).await?;
     assert_eq!(both["value"]["error"], "notify_requires_next_turn");
@@ -402,6 +448,58 @@ async fn a_message_carries_images_and_files() -> Result<()> {
     assert_eq!(audio["value"]["status"], "rejected", "{audio}");
     r.pump(500).await?;
     ensure!(r.texts(TARGET).len() == 2);
+    r.host.stop().await
+}
+
+/// What another message uses stays, also when the same file comes again.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_refused_message_leaves_no_file_behind() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| v["uploads"] = json!(true)).await?;
+    let file = |text: &str| json!({"type":"resource","resource":{"uri":"file:///x/a.md","mimeType":"text/markdown","text":text}});
+    let sent = submit(TARGET, "x", json!({"content":[file("used")]}));
+    let sent = r.apply("sent", sent).await?;
+    assert_eq!(sent["value"]["status"], "accepted", "{sent}");
+    let before = r.uploads()?;
+    ensure!(!before.is_empty());
+    // Only the store refuses this: sending first is not offered here.
+    let more = json!({"force":true,"content":[file("used"),file("new")]});
+    let no = r.apply("no", submit(TARGET, "x", more.clone())).await?;
+    assert_eq!(no["value"]["status"], "rejected", "{no}");
+    assert_eq!(r.uploads()?, before);
+    // Nothing is stored for a target that is not of this person.
+    let gone = r.apply("gone", submit("n-x", "x", more)).await?;
+    assert_eq!(gone["error"]["code"], "not_found", "{gone}");
+    assert_eq!(r.uploads()?, before);
+    r.finish(TARGET, "EndTurn").await?;
+    r.until("the message did not arrive", |r| r.texts(TARGET).len() == 2)
+        .await?;
+    assert_eq!(r.blocks[0]["resource"]["text"], "used", "{}", r.blocks);
+    r.host.stop().await
+}
+
+/// A page that does not know the field yet gets the answer it knows.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_message_shows_which_session_sent_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |_| {}).await?;
+    for text in ["one", "two"] {
+        r.apply(text, submit(TARGET, text, json!({}))).await?;
+    }
+    let ask = json!({"tag":"history","session":TARGET});
+    let page = api_reading(&r.host, &ask, "senders").await?;
+    let last = page["items"][2]["prompt"].clone();
+    r.person(json!({"tag":"withdraw","session":TARGET,"operation":"off","prompt":last}))
+        .await?;
+    let page = api_reading(&r.host, &ask, "senders").await?;
+    let items = page["items"].as_array().context("no items")?;
+    let from: Vec<_> = items.iter().map(|i| i["from_session"].clone()).collect();
+    assert_eq!(from, [Value::Null, json!("n-a"), json!("n-a")], "{page}");
+    assert_eq!(items[2]["state"]["tag"], "kept", "{page}");
+    let old = r.hist(TARGET).await?;
+    ensure!(!old.to_string().contains("from_session"), "{old}");
     r.host.stop().await
 }
 
