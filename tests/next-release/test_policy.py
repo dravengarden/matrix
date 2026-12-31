@@ -461,6 +461,35 @@ class Policy(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 pictures(names, env, None)
 
+    def test_failed_assignment_keeps_its_completed_neighbors(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            layout = "chromium-phone"
+            cases = {"one", "two"}
+            chosen = policy.Plan("related", (), cases, (layout,), ())
+            shard = root / (layout + "-page-1")
+            shard.mkdir()
+            receipt = dict(
+                labels=[layout + " one", layout + " two"], passed=False, returncode=1
+            )
+            result = shard / "result.json"
+            result.write_text(json.dumps(receipt))
+            good = "ok chromium-phone one 1\n"
+            failed = "FAILED chromium-phone two 1 Error: timeout\n"
+            log = shard / "run.log"
+            for text in (
+                good,
+                failed,
+                good + good + failed,
+                good + failed + "Asset privacy failure chromium-phone one 1\n",
+            ):
+                log.write_text(text)
+                self.assertEqual(release.case_passes(chosen, root), set())
+            log.write_text(good + failed)
+            self.assertEqual(release.case_passes(chosen, root), {"one"})
+            result.write_text(json.dumps(dict(receipt, returncode=-9)))
+            self.assertEqual(release.case_passes(chosen, root), set())
+
     def test_failed_shard_does_not_erase_other_passes(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

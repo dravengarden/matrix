@@ -99,6 +99,19 @@ def complete(output, labels):
         r"^(FAILED |Asset privacy failure\b)", output, re.M)
 
 
+def partial_passes(output, labels, returncode):
+    """Only salvage a complete, explicitly attributed case failure."""
+    if returncode != 1 or re.search(r"^Asset privacy failure", output, re.M):
+        return []
+    passed = re.findall(r"^ok (\S+ \S+) 1$", output, re.M)
+    failed = re.findall(r"^FAILED (\S+ \S+) 1(?: |$)", output, re.M)
+    if not failed or len(set(labels)) != len(labels):
+        return []
+    if Counter(passed + failed) != Counter(labels):
+        return []
+    return passed
+
+
 def browser(plan, root, logs, jobs, shards):
     env = dict(os.environ, FONTCONFIG_FILE=os.environ["MATRIX_VISUAL_FONTS"],
                ROUNDS="1", PAGE=str(root / "current"))
@@ -146,9 +159,11 @@ def run_groups(plan, root, logs, jobs, shards, env):
         with log.open("w") as stream:
             result = subprocess.run(["node", SCRIPT, "--exact", *labels], env=settings,
                                     stdout=stream, stderr=subprocess.STDOUT)
-        ok = result.returncode == 0 and complete(log.read_text(), labels)
+        output = log.read_text()
+        ok = result.returncode == 0 and complete(output, labels)
         (directory / "result.json").write_text(json.dumps(dict(
-            labels=labels, seconds=time.monotonic() - start, passed=ok)))
+            labels=labels, seconds=time.monotonic() - start, passed=ok,
+            returncode=result.returncode)))
         return ok
 
     cuts, pages, edge = groups(plan, shards)
@@ -169,6 +184,9 @@ def case_passes(plan, logs):
         row = json.loads(file.read_text())
         if row["passed"] is True:
             counts.update(row["labels"])
+        elif row.get("returncode") == 1:
+            counts.update(partial_passes((file.parent / "run.log").read_text(),
+                                         row["labels"], row["returncode"]))
     exact = {k[6:] for k in plan.checks if k.startswith("stand:")}
     if exact:
         return {label for label in exact
