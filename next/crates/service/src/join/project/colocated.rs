@@ -142,6 +142,18 @@ pub(in crate::join) fn selection(
     machine: &str,
     launch: &StartSession,
 ) -> Result<Option<Box<LaunchBinding>>> {
+    if let Some(pin) = crate::join::calls::images::pin(tx, &launch.session_id)? {
+        ensure!(
+            launch.provider == "codex"
+                && !launch.system
+                && pin.generation == launch.provider_generation_digest
+                && pin
+                    .binding
+                    .accepts(&launch.session_id, machine, &launch.cwd),
+            "image profile changed"
+        );
+        return Ok(Some(Box::new(LaunchBinding::Image(pin.binding))));
+    }
     let bound = stored(tx, &launch.session_id)?;
     if launch.provider != "antigravity" {
         ensure!(bound.is_none(), "unexpected colocated checkout");
