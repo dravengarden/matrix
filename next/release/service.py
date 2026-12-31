@@ -265,7 +265,8 @@ def back(state):
     config = moved(live_config(), manifest(new)["service"], manifest(old)["service"])
     if not remote(f"sudo test -e {config['page']}/{LIST}")[0] and LIST not in run("git", "show", state["before"] + ":next/crates/service/src/host/page.rs"):
         no("the service before does not start with the page that is live: page.py back first")
-    config = closed(config, state.get("added", []))
+    # Files of sessions that are already deleted are still removed only with this setting on.
+    config = closed(config, sorted(set(state.get("added", [])) - {"delete_permanently"}))
     put(changed(config, state.get("values", {}))[0], f"service.of-{old}.json")
     code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/back.sh {old} {new} --busy")
     print(text)
