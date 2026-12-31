@@ -2721,6 +2721,13 @@ fn a_codex_credential_leaves_its_machine_only_for_an_account_with_one_sign_in() 
         }
         let peer = Machine::new(&store, None);
         let c = open(&link, &peer, "a", vec![]).unwrap();
+        let mut wipe = commands(id, method)[3].clone();
+        wipe["envelope"]["provider_id"] = json!("grok");
+        assert!(
+            link.login(c, serde_json::from_value(wipe).unwrap())
+                .is_err(),
+            "a Codex account cannot authorize a Grok wipe"
+        );
         for (command, allowed) in commands(account, method).into_iter().zip(allowed) {
             let name = command["command"].clone();
             let sent = link.login(c, serde_json::from_value(command).unwrap());

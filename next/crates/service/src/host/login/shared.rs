@@ -222,8 +222,12 @@ impl Login {
     pub(in crate::host) fn stands_for(&self) -> Option<&str> {
         self.shared().map(|s| s.scope.as_str())
     }
-    pub(in crate::host) fn has_account(&self, id: &machine_wire::ProviderAccountId) -> bool {
-        self.place.is_some() && self.binding.account_id == *id
+    pub(in crate::host) fn has_account(
+        &self,
+        provider: &str,
+        id: &machine_wire::ProviderAccountId,
+    ) -> bool {
+        self.place.is_some() && self.binding.provider == provider && self.binding.account_id == *id
     }
 
     fn signs_in(&self, place: &Place, route: &Route) -> bool {

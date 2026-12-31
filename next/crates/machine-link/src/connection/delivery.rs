@@ -622,7 +622,7 @@ impl<L: Ledger> Link<L> {
                 ..
             } => {
                 if provider == "codex" {
-                    vault = Some(account_id.clone());
+                    vault = Some((provider.clone(), account_id.clone()));
                 }
                 matches!(
                     (provider.as_str(), auth_method.as_deref()),
@@ -636,7 +636,7 @@ impl<L: Ledger> Link<L> {
                 ..
             } => {
                 if provider_id == "codex" {
-                    vault = Some(account_id.clone());
+                    vault = Some((provider_id.clone(), account_id.clone()));
                 }
                 matches!(
                     (provider_id.as_str(), auth_method.as_str()),
@@ -650,7 +650,7 @@ impl<L: Ledger> Link<L> {
                         "grok" | "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness"
                     ) && envelope.action != machine_wire::ProviderAuthAction::Apply)
                 {
-                    vault = Some(envelope.account_id.clone());
+                    vault = Some((envelope.provider_id.clone(), envelope.account_id.clone()));
                 }
                 matches!(
                     envelope.provider_id.as_str(),
@@ -680,7 +680,10 @@ impl<L: Ledger> Link<L> {
             if i.floor(vendor).is_err() {
                 return Err(Error::Untrusted);
             }
-            if !allowed || vault.is_some_and(|account| !i.ledger.one_sign_in(&account)) {
+            if !allowed
+                || vault
+                    .is_some_and(|(provider, account)| !i.ledger.one_sign_in(&provider, &account))
+            {
                 return Err(Error::Protocol);
             }
             if i.connection != conn {

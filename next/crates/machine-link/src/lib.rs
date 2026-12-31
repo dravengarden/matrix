@@ -110,7 +110,7 @@ pub trait Ledger: Send {
     }
     fn windows(&self, _binding: &Session, _id: &str, _report: &str) {}
     /// The vault of the service holds the credential of this account.
-    fn one_sign_in(&self, _account: &machine_wire::ProviderAccountId) -> bool {
+    fn one_sign_in(&self, _provider: &str, _account: &machine_wire::ProviderAccountId) -> bool {
         false
     }
     fn side_result(
