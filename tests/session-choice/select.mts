@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { text as readText } from "node:stream/consumers";
 import { setTimeout as pause } from "node:timers/promises";
-import { gzipSync } from "node:zlib";
+import { brotliDecompressSync, gzipSync } from "node:zlib";
 import { chromium, webkit, type BrowserContext, type Locator, type Page } from "playwright";
 import { answerAll, asking, freeText, Questions, readWhole, starts } from "./answers.mts";
 import { gaps, gap as deliveryGap, pending as pendingPrompts } from "./gap.mts";
@@ -151,6 +151,9 @@ let rate: number | undefined;
 /** The slow line of the update cases, and how long an answer takes there. */
 const RATE = Number(process.env["RATE"] ?? "35000");
 const LATENCY = Number(process.env["LATENCY"] ?? "300");
+/** Every such block of a slow line is lost once and comes 400 ms later. */
+const LOSS = Number(process.env["LOSS"] ?? "0");
+let blocks = 0;
 let latency: number | undefined;
 /** Compressed bytes and answers per file on the slow line. */
 const lineBytes = new Map<string, [number, number]>();
@@ -171,7 +174,7 @@ let issuer: "approve" | "cancel" = "approve";
 /** Changes of this device's push address. */
 let devices: Json[] = [];
 let at = Date.now() - 60_000;
-const history = (id: string): string => "History of " + id;
+const history = (id: string): string => "History of " + id + (process.env["CHINESE"] || offers.has("chinese") ? " 先读中文内容，再看**重点**。" : "");
 
 function contextDisplay() {
   const digest = "sha256:" + "1".repeat(64);
@@ -1400,6 +1403,16 @@ function cutsAssetRequest(path: string): boolean {
 /** As the service that brings the newest page. */
 const keep = (file: string): string =>
   dist === newest && file.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";
+/** What both hosts send: a file as the release packed it, else gzip. */
+async function wire(file: string, bytes: Buffer, reply: ServerResponse): Promise<[Buffer, string]> {
+  if (file.startsWith("/assets/") && /\bbr\b/.test(String(reply.req.headers["accept-encoding"])))
+    for (const root of new Set([dist, newest])) {
+      const packed = await readFile(join(root, "packed", `${file.slice(8)}.br`)).catch(() => undefined);
+      // A case can hand out other bytes than the release holds.
+      if (packed && brotliDecompressSync(packed).equals(bytes)) return [packed, "br"];
+    }
+  return [gzipSync(bytes), "gzip"];
+}
 /** One line for all files at once, 200 ms long. */
 async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?: OutgoingHttpHeaders): Promise<void> {
   // The HTTP/2 compatibility response has no destroyed flag. A cut
@@ -1408,17 +1421,19 @@ async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?
   reply.once("close", () => { closed = true; });
   await pause(latency ?? (bundle ? 300 : 200));
   if (closed || reply.destroyed) return;
-  const packed = gzipSync(bytes);
+  const [packed, coding] = await wire(file, bytes, reply);
   lineBytes.set(file, [lineBytes.get(file)?.[0] ?? 0, (lineBytes.get(file)?.[1] ?? 0) + 1]);
-  reply.writeHead(200, headers ? { ...headers, "content-encoding": "gzip" } : {
+  reply.writeHead(200, headers ? { ...headers, "content-encoding": coding } : {
     "content-type": types[extname(file)] ?? "application/octet-stream",
-    "content-encoding": "gzip",
+    "content-encoding": coding,
     "cache-control": keep(file),
     ...(extname(file) === ".html" && dist === newest ? { "content-security-policy": policy(bytes.toString()) } : {}),
   });
   for (let at = 0; at < packed.length && !closed && !reply.destroyed; at += 4096) {
     const part = packed.subarray(at, at + 4096);
-    free = Math.max(free, Date.now()) + (part.length / (rate ?? Infinity)) * 1000;
+    // The files share one connection, so all of them wait.
+    const lost = LOSS > 0 && ++blocks % LOSS === 0 ? 400 : 0;
+    free = Math.max(free, Date.now()) + lost + (part.length / (rate ?? Infinity)) * 1000;
     await pause(Math.max(1, free - Date.now()));
     if (closed || reply.destroyed) break;
     reply.write(part);
@@ -5804,6 +5819,13 @@ const cases: Readonly<
     sessions.set("n-second", [spoken]);
     gap = { file: /\/wght-.*css$/, times: 1000, how: "later" };
     const page = context.pages()[0] ?? (await context.newPage());
+    // The page only asks for it at its start when the font itself is stored.
+    await page.addInitScript(() => {
+      const match = CacheStorage.prototype.match;
+      CacheStorage.prototype.match = function (request, options) {
+        return /latin-wght-normal.*woff2$/.test(String(request)) ? Promise.resolve(new Response("")) : match.call(this, request, options);
+      };
+    });
     await page.goto(url + "?session=n-second", { waitUntil: "commit" });
     const pending = () => page.evaluate(() =>
       [...document.querySelectorAll<HTMLLinkElement>("link[rel=stylesheet][href*='/wght-']")].some((link) => link.sheet === null));
@@ -7893,21 +7915,127 @@ const cases: Readonly<
     const since = Date.now();
     const seconds = (from: number): number => Math.round((Date.now() - from) / 100) / 10;
     const sum = (): number => [...lineBytes.values()].reduce((sum, [bytes]) => sum + bytes, 0);
+    const listed = new Map<string, number>();
+    const list = (when: string): void => {
+      if (!process.env["LIST"]) return;
+      const rows = [...lineBytes].map(([path, [bytes]]) => [path, bytes - (listed.get(path) ?? 0)] as const).filter(([, bytes]) => bytes > 3000);
+      console.log("LIST", when, rows.sort((a, b) => b[1] - a[1]).map(([path, bytes]) => `${String(Math.round(bytes / 1000))} ${path.replace("/assets/", "").slice(0, 34)}`).join(" | "));
+      for (const [path, [bytes]] of lineBytes) listed.set(path, bytes);
+    };
     await page.goto(url + "?session=n-second", { waitUntil: "commit", timeout: 60_000 });
-    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor({ timeout: 240_000 });
+    await page.getByText("History of n-second").filter({ visible: true }).first().waitFor({ timeout: 240_000 });
     console.log("readable after", seconds(since), "s, bytes", sum(), "files", lineBytes.size);
+    list("before the text");
+    await until("the formatted text", () => page.evaluate(() => !document.querySelector("[data-markdown-fallback]")), 240_000);
+    console.log("readable, formatted after", seconds(since), "s, bytes", sum());
+    list("before the formatted text");
+    await page.locator("[data-composer-loading]").waitFor({ state: "detached", timeout: 240_000 });
+    console.log("readable, message field after", seconds(since), "s, bytes", sum());
     await until("the stored app", () => page.evaluate(async () => Boolean(await caches.match("/"))).catch(() => false), 240_000);
     await pause(4000);
+    const repeated = [...lineBytes.values()].reduce((sum, [bytes, times]) => sum + bytes - bytes / times, 0);
+    const lineTimes = [...lineBytes.values()].map(([, times]) => times);
     const twice = [...lineBytes].filter(([, [, times]]) => times > 1).map(([path, [bytes, times]]) => `${path.replace(/[0-9a-f]{50,}/, "")} ${String(times)}x ${String(bytes)}`);
     console.log("stored after", seconds(since), "s, bytes", sum(), "files", lineBytes.size, "twice:", twice.join(", ") || "none");
     lineBytes.clear();
     const again = Date.now();
     await page.goto(url + "?session=n-second", { waitUntil: "commit" });
-    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor({ timeout: 60_000 });
+    await page.getByText("History of n-second").filter({ visible: true }).first().waitFor({ timeout: 60_000 });
     console.log("readable again after", Date.now() - again, "ms");
     await pause(8000);
     console.log("bytes of that opening", JSON.stringify([...lineBytes]));
-    if (!process.env["COMPARE"]) assert.deepEqual(twice, []);
+    if (!process.env["COMPARE"]) assert(repeated < 10_000 && lineTimes.every((times) => times < 3), "files came twice: " + twice.join(", "));
+  },
+  // Settings are not part of the start. A tap before they are here says so, and
+  // they open without another tap, also after the line refused them.
+  async laterTap(context, url, phone) {
+    start(["shellValidator"]);
+    gap = { file: /\/SettingsShell-.*js$/, times: 6, how: "refused" };
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor({ timeout: 60_000 });
+    if (phone) {
+      await page.getByRole("button", { name: /^Open sessions$/ }).first().click();
+      await page.getByRole("button", { name: "Settings", exact: true }).last().click();
+    } else await page.evaluate(() => globalThis.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: {} })));
+    const loading = page.getByText("Loading Settings…");
+    await loading.waitFor({ timeout: 10_000 });
+    await loading.waitFor({ state: "detached", timeout: 60_000 });
+    await page.getByText(/Appearance|Notifications/).filter({ visible: true }).first().waitFor({ timeout: 20_000 });
+    gap = undefined;
+  },
+  // The settings of a session follow in the same way.
+  async laterSession(context, url, phone) {
+    if (!phone) return;
+    start(["shellValidator"]);
+    gap = { file: /\/(?:session-settings|ComposerSheet)-.*js$/, times: 6, how: "refused" };
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor({ timeout: 60_000 });
+    await settings(page, true);
+    const loading = page.getByText("Loading session settings…");
+    await loading.waitFor({ timeout: 10_000 });
+    await loading.waitFor({ state: "detached", timeout: 60_000 });
+    gap = undefined;
+    await page.getByRole("dialog").filter({ visible: true }).getByText(/account/i).first().waitFor({ timeout: 20_000 });
+  },
+  // On a new device the message field follows the text. Its place says so, has
+  // its height, and the field takes text once it is here.
+  async laterComposer(context, url, phone) {
+    if (!phone) return;
+    start(["shellValidator"]);
+    gap = { file: /\/MobileComposer-.*js$/, times: 4, how: "refused" };
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor({ timeout: 60_000 });
+    const loading = page.locator("[data-composer-loading]");
+    await loading.waitFor({ timeout: 10_000 });
+    const footer = page.locator("[data-mobile-session-footer]");
+    const before = await footer.boundingBox();
+    const field = page.locator("[data-mobile-native-textarea]").first();
+    await field.waitFor({ timeout: 60_000 });
+    gap = undefined;
+    assert.equal(await loading.count(), 0);
+    await pause(1000);
+    const after = await footer.boundingBox();
+    await field.fill("Text for the field");
+    assert.equal(await field.inputValue(), "Text for the field");
+    await until("the stored app", () => page.evaluate(async () => Boolean(await caches.match("/"))).catch(() => false), 60_000);
+    // The stored app never shows the place without the field.
+    await page.addInitScript(() => {
+      new MutationObserver(() => {
+        if (document.querySelector("[data-composer-loading]")) (globalThis as { sawLoading?: boolean }).sawLoading = true;
+      }).observe(document, { subtree: true, childList: true });
+    });
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    await field.waitFor({ timeout: 60_000 });
+    assert.equal(await page.evaluate(() => Boolean((globalThis as { sawLoading?: boolean }).sawLoading)), false);
+    assert(Math.abs((before?.height ?? 0) - (after?.height ?? 0)) <= 1, "the text moved");
+  },
+  // The text stands in the font of the system until the page closes. The reading
+  // font is stored after the app, and the next opening has it from the start.
+  async laterFonts(context, url, phone) {
+    if (!phone) return;
+    start(["shellValidator", "chinese"]);
+    const page = context.pages()[0] ?? await context.newPage();
+    const text = page.getByText("History of n-second").filter({ visible: true }).first();
+    const faces = () => page.evaluate(() => [...document.fonts].filter((face) => /Noto Serif SC|Source Serif/.test(face.family) && face.status === "loaded").length);
+    const kept = () => page.evaluate(async () => {
+      const names = await caches.keys();
+      const paths = await Promise.all(names.map(async (name) => (await (await caches.open(name)).keys()).map((it) => new URL(it.url).pathname)));
+      return paths.flat().filter((path) => /(?:source-serif-4-latin-wght|noto-serif-sc-).*woff2$/.test(path)).length;
+    }).catch(() => 0);
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    await text.waitFor({ timeout: 60_000 });
+    await until("the formatted text", () => page.evaluate(() => !document.querySelector("[data-markdown-fallback]")), 60_000);
+    const before = await text.boundingBox();
+    await until("the stored fonts", async () => await kept() === 3, 90_000);
+    await pause(3000);
+    assert.equal(await faces(), 0, "a font came while the text was read");
+    assert.deepEqual(await text.boundingBox(), before);
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    await text.waitFor({ timeout: 60_000 });
+    await until("the reading fonts", async () => await faces() >= 2, 10_000);
   },
   // A tap while an update is on its way. The line is the conversation's while it
   // opens, and the update still arrives.

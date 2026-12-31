@@ -5,7 +5,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { splashLoadingCss } from "../components/app-shell/loading";
 import { EDITOR_PLUGIN_SANDBOX_BOOT, EDITOR_PLUGIN_SANDBOX_BOOT_ID } from "./src/editorPlugins/sandboxBoot";
-import { checkedBootAssets, looseStylesheets, readingAssetPaths, repeatedReads } from "./bootAssets";
+import { checkedBootAssets, commonLanguages, looseStylesheets, readingAssetPaths, repeatedReads } from "./bootAssets";
 import { productName } from "./productName";
 
 const webRoot = dirname(fileURLToPath(import.meta.url));
@@ -40,13 +40,88 @@ const presses = [
 ] as const;
 const listOrdering = resolve(webRoot, "src/sessions/useSessionListOrdering.ts");
 const sidebarArrivals = resolve(webRoot, "sidebarArrivals.ts");
+const fuzzyScore = resolve(webRoot, "src/ui/workbench/fuzzyScore.ts");
+const pinyinLater = resolve(webRoot, "pinyinLater.ts");
+const laterParts = [
+  [fuzzyScore, "./fuzzyPinyin", pinyinLater],
+  [resolve(webRoot, "src/app/AppDialogsHost.tsx"), "../SettingsShell", resolve(webRoot, "settingsLater.tsx")],
+  [resolve(webRoot, "src/documents/WorkspaceDraft.tsx"), "./DraftEditor", resolve(webRoot, "draftEditorLater.tsx")],
+  [resolve(webRoot, "src/app/AppMainPaneBody.tsx"), "../mobile/MobileComposer", resolve(webRoot, "composerLater.tsx")],
+  [resolve(webRoot, "src/composer/ComposerSessionControls.tsx"), "../ComposerSheet", resolve(webRoot, "sessionSettingsLater.tsx")],
+  [resolve(webRoot, "src/transcript/TranscriptEmptyViews.tsx"), "../SessionStartSettings", resolve(webRoot, "sessionSettingsLater.tsx")],
+  [resolve(webRoot, "src/app/AppTopBar.tsx"), "../desktop/tiling/DesktopPinnedDocPill", resolve(webRoot, "pinnedDocLater.tsx")],
+  [resolve(webRoot, "src/main.tsx"), "./editorExtensions/EditorExtensionsDialog", resolve(webRoot, "editorExtensionsLater.tsx")],
+  [resolve(webRoot, "src/composer/ComposerOverlays.tsx"), "../ComposerSheet", resolve(webRoot, "src/composerSheet/ComposerSheetControls.tsx")],
+  // These buttons do not need the message field they were exported beside.
+  [resolve(webRoot, "src/app/AppTopBar.tsx"), "../Composer", resolve(webRoot, "src/composer/ComposerSessionControls.tsx")],
+  [resolve(webRoot, "src/composer/ComposerSessionControls.tsx"), "../ComposerTextarea", resolve(webRoot, "touchComposer.ts")],
+  [resolve(webRoot, "src/desktop/useDesktopSessionActions.tsx"), "../Composer", resolve(webRoot, "src/composer/ComposerSessionControls.tsx")],
+] as const;
+const usesPinyin = `import { usePinyin } from ${JSON.stringify(pinyinLater)};\n`;
+const notesPinyin = `import { searchNote } from ${JSON.stringify(pinyinLater)};\n`;
+const laterChanges = new Map<string, readonly (readonly [string, string])[]>([
+  [resolve(webRoot, "src/mobile/review/MobileReviewPage.tsx"), [
+    ['import { openMobileProduct }', `import { review } from ${JSON.stringify(resolve(webRoot, "reviewLater.ts"))};\nimport { openMobileProduct }`],
+    ['  const module = await import("./ReviewApp");', "  const module = await review.here();"],
+    ["  return (\n    <MobileReviewBoundary>", "  if (props.active) review.want();\n  return (\n    <MobileReviewBoundary>"],
+  ]],
+  [resolve(webRoot, "src/main.tsx"), [
+    ['    : await import("./mobile/MobileApp");', '    : (await Promise.all([import("./mobile/MobileApp"), composerBeforeApp()]))[0];'],
+    ['import { rememberBootSurface }', `import { composerBeforeApp } from ${JSON.stringify(resolve(webRoot, "composerPart.ts"))};\nimport { rememberBootSurface }`],
+  ]],
+  [resolve(webRoot, "src/app/AppDialogsHost.tsx"), [
+    ["import { type DraftFlush }", "import type { DraftFlush }"],
+  ]],
+  // The message field does without the settings it passes on.
+  [resolve(webRoot, "src/Composer.tsx"), [
+    ['export { SessionProviderSection } from "./ComposerSheet";\n', ""],
+  ]],
+  // An answer without the dictionary is not kept.
+  [fuzzyScore, [
+    ['import { pinyinFields } from "./fuzzyPinyin";', 'import { pinyinFields, pinyinHere } from "./fuzzyPinyin";'],
+    ["  field.pinyin = prepared;", "  if (pinyinHere()) field.pinyin = prepared;"],
+  ]],
+  [resolve(webRoot, "src/ui/workbench/FuzzyPicker.tsx"), [
+    ['import { type FuzzyRankableItem,', usesPinyin + 'import { type FuzzyRankableItem,'],
+    ["  const search = useMemo(\n", "  const pinyin = usePinyin();\n  const search = useMemo(\n"],
+    ["    [items, now],\n  );\n  const state =", "    [items, now, pinyin],\n  );\n  const state ="],
+  ]],
+  [resolve(webRoot, "src/desktop/commands/usePaletteNavigation.ts"), [
+    ["function usePaletteSearch(", usesPinyin + "function usePaletteSearch("],
+    ["  const search = useMemo(\n", "  const pinyin = usePinyin();\n  const search = useMemo(\n"],
+    ["    [items, openedAt, frecency],", "    [items, openedAt, frecency, pinyin],"],
+  ]],
+  [resolve(webRoot, "src/ui/workbench/FuzzyPickerViews.tsx"), [
+    ['import { formatRecentAge } from "./fuzzyScore";', notesPinyin + 'import { formatRecentAge } from "./fuzzyScore";'],
+    ["            Try fewer words, another scope (Tab), or remove a filter\n", '            {searchNote("Try fewer words, another scope (Tab), or remove a filter")}\n'],
+  ]],
+  [resolve(webRoot, "src/ui/workbench/FuzzyPickerCompactRows.tsx"), [
+    ['import type { FuzzySearchResult } from "./fuzzyScore";', notesPinyin + 'import type { FuzzySearchResult } from "./fuzzyScore";'],
+    ["            Try fewer words or another scope.\n", '            {searchNote("Try fewer words or another scope.")}\n'],
+  ]],
+]);
+const readingFonts = resolve(webRoot, "src/fonts.ts");
+/** Names the file of a font's stylesheet that nearly every text needs. */
+function fontFile(css: string): string {
+  const [, folder, name, sheet] = /^((?:@[\w-]+\/)([\w-]+))\/([\w-]+)\.css$/.exec(css) ?? [];
+  if (!sheet) throw new Error("Unknown reading font: " + css);
+  const part = sheet.startsWith("chinese-") ? sheet : `latin-${sheet}`;
+  return `${folder}/files/${name}-${part}-normal.woff2?url`;
+}
 const workbenchEditor = "/ui/workbench/DraftEditor.tsx";
 const shellEntries = [
   ["auth/passkeyExternalPage.ts", "shared-auth"],
   ["admin/main.tsx", "shared-admin"],
   ["main.tsx", "core"],
+  // Only what both surfaces share (below).
   ["desktop/DesktopApp.tsx", "app"],
   ["mobile/MobileApp.tsx", "mobile"],
+  // These import the editor. A phone reads them after the text (composerLater.tsx).
+  ["mobile/MobileComposer.tsx", "composer"],
+  ["documents/DraftEditor.tsx", "composer"],
+  ["ComposerSheet.tsx", "session-settings"],
+  ["SessionStartSettings.tsx", "session-settings"],
+  ["desktop/DesktopApp.tsx", "desktop"],
   ["desktop/tiling/DesktopCockpitShell.tsx", "cockpit"],
 ] as const;
 
@@ -76,9 +151,12 @@ export default defineConfig({
           includeDependenciesRecursively: false,
           groups: [
             { name: "react-vendor", priority: 10, test: /\/node_modules\/(react|react-dom|scheduler)\// },
-            { name: "preload", priority: 10, test: /vite\/preload-helper|\/web\/lazyParts\.ts$/ },
+            { name: "preload", priority: 10, test: /vite\/preload-helper|\/web\/lazyParts\.ts$|\.woff2\?url$/ },
             { name: "babel-runtime", priority: 10, test: /\/node_modules\/@babel\/runtime\// },
             { name: "mui", test: /\/node_modules\/(@mui|@emotion)\// },
+            // Shell and JSON are part of every conversation (cowboyShellGrammar.ts).
+            { name: "languages", priority: 7, test: commonLanguages },
+            { name: "languages-rare", priority: 6, test: /\/node_modules\/refractor\/lang\/(?!(bash|json)\.js)/ },
             { name: "highlighter", priority: 5, includeDependenciesRecursively: true, test: /\/node_modules\/(react-syntax-highlighter|refractor|highlight\.js|prismjs)\// },
             // Markdown embeds HTML, CSS and JS parsers. Keep their static dependencies
             // together with Lezer to prevent a parser ↔ editor initialization cycle.
@@ -92,16 +170,23 @@ export default defineConfig({
               minShareCount: 2,
               name(id, ctx) {
                 if (!groups.size) {
-                  for (const [root, name] of shellEntries) {
-                    const entry = resolve(webRoot, "src", root);
-                    const pending = [...(ctx.getModuleInfo(entry)?.importedIds ?? [])];
+                  const local = (root: string, stop: (id: string) => boolean): Set<string> => {
+                    const found = new Set<string>();
+                    const imports = (id: string) => ctx.getModuleInfo(id)?.importedIds ?? [];
+                    const pending = [...imports(resolve(webRoot, "src", root))];
                     while (pending.length) {
                       const next = pending.pop()!;
-                      if (groups.has(next) || next.includes("node_modules") || !next.startsWith("/")) continue;
+                      if (found.has(next) || stop(next) || next.includes("node_modules") || !next.startsWith("/")) continue;
                       if (next.endsWith(workbenchEditor)) continue;
-                      groups.set(next, name);
-                      pending.push(...(ctx.getModuleInfo(next)?.importedIds ?? []));
+                      found.add(next);
+                      pending.push(...imports(next));
                     }
+                    return found;
+                  };
+                  const phone = local("mobile/MobileApp.tsx", () => false);
+                  for (const [root, name] of shellEntries) {
+                    const stop = (id: string): boolean => groups.has(id) || (name === "app" && !phone.has(id));
+                    for (const module of local(root, stop)) groups.set(module, name);
                   }
                 }
                 return groups.get(id);
@@ -251,6 +336,47 @@ export default defineConfig({
           .replace(open, "subscribeDraftRestore(sessionId, (restored, allowCleanup = true) => {")
           .replace(cleanup, "if (allowCleanup && !restoredIds.has(token.id)")
           .replace(close, "editorRef.current?.refreshImages();\n      }, seed.attachments, attachmentsRef.current),");
+      },
+    },
+    {
+      // What the first conversation does not need (later.ts).
+      name: "matrix-later",
+      enforce: "pre",
+      resolveId(source, importer) {
+        return laterParts.find(([from, name]) => importer === from && source === name)?.[2] ?? null;
+      },
+      transform(code, id) {
+        if (id === readingFonts) {
+          const files: string[] = [];
+          code = code.replace(/import\("(@fontsource[^"]+)"\)/g, (load, css: string) =>
+            `readingFont(() => ${load}, fontFile${String(files.push(fontFile(css)))})`);
+          if (files.length !== 11) this.error("The reading fonts have changed");
+          return [
+            `import { readingFont } from ${JSON.stringify(resolve(webRoot, "fontsLater.ts"))};`,
+            ...files.map((file, index) => `import fontFile${String(index + 1)} from ${JSON.stringify(file)};`),
+            code,
+          ].join("\n");
+        }
+        const changes = laterChanges.get(id);
+        if (!changes) return null;
+        for (const [text, changed] of changes) {
+          if (code.split(text).length !== 2) this.error("A later part has lost its place: " + text);
+          code = code.replace(text, () => changed);
+        }
+        return code;
+      },
+      generateBundle() {
+        for (const [from, name, later] of laterParts) {
+          const imports = this.getModuleInfo(from)?.importedIds;
+          if (imports && !imports.includes(later)) this.error("A later part is back in the start: " + name);
+        }
+      },
+    },
+    {
+      name: "matrix-highlighter",
+      enforce: "pre",
+      resolveId(source) {
+        return source === "react-syntax-highlighter" ? resolve(webRoot, "highlighter.ts") : null;
       },
     },
     {
