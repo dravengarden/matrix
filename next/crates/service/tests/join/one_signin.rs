@@ -1010,3 +1010,95 @@ async fn a_session_of_an_earlier_native_sign_in_goes_on() -> Result<()> {
     lived(&host, &mut near, &start, "two", "ended").await?;
     host.stop().await
 }
+
+/// Another Machine refreshed the credential. This one replaces its workers
+/// when they are idle. Until then a running turn keeps its tools, and the
+/// person can still answer, add to and stop it. A sign-out ends that at once.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_refresh_leaves_a_running_turn_its_tools_and_controls() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["agent_calls"] = json!({"mode":"tasks"});
+    for flag in ["steer", "delivery_steer"] {
+        cfg[flag] = json!(true);
+    }
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    installed(&mut near).await?;
+    sign_in(&host, &mut near, "all", "one").await?;
+    applied(&mut near).await?;
+    let body = json!({"tag":"create","session":"n-a","provider":"codex","operation":"create"});
+    placed(&host, "fixture", body).await?;
+    let grant = projects::gateway::grant(&mut near).await?;
+    let start = workers::next(&mut near, "ensure_session").await?;
+    let mut worker = snapshot(&start);
+    worker["delivery_controls"]["version"] = json!(2);
+    send(&mut near, json!({"type":"snapshot","worker":worker})).await?;
+    event(&mut near, 1, json!({"event":"ready"})).await?;
+    let id = prompted(&host, &mut near, "n-a", "one").await?;
+    let began = json!({"event":"turn_started","turn_id":id,"command_id":id});
+    event(&mut near, 2, began).await?;
+    let question = include_str!("../../../machine-wire/tests/data/worker-events.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|x| x["frame"]["event"]["event"] == "permission_request")
+        .context("question")?;
+    event(&mut near, 3, question["frame"]["event"].clone()).await?;
+
+    // Two refreshes in a row, while the turn is busy.
+    worker["state"] = json!("busy");
+    worker["current_turn_id"] = id.clone();
+    worker["pending_permissions"] = json!([question["frame"]["event"]["request_id"]]);
+    worker["drain_requested"] = json!(true);
+    worker["last_runtime_seq"] = json!(3);
+    for _ in 0..2 {
+        send(&mut near, json!({"type":"snapshot","worker":worker})).await?;
+    }
+    let list = || projects::gateway::invoke("calls.list", json!({}));
+    let answer = projects::gateway::ask(&mut near, &grant, list()).await?;
+    assert_eq!(answer["value"]["calls"], json!([]), "{answer}");
+
+    let read = json!({"tag":"history","session":"n-a"});
+    let page = api_reading(&host, &read, "delivery").await?;
+    let target = &page["summary"]["steer"]["target"];
+    assert_eq!(target["turn_id"], id, "{page}");
+    let steer = json!({"tag":"steer","session":"n-a","operation":"more","text":"more",
+        "prompt":page["summary"]["steer"]["prompt"],"target":target});
+    api(&host, &steer).await?;
+    assert_eq!(
+        workers::next(&mut near, "steer").await?["worker_epoch"],
+        "w"
+    );
+    let ask = &page["items"][0]["state"]["approval"];
+    let approve = json!({"tag":"approve","session":"n-a","operation":"yes","request":ask["request"],
+        "epoch":ask["epoch"],"sequence":ask["sequence"],"option":"yes"});
+    api(&host, &approve).await?;
+    workers::next(&mut near, "permission").await?;
+
+    let seen = row(&host).await?;
+    let out = json!({"tag":"logout","operation":"out","generation":seen["generation"]});
+    let person = format!(
+        "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nx-matrix-account: fixture\r\n"
+    );
+    let (status, seen) = host
+        .request("/v1/account", Some(&out.to_string()), &person)
+        .await?;
+    assert_eq!(status, 200, "{seen}");
+    // Its Machine did not even confirm yet.
+    let wipe = asked(&mut near, "apply_provider_auth").await?;
+    assert_eq!(wipe["envelope"]["action"], "wipe");
+    let answer = projects::gateway::ask(&mut near, &grant, list()).await?;
+    assert_eq!(answer["error"]["code"], "gateway_unavailable", "{answer}");
+    // A person can always stop it.
+    api(
+        &host,
+        &json!({"tag":"stop","session":"n-a","operation":"stop","prompt":"one"}),
+    )
+    .await?;
+    workers::next(&mut near, "cancel_turn").await?;
+    host.stop().await
+}
