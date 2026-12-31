@@ -335,6 +335,33 @@ fn one_sign_in_opens_every_machine_and_leaves_no_trace_outside_the_vault() -> Re
 }
 
 #[test]
+fn image_needs_the_current_shared_delivery_on_the_bound_machine() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    world.sign_in("first", "one")?;
+    let login = world.login(NEAR);
+    let b = &login.binding;
+    let launch = machine_wire::StartSession {
+        provider: b.provider.clone(),
+        provider_account_id: b.account_id.clone(),
+        provider_version: b.provider_version.clone(),
+        provider_generation_digest: b.generation_digest.clone(),
+        provider_auth_generation: Some(1),
+        ..Default::default()
+    };
+    let ready = || login.image_ready(&b.machine, &launch, &[image_plugin(login)]);
+    world.settle(FAR)?;
+    assert!(!ready());
+    world.settle(NEAR)?;
+    assert!(ready());
+    world.refresh(FAR, 1, "two")?;
+    assert!(!ready());
+    world.settle(NEAR)?;
+    assert!(ready());
+    Ok(())
+}
+
+#[test]
 fn the_first_refresh_wins_and_the_other_machine_gets_it() -> Result<()> {
     let root = tempfile::tempdir()?;
     let world = World::open(root.path())?;

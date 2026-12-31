@@ -1512,14 +1512,13 @@ impl Login {
         (shared.fits() && status.state == State::Ready).then_some(status.sign_in)
     }
     pub(super) fn usage_replica(&self) -> Option<u64> {
+        self.google().then(|| self.delivered_replica()).flatten()
+    }
+    pub(super) fn delivered_replica(&self) -> Option<u64> {
         let shared = self.shared()?;
         let b = &self.binding;
         let status = shared.status()?;
-        if !self.google()
-            || !self.installed()
-            || self.current()? < status.sign_in
-            || status.state != State::Ready
-        {
+        if !self.installed() || self.current()? < status.sign_in || status.state != State::Ready {
             return None;
         }
         let recipient = self.live.lock().unwrap().recipient?;
