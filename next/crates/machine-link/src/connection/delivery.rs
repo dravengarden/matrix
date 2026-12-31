@@ -814,6 +814,7 @@ impl<L: Ledger> Link<L> {
         session: &str,
         root: &str,
         base: Option<&str>,
+        operation: &str,
     ) -> Result<(), Error> {
         self.with(|i| {
             if i.connection != conn {
@@ -828,6 +829,7 @@ impl<L: Ledger> Link<L> {
                     adapter: machine_wire::WorkspaceAdapter::Workspace,
                     payload: machine_wire::AdapterPayload::Workspace(
                         machine_wire::WorkspaceRequest {
+                            operation: Some(operation.into()),
                             root: root.into(),
                             session_id: session.into(),
                             base_session_id: base.map(str::to_owned),

@@ -7,8 +7,8 @@ fn fixture(
     let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
     db.write_with(|tx| {
         tx.execute_batch(
-            "CREATE TABLE service_sessions(session TEXT PRIMARY KEY);
-        INSERT INTO service_sessions VALUES('n-one');",
+            "CREATE TABLE service_sessions(session TEXT PRIMARY KEY, registration BLOB);
+        INSERT INTO service_sessions VALUES('n-one',NULL);",
         )?;
         super::super::install(tx)?;
         crate::join::calls::install(tx)?;
@@ -78,6 +78,37 @@ fn colocated_foreign_reply_holds_the_start() -> Result<()> {
             |r| r.get(0),
         )?;
         assert!(why.contains("attestation failed"));
+        Ok(())
+    })
+}
+
+#[test]
+fn deleted_checkout_attestation_is_obsolete() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (db, request, _, answer) = fixture(&dir)?;
+    db.write_with(|tx| {
+        tx.execute_batch("INSERT INTO service_tree_names VALUES('n-one'); DELETE FROM service_worktrees; DELETE FROM service_projects; DELETE FROM service_sessions;")?;
+        Ok(())
+    })?;
+    request.finish(&db, Ok(&answer))?;
+    db.read_with(|tx| {
+        assert!(stored(tx, "n-one")?.is_none());
+        Ok(())
+    })
+}
+
+#[test]
+fn colocated_retry_prepares_the_session_name_without_adopting_the_directory() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (db, _, _, _) = fixture(&dir)?;
+    db.write_with(|tx| {
+        tx.execute_batch("
+          UPDATE service_projects SET cwd=NULL,failure='check the directory';
+          UPDATE service_worktrees SET candidate='/trees/n-one';")?;
+        let reg=json!({"owner":{"Person":"owner"},"provider":"antigravity","digest":"fixture","creation":"create","scope":"project/account/demo"});
+        tx.execute("UPDATE service_sessions SET registration=?",[serde_json::to_vec(&reg)?])?;
+        Joined::choose_tree(tx,"n-one","retry","ticket")?;
+        assert!(matches!(Joined::checkout_in(tx,"n-one")?, Checkout::Prepare(_,name,_) if name=="n-one"));
         Ok(())
     })
 }
