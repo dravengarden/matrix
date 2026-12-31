@@ -48,13 +48,10 @@ if [[ $full ]] || native; then
   fi
   export ROLLBACK_SERVICE=$live/package/bin/service MATRIX_NEXT_FILES=$live/package/bin/matrix-next-files
   rollback_fixture "$live/installation" "$short"
-  staged=$(grep -v "^#" "$here/../tools/staged-filter")
-  shell nice bash tools/with-c-cache cargo nextest run --workspace --locked --run-ignored only --no-fail-fast --retries 0 \
-    --test-threads 24 --status-level fail --failure-output final \
-    -E "$staged"
+  shell nice python3 -B "$here/../tools/native.py" staged "$base"
 fi
 if [[ $full ]]; then
-  shell nice bash tools/with-c-cache cargo nextest run --workspace --locked --no-fail-fast --retries 0 --status-level fail --failure-output final
+  shell nice python3 -B "$here/../tools/native.py" full "$base"
   shell nice python3 crates/service/test-kills.py
 fi
 if [[ $(git -C "$work" rev-parse HEAD) != "$rev" ]] || ! git -C "$work" diff --quiet HEAD; then echo "the checkout changed while it was tested"; exit 1; fi

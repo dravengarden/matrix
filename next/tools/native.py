@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Native lane of related, also usable from next/ at the desk."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import subprocess
+import sys
+import time
+
+import build_log
+
+SOURCE = ["every_table_is_named_once", "every_table_of_the_service_is_known",
+          "every_route_says_what_it_does_in_the_trash"]
+THREADS = "24" if platform.node().split(".")[0] == "hawk" else "8"
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True).rstrip("\n")
+
+
+def git(*args):
+    return output("git", "-C", "..", *args)
+
+
+def select(packages, files, desk):
+    homes = {p["name"]: str(Path(p["manifest_path"]).parent.relative_to(Path.cwd().parent)) + "/"
+             for p in packages}
+    changed = {name for name, home in homes.items() if any(f.startswith(home) for f in files)}
+    if any(f.startswith("components/config/") for f in files):
+        changed.add("matrix-config")
+    # A removed edge or member need not exist in the current graph.
+    global_change = any(
+        f.startswith(("next/contract/", "next/Cargo.", "next/.cargo/", ".cargo/",
+                      "flake.", "rust-toolchain", ".config/nextest", "next/.config/nextest"))
+        or (f.startswith("next/crates/") and (f.endswith("/Cargo.toml")
+            or not f.startswith(tuple(homes.values())))) for f in files)
+    if global_change:
+        return changed, set(homes)
+    if desk and "matrix-config" not in changed:
+        return changed, changed.copy()
+    reached = changed.copy()
+    while more := {p["name"] for p in packages
+                   if any(d["name"] in reached for d in p["dependencies"])} - reached:
+        reached |= more
+    return changed, reached.intersection(homes)
+
+
+def key(tree, selection):
+    # All tracked inputs, not Cargo's freshness estimate. Include shell settings
+    # that affect compilation, without storing their values in a receipt.
+    h = hashlib.sha256()
+    settings = sorted((k, v) for k, v in os.environ.items()
+                      if k.startswith(("RUST", "CARGO_", "NEXTEST_", "CC", "CFLAGS")))
+    for item in [tree, sorted(selection), settings, THREADS, platform.machine(),
+                 output("rustc", "-vV"), output("cargo", "nextest", "--version")]:
+        h.update(json.dumps(item).encode())
+    return h.hexdigest()
+
+
+def clean_tree():
+    if git("status", "--porcelain", "--untracked-files=normal"):
+        return None
+    return git("rev-parse", "HEAD^{tree}")
+
+
+def green(token, save=False):
+    if not token:
+        return False
+    directory = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "next-green"
+    path = directory / token
+    try:
+        if save:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            tmp = path.with_suffix(f".{os.getpid()}")
+            tmp.write_text(token)
+            tmp.replace(path)
+        return path.read_bytes() == token.encode()
+    except OSError:
+        return False
+
+
+def run(lines, *args):
+    if args[0] == "cargo" and args[1] != "fmt":
+        args = ("bash", "tools/with-c-cache", *args)
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, errors="replace") as proc:
+        for line in proc.stdout:
+            lines.append(line)
+            if not line.lstrip().startswith("PASS "):
+                print(line, end="", flush=True)
+        if code := proc.wait():
+            raise SystemExit(code)
+
+
+def check(mode, base, record, lines):
+    files = set(git("diff", "--name-only", "-z", "--no-renames", base).split("\0"))
+    files.update(git("ls-files", "--others", "--exclude-standard", "-z").split("\0"))
+    packages = json.loads(output("cargo", "metadata", "--offline", "--locked",
+                                 "--no-deps", "--format-version=1"))["packages"]
+    changed, picked = select(packages, files, mode == "desk")
+    if mode in ("staged", "full"):
+        picked = {p["name"] for p in packages}
+    tree = clean_tree()
+    record.update(changed=sorted(changed), selected=sorted(picked), tree=tree)
+    token = key(tree, picked) if tree and picked and mode == "related" else None
+    reused = green(token)
+    record["reused"] = reused
+    print(f"{mode}: {sorted(picked)}, reused={reused}", flush=True)
+    flags = [arg for name in sorted(picked) for arg in ("-p", name)]
+    test = ["cargo", "nextest", "run", "--locked", "--timings", "--test-threads", THREADS,
+            "--no-fail-fast", "--retries", "0", "--status-level", "pass", "--failure-output", "final"]
+    if mode in ("desk", "related"):
+        test += ["--tool-config-file", f"matrix:{Path(__file__).resolve().with_name('priority.toml')}"]
+    if mode == "staged":
+        expression = " ".join(line for line in Path(__file__).with_name("staged-filter").read_text().splitlines()
+                              if not line.startswith("#"))
+        run(lines, *test, "--workspace", "--run-ignored", "only", "-E", expression)
+        return
+    if mode == "full":
+        run(lines, *test, "--workspace")
+        return
+    if mode == "desk":
+        run(lines, "bash", "crates/service/generate-reader.sh", "--check")
+    # Even a page edit or receipt hit must exercise the source readers.
+    if reused or "service" not in picked:
+        # Reuse the exact Cargo feature graph that produced the success.
+        source_flags = flags if "service" in picked else ["-p", "service", "--lib"]
+        run(lines, *test, *source_flags, *SOURCE)
+    if not picked or reused:
+        return
+    if mode == "desk" and picked == {"service"} and all(
+            f.startswith("next/crates/service/src/") and not f.endswith("/main.rs") and "/bin/" not in f
+            for f in files if f.startswith("next/crates/")):
+        run(lines, *test, *flags, "--lib")
+    else:
+        run(lines, *test, *flags, "--no-tests", "pass")
+    record["feedback_s"] = round(time.monotonic() - record["start"], 3)
+    print(f"Tests complete in {record['feedback_s']:.2f}s", flush=True)
+    run(lines, "cargo", "fmt", "--check", *flags)
+    run(lines, "cargo", "clippy", "--locked", "--timings", *flags, "--all-targets", "--", "-D", "warnings")
+    if token and tree == clean_tree():
+        green(token, save=True)
+
+
+def main(mode, base):
+    record = dict(mode=mode, commit=git("rev-parse", "HEAD"), start=time.monotonic(),
+                  load=os.getloadavg()[0], threads=int(THREADS), result=1)
+    lines = []
+    try:
+        check(mode, base, record, lines)
+        record["result"] = 0
+    finally:
+        record["seconds"] = round(time.monotonic() - record.pop("start"), 3)
+        build_log.publish(record, lines)
+
+
+if __name__ == "__main__":
+    mode, base = sys.argv[1:]
+    if mode not in ("desk", "related", "staged", "full"):
+        sys.exit("expected desk, related, staged or full and a base revision")
+    main(mode, base)

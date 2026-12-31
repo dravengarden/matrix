@@ -1,0 +1,84 @@
+"""Selection, receipts, build history. Run from next/ with python3 -B tools/native_test.py."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import build_log
+import native
+
+
+def package(name, *dependencies):
+    return dict(name=name, manifest_path=str(Path.cwd() / "crates" / name / "Cargo.toml"),
+                dependencies=[dict(name=d) for d in dependencies])
+
+
+class Native(unittest.TestCase):
+    packages = [package("bottom"), package("service", "bottom", "matrix-config"),
+                package("cli", "service"), package("other")]
+
+    def test_reach(self):
+        def pick(path, desk=False):
+            return native.select(self.packages, [path], desk)[1]
+
+        self.assertEqual(pick("next/crates/bottom/src/lib.rs", True), {"bottom"})
+        self.assertEqual(pick("next/crates/bottom/src/lib.rs"), {"bottom", "service", "cli"})
+        self.assertEqual(pick("components/config/src/lib.rs"), {"service", "cli"})
+        self.assertEqual(pick("next/gui/page.ts"), set())
+        for path in ["next/crates/gone/src/lib.rs", "next/crates/service/Cargo.toml",
+                     "next/Cargo.lock", "rust-toolchain.toml", "next/contract/contract.tsp"]:
+            self.assertEqual(len(pick(path)), 4)
+
+    def test_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_CACHE_HOME=tmp), \
+                patch.object(native, "output", return_value="pinned"):
+            key = native.key("one", ["service"])
+            self.assertFalse(native.green(key))
+            native.green(key, save=True)
+            self.assertTrue(native.green(key))
+            self.assertFalse(native.green(native.key("two", ["service"])))
+            self.assertFalse(native.green(native.key("one", ["cli"])))
+            (Path(tmp) / "next-green" / key).write_text("partial")
+            self.assertFalse(native.green(key))
+
+    def test_never_reuse_a_dirty_tree(self):
+        with patch.object(native, "git", return_value="?? untracked.rs"):
+            self.assertIsNone(native.clean_tree())
+
+    def test_source_readers_on_hit_and_empty_selection(self):
+        for files in ["next/crates/service/src/lib.rs", "notes.md"]:
+            with patch.object(native, "git", return_value=files), \
+                    patch.object(native, "output", return_value=json.dumps(dict(packages=self.packages))), \
+                    patch.object(native, "clean_tree", return_value="same"), \
+                    patch.object(native, "green", side_effect=bool), patch.object(native, "run") as run:
+                native.check("related", "base", {}, [])
+                run.assert_called_once()
+                if files.startswith("next/crates/"):
+                    self.assertIn("cli", run.call_args.args)
+                    self.assertNotIn("--lib", run.call_args.args)
+                for name in native.SOURCE:
+                    self.assertIn(name, run.call_args.args)
+
+    def test_only_numbers_and_names(self):
+        values = build_log.totals([
+            "   Compiling cli v0.1 (/private/token)", "secret source text",
+            " PASS [ 0.250s] (1/2) cli::transport private_test",
+            " FAIL [ 1.250s] (2/2) cli something_private",
+            "Cache hits (Rust)   42", "Cache hits (Rust)   1"])
+        self.assertEqual(values["compiled_s"], {"cli": None})
+        self.assertEqual(values["test_s"], {"cli": 1.5})
+        self.assertEqual(values["cache"]["rust_hits"], 43)
+        self.assertNotIn("private", json.dumps(values))
+        with tempfile.TemporaryDirectory() as tmp:
+            expired = Path(tmp) / "2000-01-01.ndjson"
+            expired.touch()
+            os.utime(expired, (0, 0))
+            build_log.append(dict(time="2026-12-31", **values), Path(tmp))
+            self.assertFalse(expired.exists())
+            self.assertEqual(len(list(Path(tmp).iterdir())), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

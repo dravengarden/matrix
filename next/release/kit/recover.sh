@@ -20,12 +20,9 @@ preparing)
   steady && finish || exit 3
   echo "UNCHANGED, old service healthy"; exit 0 ;;
 rolling)
-  # A cut could have interrupted rollback. Never retry the candidate.
+  # Retain the candidate only if the predecessor cannot take the ledger.
   if [ "$current" = "$A" ]; then
     put "$E/service.of-$A.json" "$E/service.json" || exit 3
-    if ! runs || ! answers; then
-      NO_CLOSE=1 bring "$A" || exit 3
-    fi
   elif [ "$current" != "$B" ]; then exit 3; fi
   rolling_return "$A" "$PREVIOUS"
   exit 0 ;;

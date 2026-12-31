@@ -110,12 +110,21 @@ except release.Refused as refusal:
     sys.exit(f"refused: {refusal}")
 P
   rc=$?; no_closer; return "$rc"; }
-put() { install -m 600 "$1" "$E/.new.tmp" && mv -f "$E/.new.tmp" "$2"; }
+put() {
+  install -m 600 "$1" "$E/.new.tmp" && sync "$E/.new.tmp" &&
+    mv -f "$E/.new.tmp" "$2" && sync "$E"
+}
 MARK=$H/.sixteenth-step   # what is under way; a killed script leaves it, recover.sh reads it
 lock() { exec 9>/run/matrix-next-sixteenth.lock; flock -n 9 || no "another step of this kit is running"; }
 page_pending() { local dir; dir=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("component_updates") or "")' "$E/service.json") || no "cannot check page decision"; [ -n "$dir" ] && [ -e "$dir/page.pending" ]; }
-begin() { page_pending && no "run recover.sh for pending page"; [ ! -e "$MARK" ] || no "a step was cut ($(cat "$MARK")): run recover.sh first"; echo "$*" > "$MARK.tmp" && mv -f "$MARK.tmp" "$MARK"; }
-finish() { rm -f "$MARK"; }
+# Like the installer's link switch, commit recovery data before halt.
+begin() {
+  page_pending && no "run recover.sh for pending page"
+  [ ! -e "$MARK" ] || no "a step was cut: run recover.sh first"
+  echo "$*" > "$MARK.tmp" && sync "$MARK.tmp" &&
+    mv -f "$MARK.tmp" "$MARK" && sync "$H" || exit 3
+}
+finish() { rm -f "$MARK" && sync "$H"; }
 bring() { # bring ID: use the slice-aware installer for either version, also when half of it is done already. Gap: some seconds
   [ "${2:-}" = checked ] || bash "$HERE/between.sh" "$1" --before || return 73
   close_pages; python3 -I - "$HERE" "$1" <<'P'
@@ -194,14 +203,23 @@ resumed() {
   # Check as soon as work returns. An approval can legitimately be
   # answered during the following twelve-second crash-loop probe.
   health && was=$(same_run) && [ -n "$was" ] && [ "$(readlink "$H/current")" = "releases/$1" ] &&
-    python3 -IB "$HERE/rolling.py" restored "$MARK" "$1" && steady && [ "$(same_run)" = "$was" ]
+    python3 -IB "$HERE/rolling.py" restored "$MARK" "$1" || {
+      local rc=$?
+      if [ "$rc" = 75 ] && [ -n "${was:-}" ] && [ "$(same_run)" = "$was" ] && answers; then
+        echo "Service still answering. No automatic return on an incomplete snapshot. Marker retained." >&2
+        exit 3
+      fi
+      return 1
+    }
+  steady && [ "$(same_run)" = "$was" ]
 }
 rolling_return() {
   local old=$1 previous=$2
-  # bring uses BETWEEN with both ledger readers, and cannot bounce forward
-  # into a failed release if the old one fails too.
-  if [ "$(readlink "$H/current")" != "releases/$old" ]; then
-    NO_CLOSE=1 bring "$old" || exit 3
+  # The precheck may refuse before halt, or either stopped reader after it.
+  local _kind _from candidate _previous
+  read -r _kind _from candidate _previous < "$MARK" || exit 3
+  if [ "$(readlink "$H/current")" != "releases/$old" ] || ! answers; then
+    NO_CLOSE=1 bring "$old" || keep_new "$candidate" "$E/service.to-$candidate.json"
   fi
   before_link "$previous" || exit 3
   # The ledger readers ran in BETWEEN. Missing work can be reported, but
@@ -213,6 +231,6 @@ rolling_return() {
     echo "RETURNED to $old, service healthy"
     return 0
   fi
-  echo "Recovery incomplete on $old, stopping with the marker intact"
-  exit 3
+  if answers; then echo "Old service running, stability not confirmed"; exit 3; fi
+  keep_new "$candidate" "$E/service.to-$candidate.json"
 }

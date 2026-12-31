@@ -21,6 +21,15 @@ class Refusal(Exception):
     pass
 
 
+class Pending(Refusal):
+    """The Machine withheld its entire list during a start or command."""
+
+
+def agent_hosts(config):
+    accounts = [config.get("account"), *config.get("accounts", {}).values()]
+    return {a["place"]["machine"] for a in accounts if a and a.get("place")} - {"portable"}
+
+
 def require(ok, why):
     if not ok:
         raise Refusal(why)
@@ -56,7 +65,7 @@ def service_pid():
                                        timeout=2))
 
 
-def report(peer, mode):
+def report(peer, mode, prior=None):
     peer.settimeout(5)
     peer.connect(SOCKET)
     pid = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
@@ -70,6 +79,8 @@ def report(peer, mode):
     require(row["pid"] == pid and service_pid() == pid, "service changed")
     cfg = json.loads(CONFIG.read_text())
     require(set(row["online"] + row["away"]) == set(cfg["machines"]), "different Machine inventory")
+    hosts = agent_hosts(cfg).intersection(row["online"])
+    require(hosts if prior is None else hosts.intersection(prior), "no original session Machine online")
     return row
 
 
@@ -107,21 +118,29 @@ def compare(before, now):
     require(now["pid"] != before["pid"], "original service still running")
     returned = set(before["online"]).intersection(now["online"]) - {"portable"}
     require(returned, "no original Machine has returned")
+    working = {w["machine"] for w in before["workers"]} - {"portable"}
+    require(not working or returned & working, "no original working Machine has returned")
     workers = {w["session"]: w for w in now["workers"]}
+    withheld = "snapshot or command pending" in now["blocked"]
+    reported = {w["machine"] for w in now["workers"]}
+    pending = False
     for old in before["workers"]:
         if old["machine"] not in returned:
             continue
         w = workers.get(old["session"])
         if w is None and recorded(old):
             continue
+        if w is None and withheld and old["machine"] not in reported:
+            pending = True
+            continue
         require(w is not None and all(w[k] == old[k] for k in ("machine", "worker", "generation")),
                 "original worker missing or replaced")
         require(w["seq"] >= old["seq"], "worker replay incomplete")
         missing = set(old["approvals"]) - set(w["approvals"])
         require(not missing or recorded(old, missing, w["seq"]), "original approval missing")
-    absent = set(before["online"]) - set(now["online"])
-    if absent:
-        print("Machines still away:", ", ".join(sorted(absent)))
+    if pending:
+        raise Pending("worker list not yet available")
+    return set(before["online"]) - set(now["online"])
 
 
 def save(path, before):
@@ -150,9 +169,16 @@ def await_return(before, seconds):
     while True:
         try:
             with socket.socket(socket.AF_UNIX) as peer:
-                compare(before, report(peer, b"S"))
+                absent = compare(before, report(peer, b"S", before["online"]))
+            if absent:
+                require(time.monotonic() >= end, "waiting for the remaining Machines")
+                print("Machines still away:", ", ".join(sorted(absent)))
             print("Returning Machines verified against original workers, positions and approvals")
             return
+        except Pending:
+            if not seconds or time.monotonic() >= end + 360:
+                raise
+            time.sleep(.5)
         except (Refusal, OSError, ValueError, subprocess.SubprocessError) as error:
             if time.monotonic() >= end:
                 raise Refusal(str(error) if isinstance(error, Refusal) else type(error).__name__) from error
@@ -224,6 +250,9 @@ if __name__ == "__main__":
     elif len(sys.argv) == 4 and sys.argv[1] == "restored":
         try:
             restored(Path(sys.argv[2]), sys.argv[3])
+        except Pending:
+            print("Still waiting for a complete worker list; service not verified", file=sys.stderr)
+            sys.exit(75)
         except (OSError, Refusal, ValueError) as error:
             raise SystemExit(f"Recovery incomplete: {error if isinstance(error, Refusal) else type(error).__name__}")
     else:
