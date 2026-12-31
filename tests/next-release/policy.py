@@ -7,7 +7,7 @@ import re
 import sys
 
 from merged import translate
-from selection import CASES, HERE, LAYOUTS, Plan, changed, git, revision, select
+from selection import layouts_for, HERE, LAYOUTS, Plan, changed, git, revision, select
 
 sys.path.insert(0, str(HERE.parent / "related"))
 import related
@@ -233,6 +233,18 @@ def build(args):
                 for proof in proofs:
                     add(key, path, proof)
         translate(links, files, expected)
+        # A phone Chromium recording still witnesses Chromium execution.
+        # Use the two representative engines for layout-independent cases.
+        for key in list(links):
+            if not key.startswith("stand:") or "@" not in key:
+                continue
+            generic, layout = key.split("@", 1)
+            if layout not in LAYOUTS:
+                raise ValueError("invalid recorded layout " + layout)
+            if layout not in layouts_for(generic[6:], LAYOUTS):
+                files[generic].update(files[key])
+                links[generic].update(proof + " (paired layouts from " + layout + ")"
+                                      for proof in links.pop(key))
         components = tuple(
             c
             for c, k in [
@@ -361,7 +373,7 @@ def build(args):
             del prior[key]
         elif generic == key and any(key + "@" + layout in links for layout in LAYOUTS):
             value = prior.pop(key)
-            for layout in LAYOUTS:
+            for layout in layouts_for(generic[6:], LAYOUTS):
                 prior[key + "@" + layout] = value
     carried = {k: v for k, v in prior.items() if k not in links}
     # Keep a passing aggregate only for the portion outside this delta.
@@ -423,9 +435,9 @@ def build(args):
                 case + "@" + layout
                 for case in cases
                 for layout in LAYOUTS
-                if not args.full
-                and "stand:" + case not in links
-                and "stand:" + case + "@" + layout not in links
+                if layout not in layouts_for(case, LAYOUTS)
+                or (not args.full and "stand:" + case not in links
+                    and "stand:" + case + "@" + layout not in links)
             ),
             screens=[]
             if picture_reason

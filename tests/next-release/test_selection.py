@@ -12,7 +12,7 @@ from unittest.mock import patch
 from release import run
 from nightly_report import require_green
 from browser import complete, groups
-from selection import CASES, CORE, LAYOUTS, plan_for, select, version_only
+from selection import PAIRED, CASES, CORE, LAYOUTS, plan_for, select, version_only
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "next/crates/service"))
 import check_guards
@@ -176,10 +176,14 @@ class Selection(unittest.TestCase):
         self.assertEqual({c for c in CASES if c.startswith("gap-")}, expected)
         for shards in (1, 2, 3, 4):
             cuts, pages, edge = groups(select([], full=True), shards)
-            self.assertEqual(len(cuts), 32)
+            self.assertEqual(len(cuts), 30)
             self.assertTrue(all(len(labels) == 1 for _, labels in cuts))
-            want = Counter(f"{layout} {c}" for c in CASES for layout in LAYOUTS)
-            want.update(f"{layout} updateInstalled" for layout in LAYOUTS)
+            self.assertEqual(len(PAIRED), 51)
+            self.assertTrue(PAIRED <= CASES)
+            want = Counter(f"{layout} {c}" for c in CASES
+                           for layout in (LAYOUTS[:2] if c in PAIRED else LAYOUTS))
+            want.update(f"{layout} updateInstalled" for layout in LAYOUTS[:2])
+            self.assertEqual(want.total(), 980)
             self.assertEqual(Counter(s for _, batch in cuts+pages+edge for s in batch), want)
             self.assertEqual([mode for mode, _ in edge], ["bundle", "offline", "off"])
             self.assertEqual(len({(s[0].split()[0], m) for m, s in cuts+pages+edge}), len(cuts+pages+edge))

@@ -11,7 +11,7 @@ import subprocess
 from threading import Lock
 import time
 
-from selection import CASES
+from selection import CASES, layouts_for
 
 SCRIPT = "tests/session-choice/select.mts"
 ORIGIN = "https://localhost:34871"
@@ -67,21 +67,28 @@ def groups(plan, shards):
     # Round robin layouts at each duration. Start the longest waits first.
     gaps = sorted((c for c in plan.cases if c.startswith("gap-")),
                   key=lambda c: (-int(c.split("-")[-2]), c))
-    cuts = [(case, [f"{layout} {case}"]) for case in gaps for layout in plan.layouts]
+    cuts = [(case, [f"{layout} {case}"]) for case in gaps for layout in layouts_for(case, plan.layouts)]
     ordinary = sorted(c for c in plan.cases if c not in gaps and
                       not c.startswith("bundle-") and c != "updateInstalled")
-    pages = [(f"page-{i}", [f"{layout} {c}" for c in ordinary[i::shards]])
+    pages = [(f"page-{i}", [f"{layout} {c}" for c in ordinary[i::shards]
+                            if layout in layouts_for(c, plan.layouts)])
              for i in range(min(shards, len(ordinary))) for layout in plan.layouts]
+    pages = [group for group in pages if group[1]]
     # The second TLS server uses one fixed port, so only this lane is serial.
     edge = []
     bundle = sorted(c for c in plan.cases if c.startswith("bundle-"))
     if bundle:
-        edge.append(("bundle", [f"{layout} {c}" for layout in plan.layouts for c in bundle]))
+        edge.append(("bundle", [f"{layout} {c}" for layout in plan.layouts for c in bundle if layout in layouts_for(c, plan.layouts)]))
     if "updateInstalled" in plan.cases:
-        edge.extend((mode, [f"{layout} updateInstalled" for layout in plan.layouts])
+        edge.extend((mode, [f"{layout} updateInstalled" for layout in layouts_for("updateInstalled", plan.layouts)])
                     for mode in ("offline", "off"))
     exact = {k[6:] for k in plan.checks if k.startswith("stand:")}
     if exact:
+        for label in exact:
+            case, sep, layout = label.partition("@")
+            if sep and layout not in layouts_for(case, plan.layouts):
+                raise ValueError("unmapped browser layout " + label)
+
         def selected(label):
             layout, case = label.split()
             return case in exact or case + "@" + layout in exact
@@ -193,7 +200,7 @@ def case_passes(plan, logs):
         return {label for label in exact
                 if all(counts[f"{layout} {label.split('@')[0]}"] ==
                        (2 if label.split('@')[0] == "updateInstalled" else 1)
-                       for layout in ([label.split('@')[1]] if '@' in label else plan.layouts))}
+                       for layout in ([label.split('@')[1]] if '@' in label else layouts_for(label, plan.layouts)))}
     return {case for case in plan.cases
             if all(counts[f"{layout} {case}"] == (2 if case == "updateInstalled" else 1)
-                   for layout in plan.layouts)}
+                   for layout in layouts_for(case, plan.layouts))}

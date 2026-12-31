@@ -33,6 +33,7 @@ let before = process.env["PAGE_BEFORE"];
 const transition = process.env["BUNDLE_TRANSITION"];
 let dist = newest;
 const results = process.env["RESULTS"];
+const paired = new Set((await readFile(new URL("./paired.txt", import.meta.url), "utf8")).trim().split("\n"));
 const rounds = Number(process.env["ROUNDS"] ?? "2");
 
 const sessions = new Map<string, Prompt[]>();
@@ -8269,6 +8270,7 @@ try {
   for (const [engine, browser] of [["chromium", chromium], ["webkit", webkit]] as const)
     for (const phone of [true, false])
       for (const [name, run] of Object.entries(cases)) {
+        if (!exact && paired.has(name) && phone !== (engine === "webkit")) continue;
         if (!exact && bundle && phone !== (engine === "webkit")) continue;
         if ((name === "updateInstalled") !== Boolean(transition)) continue;
         const label = `${engine}-${phone ? "phone" : "desktop"} ${name}`;

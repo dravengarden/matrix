@@ -8,6 +8,13 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 CASES = frozenset((HERE / "cases.txt").read_text().splitlines())
 LAYOUTS = ("chromium-desktop", "webkit-phone", "chromium-phone", "webkit-desktop")
+PAIRED = frozenset((HERE.parent / "session-choice/paired.txt").read_text().splitlines())
+
+
+def layouts_for(case, layouts):
+    return tuple(l for l in layouts if case not in PAIRED or l in LAYOUTS[:2])
+
+
 CORE = frozenset("""
 legacyPrompt slowReceipt queuedEnd trash finishedDialog offlineTakeBack reload
 gap-codex-1-5-reload wholeCard answers signInSteps expired ended
