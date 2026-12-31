@@ -65,6 +65,13 @@ export class Library {
         signal: req.signal,
         body: JSON.stringify({ ...body, ...move }),
       });
+      // A scheduled row cannot currently move atomically with its timer.
+      // A conflict does not establish that the scheduled send was stopped.
+      if (move.action === "trash" && record(body["expected_schedule"]) && result.status === 409) {
+        return Response.json({
+          error: "Could not move this draft to Trash. It may still send at its scheduled time.",
+        }, { status: 409 });
+      }
       if (result.ok) changed?.(session);
       return result;
     }
