@@ -308,7 +308,7 @@ test("wrap-up advertises a pinned turn without promising text injection", async 
   await line.connect(() => undefined);
   const req=new Request("https://example.invalid");
   const options=await line.delivery(session,"delivery-options",undefined,req);
-  expect(await options.json()).toMatchObject({target,steer:false,wrap_up_steering:true});
+  expect(await options.json()).toMatchObject({target,steer:false,wrap_up_steering:true,wrap_up_queued_supported:true,wrap_up_draft_supported:true});
 });
 
 test("held delivery is visible and cannot fall back to the next turn", async () => {

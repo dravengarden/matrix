@@ -65,7 +65,7 @@ export async function delivery(
     const saved = shared ? await service.deliveryPolicy(row.session) : undefined;
     if (saved instanceof Response) return saved;
     return Response.json({
-      target: target ?? row.wrap ?? null, wrap_up_steering: Boolean(row.wrap), steer: Boolean(target), controls: { version: 1, next_checkpoint: row.steer?.checkpoint === true },
+      target: target ?? row.wrap ?? null, wrap_up_steering: Boolean(row.wrap), wrap_up_queued_supported: true, wrap_up_draft_supported: true, steer: Boolean(target), controls: { version: 1, next_checkpoint: row.steer?.checkpoint === true },
       editing: !!editing, editing_id: editing?.id ?? null, editing_token: editing?.token ?? null,
       status: status(row), paused: row.paused === true, hold,
       policy: saved ?? { mode: "next_turn", revision: 0 },
