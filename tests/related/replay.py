@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from picture_links import SCREENS, drawing
 from related import REF, git, load_edges, select
 
 # Separate scoring data. Never read by the selector. Alternatives are individual
@@ -121,6 +122,8 @@ class Costs:
                     seconds += sum(times)
                 else:
                     missing.append(test)
+            elif kind == "picture":
+                seconds += 270.32 / 148
             elif test == "real:walk":
                 seconds += 26.265
             elif test == "build:service":
@@ -176,6 +179,11 @@ def run(logs, out, index=None):
     edges = load_edges(index)
     model = Costs(logs)
     out.mkdir(exist_ok=True)
+    (out / "picture-links.json").write_text(
+        json.dumps({label: drawing(label) for label in sorted(SCREENS)}, indent=2)
+        + "\n"
+    )
+    picture_rows = []
     cache = {}
 
     def replay(head, base=None, product=False):
@@ -202,8 +210,10 @@ def run(logs, out, index=None):
         "",
         "All rows include the real walk. B counts stand-in case names, with each explicitly recorded layout counted separately. R counts Rust tests. J counts JS files or filtered declarations. U counts named missing links. Minutes cover priced tests only. See plans.json for each selection, reason and unpriced item.",
         "",
-        "|Commit|Subject|B|R|J|Other selections|U|Min + unknown|",
-        "|---|---|---:|---:|---:|---|---:|---:|",
+        "P counts individual baseline pairs. P? counts unresolved or absent screen mappings. Estimates include a mean of 270.32/148 seconds per selected pair, excluding setup. No images were captured in the replay.",
+        "",
+        "|Commit|Subject|B|R|J|P|P?|Other selections|U|Min + unknown|",
+        "|---|---|---:|---:|---:|---:|---:|---|---:|---:|",
     ]
     for row in git("log", "-60", "--format=%H %s", REF).splitlines():
         rev, title = row.split(" ", 1)
@@ -217,6 +227,19 @@ def run(logs, out, index=None):
                 "bun:",
             )
         ]
+        pictures = sum(k.startswith("picture:") for k in labels)
+        picture_rows.append(
+            dict(
+                head=rev,
+                pairs={k[8:]: v for k, v in labels.items() if k.startswith("picture:")},
+                gaps={
+                    k: v
+                    for k, v in info["unknown"].items()
+                    if v.startswith("screen mapping for ")
+                },
+            )
+        )
+        unmapped = sum(k.startswith("group:screen mapping for ") for k in labels)
         other = ", ".join(
             k
             for k in labels
@@ -228,6 +251,7 @@ def run(logs, out, index=None):
                     "websocket:",
                     "guards:",
                     "stand:",
+                    "picture:",
                     "bun:",
                     "group:",
                     "real:walk",
@@ -244,8 +268,9 @@ def run(logs, out, index=None):
         title = title.replace("|", "/").replace("\n", " ")
         cost = f"{info['minutes']:.3f} + ?" if info["minutes"] else "untimed"
         table.append(
-            f"|{rev[:10]}|{title}|{b}|{r}|{j}|{other or '—'}|{len(info['unknown'])}|{cost}|"
+            f"|{rev[:10]}|{title}|{b}|{r}|{j}|{pictures}|{unmapped}|{other or '—'}|{len(info['unknown'])}|{cost}|"
         )
+    (out / "pictures-60.json").write_text(json.dumps(picture_rows, indent=2) + "\n")
     (out / "60.md").write_text("\n".join(table) + "\n")
     faults = [
         "# Historical witnesses",

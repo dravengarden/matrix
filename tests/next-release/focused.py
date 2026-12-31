@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 from selection import HERE
+from baseline import stage
 
 
 def walk(name, env, stream):
@@ -253,20 +254,32 @@ def execute(name, env, stream, args):
 def pictures(screens, env, stream):
     out = Path(env["logs"]) / "pictures"
     pattern = "^(?:" + "|".join(map(re.escape, sorted(screens))) + ")$"
-    subprocess.run(
-        [sys.executable, "-B", "tests/parity/build.py", out],
-        env=dict(env, FILTER=pattern),
-        check=True,
-        stdout=stream,
-        stderr=subprocess.STDOUT,
-    )
+    stage(screens, Path(env["PICTURE_BASELINE"]), out)
+    page = Path(env["logs"]) / "packages/page"
+    if not page.is_dir():
+        raise RuntimeError("picture comparison requires the built candidate page")
+    for cmd in (
+        ["bun", "tests/parity/run.mjs", page, page, out, "--accepted-reference"],
+        ["node", "tests/parity/compare.mjs", out],
+    ):
+        subprocess.run(
+            cmd,
+            env=dict(env, FILTER=pattern, FONTCONFIG_FILE=env["MATRIX_VISUAL_FONTS"]),
+            check=True,
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+        )
     for suffix in ("-old.png", "-new.png", "-new-undimmed.png", "-diff.png"):
         if {p.name for p in out.glob("*" + suffix) if p.stat().st_size} != {
             s + suffix for s in screens
         }:
             raise RuntimeError("unexpected picture selection " + suffix)
     rows = re.findall(
-        r"^\| ([^ ]+) \| [0-9.]+ \|", out.with_suffix(".md").read_text(), re.M
+        r"^\| ([^ ]+) \| [0-9.]+ \| (\d+) \|", out.with_suffix(".md").read_text(), re.M
     )
-    if sorted(rows) != sorted(screens):
+    if sorted(key for key, _ in rows) != sorted(screens):
         raise RuntimeError("missing or duplicate comparison")
+    changed = {key: int(count) for key, count in rows if int(count)}
+    if changed:
+        print("Changed pixels requiring acceptance", changed, file=stream)
+    return changed

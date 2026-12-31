@@ -10,9 +10,9 @@ from selection import CASES, HERE, LAYOUTS, Plan, changed, git, revision, select
 
 sys.path.insert(0, str(HERE.parent / "related"))
 import related
+from picture_links import SCREENS, page_input, shared_kind
 
 NIGHTLY_REASON = "Nightly integration baseline measures interactions across all components and refreshes coverage for every test."
-SCREENS = frozenset((HERE / "pictures.txt").read_text().splitlines())
 WALK = "real:walk"
 # Seconds from the reference round. Other figures below are planning allowances.
 PHASE = dict(
@@ -146,6 +146,15 @@ def repair_state(path, base, head):
                 tested_at=batch["tested_at"],
                 receipt=str(path),
             )
+    if "pictures" in previous and "screens_passed" in previous["pictures"]:
+        batch = previous.pop("pictures")
+        green = set(batch["screens_passed"])
+        if not green <= SCREENS or batch["passed"] != (green == SCREENS):
+            raise ValueError("invalid picture receipt")
+        for screen in SCREENS:
+            previous["picture:" + screen] = dict(
+                passed=screen in green, tested_at=batch["tested_at"], receipt=str(path)
+            )
     return last, original, previous
 
 
@@ -220,53 +229,61 @@ def build(args):
             raise ValueError(
                 "links cover the entire browser inventory. Review the shared input before a full run"
             )
-    page = [
-        p
-        for p in paths
-        if p.startswith(("next/gui/", "web/", "next/install/"))
-        and not p.endswith((".test.ts", ".test.tsx", ".md"))
-        and "/fixture/" not in p
-        and p.endswith((".ts", ".tsx", ".js", ".css", ".html", ".woff", ".woff2"))
-    ]
+    page = [p for p in paths if page_input(p)]
     picture_reason = (args.pictures_reason or "").strip()
-    if args.full and (edges or edges.stores):
+    if args.full:
         for path in page:
-            for key, proofs in related.select(
-                base, head, edges, paths=[path]
-            ).links.items():
-                if key.startswith("picture:"):
+            one = related.select(base, head, edges, paths=[path])
+            for key, proofs in one.links.items():
+                if key.startswith(("picture:", "group:screen mapping for ")):
                     for proof in proofs:
                         add(key, path, proof)
+            gaps.update(
+                {
+                    k: v
+                    for k, v in one.unknown.items()
+                    if v.startswith("screen mapping for ")
+                }
+            )
+    for path in page:
+        if not args.full:
+            add("build:page", path, "page assembly input for the release comparison")
+            components = tuple(dict.fromkeys((*components, "web", "page")))
     screens = [k for k in links if k.startswith("picture:")]
     if screens and (
         not page
         or any(not files[key].issubset(page) for key in screens)
-        or len(screens) >= len(SCREENS)
+        or (len(screens) >= len(SCREENS) and not picture_reason)
         or any(k[8:] not in SCREENS for k in screens)
     ):
         raise ValueError(
             "pictures require a changed page and individual baseline screens"
         )
     if picture_reason:
-        if not page or not re.search(
-            r"\b(theme|shared layout|base components?|fonts?)\b", picture_reason, re.I
+        shared = {path: shared_kind(path) for path in page if shared_kind(path)}
+        if not shared or not any(
+            re.search(
+                r"\b" + re.escape(kind.rstrip("s")) + r"s?\b", picture_reason, re.I
+            )
+            for kind in shared.values()
         ):
             raise ValueError(
-                "all pictures require a changed page and a written shared UI reason"
+                "all pictures require a matching shared UI input and a written reason"
             )
         for key in screens:
             del links[key]
         for path in page:
+            links.pop("group:screen mapping for " + path, None)
+        gaps = {
+            k: v for k, v in gaps.items() if not v.startswith("screen mapping for ")
+        }
+        for path in shared:
             add("pictures", path, picture_reason)
-    elif page:
-        # There is no safe default screen. Require a named mapping or bounded
-        # offline review for this specific module, never invoke unfiltered parity.
-        for path in page:
-            if any(path in files[screen] for screen in screens):
-                continue
-            key = "screen mapping for " + path
-            gaps[key] = key
-            add("group:" + key, path, "missing picture link to the 148-pair baseline")
+    elif any(shared_kind(p) for p in page):
+        if not args.plan:
+            raise ValueError(
+                "shared UI input requires a written --pictures-reason before capture"
+            )
     # Some fallback labels describe the same two prerequisite checks.
     # Schedule the checks once, retaining each reason in the plan.
     for key in (
@@ -291,6 +308,8 @@ def build(args):
                 path,
                 "one release walk on the real page and service with a scripted Machine",
             )
+    if "pictures" in links:
+        prior = {k: v for k, v in prior.items() if not k.startswith("picture:")}
     for key in list(prior):
         if not key.startswith("stand:"):
             continue
@@ -330,6 +349,7 @@ def build(args):
     omitted = [k for k in omitted if k not in links]
     receipt = dict(
         reason=why or None,
+        pictures_reason=picture_reason or None,
         schema=1,
         kind="nightly" if args.nightly else "release",
         release_base=original,
@@ -351,7 +371,6 @@ def build(args):
         components=components,
         cases=sorted(cases),
         layouts=LAYOUTS if cases else (),
-        pictures_reason=picture_reason or None,
         omitted=dict(
             whole_lanes=omitted,
             browser_cases=sorted(CASES - cases),

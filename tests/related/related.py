@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 from profiles import Profiles
+from picture_links import add_frames
 
 REF = "0b670d77b66d39459be19946c1ada50d191bc437"
 HARNESS = "tests/session-choice/select.mts"
@@ -739,6 +740,7 @@ def select(
         spans = list(hunks(diff))
         if not spans:
             plan.gap(path, "metadata or binary input " + path)
+            add_frames(plan, path, diff)
             continue
         for rev, offset in ((base, 0), (head, 2)):
             ranges = [(h[offset], h[offset + 1]) for h in spans if h[offset + 1]]
@@ -762,6 +764,7 @@ def select(
                 route_recorded(plan, path, text, ranges, matches)
             if "deleted file mode" in diff:
                 plan.gap(path + " removed", "surviving callers of " + path)
+        add_frames(plan, path, diff)
     for alias, prefix in [("@gaps", "gap-"), ("@bundle", "bundle-")]:
         evidence = plan.links.pop("stand:" + alias, set())
         if evidence:

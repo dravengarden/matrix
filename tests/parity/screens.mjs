@@ -1,49 +1,16 @@
 import { createRequire } from "node:module";
 import { copyFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { frames, selected, settings, scenarios } from "./targets.mjs";
 import { INTERNAL, MARKED } from "./replay.mjs";
 const { chromium, webkit } = createRequire(import.meta.url)(
   process.env.MATRIX_VISUAL_PLAYWRIGHT + "/playwright",
 );
 const [out, ...urls] = process.argv.slice(2);
+const baseline = urls.at(-1) === "--accepted-reference";
+const filter = new RegExp(process.env.FILTER || ".");
 mkdirSync(out, { recursive: true });
 let failed = false;
-const settings = [
-  "appearance",
-  "editor",
-  "notifications",
-  "agent",
-  "providers",
-  "machines",
-  "info",
-  "observability",
-  "upgrades",
-  "account",
-  "integration",
-  "automations",
-];
-const screens = [
-  "conversation",
-  "markdown",
-  "approval",
-  "question",
-  "long",
-  "running",
-  "error",
-  "notices",
-  "sessions",
-  "children",
-  "session-menu",
-  "create",
-  "composer",
-  "file",
-  "review",
-  "settings",
-  ...settings.slice(0, 10).map((s) => "settings-" + s),
-  "slow",
-  "update",
-  "offline",
-];
 const ids = new Set(["markdown", "approval", "question", "long", "running", "error", "notices"]);
 // A gap in both pages is no pixel. Name it instead: each row in view has the
 // mark of its provider, and no picture tells an ID of the service.
@@ -99,6 +66,7 @@ async function capture(browser, phone, theme, i, screen) {
   const visible = (text) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
   const wait = (ms) => page.waitForTimeout(ms);
   const shot = async (name = screen) => {
+    if (baseline && !selected(filter, phone, theme, name)) return;
     // A row under the pointer shows its actions, but not at the same moment.
     if (!phone && ["sessions", "children"].includes(name)) await page.mouse.move(1439, 899);
     await wait(450);
@@ -237,6 +205,7 @@ async function capture(browser, phone, theme, i, screen) {
     }
     if (screen === "running" && !phone) {
       await shot("queue-closed");
+      if (baseline && !selected(filter, phone, theme, "running")) return;
       await btn(/^Queue · messages waiting/).click();
       await page.getByText("Check the report", { exact: true }).filter({visible: true}).first().waitFor();
     }
@@ -371,6 +340,8 @@ async function capture(browser, phone, theme, i, screen) {
     if (screen === "composer") {
       await page.getByText("Check tests", { exact: true }).filter({visible: true}).first().waitFor();
       await shot("composer-closed");
+      if (baseline && !selected(filter, phone, theme, "composer-open") &&
+          !selected(filter, phone, theme, "composer-keyboard")) return;
       await page
         .locator(phone ? "textarea:visible" : ".cm-content:visible")
         .first()
@@ -378,6 +349,7 @@ async function capture(browser, phone, theme, i, screen) {
       if (!phone) await page.keyboard.press("i");
       await page.keyboard.type("Check the next change");
       await shot("composer-open");
+      if (baseline && !selected(filter, phone, theme, "composer-keyboard")) return;
       await page.setViewportSize({ ...viewport, height: viewport.height - 310 });
       await shot("composer-keyboard");
       return;
@@ -413,7 +385,7 @@ async function capture(browser, phone, theme, i, screen) {
     }
     await page.mouse.move(0, 0);
     await shot();
-    if (screen === "running" && phone) {
+    if (screen === "running" && phone && (!baseline || selected(filter, phone, theme, "queue-open"))) {
       await btn(/^Expand queued messages$/i).tap();
       await btn(/^Collapse queued messages$/i).waitFor();
       await page.getByText("Check the report", { exact: true }).filter({visible: true}).first().waitFor();
@@ -443,23 +415,17 @@ for (const [engine, phone] of [
   [chromium, false],
   [webkit, true],
 ]) {
+  const cases = scenarios(phone);
+  const wanted = (screen, theme) =>
+    (baseline ? frames(screen, phone) : [screen]).some((name) => selected(filter, phone, theme, name));
+  if (!cases.some((screen) => wanted(screen, "light") || wanted(screen, "dark"))) continue;
   const browser = await engine.launch();
   try {
-    for (const screen of [
-      ...screens,
-      ...(phone
-        ? ["reading", "integration", "usage", "automations", "evals", "experiments"]
-        : ["integration", "automations"]
-      ).map((k) => "settings-" + k),
-    ]) {
+    for (const screen of cases) {
       const jobs = [];
       for (const theme of ["light", "dark"])
-        for (const i of [0, 1])
-          if (
-            new RegExp(process.env.FILTER || ".").test(
-              [phone ? "phone" : "desktop", theme, screen].join("-"),
-            )
-          )
+        for (const i of baseline ? [1] : [0, 1])
+          if (wanted(screen, theme))
             if (screen === "update") {
               // A second simultaneous worker update competes for the same
               // browser process during the first paint.

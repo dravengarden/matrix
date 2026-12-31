@@ -359,9 +359,15 @@ class Policy(unittest.TestCase):
         from focused import pictures
 
         self.assertEqual(len(policy.SCREENS), 148)
-        with TemporaryDirectory() as tmp, patch("focused.subprocess.run") as run:
+        with (
+            TemporaryDirectory() as tmp,
+            patch("focused.stage"),
+            patch("focused.subprocess.run") as run,
+        ):
             out = Path(tmp) / "pictures"
             out.mkdir()
+            (Path(tmp) / "packages/page").mkdir(parents=True)
+            env = {"logs": tmp, "PICTURE_BASELINE": tmp, "MATRIX_VISUAL_FONTS": "font"}
             names = sorted(policy.SCREENS)[:2]
             for name in names:
                 for kind in ("old", "new", "new-undimmed", "diff"):
@@ -369,8 +375,10 @@ class Policy(unittest.TestCase):
             out.with_suffix(".md").write_text(
                 "".join(f"| {n} | 0.0 | 0 |\n" for n in names)
             )
-            pictures(names, {"logs": tmp}, None)
-            run.assert_called_once()
+            self.assertEqual(pictures(names, env, None), {})
+            self.assertEqual(run.call_count, 2)
+            self.assertIn("--accepted-reference", run.call_args_list[0].args[0])
+            self.assertIn("tests/parity/compare.mjs", run.call_args_list[1].args[0])
             import re
 
             pattern = run.call_args.kwargs["env"]["FILTER"]
@@ -378,10 +386,10 @@ class Policy(unittest.TestCase):
                 sorted(filter(re.compile(pattern).search, policy.SCREENS)), names
             )
             with self.assertRaises(RuntimeError):
-                pictures(names[:1], {"logs": tmp}, None)
+                pictures(names[:1], env, None)
             (out / f"{names[0]}-diff.png").unlink()
             with self.assertRaises(RuntimeError):
-                pictures(names, {"logs": tmp}, None)
+                pictures(names, env, None)
 
     def test_failed_shard_does_not_erase_other_passes(self):
         with TemporaryDirectory() as tmp:
@@ -423,7 +431,15 @@ class Policy(unittest.TestCase):
         base, head = "3fef83f4b4^", "3fef83f4b4"
         self.assertNotIn("pictures", plan(base, head)["checks"])
         self.refused(base, head, "--pictures-reason", "just in case")
-        p = plan(base, head, "--pictures-reason", "shared layout changes every panel")
+        self.refused(
+            base, head, "--pictures-reason", "shared layout changes every panel"
+        )
+        with patch("policy.changed", return_value=["web/src/App.tsx"]):
+            self.assertNotIn("pictures", plan(base, head)["checks"])
+            self.refused(base, head, "--pictures-reason", "font")
+            p = plan(
+                base, head, "--pictures-reason", "shared layout changes every panel"
+            )
         self.assertIn("pictures", p["checks"])
         self.assertNotIn("browser", p["checks"])
 

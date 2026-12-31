@@ -80,7 +80,6 @@ case "$step" in
     for batch in 9-16 17-24 25-32 33-40 41-48 49-56 57-60; do
       PRESS_SEEDS=$batch one host websocket::waits::pausing::the_order_of_presses_holds_for_every_text
     done ;;
-  pictures) cd ..; unset FILTER; python3 -B tests/parity/build.py "$logs/pictures" ;;
   long-conversation)
     stage
     cd ..

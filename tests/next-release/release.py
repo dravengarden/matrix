@@ -13,7 +13,7 @@ import traceback
 
 from browser import browser, groups, case_passes
 from selection import HERE, git, revision
-from policy import build
+from policy import build, SCREENS
 from focused import execute, pictures
 
 
@@ -68,14 +68,20 @@ def run(plan, head, logs, work, args):
 
     screens = {k[8:] for k in plan.checks if k.startswith("picture:")}
 
+    differences = {}
+
     def step(name, focused=False):
         filename = f"focused-{plan.checks.index(name)}" if focused else name
         start = time.monotonic()
         ok = False
         with (logs / f"{filename}.log").open("w") as stream:
             try:
-                if name == "filtered-pictures":
-                    pictures(screens, env, stream)
+                if name in ("pictures", "filtered-pictures"):
+                    differences.update(
+                        pictures(
+                            SCREENS if name == "pictures" else screens, env, stream
+                        )
+                    )
                 elif focused:
                     execute(name, env, stream, args)
                 elif name == "browser":
@@ -94,16 +100,30 @@ def run(plan, head, logs, work, args):
         results[name] = dict(
             passed=ok, log=filename + ".log", seconds=round(time.monotonic() - start, 2)
         )
+        if name in ("pictures", "filtered-pictures") and ok:
+            requested = SCREENS if name == "pictures" else screens
+            results[name].update(
+                passed=not differences,
+                screens_passed=sorted(requested - differences.keys()),
+                differences=differences.copy(),
+            )
         (logs / f"{filename}.json").write_text(json.dumps(results[name]))
         print(name, results[name], flush=True)
-        return ok
+        return results[name]["passed"]
 
     def compare():
         if screens:
             step("filtered-pictures")
             batch = results.pop("filtered-pictures")
             for screen in screens:
-                results["picture:" + screen] = batch.copy()
+                results["picture:" + screen] = dict(
+                    log=batch["log"],
+                    seconds=batch["seconds"],
+                    passed=screen in batch.get("screens_passed", ()),
+                    changed_pixels=differences.get(screen, 0)
+                    if "screens_passed" in batch
+                    else None,
+                )
 
     prepare()
     # An unbuildable component must fail before any long test lane starts.
@@ -204,8 +224,7 @@ def run(plan, head, logs, work, args):
         pages.result()
         if "rehearsal" in plan.checks:
             guest.result()
-    # Isolate timing-sensitive probes from browser contention. Pictures rebuild
-    # web/dist and must never race assembly. Packages consume committed Git only.
+    # Run pictures from the pinned page, isolated from concurrent browser load.
     compare()
     for name in ("pictures", "long-conversation"):
         if name in plan.checks:
