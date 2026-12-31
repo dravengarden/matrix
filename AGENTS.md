@@ -296,7 +296,7 @@ list and the affected paths, and give a reason for `high`.
     [`docs/wait-cache-observability.md`](docs/wait-cache-observability.md) and
     [`docs/agent-api.md`](docs/agent-api.md#pre-dispatch-triage-long-waits-and-prompt-cache).
 - **Configuration**: the Service and each Device own one TOML file through the
-  unified framework in `src/config.rs`; see `docs/configuration.md`. Decide
+  unified framework in `components/config/src/lib.rs`; see `docs/configuration.md`. Decide
   every new setting with its "Where a setting belongs" rule (wiring/secret →
   CLI/env, UI-edited runtime state → database, everything else → config file,
   scoped to the enforcing process). Never add a behavioural environment

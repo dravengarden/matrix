@@ -1,4 +1,4 @@
-//! The commands a Codex worker names by itself. A person sends one as an
+//! The commands a worker names by itself. A person sends one as an
 //! ordinary prompt, so the service only keeps where the newest list stands.
 use super::*;
 use rusqlite::Transaction;
@@ -52,7 +52,12 @@ impl Joined {
         row: &mut Summary,
         reg: &Registration,
     ) -> Result<()> {
-        if self.offers.commands && self.has_commands(reg) {
+        if self.offers.commands
+            && matches!(
+                self.provider_kinds.get(&reg.digest),
+                Some(ProviderKind::Codex | ProviderKind::Antigravity)
+            )
+        {
             row.commands = Some(tx.query_row(
                 "SELECT coalesce(max(position),0) FROM service_frames WHERE session=? AND kind=?",
                 (&row.session, KIND),

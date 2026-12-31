@@ -20,11 +20,54 @@ const LEASE: Duration = Duration::from_secs(5);
 const MAX_SOURCE_BYTES: usize = 33 * 1024;
 const MAX_SDK_BYTES: usize = 64 * 1024;
 const MAX_TIMEOUT_MS: u64 = 60_000;
+/// The line to the service takes frames of 64 levels and 262,144 values, and
+/// is lost for all workers beyond that. What a program chooses stays below,
+/// with room for the frame around it. The old broker shared a process with
+/// the Controller and needed no such limit.
+const MAX_DEPTH: usize = 50;
+const MAX_VALUES: usize = 250_000;
+/// The operation around its arguments.
+const CALL_VALUES: usize = 4;
+
+/// The number of values in `value`, or nothing if it is nested too deep.
+fn weigh(value: &Value, depth: usize) -> Option<usize> {
+    let depth = depth.checked_sub(1)?;
+    let inner = |sum: usize, item| Some(sum + weigh(item, depth)?);
+    match value {
+        Value::Array(items) => items.iter().try_fold(1, inner),
+        Value::Object(fields) => fields.values().try_fold(1, inner),
+        _ => Some(1),
+    }
+}
+
+/// As many operations as one answer can carry. The rest waits for the next.
+fn take(calls: &mut Vec<(usize, Value)>) -> Vec<Value> {
+    let mut room = MAX_VALUES;
+    let fit = calls.iter().take_while(|(weight, _)| {
+        let left = room.checked_sub(*weight);
+        room = left.unwrap_or(0);
+        left.is_some()
+    });
+    let fit = fit.count();
+    calls.drain(..fit).map(|(_, call)| call).collect()
+}
+
+/// The end of a program, without a value the line cannot carry.
+fn bounded(done: Value) -> Value {
+    let code = match weigh(&done, MAX_DEPTH) {
+        None => "result_not_json",
+        Some(values) if values > MAX_VALUES => "result_too_large",
+        Some(_) => return done,
+    };
+    let logs = &done["frame"]["logs"];
+    let logs = logs.as_str().unwrap_or_default();
+    json!({"frame":{"done":false,"error":{"code":code},"logs":logs}})
+}
 
 #[derive(Default)]
 struct State {
     /// Operations the service has not taken yet.
-    calls: Vec<Value>,
+    calls: Vec<(usize, Value)>,
     waiting: HashMap<u64, oneshot::Sender<Value>>,
     next: u64,
     done: Option<Value>,
@@ -89,15 +132,18 @@ impl Host for Service {
         _remaining: Duration,
     ) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
+            let weight = weigh(&args, MAX_DEPTH)
+                .map(|values| values + CALL_VALUES)
+                .filter(|weight| *weight <= MAX_VALUES)
+                .ok_or_else(|| problem("invalid_argument", Some(op)).to_string())?;
             let (tx, rx) = oneshot::channel();
             let id = {
                 let mut state = self.0.lock();
                 state.next += 1;
                 let id = state.next;
                 state.waiting.insert(id, tx);
-                state
-                    .calls
-                    .push(json!({"call":id,"operation":op,"arguments":args}));
+                let call = json!({"call":id,"operation":op,"arguments":args});
+                state.calls.push((weight, call));
                 id
             };
             let _waiting = Waiting(&self.0, id);
@@ -192,7 +238,7 @@ pub fn start(
         let host = Service(run.clone());
         let work = async {
             let value = execute(&source, typescript, timeout_ms, &sdk, &host).await;
-            run.lock().done = Some(value);
+            run.lock().done = Some(bounded(value));
             run.news.notify_one();
             // Kept until the service has taken the answer.
             std::future::pending::<()>().await;
@@ -241,7 +287,7 @@ pub fn poll(session: &str, id: &str) -> Result<Value, &'static str> {
                     return Ok(json!({"calls":[],"done":done}));
                 }
                 if !state.calls.is_empty() {
-                    return Ok(json!({"calls":std::mem::take(&mut state.calls)}));
+                    return Ok(json!({"calls":take(&mut state.calls)}));
                 }
             }
             if tokio::time::timeout_at(deadline, run.news.notified())
@@ -269,4 +315,41 @@ pub fn cancel(session: &str, id: &str) -> Result<Value, &'static str> {
     find(session, id)?;
     remove(id);
     Ok(json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nested(levels: usize) -> Value {
+        (1..levels).fold(json!(0), |value, _| json!([value]))
+    }
+
+    #[test]
+    fn one_answer_never_exceeds_what_the_line_takes() {
+        assert_eq!(weigh(&json!({"a":[1,2],"b":null}), MAX_DEPTH), Some(5));
+        assert_eq!(weigh(&nested(MAX_DEPTH), MAX_DEPTH), Some(MAX_DEPTH));
+        assert_eq!(weigh(&nested(MAX_DEPTH + 1), MAX_DEPTH), None);
+        let mut calls: Vec<_> = [125_000, 125_000, 1, MAX_VALUES, 5]
+            .map(|weight| (weight, json!(weight)))
+            .into();
+        assert_eq!(take(&mut calls), [125_000, 125_000]);
+        assert_eq!(take(&mut calls), [1]);
+        assert_eq!(take(&mut calls), [MAX_VALUES]);
+        assert_eq!(take(&mut calls), [5]);
+        assert!(take(&mut calls).is_empty());
+    }
+
+    #[test]
+    fn a_result_the_line_cannot_carry_becomes_the_old_refusal() {
+        let done = |value| json!({"frame":{"done":true,"value":value,"logs":"seen"}});
+        assert_eq!(bounded(done(nested(40))), done(nested(40)));
+        for (value, code) in [
+            (nested(80), "result_not_json"),
+            (json!(vec![0; MAX_VALUES]), "result_too_large"),
+        ] {
+            let expected = json!({"frame":{"done":false,"error":{"code":code},"logs":"seen"}});
+            assert_eq!(bounded(done(value)), expected);
+        }
+    }
 }

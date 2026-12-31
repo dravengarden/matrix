@@ -27,6 +27,8 @@ pub struct Config {
     pub(super) pi_anthropic: bool,
     pub(super) push: Option<session_push::Config>,
     pub(super) agent_calls: Option<super::calls::Policy>,
+    #[serde(skip)]
+    pub(super) everyday: super::everyday::Everyday,
     #[serde(default)]
     pub(super) reviews: bool,
     #[serde(default)]
@@ -435,7 +437,9 @@ impl Config {
     /// For the operator, before an installation: names also what a start would
     /// only report and go on without.
     pub fn check(path: &Path) -> Result<()> {
-        if let Some(raw) = &Self::read(path)?.settings_translation {
+        let cfg = Self::read(path)?;
+        super::everyday::Everyday::read(&cfg.ledger)?;
+        if let Some(raw) = &cfg.settings_translation {
             super::translation::Settings::read(raw)?;
         }
         Ok(())

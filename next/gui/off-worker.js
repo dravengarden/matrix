@@ -46,7 +46,12 @@ async function refreshAfterOpening() {
   const timeout = setTimeout(() => check.abort(), 20000);
   try {
     const response = await conditionalShell(check.signal);
-    if (!check.signal.aborted) await refreshShell(response);
+    if (check.signal.aborted) return;
+    // A new page is on its way. Neither the next tap nor the time limit may
+    // throw it away: on a slow line it would never arrive.
+    clearTimeout(timeout);
+    checkingShell = undefined;
+    await refreshShell(response);
   } catch {
     // Offline or a new selection. The page also checks on return.
   } finally {

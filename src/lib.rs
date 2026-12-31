@@ -72,6 +72,11 @@ pub mod component_proof;
 pub mod composition;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod config;
+/// The configuration framework, a crate of its own that the new system shares.
+/// Compiled by path for the reason given at `matrix_session_rules`.
+#[cfg(any(feature = "full", feature = "machine-host"))]
+#[path = "../components/config/src/lib.rs"]
+pub mod matrix_config;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 #[path = "policy_floor/mod.rs"]
 pub mod matrix_policy_floor;

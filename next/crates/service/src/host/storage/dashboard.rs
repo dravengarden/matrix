@@ -194,7 +194,7 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
                 rows.push(CapacityRow {
                     label: label.clone(),
                     machine: route.machine.clone(),
-                    maximum: a.policy.limits.sessions_at_once.into(),
+                    maximum: a.current().limits.sessions_at_once.into(),
                     holders: holders(route)?,
                 });
             }

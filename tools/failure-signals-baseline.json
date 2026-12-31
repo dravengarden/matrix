@@ -909,7 +909,7 @@
   "src/composition/telemetry.rs": {
     "map_err_ignore": 2
   },
-  "src/config.rs": {
+  "components/config/src/lib.rs": {
     "map_err_ignore": 4
   },
   "src/core.rs": {

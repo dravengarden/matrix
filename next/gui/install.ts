@@ -6,7 +6,7 @@ import {guardPending} from "../install/prompt-guard.ts";
 import {submitKey} from "./reviewSubmit.ts";
 import { BrowserJournal, Delivery, ledger, type Decision, type SlowMessage } from "./dispatch.ts";
 import { showLoginSteps } from "../install/login-guard.ts";
-import { catalog, hosts } from "./providerMarks.ts";
+import { catalog, type Drawn, hosts } from "./providerMarks.ts";
 import { labelled } from "./names.ts";
 import { guardSheetOpening, phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
@@ -60,7 +60,7 @@ import type { Json } from "./wire.ts";
 
 import { agents, duplicateOptions, accountProvider, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
-import { Subscription } from "./push.ts";
+import { Subscription, presence } from "./push.ts";
 import { creationOpen, creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
 import { conversationPaint, screen } from "../install/prompt-guard.ts";
 import { openingSession, PromptTarget } from "./promptTarget.ts";
@@ -354,11 +354,20 @@ function saved(): Saved {
  *  projects follows every reading. */
 let choice: unknown;
 let chosenAt = 0;
+/** Who waits for it. The line reads it before the long list of sessions. */
+const choiceReads = new Set<() => void>();
 function offerRead(list: unknown): void {
   movedAccounts(list, call);
   choice = list;
+  if (list !== undefined) for (const go of choiceReads) go();
   checkoutReport.enable(timingTrash());
   chosenAt = list === undefined ? 0 : Date.now();
+}
+/** The sessions the page draws. Before the first list these are the saved ones,
+ *  and the page reads the catalog again as soon as it is connected. */
+function drawn(): Drawn[] {
+  return active?.connected()?.providers() ?? (page.shelf.read("new") ?? []).flatMap(row =>
+    typeof row["provider"] === "string" ? [{ provider: row["provider"] }] : []);
 }
 const priority = new OpenFirst();
 const READABLE = "matrix-readable";
@@ -388,7 +397,10 @@ async function waitForList(signal: AbortSignal, conversation = false): Promise<v
     });
 }
 async function readChoice(signal: AbortSignal): Promise<boolean> {
-  await waitForList(signal);
+  const read = new AbortController();
+  const go = (): void => read.abort();
+  choiceReads.add(go);
+  await waitForList(AbortSignal.any([signal, read.signal])).finally(() => choiceReads.delete(go));
   // The line has just read them.
   if (Date.now() < chosenAt + KEPT_MS) return true;
   const reply = await call("/v1/projects", { signal: AbortSignal.timeout(ANSWER_MS) });
@@ -478,10 +490,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
         return Response.json(descriptor);
       case "/api/plugins":
         return Response.json({
-          providers: catalog(choice, active?.connected()?.providers()),
+          providers: catalog(choice, drawn()),
           authentications: [],
           authentication_executors: [],
-          platform: { hosts: hosts(choice, active?.connected()?.providers()) },
+          platform: { hosts: hosts(choice, drawn()) },
         });
     }
   if (dashboardPath(path)) {
@@ -511,11 +523,15 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     const translated = await automationRequest(req.clone(), path, choice, call);
     if (translated) return translated;
   }
-  if (path === "/api/telemetry/ui-logs" && req.method === "POST" &&
-      record(choice) && choice["settings_observability"] === true)
-    return uiLogs.submit(req, descriptor["user_id"], descriptor["dataset_id"]);
-  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice), choice, uiLogs).catch(() => no("Settings could not be read."));
-  if (report !== undefined) return report;
+  const reader = descriptor;
+  const diagnosticsCall = path.startsWith("/api/observability/") ? call : network;
+  const report = await operationalRead(req, diagnosticsCall,
+    () => active?.connected() === undefined ? undefined : located(call, choice), choice, uiLogs)
+    .catch(() => no("Settings could not be read."));
+  if (report !== undefined) {
+    if (reader !== descriptor || state !== "ready" || Date.now() >= expires) return no(away("new"));
+    return report;
+  }
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
     if (choice === undefined) await readChoice(req.signal);
     if (!timingTrash()) return library.request(req, choice);
@@ -966,6 +982,21 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   // consume them, and only in the shell with no legacy server.
   if (!migrating && !url.search && /^\/api\/automations\/[\w-]+\/runs\/n-[\w-]+(?:\/(?:seen|continue))?$/.test(url.pathname))
     return old(req);
+  // The spool may contain a session reference in a discarded field. Only
+  // the signed-in, content-free projection may cross this boundary.
+  if (!migrating && !url.search && url.pathname === "/api/telemetry/ui-logs" && req.method === "POST") {
+    const signed = descriptor;
+    if (state !== "ready" || !signed || Date.now() >= expires || choice === undefined)
+      return new Response(null, { status: 503 });
+    if (!record(choice) || choice["settings_observability"] !== true)
+      return new Response(null, { status: 404 });
+    const save: typeof call = async (target, init) => {
+      if (descriptor !== signed || req.signal.aborted) return new Response(null, {status: 403});
+      return call(target, { ...init, keepalive: req.keepalive });
+    };
+    return uiLogs.submit(req, signed["user_id"], signed["dataset_id"],
+      choice["ui_history"] === true ? save : undefined);
+  }
   if (!migrating && !url.search && url.pathname === "/api/web-push/subscription") {
     if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
     const answer = await notices.existing(req);
@@ -975,13 +1006,21 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (!migrating && !url.search && url.pathname === "/api/notifications/presence" &&
       (req.method === "PUT" || req.method === "DELETE")) {
     // Never waits for the browser to list its notices.
+    if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
     waiting.show().catch(() => undefined);
+    if (record(choice) && choice["notification_presence"] === true) return presence(call, req);
     return new Response(null, { status: 204 });
   }
   // The legacy archive and its Undo belong to the same signed-in dataset.
-  if (!migrating && sessionDraftRequest(url, req.method)) {
+  const draftMove = migrating ? undefined : sessionDraftRequest(url, req.method);
+  if (draftMove) {
     const matrix = active?.connected();
     if (!matrix) return no(away("new"));
+    // "Trash all" stops at the first refusal. This row stays, the drafts after it move.
+    if (draftMove.session && matrix.undelivered(draftMove.session, draftMove.id)) {
+      active?.tell("An undelivered message is part of the conversation and stays here.");
+      return Response.json({ archived: false, removed: false });
+    }
     return library.request(req, choice, session => {
       if (matrix === active?.connected()) void matrix.changed(session).catch(() => undefined);
     });
