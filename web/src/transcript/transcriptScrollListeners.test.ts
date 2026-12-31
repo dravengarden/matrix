@@ -123,6 +123,19 @@ test("detached wheel input only requests the armed oldest-edge fallback", () => 
   }
 });
 
+test("a trailing wheel tick at the live edge keeps following after the smooth return", () => {
+  const f = scrollFixture();
+  try {
+    f.refs.stick.current = true;
+    f.state.magneticSettling = true;
+    f.el.scrollTop = 0;
+    f.input.onWheel({ deltaY: 1, deltaX: 0, target: null } as WheelEvent);
+    assertEquals(f.refs.stick.current, true);
+  } finally {
+    f.core.resetStuckInteraction();
+  }
+});
+
 test("magnetic smooth frames retain follow; genuine input cancels and cursor prevents settling", () => {
   const originalMatchMedia = globalThis.matchMedia;
   globalThis.matchMedia = (() => ({ matches: false })) as typeof matchMedia;
@@ -166,6 +179,19 @@ test("magnetic smooth frames retain follow; genuine input cancels and cursor pre
       assertEquals(f.refs.stick.current, false);
       f.core.resetStuckInteraction();
     }
+
+    // Once smooth scrolling has reached the edge, another small upward
+    // gesture detaches normally and can settle back into following.
+    f.core.markNativeScrollActive("wheel");
+    callbacks.get(240)!();
+    f.el.scrollTop = 0;
+    f.input.onWheel({ deltaY: -2, deltaX: 0, target: null } as WheelEvent);
+    f.el.scrollTop = -2;
+    assertEquals(f.refs.stick.current, false);
+    callbacks.get(240)!();
+    assertEquals(f.refs.stick.current, true);
+    f.core.detach("desktop_nav");
+    f.core.resetStuckInteraction();
 
     const beforeFocusWrites = f.writes.length;
     f.focusMessage();
