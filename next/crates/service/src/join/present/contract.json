@@ -1,0 +1,103 @@
+[
+  [
+    {
+      "kind": "vasco_spec"
+    },
+    "Supply only the source fields for the selected kind"
+  ],
+  [
+    {
+      "kind": "vasco_spec",
+      "change_id": "chg-01abcd"
+    },
+    "ok"
+  ],
+  [
+    {
+      "kind": "vasco_spec",
+      "path": "specs/changes/chg-01abcd-add-mcp/spec.md"
+    },
+    "ok"
+  ],
+  [
+    {
+      "kind": "vasco_spec",
+      "path": "specs/changes/chg-01abcd-add-mcp/spec.md",
+      "change_id": "chg-01abcd"
+    },
+    "ok"
+  ],
+  [
+    {
+      "kind": "vasco_spec",
+      "path": "specs/changes/chg-01abcd-add-mcp/spec.md",
+      "change_id": "chg-123456"
+    },
+    "Vasco path and change ID do not match"
+  ],
+  [
+    {
+      "kind": "vasco_spec",
+      "path": "specs/main.md"
+    },
+    "ok"
+  ],
+  [
+    {
+      "kind": "vasco_spec",
+      "path": "specs/main.md",
+      "change_id": "chg-01abcd"
+    },
+    "Vasco change ID does not match the path"
+  ],
+  [
+    {
+      "kind": "vasco_spec",
+      "path": "specs/changes/chg-01abcd-add-mcp/tasks.md"
+    },
+    "Vasco change pins must reference spec.md"
+  ],
+  [
+    {
+      "kind": "vasco_spec",
+      "path": "a.txt"
+    },
+    "Vasco pins must reference Markdown"
+  ],
+  [
+    {
+      "kind": "vasco_spec",
+      "path": "../a.md"
+    },
+    "Expected a normalized workspace-relative path"
+  ],
+  [
+    {
+      "kind": "vasco_spec",
+      "path": "projects/a.md"
+    },
+    "Expected a normalized workspace-relative path"
+  ],
+  [
+    {
+      "kind": "vasco_spec",
+      "path": ".git/a.md"
+    },
+    "Expected a normalized workspace-relative path"
+  ],
+  [
+    {
+      "kind": "vasco_spec",
+      "change_id": "chg-iiiiii"
+    },
+    "Invalid Vasco change ID"
+  ],
+  [
+    {
+      "kind": "vasco_spec",
+      "path": "specs/changes/chg-01abcd-add-mcp/spec.md",
+      "revision_label": "\n"
+    },
+    "revision_label must be short single-line text"
+  ]
+]

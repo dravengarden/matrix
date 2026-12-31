@@ -1,0 +1,134 @@
+"""python3 next/release/test_page.py: what is refused, and that the undo changes the page alone."""
+import json
+import os
+import runpy
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).parent))
+import page
+import service
+
+
+class Test(unittest.TestCase):
+    def test_refuses_everything_but_the_page(self):
+        self.assertEqual(page.outside(["next/gui/line.ts", "web/shown.ts", "web/src/App.tsx", "next/install/phone-guard.ts",
+                                       "tests/session-choice/select.mts", "next/release/page.py",
+                                       # Only assemble.py imports it, and only to put a page together.
+                                       "next/install/bundle/release.py", "next/install/test_bundle.py"]), [])
+        for path in ("next/crates/service/src/http.rs", "next/contract/commands.generated.ts", "next/install/matrix-next.service",
+                     "next/install/login-guard.ts", "next/install/bundle/publish.py", "next/install/bundle/history.py", "next/gui/signIn.ts", "components/server/src/a.rs", "flake.nix", "next/Cargo.lock"):
+            self.assertEqual(page.outside([path]), [path])
+
+    def test_back_names_the_previous_page_and_keeps_later_settings(self):
+        host = {"page": page.PAGES + "/b/page", "places": 8}
+        sent, state = {}, {"commit": "b", "kind": "page", "before": "a"}
+
+        def remote(command, stdin=None):
+            if command.startswith("cat " + page.STATE):
+                return 0, json.dumps(state)
+            if page.STATE in command:
+                state.clear()
+                state.update(json.loads(stdin))
+                return 0, ""
+            if "jq -er .page" in command:
+                return 0, host["page"]
+            if command.startswith("sudo cat"):
+                self.assertEqual(command, f"sudo cat {page.PAGES}/b/was")
+                return 0, page.PAGES + "/a/page"
+            if "python3 -I -" in command:
+                self.assertIn("dict(json.loads(data), page=sys.argv[1])", stdin)
+                sent.update(host, page=command.split()[4])
+                return 0, "0" * 64
+            self.assertIn("setting.sh back-", command)
+            self.assertTrue(command.endswith("0 --busy"))
+            host.update(sent)
+            return 0, "SET"
+        with patch.object(page, "remote", remote):
+            page.back()
+        self.assertEqual(host, {"page": page.PAGES + "/a/page", "places": 8})
+        self.assertEqual(state, {"commit": "a"})
+        with patch.object(page, "remote", remote), self.assertRaises(SystemExit):
+            page.back()
+
+    def test_copies_of_killed_checks_go_and_used_ones_stay(self):
+        names = [".rehearsal-ab12_cde", ".sixteenth-check-ab12cd_3", ".read-ab12cd_4"]
+        tool = runpy.run_path(str(Path(page.__file__).parent / "kit/leftovers.py"))
+        main, scope = tool["main"], tool["main"].__globals__
+        for used, stays in (([], []), (["service --config HOME/.rehearsal-ab12_cde/x"], names[:1]), (["HOME/.read-ab12cd_4/ledger.sqlite"], names[2:]),
+                            (["ReadWritePaths=HOME/.sixteenth-check-ab12cd_3"], names[1:2]), (["python3 -I /opt/matrix-next/kit/rehearse.py a b"], names),
+                            (["bash /var/tmp/matrix-next-sixteenth-tools/back.sh"], names),
+                            (["python3 -I reader.py a b c d"], names), (["sudo python3 -IB /opt/matrix-next/kit/leftovers.py"], [])):
+            with self.subTest(used), tempfile.TemporaryDirectory() as home:
+                for name in [*names, "pages", ".read-me", ".read-settings", "kit"]:
+                    os.mkdir(f"{home}/{name}")
+                    Path(home, name, "ledger.sqlite").touch()
+                Path(home, ".read-settings/notes").touch()
+                os.symlink(f"{home}/pages", f"{home}/.read-linkto12")
+                with patch.dict(scope, HOME=Path(home), running=lambda: [x.replace("HOME", home) for x in used]), patch("builtins.print"):
+                    main()
+                self.assertEqual({p.name for p in Path(home).iterdir()}, {*stays, "pages", ".read-me", ".read-settings", "kit", ".read-linkto12"})
+                self.assertTrue(Path(home, "pages/ledger.sqlite").exists())
+
+    def test_the_service_lane(self):
+        self.assertEqual(service.outside(["next/crates/service/src/host/mcp/help.rs", "next/crates/service/tests/join/gateway.rs"]), [])
+        for path in ("next/gui/line.ts", "next/crates/machine-link/src/lib.rs", "next/crates/service/src/host/login.rs", "next/Cargo.lock"):
+            self.assertEqual(service.outside([path]), [path])
+        queue = "next/crates/service/src/host/mcp/control/queue.rs"
+        self.assertEqual((service.outside([queue]), service.outside([queue], [queue])), ([queue], []))
+        now = {"page": "/p/page", "places": 8, "plugins": [{"directory": "/a/session", "replay": "/a/replay", "digest": "d"}]}
+        new = service.moved(now, "/a", "/b")
+        self.assertEqual(new, {"page": "/p/page", "places": 8, "plugins": [{"directory": "/b/session", "replay": "/b/replay", "digest": "d"}]})
+        self.assertEqual(service.moved(new, "/b", "/a"), now)
+
+    def test_only_a_commit_with_green_tests_goes_live(self):
+        with tempfile.TemporaryDirectory() as home:
+            out = Path(home) / "x"
+            out.mkdir()
+            (out / "from.json").write_text(json.dumps({"commit": "new", "base": "old", "old": "r"}))
+            good = {"commit": "new", "base": "old", "green": True}
+            remote = Mock(side_effect=AssertionError("ovh was touched"))
+            for record in (None, {**good, "green": False}, {**good, "commit": "other"}, {**good, "base": "other"}):
+                with self.subTest(record), patch.multiple(service, KEEP=Path(home), remote=remote, asked=remote, run=remote), self.assertRaises(SystemExit):
+                    (out / "tested.json").write_text(json.dumps(record)) if record else None
+                    service.live("x", 1)
+            (out / "tested.json").write_text(json.dumps(good))
+            service.tested(out, "new", "old")
+
+    def test_a_check_that_cannot_be_made_goes_back(self):
+        with tempfile.TemporaryDirectory() as home:
+            out = Path(home) / "b"
+            (out / "page").mkdir(parents=True)
+            (out / "tried").touch()
+            (out / "commit").write_text("b")
+            (out / "was").write_text("/opt/a/page")
+            with patch.multiple(page, KEEP=Path(home), publish=Mock(), run=Mock(), counts=Mock(), released=lambda: {"commit": "a"}, remember=Mock(), live_page=lambda: "/opt/a/page",
+                                remote=lambda *_: (0, "next timer in 3000 s"), switch=lambda *_: 0,
+                                healthy=Mock(side_effect=ValueError), back=Mock()), self.assertRaises(SystemExit):
+                try:
+                    page.live("b", 1)
+                finally:
+                    page.back.assert_called_once()
+
+    def test_the_service_under_a_page_can_still_be_taken_back(self):
+        service_state = {"commit": "b", "kind": "service", "new": "n", "old": "o", "before": "a"}
+        with patch.object(page, "released", lambda: {"commit": "c", "kind": "page", "before": "b", "under": service_state}):
+            self.assertEqual(service.under(), service_state)
+            kept = Mock()
+            pages = iter(["/p/c/page", "/p/b/page"])
+            with patch.multiple(page, live_page=lambda: next(pages), beside=lambda *_: "/p/b/page", switch=lambda *_, **__: 0, remember=kept):
+                page.back()
+            kept.assert_called_once_with(service_state)
+        with patch.object(page, "released", lambda: {"commit": "c", "kind": "page", "before": "b"}), self.assertRaises(SystemExit):
+            service.under()
+
+    def test_no_way_back_from_a_full_release(self):
+        with patch.object(page, "remote", lambda command, *_: (1, "") if page.STATE in command else (0, "/nix/store/x/share/matrix-next/page")), self.assertRaises(SystemExit):
+            page.back()
+
+
+if __name__ == "__main__":
+    unittest.main()

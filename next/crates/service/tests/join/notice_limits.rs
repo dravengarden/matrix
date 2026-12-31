@@ -9,6 +9,8 @@ struct Rig {
     grants: BTreeMap<String, Value>,
     seq: BTreeMap<String, u64>,
     prompts: Vec<(String, String, String)>, // session, text, id
+    /// The last prompt as the worker got it.
+    blocks: Value,
     replies: BTreeMap<String, Value>,
     other: Vec<String>,
     n: u64,
@@ -46,6 +48,10 @@ impl Rig {
         if let Some(m) = mode {
             v["agent_calls"] = m;
         }
+        // The limits of a real service. The 40 ms of the other fixtures close
+        // the line on a busy host; slow.rs proves what happens then.
+        v["account"]["policy"]["write_ms"] = json!(15_000);
+        v["account"]["policy"]["lease_ms"] = json!(10_000);
         tweak(&mut v);
         fs::write(&cfg, v.to_string())?;
         Self::launch(root, cfg, Path::new(BIN)).await
@@ -62,6 +68,7 @@ impl Rig {
             grants: Default::default(),
             seq: Default::default(),
             prompts: vec![],
+            blocks: Value::Null,
             replies: Default::default(),
             other: vec![],
             n: 0,
@@ -183,7 +190,13 @@ impl Rig {
                     "prompt" => {
                         let s = c["session_id"].as_str().unwrap().to_owned();
                         let id = c["command_id"].as_str().unwrap().to_owned();
-                        let text = c["content"][0]["text"].as_str().unwrap_or_default();
+                        // Attachments stand before the text.
+                        let text = c["content"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find_map(|block| block["text"].as_str())
+                            .unwrap_or_default();
                         if text.starts_with("Call ") && !self.refuse.is_empty() {
                             let reason = self.refuse.remove(0);
                             self.refused
@@ -191,11 +204,8 @@ impl Rig {
                             self.refusal(&s, &id, reason).await?;
                             continue;
                         }
-                        self.prompts.push((
-                            s.clone(),
-                            c["content"][0]["text"].as_str().unwrap().into(),
-                            id.clone(),
-                        ));
+                        self.blocks = c["content"].clone();
+                        self.prompts.push((s.clone(), text.to_owned(), id.clone()));
                         if self.lag > 0 {
                             tokio::time::sleep(Duration::from_millis(self.lag)).await;
                         }
@@ -282,6 +292,15 @@ impl Rig {
     async fn person(&mut self, body: Value) -> Result<Value> {
         api(&self.host, &body).await
     }
+    async fn idle(&mut self, s: &str) -> Result<()> {
+        timeout(Duration::from_secs(60), async {
+            while self.hist(s).await?["summary"]["activity"] != "idle" {
+                self.pump(25).await?;
+            }
+            anyhow::Ok(())
+        })
+        .await?
+    }
     fn texts(&self, s: &str) -> Vec<&str> {
         self.prompts
             .iter()
@@ -317,13 +336,7 @@ async fn blocked_by_notice(
 
     for n in 0..=allowed {
         r.finish("n-a", "EndTurn").await?;
-        timeout(Duration::from_secs(10), async {
-            while r.hist("n-a").await?["summary"]["activity"] != "idle" {
-                r.pump(25).await?;
-            }
-            anyhow::Ok(())
-        })
-        .await??;
+        r.idle("n-a").await?;
         let a = r
             .ask(
                 "n-a",
@@ -411,6 +424,11 @@ async fn person_passes_consecutive_notice_limit() -> Result<()> {
 
 #[path = "notice_wakes.rs"]
 mod wakes;
+
+#[path = "everyday.rs"]
+mod everyday;
+#[path = "places.rs"]
+mod places;
 
 // When does the notice of a normally running child leave?
 #[tokio::test]
@@ -583,21 +601,27 @@ async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut r = ready(root.path(), |_| {}).await?;
         r.finish("n-a", "EndTurn").await?;
+        r.idle("n-a").await?;
         let a = r
             .ask("n-a", "one", "calls.start", job("child work"))
             .await?;
         let child = a["value"]["child"].as_str().unwrap().to_owned();
-        r.pump(1500).await?;
+        r.until("the child did not start", |r| r.texts(&child).len() == 1)
+            .await?;
         // The first call ends. The person then sends two prompts to the child.
         r.finish(&child, "EndTurn").await?;
-        r.pump(1500).await?;
+        r.until("no notice of the first call", |r| r.texts("n-a").len() == 2)
+            .await?;
+        r.idle(&child).await?;
         for op in ["person1", "person2"] {
-            r.person(json!({"tag":"prompt","session":child,"operation":op,"text":op}))
-                .await?;
+            r.say(&child, op).await?;
         }
-        r.pump(1500).await?;
+        r.until("the person's first prompt did not start", |r| {
+            r.texts(&child).len() == 2
+        })
+        .await?;
         r.finish("n-a", "EndTurn").await?;
-        r.pump(800).await?;
+        r.idle("n-a").await?;
         let b = r
             .ask(
                 "n-a",
@@ -609,6 +633,11 @@ async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
         ensure!(b["state"] == "ok", "{b}");
         r.lag = lag;
         r.finish(&child, "EndTurn").await?;
+        r.until("the person's second prompt did not start", |r| {
+            r.texts(&child).len() == 3
+        })
+        .await?;
+        // Time for a wrong end of the call that only waits behind it.
         r.pump(1500).await?;
         r.lag = 0;
         let state = r
@@ -618,10 +647,17 @@ async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
         assert_eq!(state["state"], "open");
         // Everything then goes well.
         r.finish(&child, "EndTurn").await?;
-        r.pump(1500).await?;
+        r.until("the second call did not start", |r| {
+            r.texts(&child).last() == Some(&"more work")
+        })
+        .await?;
         r.finish(&child, "EndTurn").await?;
-        r.pump(1500).await?;
+        r.until("no notice of the second call", |r| {
+            r.texts("n-a").len() == 3
+        })
+        .await?;
         r.finish("n-a", "EndTurn").await?;
+        // Time for a second notice of the same call.
         r.pump(1500).await?;
         let state = r
             .ask("n-a", "x", "calls.get", json!({"call":b["value"]["call"]}))
@@ -646,3 +682,6 @@ async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
 
 #[path = "call_upgrade.rs"]
 mod upgrade;
+
+#[path = "control.rs"]
+mod control;

@@ -312,6 +312,7 @@ async fn command<B: Backend>(
                 (kind != "read" && kind != "lookup" && outcome.is_ok() && reads(&headers, "order"))
                     .then(|| backend.order())
                     .flatten();
+            let choices = reads(&headers, "choices_once");
             let known = headers.get("matrix-known").cloned();
             let mut reply = reply(request, headers, outcome);
             let reason = if reply.0 == StatusCode::INTERNAL_SERVER_ERROR {
@@ -322,7 +323,7 @@ async fn command<B: Backend>(
             let mut response = if let Some(owner) = owner
                 && reply.0 == StatusCode::OK
             {
-                versioned(&owner, &mut reply.1.0, known.as_ref())
+                versioned(&owner, &mut reply.1.0, known.as_ref(), choices)
             } else {
                 reply.into_response()
             };
@@ -381,10 +382,35 @@ pub(crate) fn version<T: serde::Serialize>(view: &T) -> Option<String> {
     ))
 }
 
+// Scoped to the already authorized page, after projection and versioning.
+// A reference always names an earlier row containing the literal menu.
+fn choices_once(view: &Response) -> Option<serde_json::Value> {
+    let mut wire = serde_json::to_value(view).ok()?;
+    let mut seen = std::collections::HashMap::new();
+    for (index, row) in wire
+        .get_mut("sessions")?
+        .as_array_mut()?
+        .iter_mut()
+        .enumerate()
+    {
+        let Some(menu) = row.get("options") else {
+            continue;
+        };
+        let key = serde_json::to_vec(menu).ok()?;
+        let first = *seen.entry(key).or_insert(index);
+        if first != index {
+            row.as_object_mut()?.remove("options");
+            row["options_ref"] = first.into();
+        }
+    }
+    Some(wire)
+}
+
 fn versioned(
     owner: &str,
     view: &mut Response,
     known: Option<&axum::http::HeaderValue>,
+    choices: bool,
 ) -> axum::response::Response {
     let mut orders = Vec::new();
     let digest = match view {
@@ -435,6 +461,11 @@ fn versioned(
         let mut empty = StatusCode::NO_CONTENT.into_response();
         empty.headers_mut().insert("matrix-orders", times);
         empty
+    } else if choices
+        && matches!(view, Response::Listing(_))
+        && let Some(wire) = choices_once(view)
+    {
+        Json(wire).into_response()
     } else {
         Json(view).into_response()
     };
@@ -542,14 +573,22 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
             queue.editing = None;
         }
     }
-    if !reads("drafts") {
+    if !reads("drafts") || !reads("senders") {
         let items = match response {
             Response::RecordPage(page) => page.items.as_mut_slice(),
             Response::LookupResult(found) => found.record.items.as_mut_slice(),
             _ => &mut [],
         };
         for item in items {
-            item.moved = None;
+            if !reads("drafts") {
+                item.moved = None;
+            }
+            if !reads("senders") {
+                item.from_session = None;
+                for steer in item.steers.iter_mut().flatten() {
+                    steer.from_session = None;
+                }
+            }
         }
     }
     if !reads("trash_kept")
@@ -756,19 +795,56 @@ fn quiet_list_changes_in_timestamps_need_no_second_body() {
         "last":1,"provider":"codex","start":{"tag":"ready"},"order":4}]
     }))
     .unwrap();
-    let initial = versioned("reader", &mut view, None);
+    let initial = versioned("reader", &mut view, None, false);
     let known = initial.headers().get("matrix-version");
     let Response::Listing(rows) = &mut view else {
         panic!("listing")
     };
     rows.sessions[0].changed_ms = 99;
     rows.sessions[0].order = Some(7);
-    let next = versioned("reader", &mut view, known);
+    let next = versioned("reader", &mut view, known, true);
     assert_eq!(next.status(), 204);
     assert_eq!(next.headers()["matrix-orders"], "7/99");
     let Response::Listing(rows) = &mut view else {
         panic!("listing")
     };
     rows.sessions[0].title = "new title".into();
-    assert_eq!(versioned("reader", &mut view, known).status(), 200);
+    assert_eq!(versioned("reader", &mut view, known, true).status(), 200);
+}
+
+#[tokio::test]
+async fn list_choices_once() {
+    let mut rows = Vec::new();
+    for (i, mode) in ["a", "b", "a", "b"].iter().enumerate() {
+        rows.push(
+            serde_json::json!({"session":format!("n-{i}"),"title":"title","created_ms":1,
+        "changed_ms":2,"activity":"idle","approvals":0,"questions":0,"queued":0,
+        "last":1,"provider":"codex","start":{"tag":"ready"},"order":4,
+        "options":[{"mode":mode,"description":"x".repeat(2500)}]}),
+        );
+    }
+    let mut view: Response =
+        serde_json::from_value(serde_json::json!({"tag":"listing","sessions":rows})).unwrap();
+    let old = versioned("reader", &mut view, None, false);
+    let new = versioned("reader", &mut view, None, true);
+    assert_eq!(
+        old.headers()["matrix-version"],
+        new.headers()["matrix-version"]
+    );
+    let old = axum::body::to_bytes(old.into_body(), 20000).await.unwrap();
+    let new = axum::body::to_bytes(new.into_body(), 20000).await.unwrap();
+    assert!(new.len() + 4900 < old.len());
+    let mut wire: serde_json::Value = serde_json::from_slice(&new).unwrap();
+    let rows = wire["sessions"].as_array_mut().unwrap();
+    for i in 2..4 {
+        assert_eq!(
+            rows[i].as_object_mut().unwrap().remove("options_ref"),
+            Some((i - 2).into())
+        );
+        rows[i]["options"] = rows[i - 2]["options"].clone();
+    }
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&old).unwrap(),
+        wire
+    );
 }

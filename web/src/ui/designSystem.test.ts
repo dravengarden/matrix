@@ -7,6 +7,7 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { assert, assertEquals, assertStringIncludes } from "../../../tools/test-assert.ts";
 import { createMatrixTheme } from "../theme";
+import { TranscriptSkeleton, TranscriptLoadingFill, ScrollbackLoadingSkeleton } from "../transcript/TranscriptEmptyViews";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 import { Action } from "./primitives/Action";
 import { Notice } from "./primitives/Notice";
@@ -541,10 +542,7 @@ test("conversation skeleton fits either clipped edge, aligns user bubbles right 
   }
 });
 
-test("transcript's three loading stages retain announcements, wave shapes and retry actions", async () => {
-  const { TranscriptSkeleton, TranscriptLoadingFill, ScrollbackLoadingSkeleton } = await import(
-    "../transcript/TranscriptEmptyViews"
-  );
+test("transcript's three loading stages retain announcements, wave shapes and retry actions", () => {
   const retry = (): void => undefined;
   for (const mode of ["light", "dark"] as const) {
     for (const desktop of [true, false]) {
@@ -573,6 +571,14 @@ test("transcript's three loading stages retain announcements, wave shapes and re
       assertStringIncludes(fill, "mask-image:linear-gradient(to top");
       assertStringIncludes(fill, "flex:1;min-height:0;");
       assertStringIncludes(fill, "MuiSkeleton-wave");
+      const readable = render(
+        createElement(TranscriptLoadingFill, { label: "Loading earlier messages", readable: true }),
+        mode,
+        !desktop,
+      );
+      assertStringIncludes(readable, 'data-transcript-loading-fill="true"');
+      assertStringIncludes(readable, "Loading earlier messages");
+      assert(!readable.includes("MuiSkeleton-wave"));
       const paused = render(
         createElement(TranscriptLoadingFill, {
           label: "Earlier messages",

@@ -1,15 +1,15 @@
 /**
  * Runs before anything else in `web/src/main.tsx` in the visual-test build
- * (see `../vite.config.ts`): puts the Storybook mock server behind the real
+ * (see `../vite.config.ts`): puts the mock server of the stories behind the real
  * application and exposes the controls the specs drive.
  */
-import { DEMO_NOW } from "../../../storybook/src/runtime/mockMatrixFixtures";
+import { DEMO_NOW } from "../../../stories/src/runtime/mockMatrixFixtures";
 import {
   installDesktopLiveCatalog,
   mockMatrixServer,
-} from "../../../storybook/src/runtime/mockMatrixServer";
-import { activateScenario, isLiveScenario } from "../../../storybook/src/runtime/activateScenario";
-import { installStorybookRuntime } from "../../../storybook/src/runtime/storybookRuntime";
+} from "../../../stories/src/runtime/mockMatrixServer";
+import { activateScenario, isLiveScenario } from "../../../stories/src/runtime/activateScenario";
+import { installMockRuntime } from "../../../stories/src/runtime/mockRuntime";
 import type { Boot, Controls } from "./contract";
 import { createControls, seedLongTranscript, seedSessions, seedUnstarted } from "./controls";
 
@@ -21,7 +21,7 @@ const boot = page.matrixVisualBoot ?? {};
 
 // Behind the adapter of the new service the real transport code runs instead.
 if (!("matrixNewService" in page)) {
-  installStorybookRuntime();
+  installMockRuntime();
   installDesktopLiveCatalog();
   activateScenario(isLiveScenario(boot.scenario) ? boot.scenario : "workspace");
   seedSessions(mockMatrixServer, DEMO_NOW);

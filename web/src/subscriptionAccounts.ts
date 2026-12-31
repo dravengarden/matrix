@@ -1,6 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { type ClientFailure, createRecoveringRead, readControllerJson } from "./networkRecovery";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
+import { knownRowsChanged } from "./lastKnownRows";
 import { productSessionSignal } from "./productSessionEnd";
 import { productSyncPrincipal } from "./productSyncIdentity";
 import { jsonValueEqual } from "./sessionIdentity";
@@ -255,6 +256,7 @@ const reader = createRecoveringRead({
     // its identity, so an equal answer keeps the one already shown.
     if (acceptsInventory(old, value) && !jsonValueEqual(old, value)) snapshot = { ...current(), data: value };
     snapshotOwner = value.dataset.user_id;
+    knownRowsChanged();
   },
   onFailure(issue) {
     snapshot = { ...current(), error: issue?.message ?? "", issue };

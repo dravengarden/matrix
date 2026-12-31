@@ -146,11 +146,11 @@ picker rows follow live visibility. Reopening uses new defaults.
 Mobile Code contexts keep hidden projects with sessions (even preparing)
 or explicit current selection.
 
-Source: `src/config/schema.rs`,
+Source: `components/config/src/schema.rs`,
 `components/server-runtime/src/server/machine_connection/picker_hidden.rs`,
 `web/src/useProjectPlacement.ts`, `web/src/newSessionProject.ts`.
 
-- Verified-by: `test:src/config/tests.rs::picker_hidden_project_patterns_accept_only_exact_ids_or_trailing_star_prefixes`
+- Verified-by: `test:components/config/src/tests.rs::picker_hidden_project_patterns_accept_only_exact_ids_or_trailing_star_prefixes`
 - Verified-by: `test:components/server-runtime/src/server/machine_connection/picker_hidden/tests.rs::picker_hidden_summary_is_republished_after_service_reload`
 - Verified-by: `test:components/server-runtime/src/server/machine_connection/picker_hidden/tests.rs::picker_hidden_summary_retries_after_a_failed_inventory_read`
 - Verified-by: `test:web/src/newSessionProject.test.ts::automatic defaults skip hidden projects while explicit defaults retain them`

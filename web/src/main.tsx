@@ -1,6 +1,6 @@
 import { AppendOnlyStyles } from "./appendOnlyStyles";
 import { clientCause, recordActionFailure, recordActionCompleted } from "./clientFailure";
-import { lazy, StrictMode, Suspense, useEffect, useSyncExternalStore } from "react";
+import { lazy, StrictMode, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { CssBaseline, ThemeProvider } from "@mui/material";
 import { AppErrorBoundary } from "./AppErrorBoundary";
@@ -71,7 +71,10 @@ const SubscriptionSignInHandoff = lazy(async () => {
   const module = await import("./SubscriptionSignInHandoff");
   return { default: module.SubscriptionSignInHandoff };
 });
-const MobileApp = lazy(() => loadSurface(async () => {
+type Phone = typeof import("./mobile/MobileApp").MobileApp;
+let mobile: Promise<Phone> | undefined;
+let loaded: Phone | undefined;
+async function loadMobile(): Promise<Phone> {
   // WebKit can retain a failed module record across same-window navigations.
   // The recovery URL must therefore select a distinct Vite chunk, not merely
   // cache-bust index.html; closing the installed PWA used to be the only way to
@@ -80,12 +83,32 @@ const MobileApp = lazy(() => loadSurface(async () => {
     // @ts-expect-error Vite owns query-qualified module identities at build time.
     ? await import("./mobile/MobileApp?bundle-recovery")
     : await import("./mobile/MobileApp");
+  if (!module.MobileApp) throw new Error("Importing a module script failed: missing MobileApp.");
   // Desktop's pre-module guard settles its own marker from the Cockpit.
   const settled = settledBundleRecoveryUrl(globalThis.location.href);
   if (settled) globalThis.history.replaceState(globalThis.history.state, "", settled);
-  return { default: module.MobileApp };
-}));
+  return module.MobileApp;
+}
 
+// A Suspense retry can wait for the boot fallback's 300 ms throttle.
+// Mount on module completion instead, still inside the sign-in and error gates.
+function MobileApp(props: React.ComponentProps<Phone>): React.JSX.Element {
+  const [Page, setPage] = useState(() => loaded);
+  useEffect(() => {
+    if (Page) return;
+    let current = true;
+    mobile ??= loadSurface(loadMobile);
+    void mobile.then(
+      page => {
+        loaded = page;
+        if (current) setPage(() => page);
+      },
+      error => { if (current) setPage(() => { throw error; }); },
+    );
+    return () => { current = false; };
+  }, [Page]);
+  return Page ? <><Page {...props} /><CrashRecoverySettled /></> : <BootSkeleton />;
+}
 
 function Root(): React.JSX.Element {
   const { theme, mode, setMode } = useThemeMode();
@@ -125,7 +148,10 @@ function Root(): React.JSX.Element {
         <ProductAuthGate>
           <DeviceAuthorizationRoute active={deviceAuthorizationActive}>
             <FrontendPerformancePilot surface={surface.kind}>
-              <Suspense fallback={<BootSkeleton />}>{subscriptionSignIn ? <SubscriptionSignInHandoff key={subscriptionSignIn} hash={subscriptionSignIn} /> : app}<CrashRecoverySettled /></Suspense>
+              <Suspense fallback={<BootSkeleton />}>
+                {subscriptionSignIn ? <SubscriptionSignInHandoff key={subscriptionSignIn} hash={subscriptionSignIn} /> : app}
+                {(subscriptionSignIn || desktop) && <CrashRecoverySettled />}
+              </Suspense>
             </FrontendPerformancePilot>
             <DocumentNotifications mobile={!desktop} />
             <UndoHistoryHost />

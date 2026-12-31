@@ -713,6 +713,19 @@ fn refusal_scope() -> Result<()> {
     ] {
         assert_eq!(end(name), None, "{name}");
     }
+    // D11 keeps an unclassified turn error local. Additional refusal
+    // evidence still has to stop the account for review.
+    for name in ["newName", "badRequestExtra"] {
+        assert_eq!(end(name), None, "{name}");
+        let detail = json!({"codexErrorInfo":name,"httpStatusCode":401});
+        assert_eq!(
+            refusal(
+                json!({"event":"turn_ended","turn_id":"turn","stop_reason":format!("error: {detail}")})
+            ),
+            Some(("fixture".into(), "unknown_refusal".into())),
+            "{name}"
+        );
+    }
     for (name, expected) in [
         ("usageLimitExceeded", "usageLimitExceeded"),
         ("serverOverloaded", "serverOverloaded"),
@@ -721,8 +734,6 @@ fn refusal_scope() -> Result<()> {
         ("unauthorized", "unknown_refusal"),
         ("apiKeySpendLimitExceeded", "unknown_refusal"),
         ("rateLimitExceeded", "unknown_refusal"),
-        ("newName", "unknown_refusal"),
-        ("badRequestExtra", "unknown_refusal"),
     ] {
         assert_eq!(
             end(name),

@@ -1,3 +1,4 @@
+use super::super::events::Ending;
 use super::*;
 
 // Consume the whole backlog, retaining at most its newest slot. The old
@@ -33,6 +34,42 @@ pub(super) fn enqueue(
         AND (SELECT count(*) FROM automation_runs WHERE owner=?1 AND id=?2 AND created>?4-86400000)
           + (SELECT count(*) FROM automation_spent WHERE owner=?1 AND id=?2 AND created>?4-86400000)<24
         ON CONFLICT(owner,id,due) DO NOTHING",(owner,id,session,now,due))?==1)
+}
+
+/// `automations.max_consecutive_failures` of the old Matrix.
+const FAILURES: usize = 5;
+
+/// Whether the last runs of this revision all failed. Every approval and
+/// every Resume makes a new revision, so the count starts again. A run that
+/// was cancelled, skipped or blocked says nothing either way.
+pub(super) fn failing(tx: &Transaction<'_>, owner: &str, id: &str, revision: u64) -> Result<bool> {
+    let mut last = tx.prepare(
+        "SELECT state IN ('failed','ended','launch_unknown') FROM automation_runs
+         WHERE owner=? AND id=? AND revision=? AND state NOT IN ('cancelled','skipped','blocked')
+         ORDER BY rowid DESC LIMIT ?",
+    )?;
+    let last = last
+        .query_map((owner, id, revision, FAILURES), |r| r.get::<_, bool>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(last.len() == FAILURES && last.into_iter().all(|failed| failed))
+}
+
+/// Stored as an ordinary pause, which every release understands. `read`
+/// shows the reason.
+fn stop_failing(tx: &Transaction<'_>, session: &str) -> Result<()> {
+    let (owner, id, revision): (String, String, u64) = tx.query_row(
+        "SELECT owner,id,revision FROM automation_runs WHERE session=?",
+        [session],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if failing(tx, &owner, &id, revision)? {
+        tx.execute(
+            "UPDATE automations SET state='paused',due=NULL,challenge=NULL,revision=revision+1
+             WHERE owner=? AND id=? AND revision=? AND state='active'",
+            (owner, id, revision),
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn tick(tx: &Transaction<'_>, account: &str, now: u64) -> Result<()> {
@@ -232,13 +269,44 @@ impl Joined {
         }
         Ok(())
     }
-    fn set_run(&self, s: &str, old: &str, new: &str) -> Result<()> {
+    pub(super) fn set_run(&self, s: &str, old: &str, new: &str) -> Result<()> {
+        let failed = matches!(new, "failed" | "ended" | "launch_unknown");
+        let start = if failed {
+            self.db
+                .read(&key(s), Some(1))?
+                .and_then(|first| Some(first.proposal.effects.first()?.effect_id.clone()))
+        } else {
+            None
+        };
         self.db.write_with(|tx| {
-            tx.execute(
+            let settled = tx.execute(
                 "UPDATE automation_runs SET state=? WHERE session=? AND state=?",
                 (new, s, old),
             )?;
-            Ok(())
+            if settled == 0 || !failed {
+                return Ok(());
+            }
+            if let (Some(push), Some(start)) = (&self.push, start) {
+                // A failed turn or an exit has told the person already, under
+                // the same attempt. A failed launch has not.
+                let prompt: Option<String> = tx
+                    .query_row(
+                        "SELECT attempt FROM service_ops WHERE session=? AND id=?",
+                        (s, command(s.strip_prefix("n-").unwrap_or(s))),
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                push.record(
+                    tx,
+                    s,
+                    prompt.as_ref().unwrap_or(&start),
+                    None,
+                    session_push::Kind::Failed,
+                    manage::muted(tx, s)?,
+                )?;
+            }
+            stop_failing(tx, s)
         })?;
         if new != "starting" {
             self.runtime.lock().unwrap().automation_wait.remove(s);
@@ -266,19 +334,24 @@ impl Joined {
             }
             Status::Recorded(attempt, Outcome::Written(_)) => {
                 let id = &attempt.attempt_id;
+                // Only a normal end of the turn is a run that worked. An exit
+                // or a dismissal also writes service_end, without a reason.
                 let ended = self.db.read_with(|tx| {
-                    Ok(tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM service_end WHERE session=? AND attempt=?)",
-                        (s, id),
-                        |r| r.get::<_, bool>(0),
-                    )?)
+                    Ok(tx
+                        .query_row(
+                            "SELECT json_extract(t.frame,'$.frame.event.stop_reason')
+                             FROM service_end e LEFT JOIN transcript_events t
+                             ON t.session=e.session AND t.epoch=e.worker AND t.seq=e.position
+                             WHERE e.session=? AND e.attempt=?",
+                            (s, id),
+                            |r| r.get::<_, Option<String>>(0),
+                        )
+                        .optional()?)
                 })?;
-                if !ended {
-                    "running"
-                } else if self.answer(s, id, 0)?.is_some() {
-                    "completed"
-                } else {
-                    "ended"
+                match ended {
+                    None => "running",
+                    Some(Some(reason)) if Ending::of(&reason) == Ending::Finished => "completed",
+                    Some(_) => "failed",
                 }
             }
             Status::Waiting => self.launch_status(s)?,

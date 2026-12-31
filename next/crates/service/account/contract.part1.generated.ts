@@ -473,6 +473,26 @@ export function decodeQuota(raw: unknown): T_Quota | Refusal {
   return { read_ms: v_read_ms, ...(v_short === undefined ? {} : { short: v_short }), ...(v_week === undefined ? {} : { week: v_week }), ...(v_limits === undefined ? {} : { limits: v_limits }) };
 }
 
+export type T_QuotaRefresh = { readonly last_ms: T_Count; readonly next_ms: T_Count; readonly busy: T_Flag; readonly failed?: T_Id };
+
+export function decodeQuotaRefresh(raw: unknown): T_QuotaRefresh | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["last_ms", "next_ms", "busy", "failed"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "last_ms")) return new Refusal("last_ms", "required");
+  const v_last_ms = decodeCount(raw["last_ms"]);
+  if (v_last_ms instanceof Refusal) return v_last_ms.at("last_ms");
+  if (!Object.hasOwn(raw, "next_ms")) return new Refusal("next_ms", "required");
+  const v_next_ms = decodeCount(raw["next_ms"]);
+  if (v_next_ms instanceof Refusal) return v_next_ms.at("next_ms");
+  if (!Object.hasOwn(raw, "busy")) return new Refusal("busy", "required");
+  const v_busy = decodeFlag(raw["busy"]);
+  if (v_busy instanceof Refusal) return v_busy.at("busy");
+  const v_failed = Object.hasOwn(raw, "failed") ? decodeId(raw["failed"]) : undefined;
+  if (v_failed instanceof Refusal) return v_failed.at("failed");
+  return { last_ms: v_last_ms, next_ms: v_next_ms, busy: v_busy, ...(v_failed === undefined ? {} : { failed: v_failed }) };
+}
+
 export type T_TurnReading = { readonly read_ms: T_Count; readonly total: T_Count; readonly context_size?: T_Count; readonly input?: T_Count; readonly output?: T_Count; readonly cached?: T_Count; readonly reasoning?: T_Count };
 
 export function decodeTurnReading(raw: unknown): T_TurnReading | Refusal {
@@ -548,11 +568,11 @@ export function decodeObservedWindows(raw: unknown): T_ObservedWindows | Refusal
   return { at: v_at, today: v_today, day: v_day, week: v_week, month: v_month };
 }
 
-export type T_AccountReading = { readonly label: T_Id; readonly since_ms?: T_Count; readonly quota?: T_Quota; readonly turn?: T_TurnReading; readonly observed?: T_ObservedWindows };
+export type T_AccountReading = { readonly label: T_Id; readonly since_ms?: T_Count; readonly quota?: T_Quota; readonly refresh?: T_QuotaRefresh; readonly turn?: T_TurnReading; readonly observed?: T_ObservedWindows };
 
 export function decodeAccountReading(raw: unknown): T_AccountReading | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["label", "since_ms", "quota", "turn", "observed"];
+  const keys: readonly string[] = ["label", "since_ms", "quota", "refresh", "turn", "observed"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "label")) return new Refusal("label", "required");
   const v_label = decodeId(raw["label"]);
@@ -561,11 +581,13 @@ export function decodeAccountReading(raw: unknown): T_AccountReading | Refusal {
   if (v_since_ms instanceof Refusal) return v_since_ms.at("since_ms");
   const v_quota = Object.hasOwn(raw, "quota") ? decodeQuota(raw["quota"]) : undefined;
   if (v_quota instanceof Refusal) return v_quota.at("quota");
+  const v_refresh = Object.hasOwn(raw, "refresh") ? decodeQuotaRefresh(raw["refresh"]) : undefined;
+  if (v_refresh instanceof Refusal) return v_refresh.at("refresh");
   const v_turn = Object.hasOwn(raw, "turn") ? decodeTurnReading(raw["turn"]) : undefined;
   if (v_turn instanceof Refusal) return v_turn.at("turn");
   const v_observed = Object.hasOwn(raw, "observed") ? decodeObservedWindows(raw["observed"]) : undefined;
   if (v_observed instanceof Refusal) return v_observed.at("observed");
-  return { label: v_label, ...(v_since_ms === undefined ? {} : { since_ms: v_since_ms }), ...(v_quota === undefined ? {} : { quota: v_quota }), ...(v_turn === undefined ? {} : { turn: v_turn }), ...(v_observed === undefined ? {} : { observed: v_observed }) };
+  return { label: v_label, ...(v_since_ms === undefined ? {} : { since_ms: v_since_ms }), ...(v_quota === undefined ? {} : { quota: v_quota }), ...(v_refresh === undefined ? {} : { refresh: v_refresh }), ...(v_turn === undefined ? {} : { turn: v_turn }), ...(v_observed === undefined ? {} : { observed: v_observed }) };
 }
 
 export type T_LoginView = { readonly request_id: T_Id; readonly generation: T_Count; readonly state: T_Id; readonly detail?: T_Detail; readonly verification_url?: T_Body; readonly user_code?: T_Detail; readonly input_required?: T_Flag; readonly expires_at_ms: T_Count };

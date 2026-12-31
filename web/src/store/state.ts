@@ -4,6 +4,7 @@ import { ForegroundProbe } from "../connectionRecovery.ts";
 import { createCurrentTurnRegistry } from "../currentTurnDelivery";
 import type { NativeDeliveryReceipt } from "../nativeDeliveryState";
 import type { HydrationStamp } from "../hydrationScheduler";
+import { onKnownRowsChanged } from "../lastKnownRows";
 import { createLivenessWatch } from "../livenessWatch";
 import { type DeliveryStatus } from "../localFirstDelivery.ts";
 import { type MobileReviewState, mobileReviewMutators } from "../mobileReviewState";
@@ -221,7 +222,7 @@ export function ensurePeeked(sessionId: string, refresh = false): void {
   if (rt.productSessionAbandoned || sessionId === rt.openedSessionId) return;
   rt.ops.prefetch.cancel(sessionId);
   touchTranscriptSession(sessionId);
-  if (refresh || (!rt.state.hydrated.has(sessionId) && !sessionHydrations.has(sessionId))) {
+  if (refresh || (!rt.state.hydrated.has(sessionId) && sessionHydrations.get(sessionId)?.controller.signal.aborted !== false)) {
     if (!rt.state.hydrated.has(sessionId)) void rt.ops.restoreReplicaTail(sessionId);
     void rt.ops.hydrateSession(sessionId, refresh);
   }
@@ -524,6 +525,7 @@ export function adoptSocket(ws: WebSocket): void {
 export const replica = createReplica(syncDatabase, {
   onError: (error) => console.warn("replica persistence failed", error),
 });
+onKnownRowsChanged(() => replica.recordKnownRows());
 
 export const replicaTails = new Map<string, readonly Envelope[]>();
 

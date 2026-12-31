@@ -29,7 +29,11 @@ impl Reservation {
     ) -> Result<Outcome> {
         let attempt = self.request.attempt;
         let result = match self.request.action {
-            Action::Aside { worker, question } => link.aside(&attempt, worker, question).await,
+            Action::Aside {
+                worker,
+                question,
+                history,
+            } => link.aside(&attempt, worker, question, history).await,
             Action::Start => link.start(&attempt).await,
             Action::Prompt(text) => link.write_prompt(&attempt, text).await,
             Action::Wrap { worker, turn } => link.wrap_hint(&attempt, worker, turn).await,
@@ -114,7 +118,7 @@ impl Joined {
         intake: Option<&Intake>,
     ) -> Result<Principal> {
         if let Some(i) = intake.filter(|i| i.id == id) {
-            return Ok(i.caller.clone());
+            return Ok(i.sender());
         }
         self.db.read_with(|tx| {
             let bytes: Vec<u8> = tx.query_row(
@@ -141,7 +145,11 @@ impl Joined {
         ensure!(
             source["by"] == sender.sender()
                 && (sender == reg.owner
-                    || (sender.signed_in() && matches!(reg.owner, Principal::Agent(_)))),
+                    || (sender.signed_in() && matches!(reg.owner, Principal::Agent(_)))
+                    // Its owner was checked when the message was stored.
+                    || (control::is_message(id)
+                        && matches!(sender, Principal::Agent(_))
+                        && reg.owner.signed_in())),
             "unbound prompt"
         );
         Ok(sender.by())
@@ -265,11 +273,13 @@ impl Joined {
                     } else {
                         let sender = self.command_sender(session, &turn.input_id, intake)?;
                         ensure!(
-                            if input["tag"] == "create" {
-                                sender == reg.owner
-                            } else {
-                                sender.signed_in()
-                            },
+                            // The owner was checked when it was stored.
+                            control::by_session(&turn.input_id, &sender)
+                                || if input["tag"] == "create" {
+                                    sender == reg.owner
+                                } else {
+                                    sender.signed_in()
+                                },
                             "unbound start"
                         );
                         sender.by()
@@ -329,8 +339,17 @@ impl Joined {
                         "wrong stop target"
                     );
                     let sender = self.command_sender(session, &turn.input_id, intake)?;
-                    ensure!(sender == reg.owner || sender.signed_in(), "unbound stop");
-                    by = sender.by();
+                    let asked = control::by_session(&turn.input_id, &sender);
+                    ensure!(
+                        sender == reg.owner || sender.signed_in() || asked,
+                        "unbound stop"
+                    );
+                    // It ends a turn for the owner of both.
+                    by = if asked {
+                        account_authority::By::Person
+                    } else {
+                        sender.by()
+                    };
                     Action::Cancel
                 }
                 _ => bail!("unsupported effect"),
@@ -607,9 +626,9 @@ impl Joined {
                 return Ok(None);
             }
             Checked {
+                by: self.steer_by(&effect.effect_id)?,
                 reference,
                 action,
-                by: account_authority::By::Person,
                 item: None,
             }
         } else if let Some((epoch, id, _)) = &ending {

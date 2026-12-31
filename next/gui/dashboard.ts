@@ -10,7 +10,7 @@ import {
   type T_TurnReading,
 } from "../crates/service/account/contract.generated.ts";
 import { accountActionForPerson } from "./settings.ts";
-import { limits, refreshWindows, emptyUsage } from "./quota.ts";
+import { limits, refreshWindows, emptyUsage, unread } from "./quota.ts";
 import { accounts } from "./accounts.ts";
 import { accountName, machineName } from "./names.ts";
 import { homes } from "./placements.ts";
@@ -30,7 +30,7 @@ export async function snapshot<K extends keyof T_SettingsSnapshot>(
     redirect: "error",
     ...(key === "usage" ? { headers: {
       "matrix-coverage": "since",
-      ...(windows ? { "matrix-reads": "windows", "matrix-quota": "limits" } : observed ? { "matrix-reads": "observed:" + observed } : {}),
+      ...(windows ? { "matrix-reads": "windows", "matrix-quota": "limits", "matrix-refresh": "state" } : observed ? { "matrix-reads": "observed:" + observed } : {}),
     } } : {}),
     signal,
   });
@@ -42,6 +42,14 @@ export async function snapshot<K extends keyof T_SettingsSnapshot>(
 
 const id = (name: string) => "bound-" + name;
 const answer = (data: unknown) => Response.json(data, { headers: { "cache-control": "no-store" } });
+// The page marks an old reading only on an account with an identity. There is
+// one per account here, and nothing to link.
+const VENDORS: Readonly<Record<string, string>> = { codex: "openai", antigravity: "google" };
+const identityGroup = (account: string, provider: string, handle: string) =>
+  VENDORS[provider] === undefined ? {} : { group: {
+    linkable: false, identity_id: account, primary_identity_id: null, revision: 1,
+    vendor: VENDORS[provider], handle, entitlement_id: account, kind: "subscription", quota_pool_ids: [],
+  } };
 const refusal = () => Response.json({ error: { code: "unavailable" } }, { status: 409 });
 export function hold(row: T_ProviderRow): string | undefined {
   return row.uncertain
@@ -136,6 +144,7 @@ function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
         label: accountName(raw, r.label),
         provider_id: r.provider,
         enabled: true,
+        ...identityGroup(id(r.label), r.provider, accountName(raw, r.label)),
       })),
     },
     account_controls: {
@@ -355,6 +364,7 @@ export async function dashboard(
         const provider = row?.provider ?? "codex";
         const read = usage.find((r) => r.label === label);
         const report = provider === "codex" ? read : undefined;
+        const failed = row?.holds.length ? undefined : unread(read?.refresh);
         const t = report?.turn;
         const since = report?.since_ms;
         const coverage = since !== undefined && Number.isFinite(new Date(since).getTime())
@@ -365,16 +375,16 @@ export async function dashboard(
           account_id: id(label),
           provider_id: provider,
           machine_id: machine,
-          refreshing: false,
-          ...(quota && provider === "codex" ? { available: true, usage: limits(report?.quota) } : {}),
-          ...(google && provider === "antigravity" ? { available: true, usage: limits(read?.quota, provider) } : {}),
+          refreshing: read?.refresh?.busy === true,
+          ...(quota && provider === "codex" ? { available: true, usage: limits(report?.quota, provider, report?.refresh) } : {}),
+          ...(google && provider === "antigravity" ? { available: true, usage: limits(read?.quota, provider, read?.refresh) } : {}),
           signed_in: row && !row.uncertain && !row.pending ? row.signed_in : undefined,
           reason: row?.pending
             ? "native_login_pending"
             : row && !row.signed_in && !row.uncertain
               ? "native_login_required"
-              : undefined,
-          message: [row && hold(row), t && reading(t), report && coverage].filter(Boolean).join(" · ") || undefined,
+              : failed?.reason,
+          message: [row && hold(row), failed?.message, t && reading(t), report && coverage].filter(Boolean).join(" · ") || undefined,
         };
       }),
     });

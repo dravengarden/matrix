@@ -574,11 +574,12 @@ async fn a_prompt_waits_while_its_machine_takes_a_credential() -> Result<()> {
     let frame = asked(&mut near, "apply_provider_auth").await?;
     let ended = json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"});
     turn(&mut near, "n-new", 3, ended).await?;
-    api(
-        &host,
-        &json!({"tag":"prompt","session":"n-new","operation":"text","text":"text"}),
-    )
-    .await?;
+    let text = json!({"tag":"prompt","session":"n-new","operation":"text","text":"text"});
+    while let Err(e) = api(&host, &text).await {
+        // The page repeats a busy answer with the same operation too.
+        ensure!(e.to_string().contains("session busy"), "{e}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let early = timeout(
         Duration::from_millis(1500),
         workers::next(&mut near, "prompt"),

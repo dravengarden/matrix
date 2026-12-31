@@ -20,7 +20,7 @@ import { Box, type TooltipProps } from "@mui/material";
 import type { ReactNode } from "react";
 import { HintTooltip } from "../HintTooltip";
 import { LayerTTooltip } from "../ui/tooltip/LayerTTooltip";
-import type { AccountIdentity } from "../accountIdentity";
+import { type AccountIdentity, accountProblem } from "../accountIdentity";
 import { contextModel } from "../modelUsage";
 import { providerName } from "../providerPresentation";
 import { sessionExecution, sessionMachinePresentation } from "../sessionExecution";
@@ -220,7 +220,7 @@ export function desktopSessionFacts(
     badges.push({
       id: "account",
       label: facts.account.description,
-      tone: facts.account.available ? "neutral" : "warning",
+      tone: accountProblem(facts.account) ? "warning" : "neutral",
       accountId: facts.account.id ?? "unknown",
       count: facts.account.short,
     });
@@ -250,8 +250,8 @@ export function desktopSessionMetadataRows({
   const workspace = sessionDisplayDirectory(session);
   const execution = sessionExecution(session);
   return [
-    { label: "Account", value: account.label, tone: account.available ? undefined : "warning" },
-    ...(!account.available
+    { label: "Account", value: account.label, tone: accountProblem(account) ? "warning" : undefined },
+    ...(accountProblem(account)
       ? [
           { label: "Account binding", value: account.description, tone: "warning" as const },
           ...(account.id ? [{ label: "Account ID", value: account.id, mono: true }] : []),

@@ -181,6 +181,28 @@ pub(crate) fn list(tx: &Transaction<'_>, owner: &str) -> Result<Vec<Profile>> {
         .map(|row| Ok(serde_json::from_slice(&row?)?))
         .collect()
 }
+/// The agent with this ID or slug.
+pub(super) fn find(tx: &Transaction<'_>, owner: &str, name: &str) -> Result<Option<Profile>> {
+    Ok(list(tx, owner)?
+        .into_iter()
+        .find(|p| !p.archived && (p.id == name || p.slug == name)))
+}
+impl Profile {
+    pub(super) fn key(&self) -> AgentRef {
+        AgentRef {
+            id: self.id.clone(),
+            revision: self.revision,
+        }
+    }
+    pub(super) fn overridable(&self) -> bool {
+        self.draft.allow_session_override
+    }
+    /// Provider, account, model and effort.
+    pub(super) fn runs(&self) -> (String, String, Option<String>, Option<String>) {
+        let d = self.draft.clone();
+        (d.runtime, d.account_id, d.model, d.effort)
+    }
+}
 fn valid(d: &Draft, accounts: &Accounts, options: bool) -> bool {
     let text = |s: &str| {
         !s.is_empty() && s.trim() == s && s.len() <= 128 && !s.chars().any(char::is_control)

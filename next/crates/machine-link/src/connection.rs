@@ -80,6 +80,7 @@ pub(super) struct Inner<L> {
     starting: BTreeSet<String>,
     rolls: roll::Rolls,
     workers: BTreeMap<String, WorkerSnapshot>,
+    panels: BTreeMap<String, activity::Panel>,
     pending: Option<String>,
     controls: std::collections::VecDeque<delivery::Control>,
     changed: bool,
@@ -141,6 +142,7 @@ impl<L: Ledger> Link<L> {
                 starting: BTreeSet::new(),
                 rolls: Default::default(),
                 workers: BTreeMap::new(),
+                panels: BTreeMap::new(),
                 pending: None,
                 controls: Default::default(),
                 changed: false,
@@ -286,6 +288,7 @@ impl<L: Ledger> Inner<L> {
         self.starting.clear();
         self.rolls.clear();
         self.workers.clear();
+        self.panels.clear();
         if authenticated {
             let closed = self.ledger.line_closed();
             self.recover()?;
@@ -759,6 +762,22 @@ impl<L: Ledger> Inner<L> {
                         self.ledger.windows(&v.binding, &request_id, &status);
                     }
                     return Ok(());
+                }
+                if request_id == conversation_id
+                    && request_id.starts_with("aside:")
+                    && self
+                        .workers
+                        .get(&session_id)
+                        .is_some_and(|w| w.worker_epoch == worker_epoch)
+                {
+                    if self.panels.len() >= self.workers.len() {
+                        self.panels.retain(|id, _| self.workers.contains_key(id));
+                    }
+                    self.panels.entry(session_id.clone()).or_default().observe(
+                        &worker_epoch,
+                        &request_id,
+                        &event,
+                    );
                 }
                 if request_id == conversation_id
                     && request_id.starts_with("aside:")

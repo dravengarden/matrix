@@ -1,4 +1,5 @@
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 
 const DATA: &[u8] = b"verified";
@@ -281,5 +282,60 @@ async fn partial_put_never_creates_a_binding_even_if_the_bytes_match() -> Result
         416
     );
     assert_eq!(ask(&s, "reader", "n-0", None, PLAIN).await?.status(), 404);
+    Ok(())
+}
+
+/// Only what this message brought goes, and only while nothing else has it.
+#[tokio::test]
+async fn a_refused_message_of_a_session_takes_back_its_own_files() -> Result<()> {
+    use control::{Order, content::Message};
+    let (_root, s) = fixture(2)?;
+    let s = s.with_uploads().with_link("reader")?;
+    let order = Order {
+        caller: "n-1".into(),
+        operation: "one".into(),
+        digest: "d".into(),
+        receipt: json!({}),
+        watch: None,
+        turn: None,
+        plain: false,
+        asleep: None,
+        place: None,
+        helps: false,
+    };
+    let block = json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(DATA)});
+    let message = Message::new("x", &[block]).map_err(anyhow::Error::msg)?;
+    let left = |s: &Joined| {
+        s.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT (SELECT count(*) FROM service_uploads),(SELECT count(*) FROM service_link_uploads)",
+                [],
+                |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?)),
+            )?)
+        })
+    };
+    let (_, added) = s.attach("n-0", &message)?;
+    assert_eq!(left(&s)?, (1, 1));
+    s.detach("n-0", &order, added)?;
+    assert_eq!(left(&s)?, (0, 0));
+    // The page of another session got the same file meanwhile.
+    let (_, added) = s.attach("n-0", &message)?;
+    ask(&s, "reader", "n-1", Some(DATA), PLAIN).await?;
+    s.detach("n-0", &order, added)?;
+    assert_eq!(left(&s)?, (1, 1));
+    // The page had it here before the message.
+    ask(&s, "reader", "n-0", Some(DATA), PLAIN).await?;
+    let (_, added) = s.attach("n-0", &message)?;
+    s.detach("n-0", &order, added)?;
+    assert_eq!(left(&s)?, (1, 2));
+    // An error after the commit takes nothing back.
+    s.db.write_with(|tx| {
+        tx.execute_batch("DELETE FROM service_link_uploads; DELETE FROM service_uploads")?;
+        Ok(())
+    })?;
+    let (_, added) = s.attach("n-0", &message)?;
+    s.keep(&order)?;
+    s.detach("n-0", &order, added)?;
+    assert_eq!(left(&s)?, (1, 1));
     Ok(())
 }

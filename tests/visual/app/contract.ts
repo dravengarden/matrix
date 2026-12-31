@@ -71,8 +71,14 @@ export interface NewServiceBoot {
   readonly pushLost?: boolean;
   /** The accounts have stored quota readings. */
   readonly quota?: boolean;
+  /** The Google reading is of yesterday and its five-hour window has ended. */
+  readonly quotaOld?: boolean;
   /** The worker of the open session sleeps, and a prompt waits for its start. */
   readonly waking?: "starting" | "refused";
+  /** Each session names its account. The list of accounts can lack some of them. */
+  readonly accounts?: { readonly names?: Readonly<Record<string, string>>; readonly gone?: readonly string[] };
+  /** Milliseconds until the answer to a path arrives. */
+  readonly late?: Readonly<Record<string, number>>;
 }
 
 export interface NewServiceControls {

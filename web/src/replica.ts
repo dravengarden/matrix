@@ -6,6 +6,7 @@
 import { isUiTelemetryBusy } from "./uiTelemetry";
 import { lastContextClearSeq } from "./canonicalTimeline.ts";
 import { projectConfigOptions } from "./configOptionProjection";
+import { decodeKnownRows, type KnownRows } from "./lastKnownRows";
 import { splitsMessage } from "./streamFold.ts";
 import type { NativeDeliveryReceipt } from "./nativeDeliveryState";
 import type {
@@ -22,6 +23,8 @@ import type {
 export interface ReplicaSessions {
   readonly receivedAt: number;
   readonly sessions: readonly SessionMeta[];
+  /** What these rows show beside their own fields. */
+  readonly known?: KnownRows;
 }
 
 export interface ReplicaMachines {
@@ -80,7 +83,8 @@ export function decodeReplicaSessions(value: unknown): ReplicaSessions | null {
     ) return null;
     sessions.push(row as unknown as SessionMeta);
   }
-  return { receivedAt: value.receivedAt, sessions };
+  const known = decodeKnownRows(value.known);
+  return { receivedAt: value.receivedAt, sessions, ...(known ? { known } : {}) };
 }
 
 export function decodeReplicaMachines(value: unknown): ReplicaMachines | null {
@@ -237,7 +241,13 @@ export interface SessionReplica {
 
 export interface Replica {
   loadSessions(): Promise<ReplicaSessions | null>;
-  recordSessions(sessions: readonly SessionMeta[]): void;
+  /** `known` is read when the write lands. */
+  recordSessions(
+    sessions: readonly SessionMeta[],
+    known?: (sessions: readonly SessionMeta[]) => KnownRows | undefined,
+  ): void;
+  /** Write the list of the last `recordSessions` again with its present facts. */
+  recordKnownRows(): void;
   loadMachines(): Promise<ReplicaMachines | null>;
   recordMachines(revision: number, machines: readonly MachineSummary[]): void;
   session(sessionId: string): SessionReplica;
@@ -395,6 +405,7 @@ export function createReplica(
     active,
     onError,
   );
+  let writeSessions: (() => void) | undefined;
   const sessions = new Map<string, { replica: SessionReplica; writer: ReplicaWriter<ReplicaTail> }>();
   // A load that fails is simply "nothing cached": the socket remains the
   // authority and the next broadcast repopulates the cache. It is not reported
@@ -428,10 +439,15 @@ export function createReplica(
   };
   return {
     loadSessions: () => decodeWith(sessionsCache, decodeReplicaSessions),
-    recordSessions: (list): void => {
+    recordSessions: (list, known): void => {
       const snapshot = [...list];
-      sessionsWriter.schedule(() => ({ receivedAt: now(), sessions: snapshot }));
+      writeSessions = () => sessionsWriter.schedule(() => {
+        const facts = known?.(snapshot);
+        return { receivedAt: now(), sessions: snapshot, ...(facts ? { known: facts } : {}) };
+      });
+      writeSessions();
     },
+    recordKnownRows: () => writeSessions?.(),
     loadMachines: () => decodeWith(machinesCache, decodeReplicaMachines),
     recordMachines: (revision, machines): void => {
       const snapshot = [...machines];

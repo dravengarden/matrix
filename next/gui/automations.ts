@@ -116,6 +116,9 @@ export function staged(
   };
 }
 
+// "circuit_open": the service paused it after repeated failures.
+const stopped = (row: T_AutomationInfo) => row.state === "paused" || row.state === "circuit_open";
+
 function definition(row: T_AutomationInfo) {
   const revision = String(row.revision);
   return {
@@ -124,7 +127,8 @@ function definition(row: T_AutomationInfo) {
     pause_epoch: row.revision,
     next_due_at_ms: row.due ?? null,
     pending_revision_id: row.state === "pending" ? revision : null,
-    active_revision_id: ["paused", "active"].includes(row.state) ? revision : null,
+    active_revision_id: row.state === "active" || stopped(row) ? revision : null,
+    circuit_open_latched: row.state === "circuit_open",
   };
 }
 
@@ -157,7 +161,7 @@ function card(row: T_AutomationInfo) {
         approve: "/?automation=" + row.id + "&approval_intent=approve-" + rev,
         reject: "/?automation=" + row.id + "&approval_intent=reject-" + rev,
       } : {}),
-      ...(row.state === "paused" ? { resume: "/?automation=" + row.id + "&approval_intent=resume_circuit-" + rev } : {}),
+      ...(stopped(row) ? { resume: "/?automation=" + row.id + "&approval_intent=resume_circuit-" + rev } : {}),
       ...(row.state !== "archived" ? { archive: "/?automation=" + row.id + "&approval_intent=archive-" + rev } : {}),
       ...(row.due === undefined ? {} : { due: new Date(row.due).toISOString() }),
     },
@@ -171,7 +175,7 @@ function intent(data: T_AutomationResult, row: T_AutomationInfo, key: string) {
   if (
     !plan ||
     !((row.state === "pending" && (action === "approve" || action === "reject")) ||
-      (row.state === "paused" && action === "resume_circuit") ||
+      (stopped(row) && action === "resume_circuit") ||
       (row.state !== "archived" && action === "archive")) ||
     key !== action + "-" + String(row.revision)
   )
@@ -295,7 +299,7 @@ export async function automationRequest(
           step_up_fresh: result.fresh,
           pending_revision: current.state === "pending" ? revision : null,
           active_revision:
-            current.state === "active" || current.state === "paused" ? revision : null,
+            current.state === "active" || stopped(current) ? revision : null,
         });
       }
       if (
@@ -411,7 +415,7 @@ export async function automationRequest(
     const run = result.runs[0];
     if (!run || run.session !== key) return fail();
     if (extra === "continue")
-      return ["completed", "ended", "running"].includes(run.state)
+      return ["completed", "ended", "failed", "running"].includes(run.state)
         ? Response.json({ session_id: key, url: "/?session=" + key })
         : fail();
     return Response.json({

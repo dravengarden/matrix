@@ -1,3 +1,4 @@
+import { forgetTail } from "./tail.ts";
 import type { Hits } from "../install/find-guard.ts";
 import { watchMissingWorker } from "./missingWorker.ts";
 import { paidReturn, PaidReturns, decide } from "./paid.ts";
@@ -94,6 +95,8 @@ interface Known {
   savedEdits: Set<string>;
   refusedSteers: Set<string>;
   notices: Map<string, T_Entry>;
+  /** What other sessions added to a running turn. */
+  added: Set<string>;
   memoryNotice?: string;
   missedDrafts?: string;
   record: T_RecordPage | undefined;
@@ -218,7 +221,7 @@ const row = async (item: T_Entry, service: Service, session: string): Promise<Js
     content,
     ...(detail === undefined ? {} : kept ? { kept_reason: detail } : { wait_reason: detail }),
     ...(item.origin === undefined
-      ? { cmid: item.prompt, origin: {kind:"owner"} }
+      ? { cmid: item.prompt, origin: item.from_session === undefined ? { kind: "owner" } : { kind: "peer", from_session: item.from_session } }
       : { origin: { kind: "cowboy", source: "call" } }),
   };
 };
@@ -301,6 +304,7 @@ export class Pages {
 export class Matrix {
   readonly #receipts: Receipts | undefined;
   readonly #service: Service;
+  get weak(): boolean { return this.#service.weak; }
   get children(): Service["children"] { return this.#service.children; }
   #searching: Promise<Found> | undefined;
   #wanted: object | undefined;
@@ -418,6 +422,7 @@ export class Matrix {
       savedEdits: new Set(),
       refusedSteers: new Set(),
       notices: new Map(),
+      added: new Set(),
       record: undefined,
       owed: 0,
       paid: 0,
@@ -544,8 +549,10 @@ export class Matrix {
     if (known.record && older(complete.summary, known.record.summary)) return known.record;
     this.#observeDispatch(known, complete);
     known.record = complete;
+    for (const steer of complete.items.flatMap((item) => item.steers ?? []))
+      if (steer.from_session !== undefined) known.added.add(steer.operation);
     for (const item of complete.items)
-      if (item.origin !== undefined) known.notices.set(item.prompt, item);
+      if (item.origin !== undefined || item.from_session !== undefined) known.notices.set(item.prompt, item);
     return complete;
   }
 
@@ -951,7 +958,12 @@ export class Matrix {
     let ready = false;
     const show = () => {
       if (!preview || !ready || generation !== this.#generation || !first) return;
-      for (const row of first) if (!this.#deleted.has(row.session)) preview({type:"session_updated", session:this.#meta(row)});
+      for (const row of first) {
+        if (this.#deleted.has(row.session)) continue;
+        preview({type:"session_updated", session:this.#meta(row)});
+        // The row names its model from these.
+        if ("options" in row) preview({type:"config_options", session_id:row.session, options:this.#actions.shown(row.session,row.options)});
+      }
     };
     // A conversation needs the verified identity and offers. Only the list
     // has to start after the watch so no intervening change is missed.
@@ -1038,6 +1050,7 @@ export class Matrix {
       this.#deleted.set(item.session, item);
       this.#actions.forget(item.session);
       this.#trash.forget(item.session);
+      forgetTail(item.session);
       this.#sessions.delete(item.session);
       if (this.#back?.session === item.session) this.#back = undefined;
       this.#deferredSessions.delete(item.session);
@@ -1655,7 +1668,8 @@ export class Matrix {
       pages.some((page) =>
         page.events.some(
           (e) =>
-            e.prompt?.startsWith("notice:") === true &&
+            (e.prompt?.startsWith("notice:") === true || e.prompt?.startsWith("agent-") === true) &&
+            !known.added.has(e.prompt) &&
             known.record?.items.some((item) => item.prompt === e.prompt) !== true,
         ),
       );
@@ -1675,6 +1689,8 @@ export class Matrix {
       entry?.origin === undefined
         ? undefined
         : { entry, href: this.#children.link(session, entry.origin.child) },
+      entry?.from_session !== undefined ||
+        (event.prompt !== undefined && this.#sessions.get(session)?.added.has(event.prompt) === true),
     );
     if (result.tag === "envelope" && result.envelope.kind === "update" &&
         result.envelope.update["sessionUpdate"] === "available_commands_update") {
@@ -1740,9 +1756,27 @@ export class Matrix {
       const asked = this.#history(session, false, false, cancel);
       asked.catch(() => undefined);
       if (!this.#service.adaptive) this.#earlier(session, cancel);
-      const { pages, reached, projection } = await this.#window(session, undefined, true, cancel, cached);
+      let { pages, reached, projection } = await this.#window(session, undefined, true, cancel, cached);
 
       const history = await asked;
+      // The pending decision may predate the first short read. Match by
+      // request, not by the presence of an unrelated permission card.
+      const pending = new Set<string>(history.items.flatMap(item => waitingApproval(item)?.request ?? []));
+      let inspect = pages;
+      while (pending.size && !reached) {
+        for (const part of inspect) for (const event of part.events) {
+          const entry = shown(session,event);
+          if (entry.tag === "envelope" && entry.envelope.kind === "permission_request")
+            pending.delete(await questionKey(entry.envelope.request_id) ?? "");
+        }
+        const before = inspect[0]?.events[0]?.position;
+        if (!pending.size || !before) break;
+        const olderWindow = await this.#window(session, before, false, cancel);
+        inspect = olderWindow.pages;
+        reached = olderWindow.reached;
+        projection = olderWindow.projection;
+        pages = [...inspect, ...pages];
+      }
       await this.#noticeHistory(session, pages);
       cancel?.throwIfAborted();
       if (this.#deleted.has(session) || generation !== this.#generation) return;
@@ -2286,6 +2320,8 @@ export class Matrix {
   async #receive(session: string, message: Json): Promise<void> {
     if (queueFrame(message["type"])) return this.#pageQueue(session, message);
     switch (message["type"]) {
+      case "btw_cancel":
+        return this.#service.questions.cancel(session, message);
       case "btw_discard":
         return this.#service.questions.discard(session, message["conversation_id"]);
       case "btw_ask":
@@ -2446,6 +2482,11 @@ export class Matrix {
     } catch {
       return { state: "unclear", reason: "Could not confirm Steer. Keep the text." };
     }
+  }
+  /** An undelivered prompt of the history, shown among the drafts but not saved as one. */
+  undelivered(session: string, id: string): boolean {
+    const { drafts, record } = this.#known(session);
+    return !drafts.items.some(d => d.id === id) && record?.items.some(item => item.prompt === id && kept(item)) === true;
   }
   /** Reads the queue again whatever the answer was: it shows what is true. */
   // Undo can arrive after a reload, before this session has been opened.

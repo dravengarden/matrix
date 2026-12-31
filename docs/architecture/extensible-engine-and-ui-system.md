@@ -333,7 +333,7 @@ primary design states
 ## 6. Phased Rollout
 
 - **Phase 0 (active):** Codify spec, build `web/src/ui/` L0/L1/L2 library +
-  downward-import boundary check, and deliver interactive Storybook 11
+  downward-import boundary check, and deliver interactive story
   prototypes (`P-PROTO-001`) for Desktop, iPad, and iPhone review via `workshop route`.
 - **Phase 1:** Wire first production slices (`Calls`/`Pending` onto `Row` +
   `StatusBadge` + `FocusFrame`), introduce `WorkspaceView` and compiled Desktop

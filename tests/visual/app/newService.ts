@@ -40,6 +40,7 @@ const MODES = [
   { value: "agent-full-access", name: "Full access", default: true },
 ];
 const EFFORTS = ["low", "medium", "high"];
+const SCOPES: Record<string, string> = { codex: "personal", antigravity: "research" };
 const options = (): Json[] => [
   {
     id: "model",
@@ -98,6 +99,7 @@ function add(session: string, title: string, provider: string, turns: number): C
       context: { used: 54_000, size: 258_000 },
       start: { tag: "ready" },
       options: options(),
+      ...(boot.accounts ? { login_scope: SCOPES[provider] } : {}),
     },
     items: [],
     events: [],
@@ -155,6 +157,8 @@ if (boot.waking !== undefined) {
 /** Stored readings: a five-hour and a weekly window of each account. */
 function settings(name: string): Response {
   const reset = Math.floor(Date.now() / 1000) + 7_200;
+  const old = boot.quotaOld === true;
+  const google = old ? Date.now() - 28 * 3.6e6 : Date.now();
   if (name === "usage")
     return Response.json({
       usage: [
@@ -169,11 +173,23 @@ function settings(name: string): Response {
         {
           label: "research",
           quota: {
-            read_ms: Date.now(),
+            read_ms: google,
             limits: [
-              { id: "gemini-5h", name: "Gemini Models", used: 12, reset, minutes: 300 },
+              {
+                id: "gemini-5h",
+                name: "Gemini Models",
+                used: 12,
+                reset: old ? reset - 90_000 : reset,
+                minutes: 300,
+              },
               { id: "gemini-w", name: "Gemini Models", used: 44, reset, minutes: 10_080 },
             ],
+          },
+          refresh: {
+            last_ms: Date.now() - 60_000,
+            next_ms: Date.now() + 240_000,
+            busy: false,
+            ...(old ? { failed: "no_reading" } : {}),
           },
         },
       ],
@@ -193,7 +209,7 @@ function settings(name: string): Response {
     providers: [
       { ...row, label: "personal", provider: "codex" },
       { ...row, label: "research", provider: "antigravity" },
-    ],
+    ].filter(({ label }) => !boot.accounts?.gone?.includes(label)),
   });
 }
 
@@ -321,7 +337,8 @@ async function serve(path: string, init: RequestInit | undefined): Promise<Respo
       accounts: [
         { machine: "studio", provider: "codex", scope: "personal", access_modes: MODES },
         { machine: "studio", provider: "antigravity", scope: "research" },
-      ],
+      ].filter(({ scope }) => !boot.accounts?.gone?.includes(scope)),
+      ...(boot.accounts?.names ? { display_names: { accounts: boot.accounts.names } } : {}),
       projects: ["demo", "website"].map((name) => ({ machine: "studio", name })),
       ...(boot.quota === true
         ? {
@@ -372,8 +389,13 @@ globalThis.fetch = async (input, init) => {
   }
   requests.push(named);
   if (api) return new Response(null, { status: 502 });
-  return serve(url.pathname, init);
+  return arrive(url.pathname, await serve(url.pathname, init));
 };
+/** The answer as a slow line or a slow service brings it. */
+async function arrive(path: string, answer: Response): Promise<Response> {
+  await new Promise((resolve) => setTimeout(resolve, boot.late?.[path] ?? 0));
+  return answer;
+}
 globalThis.WebSocket = new Proxy(globalThis.WebSocket, {
   construct(_target, [url]: [string]): object {
     requests.push(`SOCKET ${new URL(url, location.href).pathname}`);

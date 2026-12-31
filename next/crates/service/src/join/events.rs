@@ -22,6 +22,7 @@ impl Joined {
             machine::install(tx)?;
             project::install(tx)?;
             calls::install(tx)?;
+            control::install(tx)?;
             agent_defaults::install(tx)?;
             delivery_policy::install(tx)?;
             profiles::install(tx)?;
@@ -55,6 +56,20 @@ tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY
             again::install(tx)?;
             side::install(tx)?;
             pins::install(tx)?;
+            // Widget state and operation receipts are passive. A confirmed
+            // interaction goes through the ordinary session prompt queue.
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS session_images(
+                    session TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL,
+                    media TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(session,name)) STRICT;
+                 CREATE INDEX IF NOT EXISTS session_image_name ON session_images(name);
+                 CREATE TABLE IF NOT EXISTS session_widgets(
+                    session TEXT NOT NULL, id TEXT NOT NULL, position INTEGER NOT NULL,
+                    body BLOB NOT NULL, PRIMARY KEY(session,id)) STRICT;
+                 CREATE TABLE IF NOT EXISTS widget_receipts(
+                    session TEXT NOT NULL, operation TEXT NOT NULL, digest TEXT NOT NULL,
+                    response BLOB NOT NULL, PRIMARY KEY(session,operation)) STRICT;",
+            )?;
             purge::install(tx)?;
             library::install(tx)?;
             timers::install(tx)?;

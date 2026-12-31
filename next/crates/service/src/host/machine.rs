@@ -133,6 +133,7 @@ struct Presence {
     views: search::Searches,
     /// Its key from the proof, for the wipe of an account without a place here.
     recipient: Option<String>,
+    programs: search::Searches,
     active: Option<Connection>,
     away: Option<u64>,
 }
@@ -185,6 +186,7 @@ impl Machines {
                             searches: search::Searches::names(),
                             views: search::Searches::views(),
                             recipient: None,
+                            programs: search::Searches::programs(),
                             active: None,
                             away: Some(now()),
                         }),
@@ -271,7 +273,7 @@ impl Machines {
         }
     }
     /// Ask the Machine of a Google account for its limits, once. `None` says
-    /// that the minute of this account is not over.
+    /// that the interval of this account is not over.
     pub(super) fn read_limits(
         &self,
         route: &Route,
@@ -449,6 +451,7 @@ impl Machines {
             });
             state.maximum = Some(hello.capacity.max_sessions);
             state.views.disconnected();
+            state.programs.disconnected();
             state.active = Some(id);
             drop(state);
             Ok::<_, anyhow::Error>((Session { peer, id }, access))
@@ -488,7 +491,7 @@ impl Machines {
                                 }
                                 if let Ok(MachineFrame::Event{event})=&decoded {
                                     if state.extensions.receive(event) {return Ok(())}
-                                    if state.searches.answered(event) || state.views.answered(event) {return Ok(())}
+                                    if state.searches.answered(event) || state.views.answered(event) || state.programs.answered(event) {return Ok(())}
                                     if let Some(work)=workspace::response(&mut state.preparing,event)? {
                                         work.wake_dispatch();
                                         return Ok(())
@@ -555,6 +558,7 @@ impl Drop for Session {
             state.active = None;
             state.searches.disconnected();
             state.views.disconnected();
+            state.programs.disconnected();
             state.away.get_or_insert_with(now);
         }
     }

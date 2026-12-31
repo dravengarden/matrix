@@ -473,9 +473,9 @@ impl Ledger for Host {
                         "INSERT INTO service_sessions VALUES(?,?)",
                         (session, serde_json::to_vec(&i.registration)?),
                     )?;
-                    linked::save(tx, session, &i.caller, &i.sources)?;
+                    linked::save(tx, session, i.author(), &i.sources)?;
                     if let Some(agent)=&i.profile {
-                        profiles::bind(tx,session,&i.caller,&service.account_scope(),&i.registration.provider,&i.initial,agent)?;
+                        profiles::bind(tx,session,i.author(),&service.account_scope(),&i.registration.provider,&i.initial,agent)?;
                     }
                     options::create(tx, session, &i.initial)?;
                     // An implicit default must gate the worker without becoming
@@ -496,9 +496,9 @@ impl Ledger for Host {
                 }
                 tx.execute(
                     "INSERT INTO service_ops(session,id,principal) VALUES(?,?,?)",
-                    (session, &i.id, serde_json::to_vec(&i.caller)?),
+                    (session, &i.id, serde_json::to_vec(&i.sender())?),
                 )?;
-                if let Some(hash)=&i.fingerprint {delivery::bind(tx,session,i.id.strip_prefix("command:").context("invalid command")?,hash,&i.caller)?;}
+                if let Some(hash)=&i.fingerprint {delivery::bind(tx,session,i.id.strip_prefix("command:").context("invalid command")?,hash,&i.sender())?;}
 if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 if let Some(answer) = &i.answer {
                     form::save(tx, session, &i.id, answer)?;
@@ -528,12 +528,18 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 {
                     tx.execute("DELETE FROM service_idle_queue WHERE session=?",[session])?;
                 }
+                if let Some(c)=&i.widget{c.commit(tx,session,(service.now)())?;}
                 if let Some(n)=&i.notice{
                     // Do not enqueue behind another turn. Its completion might
                     // spend the last point or advance a person’s waiting text.
                     ensure!(link.is_some() || start.is_some(),"notice waiting for idle parent");
                     n.save(tx,session)?;
                     ensure!(!Joined::confirmed_idle(tx,session)? || start.is_some(),"idle restart not admitted");
+                }
+                if let Some(order) = &i.control {
+                    order.still_asleep(tx, session, i.restart.as_ref())?;
+                    let prompt = i.id.strip_prefix("command:").context("invalid command")?;
+                    order.save(tx, &service, session, prompt, self.now)?;
                 }
                 service.direct_send(tx,session,i,link.as_ref())?;
                 reload::guard(tx,session,&i.id)?;

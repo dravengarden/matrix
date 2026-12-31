@@ -224,7 +224,7 @@ elsewhere, **attic** is a second development Machine and **laptop** a Mac.
 - [`ux-principles.md`](ux-principles.md) — Core efficiency contract: bottom controls on Mobile, visible keyboard commands on Desktop, state continuity and rendered acceptance
 - [`ui-continuity.md`](ui-continuity.md) — Uninterrupted UI contract: always responsive, progressive and never blank, stable layout, no flicker, natural pace; loading timeline, motion timing and field signals
 - [`specs/ui/design.md`](../specs/ui/design.md) — Matrix's part of the Columbus design standard: brand, default theme values, layouts, notice rules and the visual test
-- [`design-primitives.md`](design-primitives.md) — Matrix-level vs Provider-level component architecture, design tokens, and standalone Storybook 11 CSF 4 workbench (`storybook/`)
+- [`design-primitives.md`](design-primitives.md) — Matrix-level vs Provider-level component architecture, design tokens, and the Construct stories (`stories/`)
 - [`design-system-spec.md`](design-system-spec.md) — Normative Desktop typography, icon and geometry tokens, shared loading patterns, and UI layer guardrails
 - [`explore-transcript-design.md`](explore-transcript-design.md) — Explore's read-only transcript projection
 - [`mobile-spatial-presentation.md`](mobile-spatial-presentation.md) — Jank-free drawers, pager, transcript, CodeMirror, iPhone PWA status material, iPad standalone chrome, and iOS compositor contract

@@ -7,6 +7,7 @@ use mcp::calls;
 mod checkout;
 mod checks;
 mod config;
+pub(crate) mod everyday;
 pub(crate) mod extension;
 mod files;
 mod folders;
@@ -186,7 +187,9 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let service = service.with_storage(move || full.low());
     let device = push.clone();
     let notifications = if let Some(sender) = push {
-        let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone());
+        let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone()).merge(
+            push::presence(sender.clone(), service.clone(), cfg.signin.owner.clone()),
+        );
         tokio::spawn(sender.run(stop.clone()));
         routes
     } else {
@@ -258,6 +261,10 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(service.linked_routes(cfg.create_context))
         .merge(service.handoff_routes(!blocked))
         .merge(service.pin_routes(cfg.message_pins))
+        .merge(
+            service.artifact_routes(cfg.agent_calls.is_some_and(|p| p.mode != calls::Mode::List)),
+        )
+        .merge(service.widget_routes(cfg.agent_calls.is_some_and(|p| p.mode != calls::Mode::List)))
         .merge(service.lease_routes(cfg.queue_lease))
         .merge(service.delivery_policy_routes(cfg.delivery_policy))
         .merge(service.draft_order_routes(cfg.drafts && cfg.draft_order))
@@ -294,10 +301,12 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(browser_end)
         .merge(routes)
         .route("/healthz", get(health));
+    let guard = auth.clone();
     let app = requests(
         updates::mount(router, cfg, selection, stop)?,
         cfg_uploads,
         move |headers| hosts.accepts_host(headers),
+        move |req| guard.identify(req.method(), req.headers()).map(drop),
     );
     let identify = move |req: &Request| auth.identify(req.method(), req.headers()).ok();
     let app = if cfg.link.is_some() {
@@ -308,13 +317,17 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     Ok(limits::Places::new().guard(app, move |req| identify(req).is_some()))
 }
 
+/// `known` is the decision of the guard inside, asked before a large body. The
+/// guard asks again when the body is here.
 fn requests(
     router: Router,
     uploads: bool,
     accepts: impl Fn(&axum::http::HeaderMap) -> bool + Clone + Send + Sync + 'static,
+    known: impl Fn(&Request) -> Result<(), signin::Refusal> + Clone + Send + Sync + 'static,
 ) -> Router {
     router.layer(middleware::from_fn(move |req: Request, next: Next| {
         let valid = accepts(req.headers());
+        let known = known.clone();
         async move {
             if !valid {
                 return StatusCode::MISDIRECTED_REQUEST.into_response();
@@ -326,7 +339,10 @@ fn requests(
                 || matches!(path, "/v1/commands/retry" | "/v1/drafts/time")
             {
                 crate::http::COMMAND_LIMIT
-            } else if path == "/v1/drafts/library/mutations" {
+            } else if matches!(
+                path,
+                "/v1/drafts/library/mutations" | "/v1/drafts/library/session/change"
+            ) {
                 16 * 1024 * 1024
             } else if path == "/v1/drafts/library/purge" {
                 256 * 1024
@@ -337,11 +353,26 @@ fn requests(
             } else if path == trash::PATH {
                 trash::LIMIT
             } else {
-                65536
+                STRANGER
+            };
+            let refused = if max > STRANGER {
+                known(&req).err()
+            } else {
+                None
+            };
+            let max = if refused.is_some() { STRANGER } else { max };
+            let deadline = if limits::for_machines(path) {
+                Some(transfers::Deadline::Fixed(MACHINE_BODY))
+            } else {
+                req.extensions().get().copied()
             };
             let (parts, body) = req.into_parts();
-            let bytes = match transfers::read(body, max, parts.extensions.get().copied()).await {
+            let bytes = match transfers::read(body, max, deadline).await {
                 Ok(data) => data,
+                // What the guard would have said of the whole body.
+                Err(StatusCode::PAYLOAD_TOO_LARGE) if let Some(refusal) = refused => {
+                    return refusal.into_response();
+                }
                 Err(status) => return status.into_response(),
             };
             // A slow upload has no effect yet. Once admitted, let a handler
@@ -360,10 +391,17 @@ fn requests(
 }
 
 const BODY: Duration = Duration::from_secs(30);
+/// An enrolment is small, and its sender has not proved anything yet.
+const MACHINE_BODY: Duration = Duration::from_secs(3);
+/// The largest body that is kept for a caller who is not identified.
+const STRANGER: usize = 65536;
 const HEADERS: Duration = Duration::from_secs(75);
 
-pub async fn serve(cfg: Config) -> Result<()> {
+pub async fn serve(mut cfg: Config) -> Result<()> {
     ensure!(cfg.witness.is_file(), "missing witness");
+    everyday::report();
+    cfg.everyday = everyday::Everyday::read(&cfg.ledger)?;
+    cfg.everyday.watch(&cfg.ledger);
     let db = Journal::open(&cfg.ledger, &cfg.witness)?;
     let (shutdown, stop) = watch::channel(false);
     let app = application(&cfg, db.clone(), stop.clone()).await?;

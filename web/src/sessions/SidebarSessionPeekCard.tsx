@@ -1,5 +1,5 @@
 import { Box } from "@mui/material";
-import type { AccountIdentity } from "../accountIdentity";
+import { type AccountIdentity, accountProblem } from "../accountIdentity";
 import { contextModel } from "../modelUsage";
 import type { SessionMeta } from "../protocol";
 import { providerName } from "../providerPresentation";
@@ -100,10 +100,10 @@ export function sidebarSessionPeekRows({
     {
       label: "Account",
       value: `${provider} · ${account.named ? account.short : account.label}`,
-      tone: account.available ? undefined : "warning",
+      tone: accountProblem(account) ? "warning" : undefined,
     },
   ];
-  if (!account.available) {
+  if (accountProblem(account)) {
     rows.push({ label: "Account binding", value: account.description, tone: "warning" });
     if (account.id) rows.push({ label: "Account ID", value: account.id, mono: true });
   }
