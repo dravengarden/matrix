@@ -43,6 +43,8 @@ fn finish(socket: &Path, run: &str) -> Value {
     loop {
         let found = ask(socket, "n-a", json!({"kind":"poll","run":run}));
         assert_eq!(found["ok"], true, "{found}");
+        let values = found.to_string().matches(',').count();
+        assert!(values < 262_000, "{values} values in one answer");
         if found["value"]["done"].is_object() {
             return found["value"]["done"].clone();
         }
@@ -99,6 +101,33 @@ fn a_program_reaches_nothing_but_the_service() {
     // The answer is given once, then the run is forgotten.
     let gone = ask(&socket, "n-a", json!({"kind":"poll","run":run}));
     assert_eq!(gone["error"], "no such program");
+
+    // Neither an argument nor a result can be deeper than the line of the
+    // Machine takes, and parallel arguments are spread over several answers.
+    let run = start(
+        &socket,
+        r#"const deep = (n) => { let v = 0; for (let i = 0; i < n; i++) v = [v]; return v; };
+        const call = (op, value) => matrix.call(op, { value }).catch((e) => e.code);
+        const wide = new Array(100_000).fill(0);
+        return [await call("one", deep(80)), (await call("one", deep(40)))[0],
+          ...await Promise.all([1, 2, 3].map(() => call("refused", wide)))];"#,
+        20_000,
+    );
+    let done = finish(&socket, &run);
+    assert_eq!(
+        done["frame"]["value"],
+        json!(["invalid_argument", "one", "not_found", "not_found", "not_found"]),
+        "{done}"
+    );
+    let run = start(
+        &socket,
+        "let v = 0; for (let i = 0; i < 80; i++) v = [v]; return v;",
+        20_000,
+    );
+    assert_eq!(
+        finish(&socket, &run),
+        json!({"frame":{"done":false,"error":{"code":"result_not_json"},"logs":""}})
+    );
 
     let run = start(&socket, "while (true) {}", 1_000);
     assert_eq!(finish(&socket, &run)["error"]["code"], "timeout");

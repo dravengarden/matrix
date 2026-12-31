@@ -254,6 +254,16 @@ async fn sandboxed_program_of_an_agent() -> Result<()> {
     );
     eprintln!("below the SDK: {}", value["raw"]);
 
+    // The line would not take these. It stays, as the next programs show.
+    let deep = "let v = 0; for (let i = 0; i < 80; i++) v = [v];";
+    let r = ask(json!({"code":format!("{deep} return v;")})).await?;
+    assert_eq!(r["error"]["code"], "result_not_json", "{r}");
+    let call = format!(
+        "{deep} try {{ await matrix.calls.list(v as any); }} catch (e: any) {{ return e.code; }}"
+    );
+    let r = ask(json!({"code":call})).await?;
+    assert_eq!(r["value"], "invalid_argument", "{r}");
+
     let r = ask(json!({"code":"return (","language":"js"})).await?;
     assert_eq!(r["error"]["code"], "compile_error", "{r}");
     let r = ask(json!({"code":"while (true) {}","timeout_ms":1500})).await?;
