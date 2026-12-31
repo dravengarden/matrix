@@ -1,6 +1,7 @@
 import { SvgIcon, type SvgIconProps } from "@mui/material";
 import type { ProviderCatalogEntry } from "@cowboy/provider-ui";
-import { memo, useId } from "react";
+import { memo, useId, useSyncExternalStore } from "react";
+import { lastKnownRows, subscribeKnownRows } from "./lastKnownRows";
 import {
   cachedProviderPresentationEntry,
   useProviderCatalogSnapshot,
@@ -30,11 +31,20 @@ export const ProviderIcon = memo(function ProviderIcon({
     providerDigest,
   );
   const manifest = presentationEntry?.manifest;
-  const asset = manifest?.ui.assets.find((candidate) =>
+  const listed = manifest?.ui.assets.find((candidate) =>
     candidate.id === manifest.display.icon_asset
   );
+  // Until the catalog is in, the mark this device drew last. Without one the
+  // place stays empty, so that nothing moves when it arrives.
+  const stored = useSyncExternalStore(
+    subscribeKnownRows,
+    () => lastKnownRows()?.providers[provider]?.icon,
+    () => undefined,
+  );
+  const unread = !catalog && !presentationEntry;
   const gradientId = `provider-icon-gradient-${useId().replaceAll(":", "")}`;
-  if (!asset || !manifest) return null;
+  const asset = listed ?? (unread ? stored : undefined);
+  if (!asset) return unread ? <SvgIcon {...props} aria-hidden /> : null;
   if (asset.content.kind === "vector_path") {
     const gradient = asset.content.gradient;
     return (

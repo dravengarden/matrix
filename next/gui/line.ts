@@ -951,7 +951,12 @@ export class Matrix {
     let ready = false;
     const show = () => {
       if (!preview || !ready || generation !== this.#generation || !first) return;
-      for (const row of first) if (!this.#deleted.has(row.session)) preview({type:"session_updated", session:this.#meta(row)});
+      for (const row of first) {
+        if (this.#deleted.has(row.session)) continue;
+        preview({type:"session_updated", session:this.#meta(row)});
+        // The row names its model from these.
+        if ("options" in row) preview({type:"config_options", session_id:row.session, options:this.#actions.shown(row.session,row.options)});
+      }
     };
     // A conversation needs the verified identity and offers. Only the list
     // has to start after the watch so no intervening change is missed.

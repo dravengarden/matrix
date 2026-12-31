@@ -5,7 +5,7 @@ import {guardPending} from "../install/prompt-guard.ts";
 import {submitKey} from "./reviewSubmit.ts";
 import { BrowserJournal, Delivery, ledger, type Decision, type SlowMessage } from "./dispatch.ts";
 import { showLoginSteps } from "../install/login-guard.ts";
-import { catalog, hosts } from "./providerMarks.ts";
+import { catalog, type Drawn, hosts } from "./providerMarks.ts";
 import { labelled } from "./names.ts";
 import { guardSheetOpening, phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
@@ -353,11 +353,20 @@ function saved(): Saved {
  *  projects follows every reading. */
 let choice: unknown;
 let chosenAt = 0;
+/** Who waits for it. The line reads it before the long list of sessions. */
+const choiceReads = new Set<() => void>();
 function offerRead(list: unknown): void {
   movedAccounts(list, call);
   choice = list;
+  if (list !== undefined) for (const go of choiceReads) go();
   checkoutReport.enable(timingTrash());
   chosenAt = list === undefined ? 0 : Date.now();
+}
+/** The sessions the page draws. Before the first list these are the saved ones,
+ *  and the page reads the catalog again as soon as it is connected. */
+function drawn(): Drawn[] {
+  return active?.connected()?.providers() ?? (page.shelf.read("new") ?? []).flatMap(row =>
+    typeof row["provider"] === "string" ? [{ provider: row["provider"] }] : []);
 }
 const priority = new OpenFirst();
 const READABLE = "matrix-readable";
@@ -387,7 +396,10 @@ async function waitForList(signal: AbortSignal, conversation = false): Promise<v
     });
 }
 async function readChoice(signal: AbortSignal): Promise<boolean> {
-  await waitForList(signal);
+  const read = new AbortController();
+  const go = (): void => read.abort();
+  choiceReads.add(go);
+  await waitForList(AbortSignal.any([signal, read.signal])).finally(() => choiceReads.delete(go));
   // The line has just read them.
   if (Date.now() < chosenAt + KEPT_MS) return true;
   const reply = await call("/v1/projects", { signal: AbortSignal.timeout(ANSWER_MS) });
@@ -473,10 +485,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
         return Response.json(descriptor);
       case "/api/plugins":
         return Response.json({
-          providers: catalog(choice, active?.connected()?.providers()),
+          providers: catalog(choice, drawn()),
           authentications: [],
           authentication_executors: [],
-          platform: { hosts: hosts(choice, active?.connected()?.providers()) },
+          platform: { hosts: hosts(choice, drawn()) },
         });
     }
   if (dashboardPath(path)) {

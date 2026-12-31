@@ -1,3 +1,4 @@
+import { lastKnownRows } from "./lastKnownRows";
 import { currentProviderEntry } from "./providerCatalogRegistry";
 
 export interface ProviderPresentation {
@@ -20,7 +21,7 @@ export function providerPresentation(
     };
   }
   return {
-    agent: provider || "Agent",
+    agent: lastKnownRows()?.providers[provider]?.name || provider || "Agent",
     modelProvider: "",
     detail: "Provider catalog unavailable",
   };
