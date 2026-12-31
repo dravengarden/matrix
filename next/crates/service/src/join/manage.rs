@@ -749,6 +749,7 @@ mod tests {
         db.write_with(|tx| {
             for (id, person) in [("n-a", "one"), ("n-b", "two"), ("n-c", "one")] {
                 let reg = Registration {
+                    delegation: None,
                     owner: Principal::Person(person.into()),
                     scope: Some("project/fixture/demo".into()),
                     provider: "fixture".into(),

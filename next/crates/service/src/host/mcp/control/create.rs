@@ -24,7 +24,7 @@ pub(super) const PART: Part = Part {
 };
 
 // The old text without the wait command of the CLI and what is not here.
-const CREATE: &str = "{body:{agent?:string,overrides?:{effort?:string},provider?:string,provider_account_id?:string,machine_id?:string,cwd?:string,runtime_machine_id?:string,folder_id?:string,preset?:string,title?:string,initial_prompt?:string,context_sources?:string[]},notify?:boolean,wait_ms_before_async?:integer}; creates an owned ordinary session on a managed worktree; optional same-owner context links, never copied credentials or native history. machine_id and cwd (a project) default to yours. Without folder_id the session is filed beside you in the Sessions list: your folder (or the top level), right after you and your earlier spawns, in creation order; an explicit folder_id (\"\" is the top level) wins; its defaults are not applied. title (text, trimmed, not empty) replaces the title otherwise derived from initial_prompt. notify:true (requires initial_prompt) queues one [Matrix] notice into this session when that first prompt's turn ends, plus a no-activity reminder after 30 min: end your turn instead of polling. wait_ms_before_async requires notify:true; eligible callers can receive the result inline before the watch falls back to its notice";
+const CREATE: &str = "{body:{agent?:string,overrides?:{effort?:string},provider?:string,provider_account_id?:string,machine_id?:string,cwd?:string,runtime_machine_id?:string,folder_id?:string,preset?:string,title?:string,initial_prompt?:string,context_sources?:string[]},notify?:boolean,wait_ms_before_async?:integer}; creates an owned ordinary session on a managed worktree; optional same-owner context links, never copied credentials or native history. machine_id and cwd (a project) default to yours. Without folder_id the session is filed beside you in the Sessions list: your folder (or the top level), right after you and your earlier spawns, in creation order; an explicit folder_id (\"\" is the top level) wins; missing fields inherit its defaults. title (text, trimmed, not empty) replaces the title otherwise derived from initial_prompt. notify:true (requires initial_prompt) queues one [Matrix] notice into this session when that first prompt's turn ends, plus a no-activity reminder after 30 min: end your turn instead of polling. wait_ms_before_async requires notify:true; eligible callers can receive the result inline before the watch falls back to its notice";
 
 const BODY: &[&str] = &[
     "agent",
@@ -65,6 +65,10 @@ fn wanted(body: &Value) -> Result<Wanted, Error> {
         ),
     };
     Ok(Wanted {
+        delegation: None,
+        role: None,
+        risk: None,
+        route_preset: None,
         agent: text(body, "agent")?,
         effort: text(overrides, "effort")?,
         provider: text(body, "provider")?,
@@ -119,6 +123,9 @@ pub(super) async fn spawn(
             };
         }
     };
+    if task.is_some() && wanted.delegation.is_none() {
+        return write.refused("unavailable".into());
+    }
     let result = ready.result();
     let mut receipt = json!({"status":"accepted","http_status":201,"result":result});
     if let Some(task) = task {

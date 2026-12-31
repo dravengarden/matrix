@@ -135,11 +135,12 @@ window() {
 check_places() { python3 -IB "$HERE/check_places.py" "$1" "$E/approved-provider-machines.json" || no "provider placement rejected"; }
 warn_places() { (check_places "$1") >&2 || echo "warning: provider placement check failed, continuing rollback" >&2; }
 
-preflight() { # preflight ID CONFIGURATION: the units and the edge are those that run now, and the program accepts the configuration
+preflight() { # preflight ID CONFIGURATION [UNIT]: the units and the edge are those that run now, but for the one UNIT that was read, and the program accepts the configuration
   local d="$H/releases/$1" file=$2 name
   check_places "$file"
+  [ -z "${3:-}" ] || systemd-analyze verify "$d/host/$3" || no "$3 is not a good unit"
   for name in Caddyfile matrix-next-edge.service matrixnext.slice matrix-next-upload.service matrix-next-upload.timer matrix-next-backup.timer; do
-    cmp -s "$d/host/$name" "$H/current/host/$name" || no "$name differs from the one that runs, that is not a release of the program alone"
+    [ "$name" = "${3:-}" ] || cmp -s "$d/host/$name" "$H/current/host/$name" || no "$name differs from the one that runs, that is not a release of the program alone"
   done
   systemd-run --quiet --pipe --wait --collect -p User=matrix-next -p PrivateNetwork=yes -p ProtectSystem=strict -p "LoadCredential=probe:$file" --expand-environment=no "$(command -v sh)" -ec 'exec "$1" --check-config "$CREDENTIALS_DIRECTORY/probe"' check "$d/service/bin/service" || no "candidate configuration rejected"
 }

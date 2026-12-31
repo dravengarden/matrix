@@ -1,6 +1,7 @@
 //! Process boundary. The join owns all session decisions.
 mod access;
 mod activity;
+mod blocks;
 mod browser;
 mod call_stop;
 mod mcp;
@@ -18,6 +19,7 @@ mod reviews;
 mod side;
 mod skills;
 mod translation;
+pub(crate) use blocks::install as install_block_schema;
 mod trash;
 pub use access::credential;
 #[cfg(any(test, feature = "claude-open"))]
@@ -157,6 +159,9 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     if !db.needs_review() {
         Joined::install_events(&db)?;
         let offers = cfg.offers();
+        if offers.agent_create {
+            db.write_with(crate::join::control::routes::install)?;
+        }
         if offers.delete_permanently || offers.empty_trash {
             db.write_with(crate::join::project::install_cleanup)?;
         }
@@ -351,7 +356,10 @@ fn requests(
                 "/v1/drafts/library/mutations" | "/v1/drafts/library/session/change"
             ) {
                 16 * 1024 * 1024
-            } else if path == "/v1/drafts/library/purge" {
+            } else if matches!(
+                path,
+                "/v1/drafts/library/purge" | "/v1/translation/blocks" | "/v1/translation/cached"
+            ) {
                 256 * 1024
             } else if path == translation::DOCUMENTS {
                 translation::DOCUMENT_LIMIT

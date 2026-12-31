@@ -48,6 +48,7 @@ impl Lost {
             &json!({"phase":"ready","queue":[]}),
         )?;
         let reg = Registration {
+            delegation: None,
             scope: None,
             owner: Principal::Person("owner".into()),
             provider: provider.into(),

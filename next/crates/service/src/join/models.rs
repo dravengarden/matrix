@@ -189,6 +189,7 @@ fn project_models_belong_to_the_named_provider_account() {
         "claude-deepseek",
     ] {
         let mut reg = Registration {
+            delegation: None,
             scope: Some("project/paid/demo".into()),
             owner: Principal::Person("owner".into()),
             provider: provider.into(),

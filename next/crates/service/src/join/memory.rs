@@ -53,13 +53,16 @@ impl Joined {
         )
     }
 
-    pub(crate) fn memory_switches(&self, s: &str) -> Result<Option<SessionExtensions>> {
-        if self.memory.is_none() {
-            return Ok(None);
-        }
+    pub(crate) fn launch_settings(
+        &self,
+        s: &str,
+        launch: &mut machine_wire::StartSession,
+    ) -> Result<()> {
         self.db.read_with(|tx| {
             let reg = Self::registration_in(tx, s)?.context("unknown session")?;
-            self.switches(tx, s, &reg)
+            launch.extensions = self.switches(tx, s, &reg)?;
+            launch.delegation_launch = reg.delegation.and_then(|d| d.launch);
+            Ok(())
         })
     }
 

@@ -3,7 +3,7 @@ import { assertEquals } from "../../../tools/test-assert.ts";
 import { clearTranscriptViewport, getTranscriptViewport } from "../transcriptViewportStore";
 import { isUiTelemetryBusy } from "../uiTelemetry";
 import { createScrollCoreHelpers, type ScrollMutableState } from "./transcriptScrollCore";
-import { bindScrollInteractionReset, createInputScrollHandlers, createOnScrollHandler } from "./transcriptScrollListeners";
+import { bindScrollInteractionReset, createInputScrollHandlers, createNavigationScrollHandlers, createOnScrollHandler } from "./transcriptScrollListeners";
 import type { TranscriptSharedRefs } from "./useTranscriptSharedRefs";
 
 test("dropped touch end watchdog releases render ownership and telemetry", () => {
@@ -123,6 +123,66 @@ test("detached wheel input only requests the armed oldest-edge fallback", () => 
   }
 });
 
+for (const gesture of ["wheel", "touch", "pointer"] as const) {
+  test(`a trailing ${gesture} at the live edge keeps following after the smooth return`, () => {
+    const f = scrollFixture();
+    try {
+      f.refs.stick.current = true;
+      f.state.magneticSettling = true;
+      f.el.scrollTop = 0;
+      if (gesture === "wheel") f.input.onWheel({ deltaY: 1, deltaX: 0, target: null } as WheelEvent);
+      if (gesture === "touch") f.input.onTouchStart();
+      if (gesture === "pointer") f.input.onPointerDown({ pointerType: "mouse", button: 0, clientX: 20 } as PointerEvent);
+      assertEquals(f.refs.stick.current, true);
+    } finally {
+      f.core.resetStuckInteraction();
+    }
+  });
+}
+
+test("switching sessions during wheel settle saves following without losing a deliberate pause", () => {
+  for (const moving of [false, true]) {
+    const f = scrollFixture();
+    const id = f.refs.sessionIdRef.current;
+    const nav = createNavigationScrollHandlers(f.el, f.refs, f.state, f.core);
+    try {
+      f.el.scrollTop = moving ? -2 : 0;
+      if (moving) {
+        f.core.markNativeScrollActive("wheel");
+        f.onScroll();
+      }
+      nav.onSaveViewport();
+      assertEquals(getTranscriptViewport(id, "history")?.following, moving);
+    } finally {
+      f.core.resetStuckInteraction();
+      clearTranscriptViewport(id);
+    }
+  }
+});
+
+test("blur during the settle delay saves the same follow decision as a completed gesture", () => {
+  for (const [offset, focused, expected] of [[-2, false, true], [-200, false, false], [-2, true, false]] as const) {
+    const f = scrollFixture();
+    const target = new EventTarget();
+    const unbind = bindScrollInteractionReset(target, f.input.resetStuckInteraction);
+    const id = f.refs.sessionIdRef.current;
+    try {
+      if (focused) f.focusMessage();
+      f.el.scrollTop = offset;
+      f.core.markNativeScrollActive("wheel");
+      f.onScroll();
+      target.dispatchEvent(new Event("blur"));
+      assertEquals(f.refs.stick.current, expected);
+      assertEquals(getTranscriptViewport(id, "history")?.following, expected);
+      assertEquals(f.el.scrollTop, expected ? 0 : offset);
+    } finally {
+      unbind();
+      f.core.resetStuckInteraction();
+      clearTranscriptViewport(id);
+    }
+  }
+});
+
 test("magnetic smooth frames retain follow; genuine input cancels and cursor prevents settling", () => {
   const originalMatchMedia = globalThis.matchMedia;
   globalThis.matchMedia = (() => ({ matches: false })) as typeof matchMedia;
@@ -166,6 +226,19 @@ test("magnetic smooth frames retain follow; genuine input cancels and cursor pre
       assertEquals(f.refs.stick.current, false);
       f.core.resetStuckInteraction();
     }
+
+    // Once smooth scrolling has reached the edge, another small upward
+    // gesture detaches normally and can settle back into following.
+    f.core.markNativeScrollActive("wheel");
+    callbacks.get(240)!();
+    f.el.scrollTop = 0;
+    f.input.onWheel({ deltaY: -2, deltaX: 0, target: null } as WheelEvent);
+    f.el.scrollTop = -2;
+    assertEquals(f.refs.stick.current, false);
+    callbacks.get(240)!();
+    assertEquals(f.refs.stick.current, true);
+    f.core.detach("desktop_nav");
+    f.core.resetStuckInteraction();
 
     const beforeFocusWrites = f.writes.length;
     f.focusMessage();

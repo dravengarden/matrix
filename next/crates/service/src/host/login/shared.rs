@@ -1008,8 +1008,10 @@ impl Login {
             return Ok(());
         }
         // A program that outlived the wipe can write into its home again. Its
-        // Machine then takes no credential until that is gone too.
+        // Machine then takes no credential until that is gone too. A Machine
+        // with a login in use has only missed a newer one: never wipe that.
         let again = !signed_out
+            && self.current().is_none()
             && vault.owes_since_wipe(provider, machine)
             && shared.backoff.lock().unwrap().before(machine, status.made);
         let envelope = if again {

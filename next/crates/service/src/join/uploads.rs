@@ -415,6 +415,16 @@ impl Joined {
             } else {
                 Vec::new()
             };
+        if opens && let Some(goal) = self.registration(session)?.delegation.and_then(|d| d.goal) {
+            ensure!(
+                blocks.is_empty(),
+                "delegated creation cannot carry attachments"
+            );
+            return Ok(machine_link::Action::Prompt(machine_link::Prompt::Goal {
+                text,
+                goal,
+            }));
+        }
         Ok(machine_link::Action::Prompt(machine_link::Prompt::new(
             text, blocks,
         )))
