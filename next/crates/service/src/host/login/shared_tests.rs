@@ -593,3 +593,8 @@ fn check_shared_key(provider: &str) -> Result<()> {
 fn pi_openai_uses_only_a_persons_key() -> Result<()> {
     check_shared_key("matrix-pi-openai")
 }
+
+#[test]
+fn codex_deepseek_uses_only_a_persons_key() -> Result<()> {
+    check_shared_key("codex-deepseek")
+}

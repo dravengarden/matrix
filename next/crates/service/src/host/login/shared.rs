@@ -117,14 +117,22 @@ impl Shared {
         ensure!(
             matches!(
                 (b.provider.as_str(), b.method.as_str()),
-                ("codex", NATIVE) | ("grok", "xai-account") | ("matrix-pi-openai", "api-key")
+                ("codex", NATIVE)
+                    | ("grok", "xai-account")
+                    | ("matrix-pi-openai", "api-key")
+                    | ("codex-deepseek", "api-key")
             ) && login.package.allows("service_login"),
             "no portable sign-in"
         );
         let [portable_schema, projection_schema, fingerprint] = if b.method == "api-key" {
             let [schema, projection] = login.package.key_schemas().context("no key contract")?;
             ensure!(
-                schema == "openai-api-key-v1" && projection == format!("{}-env-v1", b.provider),
+                if b.provider == "matrix-pi-openai" {
+                    schema == "openai-api-key-v1" && projection == format!("{}-env-v1", b.provider)
+                } else {
+                    schema == "deepseek-api-key-v1"
+                        && projection == format!("{}-gateway-v1", b.provider)
+                },
                 "wrong key contract"
             );
             [
@@ -368,7 +376,12 @@ impl Login {
         if self.binding.method == "api-key" {
             live.challenge = Some((
                 row.id.clone(),
-                "https://platform.openai.com/api-keys".into(),
+                if self.binding.provider == "matrix-pi-openai" {
+                    "https://platform.openai.com/api-keys"
+                } else {
+                    "https://platform.deepseek.com/api_keys"
+                }
+                .into(),
                 None,
                 row.created.saturating_add(900000),
             ));
