@@ -27,6 +27,21 @@ impl Joined {
         self
     }
 
+    pub(crate) fn with_everyday(mut self, everyday: matrix_config::Handle) -> Self {
+        self.everyday = everyday;
+        self
+    }
+
+    /// The everyday file, or service.json while the file does not name it.
+    fn idle_delay(&self) -> Option<Duration> {
+        let key = matrix_config::schema::SESSIONS_HIBERNATE_AFTER;
+        let file = self.everyday.current();
+        if file.source(key.path) != Some(matrix_config::Source::File) {
+            return self.idle_delay;
+        }
+        Some(file.get(&key)).filter(|d| !d.is_zero())
+    }
+
     pub(super) fn sleep_workers<L: machine_link::Ledger>(
         &self,
         link: &machine_link::Link<L>,
@@ -61,7 +76,7 @@ impl Joined {
         let mut leaving = self.leaving_workers().unwrap_or_default();
         leaving.extend(self.clearing_workers().unwrap_or_default());
         if !self.offers.automations
-            && self.idle_delay.is_none()
+            && self.idle_delay().is_none()
             && owners.is_empty()
             && leaving.is_empty()
         {
@@ -104,7 +119,7 @@ impl Joined {
             {
                 continue;
             }
-            if !leaving && self.idle_delay.is_none() && (!pressure || !owners.contains(&s)) {
+            if !leaving && self.idle_delay().is_none() && (!pressure || !owners.contains(&s)) {
                 continue;
             }
             match self.sleep_one(&s, &w, pressure && owners.contains(&s), leaving) {
@@ -124,7 +139,8 @@ impl Joined {
     fn last_used(&self, s: &str) -> Result<(bool, u64)> {
         self.db.read_with(|tx| {
             Ok(tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=?1 AND (state='open' OR notice='owed')),
+                "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=?1 AND (state='open' OR notice='owed')
+                 UNION ALL SELECT 1 FROM agent_watches WHERE caller=?1 AND (state='open' OR notice='owed')),
                  coalesce((SELECT changed FROM service_activity WHERE session=?1),0)",
                 [s],
                 |r| Ok((r.get(0)?, r.get(1)?)),
@@ -192,7 +208,7 @@ impl Joined {
             }
             entry.2.elapsed()
         };
-        if !pressure && !leaving && !self.idle_delay.is_some_and(|d| age >= d) {
+        if !pressure && !leaving && !self.idle_delay().is_some_and(|d| age >= d) {
             return Ok(false);
         }
         let target = self

@@ -7,12 +7,20 @@ pub(super) async fn inventory(
     enc: &str,
     worker: Value,
 ) -> Result<Socket> {
+    inventory_of(host, key, enc, vec![worker]).await
+}
+pub(super) async fn inventory_of(
+    host: &Process,
+    key: &Path,
+    enc: &str,
+    workers: Vec<Value>,
+) -> Result<Socket> {
     let mut ws = dial(host, key, enc).await?;
     let hello = read(&mut ws).await?;
     read(&mut ws).await?;
     let mut inv = frame("runtime");
     inv["frame"]["controller_epoch"] = hello["controller_epoch"].clone();
-    inv["frame"]["workers"] = json!([worker]);
+    inv["frame"]["workers"] = json!(workers);
     ws.send(Message::Text(inv.to_string().into())).await?;
     Ok(ws)
 }

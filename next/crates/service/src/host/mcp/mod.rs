@@ -102,6 +102,7 @@ pub(super) fn install(
     let sources = Arc::new(reads::Sources::new(cfg, routes));
     for id in cfg.machines.keys() {
         let sources = sources.clone();
+        let live = cfg.everyday.clone();
         let root = root.clone();
         let peers = Arc::downgrade(machines);
         let docs = cfg.message_pins && cfg.file_view.contains(id) && policy.mode != Mode::List;
@@ -111,6 +112,7 @@ pub(super) fn install(
         machines
             .link(id)
             .enable_calls(cfg.service_id.clone(), move |binding, action| {
+                let policy = live.calls(policy);
                 let door = Door {
                     selection: enabled
                         && policy.mode == Mode::Reviews

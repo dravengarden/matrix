@@ -1,4 +1,5 @@
 use super::*;
+use crate::host::everyday::Everyday;
 use crate::{
     http::Caller,
     join::agent_defaults,
@@ -32,7 +33,12 @@ pub(super) fn settings(cfg: &Config, routes: &BTreeMap<String, Route>) -> Option
     })
 }
 impl Settings {
-    pub(super) fn catalog(self, db: &Journal, owner: &str) -> Result<serde_json::Value> {
+    pub(super) fn catalog(
+        self,
+        live: &Everyday,
+        db: &Journal,
+        owner: &str,
+    ) -> Result<serde_json::Value> {
         db.read_with(|tx| {
             let mut policies = Vec::new();
             for (p, present) in PROVIDERS.into_iter().zip(self.providers) {
@@ -42,7 +48,7 @@ impl Settings {
             }
             Ok(serde_json::to_value(AgentCatalog {
                 policies,
-                open: self.open.into(),
+                open: live.open_calls(self.open).into(),
                 enabled: self.open > 0,
             })?)
         })
@@ -62,53 +68,57 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
     let Some(s) = settings(cfg, all).filter(|s| s.open > 0) else {
         return Router::new();
     };
+    let live = cfg.everyday.clone();
     Router::new().route(
         "/v1/settings/agent-defaults",
         put(
             move |Extension(caller): Extension<Caller>,
                   Extension(auth): Extension<signin::SignIn>,
                   headers: axum::http::HeaderMap,
-                  Json(row): Json<AgentPolicy>| async move {
-                let Caller::Person { subject } = caller else {
-                    return Err((Code::FORBIDDEN, ""));
-                };
-                let allowed = move |name: &str| {
-                    PROVIDERS
-                        .into_iter()
-                        .zip(s.providers)
-                        .any(|(p, on)| on && p == name)
-                };
-                if !s.routing
-                    && row
-                        .settings
-                        .as_ref()
-                        .is_some_and(|v| v.codex_preset.is_some() || v.antigravity_preset.is_some())
-                {
-                    return Err((Code::UNPROCESSABLE_ENTITY, ""));
-                }
-                if !allowed(&row.provider)
-                    || (!memory && (row.memory_tools.is_some() || row.memory_recall.is_some()))
-                    || row
-                        .settings
-                        .as_ref()
-                        .is_some_and(|v| v.targets.iter().any(|p| !allowed(p)))
-                {
-                    return Err((Code::UNPROCESSABLE_ENTITY, ""));
-                }
-                tokio::task::spawn_blocking(move || {
-                    let offered: Vec<_> = PROVIDERS.into_iter().filter(|p| allowed(p)).collect();
-                    auth.browser_edit(&headers, &subject, |recent| {
-                        db.write_with(|tx| {
-                            agent_defaults::change(tx, &subject, row, s.open, &offered, recent())
+                  Json(row): Json<AgentPolicy>| {
+                let open = live.open_calls(s.open);
+                async move {
+                    let Caller::Person { subject } = caller else {
+                        return Err((Code::FORBIDDEN, ""));
+                    };
+                    let allowed = move |name: &str| {
+                        PROVIDERS
+                            .into_iter()
+                            .zip(s.providers)
+                            .any(|(p, on)| on && p == name)
+                    };
+                    if !s.routing
+                        && row.settings.as_ref().is_some_and(|v| {
+                            v.codex_preset.is_some() || v.antigravity_preset.is_some()
+                        })
+                    {
+                        return Err((Code::UNPROCESSABLE_ENTITY, ""));
+                    }
+                    if !allowed(&row.provider)
+                        || (!memory && (row.memory_tools.is_some() || row.memory_recall.is_some()))
+                        || row
+                            .settings
+                            .as_ref()
+                            .is_some_and(|v| v.targets.iter().any(|p| !allowed(p)))
+                    {
+                        return Err((Code::UNPROCESSABLE_ENTITY, ""));
+                    }
+                    tokio::task::spawn_blocking(move || {
+                        let offered: Vec<_> =
+                            PROVIDERS.into_iter().filter(|p| allowed(p)).collect();
+                        auth.browser_edit(&headers, &subject, |recent| {
+                            db.write_with(|tx| {
+                                agent_defaults::change(tx, &subject, row, open, &offered, recent())
+                            })
                         })
                     })
-                })
-                .await
-                .map_err(|_| (Code::SERVICE_UNAVAILABLE, ""))?
-                .map_err(|code| (code, ""))?
-                .map_err(|_| (Code::SERVICE_UNAVAILABLE, ""))?
-                .map(Json)
-                .map_err(refusal)
+                    .await
+                    .map_err(|_| (Code::SERVICE_UNAVAILABLE, ""))?
+                    .map_err(|code| (code, ""))?
+                    .map_err(|_| (Code::SERVICE_UNAVAILABLE, ""))?
+                    .map(Json)
+                    .map_err(refusal)
+                }
             },
         ),
     )

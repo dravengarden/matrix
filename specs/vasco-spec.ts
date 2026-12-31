@@ -31,6 +31,7 @@ export default defineSpecConfig({
         "Cargo.lock",
         "src/config.rs",
         "src/config/**",
+        "components/config/**",
         "src/composition/**",
         "components/server/**",
         "components/server-routes/**",

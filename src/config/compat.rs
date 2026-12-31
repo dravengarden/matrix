@@ -2,33 +2,9 @@
 //! explicitly: never translate an entire environment (Zion memory has an
 //! independent namespace).
 
-use std::ffi::OsString;
 use std::path::PathBuf;
 
-pub use crate::service_identity::prefer_matrix_path;
-
-/// All Controller CLI consumers must resolve the same default before looking
-/// for configuration, identity, the database or the Operator endpoint.
-pub fn service_data_dir() -> PathBuf {
-    service_data_dir_at("/var/lib/matrix".into(), "/var/lib/cowboy".into())
-}
-
-fn service_data_dir_at(matrix: PathBuf, cowboy: PathBuf) -> PathBuf {
-    // An existing directory named Matrix need not be our Controller (in
-    // particular on hosts that ran the legacy memory service). Keep an
-    // existing Cowboy root until a Matrix Service identity exists or the
-    // operator explicitly supplies the new path.
-    if matrix
-        .join("service-id")
-        .try_exists()
-        .is_ok_and(|exists| !exists)
-        && cowboy.try_exists().unwrap_or(true)
-    {
-        cowboy
-    } else {
-        prefer_matrix_path(matrix, cowboy)
-    }
-}
+pub use crate::matrix_config::compat::{env_name, env_os, prefer_matrix_path, service_data_dir};
 
 /// Preserve detached workers' existing rendezvous directory across upgrades,
 /// even while its socket file is temporarily absent.
@@ -62,22 +38,6 @@ fn runtime_socket(matrix: PathBuf, cowboy: PathBuf) -> PathBuf {
     } else {
         prefer_matrix_path(matrix, cowboy)
     }
-}
-
-/// Select the environment variable for a Clap argument. An explicitly set
-/// Matrix value (even an empty or invalid one) wins; parsing must diagnose it
-/// rather than quietly falling back to an older value.
-pub fn env_name(matrix: &'static str, cowboy: &'static str) -> &'static str {
-    if std::env::var_os(matrix).is_some() || std::env::var_os(cowboy).is_none() {
-        matrix
-    } else {
-        cowboy
-    }
-}
-
-/// Read the same pair for configuration consumers outside Clap.
-pub fn env_os(matrix: &str, cowboy: &str) -> Option<OsString> {
-    std::env::var_os(matrix).or_else(|| std::env::var_os(cowboy))
 }
 
 /// Keep the CLI, Controller runtime and its startup diagnostics in agreement.
@@ -208,25 +168,6 @@ mod namespace_tests {
     }
 
     #[test]
-    fn fresh_service_prefers_matrix_without_shadowing_existing_cowboy_state() {
-        let root = tempfile::tempdir().unwrap();
-        let matrix = root.path().join("matrix");
-        let cowboy = root.path().join("cowboy");
-        let choose = || service_data_dir_at(matrix.clone(), cowboy.clone());
-        assert_eq!(choose(), matrix);
-        std::fs::create_dir(&cowboy).unwrap();
-        assert_eq!(choose(), cowboy);
-        std::fs::create_dir(&matrix).unwrap();
-        assert_eq!(
-            choose(),
-            cowboy,
-            "an unowned Matrix directory must not replace Cowboy state"
-        );
-        std::fs::write(matrix.join("service-id"), "fixture").unwrap();
-        assert_eq!(choose(), matrix);
-    }
-
-    #[test]
     fn socket_defaults_keep_legacy_live_or_temporarily_unbound_paths() {
         let root = tempfile::tempdir().unwrap();
         let matrix = root.path().join("matrix/m.sock");
@@ -240,24 +181,5 @@ mod namespace_tests {
         assert_eq!(choose(), cowboy);
         std::fs::write(&matrix, "").unwrap();
         assert_eq!(choose(), matrix);
-    }
-
-    #[test]
-    fn config_file_resolution_keeps_both_legacy_and_canonical_names() {
-        let root = tempfile::tempdir().unwrap();
-        let config = root.path().join("config");
-        std::fs::create_dir(&config).unwrap();
-        for (scope, name) in [
-            (super::super::Scope::Service, "service"),
-            (super::super::Scope::Device, "device"),
-        ] {
-            let matrix = config.join(format!("matrix-{name}.toml"));
-            let cowboy = config.join(format!("cowboy-{name}.toml"));
-            assert_eq!(scope.path_in(root.path()), matrix);
-            std::fs::write(&cowboy, "").unwrap();
-            assert_eq!(scope.path_in(root.path()), cowboy);
-            std::fs::write(&matrix, "").unwrap();
-            assert_eq!(scope.path_in(root.path()), matrix);
-        }
     }
 }

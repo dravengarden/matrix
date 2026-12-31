@@ -78,10 +78,10 @@ struct Target {
     #[arg(long)]
     file: Option<PathBuf>,
     /// Service data directory, the same as `matrix serve --data-dir`.
-    #[arg(long, env = crate::config::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"), default_value_os_t = crate::config::compat::service_data_dir())]
+    #[arg(long, env = super::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"), default_value_os_t = super::compat::service_data_dir())]
     data_dir: PathBuf,
     /// Device state directory, the same as `matrix-machine --state-dir`.
-    #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_STATE_DIR", "COWBOY_MACHINE_STATE_DIR"))]
+    #[arg(long, env = super::compat::env_name("MATRIX_MACHINE_STATE_DIR", "COWBOY_MACHINE_STATE_DIR"))]
     state_dir: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "text")]
     format: Format,
@@ -347,7 +347,10 @@ mod compatibility_tests {
             command
                 .args([
                     "--exact",
-                    "config::cli::compatibility_tests::matrix_and_cowboy_config_paths_child",
+                    &format!(
+                        "{}::matrix_and_cowboy_config_paths_child",
+                        module_path!().split_once("::").unwrap().1
+                    ),
                 ])
                 .env_clear()
                 .env("MATRIX_TEST_CONFIG_ENV", mode)

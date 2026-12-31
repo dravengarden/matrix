@@ -29,7 +29,7 @@ export class ExtensionManagement {
     this.#machines = {};
   }
 
-  async answer(request: Request, call: Call, publish: (machines: unknown) => void, providers: readonly unknown[] = []): Promise<Response | undefined> {
+  async answer(request: Request, call: Call, publish: (machines: unknown) => void, providers: readonly unknown[] = [], hosts: readonly unknown[] = []): Promise<Response | undefined> {
     const path = new URL(request.url).pathname;
     const init = { signal: request.signal, cache: "no-store", redirect: "error" } as const;
     if (request.method === "GET" && path === "/api/plugins") {
@@ -42,7 +42,7 @@ export class ExtensionManagement {
       this.#machines = data["machines"];
       publish(this.#machines);
       return Response.json({ plugins: data["plugins"], providers, authentications: [],
-        authentication_executors: [], platform: { hosts: [] } });
+        authentication_executors: [], platform: { hosts } });
     }
     const match = /^\/api\/machines\/([a-zA-Z0-9_-]+)\/plugins\/([a-zA-Z0-9_-]+)(?:\/(uninstall-plan|uninstall|lifecycle-history))?$/.exec(path);
     if (match === null) return undefined;

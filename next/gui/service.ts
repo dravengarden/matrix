@@ -1,3 +1,4 @@
+import type { OpenFirst } from "./openFirst.ts";
 import { confirmedTakeBack } from "./dispatch.ts";
 import { type Hold, type Observed, validMark, receipt } from "./holds.ts";
 
@@ -111,6 +112,7 @@ export class Service {
   progress?: () => void;
   readonly #lists: Listings;
   readonly #focus: string | undefined;
+  readonly #priority: OpenFirst | undefined;
   readonly #listing = new Map<string, Promise<Answer>>();
   readonly versions: WeakMap<T_RecordPage, string> = new WeakMap();
   #lastByte = 0;
@@ -140,7 +142,8 @@ export class Service {
       : restore(this.#call, item, session);
   }
   readonly #call: Call;
-  constructor(call: Call, cache: Attachments = new Attachments(), belongs?: (reply: Response) => void, lists: Listings = new Map(), focus?:string) {
+  constructor(call: Call, cache: Attachments = new Attachments(), belongs?: (reply: Response) => void, lists: Listings = new Map(), focus?:string, priority?: OpenFirst) {
+    this.#priority = priority;
     this.#focus = focus;
     this.#lists = lists;
     this.#belongs = belongs;
@@ -164,16 +167,19 @@ export class Service {
    *  for each other. `call` may be the plain network before the sign-in is
    *  known here: the service checks it for every request, and nobody takes the
    *  answer before the page knows it too. */
-  early(path: "/v1/commands" | "/v1/transcript", raw: unknown, brief = false, call: Call = this.#call): Promise<{ reply: Response; text: string }> | undefined {
+  early(path: "/v1/commands" | "/v1/transcript", raw: unknown, brief = false, call: Call = this.#call, cancel?: AbortSignal): Promise<{ reply: Response; text: string }> | undefined {
     const request = path === "/v1/transcript" ? decodeTranscriptAsk(raw) : decodeRequest(raw);
     if (request instanceof Refusal) return undefined;
     const key = path + JSON.stringify(request);
     const known = this.#early.get(key);
     if (known !== undefined) return known;
-    const read = () => this.#readBody(path, request, brief, call);
+    const read = () => this.#readBody(path, request, brief, call, cancel);
     const answer = path === "/v1/transcript" ? this.#ahead(read) : read();
     answer.catch(() => undefined);
     this.#early.set(key, answer);
+    cancel?.addEventListener("abort", () => {
+      if (this.#early.get(key) === answer) this.#early.delete(key);
+    }, { once: true });
     // Pages of a conversation can be large. Few wait, the oldest goes.
     const pages = [...this.#early.keys()].filter((name) => name.startsWith("/v1/transcript"));
     if (pages.length > 12 && pages[0] !== undefined) this.#early.delete(pages[0]);
@@ -260,16 +266,19 @@ export class Service {
   }
 
   // Only reads feed the estimator. No command can be retried here.
-  async #readBody(path: string, request: unknown, brief = false, call = this.#call): Promise<{ reply: Response; text: string }> {
+  async #readBody(path: string, request: unknown, brief = false, call = this.#call, cancel?: AbortSignal): Promise<{ reply: Response; text: string }> {
     const link = this.#link;
     const list = record(request) && request["tag"] === "list";
+    if (list && this.#priority !== undefined && cancel === undefined)
+      return this.#priority.background(signal => this.#readBody(path, request, brief, call, signal));
+    cancel?.throwIfAborted();
     const reads = brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent" : READS;
     const known = list ? this.#lists.get(JSON.stringify(request)) : undefined;
     const start = link ? performance.now() : 0;
     try {
       const { reply, data } = await download(
         (signal) => {
-          const init = post(request, signal, reads);
+          const init = post(request, cancel ? AbortSignal.any([signal, cancel]) : signal, reads);
           const headers = new Headers(init.headers);
           if (known) headers.set("matrix-known", known.version);
           if (list && this.#focus && /^n-[a-zA-Z0-9_.:-]{1,126}$/.test(this.#focus))
@@ -298,7 +307,7 @@ export class Service {
       else if (reply.status >= 500) link?.failed();
       return { reply, text };
     } catch (error) {
-      link?.failed();
+      if (!cancel?.aborted) link?.failed();
       throw error;
     }
   }
@@ -368,11 +377,11 @@ export class Service {
   held(session: string): Promise<Hold | undefined> | undefined { return this.#holds.get(session); }
 
   /** `brief` leaves out the answers of a history. The conversation has them. */
-  async command(raw: unknown, seen?:string, brief = false, fresh = false): Promise<Answer> {
+  async command(raw: unknown, seen?:string, brief = false, fresh = false, cancel?: AbortSignal): Promise<Answer> {
     const request = decodeRequest(raw);
     if (request instanceof Refusal)
       return { tag: "refused", reason: `${request.field}: ${request.rule}` };
-    if (request.tag !== "list") return this.#command(request, seen, brief, fresh);
+    if (request.tag !== "list") return this.#command(request, seen, brief, fresh, cancel);
     const key = JSON.stringify(request);
     const active = this.#listing.get(key);
     if (active) return active;
@@ -381,12 +390,12 @@ export class Service {
     return reading;
   }
 
-  async #command(request: T_Request, seen: string | undefined, brief: boolean, fresh: boolean): Promise<Answer> {
+  async #command(request: T_Request, seen: string | undefined, brief: boolean, fresh: boolean, cancel?: AbortSignal): Promise<Answer> {
     try {
       const reading = request.tag === "history" || request.tag === "list" || request.tag === "drafts" || request.tag === "lookup";
       const measured = !reading ? undefined :
         await this.#take("/v1/commands" + JSON.stringify(request), fresh || (request.tag === "history" && !brief)) ??
-        (this.#link || brief || request.tag === "list" ? await this.#readBody("/v1/commands", request, brief) : undefined);
+        (this.#link || brief || request.tag === "list" ? await this.#readBody("/v1/commands", request, brief, this.#call, cancel) : undefined);
       const init:Observed = post(request);
       const hold = (request.tag==="pause" && request.paused) || (request.tag==="stop" && !request.turn_only);
       if (hold) this.onHold?.(request.session, request.operation);
@@ -539,6 +548,7 @@ export class Service {
   async transcript(
     session: string,
     range: { readonly after?: number; readonly before?: number; readonly limit?: number },
+    cancel?: AbortSignal,
   ): Promise<Page> {
     const first = range.before === undefined && range.after === undefined;
     const limit = first ? this.tail(session) : range.before !== undefined ? this.#link?.step.frames ?? 128 : 128;
@@ -550,7 +560,7 @@ export class Service {
     )
       throw new Error("Invalid transcript request.");
     const { reply, text } = await this.#take("/v1/transcript" + JSON.stringify(ask)) ??
-      await this.#readBody("/v1/transcript", ask);
+      await this.#readBody("/v1/transcript", ask, false, this.#call, cancel);
     if (!reply.ok) throw new Error(`transcript ${String(reply.status)}`);
     const rawPage = strictJson(text, 2 ** 27, 8);
     const page = fromService(() => decodeTranscript(rawPage));

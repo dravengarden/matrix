@@ -1002,6 +1002,7 @@ async fn check_previous(mut l: Lab) -> Result<()> {
     ] {
         fs::copy(l.root().join(old), l.root().join(new))?;
     }
+    fs::copy(&l.cfg, l.root().join("config"))?;
     for binary in std::env::split_paths(&path) {
         let check = Command::new(&binary)
             .arg("--check-return")

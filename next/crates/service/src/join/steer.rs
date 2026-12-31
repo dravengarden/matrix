@@ -191,6 +191,17 @@ impl Joined {
         })
     }
 
+    pub(super) fn steer_by(&self, effect: &str) -> Result<account_authority::By> {
+        let who: Vec<u8> = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT person FROM service_steers WHERE effect=?",
+                [effect],
+                |r| r.get(0),
+            )?)
+        })?;
+        Ok(serde_json::from_slice::<Principal>(&who)?.by())
+    }
+
     pub(super) fn steer(&self, owner: &Principal, q: &Steer) -> Result<Response> {
         ensure!(owner.signed_in(), "person required");
         let s = &q.session;

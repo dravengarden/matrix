@@ -66,6 +66,8 @@ service and link crates. The skeleton defines their boundaries only.
 The isolation check reads Cargo metadata and scans tracked and unignored
 source paths in both directions. Use literal imports and includes. This
 check does not sandbox arbitrary build scripts.
+One outside crate is allowed, by name and folder: `components/config`, the
+configuration framework that the old system uses too (owner, 31 December 2026).
 
 ## Interface and timing preview
 

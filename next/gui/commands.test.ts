@@ -26,16 +26,15 @@ test("what cannot be carried is held with its reason, behind the rest", () => {
     update("logout", "status", "mcp", "goal", "plan", "$mine", "compact", "new-one", "rename"),
   );
   expect(rows.filter((row) => row.held === undefined).map((row) => row.name)).toEqual([
-    "status",
+    "status", "goal", "plan",
     "$mine",
-    "compact",
+    "compact", "new-one", "rename",
   ]);
   const held = new Map(rows.map((row) => [row.name, row.held]));
   expect(held.get("logout")).toContain("sign the account out");
   expect(held.get("mcp")).toContain("sign-in");
-  expect(held.get("rename")).toContain("session menu");
-  for (const name of ["goal", "plan", "new-one"])
-    expect(held.get(name)).toBe("Not available in the new Matrix yet");
+  for (const name of ["goal", "plan", "new-one", "rename"])
+    expect(held.get(name)).toBeUndefined();
 });
 
 test("a name that is none never reaches the page", () => {
@@ -168,7 +167,7 @@ test("legacy completions preserve worker inputs and exclude held or unoffered ac
     { name: "logout" }, review, { name: "plan" }, { name: "$mine" }, { name: "mcp" },
   ] };
   expect(completionUpdate(event, false)["availableCommands"]).toEqual([]);
-  expect(completionUpdate(event, true)["availableCommands"]).toEqual([review, { name: "$mine" }]);
+  expect(completionUpdate(event, true)["availableCommands"]).toEqual([review, { name: "plan" }, { name: "$mine" }]);
   expect(event.availableCommands).toHaveLength(5);
 });
 
@@ -180,7 +179,7 @@ test("live slash report precedes its history refresh and still reaches the origi
   position = 1;
   await it.line.changed(SESSION);
   expect(it.sent.find(m => m["type"] === "event")).toMatchObject({
-    envelope: { update: { availableCommands: [{ name: "status" }] } },
+    envelope: { update: { availableCommands: [{ name: "plan" }, { name: "status" }] } },
   });
   await it.answer();
 });

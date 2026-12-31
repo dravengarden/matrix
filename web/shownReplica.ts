@@ -5,7 +5,7 @@ import * as replica from "./src/replica";
 
 export * from "./src/replica";
 
-interface Ledger { readonly mark: string | undefined; owns(session: string, mark: unknown): boolean }
+interface Ledger { hasTail?: (session: string) => boolean; readonly mark: string | undefined; owns(session: string, mark: unknown): boolean }
 type Marked = { readonly matrix_ledger?: string };
 const own = (): Ledger | undefined => Reflect.get(globalThis, "matrixLedger") as Ledger | undefined;
 
@@ -20,6 +20,14 @@ export const createReplica: typeof replica.createReplica = (...args) => {
   const made = replica.createReplica(...args);
   return {
     ...made,
+    // Only a sizing hint. Never wait for IndexedDB to start the network read.
+    listTailSessions: async () => {
+      const ids = await made.listTailSessions();
+      const ledger = own();
+      const cached = new Set(ids);
+      if (ledger) ledger.hasTail = id => cached.has(id);
+      return ids;
+    },
     loadSessions: async () => {
       const saved = await made.loadSessions();
       return saved && { ...saved, sessions: saved.sessions.filter(row => mine(row.id, row)) };
