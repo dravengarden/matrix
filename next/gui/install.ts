@@ -994,9 +994,15 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     return new Response(null, { status: 204 });
   }
   // The legacy archive and its Undo belong to the same signed-in dataset.
-  if (!migrating && sessionDraftRequest(url, req.method)) {
+  const draftMove = migrating ? undefined : sessionDraftRequest(url, req.method);
+  if (draftMove) {
     const matrix = active?.connected();
     if (!matrix) return no(away("new"));
+    // "Trash all" stops at the first refusal. This row stays, the drafts after it move.
+    if (draftMove.session && matrix.undelivered(draftMove.session, draftMove.id)) {
+      active?.tell("An undelivered message is part of the conversation and stays here.");
+      return Response.json({ archived: false, removed: false });
+    }
     return library.request(req, choice, session => {
       if (matrix === active?.connected()) void matrix.changed(session).catch(() => undefined);
     });
