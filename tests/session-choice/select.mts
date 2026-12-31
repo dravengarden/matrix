@@ -1027,7 +1027,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     if (action !== "list") assert.equal(asked["id"],"morning");
     const plan = {title:"Morning", account:"fixture", project:"demo", machine:"fixture", text:"Morning report", every_ms:3600000, window_ms:0};
     if (action === "stage") assert.deepEqual(asked["plan"], plan);
-    if (action === "approve") assert.equal(asked["token"], "proof");
+    if (action === "challenge" && offers.delete("expiredReview")) return json({}, 428);
+    if (action === "approve") {
+      assert.equal(asked["token"], "proof");
+      commands.push(asked);
+    }
     return json({rows:[{id:"morning",title:"Morning",state:"pending",revision:1}],fresh:true,
       plan, digest:"a".repeat(64), ...(action === "challenge" ? {token:"proof"} : {}),
       runs:[{session:"n-second",revision:2,title:"Morning",created:1,state:"completed",position:1,
@@ -6832,9 +6836,21 @@ const cases: Readonly<
     });
     await form.getByRole("button",{name:"Stage for approval"}).click();
     await page.getByText("Revision 1 staged for approval.").waitFor();
-    await page.goto(url + "?automation=morning&approval_intent=approve-1");
-    await page.getByRole("button",{name:"Approve & Activate Revision"}).click();
+    await page.getByRole("link",{name:"Review staged revision"}).click();
+    // The five-minute approval window can expire after the review opens.
+    const approve = page.getByRole("button",{name:"Approve & Activate Revision"});
+    offers.add("expiredReview");
+    await approve.click();
+    await page.locator('a[href="/auth/sign-in"]').filter({visible:true}).first().click();
+    issuer = "approve";
+    await page.getByRole("link",{name:"Continue",exact:true}).click();
+    await approve.waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("approval_intent"),"approve-1");
+    const approvals = () => commands.filter(q => q["action"] === "approve").length;
+    assert.equal(approvals(),0);
+    await approve.click();
     await page.getByText("Confirmed: Approve & Activate Revision").waitFor();
+    assert.equal(approvals(),1);
     await page.goto(url + "?automation=morning&run=n-second");
     await page.getByText("Automation Run · Morning",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Mark Seen"}).click();
