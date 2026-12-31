@@ -155,6 +155,6 @@ hidden for 10 minutes.
 
 - Verified-by: test:components/machine/src/machine_browser/manager/supervision.rs::budget_grows_in_reserved_steps_and_never_past_session_reserve
 - Verified-by: test:components/machine/src/machine_browser/unit.rs::raise_is_invocation_bound_and_stale_dropins_are_reverted_before_start
-- Verified-by: test:src/config/tests.rs::memory_initial_zero_keeps_existing_byte_order_valid
+- Verified-by: test:components/config/src/tests.rs::memory_initial_zero_keeps_existing_byte_order_valid
 - Verified-by: test:components/machine/src/machine_browser/manager/eviction.rs::memory_short_open_and_worker_wait_hibernate_detached_browsers_first
 - Verified-by: test:web/src/machineBrowser/viewerVisibility.test.ts::hidden_view_detaches_after_ten_minutes
