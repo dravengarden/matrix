@@ -796,6 +796,38 @@ impl<L: Ledger> Link<L> {
         service_id: String,
         operation: machine_wire::execution::Cleanup,
     ) -> Result<(), Error> {
+        self.cleanup(
+            conn,
+            request_id,
+            service_id,
+            machine_wire::execution::Action::WorktreeCleanup { operation },
+        )
+    }
+
+    pub fn close_image(
+        &self,
+        conn: Connection,
+        request_id: String,
+        service_id: String,
+        child: &str,
+    ) -> Result<(), Error> {
+        self.cleanup(
+            conn,
+            request_id,
+            service_id,
+            machine_wire::execution::Action::CloseManagedChild {
+                child_session_id: child.into(),
+            },
+        )
+    }
+
+    fn cleanup(
+        &self,
+        conn: Connection,
+        request_id: String,
+        service_id: String,
+        action: machine_wire::execution::Action,
+    ) -> Result<(), Error> {
         use machine_wire::execution as ex;
         self.with(|i| {
             if i.connection != conn {
@@ -813,7 +845,7 @@ impl<L: Ledger> Link<L> {
                     request: Box::new(ex::Request {
                         service_id,
                         machine_id: i.machine.clone(),
-                        action: ex::Action::WorktreeCleanup { operation },
+                        action,
                     }),
                 },
             };

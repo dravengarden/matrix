@@ -2,7 +2,9 @@
 //! then of the checkout, which it removes only if nothing in it is unsaved.
 //! Every step can be repeated, so a restart simply begins again.
 use super::*;
+use crate::join::calls::images;
 use crate::join::{Joined, Remains};
+use machine_wire::execution as ex;
 
 use std::time::Instant;
 
@@ -26,17 +28,18 @@ impl Step {
 }
 #[derive(Default)]
 pub(super) struct Reclaims {
+    images: BTreeMap<String, ImageClose<Connection>>,
     owner: Option<Joined>,
     completed: std::collections::VecDeque<(String, String, Instant)>,
     steps: BTreeMap<String, Step>,
     reasons: BTreeMap<String, String>,
 }
 
-fn random() -> Option<String> {
+fn random(kind: &str) -> Option<String> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).ok()?;
     Some(format!(
-        "{}{:032x}",
+        "{}{kind}{:032x}",
         machine_link::CLEANUP_PREFIX,
         u128::from_be_bytes(bytes)
     ))
@@ -118,7 +121,7 @@ impl Machines {
                 Some(Step::Wait(at)) if *at > Instant::now() => continue,
                 _ => false,
             };
-            let Some(id) = random() else { continue };
+            let Some(id) = random("") else { continue };
             let sent = if told {
                 if item.linked {
                     continue;
@@ -135,7 +138,7 @@ impl Machines {
                     .insert(item.session, Step::Asked(id, Instant::now(), conn, told));
             }
         }
-        Ok(())
+        self.reclaim_images()
     }
 
     // Keep filenames out of the ledger and logs. A restart schedules a fresh check.
@@ -181,6 +184,24 @@ impl Machines {
     ) -> Result<bool, Error> {
         if !text.contains(machine_link::CLEANUP_PREFIX) {
             return Ok(false);
+        }
+        if let Some((id, closed)) = image_reply(text) {
+            let mut work = self.reclaims.lock().unwrap();
+            if closed
+                && !self.db.needs_review()
+                && let Some((child, request)) = work.images.iter().find(|(_, r)| {
+                    r.matches(&id, conn, |name| {
+                        self.peers
+                            .get(name)
+                            .is_some_and(|p| std::ptr::eq(p.as_ref(), peer))
+                    })
+                })
+            {
+                images::closed(&self.db, child, &request.machine).map_err(|_| Error::Storage)?;
+                let key = child.clone();
+                work.images.remove(&key);
+            }
+            return Ok(true);
         }
         let (id, ack, accepted, payload) = match machine_wire::decode(text) {
             Ok(MachineFrame::Runtime {
@@ -285,4 +306,118 @@ impl Machines {
         }
         Ok(true)
     }
+}
+
+struct ImageClose<C> {
+    machine: String,
+    line: C,
+    id: String,
+    sent: Instant,
+}
+impl<C: PartialEq> ImageClose<C> {
+    fn matches(&self, id: &str, line: C, peer: impl FnOnce(&str) -> bool) -> bool {
+        self.id == id && self.line == line && peer(&self.machine)
+    }
+}
+
+fn image_reply(text: &str) -> Option<(String, bool)> {
+    let ex::Frame::Event {
+        event:
+            ex::Event::ExecutionResponse {
+                request_id,
+                response,
+            },
+    } = ex::Frame::decode(machine_wire::FromPeer::Machine, text).ok()?
+    else {
+        return None;
+    };
+    request_id
+        .starts_with("reclaim-image-")
+        .then(|| (request_id, matches!(*response, ex::Response::Closed)))
+}
+
+impl Machines {
+    fn reclaim_images(&self) -> Result<()> {
+        let Some(service) = &self.image_service else {
+            return Ok(());
+        };
+        let Ok(_guard) = self.image_preparation.try_lock() else {
+            return Ok(());
+        };
+        let mut left = images::pending(&self.db)?;
+        // A Machine that cannot answer must not starve later deletions.
+        {
+            let work = self.reclaims.lock().unwrap();
+            left.sort_by_key(|(child, _)| work.images.get(child).map(|r| r.sent));
+        }
+        for (child, machine) in left {
+            let Some(peer) = self.peers.get(&machine) else {
+                continue;
+            };
+            let state = peer.presence.lock().unwrap();
+            let Some(line) = state.active.filter(|_| state.away.is_none()) else {
+                continue;
+            };
+            let mut work = self.reclaims.lock().unwrap();
+            if work
+                .images
+                .get(&child)
+                .is_some_and(|r| r.line == line && r.sent.elapsed() < ANSWER)
+            {
+                continue;
+            }
+            if work
+                .images
+                .values()
+                .filter(|r| r.sent.elapsed() < ANSWER)
+                .count()
+                >= TOGETHER
+            {
+                break;
+            }
+            // A reply may have committed since the scan, before we locked the line.
+            if !images::outstanding(&self.db, &child, &machine)? {
+                continue;
+            }
+            let Some(id) = random("image-") else { continue };
+            if peer
+                .link
+                .close_image(line, id.clone(), service.clone(), &child)
+                .is_ok()
+            {
+                work.images.insert(
+                    child,
+                    ImageClose {
+                        machine,
+                        line,
+                        id,
+                        sent: Instant::now(),
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn image_cleanup_requires_matching_machine_line_request_and_closed() {
+    let r = ImageClose {
+        machine: "local".into(),
+        line: 3,
+        id: "reclaim-image-test".into(),
+        sent: Instant::now(),
+    };
+    let reply = |kind: &str| {
+        format!(
+            r#"{{"type":"event","event":{{"event":"execution_response","request_id":"reclaim-image-test","response":{{"kind":"{kind}"}}}}}}"#
+        )
+    };
+    let (id, closed) = image_reply(&reply("closed")).unwrap();
+    assert!(closed && r.matches(&id, 3, |m| m == "local"));
+    assert!(!r.matches(&id, 3, |m| m == "other"));
+    assert!(!r.matches(&id, 2, |_| true));
+    assert!(!r.matches("reclaim-image-stale", 3, |_| true));
+    assert!(!image_reply(&reply("cleanup_accepted")).unwrap().1);
+    assert!(image_reply(&reply("closed").replace("reclaim-image-", "img-")).is_none());
 }

@@ -155,6 +155,8 @@ pub(super) struct Machines {
     stop: watch::Receiver<bool>,
     shared: Vec<Arc<Shared>>,
     reclaims: Mutex<reclaim::Reclaims>,
+    image_service: Option<String>,
+    pub(super) image_preparation: tokio::sync::Mutex<()>,
 }
 impl Machines {
     pub fn new(
@@ -206,6 +208,8 @@ impl Machines {
             stop,
             shared,
             reclaims: Default::default(),
+            image_service: (!cfg.image_generations.is_empty()).then(|| cfg.service_id.clone()),
+            image_preparation: Default::default(),
         }))
     }
 

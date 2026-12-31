@@ -68,7 +68,6 @@ fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Valu
 #[derive(Default)]
 pub(super) struct Sources {
     pub(super) owner: String,
-    pub(super) image_preparation: tokio::sync::Mutex<()>,
     pub(super) image_generations: std::collections::BTreeSet<String>,
     names: Value,
     pins: bool,
@@ -95,7 +94,6 @@ impl Sources {
     ) -> Self {
         Self {
             owner: cfg.signin.owner.clone(),
-            image_preparation: Default::default(),
             image_generations: cfg.image_generations.clone(),
             accounts: cfg
                 .accounts

@@ -49,9 +49,15 @@ pub(crate) fn prepare(
         bail!("ambiguous workspace")
     };
     let call = call_id(parent, op)?;
+    // A lost preparation response can leave a directory without a call row.
+    // Record its exact destination before the first possible write to the line.
+    let child = format!("n-{call}");
+    service
+        .db
+        .write_with(|tx| remember(tx, parent, &child, machine))?;
     Ok(ImageRound {
         parent_session_id: parent.clone(),
-        child_session_id: format!("n-{call}"),
+        child_session_id: child,
         call_id: call,
         workspace_id: workspace.id.clone(),
         source_cwd: worker.launch.cwd.clone(),
@@ -350,5 +356,103 @@ fn native_image_requires_provenance_complete_png_and_bounded_output() -> Result<
     bytes.truncate(bytes.len() - 10);
     u["content"][0]["content"]["data"] = json!(STANDARD.encode(bytes));
     assert!(collect(&u, &mut items).is_err());
+    Ok(())
+}
+
+fn remember(tx: &Transaction<'_>, parent: &str, child: &str, machine: &str) -> Result<()> {
+    ensure!(tx.prepare("SELECT 1 FROM service_sessions WHERE session=?")?.exists([parent])?
+        && !tx.prepare("SELECT 1 FROM service_sessions WHERE session=? UNION ALL SELECT 1 FROM service_tree_names WHERE name=?")?.exists((child,child))?,
+        "image session unavailable");
+    tx.execute(
+        "INSERT OR IGNORE INTO agent_image_cleanup(child,caller,machine) VALUES(?,?,?)",
+        (child, parent, machine),
+    )?;
+    ensure!(
+        tx.prepare("SELECT 1 FROM agent_image_cleanup WHERE child=? AND caller=? AND machine=?")?
+            .exists((child, parent, machine))?,
+        "image destination changed"
+    );
+    Ok(())
+}
+
+// The reserved names survive even after ordinary Machine cleanup, including
+// permanent deletions made while running the rollback reader.
+pub(crate) fn pending(db: &Journal) -> Result<Vec<(String, String)>> {
+    db.read_with(|tx| {
+        Ok(tx
+            .prepare(
+                "SELECT child,machine FROM agent_image_cleanup i
+           WHERE NOT EXISTS(SELECT 1 FROM service_sessions WHERE session=i.child)
+           AND (EXISTS(SELECT 1 FROM service_tree_names WHERE name=i.child)
+             OR (EXISTS(SELECT 1 FROM service_tree_names WHERE name=i.caller)
+             AND NOT EXISTS(SELECT 1 FROM service_sessions WHERE session=i.caller)))",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    })
+}
+
+pub(crate) fn outstanding(db: &Journal, child: &str, machine: &str) -> Result<bool> {
+    db.read_with(|tx| {
+        Ok(tx
+            .prepare("SELECT 1 FROM agent_image_cleanup WHERE child=? AND machine=?")?
+            .exists((child, machine))?)
+    })
+}
+
+pub(crate) fn closed(db: &Journal, child: &str, machine: &str) -> Result<()> {
+    db.write_with(|tx| {
+        tx.execute(
+            "DELETE FROM agent_image_cleanup WHERE child=? AND machine=?",
+            (child, machine),
+        )?;
+        Ok(())
+    })
+}
+
+#[test]
+fn image_cleanup_survives_lost_preparation_and_offline_deletion() -> Result<()> {
+    let shelf = Shelf::new()?;
+    shelf.add("parent", &json!([]), &json!([]))?;
+    let db = shelf.db();
+    let reserve = |place: &str| db.write_with(|tx| remember(tx, "parent", "child", place));
+    reserve("local")?;
+    reserve("local")?;
+    assert!(reserve("other").is_err());
+    assert!(pending(&db)?.is_empty());
+    shelf.erase(&["parent"])?;
+    shelf.check_return()?;
+    assert!(reserve("local").is_err());
+    let expected = vec![("child".to_string(), "local".to_string())];
+    assert_eq!(pending(&db)?, expected);
+    Joined::install_events(&db)?;
+    closed(&db, "child", "other")?;
+    assert_eq!(pending(&db)?, expected);
+    closed(&db, "child", "local")?;
+    assert!(pending(&db)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn image_cleanup_requires_permanent_child_deletion() -> Result<()> {
+    let shelf = Shelf::new()?;
+    shelf.add("parent", &json!([]), &json!([]))?;
+    let db = shelf.db();
+    db.write_with(|tx| remember(tx, "parent", "child", "local"))?;
+    shelf.add("child", &json!([]), &json!([]))?;
+    shelf.run("INSERT INTO agent_calls VALUES('c','parent','op','d',NULL,NULL,'task','scope','child','c','t',1,'finished',2,'done','dropped');
+        INSERT INTO agent_image_rounds(call,binding) VALUES('c',x'00')")?;
+    assert!(pending(&db)?.is_empty());
+    shelf.erase(&["child"])?;
+    assert!(
+        shelf
+            .texts("SELECT call FROM agent_image_rounds")?
+            .is_empty()
+    );
+    assert_eq!(pending(&db)?, vec![("child".into(), "local".into())]);
+    assert!(
+        db.write_with(|tx| remember(tx, "parent", "child", "local"))
+            .is_err()
+    );
     Ok(())
 }

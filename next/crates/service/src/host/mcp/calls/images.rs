@@ -77,7 +77,10 @@ pub(super) async fn start(d: &Door, args: Value, op: String) -> Value {
     let parent = &d.binding.launch.session_id;
     // On this Machine preparation replaces a child's snapshot. Serialize
     // receipt lookup through admission so duplicate starts cannot replace it.
-    let Ok(_guard) = d.sources.image_preparation.try_lock() else {
+    let Some(m) = d.peers.upgrade() else {
+        return no("machine_unavailable");
+    };
+    let Ok(_guard) = m.image_preparation.try_lock() else {
         return json!({"schema":1,"state":"error","error":{"code":"image_preparation_busy","admission":"unknown"}});
     };
     let hash = images::operation(&args, start.notify);
@@ -88,9 +91,6 @@ pub(super) async fn start(d: &Door, args: Value, op: String) -> Value {
     }
     let Ok(round) = images::prepare(&d.root, &d.binding, &d.machine, &op) else {
         return no("image_unavailable");
-    };
-    let Some(m) = d.peers.upgrade() else {
-        return no("machine_unavailable");
     };
     let action = ex::Action::PrepareManagedRound {
         round: Box::new(round.clone()),

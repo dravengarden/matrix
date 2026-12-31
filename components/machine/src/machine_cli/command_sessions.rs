@@ -3,6 +3,7 @@
 use super::*;
 
 mod account_remove;
+mod image_dispatch;
 mod native_purge;
 
 pub(super) fn handle(
@@ -567,9 +568,34 @@ fn spawn_execution_command(
     request_id: String,
     request: crate::machine_protocol::execution::Request,
 ) {
+    use crate::machine_protocol::execution::{Action, Refusal, Response};
+    let child = match &request.action {
+        Action::PrepareManagedRound { round }
+            if round.profile == cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1 =>
+        {
+            Some(&round.child_session_id)
+        }
+        Action::CloseManagedChild { child_session_id } => Some(child_session_id),
+        _ => None,
+    };
+    let reservation = if let Some(child) = child {
+        let Some(guard) = image_dispatch::reserve(child) else {
+            let _ = events.send(MachineEvent::ExecutionResponse {
+                request_id,
+                response: Box::new(Response::Refused {
+                    reason: Refusal::Unavailable,
+                }),
+            });
+            return;
+        };
+        Some(guard)
+    } else {
+        None
+    };
     let workspaces = workspaces.snapshot().workspaces;
     tokio::spawn(async move {
         let response = execution_manager.request(request, &workspaces).await;
+        drop(reservation);
         let _ = events.send(MachineEvent::ExecutionResponse {
             request_id,
             response: Box::new(response),

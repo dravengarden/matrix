@@ -1367,3 +1367,96 @@ async fn component_selection_precedes_recovery_and_survives_boot() -> Result<()>
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn image_cleanup_waits_for_reconnect_and_only_closed_finishes_it() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let cfg = setup(root)?;
+    let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    settings["trash"] = json!(true);
+    settings["delete_permanently"] = json!(true);
+    fs::write(&cfg, settings.to_string())?;
+    ensure!(
+        Command::new(BIN)
+            .arg("--init")
+            .arg(&cfg)
+            .status()?
+            .success()
+    );
+    let key = root.join("key");
+    let public = keypair(&key)?;
+    let encryption = STANDARD.encode([1; 32]);
+    let body = serde_json::to_string(&EnrollmentRequest {
+        token: TOKEN,
+        public_key: &public,
+        encryption_public_key: &encryption,
+    })?;
+    let host = Process::start(&cfg).await?;
+    assert_eq!(host.http("/api/machine/enroll", Some(&body)).await?.0, 200);
+    host.stop().await?;
+    // Parent erased while the Machine was away, no call receipt.
+    let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
+    db.write_with(|tx| {
+        Ok(tx.execute_batch(
+            "INSERT INTO service_tree_names VALUES('parent');
+        INSERT INTO agent_image_cleanup VALUES('n-c-child','parent','fixture');",
+        )?)
+    })?;
+    drop(db);
+    let host = Process::start(&cfg).await?;
+    let mut ws = online(&host, &key, &encryption).await?;
+    assert!(
+        timeout(Duration::from_millis(2400), read_any(&mut ws))
+            .await
+            .is_err()
+    );
+    host.stop().await?;
+    settings["image_generations"] = json!(["fixture"]);
+    fs::write(&cfg, settings.to_string())?;
+    let mut old = Value::Null;
+    for lost in [true, false] {
+        let host = Process::start(&cfg).await?;
+        let mut ws = online(&host, &key, &encryption).await?;
+        let frame = read_any(&mut ws).await?;
+        let command = &frame["command"];
+        assert_eq!(
+            command["request"],
+            json!({"service_id":SERVICE_ID,"machine_id":"fixture",
+            "action":{"kind":"close_managed_child","child_session_id":"n-c-child"}})
+        );
+        let id = &command["request_id"];
+        assert_ne!(id, &old);
+        if lost {
+            old = id.clone();
+        } else {
+            let reply = |rid: &Value| {
+                Message::Text(json!({"type":"event","event":{"event":"execution_response","request_id":rid,"response":{"kind":"closed"}}}).to_string().into())
+            };
+            let count = || {
+                rusqlite::Connection::open(&host.ledger)?.query_row(
+                    "SELECT count(*) FROM agent_image_cleanup",
+                    [],
+                    |r| r.get::<_, usize>(0),
+                )
+            };
+            ws.send(reply(&old)).await?;
+            assert!(
+                timeout(Duration::from_millis(2400), read_any(&mut ws))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(count()?, 1);
+            ws.send(reply(id)).await?;
+            ws.send(reply(id)).await?;
+            assert!(
+                timeout(Duration::from_millis(2400), read_any(&mut ws))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(count()?, 0);
+        }
+        host.stop().await?;
+    }
+    Ok(())
+}
