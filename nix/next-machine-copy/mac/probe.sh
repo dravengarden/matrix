@@ -5,7 +5,6 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 probe=$PWD/nix/next-machine-copy/mac
 [[ -z ${NEXT_CHECKOUT_WRITER_REVISION:-} ]] || exit 2
-python3 -I -c 'import websockets.sync.server'
 scratch=$(mktemp -d "${TMPDIR:-/var/tmp}/next-machine.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/src"
@@ -27,6 +26,35 @@ unset SSH_AUTH_SOCK SSH_AGENT_PID GIT_ASKPASS SSH_ASKPASS GIT_CONFIG_COUNT
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
 export GIT_ALLOW_PROTOCOL=https CARGO_NET_GIT_FETCH_WITH_CLI=true
 export CARGO_HOME="$(dirname "$CARGO_TARGET_DIR")/machine-cargo"
+mkdir -p "$CARGO_HOME"
+fetch() {
+    local url=$1 sha=$2 file=$CARGO_HOME/$2
+    if [[ ! -f $file ]]; then
+        curl --proto '=https' --proto-redir '=https' -fsSL --max-time 90 "$url" -o "$file.part"
+        printf '%s  %s\n' "$sha" "$file.part" | shasum -a 256 -c - >/dev/null
+        mv "$file.part" "$file"
+    fi
+    printf '%s  %s\n' "$sha" "$file" | shasum -a 256 -c - >/dev/null
+}
+# Official aarch64-apple-darwin xz digests from channel-rust-nightly.toml.
+date_pin=2026-12-18
+grep -Fxq "channel = \"nightly-$date_pin\"" rust-toolchain.toml
+prefix=$CARGO_HOME/nightly-$date_pin
+component() {
+    local name=$1-nightly-aarch64-apple-darwin
+    fetch "https://static.rust-lang.org/dist/$date_pin/$name.tar.xz" "$2"
+    if [[ ! -f $prefix/.$2 ]]; then
+        tar -xf "$CARGO_HOME/$2" -C "$scratch"
+        bash "$scratch/$name/install.sh" --prefix="$prefix" --disable-ldconfig
+        touch "$prefix/.$2"
+    fi
+}
+component rustc 9fd5b9b6c1bffa61751f5ba6fa28f91a9967950338332fa8c500bd398c31275c
+component rust-std 732b9edc085359992421343baf0002a54aa393e7f8a98640cb90523061f4dfe1
+component cargo 4d1470ad222a203fec3c27a262ba372dde83d8209424ca106a6eec401cc95bda
+export PATH="$prefix/bin:$PATH"
+wheel=f7a866fbc1e97b5c617ee4116daaa09b722101d4a3c170c787450ba409f9736f
+fetch https://files.pythonhosted.org/packages/fa/a8/5b41e0da817d64113292ab1f8247140aac61cbf6cfd085d6a0fa77f4984f/websockets-15.0.1-py3-none-any.whl "$wheel"
 CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --no-default-features --features machine-host \
     --jobs 2 -p matrix-machine --bin matrix-machine
 bin=$scratch/next-machine-copy
@@ -34,4 +62,4 @@ cp "$CARGO_TARGET_DIR/debug/matrix-machine" "$bin"
 lipo -verify_arch arm64 "$bin"
 codesign --force --options runtime --sign - "$bin"
 codesign --verify --strict --verbose=2 "$bin"
-python3 -IB "$probe/enroll.py" "$bin"
+python3 -IB "$probe/enroll.py" "$bin" "$CARGO_HOME/$wheel"

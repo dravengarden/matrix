@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 
+sys.path.insert(0, sys.argv[2])  # verified pure Python wheel
 from websockets.sync.server import serve
 
 HERE = Path(__file__).resolve().parent
