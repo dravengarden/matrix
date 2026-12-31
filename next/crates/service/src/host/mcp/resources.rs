@@ -1,0 +1,148 @@
+//! Additional owner operations. The session and operation form the receipt key.
+use super::{
+    Ask, Door, Family, Mode,
+    answer::{no, ok, refused},
+    help::Topic,
+    reads,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+pub(super) const DOCUMENTS: Family = Family {
+    operations: &["documents.mutate"],
+    receipts: Some("documents"),
+    open: |d| d.sources.resources && d.sources.drafts && d.policy.mode != Mode::List,
+    answer: |d, q| Box::pin(async move { document(&d, q) }),
+};
+const GUIDE: &str = "// documents.mutate: {document_id,expected_revision,change}. Use write_text to preserve attachments. A write requires attachments. Check matrix_receipt with domain documents and the same operation.\n";
+pub(super) const DOCUMENT_TOPIC: Topic = Topic {
+    actions: |d| {
+        if (DOCUMENTS.open)(d) {
+            GUIDE.into()
+        } else {
+            String::new()
+        }
+    },
+    value: |d| {
+        let mut data = (reads::documents::TOPIC.value)(d);
+        if (DOCUMENTS.open)(d) {
+            data["types"] = json!(format!(
+                "{}{GUIDE}",
+                data["types"].as_str().unwrap_or_default()
+            ));
+        }
+        data
+    },
+    ..reads::documents::TOPIC
+};
+fn key(d: &Door, q: &Ask) -> Option<String> {
+    let op = if q.action == "receipts.get" {
+        if q.operation.is_some() || q.arguments.as_object()?.len() != 2 {
+            return None;
+        }
+        q.arguments["operation"].as_str()?
+    } else {
+        q.operation.as_deref()?
+    };
+    if op.trim().is_empty() || op.len() > 128 || op.chars().any(char::is_control) {
+        return None;
+    }
+    Some(format!(
+        "agent-{:x}",
+        Sha256::digest(serde_json::to_vec(&(&d.binding.launch.session_id, op)).ok()?)
+    ))
+}
+fn authorized(d: &Door, tx: &rusqlite::Transaction<'_>) -> anyhow::Result<bool> {
+    Ok(
+        reads::caller(tx, &d.binding)?.as_ref() == Some(&d.sources.owner)
+            && !tx
+                .prepare("SELECT 1 FROM automation_runs WHERE session=?")?
+                .exists([&d.binding.launch.session_id])?,
+    )
+}
+fn document(d: &Door, q: Ask) -> Value {
+    let Some(key) = key(d, &q) else {
+        return no("invalid_operation");
+    };
+    let receipt = q.action == "receipts.get";
+    let view = |v: &Value| reads::documents::document_view(v, false);
+    let result = d.root.agent_draft(
+        &d.sources.owner,
+        &key,
+        (!receipt).then_some(q.arguments),
+        |tx| authorized(d, tx),
+    );
+    let Ok((status, data)) = result else {
+        return json!({"schema":1,"state":"error","error":{"code":"outcome_unknown"}});
+    };
+    match status.as_u16() {
+        200 if receipt => ok(data),
+        200 => ok(json!({"status":"committed","deleted":data["deleted"],"document":view(&data)})),
+        403 => no("permission_denied"),
+        409 => {
+            json!({"schema":1,"state":"error","error":{"code":"revision_conflict"},"current":view(&data["current"])})
+        }
+        410 => no("purged"),
+        507 => no("storage_full"),
+        _ => refused(
+            "invalid_mutation",
+            data["error"].as_str().unwrap_or("Invalid draft change"),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    #[test]
+    fn drafts_are_scoped_replayable_and_revision_checked() -> anyhow::Result<()> {
+        let (_dir, mut door) = super::super::sessions::tests::fixture_of("mine")?;
+        let mut sources = reads::Sources::default();
+        sources.drafts = true;
+        door.sources = Arc::new(sources);
+        assert!(!(DOCUMENTS.open)(&door));
+        Arc::get_mut(&mut door.sources).unwrap().resources = true;
+        let create = json!({"document_id":"test","expected_revision":0,"change":{"type":"create","title":"A","kind":"document","body":"private"}});
+        let change = |d: &Door, id: &str, arguments: Value| {
+            document(
+                d,
+                Ask {
+                    action: "documents.mutate".into(),
+                    operation: Some(id.into()),
+                    arguments,
+                },
+            )
+        };
+        assert_eq!(
+            change(&door, "a", create.clone())["error"]["code"],
+            "permission_denied"
+        );
+        Arc::get_mut(&mut door.sources).unwrap().owner = "me".into();
+        let res = change(&door, "a", create.clone());
+        assert_eq!(res["value"]["document"]["revision"], 1, "{res}");
+        assert!(!res.to_string().contains("private"));
+        assert_eq!(res, change(&door, "a", create.clone()));
+        assert_eq!(
+            change(&door, "b", create)["error"]["code"],
+            "revision_conflict"
+        );
+        let receipt = document(
+            &door,
+            Ask {
+                action: "receipts.get".into(),
+                operation: None,
+                arguments: json!({"domain":"documents","operation":"a"}),
+            },
+        );
+        assert_eq!(receipt["value"]["document_id"], "test");
+        let mut edit = json!({"document_id":"test","expected_revision":1,"change":{"type":"write","body":"updated"}});
+        assert_eq!(
+            change(&door, "c", edit.clone())["error"]["code"],
+            "invalid_mutation"
+        );
+        edit["change"]["type"] = json!("write_text");
+        assert_eq!(change(&door, "d", edit)["value"]["document"]["revision"], 2);
+        Ok(())
+    }
+}

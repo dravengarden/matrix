@@ -306,3 +306,35 @@ fn the_reads_stay_with_the_caller_and_their_person() -> anyhow::Result<()> {
     assert_eq!(gone, Err("not_found".into()));
     Ok(())
 }
+
+#[test]
+fn owner_catalog_requires_offer_and_excludes_private_configuration() -> anyhow::Result<()> {
+    let (_dir, mut door) = sessions::fixture_of("mine")?;
+    let mut sources = super::super::reads::Sources::default();
+    sources.resources = true;
+    door.sources = Arc::new(sources);
+    assert_eq!(kinds(&door), ["session", "call", "model"]);
+    Arc::get_mut(&mut door.sources).unwrap().owner = "me".into();
+    door.root.journal().write_with(|tx| {
+        for owner in ["me", "other"] {
+            crate::join::profiles::seed(tx, owner, &[("codex".into(), "private".into())].into())?;
+        }
+        Ok(())
+    })?;
+    for name in ["agent", "route", "provider", "skill", "mcp_server"] {
+        assert!(
+            one(&door, json!({"describe":name})).get("error").is_none(),
+            "{name}"
+        );
+        let page = one(&door, json!({"from":name}));
+        assert!(page["total"].is_number(), "{page}");
+        if name == "agent" {
+            assert_eq!(page["total"], 1);
+        }
+        if name == "skill" {
+            assert_eq!(page["total"], 5);
+        }
+        assert!(!page.to_string().contains("private"));
+    }
+    Ok(())
+}

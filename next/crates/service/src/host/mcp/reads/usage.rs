@@ -1,7 +1,7 @@
 use super::*;
 family!(
     "usage",
-    ["usage.list", "usage.read"],
+    ["usage.list", "usage.read", "usage.diagnostics"],
     |d: &Door| d.sources.usage,
     r#"
 export type UsageAccount = {account:string;label:string;status:string;source:string|null;observed_at_ms:number|null;refresh:{last_attempt_at_ms:number;manual_refresh_after_ms:number;next_auto_refresh_at_ms:number;stale:boolean}|null;refreshing:boolean;error:string|null};
@@ -10,6 +10,7 @@ export type UsagePage = UsageAccount & {section:string;available:boolean;page:{p
 export interface Cowboy {
   usage: { // Service account observations, visible to active product users; no collector is started
     list(q?:{after?:string;limit?:number}):Promise<{accounts:(UsageAccount & {sections:Record<"account"|"quota"|"activity",boolean>})[];next:string|null;next_refresh_at_ms:number;refresh_interval_ms:number}>;
+    diagnostics(q?:Omit<UsageQuery,"section">):Promise<{page:UsagePage["page"]}>;
     read(account:string, q?:UsageQuery):Promise<UsagePage>;
   };
 }
@@ -56,6 +57,26 @@ fn observation(r: &Reader, id: &str) -> Result<(Value, Value, Value), String> {
 }
 
 fn read(r: &Reader, op: &str, args: &Value) -> Read {
+    if op == "usage.diagnostics" {
+        only_keys(args, &["path", "offset", "limit", "chars", "describe"])?;
+        let machines = r
+            .machines
+            .iter()
+            .map(|m| {
+                let id = m["id"].as_str().unwrap_or_default();
+                json!({"id":id,"name":r.door.sources.machine_name(m),"status":m["status"]})
+            })
+            .collect::<Vec<_>>();
+        let mut providers = json!({});
+        for (id, account) in &r.door.sources.accounts {
+            let (_, ready, _) = super::accounts::state(&r.door.sources, id, account);
+            // Quota collection follows the worker, with no pinned executor.
+            providers[id] = json!({"machine_id":null,"selected_machine_id":null,"status":if ready{"automatic"}else{"unavailable"},"detail":null});
+        }
+        return Ok(
+            json!({"page":json_reads::select(&json!({"providers":providers,"machines":machines}),args)?}),
+        );
+    }
     if op == "usage.list" {
         only_keys(args, &["after", "limit"])?;
         let limit = page_limit(args, 20, 100)?;

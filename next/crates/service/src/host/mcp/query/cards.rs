@@ -92,9 +92,7 @@ impl Profile {
         self.names().any(|n| n == k)
     }
 }
-/// The kinds with a source in the new service. The others of the old Matrix
-/// (agent, route, runtime, provider and so on) are not visible, as in an old
-/// release that had not verified them.
+/// Baseline sources, before enabling the additional owner catalog.
 pub const VERIFIED: &[&str] = &[
     "account",
     "machine",

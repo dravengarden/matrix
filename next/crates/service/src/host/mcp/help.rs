@@ -261,7 +261,7 @@ const TOPICS: &[Topic] = &[
     query::CARDS_TOPIC,
     own::TOPIC,
     sessions::TOPIC,
-    super::reads::documents::TOPIC,
+    super::resources::DOCUMENT_TOPIC,
     super::reads::preferences::TOPIC,
     super::reads::configuration::TOPIC,
     super::reads::usage::TOPIC,

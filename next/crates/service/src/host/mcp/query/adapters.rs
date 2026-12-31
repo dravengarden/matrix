@@ -8,6 +8,7 @@ use crate::{
 };
 use std::sync::LazyLock;
 
+mod catalog;
 const UNAVAILABLE: &str = "source_unavailable";
 
 /// The person of this worker, and what they may read. The person who owns
@@ -19,7 +20,11 @@ pub(super) fn profile(door: &Door) -> Option<(String, Profile)> {
         .read_with(|tx| sessions::caller(tx, &door.binding))
         .ok()??;
     let all = owner == door.sources.owner;
-    Some((owner, Profile::verified(cards::VERIFIED).scoped(all)))
+    let mut names = cards::VERIFIED.to_vec();
+    if door.sources.resources {
+        names.extend(["agent", "route", "provider", "skill", "mcp_server"]);
+    }
+    Some((owner, Profile::verified(&names).scoped(all)))
 }
 
 pub(super) struct Reader<'a> {
@@ -31,6 +36,7 @@ pub(super) struct Reader<'a> {
 pub(super) struct Inputs {
     pub sessions: Vec<String>,
     pub calls: Vec<String>,
+    catalog: Vec<Value>,
     machines: Vec<Value>,
     automations: Vec<Automation>,
 }
@@ -104,6 +110,13 @@ impl Plan {
         let mut inputs = Inputs::default();
         let sources = &h.door.sources;
         let has = |name| self.cost.kinds.contains(name);
+        if ["agent", "route", "provider", "skill", "mcp_server"]
+            .into_iter()
+            .any(has)
+        {
+            inputs.catalog = catalog::collect(h, &self.cost.kinds)?;
+            reads += inputs.catalog.len() + sources.accounts.len();
+        }
         if has("machine") || has("workspace") {
             let peers = h.door.peers.upgrade().ok_or(UNAVAILABLE)?;
             inputs.machines = peers.observed_machines().map_err(refusal(UNAVAILABLE))?;
@@ -377,6 +390,9 @@ fn models() -> Result<&'static serde_json::Map<String, Value>> {
 
 pub(super) fn load(h: &Reader<'_>, p: &Plan, scope: &str, profile: Profile) -> Result<Snapshot> {
     let mut s = Snapshot::default();
+    for row in &p.inputs.catalog {
+        s.insert(row.clone());
+    }
     let kinds = &p.cost.kinds;
     if p.index_find(p.kind.name) {
         find(h, p, &mut s)?;
