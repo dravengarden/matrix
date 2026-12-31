@@ -83,9 +83,10 @@ for name in ("CARGO_BUILD_JOBS", "RAYON_NUM_THREADS", "CMAKE_BUILD_PARALLEL_LEVE
             refuse("invalid Machine parallelism " + name)
         env[name] = value
 sockets = os.environ.get("RUNTIME_DIRECTORY", f"{runtime}/matrix-next-01")
+# The browser arrives as a signed plugin, so its Machine admits installing one.
 if browser == "1":
     env["MATRIX_MACHINE_BROWSER"] = "1"
-args = [str(resident), *([] if browser == "1" else ["--no-browser"]), "--spawn-mode", "systemd-user",
+args = [str(resident), *(["--plugin-operation-admission"] if browser == "1" else ["--no-browser"]), "--spawn-mode", "systemd-user",
         "--controller-url=" + os.environ["NEXT_URL"],
         "--service-id=" + os.environ["NEXT_SERVICE_ID"], "--machine-id=" + machine,
         "--display-name=next-01", "--worker-command=" + worker,
