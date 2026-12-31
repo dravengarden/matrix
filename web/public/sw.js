@@ -443,8 +443,10 @@ const yielded = new Set();
 /** Reloads that wait for the new page. They get the whole line. */
 let urgent = 0;
 let updating = 0;
+let acted = false;
 
 function yieldLine() {
+  acted = true;
   if (urgent) return;
   for (const stop of interruptible.values()) stop.abort();
 }
@@ -463,7 +465,7 @@ async function updateAsset(url, fresh) {
   // The page asks for this file itself. It does not wait for itself.
   if (downloads.has(url)) return downloadAsset(url, fresh);
   // Once a person has acted meanwhile, less is on the line for the next tap.
-  while (updating >= (urgent || !yielded.size ? BOOT_ASSET_FETCHES : 2)) await pause(50);
+  while (updating >= (urgent || !acted ? BOOT_ASSET_FETCHES : 2)) await pause(50);
   updating++;
   try {
     for (;;) {
@@ -824,23 +826,30 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/assets/")) {
     // The page can ask again under another address. The file is the same.
     const file = self.matrixBundle ? url.pathname : url.pathname + url.search;
+    // A part the page only fetches in advance (web/lazyParts.ts). It waits its
+    // turn like the files of an update and takes the line from nobody.
+    const later = self.matrixBundle && url.search === "?later";
     const load = () =>
       cachedBootAsset(self.matrixBundle ? file : request).then((cached) => {
         if (cached) return cached;
-        // The very file the page asks for is not interrupted.
-        interruptible.delete(url.pathname);
-        wanted++;
-        yieldLine();
-        return downloadAsset(file).finally(() => {
-          wanted--;
-          neededAt = Date.now();
-        }).then((resp) => {
+        const keep = (resp) => {
           if (validBootAsset(url, resp)) {
             const copy = resp.clone();
             void caches.open(ASSET_CACHE).then((c) => c.put(self.matrixBundle ? file : request, copy)).catch(reportCacheFailure);
           }
           return resp;
-        });
+        };
+        if (later) return updateAsset(file, false).then(keep);
+        // The very file the page asks for is not interrupted.
+        interruptible.delete(url.pathname);
+        wanted++;
+        // What is on its way ends. Views ask for small parts one after the
+        // other, and a file cut for each of them would start again.
+        acted = true;
+        return downloadAsset(file).finally(() => {
+          wanted--;
+          neededAt = Date.now();
+        }).then(keep);
       });
     // A worker starts without digests and a waiting update may have added files.
     // Never let an unknown URL fall through to an unchecked network load.

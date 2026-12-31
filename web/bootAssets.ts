@@ -61,8 +61,11 @@ export const commonLanguages = new RegExp(`/node_modules/refractor/lang/(?:${[
   "tsx", "typescript", "yaml",
 ].join("|")})\\.js$`);
 
+/** Read after the first conversation (later.ts) and stored with the app. */
+const laterRoots = ["SettingsShell", "fuzzyPinyin"];
+
 const bootRoot = new RegExp(
-  `(?:^|/)(?:MarkdownImpl|MobileApp|DesktopApp|DesktopCockpitShell|${cockpitChunks.join("|")})\\.tsx(?:\\?.*)?$`,
+  `(?:^|/)(?:MarkdownImpl|MobileApp|DesktopApp|DesktopCockpitShell|${[...laterRoots, ...cockpitChunks].join("|")})\\.tsx?(?:\\?.*)?$`,
 );
 
 export function isBootRoot(moduleId: string): boolean {

@@ -40,6 +40,44 @@ const presses = [
 ] as const;
 const listOrdering = resolve(webRoot, "src/sessions/useSessionListOrdering.ts");
 const sidebarArrivals = resolve(webRoot, "sidebarArrivals.ts");
+const fuzzyScore = resolve(webRoot, "src/ui/workbench/fuzzyScore.ts");
+const pinyinLater = resolve(webRoot, "pinyinLater.ts");
+const laterParts = [
+  [fuzzyScore, "./fuzzyPinyin", pinyinLater],
+  [resolve(webRoot, "src/app/AppDialogsHost.tsx"), "../SettingsShell", resolve(webRoot, "settingsLater.tsx")],
+] as const;
+const usesPinyin = `import { usePinyin } from ${JSON.stringify(pinyinLater)};\n`;
+const notesPinyin = `import { searchNote } from ${JSON.stringify(pinyinLater)};\n`;
+const laterChanges = new Map<string, readonly (readonly [string, string])[]>([
+  [resolve(webRoot, "src/mobile/review/MobileReviewPage.tsx"), [
+    ['import { openMobileProduct }', `import { review } from ${JSON.stringify(resolve(webRoot, "reviewLater.ts"))};\nimport { openMobileProduct }`],
+    ['  const module = await import("./ReviewApp");', "  const module = await review.here();"],
+    ["  return (\n    <MobileReviewBoundary>", "  if (props.active) review.want();\n  return (\n    <MobileReviewBoundary>"],
+  ]],
+  // An answer without the dictionary is not kept.
+  [fuzzyScore, [
+    ['import { pinyinFields } from "./fuzzyPinyin";', 'import { pinyinFields, pinyinHere } from "./fuzzyPinyin";'],
+    ["  field.pinyin = prepared;", "  if (pinyinHere()) field.pinyin = prepared;"],
+  ]],
+  [resolve(webRoot, "src/ui/workbench/FuzzyPicker.tsx"), [
+    ['import { type FuzzyRankableItem,', usesPinyin + 'import { type FuzzyRankableItem,'],
+    ["  const search = useMemo(\n", "  const pinyin = usePinyin();\n  const search = useMemo(\n"],
+    ["    [items, now],\n  );\n  const state =", "    [items, now, pinyin],\n  );\n  const state ="],
+  ]],
+  [resolve(webRoot, "src/desktop/commands/usePaletteNavigation.ts"), [
+    ["function usePaletteSearch(", usesPinyin + "function usePaletteSearch("],
+    ["  const search = useMemo(\n", "  const pinyin = usePinyin();\n  const search = useMemo(\n"],
+    ["    [items, openedAt, frecency],", "    [items, openedAt, frecency, pinyin],"],
+  ]],
+  [resolve(webRoot, "src/ui/workbench/FuzzyPickerViews.tsx"), [
+    ['import { formatRecentAge } from "./fuzzyScore";', notesPinyin + 'import { formatRecentAge } from "./fuzzyScore";'],
+    ["            Try fewer words, another scope (Tab), or remove a filter\n", '            {searchNote("Try fewer words, another scope (Tab), or remove a filter")}\n'],
+  ]],
+  [resolve(webRoot, "src/ui/workbench/FuzzyPickerCompactRows.tsx"), [
+    ['import type { FuzzySearchResult } from "./fuzzyScore";', notesPinyin + 'import type { FuzzySearchResult } from "./fuzzyScore";'],
+    ["            Try fewer words or another scope.\n", '            {searchNote("Try fewer words or another scope.")}\n'],
+  ]],
+]);
 const workbenchEditor = "/ui/workbench/DraftEditor.tsx";
 const shellEntries = [
   ["auth/passkeyExternalPage.ts", "shared-auth"],
@@ -249,6 +287,29 @@ export default defineConfig({
           .replace(open, "subscribeDraftRestore(sessionId, (restored, allowCleanup = true) => {")
           .replace(cleanup, "if (allowCleanup && !restoredIds.has(token.id)")
           .replace(close, "editorRef.current?.refreshImages();\n      }, seed.attachments, attachmentsRef.current),");
+      },
+    },
+    {
+      // What the first conversation does not need (later.ts).
+      name: "matrix-later",
+      enforce: "pre",
+      resolveId(source, importer) {
+        return laterParts.find(([from, name]) => importer === from && source === name)?.[2] ?? null;
+      },
+      transform(code, id) {
+        const changes = laterChanges.get(id);
+        if (!changes) return null;
+        for (const [text, changed] of changes) {
+          if (code.split(text).length !== 2) this.error("A later part has lost its place: " + text);
+          code = code.replace(text, () => changed);
+        }
+        return code;
+      },
+      generateBundle() {
+        for (const [from, name, later] of laterParts) {
+          const imports = this.getModuleInfo(from)?.importedIds;
+          if (imports && !imports.includes(later)) this.error("A later part is back in the start: " + name);
+        }
       },
     },
     {
