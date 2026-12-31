@@ -28,7 +28,7 @@ import { LATER } from "./held.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
 import { agentId, homes, inventory, places, type Told } from "./placements.ts";
 import { editFields, QueueLeases } from "./queueLease.ts";
-import { pageEdit, queueFrame } from "./pageQueue.ts";
+import { pageEdit, queueFrame, sameParts } from "./pageQueue.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
 import { arranges, Folders } from "./folders.ts";
 import { listMessage, SessionList } from "./sessionList.ts";
@@ -2407,6 +2407,20 @@ export class Matrix {
     }
   }
   /** Reads the queue again whatever the answer was: it shows what is true. */
+  // Undo can arrive after a reload, before this session has been opened.
+  async undoCopy(session: string, id: string, body: unknown): Promise<Response> {
+    const kept = () => Response.json({ error: "This draft was edited, scheduled, sent or removed; it has been kept" }, {status:409});
+    if (!newSession(session) || !this.#actions.drafts || !record(body) || !array(body["content"])) return kept();
+    const known = this.#known(session);
+    if (!known.drafts.items.some(d => d.id === id))
+      await this.#drafts((await this.#history(session)).summary);
+    const draft = known.drafts.items.find(d => d.id === id);
+    if (!draft || draft.schedule || draft.text !== body["text"] || !(await sameParts(body, draft.content))) return kept();
+    const result = await this.edit(session, {kind:"drop_draft", draft:{id:draft.id, revision:draft.revision}});
+    if (result.state === "unclear") return new Response(result.reason, {status:503});
+    return result.state === "done" ? new Response(null, {status:204}) : kept();
+  }
+
   async edit(session: string, edit: Edit): Promise<Edited> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
     const known = this.#known(session);
