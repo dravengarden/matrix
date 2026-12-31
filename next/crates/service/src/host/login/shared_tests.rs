@@ -1059,3 +1059,59 @@ fn a_further_sign_in_after_a_lost_login_ends_no_session_and_a_sign_out_does() ->
     }
     Ok(())
 }
+
+/// A Codex that outlived the wipe wrote into its home again. Its Machine takes
+/// no credential over that, however often it is sent.
+#[test]
+fn a_machine_that_refuses_the_first_credential_after_a_wipe_is_wiped_again() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    let shared = world.login(NEAR).shared().unwrap();
+    world.sign_in("first", "one")?;
+    world.settle(NEAR)?;
+    world.settle(FAR)?;
+    world.sign_out("person:owner", 1)?;
+    for at in [NEAR, FAR] {
+        let frame = world.deliver(at)?.unwrap();
+        world.answer(at, &frame, "not_installed")?;
+    }
+    world.sign_in("second", "two")?;
+    let near = world.settle(NEAR)?.unwrap();
+    let refused = |frame: &Value| {
+        let id = &frame["request_id"];
+        world.receive(
+            FAR,
+            json!({"event":"command_result","request_id":id,"accepted":false}),
+        )
+    };
+    let frame = world.deliver(FAR)?.unwrap();
+    assert_eq!(frame["envelope"]["action"], "apply");
+    let mut last = frame["envelope"]["auth_generation"].as_u64();
+    refused(&frame)?;
+    for wait in [5, 15] {
+        assert!(world.deliver(FAR)?.is_none(), "it waits {wait} s");
+        shared.hurry("far");
+        let wipe = world.deliver(FAR)?.unwrap();
+        assert_eq!(wipe["envelope"]["action"], "wipe");
+        assert!(wipe["envelope"]["auth_generation"].as_u64() > last);
+        world.answer(FAR, &wipe, "not_installed")?;
+        assert_eq!(world.login(FAR).current(), None);
+        // The credential follows at once, above that wipe.
+        let frame = world.deliver(FAR)?.unwrap();
+        assert_eq!(frame["envelope"]["action"], "apply");
+        last = frame["envelope"]["auth_generation"].as_u64();
+        assert!(last > wipe["envelope"]["auth_generation"].as_u64());
+        if wait == 5 {
+            refused(&frame)?;
+        } else {
+            world.answer(FAR, &frame, "current")?;
+        }
+    }
+    assert_eq!(world.login(FAR).current(), last);
+    assert_eq!(world.settle(FAR)?, None);
+    // The other Machine keeps what it has.
+    assert_eq!(world.settle(NEAR)?, None);
+    assert_eq!(world.login(NEAR).current(), Some(near));
+    assert!(world.waiting().is_none());
+    Ok(())
+}

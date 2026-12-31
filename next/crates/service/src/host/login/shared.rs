@@ -49,8 +49,9 @@ const SOON: Duration = Duration::from_millis(100);
 const ANSWER: Duration = Duration::from_secs(60);
 const DELAYS: [u64; 6] = [5, 15, 60, 300, 900, 3600];
 
-/// Machines whose last delivery failed: the generation, how often, and when to
-/// try again. A newer generation or a new connection is tried at once.
+/// Machines whose last delivery failed: the first number of the credential, how
+/// often, and when to try again. A newer credential or a new connection is tried
+/// at once.
 #[derive(Default)]
 struct Backoff(BTreeMap<String, (u64, usize, Instant)>);
 impl Backoff {
@@ -65,6 +66,16 @@ impl Backoff {
         let delay = Duration::from_secs(DELAYS[(times - 1).min(DELAYS.len() - 1)]);
         self.0
             .insert(machine.into(), (generation, times, now + delay));
+    }
+    /// Failed with this credential, and not on a new connection since.
+    fn before(&self, machine: &str, made: u64) -> bool {
+        self.0.get(machine).is_some_and(|(n, ..)| *n == made)
+    }
+    /// The next try at once. It still counts as one more.
+    fn hurry(&mut self, machine: &str) {
+        if let Some((_, _, next)) = self.0.get_mut(machine) {
+            *next = Instant::now();
+        }
     }
     fn forget(&mut self, machine: &str) {
         self.0.remove(machine);
@@ -238,15 +249,12 @@ impl Shared {
         }
     }
     fn failed(&self, machine: &str, generation: u64) {
+        let made = self.status().map_or(generation, |s| s.made);
         self.backoff
             .lock()
             .unwrap()
-            .failed(machine, generation, Instant::now());
+            .failed(machine, made, Instant::now());
         eprintln!("Credential {generation} not confirmed by {machine}, tried again later");
-    }
-    /// Each wipe has a number of its own, so the wait goes by the credential.
-    fn failed_wipe(&self, machine: &str, number: u64) {
-        self.failed(machine, self.status().map_or(number, |s| s.generation));
     }
     fn status(&self) -> Option<account_vault::Status> {
         self.vault.as_ref()?.status(&self.contract.provider)
@@ -296,11 +304,11 @@ impl Shared {
             if at.elapsed() < ANSWER {
                 return Ok(());
             }
-            self.failed_wipe(machine, *generation);
+            self.failed(machine, *generation);
             gone.remove(machine);
         }
         let provider = &self.contract.provider;
-        let current = vault.status(provider).context("not signed in")?.generation;
+        let current = vault.status(provider).context("not signed in")?.made;
         let due = |b: &Backoff| b.due(machine, current, Instant::now());
         if !due(&self.backoff.lock().unwrap()) {
             return Ok(());
@@ -341,7 +349,7 @@ impl Shared {
             return Ok(());
         };
         if !wipe_applied(event, generation) {
-            self.failed_wipe(machine, generation);
+            self.failed(machine, generation);
             return Ok(());
         }
         let provider = &self.contract.provider;
@@ -353,6 +361,10 @@ impl Shared {
     pub fn reconnected(&self, machine: &str) {
         self.gone.lock().unwrap().remove(machine);
         self.deliver_again(machine);
+    }
+    #[cfg(test)]
+    pub(super) fn hurry(&self, machine: &str) {
+        self.backoff.lock().unwrap().hurry(machine);
     }
     pub(super) fn deliver_again(&self, machine: &str) {
         self.backoff.lock().unwrap().forget(machine);
@@ -989,14 +1001,23 @@ impl Login {
                 .backoff
                 .lock()
                 .unwrap()
-                .due(machine, status.generation, Instant::now())
+                .due(machine, status.made, Instant::now())
         {
             return Ok(());
         }
-        if !signed_out {
-            vault.offered(provider, (machine, &enrolment))?;
-        }
-        let envelope = vault.seal(provider, recipient, &shared.signer)?;
+        // A program that outlived the wipe can write into its home again. Its
+        // Machine then takes no credential until that is gone too.
+        let again = !signed_out
+            && vault.owes_since_wipe(provider, machine)
+            && shared.backoff.lock().unwrap().before(machine, status.made);
+        let envelope = if again {
+            vault.seal_wipe(provider, machine, recipient, &shared.signer)?
+        } else {
+            if !signed_out {
+                vault.offered(provider, (machine, &enrolment))?;
+            }
+            vault.seal(provider, recipient, &shared.signer)?
+        };
         let (request_id, generation) = (nonce()?, envelope.auth_generation);
         shared.sent.above(&shared.binding, generation)?;
         if !Self::take(place)? {
@@ -1047,9 +1068,11 @@ impl Login {
             return Ok(());
         };
         Self::applied(place);
-        let wiped = vault
-            .status(provider)
-            .is_some_and(|s| s.state == State::SignedOut && s.generation == generation);
+        let signed_out = shared.signed_out();
+        let wiped = vault.wipe_of(provider, machine) == generation
+            || vault
+                .status(provider)
+                .is_some_and(|s| s.state == State::SignedOut && s.generation == generation);
         let applied = if wiped {
             wipe_applied(event, generation)
         } else {
@@ -1076,6 +1099,11 @@ impl Login {
         // Last: whatever was cut before this only costs another delivery.
         if wiped {
             vault.wiped(provider, (machine, &enrolment), generation)?;
+            if !signed_out {
+                shared.backoff.lock().unwrap().hurry(machine);
+                shared.changed.notify_one();
+                return Ok(());
+            }
         } else {
             vault.delivered(provider, (machine, &enrolment), generation)?;
         }
