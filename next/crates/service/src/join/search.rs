@@ -379,7 +379,7 @@ mod tests {
             "x".repeat(LONG + 7)
         );
         let at = whole.find("Pelican").unwrap();
-        for cut in [
+        let cuts = [
             at - 1,
             at,
             at + 3,
@@ -388,7 +388,8 @@ mod tests {
             at + 9,
             at + 12,
             whole.len(),
-        ] {
+        ];
+        let check = |cut| {
             // Backwards, once in two halves and once in small chunks.
             for step in [LONG * 4, 65_536] {
                 let mut m = Message::default();
@@ -410,7 +411,23 @@ mod tests {
                 assert!(m.hit.unwrap().contains("Pelican Island"), "{cut} {step}");
                 assert!(largest <= LONG + 64, "{largest}");
             }
-        }
+        };
+        // All divisions use the same immutable text, each with its own Message.
+        std::thread::scope(|scope| {
+            for pair in cuts.chunks(2) {
+                scope.spawn(|| pair.iter().copied().for_each(check));
+            }
+        });
+
+        // Force the match across the internal LONG boundary too, independent
+        // of how the caller divides the input frames.
+        let mut m = Message::default();
+        let suffix = "can  Island";
+        m.take(&"x".repeat(LONG - suffix.len()), "pelican island");
+        m.take(suffix, "pelican island");
+        m.take("Peli", "pelican island");
+        m.search("pelican island");
+        assert!(m.hit.unwrap().contains("Pelican Island"));
     }
 
     #[test]
