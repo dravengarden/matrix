@@ -328,6 +328,7 @@ impl MachineRoute for Route {
             provider_account_id: a.provider_account_id.clone(),
             place: a.place.clone(),
             login: a.generation().ok_or(Error::Account)?,
+            credential: a.generation().ok_or(Error::Account)?,
             by: ticket.by(),
             groups: self.groups(a, &r.attempt.session),
             write_ms: a.policy.write_ms,

@@ -58,9 +58,18 @@ pub struct Admission {
     pub provider_account_id: machine_wire::ProviderAccountId,
     pub place: account_authority::Place,
     pub login: u64,
+    /// The newest generation a session of this login may be pinned to. It is
+    /// above `login` only where one sign-in serves several Machines: there a
+    /// new sign-in does not end what the one before it started.
+    pub credential: u64,
     pub by: account_authority::By,
     pub groups: Option<std::collections::BTreeSet<String>>,
     pub write_ms: u64,
+}
+impl Admission {
+    pub(crate) fn accepts(&self, pinned: u64) -> bool {
+        (self.login..=self.credential).contains(&pinned)
+    }
 }
 
 /// Private transcript input. Only the transcript assigns session numbers to
@@ -100,6 +109,10 @@ pub trait Ledger: Send {
         false
     }
     fn windows(&self, _binding: &Session, _id: &str, _report: &str) {}
+    /// The vault of the service holds the credential of this account.
+    fn one_sign_in(&self, _account: &machine_wire::ProviderAccountId) -> bool {
+        false
+    }
     fn side_result(
         &self,
         _session: &str,
