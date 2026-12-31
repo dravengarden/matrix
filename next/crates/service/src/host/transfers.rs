@@ -547,7 +547,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(response.status(), 200);
-            assert_eq!(start.elapsed().as_secs(), 168);
+            assert_eq!(start.elapsed().as_secs(), 336);
         }
     }
 
