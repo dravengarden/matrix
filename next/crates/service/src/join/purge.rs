@@ -74,6 +74,8 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ),
     ("agent_call_wait", Where(BY_ATTEMPT, "SELECT destination FROM attempts WHERE attempt_id=row.attempt")),
     ("agent_calls", Own(&["caller", "child"])),
+    ("agent_operations", Own(&["caller"])),
+    ("agent_watches", Own(&["caller", "child"])),
     // The source of a deleted continuation can then be continued again.
     (
         "service_handoffs",
@@ -872,12 +874,13 @@ impl Joined {
         }
         // A result that the caller has not read would be lost for it.
         let callers = tx
-            .prepare(
-                "SELECT DISTINCT c.caller FROM agent_calls c WHERE c.child=? AND (c.notice='owed'
+            .prepare(&format!(
+                "SELECT DISTINCT c.caller FROM {} c WHERE c.child=? AND (c.notice='owed'
                  OR (c.notice='queued' AND NOT EXISTS(SELECT 1 FROM service_ops o LEFT JOIN attempts a ON a.attempt_id=o.attempt
                  LEFT JOIN service_dropped d ON d.session=o.session AND d.id=o.id
                  WHERE o.session=c.caller AND o.id='command:notice:'||c.call AND (a.outcome IS NOT NULL OR d.id IS NOT NULL))))",
-            )?
+                calls_notice::OWING
+            ))?
             .query_map([s], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?;
         if callers.iter().any(|caller| !with.contains(caller)) {

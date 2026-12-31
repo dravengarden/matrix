@@ -145,7 +145,11 @@ impl Joined {
         ensure!(
             source["by"] == sender.sender()
                 && (sender == reg.owner
-                    || (sender.signed_in() && matches!(reg.owner, Principal::Agent(_)))),
+                    || (sender.signed_in() && matches!(reg.owner, Principal::Agent(_)))
+                    // Its owner was checked when the message was stored.
+                    || (control::is_message(id)
+                        && matches!(sender, Principal::Agent(_))
+                        && reg.owner.signed_in())),
             "unbound prompt"
         );
         Ok(sender.by())
@@ -276,7 +280,11 @@ impl Joined {
                             },
                             "unbound start"
                         );
-                        sender.by()
+                        if control::by_session(&turn.input_id) {
+                            account_authority::By::Program
+                        } else {
+                            sender.by()
+                        }
                     };
                     // Never upgrade an unasked start because someone joined
                     // the queue. A repeat of a refused person wake is also
@@ -611,9 +619,9 @@ impl Joined {
                 return Ok(None);
             }
             Checked {
+                by: self.steer_by(&effect.effect_id)?,
                 reference,
                 action,
-                by: account_authority::By::Person,
                 item: None,
             }
         } else if let Some((epoch, id, _)) = &ending {

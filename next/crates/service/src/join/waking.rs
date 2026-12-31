@@ -208,6 +208,7 @@ impl Joined {
             call: None,
             widget: None,
             notice: None,
+            control: None,
             initial: Default::default(),
             limited: false,
             edit: None,

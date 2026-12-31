@@ -93,7 +93,10 @@ fn patience(action: &Value) -> Duration {
             let time = action["timeout_ms"].as_u64().unwrap_or(20_000).min(60_000);
             Duration::from_millis(time + 10_000)
         }
-        _ => Duration::from_secs(8),
+        _ => {
+            let extra = action["peer_wait_ms"].as_u64().unwrap_or(0).min(60_000);
+            Duration::from_millis(8000 + extra)
+        }
     }
 }
 

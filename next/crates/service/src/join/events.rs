@@ -22,6 +22,7 @@ impl Joined {
             machine::install(tx)?;
             project::install(tx)?;
             calls::install(tx)?;
+            control::install(tx)?;
             agent_defaults::install(tx)?;
             delivery_policy::install(tx)?;
             profiles::install(tx)?;

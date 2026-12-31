@@ -112,6 +112,10 @@ pub struct Config {
     /// Machines whose package has the sandbox for the read programs of agents.
     #[serde(default)]
     pub(super) agent_programs: BTreeSet<String>,
+    /// Machines whose sessions may write to sessions on every Machine, as
+    /// those on the host of the old Controller. Others stay on their own.
+    #[serde(default)]
+    pub(super) agent_reach: BTreeSet<String>,
     /// Each device can choose which notifications it gets.
     #[serde(default)]
     pub(super) notification_choices: bool,
@@ -415,6 +419,7 @@ impl Config {
             tree: self.file_view.clone(),
             changes: self.change_view.clone(),
             selection: self.selection_review.clone(),
+            reach: self.agent_reach.clone(),
             pulls: self.pull_view.clone(),
             extensions: self.extension_view.clone(),
             project_checks: self.project_checks.clone(),
@@ -543,6 +548,12 @@ impl Config {
                 .chain(&cfg.agent_programs)
                 .all(|id| cfg.machines.contains_key(id)),
             "unknown Machine for file search"
+        );
+        ensure!(
+            cfg.agent_reach
+                .iter()
+                .all(|id| cfg.machines.contains_key(id)),
+            "unknown Machine in agent_reach"
         );
         ensure!(
             cfg.worktree_view.is_subset(&cfg.repository_view),
