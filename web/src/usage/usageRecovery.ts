@@ -74,11 +74,20 @@ export function usageScheduleStatus(
   refreshing: boolean,
   issues: readonly (ClientFailure | undefined)[],
   now: number,
+  accounts: readonly {next_refresh_at_ms?: number}[] = [],
 ): string | undefined {
   if (issues.some(isTransientFailure)) return "Waiting for connection";
   if (issues.some(Boolean)) return "Could not read current usage";
   if (refreshing) return "Refreshing…";
-  const next = snapshot?.next_refresh_at_ms;
+  // Named accounts have independent schedules. A legacy aggregate still
+  // takes precedence when present. Never extrapolate from the last reading.
+  let next = snapshot?.next_refresh_at_ms;
+  if (!next) {
+    for (const account of accounts) {
+      const at = account.next_refresh_at_ms;
+      if (at && Number.isSafeInteger(at) && at > 0 && (!next || at < next)) next = at;
+    }
+  }
   if (next === undefined || !Number.isSafeInteger(next) || next <= 0) return undefined;
   if (next <= now) return "Refresh delayed";
   return `Next refresh in ${Math.ceil((next - now) / 60_000)}m`;
