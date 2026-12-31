@@ -7,10 +7,11 @@ use transcript::Stream;
 
 /// The exit at `position` is planned, unless somebody ends the session.
 pub(super) fn planned(tx: &Transaction<'_>, v: &View, position: u64) -> Result<()> {
+    // One that ended before Ready has no worker in its row yet.
     let marked = tx.execute(
-        "UPDATE service_runs SET idle_position=?1 WHERE session=?2 AND worker=?3 AND epoch=?4
-         AND exited=0 AND NOT EXISTS(SELECT 1 FROM service_ends e
-         WHERE e.session=?2 AND e.epoch=?4)",
+        "UPDATE service_runs SET idle_position=?1,worker=?3
+         WHERE session=?2 AND (worker IS NULL OR worker=?3) AND epoch=?4 AND exited=0
+         AND NOT EXISTS(SELECT 1 FROM service_ends e WHERE e.session=?2 AND e.epoch=?4)",
         (
             position,
             &v.binding.launch.session_id,

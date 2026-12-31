@@ -453,6 +453,7 @@ impl Login {
                 .is_some_and(|(id, ..)| id == request_id) =>
             {
                 if let Some((_, generation, _)) = live.delivering.apply.take() {
+                    self.taking.store(0, Ordering::Release);
                     shared.failed(&self.binding.machine, generation);
                 }
                 return Ok(());
@@ -711,11 +712,15 @@ impl Login {
         let envelope = vault.seal(provider, recipient, true, &shared.signer)?;
         let (request_id, generation) = (nonce()?, envelope.auth_generation);
         // A line that is just busy is asked again with the next look.
+        let until = now() + TICK.as_millis() as u64;
+        self.taking.store(until, Ordering::Release);
         if send(Out::ApplyProviderAuth {
             request_id: request_id.clone(),
             envelope: Box::new(envelope),
         }) {
             live.delivering.apply = Some((request_id, generation, Instant::now()));
+        } else {
+            self.taking.store(0, Ordering::Release);
         }
         Ok(())
     }
@@ -750,6 +755,8 @@ impl Login {
         }) else {
             return Ok(());
         };
+        self.taking.store(0, Ordering::Release);
+        route.wake();
         let wiped = vault
             .status(provider)
             .is_some_and(|s| s.state == State::SignedOut && s.generation == generation);

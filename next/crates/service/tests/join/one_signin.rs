@@ -532,3 +532,83 @@ async fn a_worker_its_machine_replaced_sleeps_and_the_session_goes_on() -> Resul
     assert!(page["summary"]["issue"].is_null(), "{page}");
     host.stop().await
 }
+
+/// Its Machine ends the workers of an account while it takes a credential. A
+/// prompt sent into that moment would come back unsent, for a person to decide.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_prompt_waits_while_its_machine_takes_a_credential() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    installed(&mut near).await?;
+    sign_in(&host, &mut near, "all", "one").await?;
+    applied(&mut near).await?;
+    let start = create(&host, &mut near, "fixture", "n-new").await?;
+    let snap = snapshot(&start);
+    send(&mut near, json!({"type":"snapshot","worker":snap})).await?;
+    turn(&mut near, "n-new", 1, json!({"event":"ready"})).await?;
+
+    sign_in(&host, &mut near, "more", "two").await?;
+    let frame = asked(&mut near, "apply_provider_auth").await?;
+    api(
+        &host,
+        &json!({"tag":"prompt","session":"n-new","operation":"text","text":"text"}),
+    )
+    .await?;
+    let early = timeout(
+        Duration::from_millis(1500),
+        workers::next(&mut near, "prompt"),
+    );
+    assert!(early.await.is_err(), "sent while the Machine takes it");
+    say(&mut near, json!({"event":"provider_auth_receipt","request_id":frame["request_id"],"provider_id":"codex",
+        "account_id":UUID,"auth_generation":frame["envelope"]["auth_generation"],"replica_state":"current",
+        "materialization_state":"current"})).await?;
+    let sent = workers::next(&mut near, "prompt").await?;
+    assert_eq!(sent["content"][0]["text"], "text");
+    host.stop().await
+}
+
+/// The first worker of a session can meet that moment too. It ends before it
+/// said that it is ready, and the message goes on with the next one.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_start_its_machine_replaced_at_once_goes_on_with_its_message() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    installed(&mut near).await?;
+    sign_in(&host, &mut near, "all", "one").await?;
+    applied(&mut near).await?;
+    let start = create(&host, &mut near, "fixture", "n-a").await?;
+    api(
+        &host,
+        &json!({"tag":"prompt","session":"n-a","operation":"text","text":"text"}),
+    )
+    .await?;
+    let mut born = snapshot(&start);
+    born["state"] = json!("starting");
+    born["drain_requested"] = json!(true);
+    send(&mut near, json!({"type":"snapshot","worker":born})).await?;
+    event(
+        &mut near,
+        1,
+        json!({"event":"agent_session_id","agent_session_id":"thread","materialized":false}),
+    )
+    .await?;
+    event(&mut near, 2, json!({"event":"status","state":"draining"})).await?;
+    event(&mut near, 3, json!({"event":"status","state":"exited"})).await?;
+    let next = replaced(&start, "x");
+    send(&mut near, json!({"type":"snapshot","worker":next})).await?;
+    asleep(&mut near, &next).await?;
+    let again = workers::next(&mut near, "ensure_session")
+        .await
+        .context("start after the replacement")?;
+    let prompt = workers::ready(&mut near, &again, "y").await?;
+    assert_eq!(prompt["content"][0]["text"], "text");
+    host.stop().await
+}

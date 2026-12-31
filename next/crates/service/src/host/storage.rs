@@ -311,6 +311,7 @@ impl MachineRoute for Route {
         if matches!(r.action, Action::StopSession)
             || !self.guard.valid()
             || self.service.provider_id(&r.attempt.session).as_ref().ok() != Some(&a.provider)
+            || matches!(r.action, Action::Prompt(_)) && self.login().is_some_and(|l| l.taking())
         {
             return Err(Error::Busy);
         }
