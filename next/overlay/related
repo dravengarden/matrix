@@ -57,6 +57,9 @@ if touched '^next/.*\.(ts|js|json|tsp)$'; then lane typescript typescript; lane 
 if touched '^next/(contract|crates)/|^next/Cargo\.'; then lane rust rust; fi
 if touched "$page_inputs|$adapter_inputs"; then lane page page; fi
 if touched '^next/install/'; then lane install bash -c 'cd next && python3 -B install/test_upload.py'; fi
+if touched '^next/install/(test_)?(machine_switch|worker_pair)\.py$'; then
+  lane handover bash -ec 'cd next/install && python3 -B -m unittest test_machine_switch test_worker_pair'
+fi
 if touched '\.nix$|^flake\.lock$|(^|/)Cargo\.(toml|lock)$|^(src|plugins)/'; then lane products products; fi
 known+='|^next/(contract|crates|packs|gui|web|install)/|^next/Cargo\.|^next/tools/check-|^(web|components|contracts)/|^tools/provider-marks|^next/.*\.(ts|js|json|tsp)$'
 
