@@ -65,3 +65,33 @@ test("a saved session needs both authorized reads even before the list arrives",
     }
   }
 });
+
+test("a restored selection gets the line before the list and its guessed pages", async () => {
+  const priority = new OpenFirst();
+  const seen: string[] = [];
+  const service = new Service(async (path, init) => {
+    seen.push(path);
+    if (path === "/v1/folders") return Response.json({});
+    if (String(init.body).includes('"stop"'))
+      return Response.json({tag:"accepted",session:"n-a",operation:"stop-a"});
+    return Response.json({tag:"listing", sessions:[]});
+  }, undefined, undefined, new Map(), "n-a", priority);
+  service.earlyFolders();
+  const pages = [service.command({tag:"list"}), service.command({tag:"list", after:{position:12}})];
+  await Bun.sleep(0);
+  expect(seen).toEqual([]);
+  await priority.open("n-a", async () => {
+    const stop = await service.command({tag:"stop",session:"n-a",operation:"stop-a",prompt:"p"});
+    expect(stop.tag).toBe("ok");
+    await Bun.sleep(0);
+    expect(seen).toEqual(["/v1/commands"]);
+  });
+  expect((await Promise.all(pages)).map(answer => answer.tag)).toEqual(["ok","ok"]);
+  expect(seen.filter(path=>path==="/v1/folders")).toHaveLength(1);
+});
+
+test("a forgotten selection does not hold the list indefinitely", async () => {
+  const service = new Service(async () => Response.json({tag:"listing",sessions:[]}),
+    undefined, undefined, new Map(), "n-gone", new OpenFirst());
+  expect((await service.command({tag:"list"})).tag).toBe("ok");
+}, 1500);
