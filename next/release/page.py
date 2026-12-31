@@ -115,7 +115,7 @@ def local(page):
 def build(rev, base):
     rev = run("git", "rev-parse", rev + "^{commit}")
     was = live_page()
-    base = released()["commit"] or base or no("the live page comes from a full release, name its commit with --base")
+    base = base or released()["commit"] or no("the live page comes from a full release, name its commit with --base")
     run("git", "merge-base", "--is-ancestor", base, rev)
     changed = run("git", "diff", "--name-only", "--no-renames", base, rev).splitlines()
     if bad := outside(changed):
@@ -143,6 +143,7 @@ def build(rev, base):
         no(f"{len(lost)} files of open tabs are missing")
     (out / "commit").write_text(rev + "\n")
     (out / "was").write_text(was + "\n")
+    (out / "base").write_text(base + "\n")
     step(f"assembled, {len(kept)} earlier generations kept")
     tests = HERE.parents[1] / "tests/session-choice"
     (tests / "node_modules").mkdir(exist_ok=True)
@@ -228,6 +229,8 @@ def live(name, minutes):
     if live_page() != was:
         no("another page is live than the one this was built on")
     base = released()["commit"]
+    if base and (out / "base").exists() and base != run("git", "rev-parse", (out / "base").read_text().strip()):
+        no("this was built on another release than the one that is live")
     publish(out, local(was))
     there = f"{PAGES}/{name}"
     asked(f"sudo mkdir -p {there}")
