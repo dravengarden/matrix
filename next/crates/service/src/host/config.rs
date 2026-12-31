@@ -27,6 +27,8 @@ pub struct Config {
     pub(super) pi_anthropic: bool,
     pub(super) push: Option<session_push::Config>,
     pub(super) agent_calls: Option<super::calls::Policy>,
+    #[serde(skip)]
+    pub(super) everyday: super::everyday::Everyday,
     #[serde(default)]
     pub(super) reviews: bool,
     #[serde(default)]
@@ -109,6 +111,9 @@ pub struct Config {
     pub(super) review_explain: bool,
     #[serde(default)]
     pub(super) selection_review: BTreeSet<String>,
+    /// Machines whose package has the sandbox for the read programs of agents.
+    #[serde(default)]
+    pub(super) agent_programs: BTreeSet<String>,
     /// Each device can choose which notifications it gets.
     #[serde(default)]
     pub(super) notification_choices: bool,
@@ -423,7 +428,9 @@ impl Config {
     /// For the operator, before an installation: names also what a start would
     /// only report and go on without.
     pub fn check(path: &Path) -> Result<()> {
-        if let Some(raw) = &Self::read(path)?.settings_translation {
+        let cfg = Self::read(path)?;
+        super::everyday::Everyday::read(&cfg.ledger)?;
+        if let Some(raw) = &cfg.settings_translation {
             super::translation::Settings::read(raw)?;
         }
         Ok(())
@@ -537,6 +544,7 @@ impl Config {
                 .chain(&cfg.project_checks)
                 .chain(&cfg.repository_view)
                 .chain(&cfg.extension_view)
+                .chain(&cfg.agent_programs)
                 .all(|id| cfg.machines.contains_key(id)),
             "unknown Machine for file search"
         );

@@ -442,9 +442,9 @@ impl Joined {
         replies: &mut reply::Replies,
     ) -> Result<RecordPage> {
         let mut operations=self.db.read_with(|tx|{
-            let mut stmt=tx.prepare("SELECT o.rowid,o.id,d.id IS NOT NULL FROM service_ops o LEFT JOIN service_dropped d USING(session,id) WHERE o.session=? AND o.rowid>? AND o.id NOT GLOB 'command:notice-retry/*'
-             AND NOT EXISTS(SELECT 1 FROM agent_calls c WHERE c.caller=o.session AND c.call=substr(o.id,16) AND o.id GLOB 'command:notice:*' AND c.notice IN ('owed','dropped') AND EXISTS(SELECT 1 FROM service_retired WHERE session=o.session AND item=o.id AND reason='notice-deferred'))
-             ORDER BY o.rowid LIMIT 33")?;
+            let mut stmt=tx.prepare(&format!("SELECT o.rowid,o.id,d.id IS NOT NULL FROM service_ops o LEFT JOIN service_dropped d USING(session,id) WHERE o.session=? AND o.rowid>? AND o.id NOT GLOB 'command:notice-retry/*'
+             AND NOT EXISTS(SELECT 1 FROM {} c WHERE c.caller=o.session AND c.call=substr(o.id,16) AND o.id GLOB 'command:notice:*' AND c.notice IN ('owed','dropped') AND EXISTS(SELECT 1 FROM service_retired WHERE session=o.session AND item=o.id AND reason='notice-deferred'))
+             ORDER BY o.rowid LIMIT 33",calls_notice::OWING))?;
             Ok(stmt.query_map((session,after),|row|Ok((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,row.get::<_,bool>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         let mut next = (operations.len() > 32).then(|| PageCursor {

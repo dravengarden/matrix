@@ -102,7 +102,7 @@ pub(crate) fn change(
         targets: offered.iter().map(|s| (*s).to_owned()).collect(),
         preferred: "auto".into(),
         concurrent: open.into(),
-        per_turn: 8,
+        per_turn: 32,
     };
     let prior = before.settings.as_ref().unwrap_or(&default);
     let next = row.settings.as_ref().unwrap_or(&default);
@@ -138,13 +138,13 @@ pub(crate) fn effective(
             targets: vec!["codex".into(), "antigravity".into()],
             preferred: "auto".into(),
             concurrent: open.into(),
-            per_turn: 8,
+            per_turn: 32,
         });
     Ok(
         json!({"schema":1,"memory":{"tools":false,"recall":false},"calls":{
             "enabled":s.enabled && open>0,"default":s.preferred,"max_concurrent":s.concurrent.min(open.into()),
             "targets":s.targets.iter().map(|agent|json!({"agent":agent})).collect::<Vec<_>>(),
-            "self_calls":s.targets.iter().any(|p|p==provider),"max_per_turn":s.per_turn
+            "self_calls":s.targets.iter().any(|p|p==provider),"max_per_turn":s.per_turn.min(32)
         }}),
     )
 }
@@ -183,15 +183,22 @@ pub(super) fn admit(
     let attempt:String=tx.query_row("SELECT b.attempt FROM service_begin b JOIN service_ops o USING(session,attempt)
       WHERE b.session=? AND o.principal=? AND o.id NOT GLOB 'command:notice:*' ORDER BY b.rowid DESC LIMIT 1",
       (caller,serde_json::to_vec(&super::Principal::Person(owner.into()))?),|r|r.get(0)).optional()?.unwrap_or_default();
-    ensure!(
-        tx.execute(
-            "INSERT INTO service_agent_budget VALUES(?,?,1) ON CONFLICT(session) DO UPDATE SET
+    let limit = calls["max_per_turn"].as_u64().unwrap_or(0);
+    if tx.execute(
+        "INSERT INTO service_agent_budget VALUES(?,?,1) ON CONFLICT(session) DO UPDATE SET
       attempt=excluded.attempt,used=CASE WHEN attempt=excluded.attempt THEN used+1 ELSE 1 END
       WHERE attempt<>excluded.attempt OR used<?",
-            (caller, attempt, calls["max_per_turn"].as_u64().unwrap_or(0))
-        )? == 1,
-        ToolLimit("turn limit")
-    );
+        (caller, attempt, limit),
+    )? != 1
+    {
+        let used = tx.query_row(
+            "SELECT used FROM service_agent_budget WHERE session=?",
+            [caller],
+            |r| r.get(0),
+        )?;
+        return Err(anyhow::Error::new(ToolLimit("turn limit"))
+            .context(super::calls::managed::TurnLimit { limit, used }));
+    }
     Ok(())
 }
 

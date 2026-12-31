@@ -31,7 +31,7 @@ pub(super) fn relax(p: &mut account_authority::Policy) {
     p.alone.unasked_in_row = 1000;
 }
 fn sign_in(root: &Path) -> Result<()> {
-    let cfg: Value = serde_json::from_slice(&fs::read(root.join("config"))?)?;
+    let cfg: Value = serde_json::from_slice(&fs::read(root.join("settings.json"))?)?;
     fs::write(root.join("auth/persons").join(format!("{:x}", Sha256::digest(b"synthetic"))),
         json!({"issuer":cfg["signin"]["issuer"],"subject":"person","expires":Time.now().day_ms/1000+43_000}).to_string())?;
     Ok(())
@@ -455,7 +455,7 @@ async fn seed() -> Result<()> {
 #[ignore = "slow line stand"]
 async fn serve() -> Result<()> {
     let Ok(root) = root() else { return Ok(()) };
-    let cfg = root.join("config");
+    let cfg = root.join("settings.json");
     let mut config: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     config["page"] = json!(std::env::var("SLOW_PAGE")?);
     config["listen"] = json!("127.0.0.1:8081");

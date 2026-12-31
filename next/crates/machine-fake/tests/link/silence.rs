@@ -121,11 +121,7 @@ fn outage_mid_prompt_never_finishes_on_another_socket() {
         peer.stall_after(1);
         run(async {
             let mut send = std::pin::pin!(line.link.write(&a, "hello"));
-            std::future::poll_fn(|cx| {
-                assert!(send.as_mut().poll(cx).is_pending());
-                std::task::Poll::Ready(())
-            })
-            .await;
+            stalled(send.as_mut(), &peer, 1).await;
             line.advance(gap);
             assert_eq!(peer.attached(), gap < 30_000);
             let (new, conn) = line.open("resume", 0);
