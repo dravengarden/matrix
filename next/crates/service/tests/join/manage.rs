@@ -151,3 +151,39 @@ async fn create_keeps_the_title_without_a_second_request() -> Result<()> {
     assert_eq!(history(&host).await?["summary"]["title"], "Edited");
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn timings_are_taken_from_a_person_and_only_with_a_collector() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = prepare(root.path())?;
+    let mut host = Process::start(&cfg).await?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (_, body) = host.request("/v1/projects", None, &headers).await?;
+    assert!(!body.contains("timings"), "{body}");
+    let report = json!({"page":"0123456789abcdef","sent":1,"build":"b","engine":"blink",
+        "platform":"ios","dropped":0,"events":[]})
+    .to_string();
+    let (status, _) = host.request("/v1/timings", Some(&report), &headers).await?;
+    assert_eq!(status, 404);
+    let create = json!({"tag":"create","session":"n-a","provider":"codex","operation":"one"});
+    api(&host, &create).await?;
+    host.child.kill().await?;
+
+    // Nobody listens on this socket, and nobody notices.
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["timings"] = json!(root.path().join("nobody.sock"));
+    fs::write(&cfg, data.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let (_, body) = host.request("/v1/projects", None, &headers).await?;
+    assert_eq!(serde_json::from_str::<Value>(&body)?["timings"], true);
+    let (status, body) = host.request("/v1/timings", Some(&report), &headers).await?;
+    assert_eq!(status, 204, "{body}");
+    let (status, _) = host.request("/v1/timings", Some("{}"), &headers).await?;
+    assert_eq!(status, 422);
+    let token = admin(&cfg, "issue", "session", "n-a").await?;
+    let bearer = format!("Authorization: Bearer {token}\r\n");
+    let (status, _) = host.request("/v1/timings", Some(&report), &bearer).await?;
+    assert_eq!(status, 403);
+    host.stop().await
+}

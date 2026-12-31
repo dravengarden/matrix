@@ -87,7 +87,11 @@ export type PerformanceHandle = object;
 
 export interface PerformanceMonitor {
   readonly enabled: boolean;
-  begin(operation: PerformanceOperation, surface: PerformanceSurface): PerformanceHandle | null;
+  /** `target` names a session for a monitor that the page of the new service
+   * installs. No sample of this module contains it. */
+  begin(operation: PerformanceOperation, surface: PerformanceSurface, target?: string): PerformanceHandle | null;
+  /** A conversation stands on the screen, with or without a switch before it. */
+  presented?(target: string, source?: "replica" | "live"): void;
   mark(handle: PerformanceHandle, milestone: PerformanceMilestone, measuredMs?: number): void;
   attributeSource(handle: PerformanceHandle, source: PerformanceSource): void;
   end(handle: PerformanceHandle, outcome: PerformanceOutcome, measuredMs?: number): void;

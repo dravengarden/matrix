@@ -1,3 +1,4 @@
+import { bodies } from "./timings.ts";
 import {
   decodeLinkTable, record, Refusal, type T_LinkTable, type T_LinkStep,
 } from "../crates/service/contract.generated.ts";
@@ -60,16 +61,20 @@ export async function download(
 ): Promise<{ reply: Response; data: ArrayBuffer }> {
   const start = performance.now();
   const controller = new AbortController();
-  let timer = setTimeout(() => controller.abort(), headerMs);
+  // Still an AbortError, as without a reason. Its text is for the timings.
+  const abort = (reason: string) => controller.abort(new DOMException(reason, "AbortError"));
+  let timer = setTimeout(() => abort("no_answer"), headerMs);
+  let ended: ReturnType<typeof bodies.get>;
+  let received = 0;
   try {
     const reply = await fetchReply(controller.signal);
+    ended = bodies.get(reply);
     if (reply.status === 304 || reply.body === null) return { reply, data: new ArrayBuffer(0) };
-    let received = 0;
     const arm = () => {
       clearTimeout(timer);
       const left = silenceOnly ? 15_000 : transferMs(received) - (performance.now() - start);
       if (left <= 0) throw new Error("Transfer timed out");
-      timer = setTimeout(() => controller.abort(), Math.min(15_000, left));
+      timer = setTimeout(() => abort(left < 15_000 ? "too_slow" : "silent"), Math.min(15_000, left));
     };
     arm();
     const stream = reply.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
@@ -84,7 +89,12 @@ export async function download(
     }), { signal: controller.signal });
     const data = await new Response(stream).arrayBuffer();
     controller.signal.throwIfAborted();
+    ended?.(received);
     return { reply, data };
+  } catch (error) {
+    const { reason } = controller.signal;
+    ended?.(received, reason instanceof Error ? reason.message : "cut");
+    throw error;
   } finally {
     clearTimeout(timer);
   }

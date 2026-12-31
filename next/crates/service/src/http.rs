@@ -253,8 +253,9 @@ async fn command<B: Backend>(
         _ if request.key().is_some() => "write",
         _ => "read",
     };
-    let task = tokio::spawn(
-        REASON.scope(std::cell::Cell::new("backend_error"), async move {
+    let task = tokio::spawn(timings::carry(REASON.scope(
+        std::cell::Cell::new("backend_error"),
+        async move {
             let _slot = slot;
             let fence = if matches!(caller, Caller::Person { .. })
                 && (matches!(input, Request::History(_) | Request::Lookup(_)) || retry.is_some())
@@ -341,8 +342,8 @@ async fn command<B: Backend>(
                 response.headers_mut().insert("matrix-order", order.into());
             }
             (response, reason)
-        }),
-    );
+        },
+    )));
     let (response, reason) = match task.await {
         Ok(pair) => pair,
         Err(e) => (

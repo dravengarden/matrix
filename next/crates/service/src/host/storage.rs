@@ -551,6 +551,9 @@ fn choices(
         list["settings_observability"] = json!(true);
         list["ui_history"] = json!(true);
     }
+    if cfg.timings.is_some() {
+        list["timings"] = json!(true);
+    }
     if cfg.settings_evals {
         list["settings_evals"] = json!(true);
     }
