@@ -160,7 +160,8 @@ impl Joined {
     // Provider updates can replace the executable, but a login change
     // selects a different home. Never look for this thread in that home.
     pub(super) fn pins_login(&self, reg: &Registration) -> bool {
-        self.provider_kinds.get(&reg.digest) != Some(&ProviderKind::Antigravity)
+        self.one_sign_in()
+            || self.provider_kinds.get(&reg.digest) != Some(&ProviderKind::Antigravity)
     }
 
     pub(super) fn plugin_vendor(&self, reg: &Registration) -> Option<machine_link::Vendor> {

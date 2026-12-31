@@ -76,6 +76,10 @@ impl Drop for Busy {
     }
 }
 
+fn generation(route: &Route) -> Option<u64> {
+    route.login()?.usage_login()
+}
+
 fn readable(route: &Route) -> Option<&str> {
     let provider = route.account.as_ref()?.provider.as_str();
     matches!(provider, "codex" | "antigravity").then_some(provider)
@@ -140,11 +144,7 @@ impl Quotas {
 
     /// A later sign-in than the refused one is asked after the interval.
     fn renewed(&self, label: &str) -> bool {
-        let generation = self
-            .routes
-            .get(label)
-            .and_then(|r| r.account.as_ref())
-            .and_then(|a| a.generation());
+        let generation = self.routes.get(label).and_then(generation);
         let refused = self.state.lock().unwrap().refused.get(label).copied();
         refused.is_some() && refused != generation
     }
@@ -197,7 +197,15 @@ impl Quotas {
     /// One question. It goes on when the person who asked has left.
     pub(in crate::host) async fn refresh(self: &Arc<Self>, label: &str) -> Answer {
         let this = self.clone();
-        let label = label.to_owned();
+        // An alias on a second Machine must not get its own interval or busy bit.
+        let label = self
+            .routes
+            .get(label)
+            .and_then(|r| r.login())
+            .filter(|l| l.google())
+            .and_then(|l| l.stands_for())
+            .unwrap_or(label)
+            .to_owned();
         tokio::spawn(async move { this.ask(label).await })
             .await
             .unwrap_or(Answer::Unavailable)
@@ -234,7 +242,14 @@ impl Quotas {
             }
             answer
         } else {
-            self.limits(route.clone()).await
+            let mut answer = Answer::Unavailable;
+            for (_, place) in places(&self.routes, &label) {
+                answer = self.limits(place.clone(), label.clone()).await;
+                if answer != Answer::Unavailable {
+                    break;
+                }
+            }
+            answer
         };
         let Some(outcome) = answer.outcome() else {
             return answer;
@@ -250,7 +265,7 @@ impl Quotas {
             _ => state.failed.remove(&label),
         };
         if outcome == Outcome::SignIn {
-            let generation = route.account.as_ref().and_then(|a| a.generation());
+            let generation = generation(&route);
             state.refused.insert(label, generation.unwrap_or_default());
         } else if failures > 2 {
             let pause = (WINDOW << (failures - 2).min(10)).min(3_600_000);
@@ -259,8 +274,8 @@ impl Quotas {
         answer
     }
 
-    async fn limits(self: &Arc<Self>, route: Route) -> Answer {
-        let (this, scope) = (self.clone(), route.scope.clone());
+    async fn limits(self: &Arc<Self>, route: Route, scope: String) -> Answer {
+        let (this, label) = (self.clone(), scope.clone());
         let asked = tokio::task::spawn_blocking(move || {
             let row = provider(&route, "", false)?;
             anyhow::ensure!(
@@ -271,11 +286,12 @@ impl Quotas {
                     && route.guard.valid(),
                 "account unavailable"
             );
-            let renewed = this.renewed(&route.scope);
+            let generation = generation(&route).context("no current login")?;
+            let renewed = this.renewed(&label);
             (this.google)(&route, now(), &|at| {
-                quota::reserve_limits(&this.db, &route.scope, at, renewed)
+                quota::reserve_limits(&this.db, &label, at, renewed)
             })
-            .map(|r| r.map(|r| (r, row.generation)))
+            .map(|r| r.map(|r| (r, generation)))
         })
         .await;
         let (answer, generation) = match asked {
