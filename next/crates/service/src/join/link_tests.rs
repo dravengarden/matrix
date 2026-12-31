@@ -283,3 +283,60 @@ async fn partial_put_never_creates_a_binding_even_if_the_bytes_match() -> Result
     assert_eq!(ask(&s, "reader", "n-0", None, PLAIN).await?.status(), 404);
     Ok(())
 }
+
+#[tokio::test]
+async fn larger_picture_is_readable_after_storage_and_checked_as_encoded_blocks() -> Result<()> {
+    let (_root, s) = fixture(2)?;
+    let s = s.with_uploads().with_link("reader")?;
+    let who = Caller::Person {
+        subject: "reader".into(),
+    };
+    for (size, accepted) in [(9 * 1024 * 1024 + 1, true), (12 * 1024 * 1024, false)] {
+        let data = vec![42u8; size];
+        let digest = format!("{:x}", Sha256::digest(&data));
+        let path = format!("/v1/uploads/{digest}");
+        let request = HttpRequest::put(&path)
+            .header("content-type", "image/png")
+            .header("matrix-session", "n-0")
+            .extension(who.clone())
+            .body(Body::from(data.clone()))?;
+        assert_eq!(s.upload_routes().oneshot(request).await?.status(), 200);
+        let req = serde_json::from_value(
+            json!({"tag":"prompt","operation":"one","session":"n-0","text":"x",
+            "content":[{"type":"image","name":"image","digest":digest}]}),
+        )?;
+        let more = s.prepare_more(&Principal::Person("reader".into()), &req);
+        if !accepted {
+            assert!(more.is_err());
+            continue;
+        }
+        let more = more?.context("missing attachment")?;
+        s.db.write_with(|tx| more.save(tx, "n-0", "id"))?;
+        let restored = s
+            .more("n-0", "id", &more.reference()?)?
+            .context("missing body")?;
+        s.db.read_with(|tx| {
+            assert_eq!(uploads::read(tx, &digest)?.1, data);
+            assert_eq!(
+                restored.preview_blocks(tx)?[0]["data"]
+                    .as_str()
+                    .unwrap()
+                    .len(),
+                size.div_ceil(3) * 4
+            );
+            Ok(())
+        })?;
+        let other = HttpRequest::get(path)
+            .header("matrix-session", "n-1")
+            .extension(who.clone())
+            .body(Body::empty())?;
+        assert!(
+            !s.upload_routes()
+                .oneshot(other)
+                .await?
+                .status()
+                .is_success()
+        );
+    }
+    Ok(())
+}

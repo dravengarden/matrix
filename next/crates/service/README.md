@@ -167,7 +167,10 @@ the first prompt. For attachments use a prompt command after creation.
    address conflicts.
 3. Include every verified part in the prompt's `content` array. Each has
    `type` (`image` or `file`), `digest` and `name`. The limit is eight
-   parts and 8 MiB total. Image types are PNG, JPEG, WebP and GIF.
+   parts. New larger prompts must fit 16 MiB in encoded attachment blocks
+   (including base64 and JSON escaping). Existing messages of up to 8 MiB
+   raw retain the earlier 24 MiB encoded bound. Deploy the compatible
+   reader before enabling large writes. Image types are PNG, JPEG, WebP and GIF.
 4. After an uncertain prompt write, look up the same session and operation.
    Never resubmit without the attachments.
 
