@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from threading import Event
+import time
 from unittest.mock import patch
 
 import build_log
@@ -60,6 +62,35 @@ class Native(unittest.TestCase):
                     self.assertNotIn("--lib", run.call_args.args)
                 for name in native.SOURCE:
                     self.assertIn(name, run.call_args.args)
+
+    def test_feedback_before_lint_and_both_failures_propagate(self):
+        for failure in ["clippy", "nextest", "fmt", None]:
+            started, reported = Event(), Event()
+
+            def fake(lines, cargo, command, *args, on_start=None):
+                if command == "nextest":
+                    on_start()
+                    self.assertTrue(started.wait(3))
+                if command == "clippy":
+                    started.set()
+                    self.assertTrue(reported.wait(3))
+                if command == failure:
+                    raise SystemExit(7)
+
+            def report(line, flush):
+                reported.set()
+                self.assertTrue(flush)
+                self.assertIn("FAILED" if failure == "nextest" else "passed", line)
+
+            with patch.object(native, "run", fake), patch("builtins.print", report):
+                args = ([], dict(start=time.monotonic()), ["cargo", "nextest"], [])
+                if failure:
+                    with self.assertRaises(SystemExit) as error:
+                        native.test_and_lint(*args)
+                    self.assertEqual(error.exception.code, 7)
+                else:
+                    native.test_and_lint(*args)
+                self.assertTrue(reported.is_set())
 
     def test_only_numbers_and_names(self):
         values = build_log.totals([

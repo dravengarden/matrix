@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Native lane of related, also usable from next/ at the desk."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -81,17 +82,45 @@ def green(token, save=False):
         return False
 
 
-def run(lines, *args):
+def run(lines, *args, on_start=None):
     if args[0] == "cargo" and args[1] != "fmt":
         args = ("bash", "tools/with-c-cache", *args)
     with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, errors="replace") as proc:
         for line in proc.stdout:
             lines.append(line)
+            if on_start and line.lstrip().startswith("Starting "):
+                on_start()
+                on_start = None
             if not line.lstrip().startswith("PASS "):
                 print(line, end="", flush=True)
         if code := proc.wait():
             raise SystemExit(code)
+
+
+def test_and_lint(lines, record, test, flags):
+    # Let nextest take Cargo's build lock first. Start Clippy when binaries
+    # are running, or after nextest exits if it printed no start marker.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fmt = pool.submit(run, lines, "cargo", "fmt", "--check", *flags)
+        lint = None
+
+        def start_lint():
+            nonlocal lint
+            lint = pool.submit(run, lines, "cargo", "clippy", "--locked", "--timings",
+                               *flags, "--all-targets", "--", "-D", "warnings")
+
+        result = "FAILED"
+        try:
+            run(lines, *test, on_start=start_lint)
+            result = "passed"
+        finally:
+            record["feedback_s"] = round(time.monotonic() - record["start"], 3)
+            print(f"Tests {result} in {record['feedback_s']:.2f}s", flush=True)
+        if lint is None:
+            start_lint()
+        fmt.result()
+        lint.result()
 
 
 def check(mode, base, record, lines):
@@ -133,13 +162,10 @@ def check(mode, base, record, lines):
     if mode == "desk" and picked == {"service"} and all(
             f.startswith("next/crates/service/src/") and not f.endswith("/main.rs") and "/bin/" not in f
             for f in files if f.startswith("next/crates/")):
-        run(lines, *test, *flags, "--lib")
+        test += [*flags, "--lib"]
     else:
-        run(lines, *test, *flags, "--no-tests", "pass")
-    record["feedback_s"] = round(time.monotonic() - record["start"], 3)
-    print(f"Tests complete in {record['feedback_s']:.2f}s", flush=True)
-    run(lines, "cargo", "fmt", "--check", *flags)
-    run(lines, "cargo", "clippy", "--locked", "--timings", *flags, "--all-targets", "--", "-D", "warnings")
+        test += [*flags, "--no-tests", "pass"]
+    test_and_lint(lines, record, test, flags)
     if token and tree == clean_tree():
         green(token, save=True)
 
