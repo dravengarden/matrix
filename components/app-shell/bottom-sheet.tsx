@@ -301,6 +301,8 @@ export interface MobileSheetAction {
   readonly onPress: () => void;
   readonly visible?: boolean;
   readonly disabled?: boolean;
+  /** Why the action is held in its place: shown and reachable, never run. */
+  readonly held?: string | undefined;
 }
 
 /**
@@ -377,6 +379,9 @@ export function MobileSheetActionGroup(
                   <ButtonBase
                     aria-label={action.label}
                     disabled={action.disabled}
+                    data-service-later={action.held}
+                    aria-disabled={action.held ? true : undefined}
+                    aria-description={action.held}
                     tabIndex={visible ? 0 : -1}
                     onClick={(event) => {
                       // MobileSheetActionGroup is used as an inline overlay

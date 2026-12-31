@@ -1,0 +1,80 @@
+{
+  "limits": {
+    "sessions_at_once": 1,
+    "turns_at_once": 1,
+    "starts_per_hour": 6,
+    "sessions_kept": 200
+  },
+  "alone": {
+    "session": {
+      "full": 0,
+      "back_ms": 300000
+    },
+    "account": {
+      "full": 0,
+      "back_ms": 80000
+    },
+    "recovery_gap_ms": 30000,
+    "unasked_gap_ms": 30000,
+    "unasked_in_row": 0,
+    "restarts": 0
+  },
+  "aside": {
+    "gap_ms": 30000,
+    "after_failure_ms": 300000,
+    "per_hour": 0
+  },
+  "admission_needed": true,
+  "unlisted_signal_holds": true,
+  "signals": {
+    "account_on_hold": {
+      "reason": "account_on_hold",
+      "lift": "person",
+      "least_ms": 0,
+      "untold_ms": 0,
+      "by_group": false
+    },
+    "authentication_failed": {
+      "reason": "authentication_failed",
+      "lift": "person",
+      "least_ms": 0,
+      "untold_ms": 0,
+      "by_group": false
+    },
+    "invalid_request": {
+      "reason": "invalid_request",
+      "lift": "person",
+      "least_ms": 0,
+      "untold_ms": 0,
+      "by_group": false
+    },
+    "login_rejected": {
+      "reason": "login_rejected",
+      "lift": "login",
+      "least_ms": 0,
+      "untold_ms": 0,
+      "by_group": false
+    },
+    "rate_limit": {
+      "reason": "rate_limit",
+      "lift": "person",
+      "least_ms": 0,
+      "untold_ms": 0,
+      "by_group": false
+    },
+    "unknown_refusal": {
+      "reason": "unknown_refusal",
+      "lift": "person",
+      "least_ms": 0,
+      "untold_ms": 0,
+      "by_group": false
+    },
+    "verification_required": {
+      "reason": "verification_required",
+      "lift": "person",
+      "least_ms": 0,
+      "untold_ms": 0,
+      "by_group": false
+    }
+  }
+}

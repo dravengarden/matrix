@@ -1,0 +1,76 @@
+# Assemble an already checked program, page and staged session Pack.
+# No registration export or operator configuration enters the store.
+# A package with the opened gate is refused unless `claudeOpen` names it.
+{ claudeOpen ? false, callPackage, runCommand, python3, writeShellScript, systemd, package, page, session }:
+let
+  uploadUnits = callPackage ./upload.nix { inherit package; };
+  machineUnits = callPackage ./machine.nix { inherit package; };
+  rollback = writeShellScript "matrix-next-rollback" ''
+    set -eu
+    state=$(${systemd}/bin/systemctl show -p ActiveState --value matrix-next.service)
+    if [[ "$state" != inactive ]]; then
+      echo "Rollback refused. Stop matrix-next.service first." >&2
+      exit 1
+    fi
+    exec ${python3}/bin/python3 -I ${./rollback.py} ${package}/bin/service "$@"
+  '';
+  request = writeShellScript "matrix-next-backup-request" ''
+    exec ${python3}/bin/python3 -I ${./backup-request.py} ${systemd}/bin/systemctl
+  '';
+in runCommand "matrix-next-install" {
+  inherit package systemd request;
+  claudeOpen = if claudeOpen then "yes" else "no";
+} ''
+  opened=no
+  if grep -rqF matrix-provider-gate-opened "$package/bin/"; then opened=yes; fi
+  if [ "$opened" != "$claudeOpen" ]; then
+    echo "Provider gate of the package: $opened, asked for: $claudeOpen" >&2
+    exit 1
+  fi
+  units=$out/lib/systemd/system
+  share=$out/share/matrix-next
+  mkdir -p "$units" "$share"/{page,provider,provider-antigravity,session} "$out/lib/sysusers.d"
+  ln -s ${rollback} "$share/rollback"
+  ln -s "$package/bin" "$out/bin"
+  ln -s ${machineUnits}/lib/systemd/user "$out/lib/systemd/user"
+  ln -s ${machineUnits} "$share/machine"
+  echo 'u matrix-next - "Matrix session service" /var/lib/matrix-next' > "$out/lib/sysusers.d/matrix-next.conf"
+  substituteAll ${./matrix-next.service} "$units/matrix-next.service"
+  substituteAll ${./matrix-next-backup.service} "$units/matrix-next-backup.service"
+  cp ${./matrixnext.slice} "$units/matrixnext.slice"
+  cp ${./matrix-next-backup.timer} "$units/matrix-next-backup.timer"
+  cp ${uploadUnits}/lib/systemd/system/matrix-next-upload.{service,timer} "$units/"
+  ln -s ${uploadUnits}/upload "$share/upload"
+  substituteAll ${./init.conf} "$share/init.conf"
+  echo project-ledger-v2 > "$share/project-reader"
+  substitute ${./service.example.json} "$share/service.example.json" --replace-fail '@out@' "$out"
+  cp ${./Caddyfile} "$share/Caddyfile"
+  cp ${./README.md} "$share/README.md"
+  test -s "${page}/index.html"
+  ${python3}/bin/python3 ${./check-pages.py} "${page}"
+  cp -R "${page}/." "$share/page/"
+  cp ${session}/{index.js,manifest.json,*.wasm} "$share/session/"
+  mkdir -p "$share/provider-matrix-pi-openai"
+  cp ${../plugins/matrix-pi-openai/manifest.json} "$share/provider-matrix-pi-openai/manifest.json"
+  mkdir -p "$share/provider-matrix-pi-anthropic"
+  cp ${../plugins/matrix-pi-anthropic/manifest.json} "$share/provider-matrix-pi-anthropic/manifest.json"
+  cp ${../plugins/codex/manifest.json} "$share/provider/manifest.json"
+  mkdir "$share/provider-codex-deepseek"
+  cp ${../plugins/codex-deepseek/manifest.json} "$share/provider-codex-deepseek/manifest.json"
+  mkdir "$share/provider-deepseek-harness"
+  cp ${../plugins/deepseek-harness/manifest.json} "$share/provider-deepseek-harness/manifest.json"
+  mkdir "$share/provider-grok"
+  cp ${../plugins/grok/manifest.json} "$share/provider-grok/manifest.json"
+  if [ "$claudeOpen" = yes ]; then
+    mkdir "$share/provider-claude"
+    cp ${../plugins/claude-code/manifest.json} "$share/provider-claude/manifest.json"
+    # Inputs of the private configuration, no plugin of their own.
+    mkdir "$share/claude"
+    cp ${../plugins/claude-code/program.json} "$share/claude/program.json"
+    cp ${../plugins/claude-code/account.json} "$share/claude/account.json"
+    cp ${../host/accounts/claude-code.json} "$share/claude/policy.json"
+  fi
+  cp ${../plugins/antigravity/manifest.json} "$share/provider-antigravity/manifest.json"
+  cp ${../crates/service/tests/join/replay.jsonl} "$share/replay.jsonl"
+  ${python3}/bin/python3 ${./digests.py} "$share" > "$share/digests"
+''

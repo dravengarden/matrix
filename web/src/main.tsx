@@ -24,6 +24,7 @@ import {
 } from "./observability";
 import { createServiceWorkerUpdateCheck } from "./serviceWorkerUpdates";
 import { conn } from "./clientConnection";
+import { loadSurface } from "./surfaceLoad";
 import { CrashRecoverySettled } from "./CrashRecoverySettled";
 import { isBundleRecoveryUrl, settledBundleRecoveryUrl } from "./moduleRecovery";
 import {
@@ -59,18 +60,18 @@ import.meta.hot?.dispose(releasePluginHostScope);
 
 initializeAppIcons();
 
-const DesktopApp = lazy(async () => {
+const DesktopApp = lazy(() => loadSurface(async () => {
   const module: typeof import("./desktop/DesktopApp") = isBundleRecoveryUrl(globalThis.location.href)
     // @ts-expect-error Vite owns query-qualified module identities at build time.
     ? await import("./desktop/DesktopApp?bundle-recovery")
     : await import("./desktop/DesktopApp");
   return { default: module.DesktopApp };
-});
+}));
 const SubscriptionSignInHandoff = lazy(async () => {
   const module = await import("./SubscriptionSignInHandoff");
   return { default: module.SubscriptionSignInHandoff };
 });
-const MobileApp = lazy(async () => {
+const MobileApp = lazy(() => loadSurface(async () => {
   // WebKit can retain a failed module record across same-window navigations.
   // The recovery URL must therefore select a distinct Vite chunk, not merely
   // cache-bust index.html; closing the installed PWA used to be the only way to
@@ -83,7 +84,7 @@ const MobileApp = lazy(async () => {
   const settled = settledBundleRecoveryUrl(globalThis.location.href);
   if (settled) globalThis.history.replaceState(globalThis.history.state, "", settled);
   return { default: module.MobileApp };
-});
+}));
 
 
 function Root(): React.JSX.Element {
@@ -247,7 +248,7 @@ if (import.meta.env.PROD) {
     checkForUpdate();
   };
 
-  window.addEventListener("load", () => {
+  const start = (): void => {
     if (!("serviceWorker" in navigator)) {
       installChecks(() => Promise.resolve());
       return;
@@ -258,6 +259,11 @@ if (import.meta.env.PROD) {
       if (["QuotaExceededError", "SecurityError", "InvalidStateError", "TypeError", "Error", "unknown_error"].includes(data.cause))
         recordActionFailure("service_worker", "cache", data.cause);
     });
+    // The worker did not see the first load of a new install, so it holds no
+    // shell yet. Without one, the next start needs the network.
+    void navigator.serviceWorker.ready.then(async (reg) => {
+      if (!(await caches.match("/"))) reg.active?.postMessage({ type: "matrix.refresh-shell" });
+    }).catch(() => undefined);
     void navigator.serviceWorker.register("/sw.js")
       .then((reg) => { recordActionCompleted("service_worker", "register"); installChecks(() => reg.update()); })
       .catch((error) => {
@@ -265,5 +271,15 @@ if (import.meta.env.PROD) {
         // Registration failure must not disable the universal bundle probe.
         installChecks(() => Promise.resolve());
       });
-  });
+  };
+  // The new service's page asks for the sign-in first, so this module can
+  // start after the load event.
+  const loaded = (): void => {
+    // A new installation shows its first screen before it stores the app.
+    // Otherwise the same large files come twice at the same time.
+    if (navigator.serviceWorker?.controller || !globalThis.document.getElementById("app-splash")) return start();
+    setTimeout(loaded, 250);
+  };
+  if (globalThis.document.readyState === "complete") loaded();
+  else window.addEventListener("load", loaded, { once: true });
 }

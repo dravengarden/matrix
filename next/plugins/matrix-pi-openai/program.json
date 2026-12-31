@@ -1,0 +1,7 @@
+{
+  "publisher": "cowboy-first-party",
+  "release": "release.json",
+  "method": "api-key",
+  "portable_schema": "openai-api-key-v1",
+  "projection_schema": "matrix-pi-openai-env-v1"
+}

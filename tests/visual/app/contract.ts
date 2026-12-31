@@ -54,3 +54,32 @@ export interface Boot {
   /** Open a sleeping session nobody has written to yet. */
   readonly unstarted?: boolean;
 }
+
+/** The page of the new service: the same bundle behind the client adapter. */
+export interface NewServiceBoot {
+  /** The service offers model and effort, uploads and Steer. */
+  readonly offers?: boolean;
+  /** Nobody is signed in. */
+  readonly signedOut?: boolean;
+  /** The list of sessions never comes. */
+  readonly silent?: boolean;
+  /** A turn runs in the open session. */
+  readonly running?: boolean;
+  /** Prompts that wait in the open session. */
+  readonly queued?: number;
+  /** No answer comes back when the page asks for push. */
+  readonly pushLost?: boolean;
+}
+
+export interface NewServiceControls {
+  /** The sign-in ends on the service, and the live line with it. */
+  signOut(): void;
+  /** Everything that left the page, as `<method> <path> <command>`. */
+  requests(): readonly string[];
+  /** The bodies of the commands that change something. */
+  commands(): readonly Record<string, unknown>[];
+  /** Take the next command of this kind, but lose its answer. */
+  loseNext(tag: string): void;
+  /** The worker takes this prompt out of the queue, unannounced. */
+  dispatch(prompt: string): void;
+}

@@ -64,6 +64,7 @@ import { clearBootSnapshot } from "../bootSnapshot";
 import { rememberLiveFrontendPerformancePolicy } from "../frontendPerformancePolicy";
 import { useBootReady } from "../useBootReady";
 import { ProductActiveCapacityGuard } from "../capacity/ProductActiveCapacityGuard";
+import { newServiceOnly, probeLater } from "./probeLater";
 import { ProductLoginPage } from "./ProductLoginPage";
 import {
   type RecentProductAuthOptions,
@@ -109,7 +110,8 @@ export async function signOutProductSession(options: {
     );
     providerLogoutUrl = result.provider_logout_url;
   } catch (reason) {
-    if (isRecentProductAuthRequired(reason)) throw reason;
+    // The new Matrix keeps the sign-in it could not end, so the page says so.
+    if (isRecentProductAuthRequired(reason) || newServiceOnly()) throw reason;
     // Logout is best-effort: still drop the socket graph and local history.
   }
   forgetAuthStatus();
@@ -506,10 +508,7 @@ export function ProductAuthGate({
   useEffect(() => {
     if (view !== "activating" && view !== "retry" && !cachedIdentity) return;
     if (probing) return;
-    const timer = globalThis.setTimeout(() => {
-      void loadStatus();
-    }, nextAuthStatusBackoffMs(attemptsRef.current));
-    return () => globalThis.clearTimeout(timer);
+    return probeLater(() => void loadStatus(), nextAuthStatusBackoffMs(attemptsRef.current));
   }, [view, cachedIdentity, probing, probeSeq, loadStatus]);
 
   // A manual retry restarts the backoff so the next attempt is immediate

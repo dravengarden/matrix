@@ -4,6 +4,7 @@ import {
   isPluginIdentifier,
   type HostSlotId,
 } from "../pluginHost/identity";
+import { newServiceOnly } from "./probeLater";
 import { PASSWORD_LOGIN_METHOD } from "./coreSecurity";
 export { PASSWORD_LOGIN_METHOD } from "./coreSecurity";
 
@@ -173,6 +174,12 @@ export interface AuthStatus {
   me?: ProductMe;
 }
 
+/** The name to show for the signed-in person. The new Matrix tells its page
+ * only an account ID, which is not a name, so nothing is shown there. */
+export function personName(me: ProductMe): string | undefined {
+  return newServiceOnly() ? undefined : me.account;
+}
+
 export function productMeFromJson(value: unknown): ProductMe | undefined {
   if (value == null || typeof value !== "object") return undefined;
   const me = value as Partial<ProductMe>;
@@ -293,7 +300,8 @@ function parseAuthOidcProviders(rawProviders: unknown): ProductOidcProvider[] {
       typeof c.button_label !== "string" ||
       c.button_label.length === 0 ||
       (c.start_url !== `/api/auth/providers/${c.id}/start` &&
-        !(c.id === "cardea" && c.start_url === "/api/auth/oidc/start"))
+        !(c.id === "cardea" && c.start_url === "/api/auth/oidc/start") &&
+        !(newServiceOnly() && c.start_url === "/auth/sign-in"))
     )
       return [];
     return [

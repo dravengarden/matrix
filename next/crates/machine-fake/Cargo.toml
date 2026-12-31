@@ -1,0 +1,23 @@
+[package]
+name = "machine-fake"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Matches the opened link in the tests of that build. Never a default.
+claude-open = ["machine-link/claude-open"]
+
+[dependencies]
+actor-contract.workspace = true
+serde_json.workspace = true
+machine-link = { path = "../machine-link" }
+machine-wire = { path = "../machine-wire" }
+account-authority = { path = "../account-authority" }
+tokio = { version = "1", features = ["rt", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

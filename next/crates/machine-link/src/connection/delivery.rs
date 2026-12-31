@@ -1,0 +1,976 @@
+//! A pending send owns the right to the stream, not the connection lock.
+//! A disconnect can therefore revoke it even when no byte is moving.
+use super::{Connection, Inner, Link, Phase};
+use crate::{Action, Error, Gate, Ledger, Request, unknown, valid, wire};
+use account_authority::{Authority, Kind, Reason, Sent, Stream};
+use actor_contract::{Attempt, Outcome};
+use std::{
+    io,
+    task::{Context, Poll},
+    time::Duration,
+};
+
+const RETRY: Duration = Duration::from_millis(1);
+
+struct Write<L: Ledger> {
+    execution: Option<std::sync::Arc<dyn crate::Execution>>,
+    floor: Option<crate::Vendor>,
+    guard: L::Guard,
+    authority: std::sync::Arc<Authority<L::Accounts, L::Time>>,
+    account: String,
+    admission: account_authority::Attempt,
+    timeout: Duration,
+    frame: String,
+    conn: Connection,
+}
+
+struct Writer<'a, L: Ledger> {
+    link: &'a Link<L>,
+    conn: Connection,
+    finished: bool,
+    execution: Option<std::sync::Arc<dyn crate::Execution>>,
+    floor: Option<crate::Vendor>,
+    started: bool,
+    request: &'a Request,
+}
+
+impl<L: Ledger> Stream for Writer<'_, L> {
+    fn poll_write(&mut self, cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        // The authority has just taken its last look. Never wait for a lock
+        // here, particularly if a refusal is being recorded on another task.
+        // Register under a separate lock before the holder can miss our wake.
+        let Ok(mut waiter) = self.link.0.waiter.lock() else {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        };
+        let mut i = match self.link.0.inner.try_lock() {
+            Ok(i) => i,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                *waiter = Some(cx.waker().clone());
+                return Poll::Pending;
+            }
+            Err(_) => return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into())),
+        };
+        let disconnected = self.conn != i.connection
+            || i.pending.is_none()
+            || i.phase != Phase::Online
+            || i.silent((i.clock)());
+        // A frame may arrive between the last look and this poll. Yield
+        // without writing so the lease can refuse at the next last look.
+        if !self.started && !disconnected && i.floor(self.floor).is_err() {
+            i.changed = true;
+        }
+        if !self.started && (disconnected || i.changed) {
+            drop(waiter);
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        if disconnected {
+            return Poll::Ready(Err(io::ErrorKind::NotConnected.into()));
+        }
+        let result = if !self.started
+            && let Some(router) = &self.execution
+        {
+            let session = i
+                .pending
+                .as_ref()
+                .ok_or(io::ErrorKind::NotConnected)?
+                .clone();
+            let socket = i.socket.as_mut().ok_or(io::ErrorKind::NotConnected)?;
+            let mut poll = Poll::Pending;
+            if let Err(error) =
+                router.first_byte(&session, self.request.action == Action::Start, &mut || {
+                    poll = socket.poll_write(cx, bytes)
+                })
+            {
+                if error != Error::Busy {
+                    i.changed = true;
+                }
+                drop(waiter);
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            poll
+        } else {
+            i.socket
+                .as_mut()
+                .ok_or(io::ErrorKind::NotConnected)?
+                .poll_write(cx, bytes)
+        };
+        if result.is_pending() {
+            // A disconnect must wake us even if the socket never wakes again.
+            *waiter = Some(cx.waker().clone());
+        }
+        if let Poll::Ready(Ok(n)) = result
+            && n > 0
+        {
+            self.started = true;
+            if n == bytes.len() {
+                let inner = &mut *i;
+                inner.writes.sent(self.request, &inner.workers);
+            }
+            if n == bytes.len() && self.request.action == Action::Start {
+                let a = &self.request.attempt;
+                i.starting.insert(a.session.clone());
+                i.starts.insert(
+                    a.session.clone(),
+                    super::SentStart {
+                        attempt: a.attempt_id.clone(),
+                        saw_worker: false,
+                    },
+                );
+            }
+        }
+        result
+    }
+}
+
+impl<L: Ledger> Drop for Writer<'_, L> {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = self.link.with(|i| {
+                if i.connection != self.conn {
+                    return Ok(());
+                }
+                let reported = i.retry_reports();
+                i.close().and(reported)
+            });
+        }
+    }
+}
+
+impl<L: Ledger> Link<L> {
+    pub(crate) async fn deliver(&self, attempt: &Attempt, action: Action) -> Outcome {
+        if !valid(attempt) {
+            return unknown();
+        }
+        let req = Request {
+            attempt: attempt.clone(),
+            action,
+        };
+        let pending = self.with(|i| i.prepare(&req));
+        let Write {
+            execution,
+            floor,
+            guard,
+            authority,
+            account,
+            admission,
+            timeout,
+            frame,
+            conn,
+        } = match pending {
+            Ok(Ok(write)) => *write,
+            Ok(Err(done)) => return done,
+            Err(_) => return unknown(),
+        };
+        let mut writer = Writer {
+            execution,
+            link: self,
+            conn,
+            finished: false,
+            floor,
+            started: false,
+            request: &req,
+        };
+        // A busy account keeps this one claim. Sleep outside the link
+        // lock. Only admission is retried, never the send.
+        let deadline = tokio::time::Instant::now() + timeout;
+        let sent = loop {
+            match authority.admit(&account, &admission) {
+                Err(why)
+                    if why.why == Reason::Leaving && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(RETRY).await;
+                }
+                Err(why) => break Sent::NotWritten(why),
+                Ok(lease) => {
+                    // Timeout drops the send even when the stream never wakes.
+                    break tokio::time::timeout(
+                        timeout,
+                        lease.send(&mut writer, frame.as_bytes(), || {
+                            if self.0.inner.try_lock().is_ok_and(|i| {
+                                i.connection != conn
+                                    || i.pending.is_none()
+                                    || i.phase != Phase::Online
+                                    || i.silent((i.clock)())
+                                    || i.changed
+                                    || i.floor(floor).is_err()
+                            }) {
+                                return None;
+                            }
+                            guard.valid().then_some(())
+                        }),
+                    )
+                    .await
+                    .unwrap_or_else(|_| Sent::Unknown("write deadline".into()));
+                }
+            }
+        };
+        drop(guard);
+        if self
+            .with(|i| Ok(i.ledger.pending_report()?.is_some()))
+            .unwrap_or(false)
+        {
+            tokio::time::sleep(RETRY).await;
+        }
+        let result = self.with(|i| {
+            if i.connection != conn || i.pending.is_none() {
+                // A revoked connection can still have a definitive refusal
+                // from the lease gate. Never flush its controls on a new line.
+                if let Sent::NotWritten(why) = &sent {
+                    return i.refused(attempt, why);
+                }
+                return Err(Error::Closed);
+            }
+            i.pending = None;
+            i.retry_reports()?;
+            let outcome = match sent {
+                Sent::Written => Ok(unknown()),
+                Sent::NotWritten(why) => i.refused(attempt, &why),
+                Sent::Unknown(_) => {
+                    i.close()?;
+                    Ok(unknown())
+                }
+            }?;
+            i.flush()?;
+            i.flush_execution()?;
+            Ok(outcome)
+        });
+        writer.finished = result.is_ok();
+        result.unwrap_or_else(|_| unknown())
+    }
+}
+
+type MemoryAnswer = Box<dyn FnOnce() -> machine_wire::MemoryResponse + Send>;
+
+pub(super) enum Control {
+    Memory(String, MemoryAnswer),
+    Protocol(String),
+    Request(Request, String),
+}
+
+/// While one frame is being written. The write limit ends the wait, this
+/// number bounds what a very busy Machine can add in that time.
+const MAX_WAITING: usize = 65_536;
+
+pub(super) fn not_written(proof: &str) -> Outcome {
+    Outcome::NotWritten(actor_contract::NotWritten {
+        tag: actor_contract::NotWrittenTag::NotWritten,
+        proof: proof.into(),
+    })
+}
+
+impl<L: Ledger> Inner<L> {
+    pub(super) fn wait(&mut self, control: Control) -> Result<(), Error> {
+        if self.controls.len() >= MAX_WAITING {
+            self.close()?;
+            return Err(Error::Limit);
+        }
+        self.controls.push_back(control);
+        Ok(())
+    }
+    fn refused(&mut self, a: &Attempt, why: &account_authority::Refusal) -> Result<Outcome, Error> {
+        let outcome = not_written(&a.attempt_id);
+        self.ledger.settle(
+            a,
+            &outcome,
+            &serde_json::to_string(why).map_err(|_| Error::Account)?,
+            None,
+        )?;
+        Ok(outcome)
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        while let Some(control) = self.controls.pop_front() {
+            match control {
+                Control::Memory(id, answer) => self.answer_memory(id, answer())?,
+                Control::Protocol(frame) => self.write(&frame)?,
+                Control::Request(req, expected) => {
+                    // Revalidate the exact target after waiting, including turn and epoch.
+                    if let Some(v) = self.ledger.view(&req.attempt.session)?
+                        && wire::command(
+                            &self.ledger,
+                            &req,
+                            &v,
+                            self.workers.get(&req.attempt.session),
+                        )
+                        .as_ref()
+                            == Ok(&expected)
+                    {
+                        self.control(&req)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn control(&mut self, req: &Request) -> Result<Outcome, Error> {
+        if matches!(
+            req.action,
+            Action::Prompt(_)
+                | Action::Start
+                | Action::Steer { .. }
+                | Action::Wrap { .. }
+                | Action::Aside { .. }
+        ) {
+            return Err(Error::Protocol);
+        }
+        match self.prepare(req)? {
+            Err(done) => Ok(done),
+            Ok(_) => Err(Error::Protocol),
+        }
+    }
+
+    fn prepare(&mut self, req: &Request) -> Result<Result<Box<Write<L>>, Outcome>, Error> {
+        let id = &req.attempt.attempt_id;
+        if let Some(r) = self.ledger.receipt(id)? {
+            return Ok(Err(if &r.request == req {
+                r.outcome
+            } else {
+                unknown()
+            }));
+        }
+        let session = &req.attempt.session;
+        if id.starts_with("ensure:") {
+            return Err(Error::Conflict);
+        }
+        let Some(mut stream) = self.ledger.view(session)? else {
+            return Ok(Err(not_written("waiting-binding")));
+        };
+        if stream.binding.epoch != req.attempt.epoch || stream.held || stream.worker_fault {
+            return Ok(Err(not_written("waiting-binding")));
+        }
+        if stream.unreachable && req.action != Action::Hibernate {
+            return Ok(Err(not_written("waiting-worker")));
+        }
+        let execution = if matches!(req.action, Action::Cancel | Action::Hibernate) {
+            None
+        } else {
+            let route = self.ledger.session_execution(&stream.binding)?;
+            if route.is_some() != stream.binding.launch.split_binding().is_some()
+                || route
+                    .as_ref()
+                    .is_some_and(|r| !r.allowed(session, req.action == Action::Start))
+            {
+                return Ok(Err(not_written("waiting-execution")));
+            }
+            route
+        };
+        let account = stream.binding.account.clone();
+        let kind = match req.action {
+            Action::Start => Some(Kind::Start),
+            Action::Prompt(_) => Some(Kind::Turn),
+            Action::Steer { .. } | Action::Wrap { .. } => Some(Kind::More),
+            Action::Aside { .. } => Some(Kind::Aside),
+            _ => None,
+        };
+        if self.phase != Phase::Online {
+            return Ok(Err(not_written("waiting-offline")));
+        }
+        if kind == Some(Kind::Start) {
+            // A successful Ensure write occupies a slot before its first snapshot.
+            // A snapshot and the corresponding start represent the same worker.
+            let full = self.workers.len() + self.starting.len() >= super::MAX_WORKERS;
+            if stream.worker_limit != full {
+                let mut next = stream.clone();
+                next.worker_limit = full;
+                self.ledger.bind(&next, Some(&stream), None)?;
+                stream = next;
+            }
+            if full {
+                return Ok(Err(not_written("waiting-worker-limit")));
+            }
+        }
+        if matches!(kind, Some(Kind::Turn | Kind::More | Kind::Aside)) && stream.ready.is_none() {
+            return Ok(Err(not_written("waiting-worker")));
+        }
+        // Initial preferences exist only on the outbound Ensure. The broker
+        // strips them from the retained launch used for identity checks. So
+        // does a thread to copy, until the session has a thread of its own.
+        let mut start;
+        let wire_view = if kind == Some(Kind::Start) {
+            start = stream.clone();
+            let launch = &mut start.binding.launch;
+            launch.initial_config_preferences = self.ledger.initial_options(session)?;
+            if launch.agent_session_id.is_none() {
+                launch.native_fork = self.ledger.native_fork(session)?.map(Box::new);
+            }
+            &start
+        } else {
+            &stream
+        };
+        let Ok(frame) = wire::command(&self.ledger, req, wire_view, self.workers.get(session))
+        else {
+            return Ok(Err(not_written("waiting-worker")));
+        };
+        if self.pending.is_some() {
+            if kind.is_some() {
+                return Ok(Err(not_written("waiting-write")));
+            }
+            self.wait(Control::Request(req.clone(), frame))?;
+            return Ok(Err(unknown()));
+        }
+        let mut grant = None;
+        if let Some(kind) = kind {
+            let Ok(info) = self.ledger.admission(req) else {
+                return Ok(Err(not_written("waiting-admission")));
+            };
+            if info.place.machine != self.machine
+                || info.account != account
+                || info.provider != stream.binding.launch.provider
+                || info.provider_account_id != stream.binding.launch.provider_account_id
+                || info.write_ms == 0
+                || stream
+                    .binding
+                    .launch
+                    .provider_auth_generation
+                    .is_some_and(|g| g != info.login)
+            {
+                return Ok(Err(not_written("waiting-admission")));
+            }
+            let attempt = account_authority::Attempt {
+                id: id.clone(),
+                session: session.clone(),
+                number: req.attempt.number,
+                kind,
+                worker: stream.ready,
+                by: info.by,
+                place: info.place,
+                login: info.login,
+                groups: info.groups,
+            };
+            if self.ledger.preflight(&account, &attempt).is_err() {
+                return Ok(Err(not_written("waiting-admission")));
+            }
+            grant = Some((attempt, info.write_ms));
+        }
+        let floor = if kind.is_some() {
+            self.required(&stream.binding.launch)?
+        } else {
+            None
+        };
+        if matches!(&req.action, Action::Wrap { .. }) && floor != Some(crate::Vendor::Google) {
+            return Err(Error::Untrusted);
+        }
+        if self.floor(floor).is_err() {
+            return Ok(Err(not_written("waiting-floor")));
+        }
+        if req.action == Action::Start {
+            self.install_calls(&stream)?;
+        }
+        if kind == Some(Kind::Turn) {
+            match self.ledger.before_prompt(req, &stream) {
+                Ok(None) => {}
+                Ok(Some((guard, command))) => {
+                    if matches!(&command, machine_wire::CoreCommand::SetConfigOption {session_id,..} if session_id == session)
+                        && guard.valid()
+                    {
+                        self.send(wire::runtime(machine_wire::Frame::CoreCommand { command }))?;
+                    }
+                    return Ok(Err(not_written("waiting-options")));
+                }
+                Err(_) => return Ok(Err(not_written("waiting-options"))),
+            }
+        }
+        let guard = match self.ledger.claim(req, &stream) {
+            Ok(guard) => guard,
+            Err(Error::Busy) => return Ok(Err(not_written("waiting-attempt"))),
+            Err(Error::Untrusted) => return Ok(Err(not_written("invalid-request"))),
+            Err(Error::Unclaimed) => return Ok(Err(not_written("waiting-storage"))),
+            Err(Error::ClaimedUnsent) => {
+                let outcome = not_written(id);
+                self.ledger.settle(
+                    &req.attempt,
+                    &outcome,
+                    "claim committed without a send guard",
+                    None,
+                )?;
+                return Ok(Err(outcome));
+            }
+            Err(Error::Storage) => {
+                self.close()?;
+                return Err(Error::Storage);
+            }
+            Err(e) => return Err(e),
+        };
+        let Some((attempt, write_ms)) = grant else {
+            if guard.valid() {
+                self.write(&frame)?;
+            } else {
+                let outcome = not_written(id);
+                self.ledger
+                    .settle(&req.attempt, &outcome, "control refused before write", None)?;
+                return Ok(Err(outcome));
+            }
+            return Ok(Err(unknown()));
+        };
+        self.pending = Some(session.clone());
+        self.changed = false;
+        Ok(Ok(Box::new(Write {
+            execution,
+            floor,
+            guard,
+            authority: self.ledger.authority(),
+            account,
+            admission: attempt,
+            timeout: Duration::from_millis(write_ms),
+            frame,
+            conn: self.connection,
+        })))
+    }
+}
+impl<L: Ledger> Link<L> {
+    /// Send only native login controls on the exact proven line.
+    /// Never queue a begin behind a partially written attempt.
+    pub fn login(
+        &self,
+        conn: Connection,
+        command: machine_wire::MachineCommand,
+    ) -> Result<(), Error> {
+        if matches!(
+            command,
+            machine_wire::MachineCommand::CollectNativeUsage { .. }
+        ) {
+            return Err(Error::Protocol);
+        }
+        self.login_when(conn, command, |i, command| {
+            i.send(machine_wire::MachineFrame::Command { command })
+        })
+    }
+
+    /// The question for the limits of a Google account: one attempt, never
+    /// queued. `gate` is the last look, it runs when everything else is right.
+    /// It calls `send` at most once and returns its result, or none to refuse.
+    /// A failed line is closed only after `gate` let go of whatever it held.
+    pub fn read_limits(
+        &self,
+        conn: Connection,
+        request_id: String,
+        profile: Box<machine_wire::NativeProfileReceipt>,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<bool, Error>) -> Option<Result<bool, Error>>,
+    ) -> Result<(), Error> {
+        let command = machine_wire::MachineCommand::CollectNativeUsage {
+            request_id,
+            profile,
+        };
+        self.login_when(conn, command, |i, command| {
+            let text = wire::encode(&machine_wire::MachineFrame::Command { command })?;
+            let socket = i.socket.as_mut().ok_or(Error::Closed)?;
+            match gate(&mut || socket.attempt(&text)) {
+                None => Err(Error::Conflict),
+                Some(Ok(true)) => Ok(()),
+                Some(Ok(false)) => Err(Error::Busy),
+                Some(Err(error)) => {
+                    i.close()?;
+                    Err(error)
+                }
+            }
+        })
+    }
+
+    fn login_when(
+        &self,
+        conn: Connection,
+        command: machine_wire::MachineCommand,
+        send: impl FnOnce(&mut Inner<L>, machine_wire::MachineCommand) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        use machine_wire::MachineCommand::*;
+        let allowed = match &command {
+            NativeLogout { logout, .. } => {
+                logout.provider_id == "codex"
+                    && !logout.account_id.is_default()
+                    && logout.generation > 0
+            }
+            BeginNativeLogin {
+                provider,
+                account_id,
+                spec,
+                ..
+            } => {
+                !account_id.is_default()
+                    && spec.generation > 0
+                    && matches!(
+                        (provider.as_str(), spec.method.as_str()),
+                        ("codex", "chatgpt-subscription") | ("antigravity", "google-subscription")
+                    )
+            }
+            QueryNativeProfile {
+                provider,
+                account_id,
+                generation,
+                ..
+            } => {
+                // Reading an existing profile starts no login. A begin for
+                // the protected provider stays refused in every build.
+                (matches!(provider.as_str(), "codex" | "antigravity")
+                    || cfg!(feature = "claude-open") && provider == "claude-code")
+                    && !account_id.is_default()
+                    && *generation > 0
+            }
+            CollectNativeUsage { profile, .. } => {
+                profile.provider_id == "antigravity"
+                    && profile.method == "google-subscription"
+                    && !profile.account_id.is_default()
+                    && profile.generation > 0
+            }
+            BeginLogin {
+                provider,
+                account_id,
+                auth_method,
+                ..
+            } => {
+                provider == "grok"
+                    && auth_method.as_deref() == Some("xai-subscription")
+                    && !account_id.is_default()
+            }
+            FinalizeProviderAuthCandidate {
+                provider_id,
+                account_id,
+                auth_method,
+                ..
+            } => {
+                provider_id == "grok"
+                    && auth_method == "xai-subscription"
+                    && !account_id.is_default()
+            }
+            ApplyProviderAuth { envelope, .. } => {
+                matches!(
+                    envelope.provider_id.as_str(),
+                    "codex-deepseek" | "deepseek-harness" | "grok" | "matrix-pi-openai"
+                ) && !envelope.account_id.is_default()
+                    && envelope.auth_generation > 0
+                    && envelope.action == machine_wire::ProviderAuthAction::Apply
+            }
+            SubmitLoginCode { code, .. } => {
+                code.len() <= 4096 && !code.trim().is_empty() && !code.contains(['\r', '\n', '\0'])
+            }
+            CancelLoginRequest { .. } => true,
+            _ => false,
+        };
+        self.with(|i| {
+            // The code frame carries no provider. Only the Google flow takes input.
+            let vendor = match &command {
+                NativeLogout { logout, .. } => super::vendor(&logout.provider_id),
+                BeginNativeLogin { provider, .. } | QueryNativeProfile { provider, .. } => {
+                    super::vendor(provider)
+                }
+                CollectNativeUsage { profile, .. } => super::vendor(&profile.provider_id),
+                SubmitLoginCode { .. } => Some(crate::Vendor::Google),
+                _ => None,
+            };
+            if i.floor(vendor).is_err() {
+                return Err(Error::Untrusted);
+            }
+            if !allowed {
+                return Err(Error::Protocol);
+            }
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            send(i, command)
+        })
+    }
+}
+
+impl<L: Ledger> Link<L> {
+    /// Session preparation is idempotent at the Machine for a given root
+    /// and session. Do not expose a generic adapter or interrupt a write.
+    pub fn prepare_workspace(
+        &self,
+        conn: Connection,
+        request_id: String,
+        session: &str,
+        root: &str,
+        base: Option<&str>,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            i.send(machine_wire::MachineFrame::Command {
+                command: machine_wire::MachineCommand::AdapterRequest {
+                    request_id,
+                    adapter: machine_wire::WorkspaceAdapter::Workspace,
+                    payload: machine_wire::AdapterPayload::Workspace(
+                        machine_wire::WorkspaceRequest {
+                            root: root.into(),
+                            session_id: session.into(),
+                            base_session_id: base.map(str::to_owned),
+                        },
+                    ),
+                },
+            })
+        })
+    }
+}
+
+impl<L: Ledger> Link<L> {
+    /// Only for a session that was deleted for good. The Machine keeps that
+    /// decision, so this must never name a session that still exists.
+    pub fn forget_session(
+        &self,
+        conn: Connection,
+        command_id: String,
+        session: &str,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            if i.ledger.view(session)?.is_some() {
+                return Err(Error::Conflict);
+            }
+            i.send(machine_wire::MachineFrame::Runtime {
+                frame: machine_wire::Frame::CoreCommand {
+                    command: machine_wire::CoreCommand::StopSession {
+                        session_id: session.into(),
+                        command_id,
+                    },
+                },
+            })
+        })
+    }
+
+    /// The answer comes back to the caller of `receive` as it is.
+    pub fn retire_checkout(
+        &self,
+        conn: Connection,
+        request_id: String,
+        request: machine_wire::RetireCheckout,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            if !request_id.starts_with(crate::CLEANUP_PREFIX)
+                || i.ledger.view(&request.retire)?.is_some()
+            {
+                return Err(Error::Conflict);
+            }
+            i.send(machine_wire::MachineFrame::Command {
+                command: machine_wire::MachineCommand::AdapterRequest {
+                    request_id,
+                    adapter: machine_wire::WorkspaceAdapter::Workspace,
+                    payload: machine_wire::AdapterPayload::Retire(request),
+                },
+            })
+        })
+    }
+
+    pub fn clean_checkout(
+        &self,
+        conn: Connection,
+        request_id: String,
+        service_id: String,
+        operation: machine_wire::execution::Cleanup,
+    ) -> Result<(), Error> {
+        use machine_wire::execution as ex;
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            if !request_id.starts_with(crate::CLEANUP_PREFIX) {
+                return Err(Error::Protocol);
+            }
+            let packet = ex::Frame::Command {
+                command: ex::Control::Execution {
+                    request_id,
+                    request: Box::new(ex::Request {
+                        service_id,
+                        machine_id: i.machine.clone(),
+                        action: ex::Action::WorktreeCleanup { operation },
+                    }),
+                },
+            };
+            i.write(&packet.encode().map_err(|_| Error::Protocol)?)
+        })
+    }
+}
+
+impl<L: Ledger> Link<L> {
+    /// Reads only. A write in progress goes first, the caller asks again.
+    pub fn extension_step(
+        &self,
+        conn: Connection,
+        command: machine_wire::MachineCommand,
+    ) -> Result<(), Error> {
+        use machine_wire::{MachineCommand as Cmd, PluginKind};
+        match &command {
+            Cmd::ObservePluginInstallation { .. } | Cmd::UninstallPluginStep { .. } => {}
+            Cmd::InstallPluginStep { step, plugin, .. }
+                if step.plugin_kind == PluginKind::WorkspaceExtension
+                    && plugin.release.plugin_kind == PluginKind::WorkspaceExtension => {}
+            _ => return Err(Error::Protocol),
+        }
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            i.send(machine_wire::MachineFrame::Command { command })
+        })
+    }
+
+    pub fn search_files(
+        &self,
+        conn: Connection,
+        request_id: String,
+        payload: machine_wire::AdapterPayload,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            i.send(machine_wire::MachineFrame::Command {
+                command: machine_wire::MachineCommand::AdapterRequest {
+                    request_id,
+                    adapter: if matches!(
+                        &payload,
+                        machine_wire::AdapterPayload::View(machine_wire::CheckoutView::Extension(
+                            _
+                        ))
+                    ) {
+                        machine_wire::WorkspaceAdapter::Extension
+                    } else {
+                        machine_wire::WorkspaceAdapter::Code
+                    },
+                    payload,
+                },
+            })
+        })
+    }
+
+    pub fn attest_workspace(
+        &self,
+        conn: Connection,
+        request_id: String,
+        pending: machine_wire::execution::ColocatedPendingV1,
+        expected_cwd: String,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            if pending.machine_id != i.machine || !pending.valid() {
+                return Err(Error::Untrusted);
+            }
+            i.send(machine_wire::MachineFrame::Command {
+                command: machine_wire::MachineCommand::AttestExistingColocated {
+                    request_id,
+                    pending: Box::new(pending),
+                    expected_cwd,
+                    allow_in_place: false,
+                },
+            })
+        })
+    }
+}
+
+impl<L: Ledger> Link<L> {
+    /// Resolve the answer only at the head of the queue so the service can
+    /// recheck the worker grant after a partial write. Closing drops controls.
+    /// The resolver runs under the connection lock and must not call the link.
+    pub fn memory_reply(
+        &self,
+        conn: Connection,
+        id: String,
+        answer: impl FnOnce() -> machine_wire::MemoryResponse + Send + 'static,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online {
+                return Err(Error::Closed);
+            }
+            if i.pending.is_some() {
+                // Keep space for protocol traffic. At most one relay window
+                // of full answers may wait. Overflow gets a small 503.
+                if i.controls.len() >= MAX_WAITING - 1 {
+                    return Err(Error::Limit);
+                }
+                if i.controls
+                    .iter()
+                    .filter(|c| matches!(c, Control::Memory(..)))
+                    .nth(31)
+                    .is_some()
+                {
+                    return i.answer_memory(id, machine_wire::MemoryResponse::unavailable());
+                }
+                return i.wait(Control::Memory(id, Box::new(answer)));
+            }
+            i.answer_memory(id, answer())
+        })
+    }
+
+    /// Requests start immediately or report unavailability. Use memory_reply
+    /// for answers that require a fresh authorization check at delivery.
+    pub fn memory(
+        &self,
+        conn: Connection,
+        command: machine_wire::MachineCommand,
+    ) -> Result<(), Error> {
+        use machine_wire::MachineCommand::*;
+        match command {
+            MemoryRelay { ref request, .. } if request.valid() => {}
+            MemoryRelayReply {
+                request_id,
+                response,
+            } if response.body.len() <= 1048576 => {
+                return self.memory_reply(conn, request_id, move || response);
+            }
+            _ => return Err(Error::Protocol),
+        }
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            i.send(machine_wire::MachineFrame::Command { command })
+        })
+    }
+}
+
+impl<L: Ledger> Inner<L> {
+    fn answer_memory(
+        &mut self,
+        request_id: String,
+        response: machine_wire::MemoryResponse,
+    ) -> Result<(), Error> {
+        let response = if response.body.len() <= 1048576 {
+            response
+        } else {
+            machine_wire::MemoryResponse::unavailable()
+        };
+        self.send(machine_wire::MachineFrame::Command {
+            command: machine_wire::MachineCommand::MemoryRelayReply {
+                request_id,
+                response,
+            },
+        })
+    }
+}

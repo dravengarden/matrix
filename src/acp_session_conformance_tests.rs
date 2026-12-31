@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use std::sync::atomic::AtomicUsize;
 use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 
+#[path = "acp_session_conformance_tests/claude_safety_tests.rs"]
+mod claude_safety_tests;
+
 const SESSION: &str = "reload-fixture";
 const NATIVE: &str = "retained-native-thread";
 const CWD: &str = "/fixture/workspace";

@@ -1,0 +1,27 @@
+{
+    admin off
+    auto_https off
+    log default {
+        exclude http.log.access http.log.error
+    }
+}
+
+https://service.invalid {
+    tls /run/guest.crt /run/guest.key
+
+    @next expression `{http.request.orig_uri}.matches('^/(v1/|(auth/(sign-in|callback|sign-out)|accounts/[a-zA-Z0-9_-]{1,48}/v1/(commands|account))([?]|$))')`
+    handle @next {
+        reverse_proxy 127.0.0.1:8081 {
+            # Keep each occurrence, including duplicates for the service to reject.
+            header_up Cookie `((?:^|;)[ \t]*(?:__Host-session|__Host-sign-in)=[^;]*)|(?:^|;)[^;]*` "$1"
+            header_up Cookie `^;[ \t]*` ""
+            flush_interval -1
+        }
+    }
+    handle {
+        reverse_proxy 127.0.0.1:8080 {
+            header_up Cookie `(?:^|;)[ \t]*(?:__Host-session|__Host-sign-in)[ \t]*=[^;]*` ""
+            header_up Cookie `^;[ \t]*` ""
+        }
+    }
+}

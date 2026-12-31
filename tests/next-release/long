@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Pinned offline measurement fixtures from integration round 14.
+set -euo pipefail
+mkdir "$work/measure"
+git archive "$head" next | tar -xf - -C "$work/measure"
+cd "$work/measure"
+mkdir target
+ln -s ../target next/target
+export CARGO_TARGET_DIR="$PWD/target"
+cd next
+dir=crates/service/tests/join
+cp "${MEASURE_FIXTURES:?}"/{gap,isolation}.rs "$dir/"
+(cd "$dir" && sha256sum -c - <<'HASH'
+4fa5e833f0af7de802b38ed3446ea1a346b89cb828a48d5f2162c0a87baa8767  gap.rs
+6ae24ae3a9358931cd7c346f3d001221cc0bf98880df8c5ea7dee2046abba165  isolation.rs
+HASH
+)
+printf '\nmod gap;\nmod isolation;\n' >> "$dir/websocket.rs"
+unset GAP_BIN PACED LEGACY
+measure(){
+  local module=$1
+  shift
+  env TMPDIR="${MEASURE_DATA_TMP:?}" "$@" bash tools/with-c-cache cargo test --release --locked -p service --test host -- --ignored --exact "websocket::$module::queue_gap" --nocapture 2>&1 | tee "$work/long"
+  grep -q '1 passed' "$work/long"
+}
+measure gap PREFIX=44000 PLAN=0,0,0,0,0,0,0,0,0,0,0,0,1,2 PACED=1
+awk '/^GAP / && $2>=50026 {n++;if ($4>=2000) bad=1} /^FOLLOW 51030$/{f++} END{exit bad || n!=3 || f!=2}' "$work/long"
+measure isolation PREFIX=44000 PLAN=0,0,0,0,0,0,0,0,0,0,0,0,2
+awk -F'[= ]' '/^OTHER /{other=$5<1000} /^OVERLAP /{good=$3<2000 && $7==25 && $11<1000} /^FOLLOW 50528$/{f++} END{exit !other || !good || f!=2}' "$work/long"
+measure isolation PREFIX=50000 PLAN=2
+measure gap PREFIX=50000 PLAN=0,1,2

@@ -85,7 +85,7 @@ dev-web:
     cd web && bun run dev
 
 # Build the independently deployed frontend bundle.
-build-web:
+build-web: parity-sources
     cd web && bun run build
 
 # Optional real IndexedDB gate. Build .#matrix-idb-test-browser and pass its
@@ -1286,6 +1286,9 @@ test-support: shellfmt-test
 
 test-web:
     cd web && bun run test
+    cd web && bun test ./readingParts.test.ts ./signIn.test.ts ./storybookReview.test.ts ./press.test.ts
+    cd web && bun test ./composerDraft.test.ts
+    bun test ./tests/parity/page.test.ts
 
 # The main workspace's Rust test selections, which share its build directory.
 test-rust:
@@ -1973,3 +1976,9 @@ query-benchmark-check:
 # Offline, unsigned Pack checks. Omit the directory to check every Pack.
 check-actors directory="" stored="":
     bash actors/check.sh {{quote(directory)}} {{quote(stored)}}
+
+# The migration inventory covers the complete original page, including tests.
+parity-sources:
+    python3 -B tests/parity/inventory_test.py
+    python3 -B tests/parity/inventory.py
+    bun tools/provider-marks.ts --check
