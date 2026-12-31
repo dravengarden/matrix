@@ -13,7 +13,12 @@ pub(super) fn placements(root: &Path, separate: bool, provider: &str) -> Result<
     Ok(path)
 }
 
-fn add_placement(root: &Path, cfg: &mut Value, separate: bool, provider: &str) -> Result<()> {
+pub(super) fn add_placement(
+    root: &Path,
+    cfg: &mut Value,
+    separate: bool,
+    provider: &str,
+) -> Result<()> {
     cfg["service_id"] = json!(SERVICE);
     let dir = root.join("other");
     fs::create_dir(&dir)?;
