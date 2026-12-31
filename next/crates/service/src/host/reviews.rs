@@ -24,33 +24,37 @@ pub(super) fn routes(cfg: &Config, root: Joined) -> Router {
         return Router::new();
     };
     let reader = root.clone();
+    let live = cfg.everyday.clone();
     Router::new()
         .route(
             "/v1/reviews",
             post(
-                move |Extension(who): Extension<Caller>, Json(q): Json<ReviewStart>| async move {
-                    if !root.owns_session(who, &q.session) {
-                        return Err(Code::FORBIDDEN);
+                move |Extension(who): Extension<Caller>, Json(q): Json<ReviewStart>| {
+                    let limits = live.calls(policy).limits;
+                    async move {
+                        if !root.owns_session(who, &q.session) {
+                            return Err(Code::FORBIDDEN);
+                        }
+                        if q.request.purpose != CallPurpose::Review
+                            || root.person_only_account(&q.request.provider)
+                        {
+                            return Err(Code::FORBIDDEN);
+                        }
+                        let args = json!(q.request);
+                        check(policy.mode, "calls.start", &args, Some(&q.operation))
+                            .map_err(|_| Code::UNPROCESSABLE_ENTITY)?;
+                        calls::invoke(
+                            &root,
+                            Caller::AgentSession { session: q.session },
+                            "calls.start",
+                            args,
+                            Some(q.operation),
+                            limits,
+                        )
+                        .await
+                        .map(Json)
+                        .map_err(|_| Code::CONFLICT)
                     }
-                    if q.request.purpose != CallPurpose::Review
-                        || root.person_only_account(&q.request.provider)
-                    {
-                        return Err(Code::FORBIDDEN);
-                    }
-                    let args = json!(q.request);
-                    check(policy.mode, "calls.start", &args, Some(&q.operation))
-                        .map_err(|_| Code::UNPROCESSABLE_ENTITY)?;
-                    calls::invoke(
-                        &root,
-                        Caller::AgentSession { session: q.session },
-                        "calls.start",
-                        args,
-                        Some(q.operation),
-                        policy.limits,
-                    )
-                    .await
-                    .map(Json)
-                    .map_err(|_| Code::CONFLICT)
                 },
             ),
         )

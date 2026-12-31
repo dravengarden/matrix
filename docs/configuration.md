@@ -291,6 +291,11 @@ remains available to remove an admission. See the
 | Service | `delegation.sol_max_active_per_parent` | `3` | live (deprecated) |
 | Service | `sessions.reclaim_on_capacity` | `false` | live |
 | Service | `sessions.reclaim_min_idle` | `"1h"` | live |
+| Service | `sessions.hibernate_after` | `"0s"` | live (new Service only) |
+| Service | `calls.max_active_per_parent` | `3` | live (new Service only) |
+| Service | `calls.max_children_per_parent` | `1024` | live (new Service only) |
+| Service | `calls.max_per_hour_per_parent` | `1024` | live (new Service only) |
+| Service | `calls.max_per_hour` | `1024` | live (new Service only) |
 | Service | `widgets.html_apps` | `false` | live |
 | Service | `widgets.html_bytes_total` | `"4GiB"` | live |
 | Service | `widgets.html_bytes_per_hour` | `"64MiB"` | live |

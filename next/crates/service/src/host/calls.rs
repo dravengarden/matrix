@@ -47,6 +47,7 @@ pub(super) fn install(
     );
     for id in cfg.machines.keys() {
         let root = root.clone();
+        let live = cfg.everyday.clone();
         let peers = std::sync::Arc::downgrade(machines);
         let docs = cfg.message_pins && cfg.file_view.contains(id) && policy.mode != Mode::List;
         let enabled = cfg.selection_review.contains(id);
@@ -55,6 +56,7 @@ pub(super) fn install(
             .enable_calls(cfg.service_id.clone(), move |binding, action| {
                 let root = root.clone();
                 let peers = peers.clone();
+                let policy = live.calls(policy);
                 async move {
                     if enabled
                         && policy.mode == Mode::Reviews

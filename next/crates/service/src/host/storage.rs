@@ -421,6 +421,7 @@ fn choices(
     let routing = cfg.review_routing;
     let agent_profiles = cfg.agent_profiles && !db.needs_review();
     let agent_settings = agents::settings(cfg, routes);
+    let live = cfg.everyday.clone();
     if cfg.tools_enabled() {
         list["session_tools"] = json!(true);
         if cfg.session_tiers {
@@ -734,7 +735,7 @@ fn choices(
                     }
                     list["settings_agents"] = json!(true);
                     list["agent_catalog"] = settings
-                        .catalog(&db, &subject)
+                        .catalog(&live, &db, &subject)
                         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
                 }
                 Ok(Json(list))
@@ -831,6 +832,7 @@ pub(super) fn connect(
             .with_projects(&cfg.projects, &machine)
             .with_idle_plugins(cfg.provider_kinds().map(|(digest, _)| digest))
             .with_idle_delay(cfg.idle_hibernate_ms)
+            .with_everyday(cfg.everyday.handle())
             .with_options(cfg.session_options)
             .with_modes(cfg.access_modes)
             .with_offers(cfg.offers())

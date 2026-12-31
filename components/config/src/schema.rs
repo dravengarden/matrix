@@ -102,12 +102,23 @@ pub const SESSIONS_MEMORY_RECLAIM_UNTIL: Key<u64> =
     Key::new(Scope::Service, "sessions.memory_reclaim_until");
 pub const SESSIONS_MEMORY_RECLAIM_MIN_IDLE: Key<Duration> =
     Key::new(Scope::Service, "sessions.memory_reclaim_min_idle");
+/// The new Service only, like the call limits.
+pub const SESSIONS_HIBERNATE_AFTER: Key<Duration> =
+    Key::new(Scope::Service, "sessions.hibernate_after");
 pub const SESSIONS_CACHE_PRESERVING_OPTIONS: Key<Vec<String>> =
     Key::new(Scope::Service, "sessions.cache_preserving_options");
 pub const SESSIONS_CACHE_BREAKING_OPTIONS: Key<Vec<String>> =
     Key::new(Scope::Service, "sessions.cache_breaking_options");
 pub const SESSIONS_SUPERVISOR_ENABLED: Key<bool> =
     Key::new(Scope::Service, "sessions.supervisor_enabled");
+
+pub const CALLS_MAX_ACTIVE_PER_PARENT: Key<i64> =
+    Key::new(Scope::Service, "calls.max_active_per_parent");
+pub const CALLS_MAX_CHILDREN_PER_PARENT: Key<i64> =
+    Key::new(Scope::Service, "calls.max_children_per_parent");
+pub const CALLS_MAX_PER_HOUR_PER_PARENT: Key<i64> =
+    Key::new(Scope::Service, "calls.max_per_hour_per_parent");
+pub const CALLS_MAX_PER_HOUR: Key<i64> = Key::new(Scope::Service, "calls.max_per_hour");
 
 pub const MEMORY_HOME_MACHINES: Key<Vec<String>> = Key::new(Scope::Service, "memory.home_machines");
 pub const PROJECTS_PICKER_HIDDEN: Key<Vec<String>> =
@@ -557,6 +568,16 @@ Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKi
         doc: "Memory reclaim only hibernates sessions this long without any event. Busy,\npermission-waiting, background-working, system and cache-protected sessions\nare never chosen.",
     },
     Field {
+        key: "sessions.hibernate_after",
+        kind: Kind::Duration {
+            min: Duration::ZERO,
+            max: Duration::from_hours(7 * 24),
+        },
+        default: Value::Duration(Duration::ZERO),
+        reload: Reload::Live,
+        doc: "New Service only: hibernate every session after this long without work, even\nwhile places are free. 0s hibernates only when another session needs the place.",
+    },
+    Field {
         key: "sessions.cache_preserving_options",
         kind: Kind::Patterns {
             max_items: 128,
@@ -589,6 +610,34 @@ Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKi
         default: Value::Bool(true),
         reload: Reload::Live,
         doc: "Allow best-effort wrap-up steering hints for verified Antigravity sessions.\nDisabling stops new wrap-up hints live while preserving front-of-queue\nOwner delivery.",
+    },
+    Field {
+        key: "calls.max_active_per_parent",
+        kind: Kind::Integer { min: 1, max: 3 },
+        default: Value::Integer(3),
+        reload: Reload::Live,
+        doc: "New Service only: agent calls of one session that run at the same time.\nThe reviewed limit of the release applies when it is lower.",
+    },
+    Field {
+        key: "calls.max_children_per_parent",
+        kind: Kind::Integer { min: 1, max: 1024 },
+        default: Value::Integer(1024),
+        reload: Reload::Live,
+        doc: "New Service only: different sessions that one session may call.\nThe reviewed limit of the release applies when it is lower.",
+    },
+    Field {
+        key: "calls.max_per_hour_per_parent",
+        kind: Kind::Integer { min: 1, max: 1024 },
+        default: Value::Integer(1024),
+        reload: Reload::Live,
+        doc: "New Service only: agent calls that one session may start in an hour.\nThe reviewed limit of the release applies when it is lower.",
+    },
+    Field {
+        key: "calls.max_per_hour",
+        kind: Kind::Integer { min: 1, max: 1024 },
+        default: Value::Integer(1024),
+        reload: Reload::Live,
+        doc: "New Service only: agent calls that all sessions together may start in an hour.\nThe reviewed limit of the release applies when it is lower.",
     },
     Field {
         key: "automations.enabled",

@@ -18,6 +18,12 @@ name = "matrix"
 path = "src/main.rs"
 test = false
 
+[features]
+default = ["ordered"]
+# The old programs print fields in the order of the declaration. The new
+# service turns it off: it would change the order in every map it stores.
+ordered = ["serde_json/preserve_order"]
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
@@ -25,8 +31,7 @@ fs2 = "0.4"
 libc = "0.2"
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
-# The old programs print fields in the order of the declaration.
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = "1"
 sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std"] }

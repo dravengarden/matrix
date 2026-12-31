@@ -6,6 +6,7 @@ mod calls;
 mod checkout;
 mod checks;
 mod config;
+pub(crate) mod everyday;
 pub(crate) mod extension;
 mod files;
 mod folders;
@@ -361,8 +362,11 @@ fn requests(
 const BODY: Duration = Duration::from_secs(30);
 const HEADERS: Duration = Duration::from_secs(75);
 
-pub async fn serve(cfg: Config) -> Result<()> {
+pub async fn serve(mut cfg: Config) -> Result<()> {
     ensure!(cfg.witness.is_file(), "missing witness");
+    everyday::report();
+    cfg.everyday = everyday::Everyday::read(&cfg.ledger)?;
+    cfg.everyday.watch(&cfg.ledger);
     let db = Journal::open(&cfg.ledger, &cfg.witness)?;
     let (shutdown, stop) = watch::channel(false);
     let app = application(&cfg, db.clone(), stop.clone()).await?;

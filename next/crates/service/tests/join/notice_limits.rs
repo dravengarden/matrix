@@ -412,6 +412,8 @@ async fn person_passes_consecutive_notice_limit() -> Result<()> {
 #[path = "notice_wakes.rs"]
 mod wakes;
 
+#[path = "everyday.rs"]
+mod everyday;
 #[path = "places.rs"]
 mod places;
 
