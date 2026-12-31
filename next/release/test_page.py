@@ -1,5 +1,7 @@
 """python3 next/release/test_page.py: what is refused, and that the undo changes the page alone."""
 import json
+import os
+import runpy
 import sys
 import tempfile
 import unittest
@@ -51,6 +53,25 @@ class Test(unittest.TestCase):
         self.assertEqual(state, {"commit": "a"})
         with patch.object(page, "remote", remote), self.assertRaises(SystemExit):
             page.back()
+
+    def test_copies_of_killed_checks_go_and_used_ones_stay(self):
+        names = [".rehearsal-ab12_cde", ".sixteenth-check-ab12cd_3", ".read-ab12cd_4"]
+        tool = runpy.run_path(str(Path(page.__file__).parent / "kit/leftovers.py"))
+        main, scope = tool["main"], tool["main"].__globals__
+        for used, stays in (([], []), (["service --config HOME/.rehearsal-ab12_cde/x"], names[:1]), (["HOME/.read-ab12cd_4/ledger.sqlite"], names[2:]),
+                            (["ReadWritePaths=HOME/.sixteenth-check-ab12cd_3"], names[1:2]), (["python3 -I /opt/matrix-next/kit/rehearse.py a b"], names),
+                            (["bash /var/tmp/matrix-next-sixteenth-tools/back.sh"], names),
+                            (["python3 -I reader.py a b c d"], names), (["sudo python3 -IB /opt/matrix-next/kit/leftovers.py"], [])):
+            with self.subTest(used), tempfile.TemporaryDirectory() as home:
+                for name in [*names, "pages", ".read-me", ".read-settings", "kit"]:
+                    os.mkdir(f"{home}/{name}")
+                    Path(home, name, "ledger.sqlite").touch()
+                Path(home, ".read-settings/notes").touch()
+                os.symlink(f"{home}/pages", f"{home}/.read-linkto12")
+                with patch.dict(scope, HOME=Path(home), running=lambda: [x.replace("HOME", home) for x in used]), patch("builtins.print"):
+                    main()
+                self.assertEqual({p.name for p in Path(home).iterdir()}, {*stays, "pages", ".read-me", ".read-settings", "kit", ".read-linkto12"})
+                self.assertTrue(Path(home, "pages/ledger.sqlite").exists())
 
     def test_the_service_lane(self):
         self.assertEqual(service.outside(["next/crates/service/src/host/mcp/help.rs", "next/crates/service/tests/join/gateway.rs"]), [])
