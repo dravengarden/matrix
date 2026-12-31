@@ -297,7 +297,7 @@ impl Shared {
     }
     /// The first credential whose sessions can still find what they need on
     /// `machine`: nothing was wiped there since.
-    fn begins(&self, machine: &str) -> Option<u64> {
+    pub(super) fn begins(&self, machine: &str) -> Option<u64> {
         let vault = self.vault.as_ref()?;
         let since = vault.status(&self.contract.provider)?.since;
         Some(since.max(vault.wipe_of(&self.contract.provider, machine) + 1))

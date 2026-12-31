@@ -151,10 +151,13 @@ impl Login {
         self.live.try_lock().is_ok_and(|live| live.installed)
     }
     pub fn current(&self) -> Option<u64> {
-        if self.shared().is_some_and(|s| s.signed_out() || !s.fits()) {
+        let n = self.generation.load(Ordering::Acquire);
+        // A Machine may still report the previous sign-in until it confirms the new one.
+        if self.shared().is_some_and(|s| {
+            s.signed_out() || !s.fits() || s.begins(&self.binding.machine) > Some(n)
+        }) {
             return None;
         }
-        let n = self.generation.load(Ordering::Acquire);
         // What it had is wiped, although it has a place again.
         let gone = self.wiped_up_to();
         (n > gone).then_some(n)
