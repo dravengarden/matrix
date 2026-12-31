@@ -35,6 +35,11 @@ pub(super) async fn wait(
 ) -> Option<Value> {
     let caller = &door.binding.launch.session_id;
     let offered = loop {
+        // The write already has a receipt and a durable watch. Return that
+        // receipt during drain and leave the notice owed. Never submit again.
+        if door.peers.upgrade().is_none_or(|peers| peers.stopping()) {
+            return None;
+        }
         // What cannot be read now may be read in the next round.
         if let Ok(Some(offered)) = door.root.inline_result(operation, watch) {
             break offered;

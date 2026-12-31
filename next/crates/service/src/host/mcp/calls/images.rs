@@ -159,7 +159,11 @@ fn image_call_cannot_become_a_review_or_use_another_context() {
         args.as_object_mut().unwrap().remove(k);
     }
 }
-pub(super) async fn deliver(d: &Door, mut value: Value) -> Value {
+pub(super) async fn deliver(d: &Door, mut value: Value, operation: Option<&str>) -> Value {
+    // Read programs carry no operation. A resumed read must not deliver files.
+    if operation.is_none() {
+        return ok(value);
+    }
     if !available(d) {
         return no("unsupported_capability");
     }
@@ -208,8 +212,8 @@ pub(super) async fn deliver(d: &Door, mut value: Value) -> Value {
     }
 }
 
-#[test]
-fn image_round_delivery_belongs_to_this_call_and_replay_returns_only_references()
+#[tokio::test]
+async fn image_round_delivery_belongs_to_this_call_and_replay_returns_only_references()
 -> anyhow::Result<()> {
     use crate::host::mcp::sessions::tests::{fixture_of, frame_of};
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -246,6 +250,13 @@ fn image_round_delivery_belongs_to_this_call_and_replay_returns_only_references(
         frame_of(tx,"mine",2,json!({"event":"update","update":{"sessionUpdate":"tool_call_update","status":"completed","cowboyGeneratedImage":true,"content":[{"type":"content","content":{"type":"image","mimeType":"image/png","data":data}}]}}))?;
         Ok(())
     })?;
+    let pending = calls::managed::summary(&d.root, "n-parent", "c")?;
+    let read = deliver(&d, pending.clone(), None).await;
+    assert_eq!(read["value"]["state"], "delivery_pending", "{read}");
+    assert_eq!(
+        deliver(&d, pending, Some("op")).await["error"]["code"],
+        "unsupported_capability"
+    );
     let batch = images::batch(&d.root, &d.binding, "c")?;
     assert_eq!(batch.items.len(), 1);
     let mut foreign = d.binding.clone();

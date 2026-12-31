@@ -5,8 +5,8 @@
 //! `COWBOY_CALL_CONTEXT`; the file is atomically replaced when a new grant
 //! (for example a replacement worker incarnation) supersedes the old one.
 //! Every action is forwarded to the Controller over the authenticated Machine
-//! channel, which re-derives authority before acting. A lost uplink fails the
-//! waiting action; it never queues the request for later delivery.
+//! channel, which re-derives authority before acting. Only scoped reads can cross
+//! a lost uplink. A write is never queued or repeated.
 
 use std::collections::HashMap;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
@@ -44,10 +44,12 @@ struct Installed {
     mcp: bool,
     confirmed_on: Option<u64>,
     lifetime: Arc<live_grant::Lifetime>,
-    _gateway: Gateway,
+    gateway: Gateway,
+    retired: Option<(String, Gateway)>,
 }
 
 mod live_grant;
+mod resume;
 pub use live_grant::LiveGrant;
 
 struct Connection {
@@ -184,6 +186,18 @@ impl CallHost {
         }
     }
 
+    pub fn reply_on(
+        &self,
+        events: &mpsc::UnboundedSender<MachineEvent>,
+        id: &str,
+        response: Value,
+    ) {
+        let line = self.uplink.lock();
+        if line.as_ref().is_some_and(|c| c.events.same_channel(events)) {
+            self.reply(id, response);
+        }
+    }
+
     /// Complete one forwarded action. Unknown or late replies are ignored.
     pub fn reply(&self, request_id: &str, response: Value) {
         if let Some(waiter) = self.pending.lock().remove(request_id) {
@@ -239,7 +253,19 @@ impl CallHost {
         }
         // Revoke first: a tool must never read a context that names a socket
         // whose grant the Controller has already replaced.
-        if installed.remove(&grant.parent_session_id).is_some() {
+        let mut retired = None;
+        if let Some(old) = installed.remove(&grant.parent_session_id) {
+            if confirmed_on.is_some()
+                && old.confirmed_on.is_some()
+                && confirmed_on != old.confirmed_on
+                && old.agent_api == grant.agent_api
+                && old.agent_actions == grant.agent_actions
+                && old.mcp == grant.mcp
+                && resume::same_scope(&old.grant_id, &grant.grant_id)
+            {
+                old.gateway.retire()?;
+                retired = Some((old.grant_id, old.gateway));
+            }
             let _ = std::fs::remove_file(
                 self.sessions
                     .join(format!("{}.json", grant.parent_session_id)),
@@ -287,7 +313,8 @@ impl CallHost {
                 mcp: grant.mcp,
                 confirmed_on,
                 lifetime: Arc::new(live_grant::Lifetime::default()),
-                _gateway: gateway,
+                gateway,
+                retired,
             },
         );
         Ok(())
@@ -343,6 +370,9 @@ impl CallHost {
             self.instance,
             self.next.fetch_add(1, Ordering::Relaxed)
         );
+        if resume::eligible(&grant, &action) {
+            return self.read_across_cut(grant, action, request_id, wait).await;
+        }
         let (sender, receiver) = oneshot::channel();
         {
             let installed = self.installed.lock();
@@ -414,6 +444,75 @@ mod tests {
             .create(&root)
             .unwrap();
         root
+    }
+
+    #[tokio::test]
+    async fn resumed_reads_have_one_id_and_ignore_the_old_line() {
+        let root = tempfile::tempdir().unwrap();
+        let host = CallHost::new(root.path()).unwrap();
+        let mut grant = Grant {
+            grant_id: format!("g-{:064x}-{:032x}", 1, 2),
+            parent_session_id: "n-parent".into(),
+            agent_api: true,
+            agent_actions: true,
+            mcp: false,
+        };
+        let (first, mut incoming) = mpsc::unbounded_channel();
+        let old = host.attach(first.clone());
+        host.install_on(&grant, &first).unwrap();
+        let context = host.context_path("n-parent").unwrap();
+        let ask = tokio::spawn(async move {
+            request(&context,json!({"kind":"agent_invoke","action":"calls.list","arguments":{},"operation":"original"})).await
+        });
+        let Some(MachineEvent::ManagedCall {
+            request_id, action, ..
+        }) = incoming.recv().await
+        else {
+            panic!()
+        };
+        drop(old);
+        let (second, mut next) = mpsc::unbounded_channel();
+        let _line = host.attach(second.clone());
+        assert!(next.try_recv().is_err());
+        grant.grant_id = format!("g-{:064x}-{:032x}", 1, 3);
+        host.install_on(&grant, &second).unwrap();
+        let Some(MachineEvent::ManagedCall {
+            request_id: again,
+            grant: renewed,
+            action: read,
+        }) = tokio::time::timeout(Duration::from_secs(2), next.recv())
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(request_id, again);
+        assert_eq!(action, read);
+        assert_eq!(grant, renewed);
+        host.reply_on(&first, &again, json!({"schema":1,"state":"stale"}));
+        host.reply_on(&second, &again, json!({"schema":1,"state":"ok"}));
+        assert_eq!(ask.await.unwrap()["state"], "ok");
+        assert!(!resume::same_scope(
+            &grant.grant_id,
+            &format!("g-{:064x}-{:032x}", 2, 4)
+        ));
+        for action in [
+            "calls.start",
+            "calls.result",
+            "calls.cancel",
+            "control.apply",
+            "unknown",
+        ] {
+            assert!(!resume::eligible(
+                &grant,
+                &Action::AgentInvoke {
+                    action: action.to_owned(),
+                    arguments: json!({}),
+                    operation: Some("op".into()),
+                    peer_wait_ms: None,
+                }
+            ));
+        }
     }
 
     #[tokio::test]

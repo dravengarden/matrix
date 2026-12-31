@@ -1229,3 +1229,45 @@ async fn agent_stages_over_an_approved_plan_through_the_gateway() -> Result<()> 
     assert_eq!(view["proposed_plan"]["text"], "proposal");
     r.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn shutdown_returns_the_inline_receipt_and_preserves_one_notice() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |_| {}).await?;
+    r.finish(TARGET, "EndTurn").await?;
+    let id = r.waiting("cut", 60000).await?;
+    r.until("not delivered", |r| r.texts(TARGET).last() == Some(&"cut"))
+        .await?;
+    ensure!(!r.replies.contains_key(&id), "did not wait");
+    let ws = &mut r.ws;
+    let receive = async {
+        loop {
+            let text = ws.next().await.context("closed before receipt")??;
+            let frame: Value = serde_json::from_str(text.to_text()?)?;
+            if frame["command"]["request_id"] == id {
+                return Ok::<_, anyhow::Error>(frame["command"]["response"].clone());
+            }
+        }
+    };
+    let (reply, stop) = tokio::join!(timeout(Duration::from_secs(3), receive), r.host.stop());
+    stop?;
+    let reply = reply??;
+    let receipt = &reply["value"];
+    assert_eq!(receipt["status"], "accepted", "{reply}");
+    assert_eq!(receipt["notify"], true);
+    ensure!(receipt["watch"].is_string());
+    r.host = Process::start_with(&r.cfg, Path::new(BIN)).await?;
+    r.join(&["n-a", TARGET]).await?;
+    r.granted().await?;
+    let found = r.control_receipt("cut").await?;
+    assert_eq!(found["watch"], receipt["watch"], "{found}");
+    r.finish(TARGET, "EndTurn").await?;
+    r.finish("n-a", "EndTurn").await?;
+    r.until("missing notice", |r| !r.told().is_empty()).await?;
+    r.pump(500).await?;
+    assert_eq!(r.told().len(), 1);
+    assert!(r.told()[0].starts_with("[Matrix]"));
+    assert_eq!(r.texts(TARGET).iter().filter(|s| **s == "cut").count(), 1);
+    r.host.stop().await
+}

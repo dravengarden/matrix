@@ -192,12 +192,17 @@ async fn enter(mut door: Door, raw: Value) -> Value {
     let Some(peers) = door.peers.upgrade() else {
         return no("gateway_unavailable");
     };
-    let Ok(_permit) = peers.outgoing.try_read() else {
-        return no("busy");
+    let _permit = if machine_link::gateway_read(&raw) {
+        None
+    } else {
+        let Ok(permit) = peers.outgoing.try_read() else {
+            return no("busy");
+        };
+        if peers.stopping() {
+            return no("busy");
+        }
+        Some(permit)
     };
-    if peers.stopping() {
-        return no("busy");
-    }
     if raw["kind"] == "start" {
         return no("use_calls.start_with_commit_and_base");
     }

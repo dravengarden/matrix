@@ -17,6 +17,7 @@ struct Installed {
     confirmed: Option<bool>,
 }
 struct Running {
+    write: bool,
     parent: String,
     /// A read program. It may last a minute and must not take the place of
     /// the other calls; the service has its own old admission for programs.
@@ -49,6 +50,14 @@ pub(super) fn refused(code: &str) -> Value {
     json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted","message":r#"When the session is connected, check matrix_read({help:"actions"}) for permitted operations."#}})
 }
 impl<L: Ledger + 'static> Link<L> {
+    /// The release fence waits for writes. Shutdown still drains all replies.
+    pub fn gateway_writing(&self) -> bool {
+        self.0
+            .inner
+            .try_lock()
+            .map_or(true, |i| i.calls.running.values().any(|job| job.write))
+    }
+
     /// Shutdown only. Removal and enqueue of the reply hold the same lock.
     /// Never block the socket task behind a ledger operation.
     pub fn gateway_pending(&self) -> bool {
@@ -196,8 +205,23 @@ impl<L: Ledger> Inner<L> {
         if getrandom::fill(&mut random).is_err() {
             return Ok(());
         }
+        // The nonce is always fresh. Only the scope may survive a line cut.
+        use sha2::{Digest as _, Sha256};
+        let scope = serde_json::to_vec(&(
+            &self.calls.service,
+            &self.machine,
+            id,
+            &v.binding.account,
+            v.binding.epoch,
+            &v.binding.launch.provider,
+        ))
+        .map_err(|_| Error::Protocol)?;
         let grant = Grant {
-            grant_id: format!("g-{:032x}", u128::from_be_bytes(random)),
+            grant_id: format!(
+                "g-{:x}-{:032x}",
+                Sha256::digest(scope),
+                u128::from_be_bytes(random)
+            ),
             parent_session_id: id.clone(),
             agent_api: true,
             agent_actions: true,
@@ -320,6 +344,7 @@ impl<L: Ledger> Inner<L> {
         let Some(spawn) = &self.calls.spawn else {
             return self.call_reply(id, refused("gateway_unavailable"));
         };
+        let write = !crate::gateway_read(&action);
         let task = spawn(Job {
             line: self.connection,
             id: id.clone(),
@@ -327,6 +352,7 @@ impl<L: Ledger> Inner<L> {
             action,
         });
         let running = Running {
+            write,
             parent,
             program,
             task,
