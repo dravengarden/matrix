@@ -279,46 +279,44 @@ impl Joined {
 }
 
 #[cfg(test)]
-impl Joined {
-    pub(crate) fn check_gateway_prompt(self, current: &str, older: &str) -> Result<()> {
-        let service = self.with_provider_kinds([
-            (current.into(), ProviderKind::DeepSeek),
-            (older.into(), ProviderKind::DeepSeek),
-            ("subscription".into(), ProviderKind::Claude),
-        ]);
-        let mut reg = Registration {
-            scope: None,
-            owner: Principal::Person("owner".into()),
-            provider: "claude-deepseek".into(),
-            digest: current.into(),
-            creation: "create".into(),
-            idle_restart: false,
-        };
-        let prompt: Request = serde_json::from_value(
-            serde_json::json!({"tag":"prompt","session":"n-paid","operation":"first","text":"hello"}),
-        )?;
-        for digest in [current, older] {
-            reg.digest = digest.into();
-            service.check_provider(&reg)?;
-            assert!(service.person_only(&reg.provider, Some(digest)));
-            assert!(service.permits_session_launch(&reg, &reg.provider));
-            assert!(!service.permits_session_launch(&reg, "claude-code"));
-            assert!(service.floor_reason(&reg).is_none());
-            assert!(!service.only_person(&reg));
-            service.check_person_send("n-paid", &reg, &prompt)?;
-        }
-        for digest in ["subscription", "unknown"] {
-            reg.digest = digest.into();
-            assert!(service.check_provider(&reg).is_err());
-            assert!(!service.permits_session_launch(&reg, &reg.provider));
-        }
-        Ok(())
-    }
-}
-
-#[cfg(test)]
 mod tests {
-    use super::Joined;
+    use super::*;
+    impl Joined {
+        pub(crate) fn check_gateway_prompt(self, current: &str, older: &str) -> Result<()> {
+            let service = self.with_provider_kinds([
+                (current.into(), ProviderKind::DeepSeek),
+                (older.into(), ProviderKind::DeepSeek),
+                ("subscription".into(), ProviderKind::Claude),
+            ]);
+            let mut reg = Registration {
+                scope: None,
+                owner: Principal::Person("owner".into()),
+                provider: "claude-deepseek".into(),
+                digest: current.into(),
+                creation: "create".into(),
+                idle_restart: false,
+            };
+            let prompt: Request = serde_json::from_value(
+                serde_json::json!({"tag":"prompt","session":"n-paid","operation":"first","text":"hello"}),
+            )?;
+            for digest in [current, older] {
+                reg.digest = digest.into();
+                service.check_provider(&reg)?;
+                assert!(service.person_only(&reg.provider, Some(digest)));
+                assert!(service.permits_session_launch(&reg, &reg.provider));
+                assert!(!service.permits_session_launch(&reg, "claude-code"));
+                assert!(service.floor_reason(&reg).is_none());
+                assert!(!service.only_person(&reg));
+                service.check_person_send("n-paid", &reg, &prompt)?;
+            }
+            for digest in ["subscription", "unknown"] {
+                reg.digest = digest.into();
+                assert!(service.check_provider(&reg).is_err());
+                assert!(!service.permits_session_launch(&reg, &reg.provider));
+            }
+            Ok(())
+        }
+    }
 
     #[test]
     fn matching_registration_cannot_admit_a_protected_launch() {
