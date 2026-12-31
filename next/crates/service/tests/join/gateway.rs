@@ -257,7 +257,11 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             "calls.get",
             "calls.result",
             "calls.list",
-            "calls.cancel"
+            "calls.cancel",
+            "control.list",
+            "control.describe",
+            "control.read",
+            "control.apply"
         ])
     );
     let sdk = help(&mut ws, &g, "calls").await?["value"]["types"].take();

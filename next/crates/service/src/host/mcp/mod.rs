@@ -30,6 +30,8 @@ type Reply = Pin<Box<dyn Future<Output = Value> + Send>>;
 /// from `binding`, never from the arguments.
 #[derive(Clone)]
 struct Door {
+    /// How long the worker waits for this answer beyond the usual time.
+    wait_ms: Option<u64>,
     root: Joined,
     policy: Policy,
     binding: machine_link::Session,
@@ -90,6 +92,7 @@ pub(super) fn install(
             .link(id)
             .enable_calls(cfg.service_id.clone(), move |binding, action| {
                 let door = Door {
+                    wait_ms: None,
                     selection: enabled
                         && policy.mode == Mode::Reviews
                         && binding.launch.provider == "codex"
@@ -120,6 +123,7 @@ enum Action {
         action: String,
         arguments: Value,
         operation: Option<String>,
+        peer_wait_ms: Option<u64>,
     },
     Inspect {
         call_id: String,
@@ -139,7 +143,7 @@ enum Action {
     },
 }
 
-async fn enter(door: Door, raw: Value) -> Value {
+async fn enter(mut door: Door, raw: Value) -> Value {
     if !matches!(
         door.binding.launch.provider.as_str(),
         "codex" | "antigravity"
@@ -161,7 +165,8 @@ async fn enter(door: Door, raw: Value) -> Value {
     match action {
         Action::AgentStatus {} => {
             let mode = door.policy.mode;
-            json!({"schema":1,"state":"ok","actions":true,"calls":true,"list_only":mode==Mode::List,"reviews":mode==Mode::Reviews})
+            json!({"schema":1,"state":"ok","actions":true,"calls":true,"list_only":mode==Mode::List,"reviews":mode==Mode::Reviews,
+                "peer_wait_limit_ms":control::WAIT_LIMIT_MS})
         }
         Action::AgentRead {
             code,
@@ -171,8 +176,21 @@ async fn enter(door: Door, raw: Value) -> Value {
         Action::AgentInvoke {
             action,
             arguments,
+            operation: Some(operation),
+            ..
+        } if action == "control.peer_inline_handoff" => {
+            if arguments == json!({}) {
+                control::handed_over(&door, &operation);
+            }
+            json!({"schema":1,"state":"ok"})
+        }
+        Action::AgentInvoke {
+            action,
+            arguments,
             operation,
+            peer_wait_ms,
         } => {
+            door.wait_ms = peer_wait_ms;
             let ask = Ask {
                 action,
                 arguments,
