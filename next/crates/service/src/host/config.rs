@@ -124,6 +124,9 @@ pub struct Config {
     /// A session may write to others of its owner on its own Machine.
     #[serde(default)]
     pub(super) agent_messages: bool,
+    /// Additional owner-scoped MCP resources, draft and automation operations.
+    #[serde(default)]
+    pub(super) agent_resources: bool,
     /// A session may publish widgets in its own conversation.
     #[serde(default)]
     pub(super) agent_widgets: bool,

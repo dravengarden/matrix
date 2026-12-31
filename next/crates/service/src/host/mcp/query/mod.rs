@@ -2,8 +2,7 @@
 //! after agent_api/query.rs at 444e09200a. The grammar, limits, answers and
 //! suggestions are the old ones; only `adapters` reads the new service.
 //!
-//! There are no Agents, Routes and Runtimes here yet, so their kinds are not
-//! visible, `cards.resolve` finds nothing and every source but `live` is
+//! Only verified sources are visible. Every source but `live` is
 //! unavailable. The optional type check of a program before its start is not
 //! moved: it needs a compiler beside the service.
 use super::{Door, Mode, help::Topic};
