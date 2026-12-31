@@ -339,6 +339,7 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
   for (const { operation, text } of sessions.get(id) ?? []) {
     put({ event: "turn_started", turn_id: operation, command_id: operation });
     put(say("user_message_chunk", text), operation);
+    if (offers.has("answered")) put(say("agent_message_chunk", "Answer to " + text));
     put({ event: "turn_ended", turn_id: operation, stop_reason: "end_turn",
       ...(offers.has("pi") ? { usage: { input_tokens: 12, output_tokens: 2, total_tokens: 14, cached_input_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0 } } : {}),
     });
@@ -3164,6 +3165,21 @@ const cases: Readonly<
     await toggle.click();
     await panel.getByText("This service does not renew prompt caches.").waitFor();
     assert.equal(await toggle.isChecked(), false);
+  },
+  // Smoke test of a page release: the stored quota, one answered message, a reload.
+  async releaseSmoke(context, url, phone) {
+    const page = await openWorkSession(context, url, ["settings", "quota", "commands", "answered"]);
+    const quota = page.locator("[data-desktop-quota]").filter({ visible: true }).first();
+    if (!phone) await until("the stored quota", async () => (await quota.innerText()).includes("90%"));
+    assert(!requests.some(path => path.startsWith("/v1/settings/usage/")), "the bar asks no provider");
+    await type(page, phone, "release check");
+    await sendNext(page, phone);
+    const answer = page.getByText("Answer to release check").filter({ visible: true });
+    await answer.first().waitFor();
+    await page.reload();
+    await answer.first().waitFor();
+    assert.equal(await answer.count(), 1);
+    assert.deepEqual(prompts().map(row => row["text"]), ["release check"]);
   },
   async liveQuota(context, url, phone) {
     const page = await openWorkSession(context, url, ["settings", "quota", "commands"]);
