@@ -945,6 +945,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("namedMachine") ? { display_names: { machines: { fixture: "Studio" } } } : {}),
       ...(offers.has("noHolds") ? {} : { prompt_holds: true }),
       ...(offers.has("blocks") ? { translation_blocks: true } : {}),
       ...(offers.has("translation") ? { settings_translation: true } : {}),
@@ -6996,7 +6997,7 @@ const cases: Readonly<
     if (!phone) await page.locator("[data-session-trash-confirm]").click();
     await pause(500);
     assert(!commands.some((row) => row["tag"] === "trash"));
-    page = await opened(context, url, phone, ["trash"]);
+    page = await opened(context, url, phone, ["trash", "namedMachine"]);
     const sent = () => commands.map((row) => row["tag"]).filter((tag) => ["stop", "trash", "restore", "restore_shown", "erase"].includes(String(tag)));
     menu = await rowMenu(page, phone, "n-second");
     commands = [];
@@ -7032,6 +7033,7 @@ const cases: Readonly<
     await close.waitFor({ state: "detached" });
     await row.click();
     await page.getByText("Kept in Trash. Deleting permanently is switched off here.").waitFor();
+    assert.match(await page.locator("body").innerText(), /demo · Studio\. It stays asleep/);
     assert.equal(await remove.count(), 0);
     assert.equal(await page.getByText(/^Deleted permanently|^\d+d$/).count(), 0);
     assert.deepEqual(sent(), []);
