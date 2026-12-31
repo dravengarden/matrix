@@ -26,7 +26,11 @@ fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Valu
         return answer::no("unavailable");
     }
     // Never take a Machine or account lock under the ledger lock.
-    let machines = if ask.action.starts_with("machines.") {
+    let machines = if ask.action.starts_with("machines.")
+        || (ask.action == "preferences.get"
+            && ask.arguments["scope"] == "about"
+            && door.sources.about)
+    {
         let Some(rows) = door
             .peers
             .upgrade()
@@ -64,6 +68,9 @@ fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Valu
 pub(super) struct Sources {
     owner: String,
     names: Value,
+    about: bool,
+    code: bool,
+    projects: Vec<Value>,
     service: Value,
     usage: bool,
     accounts: std::collections::BTreeMap<String, accounts::Account>,
@@ -93,7 +100,9 @@ impl Sources {
                     )
                 })
                 .collect(),
-            service: json!({"idle_hibernate_ms":cfg.idle_hibernate_ms,"session_options":cfg.session_options,"message_pins":cfg.message_pins,"draft_library":cfg.draft_library,"folders":cfg.folders}),
+            about:cfg.settings_about && cfg.settings_layout,code:cfg.folders && cfg.folder_defaults,
+ projects:cfg.projects.iter().map(|p|json!({"directory":format!("workspace::{}::{}",p.machine,p.name),"machine":p.machine,"project":p.name,"path":p.source_path})).collect(),
+ service: json!({"idle_hibernate_ms":cfg.idle_hibernate_ms,"session_options":cfg.session_options,"message_pins":cfg.message_pins,"draft_library":cfg.draft_library,"folders":cfg.folders}),
             usage: cfg.settings_usage,
             names: json!(cfg.display_names),
         }
@@ -114,6 +123,7 @@ pub(super) mod accounts;
 pub(super) mod configuration;
 pub(super) mod machines;
 pub(super) mod models;
+pub(super) mod preferences;
 pub(super) mod skills;
 pub(super) mod usage;
 fn binding(tx: &Transaction<'_>, id: &str) -> anyhow::Result<Option<View>> {

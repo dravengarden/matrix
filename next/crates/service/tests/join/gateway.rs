@@ -890,6 +890,14 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     v["agent_calls"] = json!({"mode":"tasks"});
     v["settings_integration"] = json!(true);
     v["settings_usage"] = json!(true);
+    for flag in [
+        "settings_about",
+        "settings_layout",
+        "folders",
+        "folder_defaults",
+    ] {
+        v[flag] = json!(true);
+    }
     fs::write(&cfg, v.to_string())?;
     let host = Process::start(&cfg).await?;
     let (key, enc) = enroll(&host, root.path()).await?;
@@ -909,6 +917,16 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     .await?;
     assert_eq!(r["value"]["id"], "review", "{r}");
     assert_eq!(r["value"]["config_revision"], 0);
+    let schema = observation(&mut ws, &g, "preferences.schema", json!({})).await?;
+    for scope in ["skills", "about", "code"] {
+        assert!(schema["value"]["scopes"][scope].is_object(), "{schema}");
+        let x = observation(&mut ws, &g, "preferences.get", json!({"scope":scope})).await?;
+        if scope == "code" {
+            assert_eq!(x["value"]["session_id"], "n-a", "{x}");
+        } else {
+            assert_eq!(x["value"]["preferences"]["scope"], scope, "{x}");
+        }
+    }
     let usage = observation(&mut ws, &g, "usage.list", json!({})).await?;
     let scope = &usage["value"]["accounts"][0]["account"];
     assert!(scope.is_string(), "{usage}");

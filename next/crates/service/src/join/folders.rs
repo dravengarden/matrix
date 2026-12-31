@@ -324,6 +324,10 @@ impl Joined {
         self.offers.folders && matches!(caller, Caller::Person { .. })
     }
 
+    pub(crate) fn observed_folders(&self, tx: &Transaction<'_>) -> Result<Folders> {
+        read(tx, &self.offers)
+    }
+
     pub(crate) fn folders(&self, caller: &Caller) -> Result<Folders> {
         ensure!(self.arranges(caller), "not accepted: person required");
         self.db.read_with(|tx| read(tx, &self.offers))

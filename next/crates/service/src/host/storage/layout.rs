@@ -78,6 +78,10 @@ fn layout(tx: &Transaction<'_>, owner: &str, edit: Option<Edit>) -> Result<(Code
     Ok((Code::OK, json!({"preferences":view(revision,values)})))
 }
 
+pub(in crate::host) fn observed(tx: &Transaction<'_>, owner: &str) -> Result<Value> {
+    Ok(layout(tx, owner, None)?.1)
+}
+
 async fn access(
     db: Journal,
     caller: Caller,

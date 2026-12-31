@@ -3,7 +3,7 @@
 mod admin;
 mod agents;
 mod dashboard;
-mod layout;
+pub(super) mod layout;
 #[path = "login.rs"]
 pub(crate) mod login;
 #[path = "protected.rs"]
