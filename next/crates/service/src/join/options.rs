@@ -230,6 +230,10 @@ impl Joined {
                 );
             }
             if name == modes::OPTION {
+                ensure!(
+                    q.value == "read-only" || !calls::image_child(tx, s)?,
+                    "not accepted: picture sessions are read-only"
+                );
                 modes::check(tx, s, &reg.provider, &q.value)?;
             }
             tx.execute(
@@ -301,14 +305,15 @@ impl Joined {
             row.issue = Some(InputIssue {
                 input_id: "options".into(),
                 state: IssueState::Waiting,
-                reason: if change.missing {
-                    "The worker does not offer the chosen access mode. Choose another one."
-                } else if change.behind {
-                    "The worker has not answered an earlier change yet. If this stays, choose another value, or end and resume the session."
-                } else if change.name == modes::OPTION {
-                    "Waiting for the worker to confirm the access mode before the next prompt."
-                } else {
-                    "Waiting for the worker to confirm model and effort before the next prompt."
+                reason: match change {
+                    OptionWait::ImageMismatch => "The picture session does not match its fixed read-only settings.",
+                    OptionWait::Change(change) if change.missing =>
+                        "The worker does not offer the chosen access mode. Choose another one.",
+                    OptionWait::Change(change) if change.behind =>
+                        "The worker has not answered an earlier change yet. If this stays, choose another value, or end and resume the session.",
+                    OptionWait::Change(change) if change.name == modes::OPTION =>
+                        "Waiting for the worker to confirm the access mode before the next prompt.",
+                    OptionWait::Change(_) => "Waiting for the worker to confirm model and effort before the next prompt.",
                 }
                 .into(),
             });
@@ -325,6 +330,9 @@ impl Joined {
             .map_err(|_| machine_link::Error::Storage)?
         else {
             return Ok(None);
+        };
+        let OptionWait::Change(change) = change else {
+            return Err(machine_link::Error::Busy);
         };
         let worker = v
             .binding
@@ -366,6 +374,11 @@ impl Joined {
             value: change.value,
         }))
     }
+}
+
+pub(super) enum OptionWait {
+    ImageMismatch,
+    Change(Change),
 }
 
 pub(super) struct Change {
@@ -499,7 +512,7 @@ fn option<'a>(event: &'a Value, name: &str) -> Option<&'a Value> {
         .iter()
         .find(|o| o["id"] == name)
 }
-pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<Change>> {
+pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<OptionWait>> {
     let s = &v.binding.launch.session_id;
     let mut options = desired(tx, s, false, ALL)?;
     // ImageV1 enforces read-only at launch and rejects mode changes. Its
@@ -509,17 +522,17 @@ pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<Change>> 
     if let Some(machine_wire::execution::LaunchBinding::Image(image)) =
         launch.execution_binding.as_deref()
     {
-        let pin = calls::images::pin(tx, s)?.context("missing image pin")?;
-        ensure!(
+        let matches = calls::images::pin(tx, s)?.is_some_and(|pin| {
             launch.provider == "codex"
                 && !launch.system
                 && pin.account == v.binding.account
                 && pin.generation == launch.provider_generation_digest
                 && pin.binding == *image
                 && image.accepts(s, &image.machine_id, &launch.cwd)
-                && options.remove(modes::OPTION) == Some(json!("read-only")),
-            "invalid fixed image mode"
-        );
+        });
+        if !matches || options.remove(modes::OPTION) != Some(json!("read-only")) {
+            return Ok(Some(OptionWait::ImageMismatch));
+        }
     }
     if options.is_empty() {
         return Ok(None);
@@ -569,7 +582,7 @@ pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<Change>> 
             continue;
         }
         let missing = name == modes::OPTION && found.is_some_and(|o| !modes::offers(o, &value));
-        return Ok(Some(Change {
+        return Ok(Some(OptionWait::Change(Change {
             name,
             value,
             revision,
@@ -577,7 +590,7 @@ pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<Change>> 
             missing,
             current,
             behind: caught_up && current && same_worker && same_revision,
-        }));
+        })));
     }
     Ok(None)
 }
@@ -674,10 +687,10 @@ fn image_fixed_mode_needs_the_matching_signed_launch() -> Result<()> {
         tx.execute("INSERT INTO service_options(session,name,desired,revision) VALUES(?,'model',?,1)",(child,json!("model-a").to_string()))?;
         assert!(pending(tx,&view)?.is_some());
         view.binding.account = "other".into();
-        assert!(pending(tx,&view).is_err());
+        assert!(matches!(pending(tx,&view)?, Some(OptionWait::ImageMismatch)));
         view.binding.account = "one".into();
         tx.execute("UPDATE service_modes SET desired=?",[json!("agent-full-access").to_string()])?;
-        assert!(pending(tx,&view).is_err());
+        assert!(matches!(pending(tx,&view)?, Some(OptionWait::ImageMismatch)));
         Ok(())
     })
 }

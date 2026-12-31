@@ -1046,6 +1046,8 @@ mod checkout;
 #[path = "files.rs"]
 mod files;
 
+#[path = "image_isolation.rs"]
+mod image_isolation;
 #[path = "trusted.rs"]
 mod trusted;
 #[path = "waits.rs"]
