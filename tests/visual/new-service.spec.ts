@@ -284,14 +284,32 @@ test("the list shows the mark of each provider", async ({ page }) => {
     ).toBeVisible();
 });
 
-test("the status bar shows the stored quota of each account", async ({ page }) => {
-  test.skip(!desktop(), "only the desktop has a status bar");
+test("both windows of an account show, and an old reading says that it is old", async ({
+  page,
+}) => {
   await start(page, { quota: true });
-  const quota = page.locator("[data-desktop-quota]");
-  await expect(quota).toContainText("personal");
-  await expect(quota).toContainText("39%");
-  await expect(quota).toContainText("research");
-  await expect(quota).toContainText("56%");
+  const bar = page.locator("[data-desktop-quota]");
+  if (desktop()) {
+    await expect(bar).toContainText("personal");
+    await expect(bar).toContainText("39%");
+    await expect(bar).toContainText(/research5h88%.*W56%/);
+    await expect(bar).not.toContainText("stale");
+  }
+  await start(page, { quota: true, quotaOld: true });
+  if (desktop()) {
+    // The ended window is not shown as current. The old one is marked.
+    await expect(bar).toContainText(/research · staleW56%/);
+    await expect(bar).not.toContainText("88%");
+  }
+  await openSettings(page);
+  await page.getByText("Usage").filter({ visible: true }).first().click();
+  await settle(page, 900);
+  await expect(page.getByRole("img", { name: "Cached usage" })).toHaveCount(1);
+  if (desktop()) return;
+  await page.getByText("research", { exact: true }).filter({ visible: true }).last().click();
+  await expect(page.getByText("Gemini Models · 5h")).toBeVisible();
+  await expect(page.getByText("Gemini Models · Weekly")).toBeVisible();
+  await expect(page.getByText("The native quota query failed.")).toBeVisible();
 });
 
 test("a starting worker is progress and a refused one tells its reason", async ({ page }) => {

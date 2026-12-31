@@ -1052,11 +1052,17 @@ pub(super) fn connect(
     if let Some(translation) = translation {
         controls = controls.merge(translation);
     }
+    let quotas = (cfg.settings_usage && cfg.settings_quota).then(|| {
+        let quotas = dashboard::quotas::Quotas::new(&routes, machines.clone(), db.clone());
+        tokio::spawn(quotas.clone().run(stop.clone()));
+        quotas
+    });
     controls = controls.merge(dashboard::routes(
         cfg,
         &routes,
         db.clone(),
         machines.clone(),
+        quotas,
     ));
     let mut tasks = Vec::new();
     tokio::spawn(follow_limits(

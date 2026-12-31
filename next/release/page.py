@@ -52,7 +52,7 @@ def run(*args, **more):
 
 def remote(command, stdin=None):
     """One command as root on the host. Returns the exit code and the output."""
-    done = subprocess.run(["ssh", "-o", "BatchMode=yes", "ovh", command], input=stdin, text=True, stdout=subprocess.PIPE)
+    done = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", "ovh", command], input=stdin, text=True, stdout=subprocess.PIPE)
     return done.returncode, done.stdout.strip()
 
 
@@ -154,7 +154,9 @@ def build(rev, base, read=()):
         (tests / "node_modules/playwright").symlink_to(os.environ["MATRIX_VISUAL_PLAYWRIGHT"] + "/playwright")
     env = dict(os.environ, PAGE=str(out / "local"), PAGE_BEFORE=str(local(was)), BUNDLE_TEST="1", ROUNDS="1",
                FONTCONFIG_FILE=os.environ["MATRIX_VISUAL_FONTS"])
-    subprocess.run(["node", tests / "select.mts", "--exact", *SMOKE], env=env, check=True)
+    # The asset server has a fixed port. A loopback of its own keeps other runs on this host away from it.
+    alone = ["unshare", "-rn", "sh", "-c", 'ip link set lo up && exec "$@"', "sh"]
+    subprocess.run([*alone, "node", tests / "select.mts", "--exact", *SMOKE], env=env, check=True)
     (out / "tried").touch()
     run("chmod", "-R", "u+w", out / "local")
     shutil.rmtree(out / "local")
