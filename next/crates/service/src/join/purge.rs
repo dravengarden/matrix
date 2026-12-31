@@ -2142,8 +2142,19 @@ pub(crate) mod tests {
             ))?;
             shelf.draft(&format!("d-{s}"), Some(folder), "text")?;
         }
-        for i in 0..extra {
-            shelf.draft(&format!("extra-{i}"), Some("inner"), "more")?;
+        if extra > 0 {
+            // Only seed the pre-existing documents. Going to Trash, waiting,
+            // both purge batches and any rollback still use the real writes.
+            shelf.draft("extra-0", Some("inner"), "more")?;
+            shelf.db().write_with(|tx| {
+                let mut doc = library::document(tx, "owner", "extra-0")?.context("seed draft")?;
+                for i in 1..extra {
+                    doc.id = format!("extra-{i}");
+                    doc.title.clone_from(&doc.id);
+                    library::save(tx, "owner", &doc)?;
+                }
+                Ok(())
+            })?;
         }
         shelf.away("f", "one")?;
         Ok(shelf)
