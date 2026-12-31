@@ -279,7 +279,16 @@ class Policy(unittest.TestCase):
             service_test("gate:service:join::one"),
             ("SERVICE_LIB_TEST", "join::one", []),
         )
-        self.assertIsNone(service_test("gate:service::host:one"))
+        self.assertEqual(
+            service_test("gate:service::host:one"), ("HOST_TEST", "one", [])
+        )
+        self.assertEqual(
+            service_test("gate:service::joined:one"), ("JOINED_TEST", "one", [])
+        )
+        self.assertEqual(
+            service_test("gate:cli::http:one"), ("CLI_HTTP_TEST", "one", [])
+        )
+        self.assertIsNone(service_test("gate:service::other:one"))
         self.assertIsNone(service_test("gate:service:"))
         self.assertIsNone(service_test("websocket:service::host:--list"))
 

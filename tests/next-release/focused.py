@@ -94,6 +94,9 @@ def verify_walk(text, actions):
 
 def service_test(name):
     for label, binary, flags in [
+        ("gate:cli::http:", "CLI_HTTP_TEST", []),
+        ("gate:service::host:", "HOST_TEST", []),
+        ("gate:service::joined:", "JOINED_TEST", []),
         ("gate:service:", "SERVICE_LIB_TEST", []),
         ("joined:service::joined:", "JOINED_TEST", ["--ignored"]),
         ("websocket:service::host:", "HOST_TEST", ["--ignored"]),
@@ -198,10 +201,25 @@ def execute(name, env, stream, args):
             raise RuntimeError("no named Bun pass")
     elif (target := service_test(name)) is not None:
         binary, exact, flags = target
+        if binary in ("HOST_TEST", "JOINED_TEST"):
+            pack = Path(env["logs"]) / "packages" / "session"
+            if pack.is_dir():
+                env = dict(env, SESSION_FIXTURE=str(pack.resolve(strict=True)))
+            elif env.get("RETAINED_SESSION"):
+                env = dict(
+                    env,
+                    SESSION_FIXTURE=str(
+                        Path(env["RETAINED_SESSION"]).resolve(strict=True)
+                    ),
+                )
+            elif not Path(env["SESSION_FIXTURE"]).is_dir():
+                command("bash", HERE / "steps", "session-fixture")
         output = subprocess.run(
             [env[binary], *flags, "--exact", exact],
             env=env,
-            cwd="next/crates/service",
+            cwd="next/crates/cli"
+            if binary == "CLI_HTTP_TEST"
+            else "next/crates/service",
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

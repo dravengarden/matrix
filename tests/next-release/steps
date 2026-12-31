@@ -17,6 +17,7 @@ one(){
   grep -Fq "test $name ... ok" "$work/test"
 }
 case "$step" in
+  session-fixture) stage ;;
   types)
     node_modules/.bin/tsc -p gui/tsconfig.json
     cd ..
