@@ -3,6 +3,7 @@ import {
   type ContentChunk,
   DERIVE_CACHE,
   forgetTimelineParent,
+  pushThoughtText,
   sameRenderItem,
   streamingParent,
   type RenderItem,
@@ -57,6 +58,36 @@ export function visibleRow(item: RenderItem): boolean {
   return item.chunks.some((chunk) => chunk.type !== "text" || chunk.text.trim() !== "");
 }
 
+// A joined session preserves raw positions for overlapping reconnects.
+// Only extend a visible, text-only last row. Never mutate the cached render.
+function extendRow(timeline: Envelope[], start: number, last: RenderItem | undefined): RenderItem | undefined {
+  if (last?.kind !== "thought" && last?.kind !== "message") return undefined;
+  const text = last.kind === "message" ? last.chunks[0] : undefined;
+  if (last.kind === "message" &&
+      (last.role !== "assistant" || last.chunks.length !== 1 || text?.type !== "text")) return undefined;
+  const sections = last.kind === "thought" ? [...last.sections] : [];
+  let answer = text?.type === "text" ? text.text : "";
+  let lastSeq = 0;
+  for (let i = start; i < timeline.length; i++) {
+    const event = timeline[i];
+    if (event?.kind !== "update") return undefined;
+    const update = event.update;
+    const chunk = chunkOf(update);
+    if (chunk?.type !== "text") return undefined;
+    if (last.kind === "thought") {
+      if (update.sessionUpdate !== "agent_thought_chunk") return undefined;
+      pushThoughtText({ sections }, chunk.text);
+    } else {
+      if (update.sessionUpdate !== "agent_message_chunk" || update.messageId !== last.messageId) return undefined;
+      answer += chunk.text;
+      lastSeq = event.seq;
+    }
+  }
+  return last.kind === "thought"
+    ? { ...last, sections }
+    : { ...last, chunks: [{ type: "text", text: answer }], lastSeq };
+}
+
 export function deriveStreaming(timeline: Envelope[]): RenderItem[] | undefined {
   const base = streamingParent(timeline);
   if (!base) return undefined;
@@ -75,7 +106,7 @@ export function deriveStreaming(timeline: Envelope[]): RenderItem[] | undefined 
     if (end.lastKey !== String(tail.seq)) return undefined;
     if (end.visible) count--;
   } else {
-    // An append is independent only when the coalescing cursor cannot join it.
+    // Never skip the middle of a batch that changes rows.
     const cursor = end.cursor;
     if (
       thought
@@ -83,8 +114,18 @@ export function deriveStreaming(timeline: Envelope[]): RenderItem[] | undefined 
         : cursor?.kind === "message" &&
           cursor.role === "assistant" &&
           cursor.messageId === messageId
-    )
-      return undefined;
+    ) {
+      const last = previous.at(-1);
+      if (!end.visible || last?.key !== end.lastKey || !tail.session_id.startsWith("n-")) return undefined;
+      const extended = extendRow(timeline, base.length, last);
+      if (!extended) return undefined;
+      const result = previous.slice(0, -1);
+      result.push(extended);
+      ends.set(timeline, end);
+      forgetTimelineParent(timeline);
+      DERIVE_CACHE.set(timeline, result);
+      return result;
+    } else if (timeline.length !== base.length + 1) return undefined;
   }
 
   // Reparse the canonical text, not the delta. Attachment tokens, whitespace

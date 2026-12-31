@@ -134,7 +134,8 @@ export function linkTimeline(next: Envelope[], previous: Envelope[], live?: Enve
 
   // Skip unpainted arrays without retaining a per-token chain. Only the
   // live reducer certifies a tail edit. A batch may skip more replacements
-  // of the same envelope, never an unrelated edit or a second append.
+  // of the same envelope. Joined sessions also keep each raw append, so
+  // deriveStreaming must validate the entire suffix before using it.
   const pending = TIMELINE_PARENT.get(previous);
   const ancestor = DERIVE_CACHE.has(previous) ? previous : pending?.ancestor;
   if (ancestor) {
@@ -144,7 +145,10 @@ export function linkTimeline(next: Envelope[], previous: Envelope[], live?: Enve
       (live.update.sessionUpdate === "agent_message_chunk" ||
         live.update.sessionUpdate === "agent_thought_chunk") &&
       live.update.content?.type === "text" &&
-      (ancestor === previous || (pending?.streaming === true && next.length === previous.length));
+      (ancestor === previous || (pending?.streaming === true && (
+        next.length === previous.length ||
+        (live.session_id.startsWith("n-") && previous.length > ancestor.length && next.at(-1) === live)
+      )));
     TIMELINE_PARENT.set(next, { ancestor, streaming });
   }
   return next;
