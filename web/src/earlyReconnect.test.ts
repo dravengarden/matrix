@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createEarlyReconnect, earlyReconnectDelay } from "./earlyReconnect.ts";
+import { createEarlyReconnect, earlyReconnectDelay, returnDelay } from "./earlyReconnect.ts";
 
 function fixture() {
   let time = 100_000;
@@ -51,4 +51,23 @@ test("an answer already under way at the loss and a capacity wait end no wait", 
 
 test("early attempts of many clients stay spread", () => {
   expect([earlyReconnectDelay(() => 0), earlyReconnectDelay(() => 0.5), earlyReconnectDelay(() => 1)]).toEqual([0, 125, 250]);
+});
+
+test("foreground retries grow with jitter and background tabs start spread out", () => {
+  expect([0, 1, 2, 3, 4, 5, 6, 100].map(n => returnDelay(n, false, () => 1)))
+    .toEqual([500, 1000, 2000, 3800, 3800, 8000, 10000, 10000]);
+  expect(returnDelay(0, true, () => 0)).toBe(6000);
+  expect(returnDelay(100, false, () => 0)).toBe(9000);
+});
+
+test("a burst of taps and successful reads grants one retry and respects capacity", () => {
+  const { early, advance } = fixture();
+  early.waiting(true);
+  expect(early.takeActivity()).toBe(false);
+  early.waiting(false);
+  expect(early.takeActivity()).toBe(true);
+  advance(999);
+  expect(early.takeActivity()).toBe(false);
+  advance(1);
+  expect(early.takeActivity()).toBe(true);
 });

@@ -68,7 +68,7 @@ export function beginSessionSwitch(
   if (previous) finish(monitor, previous, "superseded");
   if (target === current || target.startsWith("draft:")) return undefined;
   noteStallInteraction("session_switch");
-  const handle = monitor.begin("session.switch", surface);
+  const handle = monitor.begin("session.switch", surface, target);
   if (!handle) return undefined;
   if (alreadyPresented) monitor.attributeSource(handle, "memory");
   const request: PendingSwitch = {
@@ -139,7 +139,9 @@ export function useSessionSwitchCommit(target: string, ready: boolean): void {
   useEffect(markSurface, [target]);
   useLayoutEffect(() => {
     if (!performanceMonitor.enabled) return;
-    recordSessionSwitchCommit(performanceMonitor, target, ready, readPresentedTranscriptStatus(target).source);
+    const { source } = readPresentedTranscriptStatus(target);
+    recordSessionSwitchCommit(performanceMonitor, target, ready, source);
+    if (ready) performanceMonitor.presented?.(target, source);
   }, [performanceMonitor, target, ready]);
 }
 

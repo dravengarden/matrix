@@ -1,5 +1,6 @@
-//! Session widgets. Each update adds a presentation position. Readers of
-//! older positions see the latest state, never a stale actionable copy.
+//! Session widgets. Each update adds a presentation position. The first and
+//! the latest one carry the latest state, never a stale actionable copy. The
+//! ones between are empty: the old Matrix kept one row for each widget.
 mod artifacts;
 mod click;
 mod rules;
@@ -196,8 +197,17 @@ impl StoredWidget {
         Ok(())
     }
 }
-pub(super) fn frame(tx: &Transaction<'_>, s: &str, id: &str) -> Result<String> {
-    let Some(w) = load(tx, s, id)? else {
+pub(super) fn frame(
+    tx: &Transaction<'_>,
+    s: &str,
+    id: &str,
+    position: u64,
+    version: i64,
+) -> Result<String> {
+    let first = tx
+        .prepare_cached("SELECT 1 FROM session_widgets WHERE session=? AND id=? AND position=?")?
+        .exists((s, id, position))?;
+    let Some(w) = load(tx, s, id)?.filter(|w| first || w.state_version == version) else {
         return Ok(json!({"type":"runtime","frame":{"type":"worker_event","session_id":s,"event":{"event":"presentation"}}}).to_string());
     };
     let active = w

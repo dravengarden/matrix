@@ -1,3 +1,4 @@
+import type { Delegation } from "./reviewDelegation";
 import { cssTint, tokenVar } from "../../ui/themes/variables";
 import { UI_TYPE } from "../../ui/tokens/designTokens";
 import { CheckCircle, CheckCircleOutline, Close, RateReviewOutlined, SendOutlined } from "@mui/icons-material";
@@ -246,18 +247,29 @@ function ReviewFileTabs({
 }
 
 /** Explain or review the open file in a fork of the source Session. */
-function DelegateButtons({ onDelegate }: { onDelegate: (kind: "explain" | "review") => void }): React.JSX.Element {
-  const sx = { textTransform: "none", fontSize: UI_TYPE.sm, flexShrink: 0, gap: 0.5 } as const;
+function DelegateButtons({ delegation }: { delegation: Delegation }): React.JSX.Element {
+  const { starting, delegate } = delegation;
   return (
     <>
-      <Button size="small" color="inherit" onClick={() => onDelegate("explain")} data-review-explain sx={sx}>
-        Explain
-        <LeaderKeycap leaderKey="VE" />
-      </Button>
-      <Button size="small" color="inherit" onClick={() => onDelegate("review")} data-review-delegate sx={sx}>
-        Review
-        <LeaderKeycap leaderKey="VR" />
-      </Button>
+      {(["explain", "review"] as const).map((kind) => (
+        <Button
+          key={kind}
+          size="small"
+          color="inherit"
+          aria-disabled={starting !== undefined}
+          aria-busy={starting === kind}
+          onClick={() => delegate(kind)}
+          data-review-explain={kind === "explain" ? "" : undefined}
+          data-review-delegate={kind === "review" ? "" : undefined}
+          sx={{ textTransform: "none", fontSize: UI_TYPE.sm, flexShrink: 0, gap: 0.5 }}
+        >
+          <Box component="span" sx={{ display: "contents", visibility: starting === kind ? "hidden" : "visible" }}>
+            {kind === "explain" ? "Explain" : "Review"}
+            <LeaderKeycap leaderKey={kind === "explain" ? "VE" : "VR"} />
+          </Box>
+          {starting === kind && <Box component="span" role="status" sx={{ position: "absolute" }}>Starting…</Box>}
+        </Button>
+      ))}
     </>
   );
 }
@@ -282,7 +294,7 @@ function ReviewDocumentFooter({
   canComment,
   onComment,
   onSend,
-  onDelegate,
+  delegation,
   onFocusPrompt,
 }: {
   document: ReviewDocumentRef;
@@ -293,7 +305,7 @@ function ReviewDocumentFooter({
   canComment?: boolean | undefined;
   onComment?: (() => void) | undefined;
   onSend: () => void;
-  onDelegate: (kind: "explain" | "review") => void;
+  delegation: Delegation;
   onFocusPrompt?: (() => "focused" | "deferred" | void) | undefined;
 }): React.JSX.Element {
   return (
@@ -328,7 +340,7 @@ function ReviewDocumentFooter({
           <LeaderKeycap leaderKey="VM" />
         </Button>
       )}
-      <DelegateButtons onDelegate={onDelegate} />
+      <DelegateButtons delegation={delegation} />
       {onComment && (
         <Button size="small" color="inherit" disabled={canComment === false || !ready} onClick={onComment} data-review-add-note startIcon={<RateReviewOutlined />} sx={{ textTransform: "none", fontSize: UI_TYPE.sm, flexShrink: 0, gap: 0.5 }}>
           Note
@@ -363,7 +375,7 @@ export function DesktopReviewDocument({
   canComment,
   onComment,
   onRetry,
-  onDelegate,
+  delegation,
   agentSessionId,
   onFocusPrompt,
   commentComposer,
@@ -390,7 +402,7 @@ export function DesktopReviewDocument({
   onComment?: (() => void) | undefined;
   onRetry?: (() => void) | undefined;
   /** Ask a fork of the source Session to explain or review the open file. */
-  onDelegate: (kind: "explain" | "review") => void;
+  delegation: Delegation;
   agentSessionId?: string | undefined;
   onFocusPrompt?: (() => "focused" | "deferred" | void) | undefined;
   commentComposer?: React.ReactNode;
@@ -439,7 +451,7 @@ export function DesktopReviewDocument({
         </Box>
       )}
       {commentComposer}
-      {document && <ReviewDocumentFooter document={document} ready={ready} status={status} agentSessionId={agentSessionId} onMark={onMark} canComment={canComment} onComment={onComment} onSend={onSend} onDelegate={onDelegate} onFocusPrompt={onFocusPrompt} />}
+      {document && <ReviewDocumentFooter document={document} ready={ready} status={status} agentSessionId={agentSessionId} onMark={onMark} canComment={canComment} onComment={onComment} onSend={onSend} delegation={delegation} onFocusPrompt={onFocusPrompt} />}
     </Box>
   );
 }

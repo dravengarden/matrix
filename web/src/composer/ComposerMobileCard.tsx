@@ -2,7 +2,7 @@ import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ComposerMobileActionRow } from "./ComposerMobileActionRow";
 import { CloseFullscreen, KeyboardHide, OpenInFull } from "@mui/icons-material";
 import { Box, IconButton, Paper, type Theme, Tooltip } from "@mui/material";
-import { useSyncExternalStore } from "react";
+import { startTransition, useState, useSyncExternalStore } from "react";
 import type React from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { flushSync } from "react-dom";
@@ -473,6 +473,9 @@ export function ComposerMobileCard(props: ComposerMobileCardProps): React.JSX.El
     mobileToolbarIds,
     surfaces,
   } = props;
+  // Keep the animated row in layout, but build its actions only for editing.
+  // Focus can precede the viewport resize or come from a hardware keyboard.
+  const [editingStarted, setEditingStarted] = useState(false);
   return (
     <>
       {!desktop && !mobilePendingEditing && compactTrayAttachments.length > 0 && (
@@ -495,6 +498,11 @@ export function ComposerMobileCard(props: ComposerMobileCardProps): React.JSX.El
       {!desktop && (
         <Paper
           data-composer-stack-slot="primary"
+          onFocusCapture={touchInput && !editingStarted ? (event): void => {
+            if (event.target.closest("[data-mobile-editor-area]")) {
+              startTransition(() => setEditingStarted(true));
+            }
+          } : undefined}
           data-mobile-focus-composer={touchInput ? "true" : undefined}
           data-mobile-primary-composer={touchInput ? "true" : undefined}
           data-mobile-keyboard-open={
@@ -533,34 +541,36 @@ export function ComposerMobileCard(props: ComposerMobileCardProps): React.JSX.El
                   },
                 }}
               >
-                <MobileComposerEditingBar
-                  actions={
-                    <MobileComposerFormatActions
-                      commandIds={mobileToolbarIds}
-                      editorRef={editorRef}
-                      onAttach={(): void => fileInputRef.current?.click()}
-                      onPasteImages={pasteClipboardImages}
-                      onCustomize={(): void => {
-                        releaseMobileComposerFocus();
-                        surfaces.open({ kind: "toolbarSettings" });
-                      }}
-                    />
-                  }
-                  fixedAction={
-                    <MobileComposerAccessoryButton
-                      title="Hide keyboard"
-                      preserveEditorFocus={false}
-                      onClick={(): void => {
-                        noteMobileKeyboardDismissed();
-                        setMobileKeyboardDismissed(true);
-                        dismissMobileSoftwareKeyboard();
-                        releaseMobileComposerFocus();
-                      }}
-                    >
-                      <KeyboardHide />
-                    </MobileComposerAccessoryButton>
-                  }
-                />
+                {(editingStarted || mobileKeyboardPresentationOpen) && (
+                  <MobileComposerEditingBar
+                    actions={
+                      <MobileComposerFormatActions
+                        commandIds={mobileToolbarIds}
+                        editorRef={editorRef}
+                        onAttach={(): void => fileInputRef.current?.click()}
+                        onPasteImages={pasteClipboardImages}
+                        onCustomize={(): void => {
+                          releaseMobileComposerFocus();
+                          surfaces.open({ kind: "toolbarSettings" });
+                        }}
+                      />
+                    }
+                    fixedAction={
+                      <MobileComposerAccessoryButton
+                        title="Hide keyboard"
+                        preserveEditorFocus={false}
+                        onClick={(): void => {
+                          noteMobileKeyboardDismissed();
+                          setMobileKeyboardDismissed(true);
+                          dismissMobileSoftwareKeyboard();
+                          releaseMobileComposerFocus();
+                        }}
+                      >
+                        <KeyboardHide />
+                      </MobileComposerAccessoryButton>
+                    }
+                  />
+                )}
               </Box>
             )}
 

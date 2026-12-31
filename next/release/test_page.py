@@ -83,6 +83,35 @@ class Test(unittest.TestCase):
         new = service.moved(now, "/a", "/b")
         self.assertEqual(new, {"page": "/p/page", "places": 8, "plugins": [{"directory": "/b/session", "replay": "/b/replay", "digest": "d"}]})
         self.assertEqual(service.moved(new, "/b", "/a"), now)
+        kept = {"account": {"policy": {"gap": 5, "on": True}}, "x": 1}
+        new, before = service.changed(kept, {"account.policy.gap": 1})
+        self.assertEqual((new, before), ({"account": {"policy": {"gap": 1, "on": True}}, "x": 1}, {"account.policy.gap": 5}))
+        self.assertEqual(service.changed(new, before)[0], kept)
+        for path, value in (("account.policy.none", 1), ("none.gap", 1), ("account.policy.gap", "1"), ("account.policy.on", 1)):
+            with self.assertRaises(SystemExit):
+                service.changed(kept, {path: value})
+
+    def test_new_settings_go_out_again_with_the_service(self):
+        kept = {"page": "/p", "uploads": True}
+        new = service.opened(kept, {"agent_messages": True})
+        self.assertEqual((new, service.closed(new, ["agent_messages"])), ({**kept, "agent_messages": True}, kept))
+        for change in (lambda: service.opened(kept, {"uploads": False}), lambda: service.closed(kept, ["agent_messages"])):
+            with self.assertRaises(SystemExit):
+                change()
+        below = {"commit": "b", "kind": "service", "new": "n", "old": "o", "before": "a"}
+        for state in (dict(below), {"commit": "c", "kind": "page", "before": "b", "under": dict(below)}):
+            files, saved = {}, []
+            with self.subTest(state["kind"]), patch.multiple(page, released=lambda: state, remember=saved.append):
+                service.note(state, ["agent_messages"])
+                self.assertEqual(service.under(), {**below, "added": ["agent_messages"]})
+                with patch.multiple(service, current=lambda: "n", manifest=lambda _: {"service": "/s"}, live_config=lambda: {**new, "plugins": []},
+                                    put=lambda config, name: files.update({name: config}), remote=lambda *_: (0, ""), run=lambda *_: "the older page.rs"):
+                    with self.assertRaises(SystemExit):      # the page beside its list needs the newer program
+                        service.back(service.under())
+                    self.assertEqual(files, {})
+                    service.remote = lambda command, *_: (int("test -e" in command), "")
+                    service.back(service.under())
+                self.assertEqual(files, {"service.of-o.json": {**kept, "plugins": []}})
 
     def test_only_a_commit_with_green_tests_goes_live(self):
         with tempfile.TemporaryDirectory() as home:
@@ -107,7 +136,7 @@ class Test(unittest.TestCase):
             (out / "was").write_text("/opt/a/page")
             with patch.multiple(page, KEEP=Path(home), publish=Mock(), run=Mock(), counts=Mock(), released=lambda: {"commit": "a"}, remember=Mock(), live_page=lambda: "/opt/a/page",
                                 remote=lambda *_: (0, "next timer in 3000 s"), switch=lambda *_: 0,
-                                healthy=Mock(side_effect=ValueError), back=Mock()), self.assertRaises(SystemExit):
+                                healthy=Mock(side_effect=ValueError), back=Mock()), patch("shutil.which", return_value="there"), self.assertRaises(SystemExit):
                 try:
                     page.live("b", 1)
                 finally:

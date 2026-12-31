@@ -153,7 +153,7 @@ export default defineConfig({
       enforce: "pre",
       transform(code, id) {
         const root = webRoot + "/src/";
-        if (!id.startsWith(root) || !/cowboy/i.test(code)) return;
+        if (!id.startsWith(root)) return;
         const updated = productName(id.slice(root.length), code);
         if (updated !== code) return updated;
       },
@@ -164,7 +164,7 @@ export default defineConfig({
       transform(code, id) {
         const mobile = id === resolve(webRoot, "src/mobile/review/DocumentView.tsx");
         if (!mobile && id !== resolve(webRoot, "src/desktop/review/DesktopReviewDocument.tsx")) return;
-        const anchor = mobile ? "{lineSelection && onSendSelection && (" : "<DelegateButtons onDelegate={onDelegate} />";
+        const anchor = mobile ? "{lineSelection && onSendSelection && (" : "<DelegateButtons delegation={delegation} />";
         if (code.split(anchor).length !== 2) this.error("Review action moved");
         const label = mobile
           ? "{lineSelection && onSendSelection && onExplainSelection && <ReviewModel session={sessionId} />}"

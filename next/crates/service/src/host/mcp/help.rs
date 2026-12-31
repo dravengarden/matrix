@@ -9,7 +9,7 @@ use super::{
     calls::{self, Mode},
     control, documents, own,
     programs::Program,
-    review, sessions,
+    query, review, sessions,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
@@ -257,15 +257,18 @@ pub(super) struct Topic {
 }
 
 const TOPICS: &[Topic] = &[
+    query::TOPIC,
+    query::CARDS_TOPIC,
     own::TOPIC,
     sessions::TOPIC,
-    super::reads::documents::TOPIC,
+    super::resources::DOCUMENT_TOPIC,
     super::reads::preferences::TOPIC,
     super::reads::configuration::TOPIC,
-    super::reads::usage::TOPIC,
+    super::reads::usage::OFFERED,
     super::reads::models::TOPIC,
     super::reads::skills::TOPIC,
     super::reads::accounts::TOPIC,
+    super::resources::AUTOMATION_TOPIC,
     super::reads::machines::TOPIC,
     calls::TOPIC,
     review::TOPIC,
@@ -421,7 +424,10 @@ fn single(door: &Door, name: &str, revision: &str) -> Result<Value, Value> {
     // receipts.get and the literal reads are not operations of a family.
     if operation
         && !works(door, name)
-        && !matches!(name, "receipts.get" | "skills.load" | "api.help")
+        && !matches!(
+            name,
+            "receipts.get" | "skills.load" | "api.help" | query::OPERATION
+        )
     {
         return Err(missing(name));
     }
@@ -474,7 +480,11 @@ fn index(door: &Door) -> Value {
     }
     let read: Vec<_> = READ_OPERATIONS
         .iter()
-        .filter(|op| **op == "api.help" || skills == Some(**op) || working.contains(op))
+        .filter(|op| {
+            matches!(**op, "api.help" | query::OPERATION)
+                || skills == Some(**op)
+                || working.contains(op)
+        })
         .collect();
     let actions: Vec<_> = working
         .iter()

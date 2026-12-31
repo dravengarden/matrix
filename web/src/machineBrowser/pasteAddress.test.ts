@@ -7,7 +7,6 @@ test("a single web link is offered as an address, trimmed", () => {
     pastedAddress("  https://claude.ai/oauth/authorize?code=true&state=x\n"),
     "https://claude.ai/oauth/authorize?code=true&state=x",
   );
-  assertEquals(pastedAddress("http://example.com/"), "http://example.com/");
 });
 
 test("anything other than one web link is only pasted", () => {
@@ -15,6 +14,7 @@ test("anything other than one web link is only pasted", () => {
     "",
     "   ",
     "hello",
+    "http://example.com/",
     "javascript:alert(1)",
     "file:///etc/passwd",
     "https://a.example/ https://b.example/",

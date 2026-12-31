@@ -6,8 +6,8 @@
   "brake_window_ms": 600000,
   "brake_lets_person": true,
   "limits": {
-    "sessions_at_once": 1,
-    "turns_at_once": 1,
+    "sessions_at_once": 1000,
+    "turns_at_once": 1000,
     "starts_per_hour": 12,
     "sessions_kept": 200
   },

@@ -23,7 +23,9 @@ const SETTINGS_KEYS = [
 ] as const;
 
 export function settingsOffers(raw: unknown): Record<string, boolean> {
-  return Object.fromEntries(SETTINGS_KEYS.filter(k => record(raw) && raw[k] === true).map(k => [k,true]));
+  const flags = Object.fromEntries(SETTINGS_KEYS.filter(k => record(raw) && raw[k] === true).map(k => [k,true]));
+  if (record(raw) && raw["translation_blocks"] === true) flags["settings_translation"] = true;
+  return flags;
 }
 
 export async function settings(key: keyof T_SettingsSnapshot, signal: AbortSignal): Promise<T_SettingsSnapshot[keyof T_SettingsSnapshot]> {

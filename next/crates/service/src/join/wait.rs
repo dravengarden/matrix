@@ -51,6 +51,7 @@ impl Flight {
 
 #[derive(Default)]
 pub(super) struct Runtime {
+    pub(super) goals: BTreeMap<String, control::Progress>,
     pub(super) direct: Option<super::direct::Permit>,
     pub(super) automation_wait: BTreeMap<String, automations::StartWait>,
     pub(super) waiting: BTreeMap<String, (String, String, Vec<String>)>,

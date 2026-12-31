@@ -22,9 +22,10 @@ impl<L: Ledger> Inner<L> {
     /// The worker of `v` ends now because its Machine replaces it.
     pub(super) fn planned(&self, v: &crate::View) -> bool {
         v.turn.is_none()
-            && self
-                .ledger
-                .one_sign_in(&v.binding.launch.provider_account_id)
+            && self.ledger.one_sign_in(
+                &v.binding.launch.provider,
+                &v.binding.launch.provider_account_id,
+            )
             && self
                 .workers
                 .get(&v.binding.launch.session_id)
@@ -38,9 +39,10 @@ impl<L: Ledger> Inner<L> {
         }
         if w.worker_epoch.is_empty()
             || !wire::live(w)
-            || !self
-                .ledger
-                .one_sign_in(&v.binding.launch.provider_account_id)
+            || !self.ledger.one_sign_in(
+                &v.binding.launch.provider,
+                &v.binding.launch.provider_account_id,
+            )
         {
             return Ok(false);
         }

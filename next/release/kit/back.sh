@@ -8,6 +8,7 @@ OLD=$1; NEW=$2; BUSY= KNOWN=; for a in "${@:3}"; do case $a in --busy) BUSY=$a ;
 lock; [ ! -e "$MARK" ] || no "a step was cut ($(cat "$MARK")): run recover.sh first"
 [ "$(readlink $H/current)" = "releases/$NEW" ] && [ "$(readlink $H/previous)" = "releases/$OLD" ] &&
   [ -s "$E/service.of-$OLD.json" ] || no "$NEW is not current, $OLD is not the one before, or its configuration is missing"
+warn_places "$E/service.of-$OLD.json"
 # A version that does not run cannot make a copy; the ledger itself is checked below in any case.
 if answers; then quiet "$BUSY"; else echo "$NEW does not answer, so no fresh copy"; fi
 put $E/service.json "$E/service.of-$NEW.json" || no "copy failed"

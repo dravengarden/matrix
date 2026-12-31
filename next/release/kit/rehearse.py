@@ -42,6 +42,8 @@ def inside(program, config):
 
 def main(new, old, *configurations):
     from snapshot import latest
+    from check_places import check
+    check(json.loads(Path(configurations[0]).read_text()), Path("/etc/matrix-next/approved-provider-machines.json"))
     os.umask(0o077)
     unit = f"matrix-next-rehearsal-{os.getpid()}"
     with latest() as (_, raw), tempfile.TemporaryDirectory(dir=HOME, prefix=".rehearsal-") as scratch:

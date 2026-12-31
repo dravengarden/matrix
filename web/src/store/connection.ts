@@ -17,7 +17,8 @@ import {
   shouldStartImmediateReconnect,
 } from "../connectionRecovery.ts";
 import { clearDeliveryOptionsCache } from "../deliveryPolicy";
-import { createEarlyReconnect, earlyReconnectDelay } from "../earlyReconnect";
+import { newServiceOnly } from "../auth/probeLater";
+import { createEarlyReconnect, earlyReconnectDelay, returnDelay } from "../earlyReconnect";
 import { retryDraftRestore } from "../draftStore";
 import { legacyRecordsAnnouncement } from "../legacyRecordsNotice";
 import { classifyReadFailure, isTransientFailure } from "../networkRecovery";
@@ -203,7 +204,7 @@ function reconnectNow(reason: string): void {
 
 export function recoverSocket(reason: string): void {
   if (!productSyncPrincipal() || rt.productSessionAbandoned || rt.productSessionPausedForAuth) return;
-  early.hint(reason);
+  if (!newServiceOnly() || document.visibilityState !== "hidden") early.hint(reason);
   const current = rt.socket;
   if (current?.readyState !== WebSocket.OPEN || !rt.socketReady) {
     reconnectNow(reason);
@@ -316,7 +317,17 @@ function retryEarly(reason: string): void {
   scheduleReconnect(earlyReconnectDelay(), reason);
 }
 
-onServerReached((requestStartedAt) => {
+// The adapter answers many legacy requests locally. Only a real response
+// tells us the network is back. A tap never probes a healthy connection.
+if (newServiceOnly()) {
+  const wake = (): void => {
+    if (!reconnect.pending || document.visibilityState === "hidden") return;
+    if (early.takeActivity()) retryEarly("page_active");
+  };
+  globalThis.addEventListener("matrix:server-reached", wake);
+  document.addEventListener("pointerdown", wake, { capture: true, passive: true });
+  document.addEventListener("visibilitychange", wake);
+} else onServerReached((requestStartedAt) => {
   if (!reconnect.pending || globalThis.document?.visibilityState === "hidden") return;
   if (early.takeReached(requestStartedAt)) retryEarly("server_reached");
 });
@@ -324,6 +335,9 @@ onServerReached((requestStartedAt) => {
 function scheduleReconnect(delay: number, reason = "backoff"): void {
   if (rt.productSessionAbandoned || rt.productSessionPausedForAuth) return;
   if (reconnect.pending) return;
+  if (reason === "backoff" && newServiceOnly()) {
+    delay = returnDelay(outage.attempts, document.visibilityState === "hidden");
+  }
   early.waiting(reason === "capacity");
   if (reason === "backoff" && early.takeResumed()) delay = Math.min(delay, earlyReconnectDelay());
   networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "reconnect_scheduled" }, "breadcrumb");

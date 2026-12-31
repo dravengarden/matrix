@@ -75,7 +75,7 @@ impl Route {
         match cmd {
             Command::AccountStatus(_) => {}
             Command::OpenAccount(q) => {
-                if protected::covers(&a.provider) {
+                if protected::covers(&a.provider) && !a.gateway_account() {
                     return Err(Code::FORBIDDEN);
                 }
                 checked(auth.handover(

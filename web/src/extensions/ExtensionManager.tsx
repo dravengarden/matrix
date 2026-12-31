@@ -27,6 +27,10 @@ import {
   extensionManagementJson as json,
 } from "./managementApi";
 
+// The service lists the Machine browser here only when its host pins a release.
+const managed = (kind?: string) =>
+  kind === "workspace_extension" || kind === "machine_browser";
+
 /** Uses the existing exact-release installer and one-use removal plans. */
 export function ExtensionManager(
   { initialMachineId }: { initialMachineId?: string | undefined } = {},
@@ -86,7 +90,7 @@ export function ExtensionManagerView(
     }).then((result) => {
       if (!controller.signal.aborted) {
         setReleases(
-          result.plugins.filter((p) => p.plugin_kind === "workspace_extension"),
+          result.plugins.filter((p) => managed(p.plugin_kind)),
         );
       }
     }).catch(() => {
@@ -122,7 +126,7 @@ export function ExtensionManagerView(
   const ids = [
     ...new Set([
       ...releases.map((r) => r.plugin_id),
-      ...installedPlugins.filter((p) => p.plugin_kind === "workspace_extension")
+      ...installedPlugins.filter((p) => managed(p.plugin_kind))
         .map((p) => p.plugin_id),
     ]),
   ].sort();

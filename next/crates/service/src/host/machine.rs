@@ -52,6 +52,7 @@ const SILENCE: Duration = Duration::from_secs(30);
 // The account lease covers the actual socket poll. A buffered Sink could
 // accept a command before the first byte leaves. The rest of a short leased
 // frame leaves only under the same lease, see wire.rs.
+pub(super) mod browser;
 mod floor;
 mod memory;
 mod wire;
@@ -138,6 +139,7 @@ struct Presence {
     away: Option<u64>,
 }
 struct Peer {
+    browsers: browser::Browsers,
     view_waiters: tokio::sync::Semaphore,
     policy: Option<super::config::FloorPolicy>,
     routes: Vec<Route>,
@@ -145,6 +147,7 @@ struct Peer {
     presence: Mutex<Presence>,
 }
 pub(super) struct Machines {
+    traces: Option<crate::join::traces::Traces>,
     memory: Arc<memory::Relay>,
     memory_home: Option<String>,
     peers: BTreeMap<String, Arc<Peer>>,
@@ -160,6 +163,7 @@ impl Machines {
         db: Journal,
         stop: watch::Receiver<bool>,
         shared: Vec<Arc<Shared>>,
+        traces: Option<crate::join::traces::Traces>,
         make: impl Fn(&str) -> Adapter,
     ) -> Result<Arc<Self>> {
         let keys = Keys::open(cfg)?;
@@ -172,6 +176,7 @@ impl Machines {
                 (
                     id.clone(),
                     Arc::new(Peer {
+                        browsers: Default::default(),
                         view_waiters: tokio::sync::Semaphore::new(search::WAITERS),
                         policy: cfg.floors.get(id).cloned(),
                         link: Link::new(id.clone(), adapter, keys.clone()),
@@ -195,6 +200,7 @@ impl Machines {
             })
             .collect();
         Ok(Arc::new(Self {
+            traces,
             memory: Arc::default(),
             memory_home: cfg.memory_home.clone().filter(|_| cfg.session_memory),
             peers,
@@ -335,6 +341,7 @@ impl Machines {
     }
 
     async fn serve(self: &Arc<Self>, io: Socket) -> Result<()> {
+        let connecting = std::time::Instant::now();
         let random = || -> Result<String> {
             let mut bytes = [0; 32];
             getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;
@@ -452,11 +459,20 @@ impl Machines {
             state.maximum = Some(hello.capacity.max_sessions);
             state.views.disconnected();
             state.programs.disconnected();
+            peer.browsers.connected(id, hello.browser);
             state.active = Some(id);
             drop(state);
             Ok::<_, anyhow::Error>((Session { peer, id }, access))
         })
         .await??;
+        if let Some(traces) = &self.traces {
+            traces.emit(
+                None,
+                timings::runtime::Stage::Connect,
+                timings::runtime::ResultCode::Ok,
+                connecting,
+            );
+        }
         let mut refresh = session.refresh()?;
         let revoked = access.revoked();
         tokio::pin!(revoked);
@@ -490,6 +506,7 @@ impl Machines {
                                     drop(state);relay.event(home,peer,id,event); return Ok(())
                                 }
                                 if let Ok(MachineFrame::Event{event})=&decoded {
+                                    if peer.browsers.received(event) {return Ok(())}
                                     if state.extensions.receive(event) {return Ok(())}
                                     if state.searches.answered(event) || state.views.answered(event) || state.programs.answered(event) {return Ok(())}
                                     if let Some(work)=workspace::response(&mut state.preparing,event)? {
@@ -502,6 +519,9 @@ impl Machines {
                                     }
                                 }
                                 if let Ok(MachineFrame::Runtime{frame})=decoded{
+                                    if let Some(traces)=&host.traces && let machine_wire::Frame::WorkerEvent{session_id,diagnostics,..}=&frame {
+                                        traces.diagnostics(session_id,diagnostics);
+                                    }
                                     if matches!(frame,machine_wire::Frame::Welcome{..}) {
                                         if state.away.is_some(){state.connected_since=now();}
                                         state.away=None;
@@ -556,6 +576,7 @@ impl Drop for Session {
                 login.disconnected()
             }
             state.active = None;
+            self.peer.browsers.disconnected();
             state.searches.disconnected();
             state.views.disconnected();
             state.programs.disconnected();

@@ -95,7 +95,9 @@ fn event_image(tx: &Transaction<'_>, s: &str, seq: u64, index: usize) -> Result<
     else {
         return Ok(None);
     };
-    let value: Value = serde_json::from_str(&raw)?;
+    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(None);
+    };
     let event = &value["frame"]["event"];
     if let Some(img) = block(event, index) {
         return Ok(Some(img));
@@ -111,7 +113,9 @@ fn event_image(tx: &Transaction<'_>, s: &str, seq: u64, index: usize) -> Result<
         if !raw.contains("tool_call") {
             continue;
         }
-        let value: Value = serde_json::from_str(raw)?;
+        let Ok(value) = serde_json::from_str::<Value>(raw) else {
+            continue;
+        };
         let event = &value["frame"]["event"];
         if tool_call_id(event) == Some(call)
             && let Some(img) = block(event, index)

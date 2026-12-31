@@ -59,7 +59,7 @@ fn library(tx: &Transaction<'_>, owner: &str, op: &str, args: &Value) -> Read {
     text_window(&mut value, "body", args)?;
     Ok(value)
 }
-fn document_view(document: &Value, body: bool) -> Value {
+pub(in crate::host::mcp) fn document_view(document: &Value, body: bool) -> Value {
     let mut view = document.clone();
     if let Some(object) = view.as_object_mut() {
         let attachments = object

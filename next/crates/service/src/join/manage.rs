@@ -65,6 +65,10 @@ pub(crate) struct Offers {
     pub repository: BTreeSet<String>,
     pub worktrees: BTreeSet<String>,
     pub selection: BTreeSet<String>,
+    /// A session may write to others of its owner.
+    pub agent_messages: bool,
+    /// A session may publish widgets in its own conversation.
+    pub agent_widgets: bool,
     /// Machines whose sessions may write to sessions on every Machine.
     pub reach: BTreeSet<String>,
     /// A session may act on others of its owner as a whole.
@@ -745,6 +749,7 @@ mod tests {
         db.write_with(|tx| {
             for (id, person) in [("n-a", "one"), ("n-b", "two"), ("n-c", "one")] {
                 let reg = Registration {
+                    delegation: None,
                     owner: Principal::Person(person.into()),
                     scope: Some("project/fixture/demo".into()),
                     provider: "fixture".into(),

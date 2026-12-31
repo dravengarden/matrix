@@ -1005,3 +1005,40 @@ mod tests {
         Ok(())
     }
 }
+
+pub(super) fn image_child(tx: &Transaction<'_>, session: &str) -> Result<bool> {
+    Ok(tx
+        .prepare(
+            "SELECT 1 FROM agent_calls c JOIN agent_image_rounds i USING(call) WHERE c.child=?",
+        )?
+        .exists([session])?)
+}
+
+#[test]
+fn image_rollback_reads_binding_without_allowing_ordinary_launch() -> Result<()> {
+    use machine_wire::execution::LaunchBinding;
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    tx.execute_batch("CREATE TABLE service_sessions(session TEXT PRIMARY KEY); INSERT INTO service_sessions VALUES('parent'),('child');")?;
+    install(&tx)?;
+    let raw = json!({"schema":1,"phase":"managed_child","session_id":"child","parent_session_id":"parent","machine_id":"fixture","workspace_id":"demo","cwd":"/managed/child/workspace","profile":"image_v1"});
+    tx.execute("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms) VALUES('c','parent','op','d','task','one','child','c','text',0)",[])?;
+    tx.execute(
+        "INSERT INTO agent_image_rounds(call,binding,artifacts) VALUES('c',?,?)",
+        (serde_json::to_vec(&raw)?, b"[]".as_slice()),
+    )?;
+    install(&tx)?;
+    let bytes: Vec<u8> = tx.query_row(
+        "SELECT binding FROM agent_image_rounds WHERE call='c'",
+        [],
+        |r| r.get(0),
+    )?;
+    let LaunchBinding::Image(b) = serde_json::from_slice(&bytes)? else {
+        bail!("wrong binding")
+    };
+    assert!(b.accepts("child", "fixture", "/managed/child/workspace"));
+    assert!(!b.accepts("parent", "fixture", "/managed/child/workspace"));
+    assert!(image_child(&tx, "child")?);
+    assert!(!image_child(&tx, "parent")?);
+    Ok(())
+}

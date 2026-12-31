@@ -102,6 +102,11 @@ release 3.271.0.
 Claude Code 3.20.189 is an unpublished source-only patch version on component
 release 3.271.0: only a startup test changed, not the runtime.
 
+Component release 3.273.0 records Machine browser 1.1.4. Its guarded policy
+also blocks local files and internal pages, as the ordinary policy does. Chrome, the
+Ubuntu closure, the display server and the launcher behavior are unchanged.
+No shared component changes.
+
 Component release 3.272.0 records Machine browser 1.1.3 with Google Chrome
 159.0.8154.112 (from 157.0.8103.38) and the current Ubuntu 26.04 runtime
 closure. The patched display server, policies and launcher behavior are

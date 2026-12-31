@@ -22,6 +22,9 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from kit.availability import ready
+
 INSTALL = HERE.parent / "install"
 KEEP = Path.home() / ".local/state/matrix-next-pages"
 PAGES = "/opt/matrix-next/pages"
@@ -34,6 +37,8 @@ SMOKE = ["chromium-desktop releaseSmoke", "chromium-phone releaseSmoke", "chromi
 PAGE = re.compile(r"(web|next/gui|next/release|tests|docs)/|next/install/([\w-]+-guard\.(ts|js)|machines-navigation\.ts|assemble\.py|adapter\.sh)$"
                   r"|next/install/bundle/((start|worker)\.js|release\.py)$|next/install/test_bundle\.py$|tools/provider-marks\.ts$|.*\.md$")
 CAREFUL = re.compile(r"log-?in|sign-?(in|out)|account|claude|auth|device-?proof", re.I)
+# It only shows a browser. No session runs there, so its absence says nothing about a release.
+SPARE = {"ovh-browser-01"}
 GROWS = ("log ", "attempts ", "service_begin ", "service_end ", "service_ops ")
 started = time.time()
 
@@ -129,7 +134,7 @@ def build(rev, base, read=()):
     out.mkdir(parents=True)
     step(f"{len(changed)} files changed since {base[:12]}, all page code")
     where = f"git+file:///home/draven/columbus/matrix?rev={rev}&allRefs=1#cowboy-web"
-    web = run("ssh", "falcon", f"cd columbus/matrix && git fetch -q origin && nix build --no-link --print-out-paths '{where}'")
+    web = run("ssh", "falcon", f"cd columbus/matrix && flock .git/release-fetch git fetch -q origin && nix build --no-link --print-out-paths '{where}'")
     run("nix-store", "-r", web, "--add-root", out / "web")
     step("web " + web)
     with tempfile.TemporaryDirectory() as t:
@@ -217,7 +222,10 @@ def healthy(page, before):
     curl = lambda path: subprocess.run(["curl", "-sS", "-m", "20", "--compressed", SITE + path], capture_output=True).stdout
     bad = [f"{path} is another file" for path, file in (("/", "index.html"), ("/sw.js", "sw.js")) if curl(path) != (page / file).read_bytes()]
     health = json.loads(curl("/healthz") or "{}")
-    if health.get("blocked") is not False or any(health.get("machine_away_since_ms", {"?": 1}).values()):
+    rows = health.get("machine_away_since_ms")
+    if isinstance(rows, dict):
+        health["machine_away_since_ms"] = {name: since for name, since in rows.items() if name not in SPARE}
+    if not ready(health):
         bad.append(f"health {health}")
     after = counts()
     bad += [f"{k}: {v} before, {after.get(k)} now" for k, v in before.items() if after.get(k, 0) < v]
@@ -230,6 +238,9 @@ def live(name, minutes):
     out = KEEP / name
     if not (out / "tried").exists():
         no("this page was not built and tried")
+    # The upload to the static host calls it. The development shell has none.
+    if not shutil.which("wrangler"):
+        os.environ["PATH"] += ":" + run("nix", "build", "--no-link", "--print-out-paths", "--inputs-from", HERE.parents[1], "nixpkgs#wrangler").splitlines()[-1] + "/bin"
     was = (out / "was").read_text().strip()
     if live_page() != was:
         no("another page is live than the one this was built on")

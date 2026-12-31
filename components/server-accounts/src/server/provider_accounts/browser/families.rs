@@ -62,12 +62,15 @@ fn guarded_policy_hosts_match_pinned_families() {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     };
     let mut expected = policy("policy.json");
-    let hosts: Vec<_> = PINNED_HOSTS
+    let hosts = PINNED_HOSTS
         .iter()
         .filter(|(family, _)| browser_families::provider(PROVIDER) == Some(*family))
-        .flat_map(|(_, hosts)| hosts.iter().copied())
-        .collect();
-    expected["URLBlocklist"] = json!(hosts);
+        .flat_map(|(_, hosts)| hosts.iter().map(|host| json!(host)));
+    // Everything closed without the guard stays closed with it.
+    expected["URLBlocklist"]
+        .as_array_mut()
+        .unwrap()
+        .extend(hosts);
     expected["NTPShortcuts"]
         .as_array_mut()
         .unwrap()

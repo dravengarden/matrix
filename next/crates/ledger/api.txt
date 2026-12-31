@@ -47,6 +47,7 @@ pub fn set_aside( &self, actor: &str, input_id: &str, expected_rev: u64, cause: 
 pub fn settle(&self, scope: &str, attempt: &Attempt, outcome: &Outcome) -> Result<()>
 pub fn settle_with( &self, scope: &str, attempt: &Attempt, outcome: &Outcome, apply: impl FnOnce(&rusqlite::Transaction, &Attempt) -> Result<()>, ) -> Result<()>
 pub fn share(&self, scope: &str, account: &str) -> Result<()>
+pub fn spent() -> (Duration, Duration)
 pub fn troubled(&self, actor: &str) -> Result<Vec<Entry>>
 pub fn unclaimed(&self, after: i64, limit: u32) -> Result<Vec<Pending>>
 pub fn unresolved(&self, after: i64, limit: u32) -> Result<Vec<Unresolved>>
@@ -64,4 +65,5 @@ pub use attempts::{Item, Status};
 pub use erase::{ERASED, Table};
 pub use packed::packed_bound;
 pub use pages::{Cause, Entry, Pending, Unresolved};
+pub use spent::spent;
 pub use watch::Watch;

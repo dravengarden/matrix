@@ -623,7 +623,7 @@ impl<L: Ledger> Link<L> {
                 ..
             } => {
                 if provider == "codex" {
-                    vault = Some(account_id.clone());
+                    vault = Some((provider.clone(), account_id.clone()));
                 }
                 matches!(
                     (provider.as_str(), auth_method.as_deref()),
@@ -637,7 +637,7 @@ impl<L: Ledger> Link<L> {
                 ..
             } => {
                 if provider_id == "codex" {
-                    vault = Some(account_id.clone());
+                    vault = Some((provider_id.clone(), account_id.clone()));
                 }
                 matches!(
                     (provider_id.as_str(), auth_method.as_str()),
@@ -645,13 +645,27 @@ impl<L: Ledger> Link<L> {
                 ) && !account_id.is_default()
             }
             ApplyProviderAuth { envelope, .. } => {
-                if envelope.provider_id == "codex" {
-                    vault = Some(envelope.account_id.clone());
+                if envelope.provider_id == "codex"
+                    || (matches!(
+                        envelope.provider_id.as_str(),
+                        "grok"
+                            | "matrix-pi-openai"
+                            | "codex-deepseek"
+                            | "deepseek-harness"
+                            | "claude-deepseek"
+                    ) && envelope.action != machine_wire::ProviderAuthAction::Apply)
+                {
+                    vault = Some((envelope.provider_id.clone(), envelope.account_id.clone()));
                     wipe = envelope.action == machine_wire::ProviderAuthAction::Wipe;
                 }
                 matches!(
                     envelope.provider_id.as_str(),
-                    "codex-deepseek" | "deepseek-harness" | "grok" | "matrix-pi-openai" | "codex"
+                    "codex-deepseek"
+                        | "deepseek-harness"
+                        | "claude-deepseek"
+                        | "grok"
+                        | "matrix-pi-openai"
+                        | "codex"
                 ) && !envelope.account_id.is_default()
                     && envelope.auth_generation > 0
                     && (vault.is_some()
@@ -678,8 +692,9 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Untrusted);
             }
             if !allowed
-                || vault.is_some_and(|account| {
-                    !(i.ledger.one_sign_in(&account) || wipe && i.ledger.vaulted(&account))
+                || vault.is_some_and(|(provider, account)| {
+                    !(i.ledger.one_sign_in(&provider, &account)
+                        || wipe && i.ledger.vaulted(&provider, &account))
                 })
             {
                 return Err(Error::Protocol);
@@ -829,12 +844,12 @@ impl<L: Ledger> Link<L> {
         conn: Connection,
         command: machine_wire::MachineCommand,
     ) -> Result<(), Error> {
-        use machine_wire::{MachineCommand as Cmd, PluginKind};
+        use machine_wire::MachineCommand as Cmd;
         match &command {
             Cmd::ObservePluginInstallation { .. } | Cmd::UninstallPluginStep { .. } => {}
             Cmd::InstallPluginStep { step, plugin, .. }
-                if step.plugin_kind == PluginKind::WorkspaceExtension
-                    && plugin.release.plugin_kind == PluginKind::WorkspaceExtension => {}
+                if step.plugin_kind.managed() && plugin.release.plugin_kind == step.plugin_kind => {
+            }
             _ => return Err(Error::Protocol),
         }
         self.with(|i| {
@@ -845,6 +860,30 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Busy);
             }
             i.send(machine_wire::MachineFrame::Command { command })
+        })
+    }
+
+    /// A browser command is never kept or repeated. A write in progress goes
+    /// first, the caller asks again.
+    pub fn browser(
+        &self,
+        conn: Connection,
+        request_id: String,
+        browser: machine_wire::browser::Command,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            i.send(machine_wire::MachineFrame::Command {
+                command: machine_wire::MachineCommand::Browser {
+                    request_id,
+                    browser,
+                },
+            })
         })
     }
 
