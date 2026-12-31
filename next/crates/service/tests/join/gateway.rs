@@ -2024,6 +2024,58 @@ async fn observation(ws: &mut Socket, g: &Value, action: &str, arguments: Value)
 
 #[tokio::test]
 #[ignore = "staged Pack"]
+async fn background_commands_require_split_antigravity() -> Result<()> {
+    // The old fallback exists only for split Antigravity. The relay rejects
+    // that provider, and a native grant must not turn into a shell grant.
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g) = parent(root.path(), "reviews").await?;
+    let index = help(&mut ws, &g, "index").await?["value"].take();
+    for key in ["help", "actions", "read"] {
+        for name in index[key].as_array().unwrap() {
+            assert_ne!(name.as_str().unwrap().split('.').next(), Some("commands"));
+        }
+    }
+    for reply in [
+        help(&mut ws, &g, "commands").await?,
+        help(&mut ws, &g, "calls,commands.read").await?,
+        help(&mut ws, &g, "actions.commands.start").await?,
+        ask(
+            &mut ws,
+            &g,
+            invoke("commands.start", json!({"command":"true"})),
+        )
+        .await?,
+    ] {
+        assert_eq!(
+            reply["error"]["code"], "native_background_preferred",
+            "{reply}"
+        );
+        assert_eq!(
+            reply["error"]["message"],
+            "Use your native exec_command tool (poll it with write_stdin) for background shell commands."
+        );
+        assert_eq!(reply["error"]["admission"], "not_submitted");
+    }
+    for (operation, code) in [
+        (None, "invalid_operation"),
+        (Some("sa-test"), "reserved_operation_prefix"),
+    ] {
+        let request = json!({"kind":"agent_invoke","action":"commands.start","arguments":{"command":"true"},"operation":operation});
+        assert_eq!(ask(&mut ws, &g, request).await?["error"]["code"], code);
+    }
+    for request in [
+        invoke("commands.stop", json!({"command_id":"cmd-1"})),
+        json!({"kind":"agent_invoke","action":"commands.read","arguments":{"command_id":"cmd-1","wait_ms":1}}),
+    ] {
+        let reply = ask(&mut ws, &g, request).await?;
+        assert_eq!(reply["error"]["code"], "capability_disabled", "{reply}");
+        assert_eq!(reply["error"]["admission"], "not_submitted");
+    }
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
 async fn g3_machines() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (_host, mut ws, g) = parent(root.path(), "tasks").await?;

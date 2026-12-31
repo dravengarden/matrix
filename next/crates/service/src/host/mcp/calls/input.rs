@@ -372,7 +372,7 @@ pub fn relative_file(value: &str) -> bool {
             .all(|part| !matches!(part, "" | "." | ".."))
 }
 // Bounded opaque identifiers shared by independent wire contracts.
-pub(super) fn valid_id(value: &str) -> bool {
+pub(in crate::host::mcp) fn valid_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value
