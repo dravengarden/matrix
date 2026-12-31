@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .publish import PACKABLE, PACKED, files
+from .publish import PACKABLE, PACKED, files, unpacked
 
 HERE = Path(__file__).parent
 
@@ -16,16 +16,19 @@ def digest(data):
 
 
 def pack(page, earlier=()):
-    """Each file is packed once. A page of an earlier release hands its own on:
-    the names hold a hash, and both releases were checked to hold the same file."""
+    """Each file is packed once. A page of an earlier release hands its own on
+    if it really holds the file. Any other is packed again."""
     folder = page / PACKED
     folder.mkdir()
     jobs = []
-    for file in files(page):
-        if file.suffix not in PACKABLE:
-            continue
+    program = [file for file in files(page) if file.suffix in PACKABLE]
+    offered = {file.name: [kept for it in earlier if (kept := it / PACKED / (file.name + ".br")).is_file()]
+               for file in program}
+    held = unpacked(kept for row in offered.values() for kept in row)
+    for file in program:
         target = folder / (file.name + ".br")
-        kept = next((it / PACKED / target.name for it in earlier if (it / PACKED / target.name).is_file()), None)
+        plain = hashlib.sha256(file.read_bytes()).hexdigest()
+        kept = next((kept for kept in offered[file.name] if held[kept] == plain), None)
         if kept:
             shutil.copyfile(kept, target)
         else:

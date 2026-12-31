@@ -67,6 +67,13 @@ def release_hashes(page, remote):
     return kept
 
 
+def unpacked(paths):
+    """The digest of what each packed file holds, or None if nothing can be read."""
+    held = subprocess.run(["node", HERE / "unpack.mjs", str(LIMIT)], text=True, check=True,
+                          input="".join(f"{path}\n" for path in paths), stdout=subprocess.PIPE).stdout
+    return {Path(path): digest for path, digest in json.loads(held).items()}
+
+
 def packed_files(page, hashes):
     """The packed form of a file of this release, bound to the page's own list.
     The browser checks what it holds after unpacking, as for the plain file."""
@@ -74,6 +81,7 @@ def packed_files(page, hashes):
     if not folder.exists():
         return
     listed = json.loads((folder / "hashes.json").read_text())
+    held = unpacked(folder / name for name in listed)
     for name, expected in sorted(listed.items()):
         file = folder / name
         data = file.read_bytes()
@@ -81,6 +89,8 @@ def packed_files(page, hashes):
                 or Path(name[:-3]).suffix not in PACKABLE or not 0 < len(data) <= LIMIT
                 or base64.b64encode(hashlib.sha256(data).digest()).decode() != expected):
             raise ValueError(f"unexpected packed file: {file}")
+        if held[file] != hashes[f"assets/{name[:-3]}"]:
+            raise ValueError(f"packed file holds other bytes: {file}")
         yield name, data
 
 
@@ -282,7 +292,8 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         hashes, packed = stage(root, args.pages, args.remote, args.site)
-        Path("SHA256SUMS").write_text("".join(f"{v}  {k}\n" for k, v in sorted(hashes.items())))
+        Path("SHA256SUMS").write_text("".join(f"{v}  {k}\n" for k, v in sorted(
+            {**hashes, **{f"packed/{k.removeprefix('assets/')}.br": v for k, v in packed.items()}}.items())))
         if not args.verify_only:
             # The publishing profile is independent of service deployment.
             # Do not forward host agents, runtime settings or service credentials.
