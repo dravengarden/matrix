@@ -1451,20 +1451,24 @@ fn an_unfinished_native_login_cannot_block_or_replace_shared_delivery() -> Resul
     Ok(())
 }
 
-#[test]
-fn shared_google_on_two_authorized_machines() -> Result<()> {
+#[tokio::test]
+async fn shared_google_on_two_authorized_machines() -> Result<()> {
     let root = tempfile::tempdir()?;
     let w = World::provider(root.path(), "antigravity")?;
     assert!(w.op(begin()).is_err());
+    let proof = Arc::new(std::sync::atomic::AtomicBool::new(true));
     for route in &w.routes {
+        let present = proof.clone();
         assert!(
             route
                 .service
                 .floor
-                .set(Arc::new(|v| if v == machine_link::Vendor::Google {
-                    Ok(())
-                } else {
-                    Err("wrong vendor".into())
+                .set(Arc::new(move |v| {
+                    if v == machine_link::Vendor::Google && present.load(Ordering::Acquire) {
+                        Ok(())
+                    } else {
+                        Err("wrong vendor".into())
+                    }
                 }))
                 .is_ok()
         );
@@ -1500,9 +1504,33 @@ fn shared_google_on_two_authorized_machines() -> Result<()> {
         .authority
         .admission("scope", Some(true))
         .unwrap();
+    proof.store(false, Ordering::Release);
+    for _ in 0..3 {
+        assert!(w.deliver(FAR)?.is_none(), "sealed without Google proof");
+    }
+    proof.store(true, Ordering::Release);
     for at in [NEAR, FAR] {
         assert_eq!(w.settle(at)?, Some(first));
     }
+    let read = || w.login(FAR).read_limits(now(), &|_| Ok(true), &w.send(FAR));
+    let mut answer = read()?.unwrap();
+    let ask = w.sent[FAR].borrow().last().unwrap().clone();
+    assert_eq!(ask["command"], "collect_portable_usage");
+    assert_eq!(ask["request"]["account_id"], UUID);
+    assert_eq!(ask["request"]["auth_generation"], first);
+    assert_eq!(ask["request"]["payload"]["token_refresh"], false);
+    let reply = json!({"event":"plugin_host_response","request_id":ask["request_id"],"accepted":true,
+        "started":true,"payload":{"status":"available","rate_limits":{"rateLimitsByLimitId":{
+            "models":{"limitName":"Gemini models","primary":{"usedPercent":12.5}}}}}});
+    w.receive(FAR, reply.clone())?;
+    assert_eq!(
+        serde_json::to_value(answer.try_recv()?.unwrap())?["limits"][0]["used"],
+        12
+    );
+    shared_google_pacing(&w, first).await?;
+    let mut late = read()?.unwrap();
+    let mut old_reply = reply;
+    old_reply["request_id"] = w.sent[FAR].borrow().last().unwrap()["request_id"].clone();
     candidate["event"] = json!("provider_auth_refresh_candidate");
     candidate["auth_method"] = json!("google-account");
     candidate["expected_generation"] = json!(first);
@@ -1523,6 +1551,9 @@ fn shared_google_on_two_authorized_machines() -> Result<()> {
     w.receive(FAR, candidate.clone())?;
     let second = w.generation();
     assert!(second > first);
+    w.receive(FAR, old_reply)?;
+    assert_eq!(late.try_recv()?.unwrap_err(), "sign_in_changed");
+    assert!(read().is_err(), "old replica read");
     candidate["bundle"] = json!({"oauth_token":STANDARD.encode("late")});
     w.receive(NEAR, candidate)?;
     assert_eq!(w.generation(), second);
@@ -1589,5 +1620,45 @@ fn a_replacement_key_requires_confirmation_on_each_machine() -> Result<()> {
             assert!(w.deliver(at)?.is_none());
         }
     }
+    Ok(())
+}
+
+async fn shared_google_pacing(w: &World, generation: u64) -> Result<()> {
+    use super::super::super::dashboard::quotas::{Answer, Quotas};
+    use crate::join::quota;
+    let db = w.routes[NEAR].service.journal().clone();
+    db.write_with(quota::install)?;
+    let routes = w
+        .routes
+        .iter()
+        .map(|r| (r.scope.clone(), r.clone()))
+        .collect();
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let frames = calls.clone();
+    let q = Quotas::with(
+        &routes,
+        db.clone(),
+        Box::new(move |place, at, reserve| {
+            frames.lock().unwrap().push(place.machine.clone());
+            if place.machine == "node" {
+                anyhow::bail!("away")
+            }
+            assert!(reserve(at)?);
+            let (send, rx) = tokio::sync::oneshot::channel();
+            let quota = serde_json::from_value(
+                json!({"read_ms":at,"limits":[{"id":"a","name":"Gemini Models","used":37,"minutes":10080}]}),
+            )?;
+            send.send(Ok(quota)).ok().unwrap();
+            Ok(Some(rx))
+        }),
+        Box::new(|_, _, _| panic!("unexpected Codex worker")),
+    );
+    assert_eq!(q.refresh("scope-far").await, Answer::Read);
+    assert_eq!(q.refresh("scope").await, Answer::NotDue);
+    assert_eq!(*calls.lock().unwrap(), ["node", "far"]);
+    let answer = db
+        .read_with(|tx| quota::latest(tx, "scope", generation))?
+        .unwrap();
+    assert_eq!(serde_json::to_value(answer)?["limits"][0]["used"], 37);
     Ok(())
 }

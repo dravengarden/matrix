@@ -304,12 +304,14 @@ impl Machines {
             .active
             .filter(|_| state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review())
             .context("Machine offline")?;
-        route
-            .login()
-            .context("login unavailable")?
-            .read_limits(reserved, reserve, &|c| {
-                route.send_login(&peer.link, active, c)
-            })
+        let login = route.login().context("login unavailable")?;
+        // Skip an ineligible replica before reserving the account interval.
+        if login.shared().is_some() && !super::storage::login::google_ready(route) {
+            anyhow::bail!("Google proof unavailable")
+        }
+        login.read_limits(reserved, reserve, &|c| {
+            route.send_login(&peer.link, active, c)
+        })
     }
     pub(super) fn inventory(&self, generation: bool) -> Vec<crate::account_contract::MachineRow> {
         self.peers
