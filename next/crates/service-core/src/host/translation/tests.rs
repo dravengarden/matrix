@@ -1,5 +1,6 @@
 //! A stand-in for the translator. No test reaches a model or another host.
 use super::*;
+use crate::join::Shelf;
 use axum::http::{Request, StatusCode};
 use futures_util::StreamExt;
 use std::time::Duration;
@@ -33,14 +34,11 @@ struct Lab {
 struct Stop(watch::Sender<bool>, #[allow(dead_code)] crate::join::Shelf);
 
 fn reading(root: &std::path::Path, port: u16) -> Result<(Reading, Stop)> {
-    let token_file = root.join("token");
-    secret(&token_file, TOKEN)?;
-    let settings = Settings {
-        address: format!("http://127.0.0.1:{port}"),
-        interface: None,
-        token_file,
-    };
-    let shelf = crate::join::Shelf::new()?;
+    reading_with(root, port, populated()?)
+}
+
+fn populated() -> Result<Shelf> {
+    let shelf = Shelf::new()?;
     for session in ["n-secret", "n-other", "n-owned"] {
         shelf.add(session, &json!([]), &json!([]))?;
     }
@@ -52,6 +50,17 @@ fn reading(root: &std::path::Path, port: u16) -> Result<(Reading, Stop)> {
            json_object('id','n-pin-'||value,'session','n-secret','first',value,'last',value,
              'digest',printf('%064d',0),'title','','created',0) FROM json_each('[1,2]');",
     )?;
+    Ok(shelf)
+}
+
+fn reading_with(root: &std::path::Path, port: u16, shelf: Shelf) -> Result<(Reading, Stop)> {
+    let token_file = root.join("token");
+    secret(&token_file, TOKEN)?;
+    let settings = Settings {
+        address: format!("http://127.0.0.1:{port}"),
+        interface: None,
+        token_file,
+    };
     let db = shelf.db();
     let (stop, stopped) = watch::channel(false);
     let client = Client::open(&settings, stopped)?;
@@ -75,9 +84,16 @@ fn secret(path: &std::path::Path, text: &str) -> Result<()> {
 
 /// The stand-in answers every request with `reply`.
 async fn lab(reply: impl Fn(&Seen) -> Response + Clone + Send + Sync + 'static) -> Result<Lab> {
+    lab_with(populated()?, reply).await
+}
+
+async fn lab_with(
+    shelf: Shelf,
+    reply: impl Fn(&Seen) -> Response + Clone + Send + Sync + 'static,
+) -> Result<Lab> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let root = tempfile::tempdir()?;
-    let (reading, stop) = reading(root.path(), listener.local_addr()?.port())?;
+    let (reading, stop) = reading_with(root.path(), listener.local_addr()?.port(), shelf)?;
     let seen = Log::default();
     let log = seen.clone();
     let app = Router::new()
@@ -326,6 +342,7 @@ async fn a_saved_choice_never_sends_a_document_to_a_different_translator() -> Re
 
 #[tokio::test]
 async fn every_refusal_there_is_one_the_page_understands() -> Result<()> {
+    let seed = populated()?.close();
     for (there, here) in [
         (400, 422),
         (401, 409),
@@ -337,7 +354,7 @@ async fn every_refusal_there_is_one_the_page_understands() -> Result<()> {
         (500, 503),
         (503, 503),
     ] {
-        let lab = lab(move |_| status(there)).await?;
+        let lab = lab_with(Shelf::copy_from(&seed)?, move |_| status(there)).await?;
         lab.turn("a", true)?;
         for answer in [lab.open("a").await, lab.listen("a").await] {
             assert_eq!(answer.status(), here, "{there}");
@@ -346,7 +363,10 @@ async fn every_refusal_there_is_one_the_page_understands() -> Result<()> {
         assert_eq!(lab.lines().len(), 2, "nothing is repeated by itself");
     }
     for reason in ["budget", "quota", "something new"] {
-        let lab = lab(move |_| opened(json!({"degraded":reason}))).await?;
+        let lab = lab_with(Shelf::copy_from(&seed)?, move |_| {
+            opened(json!({"degraded":reason}))
+        })
+        .await?;
         lab.turn("a", true)?;
         let body: serde_json::Value = serde_json::from_str(&text(lab.open("a").await).await)?;
         let known = if reason == "something new" {
@@ -381,6 +401,7 @@ async fn a_redirect_gets_neither_the_text_nor_the_token() -> Result<()> {
 
 #[tokio::test]
 async fn broken_and_huge_answers_go_no_further() -> Result<()> {
+    let seed = populated()?.close();
     let unit = |from: usize, to: usize| json!([{"index":0,"kind":"prose","from":from,"to":to,"linePrefix":"","key":"a"}]);
     for extra in [
         json!({"id":"../x"}),
@@ -390,7 +411,7 @@ async fn broken_and_huge_answers_go_no_further() -> Result<()> {
         json!({"units":"many"}),
         json!({"later":"x".repeat(9 << 20)}),
     ] {
-        let lab = lab(move |_| opened(extra.clone())).await?;
+        let lab = lab_with(Shelf::copy_from(&seed)?, move |_| opened(extra.clone())).await?;
         lab.turn("a", true)?;
         assert_eq!(lab.open("a").await.status(), 502);
     }
@@ -406,13 +427,13 @@ async fn broken_and_huge_answers_go_no_further() -> Result<()> {
         "no event\n\n".into(),
         huge,
     ] {
-        let lab = lab(move |_| stream(format!("{READY}{wrong}{READY}"))).await?;
+        let lab = lab_with(Shelf::copy_from(&seed)?, move |_| stream(format!("{READY}{wrong}{READY}"))).await?;
         lab.turn("a", true)?;
         let answer = lab.listen("a").await;
         assert_eq!(answer.status(), 200);
         assert_eq!(text(answer).await, READY, "nothing after the fault");
     }
-    let lab = lab(|_| READY.into_response()).await?;
+    let lab = lab_with(Shelf::copy_from(&seed)?, |_| READY.into_response()).await?;
     lab.turn("a", true)?;
     assert_eq!(lab.listen("a").await.status(), 502, "no event stream");
     Ok(())
