@@ -1,0 +1,307 @@
+[
+  [
+    "calls.start",
+    {
+      "instruction": "look"
+    },
+    [
+      "analysis",
+      "look"
+    ]
+  ],
+  [
+    "calls.start",
+    {
+      "purpose": "review",
+      "instruction": "review it"
+    },
+    [
+      "review",
+      "review it"
+    ]
+  ],
+  [
+    "calls.start",
+    {
+      "purpose": "design_review",
+      "focus": "design"
+    },
+    [
+      "design_review",
+      "Review the design documents changed in this worktree for gaps, contradictions and risks.\nFocus: design\nReport actionable correctness, durability, access-setting, compatibility or contract defects, most severe first. Each finding needs path:line, condition, effect and a concrete fix. Be concise; omit praise, restated diff and style nits. Do not omit distinct serious findings to meet a count or length target. If blocked or incomplete, say so and identify the missing evidence. Only after completing the requested review with no findings, reply exactly: No findings.\n\nReview finding calibration: Return verdict \"approve\" with zero findings when no concrete defect exists. Reserve critical/high for demonstrable runtime failure, data loss/corruption, broken build/deploy/startup, actual access/auth bypass, or an explicit requirement violated on a concrete trigger path. Do not report speculative what-ifs, theoretical hardening or style nits as blockers. Drop low-confidence concerns and collapse findings with the same root cause into one finding."
+    ]
+  ],
+  [
+    "calls.start",
+    {
+      "purpose": "design_review",
+      "child_session_id": "n-c",
+      "instruction": "again"
+    },
+    [
+      "design_review",
+      "again\n\nFollow-up review scope: Verify ONLY whether prior blocking findings were resolved and whether the fixes introduced concrete regressions. Do not re-audit untouched areas or invent new speculative/minor issues. Approve with zero findings if no concrete defect remains in that scope."
+    ]
+  ],
+  [
+    "calls.start",
+    {
+      "agent": "codex"
+    },
+    {
+      "error": {
+        "code": "invalid_argument",
+        "message": "unknown argument key (use 'provider' instead of 'agent'); accepted keys: provider, instruction, focus, design, purpose, capability, child_session_id, files, root, sessions, preset, title, reason, task, base, fresh, notify, risk, role, category, paths, traits, escalated_from, escalation_trigger, ask. See matrix_read({help:\"actions\"})"
+      },
+      "schema": 1,
+      "state": "error"
+    }
+  ],
+  [
+    "calls.start",
+    {
+      "instruction": " "
+    },
+    {
+      "error": {
+        "code": "invalid_argument",
+        "message": "instruction must be non-empty text up to 128 KiB"
+      },
+      "schema": 1,
+      "state": "error"
+    }
+  ],
+  [
+    "calls.start",
+    {
+      "instruction": "x",
+      "owner": "a"
+    },
+    {
+      "error": {
+        "code": "invalid_argument",
+        "message": "unknown argument key; accepted keys: provider, instruction, focus, design, purpose, capability, child_session_id, files, root, sessions, preset, title, reason, task, base, fresh, notify, risk, role, category, paths, traits, escalated_from, escalation_trigger, ask. See matrix_read({help:\"actions\"})"
+      },
+      "schema": 1,
+      "state": "error"
+    }
+  ],
+  [
+    "calls.start",
+    {
+      "instruction": "x",
+      "risk": "routine"
+    },
+    {
+      "error": {
+        "code": "invalid_argument",
+        "message": "risk belongs to review.start or a calls.start review or design_review"
+      },
+      "schema": 1,
+      "state": "error"
+    }
+  ],
+  [
+    "calls.start",
+    {
+      "focus": "design"
+    },
+    {
+      "error": {
+        "code": "invalid_argument",
+        "message": "focus, task, base and fresh need purpose review or design_review (or review.start); design belongs to review.start"
+      },
+      "schema": 1,
+      "state": "error"
+    }
+  ],
+  [
+    "calls.start",
+    {
+      "purpose": "design_review",
+      "focus": "x",
+      "instruction": "y"
+    },
+    {
+      "error": {
+        "code": "invalid_argument",
+        "message": "pass focus (review scope) for a fresh review or instruction for a continuation (with child_session_id) or analysis, not both"
+      },
+      "schema": 1,
+      "state": "error"
+    }
+  ],
+  [
+    "calls.start",
+    {
+      "purpose": "review",
+      "focus": "x",
+      "task": "abc",
+      "base": "abc"
+    },
+    {
+      "error": {
+        "code": "invalid_argument",
+        "message": "base must be a full 40- or 64-hex commit id, not a short or symbolic ref; resolve it with `git rev-parse <ref>` and never pad a short id"
+      },
+      "schema": 1,
+      "state": "error"
+    }
+  ],
+  [
+    "calls.start",
+    {
+      "purpose": "analysis",
+      "instruction": "x",
+      "child_session_id": "!"
+    },
+    {
+      "error": {
+        "code": "invalid_argument",
+        "message": "child_session_id is not a valid session id"
+      },
+      "schema": 1,
+      "state": "error"
+    }
+  ],
+  [
+    "calls.start",
+    {
+      "purpose": "wrong",
+      "instruction": "ok"
+    },
+    {
+      "error": {
+        "code": "invalid_argument",
+        "message": "operation must be a valid id; check argument types"
+      },
+      "schema": 1,
+      "state": "error"
+    }
+  ],
+  [
+    "calls.start",
+    {
+      "instruction": "x",
+      "provider": "auto",
+      "preset": "test"
+    },
+    {
+      "error": {
+        "code": "invalid_argument",
+        "message": "provider or preset is not a valid id"
+      },
+      "schema": 1,
+      "state": "error"
+    }
+  ],
+  [
+    "calls.start",
+    {
+      "purpose": "review",
+      "risk": "critical",
+      "instruction": "check"
+    },
+    {
+      "error": {
+        "code": "invalid_argument",
+        "message": "critical risk requires category and non-empty reason"
+      },
+      "schema": 1,
+      "state": "error"
+    }
+  ],
+  [
+    "calls.start",
+    {
+      "purpose": "analysis",
+      "instruction": "ok",
+      "provider": "codex",
+      "preset": "cheap"
+    },
+    [
+      "analysis",
+      "ok"
+    ]
+  ],
+  [
+    "calls.start",
+    {
+      "instruction": "look",
+      "files": [
+        "../here"
+      ]
+    },
+    {
+      "error": {
+        "code": "invalid_argument",
+        "message": "files must be paths relative to root, without a leading /, '.' or '..' segments; capture files outside root into the worktree first"
+      },
+      "schema": 1,
+      "state": "error"
+    }
+  ],
+  [
+    "review.start",
+    {
+      "focus": "code"
+    },
+    [
+      "review",
+      "Review this worktree's change (uncommitted work and commits not yet on the default branch). Read surrounding code as needed.\nFocus: code\nReport actionable correctness, durability, access-setting, compatibility or contract defects, most severe first. Each finding needs path:line, condition, effect and a concrete fix. Be concise; omit praise, restated diff and style nits. Do not omit distinct serious findings to meet a count or length target. If blocked or incomplete, say so and identify the missing evidence. Only after completing the requested review with no findings, reply exactly: No findings.\n\nReview finding calibration: Return verdict \"approve\" with zero findings when no concrete defect exists. Reserve critical/high for demonstrable runtime failure, data loss/corruption, broken build/deploy/startup, actual access/auth bypass, or an explicit requirement violated on a concrete trigger path. Do not report speculative what-ifs, theoretical hardening or style nits as blockers. Drop low-confidence concerns and collapse findings with the same root cause into one finding."
+    ]
+  ],
+  [
+    "review.start",
+    {
+      "design": true,
+      "focus": "look"
+    },
+    [
+      "design_review",
+      "Review the design documents changed in this worktree for gaps, contradictions and risks.\nFocus: look\nReport actionable correctness, durability, access-setting, compatibility or contract defects, most severe first. Each finding needs path:line, condition, effect and a concrete fix. Be concise; omit praise, restated diff and style nits. Do not omit distinct serious findings to meet a count or length target. If blocked or incomplete, say so and identify the missing evidence. Only after completing the requested review with no findings, reply exactly: No findings.\n\nReview finding calibration: Return verdict \"approve\" with zero findings when no concrete defect exists. Reserve critical/high for demonstrable runtime failure, data loss/corruption, broken build/deploy/startup, actual access/auth bypass, or an explicit requirement violated on a concrete trigger path. Do not report speculative what-ifs, theoretical hardening or style nits as blockers. Drop low-confidence concerns and collapse findings with the same root cause into one finding."
+    ]
+  ],
+  [
+    "review.start",
+    {
+      "instruction": "bad"
+    },
+    {
+      "error": {
+        "code": "invalid_argument",
+        "message": "review.start takes focus, not instruction, purpose or capability"
+      },
+      "schema": 1,
+      "state": "error"
+    }
+  ],
+  [
+    "review.start",
+    {
+      "task": "one"
+    },
+    {
+      "error": {
+        "code": "invalid_argument",
+        "message": "task binds reuse to a commit and needs base (full SHA from `git rev-parse <ref>`); omit both for an unbound review such as a design document"
+      },
+      "schema": 1,
+      "state": "error"
+    }
+  ],
+  [
+    "review.start",
+    {
+      "risk": "other"
+    },
+    {
+      "error": {
+        "code": "invalid_argument",
+        "message": "invalid risk"
+      },
+      "schema": 1,
+      "state": "error"
+    }
+  ]
+]

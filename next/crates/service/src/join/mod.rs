@@ -665,7 +665,10 @@ impl Joined {
         let by = caller.sender();
         // Its text is as long as one of the person for whom both sessions work.
         let author = control.as_ref().map_or(&caller, |_| &reg.owner);
-        let more = self.prepare_more(author, request)?;
+        let more = match call.as_ref().and_then(|c| c.long_text(request)) {
+            Some(body) => Some(body),
+            None => self.prepare_more(author, request)?,
+        };
         let reference = more.as_ref().map(uploads::More::reference).transpose()?;
         let submit =
             |text: &str| json!({"id":op,"text":reference.as_deref().unwrap_or(text),"by":by});

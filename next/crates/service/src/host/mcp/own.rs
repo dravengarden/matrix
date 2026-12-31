@@ -19,13 +19,12 @@ pub(super) const TOPIC: Topic = Topic {
     open: |_| !FAMILY.operations.is_empty(),
     value: |door| json!({"types":declared(door, "session", SDK)}),
     actions: |_| String::new(),
-    cards: &[(
-        "session.event",
+    cards: &[("session.event", |_| {
         "// await matrix.session.event(seq, {path?, describe?, offset?, chars?, limit?, expected?})\n\
         // Inspect raw JSON: event(seq) without path describes the root shape.\n\
         // Then pass a string JSON pointer in path (e.g. '/update/content/text') with offset/chars (default 1000, max 4000).\n\
-        // Objects/arrays page with offset/limit; use describe:true for shape. Continue from page.range.next; expected:revision detects changes.\n",
-    )],
+        // Objects/arrays page with offset/limit; use describe:true for shape. Continue from page.range.next; expected:revision detects changes.\n".into()
+    })],
 };
 
 pub(super) const SDK: &[&str] = &[SDK_HEADER, TEXT_TYPES, SESSION_VIEW, SESSION_TYPES, METHODS];

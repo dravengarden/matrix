@@ -190,6 +190,14 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             "{topic} {help}"
         );
     }
+    for (op, field) in [
+        ("calls.start", "design_review"),
+        ("calls.result", "result.range.next"),
+    ] {
+        let card = help(&mut ws, &g, op).await?["value"].take();
+        assert_eq!(card["operation"], op);
+        assert!(card["types"].as_str().unwrap().contains(field));
+    }
     // The old answer names only what works, and a missing one says so.
     let index = help(&mut ws, &g, "index").await?["value"].take();
     assert_eq!(index["api"], "cowboy-ts-v1");
@@ -197,6 +205,10 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
     assert_eq!(
         index["actions"],
         json!([
+            "calls.inspect",
+            "calls.wait",
+            "calls.observe",
+            "calls.capabilities",
             "calls.start",
             "calls.continue",
             "calls.get",
@@ -209,6 +221,8 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             "control.apply"
         ])
     );
+    let sdk = help(&mut ws, &g, "calls").await?["value"]["types"].take();
+    assert!(sdk.as_str().unwrap().contains("inspect(call_id: string)"));
     let both = help(&mut ws, &g, "calls,review").await?["value"].take();
     assert_eq!(both["revision"], index["revision"]);
     assert_eq!(
@@ -216,6 +230,7 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
         help(&mut ws, &g, "calls").await?["value"]
     );
     for missing in [
+        "review.start",
         "widgets.publish",
         "swarm",
         "sessions.history",
@@ -1497,6 +1512,12 @@ async fn docs_present_uses_only_the_granted_checkout_and_one_durable_card() -> R
             .unwrap()
             .contains("workspace_file")
     );
+    assert!(
+        help["value"]["types"]
+            .as_str()
+            .unwrap()
+            .contains("vasco_spec")
+    );
     let action = invoke(
         "docs.present",
         json!({"source":{"kind":"workspace_file","path":"notes/a.md"},"title":"Plan","summary":"Review","request_feedback":true}),
@@ -1603,3 +1624,163 @@ async fn docs_present_uses_only_the_granted_checkout_and_one_durable_card() -> R
 
 #[path = "call_placement.rs"]
 mod call_placement;
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn managed_calls_use_the_grant_and_one_receipt() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g) = parent(root.path(), "reviews").await?;
+    let card = help(&mut ws, &g, "review.start").await?;
+    assert!(card["value"]["types"].as_str().unwrap().contains("design?"));
+    let read =
+        |action: &str, args: Value| json!({"kind":"agent_invoke","action":action,"arguments":args});
+    let caps = ask(&mut ws, &g, read("calls.capabilities", json!({}))).await?;
+    assert_eq!(caps["value"]["max_per_turn"], 32, "{caps}");
+    let mut ids = vec![];
+    for (i, purpose) in ["analysis", "review", "design_review", "analysis"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut q = invoke(
+            "calls.start",
+            json!({"purpose":purpose,"instruction":format!("{i}{}", "x".repeat(if i==0{131071}else{9000})),"provider":"codex"}),
+        );
+        q["operation"] = json!(format!("a{i}"));
+        let reply = ask(&mut ws, &g, q.clone()).await?;
+        if i == 3 {
+            assert_eq!(reply["error"]["code"], "concurrency_limit", "{reply}");
+            break;
+        }
+        assert_eq!(reply["value"]["purpose"], purpose, "{reply}");
+        let id = reply["value"]["call_id"].clone();
+        assert!(id.is_string());
+        assert_eq!(ask(&mut ws, &g, q).await?, reply);
+        for request in [
+            read("calls.inspect", json!({"call_id":id})),
+            read("calls.observe", json!({"request_id":format!("a{i}")})),
+            read("calls.wait", json!({"call_id":id,"timeout_ms":0})),
+        ] {
+            assert_eq!(ask(&mut ws, &g, request).await?["value"]["call_id"], id);
+        }
+        let pending = ask(&mut ws, &g, read("calls.result", json!({"call_id":id}))).await?;
+        assert_eq!(pending["error"]["code"], "not_ready", "{pending}");
+        ids.push(id);
+    }
+    let page = ask(&mut ws, &g, read("calls.list", json!({"limit":2}))).await?;
+    assert_eq!(page["value"]["next_before"], ids[1]);
+    let page = ask(&mut ws, &g, read("calls.list", json!({"before":ids[1]}))).await?;
+    assert_eq!(page["value"]["calls"][0]["call_id"], ids[0]);
+    assert_eq!(
+        ask(
+            &mut ws,
+            &g,
+            read("calls.inspect", json!({"call_id":ids[0],"session":"n-b"}))
+        )
+        .await?["state"],
+        "error"
+    );
+    assert_eq!(
+        ask(
+            &mut ws,
+            &g,
+            invoke("calls.cancel", json!({"call_id":ids[0]}))
+        )
+        .await?["error"]["code"],
+        "operation_must_be_call_id"
+    );
+    drop(ws);
+    host.stop().await?;
+    Journal::open(&root.path().join("ledger"),&root.path().join("witness"))?.read_with(|tx|{
+        let count:u64=tx.query_row("SELECT count(*) FROM agent_calls WHERE caller='n-a'",[],|r|r.get(0))?;
+        assert_eq!(count,3);
+        let (body,mode):(Vec<u8>,String)=tx.query_row("SELECT p.body,m.desired FROM agent_calls c JOIN service_prompt_more p ON p.session=c.child AND p.id='command:'||c.prompt JOIN service_modes m ON m.session=c.child WHERE c.call=?",[ids[0].as_str().unwrap()],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        assert_eq!(serde_json::from_slice::<Value>(&body)?["text"],format!("0{}","x".repeat(131071)));
+        assert_eq!(mode,r#""read-only""#);
+        Ok(())
+    })
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn docs_present_vasco_by_id_and_path() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["agent_calls"] = json!({"mode":"tasks"});
+    data["file_view"] = json!(["fixture"]);
+    data["message_pins"] = json!(true);
+    fs::write(&cfg, data.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let id = request(&mut ws, "n-a").await?;
+    reply(&mut ws, id, "/worktrees/n-a", true).await?;
+    let g = grant(&mut ws).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    workers::ready(&mut ws, &start, "w").await?;
+    let present = |a: &Value| {
+        Message::Text(json!({"type":"event","event":{"event":"managed_call","request_id":"spec","grant":g,"action":a}}).to_string().into())
+    };
+    let path = "specs/changes/chg-01abcd-example/spec.md";
+    let file = json!({"type":"file","root":"/worktrees/n-a","path":path,"offset":0});
+    let tree = json!({"type":"tree","root":"/worktrees/n-a","path":"specs/changes"});
+    let mut action = invoke(
+        "docs.present",
+        json!({"source":{"kind":"vasco_spec","change_id":"chg-01abcd"},"request_feedback":true}),
+    );
+    let mut wrong = action.clone();
+    wrong["arguments"]["source"]["path"] = json!("specs/changes/chg-01abce-other/spec.md");
+    assert_eq!(
+        ask(&mut ws, &g, wrong).await?["error"]["message"],
+        "Vasco path and change ID do not match"
+    );
+    for count in [0, 2, 1] {
+        ws.send(present(&action)).await?;
+        let id = files::asked_for(&mut ws, tree.clone()).await?;
+        let entries = [
+            json!({"name":"chg-01abcd-example","directory":true}),
+            json!({"name":"chg-01abcd-other","directory":true}),
+        ];
+        files::answer(
+            &mut ws,
+            &id,
+            true,
+            json!({"entries":&entries[..count],"truncated":false}),
+        )
+        .await?;
+        if count != 1 {
+            let err = control(&mut ws).await?;
+            assert_eq!(
+                err["response"]["error"]["code"],
+                if count == 0 {
+                    "not_found"
+                } else {
+                    "revision_conflict"
+                },
+                "{err}"
+            );
+        }
+    }
+    for direct in [false, true] {
+        if direct {
+            action["operation"] = json!("path");
+            action["arguments"]["source"] = json!({"kind":"vasco_spec","path":path});
+            ws.send(present(&action)).await?;
+        }
+        let id = files::asked_for(&mut ws, file.clone()).await?;
+        files::answer(
+            &mut ws,
+            &id,
+            true,
+            json!({"size":6,"revision":"v1","text":"# Spec"}),
+        )
+        .await?;
+        let done = control(&mut ws).await?["response"].clone();
+        assert_eq!(done["state"], "ok", "{done}");
+        assert_eq!(ask(&mut ws, &g, action.clone()).await?, done);
+        let receipt = json!({"kind":"agent_invoke","action":"receipts.get","arguments":{"domain":"docs","operation":action["operation"]}});
+        assert_eq!(ask(&mut ws, &g, receipt).await?["value"]["result"], done);
+    }
+    host.stop().await
+}
