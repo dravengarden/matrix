@@ -59,6 +59,9 @@ pub struct Config {
     /// directory `account-vault`. A copy of it never holds a `vault.key`
     /// together with the credentials that it opens.
     pub(super) account_vault: Option<PathBuf>,
+    /// Exact enrolled Machine IDs allowed to receive additional shared providers.
+    #[serde(default)]
+    pub(super) shared_provider_machines: BTreeSet<String>,
     pub backup: PathBuf,
     pub witness: PathBuf,
     pub public_name: String,
@@ -193,6 +196,9 @@ pub struct Config {
     pub(super) settings_maintenance: bool,
     #[serde(default)]
     pub(super) settings_observability: bool,
+    /// The OTLP socket of the collector on this host. Without it nothing is
+    /// measured, here or in the page.
+    pub(super) timings: Option<PathBuf>,
     #[serde(default)]
     pub(super) settings_evals: bool,
     #[serde(default)]

@@ -264,6 +264,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_agent_defaults", Not),
     // Profiles of an account. The one of a session is in its own row.
     ("service_agent_receipts", Not),
+    ("service_agent_routes", Not),
     ("service_agent_seeds", Not),
     ("service_agents", Not),
     // How a person arranged the list.
@@ -1827,6 +1828,7 @@ pub(crate) mod tests {
         /// A quiet session with this queue, in Trash since the first moment.
         pub(crate) fn add(&self, s: &str, queue: &Value, effects: &Value) -> Result<()> {
             let reg = Registration {
+                delegation: None,
                 scope: None,
                 owner: Principal::Person("owner".into()),
                 provider: "fixture".into(),

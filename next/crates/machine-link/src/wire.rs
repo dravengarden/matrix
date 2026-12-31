@@ -124,11 +124,15 @@ pub fn command(
                 CoreCommand::Prompt {
                     session_id,
                     turn_id: command_id.clone(),
-                    cmid: Some(command_id.clone()),
+                    cmid: Some(if matches!(text, crate::Prompt::Goal { .. }) {
+                        format!("initial:{}", req.attempt.session)
+                    } else {
+                        command_id.clone()
+                    }),
                     command_id,
                     content: text.content(),
                     expected_worker_epoch: Some(worker_epoch),
-                    trace: None,
+                    trace: ledger.prompt_trace(&stream.binding, &req.attempt.attempt_id),
                     echo_artifacts: false,
                     observe_subagents: ledger.observe_subagents(&stream.binding),
                     acknowledged_uncertain_sequence: None,

@@ -49,14 +49,37 @@ impl Placed {
     }
 }
 impl Ledger for Placed {
-    fn one_sign_in(&self, account: &machine_wire::ProviderAccountId) -> bool {
+    fn prompt_trace(&self, session: &Session, attempt: &str) -> Option<machine_wire::TraceCarrier> {
+        self.routes
+            .get(&session.account)?
+            .service
+            .traces
+            .as_ref()?
+            .carrier(&session.launch.session_id, attempt)
+    }
+    fn deepseek_gateway(&self, launch: &StartSession) -> bool {
+        let Ok(Some(scope)) = Joined::account_of(&self.db, &launch.session_id, &self.original)
+        else {
+            return false;
+        };
+        self.routes.get(&scope).is_some_and(|route| {
+            route.account.as_ref().is_some_and(|a| {
+                a.gateway_launch(&self.machine, launch, || {
+                    route.service.retained_gateway(launch)
+                })
+            })
+        })
+    }
+    fn one_sign_in(&self, provider: &str, account: &machine_wire::ProviderAccountId) -> bool {
         self.routes
             .values()
             .filter_map(Route::login)
-            .any(|login| login.has_account(account))
+            .any(|login| login.has_account(provider, account))
     }
-    fn vaulted(&self, account: &machine_wire::ProviderAccountId) -> bool {
-        self.shared.iter().any(|one| one.account == *account)
+    fn vaulted(&self, provider: &str, account: &machine_wire::ProviderAccountId) -> bool {
+        self.shared
+            .iter()
+            .any(|one| one.matches_account(provider, account))
     }
     fn observe_subagents(&self, session: &Session) -> bool {
         self.target(session)

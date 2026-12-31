@@ -75,6 +75,13 @@ test("the status bar can show the quota of an account, and of a session on anoth
   expect(hosts(undefined)).toEqual([]);
 });
 
+test("the isolated DeepSeek client needs its own account or session", () => {
+  expect(drawn({accounts: []}).has("claude-deepseek")).toBe(false);
+  const ids = drawn({accounts: [{provider:"claude-deepseek", machine:"work",scope:"paid"}]});
+  expect(ids.has("claude-deepseek")).toBe(true);
+  expect(ids.has("claude-code")).toBe(false);
+});
+
 test("Create can resolve the original presets on both catalogs and the actual account default", () => {
   for (const compact of [false,true]) {
     const rows = drawn({

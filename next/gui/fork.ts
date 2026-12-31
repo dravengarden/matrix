@@ -55,9 +55,9 @@ export async function fork(service: Service, source: string, body: unknown, link
 }
 
 /** Why this session cannot be copied, as the service would say. */
-export function notForkable({ provider, parent, project }: T_Summary): string | undefined {
+export function notForkable({ provider, call, project }: T_Summary): string | undefined {
   if (provider !== "codex") return "Only Codex sessions can be forked in the new Matrix";
-  if (parent !== undefined) return "A managed call cannot be forked";
+  if (call !== undefined) return "A managed call cannot be forked";
   return project === undefined ? "Only a session with its own worktree can be forked" : undefined;
 }
 

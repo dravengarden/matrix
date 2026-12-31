@@ -302,6 +302,23 @@ export class Pages {
   }
 }
 
+// Pins, questions, widgets and their answers can change at a fixed
+// position. Only ordinary conversation text and turn markers qualify.
+function plainTail(session: string, page: Page): boolean {
+  let left = 128 * 1024;
+  return page.events.length > 0 && page.events.every(frame => {
+    left -= frame.frame.length;
+    if (left < 0 || frame.card || frame.answer) return false;
+    const row = shown(session, frame);
+    if (row.tag !== "envelope") return false;
+    const event = row.envelope;
+    if (event.kind === "turn_end" || event.kind === "lifecycle") return true;
+    const kind = updateOf(event);
+    return kind === "agent_message_chunk" || kind === "agent_thought_chunk" ||
+      (kind === "user_message_chunk" && frame.prompt !== undefined);
+  });
+}
+
 export class Matrix {
   readonly #receipts: Receipts | undefined;
   readonly #service: Service;
@@ -322,6 +339,9 @@ export class Matrix {
   readonly #sessions = new Map<string, Known>();
   readonly #children = new CallChildren();
   readonly #opened = new Set<string>();
+  // The reader may finish before the directory admits this same connection.
+  // Keep at most its first small page for the one ensuing bootstrap.
+  #opening: { session: string; page: Page } | undefined;
   #deletes = false;
   #library = false;
   readonly #trash: TrashView;
@@ -711,7 +731,9 @@ export class Matrix {
       title,
       next_reviewer: summary.review_model ?? known?.record?.summary.review_model,
       ...(call === undefined
-        ? {}
+        ? summary.call === undefined && summary.parent !== undefined && summary.parent !== summary.session
+          ? { parent_session_id: summary.parent, parent_relation: "delegation" }
+          : {}
         : {
             parent_session_id: summary.parent,
             parent_relation: "spawned",
@@ -953,6 +975,7 @@ export class Matrix {
   readable?: () => void;
   /** `shelf` are the sessions this device knew before. */
   async connect(send: Send, offers?: unknown, shelf: readonly string[] = [], preview?: Send, watched?: Promise<void>): Promise<void> {
+    this.#opening = undefined;
     const generation = ++this.#generation;
     this.#closed = false;
     // Only upserts until the entire directory is known. A partial sessions
@@ -1013,6 +1036,7 @@ export class Matrix {
     send({ type: "sync_patch", state: "title", version: 1, value: {}, confirmed: [], resync: true });
     for (const patch of arranged) send(patch);
     for (const row of rows) this.#review(row, send);
+    this.#checkOpening(rows);
     this.#send = send;
     for (const known of this.#sessions.values()) known.told = undefined;
     this.#models(rows);
@@ -1031,6 +1055,13 @@ export class Matrix {
       else if (!this.behind && this.#opened.has(session) && (known.shown?.last ?? 0) > known.position) known.owed++;
       this.#settle(session, 1500);
     }
+  }
+  #checkOpening(rows: readonly T_Summary[]): void {
+    // If the directory already saw a newer position, start its tail
+    // beside history as usual, without waiting for the second check.
+    const opening = this.#opening;
+    if (opening && !rows.some(row => row.session === opening.session && row.last === opening.page.last))
+      this.#opening = undefined;
   }
   /** Whether the list has to be read once more behind a line that is up. */
   behind = false;
@@ -1218,6 +1249,7 @@ export class Matrix {
   close(): void {
     this.#closed = true;
     this.#cut();
+    this.#opening = undefined;
     this.#service.forget();
     this.#leases?.close();
     this.#leases = undefined;
@@ -1228,6 +1260,10 @@ export class Matrix {
     this.#activity.clear();
     this.refreshMachines = undefined;
     this.#submissions.clear();
+    if (this.#uploads.size) {
+      this.#uploads.clear();
+      this.#uploadChanged();
+    }
     for (const known of this.#sessions.values()) {
       known.awaiting.clear();
       known.unseen.clear();
@@ -1364,13 +1400,17 @@ export class Matrix {
   #grewUntil = 0;
 
   select(session: string): void {
+    if (this.#opening?.session !== session) this.#opening = undefined;
     if (this.#growing && this.#growing.session !== session) this.#cut();
+    // A cached selection may never bootstrap again. open_session names
+    // the new reader before the DOM used by looking() has caught up.
+    this.#grow(session, true);
   }
   /** One conversation at a time comes as a stream, the one that is seen. A
    *  stream that ended by itself is not opened again at once. */
-  #grow(session: string): void {
+  #grow(session: string, selected = false): void {
     if (this.#closed || !this.grows || !this.#opened.has(session) || this.#growing?.session === session ||
-        this.looking() !== session || performance.now() < this.#grewUntil) return;
+        (!selected && this.looking() !== session) || performance.now() < this.#grewUntil) return;
     this.#cut();
     const end = new AbortController();
     const mine: Growing = { session, end, covered: 0 };
@@ -1595,7 +1635,7 @@ export class Matrix {
   }
 
   // A metadata-only page must not make earlier rows unreachable.
-  async #window(session: string, before?: number, bootstrap = false, cancel?: AbortSignal, cached = false) {
+  async #window(session: string, before?: number, bootstrap = false, cancel?: AbortSignal, cached = false, admitted?: Page) {
     const pages: Page[] = [];
     const opening = before === undefined;
     let prefix: Envelope | undefined;
@@ -1611,7 +1651,8 @@ export class Matrix {
       const range = before !== undefined ? { before }
         : sizeFirst && cached ? { limit: 32 }
         : sizeFirst && busy ? { limit: 2 } : {};
-      const read = await this.#service.transcript(session, range, cancel);
+      const read = admitted ?? await this.#service.transcript(session, range, cancel);
+      admitted = undefined;
       // Nothing before a clear is shown again, here as on a page that saw it happen.
       const cleared = read.events.findLastIndex((event) => {
         const result = shown(session, event);
@@ -1756,10 +1797,16 @@ export class Matrix {
     return this.#serial(session, async () => {
       cancel?.throwIfAborted();
       const debt = this.#known(session).owed;
-      const asked = this.#history(session, false, false, cancel);
+      const opening = this.#send && cached && this.#opening?.session === session ? this.#opening.page : undefined;
+      if (this.#send) this.#opening = undefined;
+      const asked = this.#history(session, false, !!opening, cancel);
       asked.catch(() => undefined);
       if (!this.#service.adaptive) this.#earlier(session, cancel);
-      let { pages, reached, projection } = await this.#window(session, undefined, true, cancel, cached);
+      // Recheck authorization and position. A new frame, including a
+      // clear, needs the ordinary window even if the page had a copy.
+      const admitted = opening && (await asked).summary.last === opening.last &&
+        this.#known(session).position === opening.last ? opening : undefined;
+      let { pages, reached, projection } = await this.#window(session, undefined, true, cancel, cached, admitted);
 
       const history = await asked;
       // The pending decision may predate the first short read. Match by
@@ -1822,6 +1869,11 @@ export class Matrix {
       // the completed read over its live line before any later changes.
       if (expired && this.#service.adaptive && generation === this.#generation) {
         for (const message of result.messages) this.#send?.(message);
+      }
+      const tail = pages[0];
+      if (!this.#send && cached && this.#service.adaptive && !signal?.aborted && !cancel?.aborted &&
+          pages.length === 1 && tail && tail.events.length <= 32 && plainTail(session, tail)) {
+        this.#opening = { session, page: tail };
       }
       queueMicrotask(() => this.#grow(session));
       // What was asked for before the watch may miss a change nobody names.
@@ -3027,9 +3079,24 @@ export class Matrix {
     }
   }
 
+  // Page-local only. A receipt confirms one attachment, never the prompt.
+  readonly #uploads = new Map<string, { done: number; total: number }>();
+  uploadProgress(session: string, operation: string) {
+    const progress = this.#uploads.get(submitKey(session, operation));
+    return progress && { ...progress };
+  }
+  #uploadChanged(): void {
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("matrix-upload-progress"));
+  }
+
   /** Whether the service has every one of them. Two are on their way at once,
    *  so that the next need not wait for the receipt of the one before. */
-  async #uploaded(session: string, parts: Awaited<ReturnType<typeof prepare>>): Promise<boolean> {
+  async #uploaded(session: string, operation: string, parts: Awaited<ReturnType<typeof prepare>>): Promise<boolean> {
+    if (!parts.length) return true;
+    const key = submitKey(session, operation);
+    const progress = { done: 0, total: parts.length };
+    this.#uploads.set(key, progress);
+    this.#uploadChanged();
     const under = new Map<string, Promise<boolean>>();
     let next = 0;
     let all = true;
@@ -3041,10 +3108,21 @@ export class Matrix {
         const answer = this.#service.upload(session, part);
         under.set(digest, answer);
         if (!(await answer)) all = false;
+        else if (this.#uploads.get(key) === progress) {
+          progress.done++;
+          if (progress.done < progress.total) this.#uploadChanged();
+        }
       }
     };
-    await Promise.all([lane(), lane()]);
-    return all;
+    try {
+      await Promise.all([lane(), lane()]);
+      return all;
+    } finally {
+      if (this.#uploads.get(key) === progress) {
+        this.#uploads.delete(key);
+        this.#uploadChanged();
+      }
+    }
   }
 
   async #submit(
@@ -3147,7 +3225,7 @@ export class Matrix {
       )
         return reject("Attachments changed. Nothing sent.");
       if (parts.length > 0) markPending(mark);
-      if (!(await this.#uploaded(session, parts)) && !sent())
+      if (!(await this.#uploaded(session, operation, parts)) && !sent())
         return reject(this.#lies(session) ??
           "Attachment upload not confirmed. Nothing sent. Keep the attachments and try again.",
         );

@@ -82,7 +82,7 @@ impl Joined {
 
     pub(super) fn only_person(&self, reg: &Registration) -> bool {
         // Person-only callers for other providers do not imply a Claude handover.
-        provider::protected(&reg.provider)
+        (provider::protected(&reg.provider) && !self.gateway_key(reg))
             || self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Claude)
     }
 

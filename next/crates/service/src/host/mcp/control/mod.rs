@@ -106,6 +106,7 @@ impl Write {
             plain: false,
             asleep: None,
             place: None,
+            route: None,
             helps: false,
         }
     }

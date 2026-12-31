@@ -229,6 +229,7 @@ impl Joined {
             turn: None,
             asleep: None,
             place: None,
+            route: None,
         };
         let (state, held, now) = self.db.read_with(|tx| {
             Ok((
@@ -276,10 +277,12 @@ impl Joined {
         let reg = self.registration(session)?;
         let status = self.summary(session, &reg)?.activity;
         let steer = self.steer_target(session, &reg)?;
+        let wrap = self.wrap_target(session, &reg)?;
         self.db.read_with(|tx| {
             Ok(json!({
                 "target":running(tx, session)?.map(|(_, target)| target),
-                "controls":{"next_checkpoint":steer.as_ref().is_some_and(|s| s.checkpoint == Some(true))},
+                "wrap_up_steering":wrap.is_some(),
+                "controls":{"version":1,"next_checkpoint":steer.as_ref().is_some_and(|s| s.checkpoint == Some(true))},
                 "steer":steer.is_some_and(|s| s.target.is_some()),
                 "editing":queue_lease::current(tx, session, (self.now)())?.is_some(),
                 "status":status,

@@ -115,7 +115,7 @@ function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
   // These Machine receipts belong to the local operator. Expose only status.
   // The display catalog has no secret_input method, so the field stays disabled.
   const keys = rows.filter(r =>
-    ["matrix-pi-openai", "codex-deepseek", "deepseek-harness"].includes(r.provider));
+    ["matrix-pi-openai", "codex-deepseek", "deepseek-harness", "claude-deepseek"].includes(r.provider));
   return answer({
     dataset,
     session_admission: "enabled",
@@ -277,7 +277,7 @@ export async function dashboard(
     if (new Set(rows.map((r) => r.label)).size !== rows.length)
       throw new Error("Ambiguous account");
     return rows.filter((r) => r.provider === "codex" || r.provider === "antigravity" ||
-      (["grok", "codex-deepseek", "deepseek-harness", "matrix-pi-openai"].includes(r.provider) &&
+      (["grok", "codex-deepseek", "deepseek-harness", "claude-deepseek", "matrix-pi-openai"].includes(r.provider) &&
         placed.some(a => a.scope === r.label && a.provider === r.provider)));
   };
   if (req.method === "POST" && path.endsWith("/controls")) {
