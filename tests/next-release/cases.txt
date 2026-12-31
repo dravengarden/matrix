@@ -313,6 +313,7 @@ updateLoads
 updateMissing
 updateNearlyFull
 updateReload
+updateReloadSlow
 updateSent
 updateSlow
 updateTabs

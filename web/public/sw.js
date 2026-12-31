@@ -382,27 +382,27 @@ function deployedIndex() {
 // A page has just had the deployed one stored and is about to open it.
 let updateStored = false;
 
-/** A person who reloads asks for the deployed page. Undefined when the stored
- *  one is the same, was just fetched for an update (applying it stays
- *  instant), or when the line does not bring the document in time. */
-async function reloadedShell(cached) {
+/** How long a person who reloads waits for a new page before the stored one. */
+const RELOAD_WAIT_MS = 4_000;
+
+/** A person who reloads asks for the deployed page. They get it if the document
+ *  and its missing files are here in time. If not, the stored page opens, the
+ *  download goes on and the page offers the update. Undefined when the stored
+ *  page is the deployed one, or was just fetched for an update. */
+async function reloadedShell(event, cached) {
   const stored = updateStored;
   updateStored = false;
   if (stored || await rollbackAttempts() > 0) return undefined;
-  let answered = false;
-  const whole = (async () => {
+  const tag = cached.headers.get("etag");
+  const download = (async () => {
+    if (shellRefresh) return shellRefresh;
     const page = await deployedIndex();
-    answered = true;
-    if (!isShellResponse({ pathname: "/" }, page)) return undefined;
-    const tag = page.headers.get("etag");
-    if (tag && tag === cached.headers.get("etag")) return undefined;
-    // Its files are asked for as soon as it is parsed.
-    self.matrixBundle?.learn(await page.clone().text(), page);
-    return page;
-  })().catch(() => undefined);
-  // A slow line that answers gets the time for the document. A silent one does not.
-  const late = pause(8_000).then(() => answered ? pause(START_ANSWER_MS - 8_000) : undefined);
-  return Promise.race([whole, late]);
+    if (tag && page.headers.get("etag") === tag) return undefined;
+    return refreshShell(page);
+  })().catch(() => false);
+  event.waitUntil(download);
+  const done = await Promise.race([download, pause(RELOAD_WAIT_MS).then(() => false)]);
+  return done === undefined ? undefined : await cachedShell() ?? cached;
 }
 
 /** Opened without a line before the app was stored. An installed app has no
@@ -495,7 +495,11 @@ function refreshShell(candidate, fresh = false) {
       if (await rollbackAttempts() > 0) return false;
       const response = candidate ?? await deployedIndex();
       if (!isShellResponse({ pathname: "/" }, response)) return false;
-      const html = await response.clone().text();
+      // A body that stays silent for good would hold back every later refresh.
+      const html = await Promise.race([
+        response.clone().text(),
+        pause(120_000).then(() => { throw new TypeError("No document."); }),
+      ]);
       self.matrixBundle?.learn(html, response);
       const urls = bootAssetUrls(html);
       if (!await cacheBootAssets(urls, fresh)) return false;
@@ -836,11 +840,8 @@ self.addEventListener("fetch", (event) => {
       if (!wantsDeployed) {
         const cached = await cachedShell();
         if (cached) {
-          const deployed = ["no-cache", "reload"].includes(request.cache) && await reloadedShell(cached);
-          if (deployed) {
-            event.waitUntil(refreshShell(deployed.clone()));
-            return deployed;
-          }
+          const reloaded = ["no-cache", "reload"].includes(request.cache) && await reloadedShell(event, cached);
+          if (reloaded) return reloaded;
           event.waitUntil(refreshShell());
           return cached;
         }
