@@ -89,6 +89,7 @@ impl Joined {
             change(tx, owner, &id, cmd, (self.now)(), false, binding)?;
             let mut result = read(tx, owner, cmd, false)?;
             result.plan = None;
+            result.proposed_plan = None;
             result.runs.truncate(usize::from(cmd.action == A::Seen));
             tx.execute(
                 "INSERT INTO automation_ops VALUES(?,?,?,?)",
