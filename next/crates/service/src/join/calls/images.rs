@@ -49,7 +49,7 @@ pub(crate) fn prepare(
         bail!("ambiguous workspace")
     };
     let call = call_id(parent, op)?;
-    Ok(ImageRound {
+    let round = ImageRound {
         parent_session_id: parent.clone(),
         child_session_id: format!("n-{call}"),
         call_id: call,
@@ -57,7 +57,17 @@ pub(crate) fn prepare(
         source_cwd: worker.launch.cwd.clone(),
         profile: ImageProfile::ImageV1,
         files: vec![],
-    })
+    };
+    drop(roots);
+    service.db.write_with(|tx| {
+        live(tx, parent, true)?;
+        ensure!(
+            machine::view(tx, parent)?.is_some_and(|v| &v.binding == worker),
+            "wrong worker"
+        );
+        image_cleanup::remember(tx, parent, &round.child_session_id, machine)
+    })?;
+    Ok(round)
 }
 pub(super) fn save(
     tx: &Transaction<'_>,

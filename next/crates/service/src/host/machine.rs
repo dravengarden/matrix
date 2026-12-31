@@ -147,6 +147,7 @@ struct Peer {
     presence: Mutex<Presence>,
 }
 pub(super) struct Machines {
+    service_id: String,
     memory: Arc<memory::Relay>,
     memory_home: Option<String>,
     peers: BTreeMap<String, Arc<Peer>>,
@@ -198,6 +199,7 @@ impl Machines {
             })
             .collect();
         Ok(Arc::new(Self {
+            service_id: cfg.service_id.clone(),
             memory: Arc::default(),
             memory_home: cfg.memory_home.clone().filter(|_| cfg.session_memory),
             peers,

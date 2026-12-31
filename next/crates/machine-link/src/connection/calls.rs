@@ -396,3 +396,44 @@ impl<L: Ledger + 'static> Link<L> {
             .map_err(|_| Error::Closed)
     }
 }
+
+impl<L: Ledger> Link<L> {
+    /// Only for a retired image round whose worker has already been forgotten.
+    pub fn close_image(
+        &self,
+        conn: Connection,
+        service: &str,
+        id: String,
+        child: &str,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            if !id.starts_with(crate::CLEANUP_PREFIX)
+                || !child.strip_prefix("n-c-").is_some_and(|hash| {
+                    hash.len() == 64 && hash.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+                })
+                || i.ledger.view(child)?.is_some()
+            {
+                return Err(Error::Conflict);
+            }
+            let packet = ex::Frame::Command {
+                command: ex::Control::Execution {
+                    request_id: id,
+                    request: Box::new(ex::Request {
+                        service_id: service.into(),
+                        machine_id: i.machine.clone(),
+                        action: ex::Action::CloseManagedChild {
+                            child_session_id: child.into(),
+                        },
+                    }),
+                },
+            };
+            i.write(&packet.encode().map_err(|_| Error::Protocol)?)
+        })
+    }
+}

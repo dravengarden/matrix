@@ -1162,6 +1162,7 @@ impl Joined {
     /// The reserved ID and what is still to do for it, before its rows go.
     fn mark(&self, tx: &Transaction<'_>, tables: &[ledger::Table], s: &str) -> Result<()> {
         let reg = Self::registration_in(tx, s)?.context("unknown session")?;
+        image_cleanup::retire(tx, s)?;
         tx.execute("INSERT OR IGNORE INTO service_tree_names VALUES(?)", [s])?;
         let place: Option<(String, String)> = tx
             .query_row(
@@ -3537,6 +3538,60 @@ pub(crate) mod tests {
         let error = shelf.erase(&["asks", "answers"]).unwrap_err().to_string();
         assert!(error.contains("outcome of a call is unknown"), "{error}");
         assert_eq!(shelf.left()?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn image_purge_keeps_machine_cleanup_until_confirmation() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["asks", "n-c-image"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        shelf.call("asks", "n-c-image", "dropped")?;
+        shelf
+            .run("UPDATE agent_calls SET call='c-image',input_digest='notify:image_generate:d'")?;
+        let binding = json!({"binding":{"schema":1,"phase":"managed_child","session_id":"n-c-image","parent_session_id":"asks","machine_id":"fixture","workspace_id":"demo","cwd":"/managed/n-c-image/workspace","profile":"image_v1"},"generation":"pin","account":"scope"});
+        shelf.db().write_with(|tx| {
+            tx.execute(
+                "INSERT INTO agent_image_rounds(call,binding,artifacts) VALUES('c-image',?,?)",
+                (serde_json::to_vec(&binding)?, b"[]".as_slice()),
+            )?;
+            Ok(())
+        })?;
+        shelf.erase(&["asks", "n-c-image"])?;
+        assert_eq!(shelf.count("agent_image_rounds")?, 0);
+        assert!(
+            shelf
+                .db()
+                .read_with(|tx| Ok(tx.table_exists(None, "service_image_cleanup")?))?,
+            "lost the Machine cleanup obligation"
+        );
+        assert_eq!(
+            shelf.texts(
+                "SELECT child FROM service_image_cleanup WHERE machine='fixture' AND retired=1"
+            )?,
+            ["n-c-image"]
+        );
+        shelf.joined.image_closed("n-c-image", "elsewhere")?;
+        assert_eq!(shelf.count("service_image_cleanup")?, 1);
+        shelf.joined.image_closed("n-c-image", "fixture")?;
+        assert_eq!(shelf.count("service_image_cleanup")?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn orphaned_image_preparation_awaits_permanent_deletion() -> Result<()> {
+        let shelf = Shelf::new()?;
+        shelf.add("asks", &json!([]), &json!([]))?;
+        shelf
+            .db()
+            .write_with(|tx| image_cleanup::remember(tx, "asks", "n-c-unanswered", "fixture"))?;
+        assert!(shelf.joined.image_debts()?.is_empty());
+        shelf.erase(&["asks"])?;
+        assert_eq!(
+            shelf.joined.image_debts()?,
+            [("n-c-unanswered".into(), "fixture".into())]
+        );
         Ok(())
     }
 }
