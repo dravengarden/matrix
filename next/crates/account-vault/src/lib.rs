@@ -444,16 +444,18 @@ impl Account {
 
     /// The wipe for a Machine that has no place any more, whatever the state of
     /// the account. A Machine takes only a higher number than the one it has,
-    /// so it gets one that no credential ever had or gets.
+    /// so it gets one that no credential ever had or gets. It names the contract
+    /// of the package that runs now: a Machine compares it even for a wipe.
     pub fn seal_wipe(
         &self,
-        provider: &str,
+        contract: &Contract,
         machine: &str,
         recipient: [u8; 32],
         signer: &impl Signer,
     ) -> Result<SealedProviderAuth> {
+        let provider = &*contract.provider;
         let mut providers = self.providers.write().unwrap();
-        let stored = providers
+        let mut stored = providers
             .get(provider)
             .cloned()
             .context("account not signed in")?;
@@ -466,6 +468,10 @@ impl Account {
             used
         };
         let action = ProviderAuthAction::Wipe;
+        stored.fingerprint.clone_from(&contract.fingerprint);
+        stored
+            .projection_schema
+            .clone_from(&contract.projection_schema);
         self.sealed(stored, number, action, &[], recipient, signer)
     }
 

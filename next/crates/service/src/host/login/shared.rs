@@ -113,6 +113,8 @@ pub(super) struct Place {
     shared: Arc<Shared>,
     /// The first credential of each sign-in that its Machine confirmed.
     first: Records,
+    /// That credential was confirmed with another package.
+    older: AtomicBool,
     db: Journal,
     order: Mutex<Order>,
 }
@@ -318,7 +320,7 @@ impl Shared {
         if !due(&self.backoff.lock().unwrap()) {
             return Ok(());
         }
-        let envelope = vault.seal_wipe(provider, machine, recipient, &self.signer)?;
+        let envelope = vault.seal_wipe(&self.contract, machine, recipient, &self.signer)?;
         let (id, generation) = (nonce()?, envelope.auth_generation);
         self.sent.above(&self.binding, generation)?;
         self.sent
@@ -396,15 +398,18 @@ impl Login {
         scope: &str,
     ) -> Result<()> {
         let first = Records::install(db.clone(), &format!("at:{scope}"), &self.binding.machine)?;
+        let mut older = false;
         if let Some(row) = first
             .read(None)?
             .filter(|row| row.binding.same_shared_account(&self.binding))
         {
             self.generation.store(row.generation, Ordering::Release);
+            older = row.binding.fingerprint != self.binding.fingerprint;
         }
         self.place = Some(Place {
             shared,
             first,
+            older: AtomicBool::new(older),
             db,
             order: Mutex::default(),
         });
@@ -473,6 +478,17 @@ impl Login {
     pub(super) fn wiped_up_to(&self) -> u64 {
         self.shared().and_then(|s| s.vault.as_ref()).map_or(0, |v| {
             v.wipe_of(&self.binding.provider, &self.binding.machine)
+        })
+    }
+    /// The sign-in confirmed here was made for the contract of another package,
+    /// and there is a new one since. Nothing that used it can go on.
+    pub(super) fn over(&self) -> bool {
+        self.place.as_ref().is_some_and(|place| {
+            place.older.load(Ordering::Acquire)
+                && place
+                    .shared
+                    .status()
+                    .is_some_and(|s| s.since > self.generation.load(Ordering::Acquire))
         })
     }
     /// The first sign-in here whose sessions go on, if the authority holds
@@ -1019,16 +1035,15 @@ impl Login {
         // A program that outlived the wipe can write into its home again. Its
         // Machine then takes no credential until that is gone too. A Machine
         // with a login in use has only missed a newer one: never wipe that.
-        let again = !signed_out
-            && self.current().is_none()
+        let again = self.current().is_none()
             && vault.owes_since_wipe(provider, machine)
             && shared.backoff.lock().unwrap().before(machine, status.made);
-        let envelope = if again {
-            vault.seal_wipe(provider, machine, recipient, &shared.signer)?
+        // Files of another contract: the Machine takes nothing beside them.
+        let over = self.over() && vault.wipe_of(provider, machine) < status.since;
+        let envelope = if signed_out || again || over {
+            vault.seal_wipe(&shared.contract, machine, recipient, &shared.signer)?
         } else {
-            if !signed_out {
-                vault.offered(provider, (machine, &enrolment))?;
-            }
+            vault.offered(provider, (machine, &enrolment))?;
             vault.seal(provider, recipient, &shared.signer)?
         };
         let (request_id, generation) = (nonce()?, envelope.auth_generation);
@@ -1142,12 +1157,7 @@ impl Login {
         let machine = &self.binding.machine;
         let state = authority_state(route)?;
         let wipe = self.wiped_up_to();
-        // Sessions of a sign-in for another contract find nothing they can use.
-        let over = place.first.read(None)?.is_some_and(|row| {
-            row.binding.fingerprint != self.binding.fingerprint
-                && shared.begins(machine) > Some(row.generation)
-        });
-        let good = !over
+        let good = !self.over()
             && !state.all_anew
             && state
                 .logins
@@ -1187,6 +1197,7 @@ impl Login {
             &identity,
         )?;
         self.generation.store(generation, Ordering::Release);
+        place.older.store(false, Ordering::Release);
         route.wake();
         Ok(())
     }
