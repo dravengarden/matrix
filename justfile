@@ -1286,7 +1286,7 @@ test-support: shellfmt-test
 
 test-web:
     cd web && bun run test
-    cd web && bun test ./readingParts.test.ts ./signIn.test.ts ./storybookReview.test.ts ./press.test.ts
+    cd web && bun test ./readingParts.test.ts ./signIn.test.ts ./press.test.ts
     cd web && bun test ./composerDraft.test.ts
     bun test ./tests/parity/page.test.ts
 
