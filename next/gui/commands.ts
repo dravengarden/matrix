@@ -30,7 +30,7 @@ export function commands(update: unknown): readonly Command[] {
     all.set(name, {
       name,
       description,
-      ...(held ? { held } : {}),
+      ...((held != null && held !== "") ? { held } : {}),
     });
   }
   const rows = [...all.values()];

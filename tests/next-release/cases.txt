@@ -257,6 +257,7 @@ sessionTools
 sessionToolsOpening
 sessionUpdate
 settings
+shorterTrash
 sideQuestion
 signInDevice
 signInSlowPress
@@ -322,6 +323,7 @@ updateSlow
 updateTabs
 updateTap
 updateTyped
+uploadProgress
 uploadRefusal
 viewRefused
 wayBack

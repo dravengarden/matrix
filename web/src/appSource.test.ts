@@ -183,6 +183,7 @@ export const SPLIT_SOURCES = {
     "./store/currentTurnSend.ts",
     "./store/inbound.ts",
     "./store/connection.ts",
+    "./store/inspectLegacyRecords.ts",
     "./store/sessionActions.ts",
   ],
 } as const;

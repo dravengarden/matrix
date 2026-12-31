@@ -1,3 +1,4 @@
+import { isTruthy } from "../gui/truth.ts";
 const send = '[data-composer-action="send"],[data-mobile-primary-composer] button:is([aria-label="send" i],[aria-label="Choose delivery"],[aria-label="Enqueue message"])';
 const reader = "[data-transcript-session]";
 const work = '[data-cockpit-work-tabs] :is([data-ui-tab="review"],[data-ui-tab="artifacts"])[data-ui-active="true"] [role="tab"][aria-selected="true"]';
@@ -14,7 +15,7 @@ export async function waitForNoticeSlot(): Promise<void> {
   const end = performance.now() + 6000;
   do {
     await new Promise(resolve => requestAnimationFrame(resolve));
-    if (!visible(".MuiSnackbar-root")) return;
+    if (visible(".MuiSnackbar-root") == null) return;
     await new Promise(resolve => setTimeout(resolve, 100));
   } while (performance.now() < end);
 }
@@ -24,27 +25,27 @@ export async function waitForNoticeSlot(): Promise<void> {
 export function screen(): string | undefined {
   const phone = visible(mobile);
   const title = (phone ?? visible(desktop))?.dataset["renameKey"];
-  if (!title) return;
-  const id = phone ? visible("[data-workspace-session]")?.dataset["workspaceSession"]
+  if ((title == null || title === "")) return;
+  const id = phone != null ? visible("[data-workspace-session]")?.dataset["workspaceSession"]
     : visible("[data-cockpit-prompt-session]")?.dataset["cockpitPromptSession"];
-  if (!id || (!phone && visible("[data-desktop-prompt-session]")?.dataset["desktopPromptSession"] !== id)) return;
+  if ((id == null || id === "") || (phone == null && visible("[data-desktop-prompt-session]")?.dataset["desktopPromptSession"] !== id)) return;
   const transcript = visible(`[data-transcript-session="${CSS.escape(id)}"]`);
-  if (!transcript) {
+  if (transcript == null) {
     // Code and Artifacts replace the reader. Both belong to the root
     // session. Require its selected tab and both prompt owners to agree,
     // with no other pane or visible conversation to disambiguate.
-    if (phone || title !== id || visible(reader)) return;
+    if (phone != null || title !== id || visible(reader) != null) return;
     const panes = document.querySelectorAll("[data-desktop-stage-pane]");
     return panes.length === 1 && visible(work)?.closest("[data-desktop-stage-pane]") === panes[0]
       ? id : undefined;
   }
   if (title === id) return id;
-  if (phone) return;
+  if (phone != null) return;
   // A fork opens inside its source tab. Require the selected child title
   // in the very pane displaying this transcript, even for identically named forks.
   const pane = transcript.closest("[data-desktop-stage-pane]");
   const tab = pane?.querySelector(`[data-inline-agent-tab="session:${CSS.escape(id)}"][aria-selected="true"]`);
-  return tab?.getClientRects().length ? id : undefined;
+  return isTruthy(tab?.getClientRects().length) ? id : undefined;
 }
 
 // The phone composer dismisses the keyboard again on the next paint after
@@ -57,27 +58,27 @@ function watchNextTap(): void {
   window.addEventListener("pagehide", reset);
   window.addEventListener("pointerdown", event => {
     const target = event.target;
-    if (dismissed && target === dismissed) {
+    if (dismissed != null && target === dismissed) {
       tapped = dismissed;
       return;
     }
     reset();
-    if (target instanceof Element && target.closest(send + ",[data-delivery-command]")) {
+    if (target instanceof Element && (target.closest(send + ",[data-delivery-command]")) != null) {
       const editor = visible("[data-mobile-primary-composer] textarea[data-mobile-native-textarea]");
-      if (editor instanceof HTMLTextAreaElement && editor.value) sending = editor;
+      if (editor instanceof HTMLTextAreaElement && editor.value !== "") sending = editor;
     }
   }, true);
   window.addEventListener("focusout", event => {
     const editor = event.target;
-    if (editor === sending && sending && !sending.value) {
+    if (editor === sending && isTruthy(sending) && sending.value === "") {
       dismissed = sending;
       sending = undefined;
       requestAnimationFrame(() => requestAnimationFrame(() => {
         if (dismissed === editor) reset();
       }));
-    } else if (editor === tapped && tapped && event.relatedTarget === null) {
+    } else if (editor === tapped && isTruthy(tapped) && event.relatedTarget === null) {
       queueMicrotask(() => {
-        if (tapped === editor && tapped && document.activeElement === document.body &&
+        if (tapped === editor && isTruthy(tapped) && document.activeElement === document.body &&
             document.hasFocus() && tapped.isConnected) tapped.focus({ preventScroll: true });
       });
     }
@@ -99,9 +100,9 @@ export function watchPrompt(
   // at turn end. Dismiss only its own confirmation via the cancel action.
   new MutationObserver((changes) => {
     if (!changes.some(({ target }) => target instanceof HTMLButtonElement &&
-        target.matches('button[aria-label="cancel"]:disabled') && target.getClientRects().length)) return;
+        target.matches('button[aria-label="cancel"]:disabled') && target.getClientRects().length > 0)) return;
     const dialog = visible('[role="dialog"]');
-    if (!dialog?.textContent?.includes("Stop the running turn?")) return;
+    if ((dialog?.textContent?.includes("Stop the running turn?")) !== true) return;
     [...dialog.querySelectorAll("button")].find(b => b.textContent?.startsWith("Keep running"))?.click();
   }).observe(document.body, { attributes: true, attributeFilter: ["disabled"], subtree: true });
   const relevant = [reader, mobile, desktop, send, "[data-desktop-stage-pane]", "[data-ui-tab]", "[data-inline-agent-tab]", "[data-cockpit-prompt-session]", "[data-desktop-prompt-session]"].join(",");
@@ -136,12 +137,15 @@ export function watchPrompt(
       visible("[data-desktop-region='prompt.composer'] [contenteditable=true]");
     // CodeMirror renders a window and replaces attachment tokens with widgets.
     // Read the backing document via the same tile as EditorView.findFromDOM.
-    const content = editor as (HTMLElement & {
-      cmTile?: { root?: { view?: { state: { doc: { toString(): string } } } } };
-    }) | undefined;
-    const text = editor instanceof HTMLTextAreaElement ? editor.value : content?.cmTile?.root?.view?.state.doc.toString();
+    let doc:unknown=editor;
+    for(const field of ["cmTile","root","view","state","doc"]) {
+      doc=typeof doc==="object"&&doc!==null?Reflect.get(doc,field):undefined;
+    }
+    const render:unknown=typeof doc==="object"&&doc!==null?Reflect.get(doc,"toString"):undefined;
+    const text=editor instanceof HTMLTextAreaElement?editor.value:
+      typeof render==="function"?String(Reflect.apply(render,doc,[])):undefined;
     author(id, text?.trimEnd(), target instanceof Element &&
-      !!target.closest('[data-delivery-command="steer"],[data-delivery-command="checkpoint"]'));
+      isTruthy(target.closest('[data-delivery-command="steer"],[data-delivery-command="checkpoint"]')));
   }
   let starting: Element | null = null;
   let pressed: string | null | undefined;
@@ -155,7 +159,7 @@ export function watchPrompt(
   window.addEventListener("pointerup", event => {
     // The phone replaces Enqueue with Send as startup finishes. WebKit
     // delivers the release to the new button and drops the click entirely.
-    if (pressed !== undefined && (pressed === null || blocked(event) || pressed !== ready() || (starting && !starting.isConnected))) {
+    if (pressed !== undefined && (pressed === null || blocked(event) || pressed !== ready() || (starting != null && !starting.isConnected))) {
       stop(event);
       if (pressed !== null) refuse(event);
       pressed = null;
@@ -168,7 +172,7 @@ export function watchPrompt(
     pressed = undefined;
     if (!action(event)) return;
     const now = blocked(event) ? undefined : ready();
-    if (now && event.detail === 0) capture(now, event);
+    if ((now != null && now !== "") && event.detail === 0) capture(now, event);
     if (now === undefined || (event.detail !== 0 && before !== undefined && before !== now)) {
       stop(event);
       if (before !== null) refuse(event);
@@ -182,7 +186,7 @@ export function watchPrompt(
     if (((event.ctrlKey || event.metaKey) && event.key === "Enter") ||
         (action(event) && (event.key === "Enter" || event.key === "l"))) {
       const id = ready();
-      if (id) capture(id, event);
+      if ((id != null && id !== "")) capture(id, event);
     }
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter" &&
       ready() === undefined && document.querySelector(send) !== null &&
@@ -229,23 +233,23 @@ export function guardPending(close: (session:string,id:string) => Promise<boolea
     const action = button?.dataset["desktopItemAction"];
     if (key === "escape") { target = undefined; return; }
     const dialog = visible("[data-ui-interrupt-confirm]")?.closest('[role="dialog"]');
-    if (!dialog && (key === "x" || action === "remove" || /^Discard/u.test(label))) {
-      target = session && id ? {session,id} : undefined;
+    if (dialog == null && (key === "x" || action === "remove" || /^Discard/u.test(label))) {
+      target = (session != null && session !== "") && (id != null && id !== "") ? {session,id} : undefined;
       return;
     }
-    const confirm = dialog && target && (key === "x" || (e instanceof KeyboardEvent && key === "enter" &&
-      (e.metaKey || e.ctrlKey)) || (!key && button && dialog.contains(button) && /^(Remove|Discard)/u.test(label)));
-    const local = confirm ? target : id && session && !key && (action === "return" || action === "edit" ||
+    const confirm = dialog != null && target != null && (key === "x" || (e instanceof KeyboardEvent && key === "enter" &&
+      (e.metaKey || e.ctrlKey)) || (key === "" && button != null && dialog.contains(button) && /^(Remove|Discard)/u.test(label)));
+    const local = confirm === true ? target : (id != null && id !== "") && (session != null && session !== "") && key === "" && (action === "return" || action === "edit" ||
       /^(Return to drafts|Save as draft)/u.test(label)) ? {session,id} : undefined;
-    if (!local) return;
+    if (local == null) return;
     if (busy) return stop(e);
     const check = close(local.session,local.id);
-    if (!check) return;
+    if (check == null) return;
     stop(e);
     busy = true;
     const source = e.target;
     void check.then(closed => {
-      if (!closed || !source.isConnected || (confirm ? target !== local || !dialog?.isConnected : !row?.contains(source))) return;
+      if (!closed || !source.isConnected || (confirm === true ? target !== local || dialog?.isConnected !== true : row?.contains(source) !== true)) return;
       const copy = e instanceof KeyboardEvent ? new KeyboardEvent(e.type,e) : new MouseEvent("click",{bubbles:true,cancelable:true});
       replay.add(copy);
       source.dispatchEvent(copy);
@@ -269,7 +273,7 @@ export function conversationPaint(session: string, signal: AbortSignal): Promise
     const check = () => {
       const pane = document.querySelector(selector);
       if (signal.aborted || document.hidden) return done();
-      frame = requestAnimationFrame(pane?.querySelector("[data-transcript-loading-fill]") ? check : done);
+      frame = requestAnimationFrame(pane?.querySelector("[data-transcript-loading-fill]") != null ? check : done);
     };
     const limit = setTimeout(done, 500);
     let frame = requestAnimationFrame(check);

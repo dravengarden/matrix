@@ -54,6 +54,6 @@ export function compileArtifactNotes(notes: ArtifactNotes) {
 export function metadataFields(text: string): [string, string][] {
   return ["title", "recipe", "projects", "created", "id"].flatMap((key) => {
     const match = new RegExp("\\b" + key + "\\s*:\\s*(\\[[^\\]]*\\]|[\"'][^\"']*[\"'])").exec(text);
-    return match?.[1] ? [[key, match[1].replace(/[\[\]"']/g, "")]] : [];
+    return match?.[1] ? [[key, match[1].replace(/[[\]"']/g, "")]] : [];
   });
 }

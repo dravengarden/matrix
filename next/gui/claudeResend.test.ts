@@ -1,3 +1,4 @@
+import { fieldAt, readObject, textBody, objectValue, objects } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { Delivery } from "./dispatch.ts";
 import { locks, Memory } from "./fixture/journal.ts";
@@ -13,7 +14,7 @@ const input = "unsent:command:one";
 const post = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
 const accepted = (body: string) =>
   Response.json(
-    { tag: "accepted", session, operation: JSON.parse(body).operation },
+    { tag: "accepted", session, operation: readObject(body)["operation"] },
     { headers: { "matrix-ledger": mark } },
   );
 
@@ -45,15 +46,15 @@ for (const fields of cases)
         () => Bun.sleep(1),
       );
     const first = tab(async (_, init) => {
-      posts.push(String(init.body));
+      posts.push(textBody(init.body));
       active = false;
       throw Error("cut before reaching service");
     });
     const second = tab(async (_, init) => {
-      posts.push(String(init.body));
-      return accepted(String(init.body));
+      posts.push(textBody(init.body));
+      return accepted(textBody(init.body));
     });
-    const url = fields.action ? "/v1/handoff" : path;
+    const url = (fields.action != null && fields.action !== "") ? "/v1/handoff" : path;
     if (fields.tag === "reevaluate") {
       const service = new Service((p, i) => first.call(p, i));
       expect(await retry(service, { session, input, title: "test", reason: "held" })).toContain(
@@ -77,12 +78,14 @@ for (const fields of cases)
   });
 
 test("every service command has an explicit repeat rule", async () => {
-  const { types } = await Bun.file(
+  const types = objectValue(fieldAt(await Bun.file(
     new URL("../crates/service/descriptor.json", import.meta.url),
-  ).json();
-  const tags = types.Request.variants.map((name: string) => {
-    const field = types[name].fields.find((f: { name: string }) => f.name === "tag");
-    return types[field.type].value;
+  ).json(),"types"));
+  const variants = fieldAt(types, "Request", "variants");
+  if(!Array.isArray(variants)) throw Error("Expected variants");
+  const tags = variants.map((name: unknown) => {
+    const field: unknown = objects(fieldAt(types,textBody(name),"fields")).find(f=>f["name"]==="tag");
+    return textBody(fieldAt(types,textBody(fieldAt(field, "type")),"value"));
   });
   expect(Object.keys(commands).sort()).toEqual(tags.sort());
   expect(mayRepeat(path, {tag:"future"}, {source:"codex"})).toBe(false);
@@ -103,7 +106,7 @@ test("old pending requests are checked under the lock before either tab can repl
       lock = locks(),
       notices: string[] = [],
       posts: string[] = [];
-    const url = fields.action ? "/v1/handoff" : path;
+    const url = (fields.action != null && fields.action !== "") ? "/v1/handoff" : path;
     await journal.add({
       path: url,
       method: "POST",
@@ -120,8 +123,8 @@ test("old pending requests are checked under the lock before either tab can repl
         mark,
         journal,
         async (_, init) => {
-          posts.push(String(init.body));
-          return accepted(String(init.body));
+          posts.push(textBody(init.body));
+          return accepted(textBody(init.body));
         },
         () => true,
         (text) => notices.push(text),
@@ -143,7 +146,7 @@ for (const provider of ["claude-code", undefined, "future", "codex", "antigravit
         lock = locks(),
         posts: string[] = [],
         notices: string[] = [];
-      const url = fields.action ? "/v1/handoff" : path;
+      const url = (fields.action != null && fields.action !== "") ? "/v1/handoff" : path;
       const staged = { provider: provider ?? "claude-code", account: "other" };
       const body = {
         ...fields,
@@ -159,8 +162,8 @@ for (const provider of ["claude-code", undefined, "future", "codex", "antigravit
           mark,
           journal,
           async (_, init) => {
-            const raw = String(init.body);
-            if (JSON.parse(raw).action === "read")
+            const raw = textBody(init.body);
+            if (fieldAt(JSON.parse(raw), "action") === "read")
               return Response.json(
                 {
                   available: [],
@@ -187,13 +190,13 @@ for (const provider of ["claude-code", undefined, "future", "codex", "antigravit
       const first = tab();
       first.resends.session = () => provider;
       first.resends.account = () => provider;
-      if (fields.action) await first.call(url, post({ session, action: "read" }));
+      if ((fields.action != null && fields.action !== "")) await first.call(url, post({ session, action: "read" }));
       await first.call(url, post(body));
       open = true;
       await tab().resume();
       await Bun.sleep(10);
       const repeat = fields.tag === "prompt" || provider === "codex" || provider === "antigravity";
-      expect(posts).toEqual(Array(repeat ? 2 : 1).fill(JSON.stringify(body)));
+      expect(posts).toEqual(Array.from({length:repeat ? 2 : 1},()=>JSON.stringify(body)));
       expect(notices.length).toBe(repeat ? 0 : 1);
       expect(journal.rows).toHaveLength(0);
     }
@@ -207,8 +210,8 @@ test("a Codex source does not authorize a Claude destination or another staged r
     mark,
     new Memory(),
     async (_, init) => {
-      const raw = String(init.body);
-      if (JSON.parse(raw).action === "read")
+      const raw = textBody(init.body);
+      if (fieldAt(JSON.parse(raw), "action") === "read")
         return Response.json(
           {
             available: [],

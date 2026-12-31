@@ -1,6 +1,6 @@
 // The only code that contacts the asset host. All browser-facing URLs, including
 // relative imports and fonts, keep their local identity. Never forward a Request.
-function verifiedBundle(origin, hashes, types) {
+globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
   let unavailableUntil = 0;
   // Undefined until we see the service shell. A plain release permits only
   // local delivery. Only its boot files may use the ordinary offline cache.
@@ -231,4 +231,4 @@ function verifiedBundle(origin, hashes, types) {
     return refreshing;
   }
   return { has, known, matches, download, learn, recover };
-}
+};

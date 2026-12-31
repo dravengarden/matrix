@@ -17,6 +17,7 @@ pub(crate) struct Settings {
 }
 
 pub(crate) struct Place {
+    pub connection: Option<machine_link::Connection>,
     pub machine: String,
     pub enrolment: String,
     pub plugin_id: String,
@@ -147,10 +148,12 @@ impl Settings {
                     }) {
                         return Err("portable_usage_replica_pending");
                     }
-                    self.link.enqueue(place, &id, &request)
+                    Ok(())
                 })
                 .map_err(|_| fail("account_binding_changed"))?;
-            last = match sent {
+            // Release the preliminary vault read before taking the connection.
+            // The real link repeats it at the write inside the account gate.
+            last = match sent.and_then(|()| self.link.enqueue(place, &id, &request)) {
                 Err(code) => code.into(),
                 Ok(rx) => {
                     let Ok(Ok(MachineEvent::PluginHostResponse {
@@ -160,7 +163,7 @@ impl Settings {
                         payload,
                         detail,
                         ..
-                    })) = tokio::time::timeout(Duration::from_secs(100), rx).await
+                    })) = tokio::time::timeout(Duration::from_secs(120), rx).await
                     else {
                         return Err(uncertain("portable_usage_temporarily_unavailable"));
                     };

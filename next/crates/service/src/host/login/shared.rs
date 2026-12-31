@@ -22,6 +22,7 @@ use std::{
 fn native(provider: &str) -> Option<&'static str> {
     match provider {
         "codex" => Some(NATIVE),
+        "antigravity" => Some("google-subscription"),
         "grok" => Some("xai-subscription"),
         _ => None,
     }
@@ -171,6 +172,7 @@ impl Shared {
             matches!(
                 (b.provider.as_str(), b.method.as_str()),
                 ("codex", NATIVE)
+                    | ("antigravity", "google-subscription")
                     | ("grok", "xai-account")
                     | ("matrix-pi-openai", "api-key")
                     | ("deepseek-harness", "api-key")
@@ -202,6 +204,14 @@ impl Shared {
                 .context("no portable contract")?
                 .map(str::to_owned)
         };
+        if login.google() {
+            ensure!(
+                portable_schema == "antigravity-auth-v1"
+                    && projection_schema == "antigravity-home-v1"
+                    && !b.account_id.is_default(),
+                "wrong Google contract"
+            );
+        }
         let account = vault.and_then(|v| v.account(&b.account_id).ok());
         if account.is_none() {
             eprintln!("Account vault unavailable, no sign-in or refresh is kept");
@@ -218,11 +228,15 @@ impl Shared {
                 projection_schema,
                 method: if b.provider == "codex" {
                     PORTABLE.into()
+                } else if login.google() {
+                    "google-account".into()
                 } else {
                     b.method.clone()
                 },
                 values: BTreeSet::from([if b.method == "api-key" {
                     "api_key"
+                } else if login.google() {
+                    "oauth_token"
                 } else {
                     VALUE
                 }
@@ -285,7 +299,7 @@ impl Shared {
     }
     /// The first credential whose sessions can still find what they need on
     /// `machine`: nothing was wiped there since.
-    fn begins(&self, machine: &str) -> Option<u64> {
+    pub(super) fn begins(&self, machine: &str) -> Option<u64> {
         let vault = self.vault.as_ref()?;
         let since = vault.status(&self.contract.provider)?.since;
         Some(since.max(vault.wipe_of(&self.contract.provider, machine) + 1))
@@ -559,7 +573,7 @@ impl Login {
                 }
                 Some(q.operation.as_str())
             }
-            Command::SubmitLoginCode(q) if self.binding.method == "api-key" => {
+            Command::SubmitLoginCode(q) if self.google() || self.binding.method == "api-key" => {
                 Some(q.request_id.as_str())
             }
             Command::LoginStatus(q) => q.request_id.as_deref(),
@@ -586,6 +600,26 @@ impl Login {
                 "no active browser challenge"
             );
             let key = q.code.trim();
+            if self.google() {
+                ensure!(
+                    q.code.len() <= 4096 && !key.is_empty() && !key.contains(['\r', '\n', '\0']),
+                    "invalid code"
+                );
+                ensure!(
+                    live.device.as_ref() == Some(&row.id) && google_ready(route),
+                    "Google sign-in unavailable"
+                );
+                live.challenge = None;
+                ensure!(
+                    send(Out::SubmitLoginCode {
+                        request_id: row.id.clone(),
+                        code: key.into()
+                    }),
+                    "code delivery unconfirmed"
+                );
+                live.google_submitted = Some(row.id.clone());
+                return Ok(Some(view(&row, &mut live, now())));
+            }
             ensure!(
                 q.code.len() <= 4096
                     && !key.is_empty()
@@ -668,6 +702,7 @@ impl Login {
         let shared = &place.shared;
         ensure!(
             live.installed
+                && (!self.google() || google_ready(route))
                 && live.recipient.is_some()
                 && !id.starts_with("control-")
                 && id
@@ -725,6 +760,9 @@ impl Login {
             "unexpected login command"
         );
         if send(begin) {
+            if self.google() {
+                live.awaiting_browser = Some(row.id.clone());
+            }
             live.device = Some(row.id.clone());
             shared.sign_ins.mark(&row, "sent")?;
         }
@@ -743,6 +781,17 @@ impl Login {
         let mut live = self.live.lock().unwrap();
         match event {
             Event::ProviderAuthRefreshCandidate { .. } => {
+                if self.google() {
+                    let recipient = live.recipient.context("no recipient")?;
+                    let status = shared.status().context("not signed in")?;
+                    ensure!(
+                        live.installed
+                            && google_ready(route)
+                            && self.current().is_some()
+                            && place.has(&self.binding, status.sign_in, &sealed_for(&recipient))?,
+                        "Google refresh unavailable"
+                    );
+                }
                 return self.refreshed(shared, raw).inspect_err(|error| {
                     eprintln!("Refresh of {} not taken: {error}", self.binding.machine);
                 });
@@ -822,6 +871,35 @@ impl Login {
                 request_id,
                 provider,
                 verification_url,
+                input_required: true,
+                secret_input: false,
+                expires_at_ms,
+                ..
+            } if active
+                && provider == "antigravity"
+                && provider == &row.binding.provider
+                && request_id == &row.id
+                && live.awaiting_browser.as_ref() == Some(request_id)
+                && live.cancel.is_none() =>
+            {
+                // Keep the reason through profile polls without retaining the address.
+                live.unsupported_address = !google_address(verification_url);
+                if live.unsupported_address {
+                    return Ok(());
+                }
+                live.awaiting_browser = None;
+                live.challenge = Some((
+                    row.id,
+                    verification_url.clone(),
+                    None,
+                    (*expires_at_ms).max(0) as u64,
+                ));
+                return Ok(());
+            }
+            Event::LoginChallenge {
+                request_id,
+                provider,
+                verification_url,
                 user_code: Some(code),
                 input_required: false,
                 secret_input: false,
@@ -847,7 +925,15 @@ impl Login {
             {
                 live.device = None;
                 live.challenge = None;
-                let kept = self.signed_in(shared, &row, raw);
+                let kept = if self.google()
+                    && (live.google_submitted.take().as_ref() != Some(&row.id)
+                        || !live.installed
+                        || !google_ready(route))
+                {
+                    Err(anyhow::anyhow!("Google sign-in unavailable"))
+                } else {
+                    self.signed_in(shared, &row, raw)
+                };
                 // The credential stays nowhere outside the vault, also when
                 // the vault refused it.
                 let id = nonce()?;
@@ -869,6 +955,8 @@ impl Login {
                         let reason =
                             if error.is::<OtherIdentity>() && self.binding.provider == "grok" {
                                 "Another xAI account. Sign in with the one used before."
+                            } else if error.is::<OtherIdentity>() && self.google() {
+                                "The Google account does not match this sign-in."
                             } else if error.is::<OtherIdentity>() {
                                 "Another ChatGPT account. Sign in with the one used before."
                             } else {
@@ -918,7 +1006,7 @@ impl Login {
                 && contract.digest == self.binding.generation_digest,
             "another package"
         );
-        let hash = proven(&self.binding.provider, identity.as_ref())?;
+        let hash = proven(&self.binding, identity.as_ref())?;
         ensure!(shared.sign_ins.agrees(&shared.scope, &hash)?, OtherIdentity);
         shared.sign_ins.finish(row, &hash)?;
         shared
@@ -955,7 +1043,7 @@ impl Login {
             "another package"
         );
         let vault = shared.vault()?;
-        let hash = proven(&self.binding.provider, identity.as_ref())?;
+        let hash = proven(&self.binding, identity.as_ref())?;
         ensure!(
             method == shared.contract.method && shared.sign_ins.identity()?.as_ref() == Some(&hash),
             OtherIdentity
@@ -990,7 +1078,7 @@ impl Login {
     }
 
     /// Send the current credential if this Machine does not have it.
-    pub(in crate::host) fn deliver(&self, send: &SendFrame) -> Result<()> {
+    pub(in crate::host) fn deliver(&self, route: &Route, send: &SendFrame) -> Result<()> {
         let Some(place) = &self.place else {
             return Ok(());
         };
@@ -1040,7 +1128,13 @@ impl Login {
             && shared.backoff.lock().unwrap().before(machine, status.made);
         // Files of another contract: the Machine takes nothing beside them.
         let over = self.over() && vault.wipe_of(provider, machine) < status.since;
-        let envelope = if signed_out || again || over {
+        let wipe = signed_out || again || over;
+        // Missing proof is not a busy connection. Leave the ordinary timer in charge.
+        // A revocation still has to reach the Machine, including a repeated wipe.
+        if !wipe && self.google() && !google_ready(route) {
+            return Ok(());
+        }
+        let envelope = if wipe {
             vault.seal_wipe(&shared.contract, machine, recipient, &shared.signer)?
         } else {
             vault.offered(provider, (machine, &enrolment))?;
@@ -1243,8 +1337,29 @@ impl std::fmt::Display for OtherIdentity {
 }
 impl std::error::Error for OtherIdentity {}
 
-fn proven(provider: &str, identity: Option<&NativeIdentity>) -> Result<String> {
+pub(in crate::host) fn google_ready(route: &Route) -> bool {
+    route.account.as_ref().is_some_and(|a| a.admitted)
+        && authority_state(route)
+            .is_ok_and(|s| s.owner == ac::Owner::New && s.admitted == Some(true))
+        && route
+            .service
+            .floor
+            .get()
+            .is_some_and(|check| check(machine_link::Vendor::Google).is_ok())
+}
+
+fn proven(binding: &Binding, identity: Option<&NativeIdentity>) -> Result<String> {
     let identity = identity.context("native_identity_evidence_required")?;
+    let provider = binding.provider.as_str();
+    if provider == "antigravity" {
+        ensure!(
+            identity.authority == "google"
+                && identity.subject == binding.account_id.as_str()
+                && identity.tenant.is_none(),
+            "invalid Google identity"
+        );
+        return hash(identity);
+    }
     ensure!(
         matches!(
             (provider, identity.authority.as_str()),
@@ -1346,4 +1461,48 @@ fn offer(raw: &str, portable: &str) -> Result<Offer> {
         },
         expected,
     })
+}
+
+impl Login {
+    /// Quota belongs to the sign-in, independent of which replica answered.
+    pub(in crate::host) fn usage_login(&self) -> Option<u64> {
+        if !self.google() {
+            return self.current();
+        }
+        let Some(shared) = self.shared() else {
+            return self.current();
+        };
+        let status = shared.status()?;
+        (shared.fits() && status.state == State::Ready).then_some(status.sign_in)
+    }
+    pub(super) fn usage_replica(&self) -> Option<u64> {
+        let shared = self.shared()?;
+        let b = &self.binding;
+        let status = shared.status()?;
+        if !self.google()
+            || !self.installed()
+            || self.current()? < status.sign_in
+            || status.state != State::Ready
+        {
+            return None;
+        }
+        let recipient = self.live.lock().unwrap().recipient?;
+        let d = shared
+            .vault()
+            .ok()?
+            .delivery(&b.provider, &b.machine)?
+            .delivery;
+        (d.enrolment == sealed_for(&recipient)
+            && d.generation == status.generation
+            && d.wipe < status.generation)
+            .then_some(status.generation)
+    }
+    pub(super) fn while_current<T>(&self, generation: u64, send: impl FnOnce() -> T) -> Option<T> {
+        let shared = self.shared()?;
+        shared
+            .vault()
+            .ok()?
+            .with_ready("antigravity", generation, send)
+            .ok()
+    }
 }

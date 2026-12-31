@@ -187,9 +187,7 @@ export async function fetchAccountCacheMetrics(
   window: CacheMetricsWindow,
   signal?: AbortSignal,
 ): Promise<AccountCacheMetricsResponse> {
-  const response = await apiFetch(accountCacheMetricsUrl(accountId, window), {
-    ...(signal ? { signal } : {}),
-  });
+  const response = await apiFetch(accountCacheMetricsUrl(accountId, window), (signal ? { signal } : {}));
   await expectHttpOk(response, "Could not load account cache metrics");
   return (await apiFetchJson(response)) as AccountCacheMetricsResponse;
 }
@@ -199,9 +197,7 @@ export async function fetchSessionCacheMetrics(
   limit = 25,
   signal?: AbortSignal,
 ): Promise<SessionCacheMetricsResponse> {
-  const response = await apiFetch(sessionCacheMetricsUrl(sessionId, limit), {
-    ...(signal ? { signal } : {}),
-  });
+  const response = await apiFetch(sessionCacheMetricsUrl(sessionId, limit), (signal ? { signal } : {}));
   await expectHttpOk(response, "Could not load session cache metrics");
   return (await apiFetchJson(response)) as SessionCacheMetricsResponse;
 }

@@ -1,7 +1,7 @@
 import { apiFetch, apiFetchStatus, apiFetchText, apiParseJson } from "./httpClient";
 
 export function fetchServiceMetricsRaw(signal?: AbortSignal): Promise<Response> {
-  return apiFetch("/api/metrics", { ...(signal === undefined ? {} : { signal }) });
+  return apiFetch("/api/metrics", (signal === undefined ? {} : { signal }));
 }
 
 export function refreshMachineInventoryRaw(machineId: string): Promise<Response> {

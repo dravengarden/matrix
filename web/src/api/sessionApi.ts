@@ -1,13 +1,11 @@
 import { apiFetch, apiFetchStatus } from "./httpClient";
 
 export function fetchSessionInfoRaw(sessionId: string, signal?: AbortSignal): Promise<Response> {
-  return apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/info`, {
-    ...(signal === undefined ? {} : { signal }),
-  });
+  return apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/info`, (signal === undefined ? {} : { signal }));
 }
 
 export function fetchContextRolloverRaw(url: string, signal?: AbortSignal): Promise<Response> {
-  return apiFetch(url, { ...(signal === undefined ? {} : { signal }) });
+  return apiFetch(url, (signal === undefined ? {} : { signal }));
 }
 
 export function saveContextRolloverRaw(url: string, enabled: boolean | null): Promise<Response> {
@@ -42,9 +40,7 @@ export function fetchProtectedImageRaw(source: string, signal?: AbortSignal): Pr
 }
 
 export function fetchSessionMaintenanceRaw(signal?: AbortSignal): Promise<Response> {
-  return apiFetch("/api/session-maintenance", {
-    ...(signal === undefined ? {} : { signal }),
-  });
+  return apiFetch("/api/session-maintenance", (signal === undefined ? {} : { signal }));
 }
 
 export function updateMachineMaintenanceRaw(

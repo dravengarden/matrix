@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 import {
   decodeWorkRead,
   decodeWorkStop,
@@ -43,7 +44,7 @@ export function activity(call: Call, available: (session: string) => boolean = (
       // A transcript child already has its own reader and stop target.
       // Keep every other worker row, including tasks without a transcript.
       const shown = assignments?.(session, answer.worker);
-      if (!shown?.size) return answer;
+      if (!isTruthy(shown?.size)) return answer;
       return {
         ...answer,
         rows: answer.rows.filter(

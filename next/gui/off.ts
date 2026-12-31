@@ -73,7 +73,7 @@ export function openMain(path: string | undefined, integrity?: string): void {
     throw new Error("Invalid GUI entry.");
   const script = document.createElement("script");
   script.type = "module";
-  if (integrity) {
+  if ((integrity != null && integrity !== "")) {
     script.integrity = integrity;
     script.crossOrigin = "anonymous";
   }

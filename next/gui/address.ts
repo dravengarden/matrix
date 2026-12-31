@@ -105,7 +105,7 @@ declare global {
 
 export async function logout(
   network: Call, req: Request, allBrowsers: boolean,
-  notices: import("./push.ts").Subscription, waiting: import("./waiting.ts").Waiting,
+  notices: import("./push.ts").Subscription, waiting: Pick<import("./waiting.ts").Waiting,"clear">,
   signedOut: () => void, ended: () => boolean,
 ): Promise<Response> {
   const all = await endEverywhere(network, req, allBrowsers);

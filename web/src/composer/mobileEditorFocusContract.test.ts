@@ -13,7 +13,6 @@ import {
   readAppSource,
   readComposerSource,
   readComposerTextareaSource,
-  readTranscriptSource,
   readComposerEditorSource,
 } from "../appSource.test.ts";
 

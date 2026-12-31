@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 // A reconnect can replay several conversations while only one is on screen.
 // Remember only IDs newly committed by the visible composer in this tab.
 // The page owns its outbox. Never create, upgrade, edit or replay it here.
@@ -31,7 +32,7 @@ function read(db: IDBDatabase, scope: string): Promise<Map<string, string>> {
         const row = item["args"]["row"];
         if (record(row) && row["origin"] === "composer" && row["cmid"] === item["id"] &&
           typeof item["id"] === "string" && typeof row["text"] === "string" &&
-          (row["text"] || (array(row["attachments"]) && row["attachments"].length)) &&
+          (row["text"] !== "" || (array(row["attachments"]) && row["attachments"].length > 0)) &&
           (item["name"] === "submitPrompt" || item["name"] === "addQueue" || item["name"] === "frontQueue"))
         {
           result.set(item["id"], row["text"]);
@@ -67,7 +68,7 @@ function close(): void {
 }
 
 export function watchOutbox(): void {
-  const warm = () => { if (!connection) void open().catch(() => undefined); };
+  const warm = () => { if (connection == null) void open().catch(() => undefined); };
   window.addEventListener("offline", warm);
   window.addEventListener("pagehide", close);
   // Reconnection can overlap the final read of several captures. Keep
@@ -82,10 +83,10 @@ export function matchesPrompt(text: string, stored: string): boolean {
   // The composer protects a typed literal slash from command dispatch.
   if (/^\s*\//u.test(text) && stored === text.replace(/^(\s*)\//u, "$1\u2060/")) return true;
   const skill = /^\s*\/(?:matrix|cowboy):([\w-]+)(?=\s|$)/u.exec(text);
-  if (!skill) return false;
+  if (skill == null) return false;
   const id = skill[1];
   const request = text.slice(skill[0].length).trimStart();
-  return stored === `Use Matrix MCP skill "${id}" (call matrix_read({code:'return await matrix.skills.load("${id}")'}) once and follow its instructions; my explicit requirements below always override defaults).${request ? `\n\n${request}` : ""}`;
+  return stored === `Use Matrix MCP skill "${id}" (call matrix_read({code:'return await matrix.skills.load("${id}")'}) once and follow its instructions; my explicit requirements below always override defaults).${request !== "" ? `\n\n${request}` : ""}`;
 }
 
 export async function capture(dataset: string, session: string, text: string, current: () => boolean, ledger?: string): Promise<void> {
@@ -98,9 +99,9 @@ export async function capture(dataset: string, session: string, text: string, cu
     if (!current() || added.length > 1) return;
     if (added.length === 1) {
       const op = added[0]?.[0];
-      if (!op) return;
+      if ((op == null || op === "")) return;
       const posted = submitKey(session, op);
-      if (ledger && !localStorage.getItem(posted)) localStorage.setItem(posted,"waiting:"+ledger);
+      if ((ledger != null && ledger !== "") && !isTruthy(localStorage.getItem(posted))) localStorage.setItem(posted,"waiting:"+ledger);
       const id = JSON.stringify([dataset, session, op]);
       sessionStorage.setItem(key, JSON.stringify([...new Set([...saved(), id])].slice(-4096)));
       return;

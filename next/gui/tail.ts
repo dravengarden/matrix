@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 // A tab-local transport cache. Never paint from these bytes. Even an unchanged
 // page needs a fresh, authenticated read and a match of all reused events.
 import { record } from "../crates/service/contract.generated.ts";
@@ -10,7 +11,7 @@ export function forgetTail(session?: string): void {
   generation++;
   try {
     for (const key of Object.keys(sessionStorage))
-      if (key.startsWith(cache) && (!session || key === cache + session)) sessionStorage.removeItem(key);
+      if (key.startsWith(cache) && ((session == null || session === "") || key === cache + session)) sessionStorage.removeItem(key);
   } catch { /* storage is optional */ }
 }
 
@@ -22,8 +23,8 @@ export async function savedTail(session: string, scope: string | undefined): Pro
   let saved: unknown[] = [];
   let hint: string | undefined;
   try {
-    const raw = scope && sessionStorage.getItem(key);
-    const entry = raw && strictJson(raw, bound, 10);
+    const raw = isTruthy(scope) ? sessionStorage.getItem(key) : undefined;
+    const entry = isTruthy(raw) ? strictJson(raw, bound, 10) : undefined;
     if (record(entry) && entry["scope"] === scope && Array.isArray(entry["events"])) {
       const events: unknown[] = entry["events"];
       const first = events[0], last = events.at(-1);
@@ -41,22 +42,23 @@ export async function savedTail(session: string, scope: string | undefined): Pro
     expand(raw: unknown): unknown {
       if (!record(raw) || !("reuse" in raw)) return raw;
       const { reuse, events, ...rest } = raw;
-      if (!hint || typeof reuse !== "number" || !Number.isSafeInteger(reuse) ||
+      if ((hint == null || hint === "") || typeof reuse !== "number" || !Number.isSafeInteger(reuse) ||
           reuse < 1 || reuse > saved.length || !Array.isArray(events))
         throw new Error("Invalid transcript overlap.");
-      return { ...rest, events: [...saved.slice(-reuse), ...events] };
+      const arrived:unknown[]=events;
+      return { ...rest, events: [...saved.slice(-reuse), ...arrived] };
     },
     remember(raw: unknown): void {
-      if (current !== generation || !scope || !record(raw)) return;
+      if (current !== generation || (scope == null || scope === "") || !record(raw)) return;
       try {
         sessionStorage.removeItem(key);
         const events = raw["events"];
-        if (!Array.isArray(events) || !events.length || events.reduce((sum: number, event: unknown) =>
+        if (!Array.isArray(events) || events.length === 0 || events.reduce((sum: number, event: unknown) =>
           sum + (record(event) && typeof event["frame"] === "string" ? event["frame"].length : bound), 0) > bound) return;
         const text = JSON.stringify({scope,events});
         if (text.length > bound || new TextEncoder().encode(text).length > bound) return;
         const keys = Object.keys(sessionStorage).filter(k => k.startsWith(cache));
-        while (keys.length >= 4) sessionStorage.removeItem(keys.shift()!);
+        for(const old of keys.slice(0,Math.max(0,keys.length-3))) sessionStorage.removeItem(old);
         sessionStorage.setItem(key,text);
       } catch { /* full tab store */ }
     },

@@ -1,3 +1,4 @@
+import { fieldAt, readObject, objects } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { commands, completionUpdate } from "./commands.ts";
 import { Matrix } from "./line.ts";
@@ -66,7 +67,7 @@ function conversation(position: () => number | undefined) {
     ...(position() === undefined ? {} : { commands: position() }),
   });
   const service = new Service(async (path, init) => {
-    const body: Json = JSON.parse(String(init.body));
+    const body: Json = readObject(init.body);
     if (path === "/v1/transcript") {
       const last = position() ?? 0;
       const at = Number(body["after"] ?? 0) + 1;
@@ -94,7 +95,7 @@ function conversation(position: () => number | undefined) {
   const line = new Matrix(service);
   const sent: Json[] = [];
   const shown = (message: Json | undefined): unknown =>
-    (message?.["session"] as Json | undefined)?.["next_commands"];
+    message?.["session"] == null ? undefined : fieldAt(message,"session","next_commands");
   return {
     line,
     asked,
@@ -103,7 +104,7 @@ function conversation(position: () => number | undefined) {
     /** The commands of the last row the page got. */
     row: () => shown(sent.filter((m) => m["type"] === "session_updated").at(-1)),
     first: (view: Json | undefined) =>
-      shown((view?.["messages"] as Json[]).find((m) => m["type"] === "session_updated")),
+      shown((objects(view?.["messages"])).find((m) => m["type"] === "session_updated")),
     async answer() {
       open.shift()?.();
       await Bun.sleep(1);
@@ -121,7 +122,7 @@ test("an open conversation reads the newest list and never waits for it", async 
   expect(it.first(view)).toBe("Reading the commands of the agent");
   expect(it.asked).toEqual([3]);
   await it.answer();
-  const names = () => (it.row() as { name: string }[]).map((row) => row.name);
+  const names = () => objects(it.row()).map((row) => row["name"]);
   expect(names()).toEqual(["status", "$at3"]);
   await it.line.changed(SESSION);
   expect(it.asked).toEqual([3]);

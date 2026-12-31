@@ -1,3 +1,4 @@
+import { newServiceOnly } from "../auth/probeLater";
 import { Alert, Button, Stack, TextField, Typography } from "@mui/material";
 import { useState } from "react";
 import type { Agent } from "../api/agents";
@@ -15,10 +16,12 @@ export function AutomationStage({ agents }: { agents: Agent[] }) {
   const [operation, setOperation] = useState(newUuid);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [review, setReview] = useState("");
   const [error, setError] = useState("");
   function changed() {
     setOperation(newUuid());
     setMessage("");
+    setReview("");
     setError("");
   }
   async function stage() {
@@ -39,6 +42,8 @@ export function AutomationStage({ agents }: { agents: Agent[] }) {
         agent_id: id,
         operation_id: operation,
       });
+      const path = `/?automation=${encodeURIComponent(slug.trim())}&approval_intent=approve-${receipt.revision_seq}`;
+      if (newServiceOnly() && receipt.approval_url === path) setReview(path);
       setMessage(`Revision ${receipt.revision_seq} staged for approval.`);
     } catch (cause) {
       setError(String(cause));
@@ -94,6 +99,7 @@ export function AutomationStage({ agents }: { agents: Agent[] }) {
           </Typography>
         )}
         {message && <Alert severity="success">{message}</Alert>}
+        {review && <Button href={review}>Review staged revision</Button>}
         {error && <Alert severity="error">{error}</Alert>}
         <Button
           variant="outlined"

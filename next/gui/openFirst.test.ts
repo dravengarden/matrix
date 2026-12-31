@@ -1,3 +1,4 @@
+import { textBody } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { OpenFirst } from "./openFirst.ts";
 import { Matrix } from "./line.ts";
@@ -72,7 +73,7 @@ test("a restored selection gets the line before the list and its guessed pages",
   const service = new Service(async (path, init) => {
     seen.push(path);
     if (path === "/v1/folders") return Response.json({});
-    if (String(init.body).includes('"stop"'))
+    if (textBody(init.body).includes('"stop"'))
       return Response.json({tag:"accepted",session:"n-a",operation:"stop-a"});
     return Response.json({tag:"listing", sessions:[]});
   }, undefined, undefined, new Map(), "n-a", priority);

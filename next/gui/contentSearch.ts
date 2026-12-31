@@ -11,7 +11,7 @@ export async function contentSearch(
   const needle = query.get("q") ?? "";
   const limit = Number(query.get("limit") ?? 100);
   if (
-    !needle ||
+    needle === "" ||
     /[\r\n]/.test(needle) ||
     new TextEncoder().encode(needle).length > 256 ||
     !Number.isInteger(limit) ||
@@ -54,7 +54,7 @@ export async function contentSearch(
           break;
         }
         pending.push({
-          path: path ? path + "/" + entry.name : entry.name,
+          path: path !== "" ? path + "/" + entry.name : entry.name,
           directory: entry.directory,
         });
       }
@@ -64,11 +64,11 @@ export async function contentSearch(
     signal.throwIfAborted();
     bytes += new TextEncoder().encode(part.text).length;
     if (bytes > 2 * 1024 * 1024) return finish("bytes");
-    if (part.binary || part.media) {
+    if (part.binary === true || (part.media != null && part.media !== "")) {
       filesSkipped++;
       continue;
     }
-    if (part.next !== undefined || part.limited) stopped = "bytes";
+    if (part.next !== undefined || part.limited === true) stopped = "bytes";
     filesScanned++;
     let count = 0;
     for (const [index, line] of part.text.split(/\r?\n/).entries()) {

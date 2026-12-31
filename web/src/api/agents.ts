@@ -180,7 +180,7 @@ export const agentsApi = {
     id: string,
     body: { operation_id: string; files: Record<string, string>; agent_id: string },
   ) =>
-    request<{ revision_seq: number }>(
+    request<{ revision_seq: number; approval_url?: string }>(
       `/api/automations/${encodeURIComponent(id)}/stage`,
       "POST",
       body,

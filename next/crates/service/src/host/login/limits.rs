@@ -10,7 +10,8 @@ pub(in crate::host) type Answer = std::result::Result<Quota, &'static str>;
 
 pub(super) struct Reading {
     id: String,
-    row: Row,
+    row: Option<Row>,
+    replica: Option<u64>,
     // The time this question took.
     reserved: u64,
     // The first answer proves the profile, the second carries the figures.
@@ -21,13 +22,15 @@ pub(super) struct Reading {
 /// Only fixed codes of the Machine reach a person, never its own text.
 fn reason(detail: Option<&str>) -> &'static str {
     match detail {
-        Some("native_usage_authentication_required") => "authentication_required",
-        Some("native_usage_throttled") => "throttled",
+        Some("native_usage_authentication_required" | "portable_usage_authentication_required") => {
+            "authentication_required"
+        }
+        Some("native_usage_throttled" | "portable_usage_throttled") => "throttled",
         Some("native_usage_location_unsupported") => "location_unsupported",
         Some("native_usage_profile_changed" | "native_usage_installation_changed") => {
             "sign_in_changed"
         }
-        Some("native_usage_busy" | "account_busy") => "busy",
+        Some("native_usage_busy" | "portable_usage_busy" | "account_busy") => "busy",
         _ => "no_reading",
     }
 }
@@ -98,14 +101,37 @@ impl Route {
                         .flatten()
                 })
                 .is_ok(),
+            Out::CollectPortableUsage {
+                request_id,
+                request,
+            } => {
+                let Some(login) = self.login() else {
+                    return false;
+                };
+                let n = request.auth_generation;
+                if login.usage_replica() != Some(n) || !google_ready(self) {
+                    return false;
+                }
+                link.read_shared_limits(conn, request_id, request, |send| {
+                    if !self.guard.valid() {
+                        return None;
+                    }
+                    login
+                        .while_current(n, || {
+                            self.authority.unheld(&self.scope, send).ok().flatten()
+                        })
+                        .flatten()
+                })
+                .is_ok()
+            }
             command => link.login(conn, command).is_ok(),
         }
     }
 }
 
 impl Login {
-    /// `reserve` takes the interval of this account. It runs only when the
-    /// question for the profile, which stays on the Machine, is on its way.
+    /// Reserve once per account, after the native profile question or just
+    /// before the single shared-account read. Never try another line after it.
     pub(in crate::host) fn read_limits(
         &self,
         reserved: u64,
@@ -113,8 +139,42 @@ impl Login {
         send: &SendFrame,
     ) -> Result<Option<oneshot::Receiver<Answer>>> {
         let mut limits = self.limits.lock().unwrap();
+        if self.shared().is_some() {
+            let generation = self.usage_replica().context("replica unavailable")?;
+            let b = &self.binding;
+            let id = nonce()?;
+            let request = machine_wire::PortableUsageRequest {
+                account_id: b.account_id.clone(),
+                plugin_id: b.provider.clone(),
+                plugin_version: b.provider_version.clone(),
+                generation_digest: b.generation_digest.clone(),
+                auth_generation: generation,
+                payload: serde_json::json!({"operation":"collect","provider":"antigravity","activity":null,"token_refresh":false}),
+            };
+            if !reserve(reserved)? {
+                return Ok(None);
+            }
+            let (answer, result) = oneshot::channel();
+            if send(Out::CollectPortableUsage {
+                request_id: id.clone(),
+                request: Box::new(request),
+            }) {
+                *limits = Some(Reading {
+                    id,
+                    row: None,
+                    replica: Some(generation),
+                    reserved,
+                    reader: true,
+                    answer,
+                });
+            } else {
+                let _ = answer.send(Err("no_reading"));
+            }
+            return Ok(Some(result));
+        }
         ensure!(
-            self.google() && self.live.lock().unwrap().installed,
+            // A native profile left on the Machine cannot speak for a vault login.
+            self.google() && self.shared().is_none() && self.live.lock().unwrap().installed,
             "unavailable"
         );
         ensure!(!self.records.uncertain()?, "sign-out unconfirmed");
@@ -144,7 +204,8 @@ impl Login {
         let (answer, result) = oneshot::channel();
         *limits = Some(Reading {
             id,
-            row,
+            row: Some(row),
+            replica: None,
             reserved,
             reader: false,
             answer,
@@ -173,7 +234,7 @@ impl Login {
                 }
                 let next = profile
                     .as_deref()
-                    .filter(|p| self.proven(&reading.row, p))
+                    .filter(|p| reading.row.as_ref().is_some_and(|row| self.proven(row, p)))
                     .ok_or("sign_in_changed")
                     .and_then(|p| if route.held() { Err("on_hold") } else { Ok(p) })
                     .and_then(|p| {
@@ -218,11 +279,15 @@ impl Login {
                 ..
             } if ours(request_id, true) => {
                 let reading = slot.take().unwrap();
-                let _ = reading.answer.send(if *accepted {
-                    figures(payload.as_ref(), now()).ok_or("no_reading")
-                } else {
-                    Err(reason(detail.as_deref()))
-                });
+                let _ = reading.answer.send(
+                    if reading.replica.is_some() && self.usage_replica() != reading.replica {
+                        Err("sign_in_changed")
+                    } else if *accepted {
+                        figures(payload.as_ref(), now()).ok_or("no_reading")
+                    } else {
+                        Err(reason(detail.as_deref()))
+                    },
+                );
                 true
             }
             _ => false,

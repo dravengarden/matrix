@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { test, expect } from "bun:test";
 import { inspect } from "./paths.ts";
 import { stopCall } from "./callStop.ts";
@@ -13,7 +14,7 @@ test("only the parent and call name cross the stop boundary once", async () => {
   const sent: unknown[] = [];
   await expect(stopCall((endpoint, init) => {
     expect(endpoint).toBe("/v1/calls/stop");
-    sent.push(JSON.parse(String(init.body)));
+    sent.push(readObject(init.body));
     return Promise.reject(new Error("lost"));
   }, path, new AbortController().signal)).rejects.toThrow();
   expect(sent).toHaveLength(1);

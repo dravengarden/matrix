@@ -28,7 +28,7 @@ function policy(data: T_AgentCatalog, row: T_AgentPolicy) {
     .filter((p) => saved === undefined || saved.targets.includes(p.provider))
     .map((p) => {
       const preset = p.provider === "codex" ? saved?.codex_preset : saved?.antigravity_preset;
-      return { agent: p.provider, ...(preset ? { preset } : {}) };
+      return { agent: p.provider, ...((preset != null && preset !== "") ? { preset } : {}) };
     });
   return {
     agent: row.provider,
@@ -51,14 +51,14 @@ function policy(data: T_AgentCatalog, row: T_AgentPolicy) {
 // The gateway publishes its eligible presets separately from session options.
 export function agentTools(raw: unknown): Json | undefined {
   const data = catalog(raw);
-  if (!data) return undefined;
+  if (data == null) return undefined;
   const routing =
     record(raw) && record(raw["automatic_review"]) ? raw["automatic_review"] : undefined;
-  const presets = routing && record(routing["presets"]) ? routing["presets"] : {};
+  const presets = routing != null && record(routing["presets"]) ? routing["presets"] : {};
   return {
     agents: data.policies.map((row) => policy(data, row)),
     catalog: {
-      ...(routing && record(routing["review_routing"])
+      ...(routing != null && record(routing["review_routing"])
         ? { review_routing: routing["review_routing"] }
         : {}),
       call_targets: data.enabled
@@ -127,10 +127,10 @@ export async function agentRequest(
 ): Promise<Response | undefined> {
   if (!record(raw)) return undefined;
   const data = catalog(raw);
-  if (!data) return undefined;
+  if (data == null) return undefined;
   if (path.startsWith("/api/agents")) {
     const profile = await profileRequest(req, path, raw, agents(raw), call, update);
-    if (profile) return profile;
+    if (profile != null) return profile;
   }
   if (req.method === "GET") {
     if (path === "/api/agent-tools") return Response.json(agentTools(raw));
@@ -139,7 +139,7 @@ export async function agentRequest(
       const agent = agents(raw).find(
         (a) => path === "/api/agents/" + encodeURIComponent(String(a["id"])),
       );
-      return agent ? Response.json(labelled(raw, [agent])[0]) : new Response(null, { status: 404 });
+      return agent != null ? Response.json(labelled(raw, [agent])[0]) : new Response(null, { status: 404 });
     }
   }
   if (
@@ -154,10 +154,10 @@ export async function agentRequest(
     );
   if (req.method !== "PUT" || !path.startsWith("/api/agent-tools/")) return undefined;
   const row = data.policies.find((p) => path === "/api/agent-tools/" + p.provider);
-  if (!row || !data.enabled)
+  if (row == null || !data.enabled)
     return Response.json({ error: "Calls are unavailable" }, { status: 403 });
   const next = change(row, await req.json().catch(() => undefined),raw["session_memory"]===true);
-  if (!next) return Response.json({ error: "Unsupported worker setting" }, { status: 422 });
+  if (next == null) return Response.json({ error: "Unsupported worker setting" }, { status: 422 });
   const response = await call("/v1/settings/agent-defaults", {
     method: "PUT",
     headers: { "content-type": "application/json" },

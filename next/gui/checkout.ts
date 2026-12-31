@@ -130,7 +130,7 @@ export class Checkout {
         apiVersion: 1,
         commits: page.commits.map(({ date, ...row }) => ({
           ...row, authoredAt: date,
-          decorations: row.oid === page.head ? [page.branch ? "HEAD -> " + page.branch : "HEAD"] : [],
+          decorations: row.oid === page.head ? [(page.branch != null && page.branch !== "") ? "HEAD -> " + page.branch : "HEAD"] : [],
         })),
         historyTruncated: page.truncated,
         worktrees: (page.worktrees ?? []).map((tree) => ({

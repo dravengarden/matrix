@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 import { pageRequest } from "./pages.ts";
 import { taskMethod } from "./tasks.ts";
 import { dismissPath, dismissInput } from "./callVisibility.ts";
@@ -128,19 +129,19 @@ export async function inspect(req: Request, allowLinks = false, supplied?: strin
     if (parts.some((p) => /[\\/?#%]/.test(p))) return "refused";
     const path = parts.join("/");
     if (/^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/hibernate$/.test(path))
-      return req.method === "POST" && !url.search && req.body === null ? "new" : "refused";
+      return req.method === "POST" && url.search === "" && req.body === null ? "new" : "refused";
     if (/^\/api\/sessions\/n-[\w.:-]+\/draft-copies\/[\w.:-]+$/.test(path))
-      return req.method === "DELETE" && !url.search ? "new" : "refused";
+      return req.method === "DELETE" && url.search === "" ? "new" : "refused";
     if (dismissPath(path))
-      return req.method === "POST" && url.search === "" && (await dismissInput(req)) ? "new" : "refused";
+      return req.method === "POST" && url.search === "" && ((await dismissInput(req)) != null) ? "new" : "refused";
     if (stopPath(path))
       return req.method === "POST" && url.search === "" && req.body === null ? "new" : "refused";
-    if (pageRequest(path, url.searchParams)) return req.method === "GET" ? "new" : "refused";
+    if ((pageRequest(path, url.searchParams)) != null) return req.method === "GET" ? "new" : "refused";
     const task = taskMethod(path);
-    if (task) return req.method === task && !url.search ? "new" : "refused";
+    if ((task != null && task !== "")) return req.method === task && url.search === "" ? "new" : "refused";
     const child = childPath(path);
     if (child !== undefined) return child === req.method ? "new" : "refused";
-    if (req.method === "POST" && checkoutRead(path)?.what === "checks" && !url.search) return "new";
+    if (req.method === "POST" && checkoutRead(path)?.what === "checks" && url.search === "") return "new";
     if (checkoutRead(path) !== undefined || callRead(path) !== undefined)
       return req.method === "GET" ? "new" : "refused";
     const kind = classify(path);
@@ -156,9 +157,9 @@ export async function inspect(req: Request, allowLinks = false, supplied?: strin
     if (/^\/api\/sessions\/n-[^/]+\/sidebar-detach$/.test(path))
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (/^\/api\/sessions\/n-[^/]+\/reload$/.test(path)) {
-      if (req.method === "PUT" && !url.search) return "new";
+      if (req.method === "PUT" && url.search === "") return "new";
       if (req.method === "POST" && query.length === 2 && url.searchParams.get("upgrade_provider") === "true" &&
-        url.searchParams.get("expected_generation_digest")) return "new";
+        isTruthy(url.searchParams.get("expected_generation_digest"))) return "new";
       if (req.method === "GET" && query.length === 0) return "new";
       if (req.method === "POST" && (query.length === 0 || url.search === "?confirm_active_turn=true")) return "new";
       return "refused";
@@ -170,7 +171,7 @@ export async function inspect(req: Request, allowLinks = false, supplied?: strin
     if (/^\/api\/sessions\/n-[^/]+\/prompt$/.test(path))
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (/^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/duplicate\/options$/.test(path))
-      return req.method === "POST" && !url.search ? "new" : "refused";
+      return req.method === "POST" && url.search === "" ? "new" : "refused";
     if (kind === "fork" && parts[3]?.startsWith("n-") === true)
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (kind === "inherited")

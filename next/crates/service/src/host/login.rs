@@ -20,7 +20,7 @@ use provider_plugins::{Package, Policy, ProfileCheck};
 pub(crate) use records::Binding;
 use records::{Records, Row};
 use sha2::{Digest, Sha256};
-pub(in crate::host) use shared::Shared;
+pub(in crate::host) use shared::{Shared, google_ready};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -38,6 +38,7 @@ struct Live {
     challenge: Option<(String, String, Option<String>, u64)>,
     // A browser challenge belongs only to the line that sent the begin.
     awaiting_browser: Option<String>,
+    google_submitted: Option<String>,
     unsupported_address: bool,
     query: Option<(String, ProfileCheck)>,
     cancel: Option<(String, String)>,
@@ -150,10 +151,13 @@ impl Login {
         self.live.try_lock().is_ok_and(|live| live.installed)
     }
     pub fn current(&self) -> Option<u64> {
-        if self.shared().is_some_and(|s| s.signed_out() || !s.fits()) || self.over() {
+        let n = self.generation.load(Ordering::Acquire);
+        // A Machine may still report the previous sign-in until it confirms the new one.
+        if self.shared().is_some_and(|s| {
+            s.signed_out() || !s.fits() || s.begins(&self.binding.machine) > Some(n)
+        }) {
             return None;
         }
-        let n = self.generation.load(Ordering::Acquire);
         // What it had is wiped, although it has a place again.
         let gone = self.wiped_up_to();
         (n > gone).then_some(n)
@@ -943,4 +947,44 @@ fn shown(
         "compatibility":m["compatibility"]
     });
     (serde_json::to_vec(&display).ok()?.len() <= 32768).then_some(display)
+}
+
+impl Login {
+    /// The host bundle is already checked against the operator-pinned release.
+    pub(super) fn translates(&self) -> bool {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let desired = self.package.desired();
+        let Some(bytes) = desired
+            .host_bundle_base64
+            .as_ref()
+            .and_then(|text| STANDARD.decode(text).ok())
+        else {
+            return false;
+        };
+        let Ok(host) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return false;
+        };
+        let release = &desired.release;
+        if host["schema"] != "dravengarden.cowboy.plugin-hostbundle/v1"
+            || host["plugin_id"] != "codex"
+            || host["plugin_version"] != release.plugin_version
+            || host["package_digest"] != release.package_digest
+        {
+            return false;
+        }
+        let Some(declaration) = host["files"]["collector/portable-account.json"]
+            .as_str()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        else {
+            return false;
+        };
+        declaration["schema"] == 1
+            && declaration["token_refresh"] == "request"
+            && matches!(
+                declaration["token_refresh_guard"].as_str(),
+                Some("refresh_endpoint_refused" | "cli_not_started")
+            )
+            && declaration["translation"] == "ephemeral_turn"
+            && declaration["translation_isolation"] == "codex_cage_v1"
+    }
 }

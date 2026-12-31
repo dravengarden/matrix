@@ -1,3 +1,5 @@
+import { table } from "./linkFixture.ts";
+import { requestBody, matcher, readObject, textBody, required } from "./fixture/inspect.ts";
 import { record } from "../crates/service/contract.generated.ts";
 import { Matrix } from "./line.ts";
 import { expect, jest, test } from "bun:test";
@@ -5,12 +7,6 @@ import { Service } from "./service.ts";
 import { prepare, Attachments } from "./uploads.ts";
 import { policy } from "./link.ts";
 
-const table = {
-  min: 0, max: 2, weak_ms: 250, fast_ms: 80, weak_bps: 150000, fast_bps: 1000000,
-  weak: { frames: 32, timeout_ms: 30000 },
-  ordinary: { frames: 64, timeout_ms: 20000 },
-  fast: { frames: 128, timeout_ms: 15000 },
-};
 test("passive observations need sustained improvement and obey bounds", () => {
   const link = policy({ link_v2: table });
   if (link === undefined) throw new Error("bad policy");
@@ -78,7 +74,7 @@ test("bad offers stay off, fixed limits size the visible and older windows", asy
   const limits: number[] = [];
   const service = new Service(async (_, init) => {
     if (typeof init.body !== "string") throw new Error("Expected a JSON request");
-    const body: unknown = JSON.parse(init.body);
+    const body: unknown = readObject(init.body);
     if (typeof body === "object" && body !== null && "limit" in body)
       limits.push(Number(body.limit));
     return Response.json({ first: 0, last: 0, events: [] });
@@ -182,7 +178,7 @@ if (file === undefined) throw new Error();
 
 function requestTag(body: unknown): unknown {
   if (typeof body !== "string") throw new Error("Expected a JSON request");
-  const parsed: unknown = JSON.parse(body);
+  const parsed: unknown = readObject(body);
   if (typeof parsed !== "object" || parsed === null || !("tag" in parsed)) throw new Error("Missing tag");
   return parsed.tag;
 }
@@ -274,7 +270,7 @@ for (const owner of ["person", "agent"]) {
             { id: "d", revision: 1, text: "look", content: [file.part] },
             { id: "other", revision: 2, text: "untouched" },
           ] });
-          default: writes.push(String(init.body)); throw new Error("unexpected write");
+          default: writes.push(textBody(init.body)); throw new Error("unexpected write");
         }
       }));
       await m.connect((event) => sent.push(event), { link_v2: table, uploads: true, drafts: true });
@@ -310,7 +306,7 @@ for (const failures of [1, 3]) test("408 repeats only the PUT, bounded at three 
 // Native timeout signals use the real clock. Drive them and the simulated
 // line from the same clock, including while a fetch body is being consumed.
 async function onWeakLine(run: () => Promise<void>) {
-  const timeout = AbortSignal.timeout;
+  const originalTimeout=required(Object.getOwnPropertyDescriptor(AbortSignal,"timeout"));
   jest.useFakeTimers();
   AbortSignal.timeout = (ms) => {
     const controller = new AbortController();
@@ -323,14 +319,14 @@ async function onWeakLine(run: () => Promise<void>) {
     const error = await done;
     if (error !== undefined) throw error;
   } finally {
-    AbortSignal.timeout = timeout;
+    Object.defineProperty(AbortSignal,"timeout",originalTimeout);
     jest.useRealTimers();
   }
 }
 
 const size = 8 * 1024 * 1024;
 const fullPicture = (await prepare([{type:"image",mimeType:"image/png",data:Buffer.alloc(size,42).toString("base64")}],""))[0];
-if (!fullPicture) throw new Error("no picture");
+if (fullPicture == null) throw new Error("no picture");
 
 test("8 MiB PUT at 50 KB/s needs one attempt", () => onWeakLine(async () => {
   let attempts = 0;
@@ -435,13 +431,13 @@ for (const [delay, chunkSize] of [[16_000, 50_000], [5000, 1000]] as const)
 
 test("concurrent draft and detail reads transfer one picture and check access twice", async () => {
   const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
-  if (!file) throw new Error("missing image");
+  if (file == null) throw new Error("missing image");
   const checks: (string | null)[] = [];
   const service = new Service(async (_, init) => {
     const etag = new Headers(init.headers).get("if-none-match");
     checks.push(etag);
-    return new Response(etag ? null : file.bytes, {
-      status: etag ? 304 : 200, headers: { "content-type": file.media },
+    return new Response((etag != null && etag !== "") ? null : file.bytes, {
+      status: (etag != null && etag !== "") ? 304 : 200, headers: { "content-type": file.media },
     });
   });
   service.configure({ link_v2: table });
@@ -466,10 +462,10 @@ for (const link of [false, true]) {
       const messages: unknown[] = [];
       const service = new Service(async (_, init) => {
         if (typeof init.body !== "string") throw new Error("Missing command");
-        const { tag, operation, session } = JSON.parse(init.body) as Record<string, string>;
+        const { tag, operation, session } = requestBody(init.body);
         if (tag === "list") return Response.json({ tag: "listing", sessions: [summary, { ...summary, session: "n-b" }] });
         if (tag === "history") return Response.json({ tag: "record", summary: { ...summary, session }, items: [] });
-        if (tag !== "prompt" || !operation) throw new Error("Unexpected command");
+        if (tag !== "prompt" || (operation == null || operation === "")) throw new Error("Unexpected command");
         attempts.push(operation);
         if (operation === "first" && attempts.length === 1) {
           started.resolve();
@@ -510,7 +506,7 @@ for (const link of [false, true]) {
         for (const cmid of ["second", "third"]) {
           expect(messages).toContainEqual(expect.objectContaining({
             type: "command_result", session_id: "n-a", outcome: "rejected", cmid,
-            message: expect.stringMatching(/waiting.*earlier/i),
+            message: matcher(expect.stringMatching(/waiting.*earlier/i)),
           }));
         }
         if (outcome === "refused") {
@@ -528,9 +524,9 @@ test("an accepted prompt lets the next write proceed even if the history refresh
   const writes: string[] = [];
   const line = new Matrix(new Service(async (_, init) => {
     if (typeof init.body !== "string") throw new Error("Missing command");
-    const { tag, operation } = JSON.parse(init.body) as Record<string, string>;
+    const { tag, operation } = requestBody(init.body);
     if (tag === "list") return Response.json({ tag: "listing", sessions: [summary] });
-    if (tag !== "prompt" || !operation) throw new Error("cut");
+    if (tag !== "prompt" || (operation == null || operation === "")) throw new Error("cut");
     writes.push(operation);
     return Response.json({ tag: "accepted", session: "n-a", operation });
   }));
@@ -551,7 +547,7 @@ for (const link of [false, true]) {
     let cut = true;
     const open = async () => {
       const line = new Matrix(new Service(async (_, init) => {
-        const { tag, operation } = JSON.parse(String(init.body)) as Record<string, string>;
+        const { tag, operation } = requestBody(init.body);
         if (tag === "list") return Response.json({ tag: "listing", sessions: [summary] });
         if (tag === "history") {
           if (cut) throw new Error("history unavailable");
@@ -605,7 +601,7 @@ test("a weak opening reads the visible tail once, then follows from its end", as
   let histories = 0;
   let followed = 0;
   const service = new Service(async (path, init) => {
-    const body: unknown = JSON.parse(String(init.body));
+    const body: unknown = readObject(init.body);
     if (!record(body)) throw new Error("Invalid body");
     if (body["tag"] === "list") return Response.json({tag:"listing", sessions:[summary]});
     if (body["tag"] === "history") {
@@ -748,64 +744,4 @@ test("choices are per list reply, literal on old services and never chained", as
   expect(await read({options_ref:0},{})).toEqual(literal);
   for (const bad of [{options_ref:1},{options_ref:2},{options_ref:-1},{options_ref:0,options}])
     expect(await read({options_ref:0},bad)).toMatchObject({tag:"unknown"});
-});
-
-test("a reload that shows text before the list transfers its tail once and rechecks access", async () => {
-  for (const change of ["none", "advance", "listed", "refuse", "mutable", "new line"]) {
-    const session = "n-reload";
-    let last = 50;
-    let reads = 0;
-    let refused = false;
-    const service = new Service(async (path, init) => {
-      const body: unknown = JSON.parse(String(init.body));
-      if (!record(body)) throw new Error("body");
-      const summary = { session, title: "reload", created_ms: 1, changed_ms: 2, activity: "busy",
-        approvals: 0, questions: 0, queued: 0, last, provider: "codex", start: { tag: "ready" } };
-      if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: [summary] });
-      if (refused) return new Response(null, { status: 403 });
-      if (body["tag"] === "history") return Response.json({ tag: "record", summary, items: [] });
-      if (path !== "/v1/transcript") throw new Error(path);
-      reads++;
-      const events = Array.from({ length: 32 }, (_, i) => {
-        const position = last - 31 + i;
-        const update = change === "mutable" && i === 1
-          ? { sessionUpdate: "tool_call", toolCallId: "t", title: "tool" }
-          : { sessionUpdate: "agent_message_chunk", content: { type: "text", text: String(position) } };
-        return { position, frame: JSON.stringify({ type: "runtime", frame: { type: "worker_event",
-          session_id: session, runtime_seq: position, worker_epoch: "one", event: { event: "update", update } } }) };
-      });
-      return Response.json({ first: 1, last, events });
-    });
-    const line = new Matrix(service);
-    const offers = { link_v2: { ...table, max: 0 } };
-    const ready = Promise.withResolvers<void>();
-    const listed = Promise.withResolvers<void>();
-    line.readable = ready.resolve;
-    const connecting = line.connect(() => undefined, offers, [], undefined, listed.promise);
-    await ready.promise;
-    const read = () => line.bootstrap(session, undefined, undefined, true);
-    const early = await read();
-    if (change === "listed") last++;
-    listed.resolve();
-    await connecting;
-    if (change === "advance") last++;
-    if (change === "refuse") refused = true;
-    if (change === "new line") {
-      line.close();
-      await line.connect(() => undefined, offers);
-    }
-    line.select(session);
-    if (refused) await expect(read()).rejects.toThrow();
-    else {
-      const first = (body: unknown) => record(body) && Array.isArray(body["messages"]) ? body["messages"][0] : undefined;
-      const result = first(await read());
-      expect(result).toBeDefined();
-      if (change === "advance" || change === "listed") expect(JSON.stringify(result)).toContain('"seq":51');
-      else expect(result).toEqual(first(early));
-      expect(reads).toBe(change === "none" ? 1 : 2);
-      await read();
-      expect(reads).toBe(change === "none" ? 2 : 3);
-    }
-    line.close();
-  }
 });

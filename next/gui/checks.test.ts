@@ -1,3 +1,4 @@
+import { fieldAt } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { projectChecks } from "./checks.ts";
 import { inspect } from "./paths.ts";
@@ -17,7 +18,7 @@ test("only the explicit Review check POST is sent and an uncertain outcome is ne
     throw new Error("lost");
   };
   expect((await projectChecks(req.clone(), "n-one", {}, call)).ok).toBe(false);
-  expect((await (await projectChecks(new Request(url), "n-one", {}, call)).json()).runnable).toBe(false);
+  expect(fieldAt(await (await projectChecks(new Request(url), "n-one", {}, call)).json(), "runnable")).toBe(false);
   expect(sent).toBe(0);
   await expect(projectChecks(req, "n-one", { project_checks: true }, call)).rejects.toThrow("lost");
   expect(sent).toBe(1);

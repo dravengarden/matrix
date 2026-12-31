@@ -15,7 +15,7 @@ export function watchSessionMenus(offers: () => Record<string, unknown> | undefi
   const held = new Set<HTMLElement>();
   function check(menu: Element): void {
     const flags = offers();
-    if (!flags || !menu.querySelector("[data-session-new-from], [data-session-shortcut]") &&
+    if (flags == null || (menu.querySelector("[data-session-new-from], [data-session-shortcut]")) == null &&
         !menu.textContent.includes("Mute notifications") && !menu.textContent.includes("Unmute notifications")) return;
     for (const item of menu.querySelectorAll<HTMLElement>('[role="menuitem"]')) {
       const label = item.textContent.trim();
@@ -24,7 +24,7 @@ export function watchSessionMenus(offers: () => Record<string, unknown> | undefi
         /^(Mute|Unmute) notifications/.test(label) ? "mute" :
         item.dataset["sessionShortcut"] === "r" || label === "Rename" ? "rename" :
         label === "Info" ? "info" : undefined;
-      if (!flag || flags[flag] === true || (flag === "fork" && flags["session_replace"] === true)) continue;
+      if (flag == null || flags[flag] === true || (flag === "fork" && flags["session_replace"] === true)) continue;
       if (item.inert || item.hasAttribute("aria-disabled")) continue;
       item.inert = true;
       item.setAttribute("aria-disabled", "true");

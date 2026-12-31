@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { skillRequest } from "./skills.ts";
 test("skills are opt-in and never consume a different preference scope", async () => {
@@ -44,7 +45,7 @@ test("a delegation edit carries the owner's Codex budget and launch defaults", a
     { settings_integration: true },
     async (path, init) => {
       expect(path).toBe("/v1/settings/skills");
-      expect(JSON.parse(String(init.body))).toEqual(body);
+      expect(readObject(init.body)).toEqual(body);
       return Response.json({ ok: true });
     },
   );

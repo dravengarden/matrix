@@ -659,7 +659,7 @@ export class UiTelemetryClient {
       }
       if (status === undefined || (status >= 200 && status < 300)) outcome = "accepted";
       else if (status !== 429 && status >= 400 && status < 500) outcome = "rejected";
-    } catch (error) {
+    } catch {
       // A network rejection is a transient outcome; its exact batch is kept.
       if (signal.aborted || this.signedOut) return;
       outcome = "transient";

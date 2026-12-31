@@ -2679,6 +2679,49 @@ fn pi_openai_apply_requires_named_account_and_positive_generation() {
 }
 
 #[test]
+fn shared_google_needs_a_named_place_and_current_floor_except_for_wipe() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let conn = open(&link, &peer, "a", vec![]).unwrap();
+    let id = "11111111-2222-3333-4444-555555555555";
+    let begin = || {
+        serde_json::from_value(json!({"command":"begin_login","request_id":"login","provider":"antigravity","account_id":id,"auth_method":"google-subscription"})).unwrap()
+    };
+    let apply = |action: &str| {
+        serde_json::from_value(
+            json!({"command":"apply_provider_auth","request_id":"apply","envelope":{
+                "envelope_schema":2,"provider_id":"antigravity","account_id":id,
+                "auth_generation":7,"auth_contract_fingerprint":"contract",
+                "projection_schema":"antigravity-home-v1","action":action,
+                "ephemeral_public_key":"fixture","nonce":"fixture","ciphertext":"sealed",
+                "service_public_key":"fixture","signature":"fixture"}}),
+        )
+        .unwrap()
+    };
+    let read = || {
+        link.read_shared_limits(conn, "read".into(),serde_json::from_value(json!({
+        "account_id":id, "plugin_id":"antigravity","plugin_version":"1","generation_digest":"digest",
+        "auth_generation":7,"payload":{"token_refresh":false}
+    })).unwrap(),|send|Some(send()))
+    };
+    peer.allow_google();
+    store.one_sign_in(id.to_owned().try_into().unwrap(), 1);
+    assert!(link.login(conn, begin()).is_err());
+    assert!(link.login(conn, apply("apply")).is_err());
+    assert!(read().is_err());
+    store.pin_vendor(machine_link::Vendor::Google);
+    read().unwrap();
+    link.login(conn, begin()).unwrap();
+    link.login(conn, apply("apply")).unwrap();
+    peer.deliver(&link, conn, "matrix.egress_facts.v1:{}", 3)
+        .unwrap();
+    assert!(link.login(conn, begin()).is_err());
+    assert!(link.login(conn, apply("apply")).is_err());
+    assert!(read().is_err());
+    link.login(conn, apply("wipe")).unwrap();
+}
+
+#[test]
 fn a_codex_credential_leaves_its_machine_only_for_an_account_with_one_sign_in() {
     let id = "11111111-2222-3333-4444-555555555555";
     let commands = |account: &str, method: &str| {
