@@ -1110,6 +1110,13 @@ async fn a_refresh_leaves_a_running_turn_its_tools_and_controls() -> Result<()> 
     assert_eq!(wipe["envelope"]["action"], "wipe");
     let answer = projects::gateway::ask(&mut near, &grant, list()).await?;
     assert_eq!(answer["error"]["code"], "gateway_unavailable", "{answer}");
+    // A page that reads again still finds the turn to stop and its question.
+    let page = api(&host, &read).await?;
+    let state = &page["items"][0]["state"];
+    assert_eq!(state["tag"], "running", "{page}");
+    assert_eq!(state["approval"]["request"], second["request"], "{page}");
+    let issue = page["summary"]["issue"]["input_id"].as_str();
+    assert!(issue.is_some_and(|i| i.starts_with("login:")), "{page}");
     // The open question says that its answer goes nowhere. The one that was
     // taken before the sign-out is only repeated.
     let late = json!({"tag":"approve","session":"n-a","operation":"late","request":second["request"],
