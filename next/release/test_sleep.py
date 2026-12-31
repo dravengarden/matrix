@@ -83,11 +83,16 @@ class Portable(unittest.TestCase):
             check(status(None), 3)
             # The optional Machine may sleep, but an account challenge must
             # block an ordinary switch regardless of worker availability.
-            db.execute("CREATE TABLE native_logins(state TEXT)")
+            db.execute("CREATE TABLE native_logins(state TEXT,created INTEGER NOT NULL)")
             for state in ("sending", "sent", "completed", "cancelled", "failed"):
                 db.execute("DELETE FROM native_logins")
-                db.execute("INSERT INTO native_logins VALUES(?)", (state,))
-                check(status(12), 3 if state in ("sending", "sent") else 0)
+                db.execute("INSERT INTO native_logins VALUES(?,?)", (state, 2_000_000))
+                with patch("time.time", return_value=2_899.999):
+                    check(status(12), 3 if state in ("sending", "sent") else 0)
+                with patch("time.time", return_value=2_900):
+                    check(status(12), 0)
+                with patch("time.time", return_value=3_000):
+                    check(status(12), 0)
             db.execute("UPDATE native_logins SET state='sent'")
             db.execute("INSERT INTO attempts VALUES('s',NULL)")
             check(status(12), 4)

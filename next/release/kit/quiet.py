@@ -27,7 +27,8 @@ try:
         # includes shared accounts, even on a currently sleeping Machine.
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name='native_logins'").fetchone():
             busy = db.execute(
-                "SELECT 1 FROM native_logins WHERE state IN ('sending','sent') LIMIT 1"
+                "SELECT 1 FROM native_logins WHERE state IN ('sending','sent') AND created > ? LIMIT 1",
+                (int(time.time() * 1000) - 900_000,),
             ).fetchone() is not None
             if busy:
                 print("  provider sign-in in progress")
