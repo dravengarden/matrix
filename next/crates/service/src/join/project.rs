@@ -150,6 +150,9 @@ impl Joined {
         self.db.read_with(|tx| Self::checkout_in(tx, s))
     }
     pub(super) fn checkout_in(tx: &Transaction<'_>, s: &str) -> Result<Checkout> {
+        if super::calls::image_child(tx, s)? {
+            return Ok(Checkout::Failed("Image calls unavailable".into()));
+        }
         // A link binding may precede Create. Claim always requires a registration
         // and checks the committed project again before the first byte.
         if !Self::registration_in(tx, s)?.is_some_and(|reg| reg.project().is_some()) {
