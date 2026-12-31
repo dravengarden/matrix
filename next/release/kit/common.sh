@@ -133,6 +133,7 @@ window() {
 }
 
 check_places() { python3 -IB "$HERE/check_places.py" "$1" "$E/approved-provider-machines.json" || no "provider placement rejected"; }
+warn_places() { (check_places "$1") >&2 || echo "warning: provider placement check failed, continuing rollback" >&2; }
 
 preflight() { # preflight ID CONFIGURATION: the units and the edge are those that run now, and the program accepts the configuration
   local d="$H/releases/$1" file=$2 name

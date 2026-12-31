@@ -27,6 +27,20 @@ class Places(unittest.TestCase):
             if not expected:
                 self.assertIn("provider placement", result.stdout)
 
+    def test_return_warns_and_continues_without_approval(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "service.of-old.json").write_text('{"shared_provider_machines":["other"]}')
+            result = subprocess.run(["bash", "-c", """
+                source "$1/common.sh"
+                HERE=$1 E=$2 OLD=old
+                warn_places "$E/service.of-$OLD.json"
+                echo continued
+            """, "fixture", KIT, root], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("warning:", result.stderr)
+            self.assertIn("continued", result.stdout)
+
     def test_allowlist_is_independent_of_the_candidate(self):
         self.preflight({}, True, False)
         self.preflight(dict(shared_provider_machines=["other"]), False)
