@@ -65,9 +65,10 @@ export function MobileSyncPill(): ReactNode {
   }
   wasLiveRef.current = status.phase === "live";
 
-  const reconnecting = mobileReconnectPending(status, now);
-  const presented = reconnecting
-    ? "connecting"
+  const early = mobileReconnectPending(status, now);
+  const reconnecting = early && status.phase !== "offline";
+  const presented = early
+    ? (reconnecting ? "connecting" : "offline")
     : presentedSyncPhase(status, shownRef.current, recoveredAtRef.current, now);
   shownRef.current = presented === null || presented === "recovered" ? null : presented;
   const visible = presented !== null && banner?.kind !== "update" && !drawerOpen;
