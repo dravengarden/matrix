@@ -16,6 +16,14 @@ function pending(id: string, missing: boolean): Json {
   };
 }
 
+// The sign-in callback lands on /. Resolve the same tab before either the
+// first history request or the original page can select a different row.
+export function openingSession(url: URL, tab: string | null = lastTab()): string | undefined {
+  const link = url.searchParams.get("session");
+  const id = link ?? (url.hash === "" ? tab : null);
+  return id !== null && /^n-[A-Za-z0-9_-]{1,126}$/.test(id) ? id : undefined;
+}
+
 export class PromptTarget {
   readonly #listed = new Set<string>();
   #opening: string | undefined;
@@ -36,12 +44,11 @@ export class PromptTarget {
 
   start(refused: () => void): void {
     const url = new URL(location.href);
-    const link = url.searchParams.get("session");
-    const id = link ?? lastTab();
-    if (id !== null && /^n-[A-Za-z0-9_-]{1,126}$/.test(id) && (link !== null || url.hash === "")) {
+    const id = openingSession(url);
+    if (id !== undefined) {
       this.#opening = id;
       remember(id);
-      if (link === null) {
+      if (!url.searchParams.has("session")) {
         url.searchParams.set("session", id);
         history.replaceState(history.state, "", url);
       }
