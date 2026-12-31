@@ -2,6 +2,7 @@
 //! Nothing here waits for the collector: a full queue or a dead collector
 //! loses timings, never a request.
 mod page;
+pub mod runtime;
 mod ship;
 mod work;
 
@@ -236,7 +237,7 @@ impl Timings {
                     work: work.clone(),
                     outcome: "aborted",
                 };
-                let response = work::measured(work, timings.clock, next.run(request)).await;
+                let response = runtime::TRACE.scope(open.trace.clone(),work::measured(work, timings.clock, next.run(request))).await;
                 open.first = Some(open.since.elapsed());
                 open.status = Some(response.status());
                 // A stream behind an announced length ends without being asked again.
