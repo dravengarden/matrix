@@ -162,18 +162,54 @@ impl Login {
         let gone = self.wiped_up_to();
         (n > gone).then_some(n)
     }
-    pub fn inventory(&self, plugins: &[PluginInventory]) {
+    fn active_package(&self, p: &PluginInventory) -> bool {
         let r = &self.package.desired().release;
+        p.state == machine_wire::PluginInstallationState::Active
+            && p.plugin_kind == r.plugin_kind
+            && p.plugin_id == r.plugin_id
+            && p.plugin_version == r.plugin_version
+            && p.generation_digest == r.artifact_digest
+            && p.contract_fingerprint == r.contract_fingerprint
+    }
+    // The Machine's legacy materialization field describes the default account only.
+    pub(in crate::host) fn image_ready(
+        &self,
+        machine: &str,
+        launch: &machine_wire::StartSession,
+        plugins: &[PluginInventory],
+    ) -> bool {
+        let b = &self.binding;
+        if !self.automation_subscription()
+            || machine != b.machine
+            || launch.provider != b.provider
+            || launch.provider_account_id != b.account_id
+            || launch.provider_version != b.provider_version
+            || launch.provider_generation_digest != b.generation_digest
+            || !self.installed()
+            || !plugins.iter().any(|p| {
+                self.active_package(p)
+                    && p.plugin_kind == machine_wire::PluginKind::AgentProvider
+                    && (!b.account_id.is_default()
+                        || p.materialization_state
+                            == machine_wire::ProviderMaterializationState::Current)
+            })
+        {
+            return false;
+        }
+        let (Some(current), Some(pin)) = (self.current(), launch.provider_auth_generation) else {
+            return false;
+        };
+        if self.shared().is_none() {
+            return pin == current;
+        }
+        pin <= current
+            && self.first(current).is_some_and(|first| first <= pin)
+            && self.delivered_replica().is_some()
+    }
+    pub fn inventory(&self, plugins: &[PluginInventory]) {
         let mut live = self.live.lock().unwrap();
         let before = live.installed;
-        live.installed = plugins.iter().any(|p| {
-            p.state == machine_wire::PluginInstallationState::Active
-                && p.plugin_kind == r.plugin_kind
-                && p.plugin_id == r.plugin_id
-                && p.plugin_version == r.plugin_version
-                && p.generation_digest == r.artifact_digest
-                && p.contract_fingerprint == r.contract_fingerprint
-        });
+        live.installed = plugins.iter().any(|p| self.active_package(p));
         if let Some(place) = self.place.as_ref().filter(|_| live.installed && !before) {
             self.one_reconnected(place);
         }

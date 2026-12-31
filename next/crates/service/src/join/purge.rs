@@ -1174,6 +1174,23 @@ impl Joined {
             )
             .optional()?;
         let (machine, tree) = match place {
+            // An image child inherits a project reservation, but only the
+            // managed snapshot exists. Still require the Machine to forget
+            // the worker before asking it to close that snapshot.
+            Some((machine, tree))
+                if tree == s
+                    && calls::images::pin(tx, s)?
+                        .is_some_and(|p| p.binding.accepts(s, &machine, &p.binding.cwd))
+                    && tx
+                        .prepare(
+                            "SELECT 1 FROM service_projects JOIN service_worktrees USING(session)
+                    WHERE session=?1 AND cwd IS NULL AND candidate IS NULL AND failure IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM service_checkout_cleanup WHERE session=?1)",
+                        )?
+                        .exists([s])? =>
+            {
+                (Some(machine), None)
+            }
             Some((machine, tree)) => (Some(machine), Some(tree)),
             None if tables.iter().any(|t| t.name == "service_routes") => (
                 tx.query_row(
@@ -3601,7 +3618,20 @@ pub(crate) mod tests {
             )?;
             Ok(())
         })?;
+        // Like a real image call, it inherits the project but never gets a Git checkout.
+        shelf.run("INSERT INTO service_projects(session,machine,root) VALUES('n-c-image','fixture','/project');
+            INSERT INTO service_worktrees VALUES('n-c-image','n-c-image',NULL,'ticket')")?;
         shelf.erase(&["asks", "n-c-image"])?;
+        assert!(shelf.joined.image_debts()?.is_empty());
+        let left = shelf.joined.remains()?;
+        let child = left.iter().find(|r| r.session == "n-c-image").unwrap();
+        assert_eq!(child.machine, "fixture");
+        assert!(child.tree.is_none());
+        shelf.joined.cleaned("n-c-image")?;
+        assert_eq!(
+            shelf.joined.image_debts()?,
+            [("n-c-image".into(), "fixture".into())]
+        );
         assert_eq!(shelf.count("agent_image_rounds")?, 0);
         assert!(
             shelf

@@ -90,6 +90,17 @@ pub(super) struct Sources {
     pub(super) accounts: std::collections::BTreeMap<String, accounts::Account>,
 }
 impl Sources {
+    pub(super) fn image_login(
+        &self,
+        scope: &str,
+    ) -> Option<std::sync::Arc<crate::host::storage::login::Login>> {
+        let account = self.accounts.get(scope)?;
+        if !account.enabled || account.provider != "codex" {
+            return None;
+        }
+        account.login.as_ref()?.upgrade()
+    }
+
     pub(super) fn machine_name<'a>(&'a self, m: &'a Value) -> &'a str {
         let id = m["id"].as_str().unwrap_or("");
         self.names["machines"][id]
