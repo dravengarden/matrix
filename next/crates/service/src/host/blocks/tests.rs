@@ -55,6 +55,7 @@ impl Link for Fake {
         let texts: BTreeMap<_, _> = q
             .blocks
             .iter()
+            .filter(|b| b.en_markdown != "omitted")
             .map(|b| {
                 (
                     &b.id,
@@ -89,6 +90,7 @@ impl Lab {
     fn new() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let shelf = Shelf::new()?;
+        shelf.add("source", &json!([]), &json!([]))?;
         let vault = Arc::new(Vault::open(root.path())?);
         let fake = Arc::new(Fake::default());
         let settings = Settings {
@@ -169,7 +171,7 @@ impl Lab {
     }
 }
 fn query(text: &str) -> Value {
-    json!({"target_lang":"zh-CN","blocks":[{"id":"b1","block_hash":digest(text),"en_markdown":text}]})
+    json!({"target_lang":"zh-CN","blocks":[{"id":"b1","sessions":["source"],"block_hash":digest(text),"en_markdown":text}]})
 }
 
 #[tokio::test]
@@ -368,5 +370,71 @@ async fn no_default_account_or_collector_that_can_refresh() -> Result<()> {
     assert!(fake.sent.lock().unwrap().is_empty());
     l.settings.account_id = "default".to_owned().try_into().unwrap();
     assert!(routes(Some(l.settings), l.shelf.db()).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn no_new_text_without_a_living_source() -> Result<()> {
+    let l = Lab::new()?;
+    l.enable()?;
+    for sessions in [Value::Null, json!(["gone"])] {
+        let mut q = query("orphan");
+        if sessions.is_null() {
+            q["blocks"][0].as_object_mut().unwrap().remove("sessions");
+        } else {
+            q["blocks"][0]["sessions"] = sessions;
+        }
+        assert_eq!(l.post("/v1/translation/blocks", "owner", q).await.0, 409);
+    }
+    assert!(l.shelf.texts("SELECT key FROM reader_cache")?.is_empty());
+    assert!(l.shelf.texts("SELECT key FROM reader_sources")?.is_empty());
+    assert_eq!(l.count(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_proven_non_start_releases_only_new_blocks() -> Result<()> {
+    let l = Lab::new()?;
+    l.enable()?;
+    *l.fake.answer.lock().unwrap() = Some(("cut", true));
+    let mut retry = query("uncertain");
+    assert_eq!(l.ask(retry.clone()).await["results"][0]["status"], "failed");
+    let account = l.settings.vault.existing(&l.settings.account_id).unwrap();
+    for machine in ["first", "second"] {
+        account.delivered("codex", (machine, "old"), 13)?;
+    }
+    let new = query("new");
+    let mut second = new["blocks"][0].clone();
+    second["id"] = json!("b2");
+    retry["blocks"].as_array_mut().unwrap().push(second);
+    retry["retry"] = json!("again");
+    assert_eq!(l.ask(retry).await["results"][1]["status"], "failed");
+    assert_eq!(l.count(), 1);
+    assert_eq!(l.shelf.texts("SELECT key FROM reader_cache")?.len(), 1);
+    assert_eq!(l.shelf.texts("SELECT key FROM reader_sources")?.len(), 1);
+    account.delivered("codex", ("first", "enrolled"), 13)?;
+    assert_eq!(l.ask(query("uncertain")).await["results"][0]["status"], "failed");
+    assert_eq!(l.ask(new).await["results"][0]["status"], "verified");
+    assert_eq!(l.count(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_omitted_block_keeps_its_neighbour_and_counts_tokens() -> Result<()> {
+    let mut l = Lab::new()?;
+    l.settings.daily_token_budget = 7;
+    l.router = routes(Some(l.settings.clone()), l.shelf.db())?.unwrap();
+    l.enable()?;
+    let mut q = query("good");
+    let mut second = query("omitted")["blocks"][0].clone();
+    second["id"] = json!("b2");
+    q["blocks"].as_array_mut().unwrap().push(second);
+    let reply = l.ask(q).await;
+    assert_eq!(reply["results"][0]["translated_md"], "译文");
+    assert_eq!(reply["results"][1]["status"], "failed");
+    assert_eq!(reply["results"][1]["failure_code"], "upstream");
+    assert_eq!(l.ask(query("good")).await["results"][0]["status"], "verified");
+    assert_eq!(l.ask(query("third")).await["degraded_reason"], "daily_budget_exceeded");
+    assert_eq!(l.count(), 1);
     Ok(())
 }
