@@ -138,7 +138,7 @@ mod tests {
             ("push_queue", "body") => "CAST('{\"session\":\"a\"}' AS BLOB)",
             ("link_private", "raw") => "'{\"frame\":{\"session_id\":\"a\"}}'",
             ("reader_cache", "owner" | "key") => "'k'",
-            ("hidden_calls", "call") => "'call'",
+            ("hidden_calls" | "agent_image_rounds", "call") => "'call'",
             ("agent_call_wait", "attempt")
             | ("link_targets", "id")
             | ("service_reasked", "answer")

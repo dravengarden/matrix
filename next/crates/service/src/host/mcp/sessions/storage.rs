@@ -230,6 +230,7 @@ impl Reader<'_> {
                 let (machine, w) = match binding {
                     LaunchBinding::Split(b) => (&b.environment.machine_id, &b.workspace),
                     LaunchBinding::Colocated(b) => (&b.pending.machine_id, &b.workspace),
+                    LaunchBinding::Image(_) => return Value::Null,
                 };
                 json!({"machine":machine,"workspace":w.id,"cwd":w.cwd})
             });

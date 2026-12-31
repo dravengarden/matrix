@@ -31,3 +31,10 @@ CREATE TABLE IF NOT EXISTS agent_call_wait(
 CREATE TABLE IF NOT EXISTS agent_call_models(
  session TEXT PRIMARY KEY REFERENCES service_sessions(session), preset TEXT
 ) STRICT;
+
+-- Rollback readers must keep these children out of normal worktree launch.
+CREATE TABLE IF NOT EXISTS agent_image_rounds(
+ call TEXT PRIMARY KEY REFERENCES agent_calls(call),
+ binding BLOB NOT NULL, artifacts BLOB, failure TEXT,
+ CHECK(artifacts IS NULL OR failure IS NULL)
+) STRICT;

@@ -116,6 +116,7 @@ impl Joined {
                         binding.workspace.id.clone(),
                     )
                 }
+                Some(LaunchBinding::Image(_)) => anyhow::bail!("image child has no memory access"),
                 Some(LaunchBinding::Colocated(binding)) => {
                     let p = &binding.pending;
                     ensure!(
