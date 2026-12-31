@@ -674,6 +674,7 @@ async fn first_start_waits_for_login_and_continues_without_resume() -> Result<()
 pub(crate) mod rollback_projects;
 
 /// All text of a part of the configuration.
+#[cfg(feature = "test-fixture")]
 fn named(value: &Value, all: &mut std::collections::BTreeSet<String>) {
     match value {
         Value::String(text) => drop(all.insert(text.clone())),
@@ -683,6 +684,7 @@ fn named(value: &Value, all: &mut std::collections::BTreeSet<String>) {
     }
 }
 
+#[cfg(feature = "test-fixture")]
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn no_recorded_route_holds_a_name_of_the_configuration() -> Result<()> {
