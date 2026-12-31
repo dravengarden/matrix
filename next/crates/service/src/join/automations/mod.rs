@@ -485,7 +485,7 @@ pub(super) fn claim(
     if request.attempt.attempt_id.starts_with(UNUSED) {
         ensure!(
             matches!(request.action, Action::Hibernate) && service.offers.automations,
-            "invalid cleanup"
+            machine::Changed("invalid cleanup")
         );
         return unused::claim(tx, reg, binding, &request.attempt.attempt_id);
     }
@@ -505,12 +505,15 @@ pub(super) fn claim(
             && binding.launch.provider == "codex"
             && matches!(&reg.owner, Principal::Automation {run,..} if run == s)
             && request.attempt.epoch == 1,
-        "unapproved automation claim"
+        machine::Changed("unapproved automation claim")
     );
     // The definition and receipt are read in the same transaction which
     // assigns the attempt, closing the gap after reservation and checkout.
     let approval = service.automation_approval(tx, s)?;
-    ensure!(approval.refusal.is_none(), "automation no longer admitted");
+    ensure!(
+        approval.refusal.is_none(),
+        machine::Changed("automation no longer admitted")
+    );
     let prompt = matches!(request.action, Action::Prompt(_));
     ensure!(
         tx.query_row(
@@ -530,7 +533,7 @@ pub(super) fn claim(
             ),
             |r| r.get::<_, bool>(0)
         )?,
-        "automation no longer admitted"
+        machine::Changed("automation no longer admitted")
     );
     Ok(())
 }

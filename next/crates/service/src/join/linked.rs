@@ -160,7 +160,10 @@ pub(super) fn claim(
     {
         let a = &request.attempt;
         if let Some(start) = prefix(tx, &a.session)? {
-            ensure!(text.starts_with(&start), "linked session changed");
+            ensure!(
+                text.starts_with(&start),
+                machine::Changed("linked session changed")
+            );
             tx.execute(
                 "UPDATE service_links SET carrier=? WHERE session=? AND carrier IS NULL",
                 (&a.attempt_id, &a.session),

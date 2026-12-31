@@ -626,7 +626,10 @@ impl Joined {
             let Some((reference, action)) = self.pending_steer(&effect.effect_id)? else {
                 return Ok(None);
             };
-            if reference.session != session || !self.steer_allowed(session, &reg)? {
+            if reference.session != session
+                || !self.steer_allowed(session, &reg)?
+                || !self.steer_current(session, &reference.attempt_id, reference.epoch)?
+            {
                 return Ok(None);
             }
             Checked {

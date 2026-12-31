@@ -181,7 +181,22 @@ impl<R: MachineRoute> MachineJournal<R> {
             .ok_or(Error::Unclaimed)
     }
 }
+// Only explicit changes of eligibility are local refusals. SQL, decoding
+// and commit errors must still fail the Machine connection.
+#[derive(Debug)]
+pub(super) struct Changed(pub(super) &'static str);
+
+impl std::fmt::Display for Changed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Changed {}
+
 fn storage(error: anyhow::Error) -> Error {
+    if error.is::<Changed>() {
+        return Error::Busy;
+    }
     // A conflicting replay or a full transcript belongs to one stream.
     match error.downcast_ref::<transcript::Error>() {
         Some(transcript::Error::Storage) | None => Error::Storage,
@@ -1222,7 +1237,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     Ok(())
                 },
             )
-            .map_err(|_| refused.unwrap_or(Error::Storage))?;
+            .map_err(|error| refused.unwrap_or_else(|| storage(error)))?;
         if matches!(request.action, Action::Prompt(_) | Action::Hibernate) {
             let mut rt = self.service.runtime.lock().unwrap();
             let sent = if request.action == Action::Hibernate {
