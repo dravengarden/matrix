@@ -21,6 +21,7 @@ const LOOK_MS = 1000;
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 let quiet = false;
+let storing: ((files: readonly string[]) => void) | undefined;
 /** Reads the files of a view without taking the line from anything else. The
  *  worker knows such a read by its address and asks for the file only once. */
 export function inBackground<T>(load: () => T): T {
@@ -30,6 +31,19 @@ export function inBackground<T>(load: () => T): T {
   } finally {
     quiet = false;
   }
+}
+/** Reads the files of a view and leaves the view itself alone. */
+export async function inAdvance(load: Load): Promise<readonly string[]> {
+  let files: readonly string[] = [];
+  storing = (read) => { files = read; };
+  let done: Promise<unknown>;
+  try {
+    done = inBackground(load);
+  } finally {
+    storing = undefined;
+  }
+  await done;
+  return files;
 }
 const readLater = (path: string): Promise<void> =>
   readWhole(navigator.serviceWorker?.controller ? `${path}?later` : path);
@@ -119,11 +133,13 @@ export function lazyParts(preload: Preload, {
   };
   return async (load, paths = [], importer) => {
     const later = quiet;
+    const only = storing;
     const own = ownPart(load);
     const files = new Set([...paths.map((path) => `/${path}`), ...(own ? [own] : [])]);
     for (let attempt = 1; ; attempt++) {
       const kept = attempt > 1 || [...files].every((path) => here.has(path)) ? undefined : await stored();
       await Promise.all([...files].filter((path) => !kept?.has(path)).map((path) => once(path, later)));
+      if (only) return only([...files]);
       try {
         return await preload(load, paths, importer);
       } catch (error) {

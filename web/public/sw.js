@@ -470,6 +470,10 @@ async function updateAsset(url, fresh) {
   try {
     for (;;) {
       if (!downloads.has(url)) await lineIsFree();
+      // The page and the stored app want the same files. While this one waited,
+      // the other may have stored it.
+      const stored = fresh || downloads.has(url) ? undefined : await cachedBootAsset(url);
+      if (stored) return stored;
       if (yielded.has(url) || downloads.has(url)) return await downloadAsset(url, fresh);
       const stop = new AbortController();
       interruptible.set(url, stop);
@@ -829,8 +833,14 @@ self.addEventListener("fetch", (event) => {
     // A part the page only fetches in advance (web/lazyParts.ts). It waits its
     // turn like the files of an update and takes the line from nobody.
     const later = self.matrixBundle && url.search === "?later";
+    // A font outlives the caches of the releases before this one.
+    const stays = file.endsWith(".woff2") || file.endsWith(".css") ? {
+      put: (path, copy) => {
+        void caches.open(ASSET_CACHE).then((c) => c.put(path, copy)).catch(reportCacheFailure);
+      },
+    } : undefined;
     const load = () =>
-      cachedBootAsset(self.matrixBundle ? file : request).then((cached) => {
+      cachedBootAsset(self.matrixBundle ? file : request, stays).then((cached) => {
         if (cached) return cached;
         const keep = (resp) => {
           if (validBootAsset(url, resp)) {

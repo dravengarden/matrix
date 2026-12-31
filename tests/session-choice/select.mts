@@ -171,7 +171,7 @@ let issuer: "approve" | "cancel" = "approve";
 /** Changes of this device's push address. */
 let devices: Json[] = [];
 let at = Date.now() - 60_000;
-const history = (id: string): string => "History of " + id + (process.env["CHINESE"] ? " 先读中文内容，再看**重点**。" : "");
+const history = (id: string): string => "History of " + id + (process.env["CHINESE"] || offers.has("chinese") ? " 先读中文内容，再看**重点**。" : "");
 
 function contextDisplay() {
   const digest = "sha256:" + "1".repeat(64);
@@ -7712,17 +7712,17 @@ const cases: Readonly<
     await until("the stored app", () => page.evaluate(async () => Boolean(await caches.match("/"))).catch(() => false), 240_000);
     await pause(4000);
     const repeated = [...lineBytes.values()].reduce((sum, [bytes, times]) => sum + bytes - bytes / times, 0);
+    const lineTimes = [...lineBytes.values()].map(([, times]) => times);
     const twice = [...lineBytes].filter(([, [, times]]) => times > 1).map(([path, [bytes, times]]) => `${path.replace(/[0-9a-f]{50,}/, "")} ${String(times)}x ${String(bytes)}`);
     console.log("stored after", seconds(since), "s, bytes", sum(), "files", lineBytes.size, "twice:", twice.join(", ") || "none");
     lineBytes.clear();
     const again = Date.now();
     await page.goto(url + "?session=n-second", { waitUntil: "commit" });
-    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor({ timeout: 60_000 });
+    await page.getByText("History of n-second").filter({ visible: true }).first().waitFor({ timeout: 60_000 });
     console.log("readable again after", Date.now() - again, "ms");
     await pause(8000);
     console.log("bytes of that opening", JSON.stringify([...lineBytes]));
-    // A small file can give way to a conversation just before its end.
-    if (!process.env["COMPARE"]) assert(repeated < 10_000, "files came twice: " + twice.join(", "));
+    if (!process.env["COMPARE"]) assert(repeated < 10_000 && lineTimes.every((times) => times < 3), "files came twice: " + twice.join(", "));
   },
   // Settings are not part of the start. A tap before they are here says so, and
   // they open without another tap, also after the line refused them.
@@ -7741,6 +7741,30 @@ const cases: Readonly<
     await loading.waitFor({ state: "detached", timeout: 60_000 });
     await page.getByText(/Appearance|Notifications/).filter({ visible: true }).first().waitFor({ timeout: 20_000 });
     gap = undefined;
+  },
+  // The text stands in the font of the system until the page closes. The reading
+  // font is stored after the app, and the next opening has it from the start.
+  async laterFonts(context, url) {
+    start(["shellValidator", "chinese"]);
+    const page = context.pages()[0] ?? await context.newPage();
+    const text = page.getByText("History of n-second").filter({ visible: true }).first();
+    const faces = () => page.evaluate(() => [...document.fonts].filter((face) => /Noto Serif SC|Source Serif/.test(face.family) && face.status === "loaded").length);
+    const kept = () => page.evaluate(async () => {
+      const names = await caches.keys();
+      const paths = await Promise.all(names.map(async (name) => (await (await caches.open(name)).keys()).map((it) => new URL(it.url).pathname)));
+      return paths.flat().filter((path) => /(?:source-serif-4-latin-wght|noto-serif-sc-).*woff2$/.test(path)).length;
+    }).catch(() => 0);
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    await text.waitFor({ timeout: 60_000 });
+    await until("the formatted text", () => page.evaluate(() => !document.querySelector("[data-markdown-fallback]")), 60_000);
+    const before = await text.boundingBox();
+    await until("the stored fonts", async () => await kept() === 3, 90_000);
+    await pause(3000);
+    assert.equal(await faces(), 0, "a font came while the text was read");
+    assert.deepEqual(await text.boundingBox(), before);
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    await text.waitFor({ timeout: 60_000 });
+    await until("the reading fonts", async () => await faces() >= 2, 10_000);
   },
   // A tap while an update is on its way. The line is the conversation's while it
   // opens, and the update still arrives.
