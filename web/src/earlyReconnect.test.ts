@@ -55,7 +55,7 @@ test("early attempts of many clients stay spread", () => {
 
 test("foreground retries grow with jitter and background tabs start spread out", () => {
   expect([0, 1, 2, 3, 4, 5, 6, 100].map(n => returnDelay(n, false, () => 1)))
-    .toEqual([500, 1000, 2000, 4000, 4000, 8000, 10000, 10000]);
+    .toEqual([500, 1000, 2000, 3800, 3800, 8000, 10000, 10000]);
   expect(returnDelay(0, true, () => 0)).toBe(6000);
   expect(returnDelay(100, false, () => 0)).toBe(9000);
 });

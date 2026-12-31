@@ -229,8 +229,15 @@ test("a slow answer to each request still connects, a missing one does not", asy
       expect(await opened.closed).toBe(1006);
       clearInterval(early);
       const took = (Date.now() - began) * FASTER;
-      expect(took).toBeGreaterThan(14_000);
-      expect(took).toBeLessThan(20_000);
+      // Only the silent first frame of a retry has the short deadline.
+      // The initial attempt and a retry with progress retain their budget.
+      if (path === "/v1/watch") {
+        expect(took).toBeGreaterThan(2200);
+        expect(took).toBeLessThan(3500);
+      } else {
+        expect(took).toBeGreaterThan(14_000);
+        expect(took).toBeLessThan(20_000);
+      }
       // After the preceding connection timed out, WebKit can still assign
       // parallel reads to dead sockets. Wait for a fresh watch greeting.
       if (path === "/v1/watch") {
@@ -263,6 +270,17 @@ test("a slow answer to each request still connects, a missing one does not", asy
     silent = undefined;
     greeting = 10_000;
     delay = 12_000;
+    // No first byte yet. Widen the retry budget until even this line
+    // gets through, without starting any of the other reads in parallel.
+    for (const budget of [2500, 5000, 10_000]) {
+      const start = Date.now();
+      const retry = open();
+      expect(await retry.closed).toBe(1006);
+      const elapsed = (Date.now() - start) * FASTER;
+      expect(elapsed).toBeGreaterThan(budget - 300);
+      expect(elapsed).toBeLessThan(budget + 1000);
+      expect(asked).toEqual(["/v1/watch"]);
+    }
     const slow = open();
     let ended = false;
     void slow.closed.then(() => { ended = true; });

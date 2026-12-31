@@ -76,6 +76,6 @@ export function earlyReconnectDelay(random: () => number = Math.random): number 
  * spread their checks across the long interval until brought forward. */
 export function returnDelay(attempts: number, hidden: boolean, random = Math.random): number {
   if (hidden) return Math.round(6000 + 4000 * random());
-  const step = [500, 1000, 2000, 4000, 4000, 8000][attempts] ?? 10_000;
+  const step = [500, 1000, 2000, 3800, 3800, 8000][attempts] ?? 10_000;
   return Math.round(step * (0.9 + random() * 0.1));
 }
