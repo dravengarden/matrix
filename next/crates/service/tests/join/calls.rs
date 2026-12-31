@@ -1154,3 +1154,69 @@ async fn calls_never_widen_the_access_mode() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_snapshot_change() -> Result<()> {
+    use service::join::StartGate;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let s = fixture_service(db.clone(), catalog_for("codex").await?, "fixture".into());
+    parent(&s, "n-a").await?;
+    let all = Limits::default();
+    let first = ask(&s, "n-a", "calls.start", task("a"), "one", all).await?;
+    let args = json!({"call":first["call"]});
+    for (op, action, next, expected, attempts) in [
+        ("read", "calls.get", StartGate::Open, None, 2),
+        (
+            "write",
+            "calls.cancel",
+            StartGate::Open,
+            Some("caller changed"),
+            1,
+        ),
+        (
+            "hold",
+            "calls.get",
+            StartGate::AccountHold,
+            Some("account unavailable"),
+            2,
+        ),
+        (
+            "churn",
+            "calls.get",
+            StartGate::Open,
+            Some("caller changed"),
+            3,
+        ),
+    ] {
+        let checks = Arc::new(AtomicUsize::new(0));
+        let count = checks.clone();
+        let writer = db.clone();
+        let peer = s.clone();
+        let source = s.clone().with_admission(move |_| {
+            // Reopen the same account between snapshot and admission, with no
+            // change to the parent, its child or the call number.
+            if count.fetch_add(1, Ordering::SeqCst) == 0 || op == "churn" {
+                drop(account::adapter(
+                    writer.clone(),
+                    peer.clone(),
+                    Store::default(),
+                ));
+                StartGate::Open
+            } else {
+                next.clone()
+            }
+        });
+        let got = ask(&source, "n-a", action, args.clone(), op, all).await;
+        if let Some(reason) = expected {
+            assert_eq!(got.unwrap_err().to_string(), reason);
+        } else {
+            assert_eq!(got?["call"], first["call"]);
+        }
+        assert_eq!(checks.load(Ordering::SeqCst), attempts);
+    }
+    Ok(())
+}
