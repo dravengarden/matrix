@@ -486,6 +486,7 @@ export abstract class Directory extends LineState {
     this.refreshMachines = undefined;
     this.submissions.clear();
     if (this.uploads.size > 0) {
+      for (const upload of this.uploads.values()) upload.close();
       this.uploads.clear();
       this.uploadChanged();
     }

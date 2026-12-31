@@ -27,6 +27,7 @@ async function hash(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   return Array.from(new Uint8Array(raw), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 interface Upload {
+  displayName?: string;
   part: T_UploadPart;
   bytes: Uint8Array<ArrayBuffer>;
   media: string;
@@ -83,7 +84,11 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
       digest: await hash(bytes),
     });
     if (part instanceof Refusal) throw new Error("Invalid attachment");
-    result.push({ part, bytes, media });
+    const label = inline[result.length]?.trim();
+    const displayName = image
+      ? (label === undefined || label === "" ? `Image ${result.length + 1}` : label)
+      : name;
+    result.push({ part, bytes, media, displayName });
   }
   // The current composer emits text segments as well as the original
   // text. Only the original crosses the API. Verify every inline slot.
@@ -106,16 +111,18 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
 
 export async function put(
   call: Call, { part, bytes, media }: Upload, session?: string, cache?: Attachments,
-  refused?: (status: number) => void,
+  refused?: (status: number) => void, cancel?: AbortSignal,
 ): Promise<boolean> {
   // The only repeat is the immutable PUT. Never advance on a missing receipt.
   for (let n = 0; n < (session === undefined ? 2 : 3); n++) {
     if (session !== undefined && n > 0)
       await new Promise((resolve) => setTimeout(resolve, n === 1 ? 500 : 2500));
+    if (cancel?.aborted === true) return false;
     cache?.check();
     try {
+      const timeout = AbortSignal.timeout(session === undefined ? 30000 : transferMs(bytes.length));
       const reply = await call(path(part.digest), {
-        ...init(session === undefined ? undefined : AbortSignal.timeout(transferMs(bytes.length))),
+        ...init(cancel === undefined ? timeout : AbortSignal.any([timeout, cancel])),
         method: "PUT",
         headers: { "content-type": media, ...(session === undefined ? {} : { "matrix-session": session }) },
         body: bytes,
@@ -134,6 +141,7 @@ export async function put(
         receipt.media === media
       );
     } catch {
+      if (cancel?.aborted ?? false) return false;
       continue;
     }
   }
