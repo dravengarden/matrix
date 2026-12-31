@@ -7,7 +7,7 @@ cd "$1"
 base=$2 logs=$3
 mkdir -p "$logs"
 mapfile -t files < <(git diff --name-only --no-renames "$base" HEAD)
-touched() { printf '%s\n' "${files[@]}" | grep -qE "$1"; }
+touched() { printf '%s\n' "${files[@]}" | grep -E "$1" >/dev/null; }
 
 # The changed crates and every crate that uses one of them.
 crates() {
@@ -40,7 +40,12 @@ rust() (
   cd next && nice bash tools/with-c-cache cargo nextest run "${picked[@]}" --locked --no-tests pass \
     --test-threads 4 --no-fail-fast --retries 0 --status-level fail
 )
-page() (bun install --frozen-lockfile && cd web && bun run typecheck && bun run test)
+page_inputs='^(web|components|contracts)/|^tools/provider-marks|^(bun\.lock|package\.json|tsconfig.*\.json)$'
+adapter_inputs='^next/(gui/|web/|install/|tools/rules\.mjs$|tools/check-page$|oxlint\.json$|tsconfig.*\.json$|package(-lock)?\.json$|(crates|contract)/.*\.(ts|cts|mts|tsp)$)|^tests/(session-choice/|visual/tsconfig\.json$|next-release/steps$)'
+page() (
+  next/tools/check-page || exit $?
+  if touched "$page_inputs"; then (cd web && bun run test); fi
+)
 products() (nix eval --impure --json --expr "import $products { directory = $PWD; side = \"new\"; }")
 
 products=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/products.nix
@@ -50,11 +55,12 @@ lane isolation bash -c 'cd next && tools/check-isolation'
 if touched '^next/(contract|crates|packs)/'; then lane bindings bash -c 'cd next && just bindings --check'; fi
 if touched '^next/.*\.(ts|js|json|tsp)$'; then lane typescript typescript; lane adapter adapter; fi
 if touched '^next/(contract|crates)/|^next/Cargo\.'; then lane rust rust; fi
-if touched '^(web|components|contracts)/|^tools/provider-marks'; then lane page page; fi
+if touched "$page_inputs|$adapter_inputs"; then lane page page; fi
 if touched '^next/install/'; then lane install bash -c 'cd next && python3 -B install/test_upload.py'; fi
 if touched '\.nix$|^flake\.lock$|(^|/)Cargo\.(toml|lock)$|^(src|plugins)/'; then lane products products; fi
 known+='|^next/(contract|crates|packs|gui|web|install)/|^next/Cargo\.|^next/tools/check-|^(web|components|contracts)/|^tools/provider-marks|^next/.*\.(ts|js|json|tsp)$'
 
+known+="|$page_inputs|$adapter_inputs"
 red=0
 for at in "${!pids[@]}"; do
   wait "${pids[at]}" || { red=1; echo "--- ${names[at]}, the end of $logs/${names[at]}.log"; tail -25 "$logs/${names[at]}.log"; }

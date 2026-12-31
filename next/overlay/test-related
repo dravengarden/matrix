@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Exercise selection and failure propagation without compiling a checkout.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+scratch=$(mktemp -d)
+trap 'rm -r "$scratch"' EXIT
+mkdir -p "$scratch/next/tools"
+cd "$scratch"
+printf '%s\n' '#!/bin/sh' 'echo checked >>page-checks' 'exit 1' >next/tools/check-page
+printf '%s\n' '#!/bin/sh' 'exit 0' >next/tools/check-isolation
+cp next/tools/check-isolation next/tools/check-ts
+chmod +x next/tools/check-*
+git() { printf '%s\n' "$changed"; }
+just() { return 0; }
+bun() { return 0; }
+export -f git just bun
+export changed
+for changed in web/src/View.tsx components/view/index.ts next/gui/automations.ts \
+  next/install/find-guard.ts next/gui/off-worker.js tests/session-choice/select.mts next/tools/check-page; do
+  : >page-checks
+  if bash "$here/related" "$scratch" BASE "$scratch/logs" >result; then
+    echo "accepted a broken page after $changed" >&2
+    exit 1
+  fi
+  grep -q 'page: RED' result
+  [[ $(wc -l <page-checks) == 1 ]]
+done
+changed=notes.md
+: >page-checks
+bash "$here/related" "$scratch" BASE "$scratch/logs" >result
+[[ ! -s page-checks ]]
