@@ -289,9 +289,10 @@ impl Document {
             "workspace_file" if source.path.is_some() && source.change_id.is_none() => {}
             "vasco_spec" if source.path.is_some() || source.change_id.is_some() => {}
             _ => {
-                return Err(
-                    Failure::invalid("Supply only the source fields for the selected kind").into(),
-                );
+                return Err(Failure::invalid(
+                    "Supply only the source fields for the selected kind",
+                )
+                .into());
             }
         }
         if source.kind == "workspace_file" {

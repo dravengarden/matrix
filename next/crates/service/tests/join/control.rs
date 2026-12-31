@@ -108,6 +108,38 @@ impl Rig {
         }
         self.granted().await
     }
+    /// The program answers whether it can take this ledger over.
+    fn check_return(&self, binary: &Path) -> Result<()> {
+        let root = self.cfg.parent().context("no folder")?;
+        // The check marks the ledger it reads, so it gets a copy.
+        let copy = tempfile::tempdir()?;
+        fs::copy(&self.cfg, copy.path().join("config"))?;
+        fs::create_dir(copy.path().join("ledger"))?;
+        for file in fs::read_dir(root.join("ledger"))? {
+            let file = file?;
+            fs::copy(
+                file.path(),
+                copy.path().join("ledger").join(file.file_name()),
+            )?;
+        }
+        for (old, new) in [
+            ("witness", "generation"),
+            ("witness.lock", "generation.lock"),
+        ] {
+            fs::copy(root.join(old), copy.path().join(old))?;
+            fs::copy(root.join(old), copy.path().join(new))?;
+        }
+        let check = std::process::Command::new(binary)
+            .arg("--check-return")
+            .arg(copy.path())
+            .output()?;
+        ensure!(
+            check.status.success(),
+            "{}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+        Ok(())
+    }
     /// The Machine is back, with these workers alive.
     async fn join(&mut self, alive: &[&str]) -> Result<()> {
         let mut ws = dial(&self.host, &self.line.0, &self.line.1).await?;
@@ -853,33 +885,7 @@ async fn stored_messages_survive_a_return_to_the_release_before() -> Result<()> 
     r.pump(1500).await?;
     ensure!(r.told().is_empty());
     r.host.child.kill().await?;
-    // The check marks the ledger it reads, so it gets a copy.
-    let copy = tempfile::tempdir()?;
-    fs::copy(&r.cfg, copy.path().join("config"))?;
-    fs::create_dir(copy.path().join("ledger"))?;
-    for file in fs::read_dir(root.path().join("ledger"))? {
-        let file = file?;
-        fs::copy(
-            file.path(),
-            copy.path().join("ledger").join(file.file_name()),
-        )?;
-    }
-    for (old, new) in [
-        ("witness", "generation"),
-        ("witness.lock", "generation.lock"),
-    ] {
-        fs::copy(root.path().join(old), copy.path().join(old))?;
-        fs::copy(root.path().join(old), copy.path().join(new))?;
-    }
-    let check = std::process::Command::new(binary)
-        .arg("--check-return")
-        .arg(copy.path())
-        .output()?;
-    ensure!(
-        check.status.success(),
-        "{}",
-        String::from_utf8_lossy(&check.stderr)
-    );
+    r.check_return(binary)?;
     r.restart_as(binary, "").await?;
     r.finish(TARGET, "EndTurn").await?;
     r.until("three did not run", |r| r.texts(TARGET).len() == 4)
@@ -899,6 +905,56 @@ async fn stored_messages_survive_a_return_to_the_release_before() -> Result<()> 
     r.finish("n-a", "EndTurn").await?;
     r.pump(1500).await?;
     ensure!(r.told().len() == 3 && r.texts(TARGET) == ["keep", "one", "two", "three"]);
+    r.host.stop().await
+}
+
+/// The release before does not know the Stop that is still owed. It lets the
+/// turn end and sends the message once. The way forward stops no later turn.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn an_open_interrupt_survives_a_return_to_the_release_before() -> Result<()> {
+    const CRASH: &str = "CREATE TRIGGER crash BEFORE INSERT ON service_ops
+         WHEN NEW.id GLOB 'command:stop-agent-*' BEGIN SELECT RAISE(ABORT,'crash'); END";
+    let Some(before) = std::env::var_os("RETURN_SERVICE").map(PathBuf::from) else {
+        return Ok(());
+    };
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        v["send_first"] = json!(true);
+        v["queue_control"] = json!(true);
+    })
+    .await?;
+    r.pump(500).await?;
+    r.restart(CRASH).await?;
+    let target = r.options(TARGET).await?["target"].clone();
+    let ask = submit(
+        TARGET,
+        "now",
+        json!({"delivery":"interrupt","target":target}),
+    );
+    let mut action = invoke("control.apply", ask);
+    action["operation"] = json!("now");
+    let call = json!({"type":"event","event":{"event":"managed_call","request_id":"lost","grant":r.grants["n-a"],"action":action}});
+    r.ws.send(Message::Text(call.to_string().into())).await?;
+    r.pump(2000).await?;
+    ensure!(r.other.is_empty() && r.acts(TARGET)?.is_empty());
+    r.host.child.kill().await?;
+    r.ledger("DROP TRIGGER crash")?;
+    r.check_return(&before)?;
+    r.restart_as(&before, "").await?;
+    r.pump(1500).await?;
+    ensure!(r.other.is_empty(), "{:?}", r.other);
+    ensure!(r.texts(TARGET) == ["keep"]);
+    r.finish(TARGET, "EndTurn").await?;
+    r.until("the message did not run", |r| r.texts(TARGET).len() == 2)
+        .await?;
+    // The third start within the window brakes the account, so nobody has tools.
+    r.host.child.kill().await?;
+    r.host = Process::start_with(&r.cfg, Path::new(BIN)).await?;
+    r.join(&["n-a", TARGET]).await?;
+    r.pump(3000).await?;
+    ensure!(r.other.is_empty(), "stopped a later turn: {:?}", r.other);
+    ensure!(r.texts(TARGET) == ["keep", "now"] && r.acts(TARGET)?.is_empty());
     r.host.stop().await
 }
 

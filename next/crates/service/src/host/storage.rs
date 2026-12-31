@@ -4,11 +4,11 @@ mod admin;
 mod agents;
 mod dashboard;
 pub(super) mod layout;
-mod ui_history;
 #[path = "login.rs"]
 pub(crate) mod login;
 #[path = "protected.rs"]
 mod protected;
+mod ui_history;
 use super::everyday::Everyday;
 use super::{Config, machine::Machines, now};
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};

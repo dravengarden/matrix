@@ -391,6 +391,20 @@ mod tests {
         (Adds, "/v1/folders", "join/folders.rs"),
         (Adds, "/v1/handoff", "join/handoff.rs"),
         (Reads, "/v1/linked", "join/linked.rs"),
+        // The browser of an account, which no session holds.
+        (Else, "/v1/machine-browser/left", "host/browser.rs"),
+        (Else, "/v1/machine-browser/left/reset", "host/browser.rs"),
+        (Else, "/v1/machine-browser/{account}", "host/browser.rs"),
+        (
+            Else,
+            "/v1/machine-browser/{account}/stream",
+            "host/browser.rs",
+        ),
+        (
+            Else,
+            "/v1/machine-browser/{account}/{action}",
+            "host/browser.rs",
+        ),
         (Adds, "/v1/pins", "join/pins.rs"),
         (Reads, "/v1/pins/list", "join/pins.rs"),
         (Reads, "/v1/pins/read", "join/pins.rs"),
