@@ -1,11 +1,13 @@
 //! What one session asks of another through control.apply: the receipt of the
 //! operation, and the watch that tells the sender how its message ended.
 use super::*;
+use acts::{ELSEWHERE, PERSON_ONLY};
 use rusqlite::{OptionalExtension, Transaction};
 use std::collections::BTreeSet;
 
 pub(crate) mod acts;
 pub(crate) mod content;
+pub(crate) mod create;
 pub(crate) mod inline;
 pub(crate) mod past;
 
@@ -114,6 +116,8 @@ pub(crate) struct Order {
     /// The revision at which the session slept with nothing waiting. A pause
     /// or a message since then is not touched.
     pub asleep: Option<u64>,
+    /// Where the session goes that this order creates.
+    pub place: Option<create::Place>,
     /// It only helps a message forward that is stored with its own receipt.
     pub helps: bool,
 }
@@ -210,6 +214,13 @@ impl Order {
             return Ok(());
         }
         self.receipt(tx, now)?;
+        match &self.place {
+            Some(create::Place::Beside) => folders::spawned(tx, &self.caller, target, None)?,
+            Some(create::Place::In(folder)) => {
+                folders::spawned(tx, &self.caller, target, Some(folder))?;
+            }
+            None => {}
+        }
         if let Some(id) = &self.watch {
             ensure!(!full(tx)?, "too many watches");
             tx.execute(

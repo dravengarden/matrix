@@ -473,9 +473,9 @@ impl Ledger for Host {
                         "INSERT INTO service_sessions VALUES(?,?)",
                         (session, serde_json::to_vec(&i.registration)?),
                     )?;
-                    linked::save(tx, session, &i.caller, &i.sources)?;
+                    linked::save(tx, session, i.author(), &i.sources)?;
                     if let Some(agent)=&i.profile {
-                        profiles::bind(tx,session,&i.caller,&service.scope,&i.registration.provider,&i.initial,agent)?;
+                        profiles::bind(tx,session,i.author(),&service.scope,&i.registration.provider,&i.initial,agent)?;
                     }
                     options::create(tx, session, &i.initial)?;
                     // An implicit default must gate the worker without becoming
