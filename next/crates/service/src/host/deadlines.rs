@@ -50,6 +50,10 @@ async fn incomplete_headers_time_out() {
 async fn incomplete_body_times_out() {
     for (path, seconds) in [
         ("/v1/folders", 30),
+        // Before any proof, so it may not hold a place for long.
+        ("/api/machine/enroll", 3),
+        ("/api/machine/other", 3),
+        ("/healthz", 3),
     ] {
         let head = format!(
             "POST {path} HTTP/1.1\r\nHost: example.test\r\nContent-Length: 99\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n"

@@ -356,8 +356,13 @@ fn requests(
                 None
             };
             let max = if refused.is_some() { STRANGER } else { max };
+            let deadline = if limits::for_machines(path) {
+                Some(transfers::Deadline::Fixed(MACHINE_BODY))
+            } else {
+                req.extensions().get().copied()
+            };
             let (parts, body) = req.into_parts();
-            let bytes = match transfers::read(body, max, parts.extensions.get().copied()).await {
+            let bytes = match transfers::read(body, max, deadline).await {
                 Ok(data) => data,
                 // What the guard would have said of the whole body.
                 Err(StatusCode::PAYLOAD_TOO_LARGE) if let Some(refusal) = refused => {
@@ -381,6 +386,8 @@ fn requests(
 }
 
 const BODY: Duration = Duration::from_secs(30);
+/// An enrolment is small, and its sender has not proved anything yet.
+const MACHINE_BODY: Duration = Duration::from_secs(3);
 /// The largest body that is kept for a caller who is not identified.
 const STRANGER: usize = 65536;
 const HEADERS: Duration = Duration::from_secs(75);

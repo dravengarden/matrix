@@ -24,13 +24,28 @@ const STEP: u64 = 4 << 20;
 const LEDGER: u64 = 2 << 30;
 
 tokio::task_local! {
-    static PLACE: RefCell<Option<OwnedSemaphorePermit>>;
+    static PLACE: RefCell<Option<Place>>;
+}
+
+struct Place {
+    _permit: OwnedSemaphorePermit,
+    /// One of the last places, for one request at a path of Machines.
+    machine: bool,
 }
 
 /// A connection takes a place with its first request and keeps it. One that
 /// has not sent a request holds none, and gives way to enough newer ones.
+/// Machine paths have their last places apart: nobody has proved there yet to
+/// be a Machine, so they never get those of the callers that are signed in.
 #[derive(Clone)]
-pub(super) struct Places(Arc<Semaphore>);
+pub(super) struct Places {
+    people: Arc<Semaphore>,
+    machines: Arc<Semaphore>,
+}
+
+pub(super) fn for_machines(path: &str) -> bool {
+    path == "/healthz" || path.starts_with("/api/machine/")
+}
 
 /// The newest connections. Dropping an entry tells that one to give way.
 #[derive(Default)]
@@ -65,19 +80,30 @@ impl Newest {
 
 impl Places {
     pub(super) fn new() -> Self {
-        Self(Arc::new(Semaphore::new(CONNECTIONS)))
+        Self {
+            people: Arc::new(Semaphore::new(CONNECTIONS - MACHINES)),
+            machines: Arc::new(Semaphore::new(MACHINES)),
+        }
     }
 
     /// Whether this connection has a place and leaves `spare` others free.
     fn take(&self, spare: usize) -> bool {
         PLACE.with(|place| {
             let mut place = place.borrow_mut();
-            if place.is_none() {
-                *place = self.0.clone().try_acquire_owned().ok();
+            if place.as_ref().is_none_or(|p| p.machine) {
+                *place = one(&self.people, false);
             }
-            if self.0.available_permits() < spare {
+            if self.people.available_permits() < spare {
                 *place = None;
             }
+            place.is_some()
+        })
+    }
+
+    fn take_machine(&self) -> bool {
+        PLACE.with(|place| {
+            let mut place = place.borrow_mut();
+            *place = one(&self.machines, true);
             place.is_some()
         })
     }
@@ -89,11 +115,11 @@ impl Places {
     ) -> Router {
         app.layer(middleware::from_fn(move |request: Request, next: Next| {
             let path = request.uri().path();
-            let machine = path == "/healthz" || path.starts_with("/api/machine/");
+            let machine = for_machines(path);
             let places = self.clone();
-            let admitted = places.take(MACHINES + SIGNED_IN)
-                || machine && places.take(0)
-                || signed_in(&request) && places.take(MACHINES);
+            let admitted = places.take(SIGNED_IN)
+                || machine && places.take_machine()
+                || signed_in(&request) && places.take(0);
             async move {
                 if !admitted {
                     let wait = [(header::RETRY_AFTER, "5"), (header::CONNECTION, "close")];
@@ -101,9 +127,9 @@ impl Places {
                 }
                 let mut response = next.run(request).await;
                 // A spare place is for one request, not for an idle connection.
-                if places.0.available_permits() < MACHINES + SIGNED_IN
-                    && response.status() != StatusCode::SWITCHING_PROTOCOLS
-                {
+                let spare = PLACE.with(|p| p.borrow().as_ref().is_some_and(|p| p.machine))
+                    || places.people.available_permits() < SIGNED_IN;
+                if spare && response.status() != StatusCode::SWITCHING_PROTOCOLS {
                     let close = header::HeaderValue::from_static("close");
                     response.headers_mut().insert(header::CONNECTION, close);
                 }
@@ -111,6 +137,14 @@ impl Places {
             }
         }))
     }
+}
+
+fn one(places: &Arc<Semaphore>, machine: bool) -> Option<Place> {
+    let permit = places.clone().try_acquire_owned().ok()?;
+    Some(Place {
+        _permit: permit,
+        machine,
+    })
 }
 
 #[derive(Clone)]
@@ -241,7 +275,7 @@ mod tests {
     impl Host {
         fn new() -> Self {
             let app = Router::new().fallback(|request: Request| async move {
-                if request.uri().path() == "/slow" {
+                if request.uri().path().ends_with("/slow") {
                     std::future::pending::<()>().await;
                 }
                 "here"
@@ -299,6 +333,33 @@ mod tests {
             open += usize::from(read.is_err());
         }
         assert!((SILENT - 20..=SILENT).contains(&open), "{open}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_path_never_takes_the_places_of_the_person() {
+        let mut host = Host::new();
+        let mut held = Vec::new();
+        for _ in 0..2 * CONNECTIONS {
+            let (client, answer) = host.ask("/api/machine/slow", "").await;
+            if answer == "waits" {
+                held.push(client);
+            }
+        }
+        assert_eq!(held.len(), CONNECTIONS - SIGNED_IN);
+        for _ in 0..SIGNED_IN {
+            let (client, answer) = host.ask("/slow", "person: yes\r\n").await;
+            assert_eq!(answer, "waits");
+            held.push(client);
+        }
+        // The person in turn takes none of the last places for Machines.
+        held.truncate(CONNECTIONS - SIGNED_IN - MACHINES);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for _ in 0..2 * SIGNED_IN {
+            let answer = host.ask("/slow", "person: yes\r\n").await;
+            held.push(answer.0);
+        }
+        assert!(good(&host.ask("/healthz", "").await.1));
+        assert!(good(&host.ask("/api/machine/a", "").await.1));
     }
 
     #[tokio::test(start_paused = true)]
