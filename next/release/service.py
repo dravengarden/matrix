@@ -9,9 +9,9 @@
 
   service.py on NAME=VALUE...             settings that were not there, for the program that runs; `back` takes them out again
   service.py off NAME...                  the same out again, at once
-  service.py back                         the service before, also when a page followed; the page stays
+  service.py back                         return any later page first, then the service
 
-`page.py back` is the way back for this too. Page, Pack, settings, Machine and workers stay.
+`page.py back` is the way back for this too. Pack, unrelated settings, Machine and workers stay.
 """
 import argparse
 import json
@@ -206,7 +206,7 @@ def live(label, minutes, hidden=None, values=None, unit=None):
         print(text)
         return code
     page.when_quiet(switch, minutes)
-    page.remember({"commit": made["commit"], "kind": "service", "new": label, "old": old, "before": made["base"], **({"values": were} if were else {})})
+    page.remember({"commit": made["commit"], "kind": "service", "new": label, "old": old, "before": made["base"], "page": live_config()["page"], **({"values": were} if were else {})})
     page.check_or_back(page.local(live_config()["page"]), before)
     remote(f"rm -r {pack}")      # this run's own upload; the release is staged and healthy
 
@@ -215,6 +215,15 @@ def back(state):
     old, new = state["old"], state["new"]
     if current() != new:
         no(f"{new} is not the release that runs")
+    target = state.get("page")
+    if not target and page.released().get("kind") == "page":
+        target = json.loads(asked(f"sudo cat /etc/matrix-next/service.of-{old}.json"))["page"]
+    if target and page.source(target) != page.source(page.live_page()):
+        if live_config().get("component_updates"):
+            page.alone(target, page.live_page())
+        elif page.switch(target, "back-page-" + time.strftime("%m%d%H%M%S"), busy=True):
+            no("page return failed")
+        page.remember(state)
     config = moved(live_config(), manifest(new)["service"], manifest(old)["service"])
     if not remote(f"sudo test -e {config['page']}/{LIST}")[0] and LIST not in run("git", "show", state["before"] + ":next/crates/service/src/host/page.rs"):
         no("the service before does not start with the page that is live: page.py back first")

@@ -21,10 +21,19 @@ Once, during normal installation, point the root-owned
 with the current launcher. Verify it resolves to the installed launcher.
 Install its unit and load the manager configuration before starting the
 timer. Keep the timer, credentials, permissions and limits unchanged.
-Preserve this unit across service returns, including the first transition
-to an older host directory. Pass the selected output as pinnedUpload to
-subsequent service builds. Do not use an older gate that overwrites the unit.
+Pack with kit/upload_stage.py pack OUTPUT DIRECTORY PRESENT beside the
+approved release.py and upload_switch.py. PRESENT lists store basenames on
+the destination. Transfer that folder into private root-owned staging. Run
+kit/upload.sh stage DIRECTORY DIGEST with the printed manifest hash. This
+checks the archive and closure and registers a gcroot for this output.
+Use kit/upload.sh bootstrap OUTPUT once before the first thin service
+build with --thin --upload OUTPUT and live --unit matrix-next-upload.service.
+Later builds keep the selection. A return across that first boundary installs
+the legacy unit again. It follows current and uses the old service's uploader.
+The separate link and roots stay for re-entry. Rehearse the actual pinned
+reader on each candidate's fresh copy before switching the service.
 
+Use kit/upload.sh forward OLD NEW or kit/upload.sh back NEW OLD.
 For each change under the host gate lock, import upload_switch and call
 switch(previous, candidate) with approved absolute standalone store Paths.
 Record the selected path and returned launcher. The link is the boot decision.

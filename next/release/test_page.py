@@ -14,6 +14,38 @@ import service
 
 
 class Test(unittest.TestCase):
+    def test_effective_page_and_original_metadata(self):
+        slot = "/opt/matrix-next/page-updates/" + "a" * 64
+        calls = []
+        def copy(*args):
+            calls.append(args)
+            if args[0] == "rsync":
+                Path(args[-1], "index.html").write_text("effective")
+        with tempfile.TemporaryDirectory() as home, patch.multiple(
+                page, KEEP=Path(home), run=copy,
+                asked=lambda command: page.PAGES + "/base/page" if command.endswith("/source") else "original"):
+            effective = page.local(slot + "/payload")
+            self.assertEqual((effective / "index.html").read_text(), "effective")
+            self.assertEqual(page.beside(slot + "/payload", "commit"), "original")
+            self.assertIn("ovh:" + slot + "/payload/", calls[0])
+            self.assertEqual(page.local(slot + "/payload"), effective)
+            self.assertEqual(len(calls), 2)
+
+    def test_service_back_returns_later_page_before_switch(self):
+        state = dict(new="new", old="old", before="base", page="/opt/matrix-next/pages/base/page")
+        host = dict(page="/opt/matrix-next/pages/later/page", component_updates="/updates", plugins=[])
+        events = []
+        def change(target, previous):
+            self.assertEqual(previous, host["page"])
+            events.append("page")
+            host["page"] = target
+        with patch.multiple(page, live_page=lambda: host["page"], alone=change, remember=Mock()), patch.multiple(
+                service, current=lambda: "new", manifest=lambda label: {"service": "/" + label},
+                live_config=lambda: host.copy(), put=lambda cfg, name: events.append(cfg["page"]),
+                remote=lambda command: (1, "") if "test -e" in command else (0, "BACK")):
+            service.back(state)
+        self.assertEqual(events, ["page", state["page"]])
+
     def test_refuses_everything_but_the_page(self):
         self.assertEqual(page.outside(["next/gui/line.ts", "web/shown.ts", "web/src/App.tsx", "next/install/phone-guard.ts",
                                        "tests/session-choice/select.mts", "next/release/page.py",
@@ -66,6 +98,7 @@ class Test(unittest.TestCase):
                 for name in [*names, "pages", ".read-me", ".read-settings", "kit"]:
                     os.mkdir(f"{home}/{name}")
                     Path(home, name, "ledger.sqlite").touch()
+                Path(home, names[0], "component.sock").touch()
                 Path(home, ".read-settings/notes").touch()
                 os.symlink(f"{home}/pages", f"{home}/.read-linkto12")
                 with patch.dict(scope, HOME=Path(home), running=lambda: [x.replace("HOME", home) for x in used]), patch("builtins.print"):
@@ -98,10 +131,10 @@ class Test(unittest.TestCase):
         for change in (lambda: service.opened(kept, {"uploads": False}), lambda: service.closed(kept, ["agent_messages"])):
             with self.assertRaises(SystemExit):
                 change()
-        below = {"commit": "b", "kind": "service", "new": "n", "old": "o", "before": "a"}
+        below = {"commit": "b", "kind": "service", "new": "n", "old": "o", "before": "a", "page": "/p"}
         for state in (dict(below), {"commit": "c", "kind": "page", "before": "b", "under": dict(below)}):
             files, saved = {}, []
-            with self.subTest(state["kind"]), patch.multiple(page, released=lambda: state, remember=saved.append):
+            with self.subTest(state["kind"]), patch.multiple(page, live_page=lambda: "/p", released=lambda: state, remember=saved.append):
                 service.note(state, ["agent_messages"])
                 self.assertEqual(service.under(), {**below, "added": ["agent_messages"]})
                 with patch.multiple(service, current=lambda: "n", manifest=lambda _: {"service": "/s"}, live_config=lambda: {**new, "plugins": []},
