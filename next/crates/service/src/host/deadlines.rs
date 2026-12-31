@@ -13,6 +13,7 @@ async fn partial(request: &[u8], seconds: u64, body: bool) -> String {
         Router::new().fallback(|| async { "unexpected" }),
         false,
         |h| h["host"] == "example.test",
+        |_| Ok(()),
     );
     client.write_all(request).await.unwrap();
     let start = Instant::now();
@@ -47,8 +48,15 @@ async fn incomplete_headers_time_out() {
 
 #[tokio::test(start_paused = true)]
 async fn incomplete_body_times_out() {
-    let reply = partial(b"POST /api/machine/enroll HTTP/1.1\r\nHost: example.test\r\nContent-Length: 99\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n", 30, true).await;
-    assert!(reply.starts_with("HTTP/1.1 408"), "{reply}");
+    for (path, seconds) in [
+        ("/v1/folders", 30),
+    ] {
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: example.test\r\nContent-Length: 99\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n"
+        );
+        let reply = partial(head.as_bytes(), seconds, true).await;
+        assert!(reply.starts_with("HTTP/1.1 408"), "{path} {reply}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -59,6 +67,7 @@ async fn shutdown_drops_a_page_that_stopped_reading() {
         Router::new().fallback(|| async { vec![1_u8; 4096] }),
         false,
         |_| true,
+        |_| Ok(()),
     );
     let task = tokio::spawn(connection(server, app, closing));
     client
@@ -92,7 +101,7 @@ async fn shutdown_waits_for_the_admitted_write_only() {
             vec![1_u8; 4096]
         }
     };
-    let app = requests(Router::new().fallback(handler), false, |_| true);
+    let app = requests(Router::new().fallback(handler), false, |_| true, |_| Ok(()));
     let task = tokio::spawn(connection(server, app, closing));
     client
         .write_all(b"POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1\r\n\r\nx")

@@ -296,10 +296,12 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(browser_end)
         .merge(routes)
         .route("/healthz", get(health));
+    let guard = auth.clone();
     let app = requests(
         updates::mount(router, cfg, selection, stop)?,
         cfg_uploads,
         move |headers| hosts.accepts_host(headers),
+        move |req| guard.identify(req.method(), req.headers()).map(drop),
     );
     let identify = move |req: &Request| auth.identify(req.method(), req.headers()).ok();
     let app = if cfg.link.is_some() {
@@ -310,13 +312,17 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     Ok(limits::Places::new().guard(app, move |req| identify(req).is_some()))
 }
 
+/// `known` is the decision of the guard inside, asked before a large body. The
+/// guard asks again when the body is here.
 fn requests(
     router: Router,
     uploads: bool,
     accepts: impl Fn(&axum::http::HeaderMap) -> bool + Clone + Send + Sync + 'static,
+    known: impl Fn(&Request) -> Result<(), signin::Refusal> + Clone + Send + Sync + 'static,
 ) -> Router {
     router.layer(middleware::from_fn(move |req: Request, next: Next| {
         let valid = accepts(req.headers());
+        let known = known.clone();
         async move {
             if !valid {
                 return StatusCode::MISDIRECTED_REQUEST.into_response();
@@ -342,11 +348,21 @@ fn requests(
             } else if path == trash::PATH {
                 trash::LIMIT
             } else {
-                65536
+                STRANGER
             };
+            let refused = if max > STRANGER {
+                known(&req).err()
+            } else {
+                None
+            };
+            let max = if refused.is_some() { STRANGER } else { max };
             let (parts, body) = req.into_parts();
             let bytes = match transfers::read(body, max, parts.extensions.get().copied()).await {
                 Ok(data) => data,
+                // What the guard would have said of the whole body.
+                Err(StatusCode::PAYLOAD_TOO_LARGE) if let Some(refusal) = refused => {
+                    return refusal.into_response();
+                }
                 Err(status) => return status.into_response(),
             };
             // A slow upload has no effect yet. Once admitted, let a handler
@@ -365,6 +381,8 @@ fn requests(
 }
 
 const BODY: Duration = Duration::from_secs(30);
+/// The largest body that is kept for a caller who is not identified.
+const STRANGER: usize = 65536;
 const HEADERS: Duration = Duration::from_secs(75);
 
 pub async fn serve(mut cfg: Config) -> Result<()> {
