@@ -228,6 +228,19 @@ class Related(unittest.TestCase):
             },
         )
 
+    def test_worker_and_uncovered_webkit_are_named(self):
+        import compact
+
+        plan = Plan()
+        compact.blind_spots(plan, "next/gui/off-worker.js")
+        self.assertIn("stand:update", plan.links)
+        self.assertIn("stand:offline", plan.links)
+        self.assertTrue(any("service worker" in k for k in plan.unknown))
+        page = Plan()
+        compact.blind_spots(page, "next/gui/new-module.ts")
+        self.assertTrue(any("WebKit" in k for k in page.unknown))
+        self.assertNotIn("browser", page.links)
+
     def test_projection_is_retrospective_only(self):
         from profiles import Profiles
         from related import historical_matches

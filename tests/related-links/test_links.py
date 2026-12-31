@@ -60,6 +60,38 @@ class Links(unittest.TestCase):
         choice = links.choose(self.store, self.base, self.edit("export function f(x: number)", "export function f(x: bigint)"))
         self.assertEqual((len(choice.why), len(choice.compact())), (5, 1))
 
+    def test_common_edit_keeps_different_start_conditions(self):
+        fixture = Path("tests/session-choice/select.mts")
+        fixture.parent.mkdir(parents=True)
+        fixture.write_text("await context.setOffline(true);\n")
+        base = self.commit("", Path("web/a.ts").read_text())
+        cases = ["stand:case" + str(i) + "@chromium-phone" for i in range(7)]
+        facts = {name: {"seconds": i + 1} for i, name in enumerate(cases)}
+        facts[cases[3]]["requests"] = ["stand /auth/sign-out"]
+        facts[cases[4]]["offers"] = ["noHolds"]
+        facts[cases[5]]["offers"] = ["stallIdentity"]
+        store = links.Store(base, cases, {
+            "web/a.ts": [(2, 7, frozenset(range(7)), "f")],
+            str(fixture): [(1, 1, frozenset([6]), "")],
+        }, facts)
+        chosen = links.choose(store, base, self.edit("return 0", "return 3")).compact()
+        self.assertEqual(chosen, {cases[0], *cases[3:]})
+
+    def test_pack_keeps_fixture_readers_even_on_common_setup(self):
+        Path("next").mkdir()
+        Path("next/host.rs").write_text('let p = var("SESSION_FIXTURE");\n')
+        pack = Path("next/packs/session")
+        pack.mkdir(parents=True)
+        (pack / "index.ts").write_text("export const x = 1;\n")
+        base = self.commit("", Path("web/a.ts").read_text())
+        (pack / "index.ts").write_text("export const x = 2;\n")
+        head = self.commit("", Path("web/a.ts").read_text())
+        cases = ["gate:service:a", "gate:service:b", "gate:service:other"]
+        store = links.Store(base, cases, {"next/host.rs": [(1, 1, frozenset({0, 1}), "")]}, {})
+        result = links.choose(store, base, head)
+        self.assertEqual(result.compact(), set(cases[:2]))
+        self.assertTrue(result.gaps)
+
     def test_store_and_merge_keep_every_link(self):
         head = self.edit("const LIMIT", "// more\nconst LIMIT")
         self.store.save(Path("old.gz"))

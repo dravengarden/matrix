@@ -8,7 +8,11 @@ python3 -B tests/related-links/links.py refresh HEAD        # only the cases a c
 python3 -B tests/related-links/test_links.py
 ```
 
-Selection code imports `links.py`: `load()`, then `choose(store, base, head)`. The result has `why` (every case that executes a changed block, with the block), `compact()` (all cases of a block that few execute, one witness for start and set-up code that most execute) and `gaps` (changed code that no recorded case executes). An empty set of cases is a recorded fact, not missing data.
+Selection code imports `links.py`: `load()`, then `choose(store, base, head)`. The result has `why` (every case that executes a changed block, with the block), `compact()` (all cases of a block that few execute, a covering set for common startup blocks) and `gaps` (changed code that no recorded case executes). An empty set of cases is a recorded fact, not missing data.
+
+Compact covers normal startup, offline, older-service negotiation, sign-out and delayed responses when the corresponding cases reached the common block. The fixture differentiates loss of the watch from a network cut with the watch still open. Requests, offers and execution of the relevant fixture blocks determine these roles. An assertion about the role is not guaranteed. The selector keeps all recorded session fixture readers for changes inside the uninstrumented Pack.
+
+The score tool compares both sides with the older-side-only approximation. It reads historical witnesses only for scoring. Its revision may postdate the fix. Use the release planner for candidate decisions, including gap handling and the real walk.
 
 ## What is recorded
 

@@ -119,8 +119,9 @@ def browser(plan, root, logs, jobs, shards):
         env.pop(key, None)
     inventory = json.loads(subprocess.check_output(
         ["node", SCRIPT, "--inventory"], env=dict(env, BUNDLE_TEST="1")))
-    if Counter(inventory) != Counter(CASES):
-        raise RuntimeError(f"case inventory drift: {set(inventory) ^ CASES}")
+    expected = getattr(plan, "inventory", CASES)
+    if Counter(inventory) != Counter(expected):
+        raise RuntimeError(f"case inventory drift: {set(inventory) ^ expected}")
     full = "updateInstalled" in plan.cases or any(c.startswith("bundle-") for c in plan.cases)
     package = logs / "packages" / "page"
     # RETAINED_PAGE belongs to the isolated real stand. Its external bundle

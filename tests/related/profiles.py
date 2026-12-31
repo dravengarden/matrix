@@ -3,6 +3,7 @@
 import gzip
 import json
 import re
+from compact import recorder
 
 
 class Profiles(list):
@@ -11,6 +12,7 @@ class Profiles(list):
     def __init__(self):
         super().__init__()
         self.stores = {}
+        self.indexes = {}
         self.seconds = {}
 
     def load(self, path):
@@ -21,6 +23,7 @@ class Profiles(list):
         if not data["files"] or not data["cases"]:
             raise ValueError(f"empty profile in {path}")
         self.stores[tree] = data
+        self.indexes[tree] = recorder.decode(data)
 
     def cases_for(self, tree, index):
         data = self.stores[tree]
@@ -60,6 +63,7 @@ class Profiles(list):
                 if isinstance(seconds, (float, int)) and seconds > 0:
                     self.seconds[case] = seconds
                 yield dict(
+                    compressed=True,
                     input=path,
                     tree=tree,
                     first=first,

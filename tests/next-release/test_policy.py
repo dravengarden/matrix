@@ -58,7 +58,28 @@ class Policy(unittest.TestCase):
                 }
             )
             self.assertIn("real:walk", p["checks"])
-        self.assertEqual(plan(BASE, HEAD)["browser_results"], 28)
+        with patch("policy.related.load_edges", return_value=policy.related.Profiles()):
+            self.assertEqual(plan(BASE, HEAD)["browser_results"], 28)
+        worked = plan(BASE, HEAD)
+        self.assertEqual(
+            set(worked["cases"]),
+            {
+                "returnUnderLong",
+                "returnUnderShort",
+                "deliveryRecovery",
+                "automaticUpdates",
+                "lunaTools",
+                "tierTools",
+                "workArea",
+            },
+        )
+        self.assertTrue(
+            all(
+                g["files"] == ["tests/session-choice/select.mts"]
+                for k, g in worked["groups"].items()
+                if k.startswith("stand:")
+            )
+        )
 
     def test_unclear_input_is_named_and_bounded(self):
         with patch("policy.changed", return_value=["unknown.zzz"]):
@@ -139,6 +160,28 @@ class Policy(unittest.TestCase):
             self.assertEqual(set(p["cases"]), CASES)
             self.assertNotIn("pictures", p["checks"])
             self.assertEqual(set(p["groups"]), set(p["checks"]))
+
+    def test_changed_case_is_not_run_again_inside_a_required_file(self):
+        key = "bun:next/gui/example.test.ts"
+
+        def linked(*_, paths):
+            choice = policy.related.Plan()
+            if paths[0].endswith(".test.ts"):
+                choice.add(key + "#keeps my draft", "edited declaration")
+            else:
+                choice.add(key, "recorded importer")
+            return choice
+
+        edits = ["next/gui/example.test.ts", "next/gui/example.ts"]
+        with patch("policy.related.select", side_effect=linked):
+            with patch("policy.changed", return_value=edits[:1]):
+                self.assertIn(key + "#keeps my draft", plan(BASE, HEAD)["checks"])
+            with patch("policy.changed", return_value=edits):
+                result = plan(BASE, HEAD)
+                self.assertEqual(
+                    [k for k in result["checks"] if k.startswith("bun:")], [key]
+                )
+                self.assertEqual(result["groups"][key]["files"], sorted(edits))
 
     def test_delta_and_carried_passes(self):
         def stub(chosen, *_):

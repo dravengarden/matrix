@@ -186,6 +186,10 @@ def build(args):
         links[key].add(proof)
 
     edges = related.load_edges(args.edges)
+    # New named cases are discoverable before the first recording. Runtime
+    # still checks the complete inventory, including generated scenario names.
+    registrations, _ = related.browser_index(related.source(head, related.HARNESS))
+    expected = CASES | frozenset(n for n, *_ in registrations if not n.startswith("@"))
     if args.full:
         inventory = select([], full=True)
         for name in inventory.checks:
@@ -195,7 +199,7 @@ def build(args):
         for path in paths or ["integrated revision " + head]:
             add("nix:workspace", path, why)
         components = inventory.components
-        cases = CASES
+        cases = expected
     else:
         if args.repair and base == head:
             # A fixture or reporting repair leaves the candidate byte-identical.
@@ -237,6 +241,15 @@ def build(args):
             if k in links
         )
         for key in list(links):
+            if key.startswith("bun:") and "#" in key:
+                # A separate product edit can already require this file.
+                # Retain the edited declaration's provenance without running twice.
+                file = key.split("#", 1)[0]
+                if file in links:
+                    files[file].update(files[key])
+                    links[file].update(
+                        key + " — " + reason for reason in links.pop(key)
+                    )
             if key.startswith("stand:") and "@" in key:
                 generic, layout = key.split("@", 1)
                 if layout not in LAYOUTS:
@@ -245,9 +258,11 @@ def build(args):
                     files[generic].update(files[key])
                     links[generic].update(links.pop(key))
         cases = frozenset(k[6:].split("@")[0] for k in links if k.startswith("stand:"))
-        if cases - CASES:
-            raise ValueError("unregistered browser label " + str(sorted(cases - CASES)))
-        if cases >= CASES:
+        if cases - expected:
+            raise ValueError(
+                "unregistered browser label " + str(sorted(cases - expected))
+            )
+        if cases >= expected:
             raise ValueError(
                 "links cover the entire browser inventory. Review the shared input before a full run"
             )
@@ -385,6 +400,8 @@ def build(args):
         groups=choices,
         unknown=gaps,
         evidence=dict(
+            selection="compact both sides",
+            unrecorded_head="map insertions between surviving lines to the recorded enclosing block",
             records_loaded=len(edges)
             + sum(len(data["cases"]) for data in edges.stores.values()),
             compact_revisions=sorted(edges.stores),
@@ -397,7 +414,7 @@ def build(args):
         layouts=LAYOUTS if cases else (),
         omitted=dict(
             whole_lanes=omitted,
-            browser_cases=sorted(CASES - cases),
+            browser_cases=sorted(expected - cases),
             unselected_layouts=sorted(
                 case + "@" + layout
                 for case in cases
@@ -417,5 +434,5 @@ def build(args):
         shards=args.shards,
     )
     return receipt, Plan(
-        receipt["tier"], tuple(checks), cases, receipt["layouts"], components
+        receipt["tier"], tuple(checks), cases, receipt["layouts"], components, expected
     )

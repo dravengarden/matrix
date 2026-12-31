@@ -11,7 +11,6 @@ recorded case runs that code. Only positive executions make a link. Selection
 code can import this file: load(), then choose(store, base, head).
 """
 import argparse
-from bisect import bisect_right
 from collections import Counter, defaultdict
 from functools import lru_cache
 import gzip
@@ -83,6 +82,50 @@ class Store:
         case = self.cases[number]
         return case.split(":")[0] if case.startswith(("stand:", "bun:")) else re.match(r"\w+:(?:[^:]|::)+", case)[0]
 
+    @property
+    @lru_cache(maxsize=4)
+    def starts(self):
+        """Observed requests and fixture switches, independent of case names."""
+        roles = defaultdict(set)
+        for i, case in enumerate(self.cases):
+            if not case.startswith("stand:"):
+                continue
+            fact = self.facts.get(case, {})
+            requests = set(fact.get("requests", ()))
+            offers = set(fact.get("offers", ()))
+            if "stand /auth/sign-out" in requests:
+                roles[i].add("signed out")
+            if "noHolds" in offers:
+                roles[i].add("older service")
+            if any(re.match("slow|stall|delayed", o) for o in offers):
+                roles[i].add("late answer")
+        # Only attribute a switch to a recorded fixture block, never to the
+        # surrounding dispatch loop. A switch can exercise more than one path.
+        for path, rows in self.files.items():
+            if not path.startswith("tests/session-choice/"):
+                continue
+            source = text(self.revision, path) or []
+            for first, last, hits, _ in rows:
+                if not hits or len(hits) * COMMON > self.kinds["stand"]:
+                    continue
+                block = "\n".join(source[first - 1:last])
+                if re.search(r"\.setOffline\(true\)", block):
+                    for i in hits:
+                        roles[i].add("offline")
+                        if ".destroy()" in block:
+                            roles[i].add("disconnected watch")
+                if re.search(r"\b\w+Bad\s*=\s*[1-9]", block):
+                    for i in hits:
+                        roles[i].add("late capabilities")
+        for i, case in enumerate(self.cases):
+            if not case.startswith("stand:"):
+                continue
+            if not roles[i]:
+                roles[i].add("normal")
+            if {"disconnected watch", "late answer"} <= roles[i]:
+                roles[i].add("disconnected watch with delayed reply")
+        return roles
+
     def save(self, path):
         sets, index, files = [], {}, {}
         for name, rows in sorted(self.files.items()):
@@ -98,7 +141,10 @@ class Store:
 
 def load(path=None):
     path = path or max(HERE.glob("recorded/*.json.gz"))
-    data = json.loads(gzip.decompress(Path(path).read_bytes()))
+    return decode(json.loads(gzip.decompress(Path(path).read_bytes())))
+
+
+def decode(data):
     sets = [unpack(line) for line in data["sets"]]
     files = {name: [(row[0], row[0] + row[1], sets[row[2]], row[3] if len(row) > 3 else "") for row in rows]
              for name, rows in data["files"].items()}
@@ -264,23 +310,39 @@ class Choice:
         for case in cases:
             self.why[self.store.cases[case]].add(reason)
 
+    def pack_readers(self):
+        # SESSION_FIXTURE is an environment input, not a source import.
+        for hit in mentions(self.store.revision, "SESSION_FIXTURE"):
+            _, file, line, _ = hit.split(":", 3)
+            if file in self.store.files:
+                self.line(file, int(line), " opens SESSION_FIXTURE")
+
     def compact(self):
-        """All cases of a changed block that few of their kind execute. A block of
-        the common start or set-up code runs in most cases, so one case that
-        executes it stands for the rest, the quickest unless one is chosen."""
-        chosen, common = set(), []
+        """Keep rare paths intact and cover each observed startup path per common block."""
+        chosen, common = set(), set()
         for row in self.rows:
-            for kind, total in self.store.kinds.items():
-                part = {c for c in row if self.store.kind(c) == kind}
-                if len(part) * COMMON <= total:
-                    chosen |= part
-                elif part:
-                    common.append(part)
-        cost = lambda c: (self.store.facts.get(self.store.cases[c], {}).get("seconds", 0), c)  # noqa: E731
-        while common := [part for part in common if not part & chosen]:
-            most = max(set().union(*common), key=lambda c: (sum(c in part for part in common), -cost(c)[0], -c))
-            chosen.add(most)
-        return {self.store.cases[c] for c in chosen}
+            parts = defaultdict(set)
+            for c in row:
+                parts[self.store.kind(c)].add(c)
+            for kind, part in parts.items():
+                if len(part) * COMMON <= self.store.kinds[kind]:
+                    chosen.update(part)
+                elif kind == "stand":
+                    starts = defaultdict(set)
+                    for c in part:
+                        for role in self.store.starts[c]:
+                            starts[role].add(c)
+                    common.update(map(frozenset, starts.values()))
+                else:
+                    common.add(frozenset(part))
+        while common := {part for part in common if not part & chosen}:
+            votes = Counter(c for part in common for c in part)
+            chosen.add(max(votes, key=lambda c: (
+                votes[c], -self.store.facts.get(self.store.cases[c], {}).get("seconds", 0), -c)))
+        return {self.store.cases[c] for c in chosen} | {
+            name for name, reasons in self.why.items()
+            if any(r.endswith(" opens SESSION_FIXTURE") for r in reasons)
+        }
 
     def line(self, path, n, reason):
         """Whether the store knows this line. An empty set stays a gap."""
@@ -363,19 +425,27 @@ class Choice:
             self.gaps[f"{path} {name}"] = "no executed line names this declaration"
 
 
-def choose(store, base, head, tests=True, both=True):
+def pack_input(path):
+    return (path.startswith(("next/packs/session/", "next/crates/session-core/"))
+            and not TESTS.search(path) and not path.endswith(".md"))
+
+
+def choose(store, base, head, tests=True, both=True, *, paths=None):
     """Cases that executed code changed between two trees, with the reasons.
 
     both=False follows only what the base already had, as before a release: no
     recording can know a function that the change adds."""
     choice, ref = Choice(store), store.revision
-    paths = [p for p in git("diff", "--name-only", "--no-renames", "-z", base, head, "--").split("\0") if p]
+    if paths is None:
+        paths = [p for p in git("diff", "--name-only", "--no-renames", "-z", base, head, "--").split("\0") if p]
     for path in paths:
         if not tests and TESTS.search(path):
             continue
-        if path not in store.files and path.startswith("next/packs/session/"):
-            choice.named(path, "SESSION_FIXTURE", 1, set())
-            continue
+        if pack_input(path):
+            choice.pack_readers()
+            choice.gaps[path] = "uninstrumented Pack — SESSION_FIXTURE readers"
+            if path not in store.files:
+                continue
         if path not in store.files:
             source = text(ref, path) or text(head, path) or text(base, path)
             if re.search(r"\.(md|txt)$", path) and "crates" not in path:
@@ -390,10 +460,6 @@ def choose(store, base, head, tests=True, both=True):
             else:
                 choice.gaps[path] = "not executed by any recorded case"
             continue
-        if re.match(r"next/(packs/session|crates/session-core)/", path):
-            # The Pack runs as Wasm and JavaScript in its own program, without a
-            # counter. The tests that open the staged Pack are its smallest group.
-            choice.named(path, "SESSION_FIXTURE", 1, set())
         exact, pairs = set(), set()
         for a, b, c, d in hunks(base, head, path):
             sides = [places(rev, ref, path, first, count)

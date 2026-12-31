@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 from profiles import Profiles
+import compact
 from picture_links import add_frames
 
 REF = "0b670d77b66d39459be19946c1ada50d191bc437"
@@ -589,6 +590,10 @@ def route_recorded(plan, path, text, ranges, records):
     for row in records:
         case = row["case"]
         observed.add(case)
+        if row.get("compressed"):
+            # Only use the broad set to bound source fallback. The compact
+            # recorder below supplies the positive selection for this file.
+            continue
         plan.add(
             case,
             f"recorded {row['tree'][:12]} {path}:{row['first']}-{row['last']} {row['proof']}",
@@ -708,7 +713,7 @@ def prefer_records(plan):
 def select(
     base, head, edges=(), product_only=False, *, paths=None, retrospective=False
 ):
-    plan = Plan()
+    combined = Plan()
     paths = (
         paths
         if paths is not None
@@ -719,6 +724,7 @@ def select(
         )
     )
     for path in filter(None, paths):
+        plan = Plan()
         if product_only and (
             path.startswith(("tests/", "next/tests/"))
             or "/tests/" in path
@@ -739,8 +745,8 @@ def select(
         )
         spans = list(hunks(diff))
         if not spans:
-            plan.gap(path, "metadata or binary input " + path)
-            add_frames(plan, path, diff)
+            combined.gap(path, "metadata or binary input " + path)
+            add_frames(combined, path, diff)
             continue
         for rev, offset in ((base, 0), (head, 2)):
             ranges = [(h[offset], h[offset + 1]) for h in spans if h[offset + 1]]
@@ -764,7 +770,14 @@ def select(
                 route_recorded(plan, path, text, ranges, matches)
             if "deleted file mode" in diff:
                 plan.gap(path + " removed", "surviving callers of " + path)
+        if isinstance(edges, Profiles):
+            compact.apply(plan, edges, base, head, path, retrospective)
+            compact.blind_spots(plan, path)
         add_frames(plan, path, diff)
+        for name, reasons in plan.links.items():
+            combined.links[name].update(reasons)
+        combined.unknown.update(plan.unknown)
+    plan = combined
     for alias, prefix in [("@gaps", "gap-"), ("@bundle", "bundle-")]:
         evidence = plan.links.pop("stand:" + alias, set())
         if evidence:

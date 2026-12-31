@@ -278,6 +278,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         receipt, plan = build(args)
+        args.inventory = plan.inventory
         args.selection = receipt["groups"]
         args.carried = receipt["carried"]
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as exc:

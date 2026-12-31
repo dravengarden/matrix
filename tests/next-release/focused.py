@@ -148,7 +148,7 @@ def execute(name, env, stream, args):
                     env=dict(env, PAGE="inventory", BUNDLE_TEST="1"),
                 )
             )
-            if sorted(observed) != sorted(CASES):
+            if sorted(observed) != sorted(getattr(args, "inventory", CASES)):
                 raise RuntimeError("browser inventory mismatch")
     elif name in ("check:types", "check:bindings", "measure:queue_gap"):
         command(

@@ -130,6 +130,7 @@ class Plan:
     cases: frozenset
     layouts: tuple
     components: tuple
+    inventory: frozenset = CASES
 
 
 def packages(paths, tier):
