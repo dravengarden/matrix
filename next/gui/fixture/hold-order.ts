@@ -1,3 +1,5 @@
+import { readObject, textBody, required } from "./inspect.ts";
+import { isTruthy } from "../truth.ts";
 // The host fixture owns the loopback address, synthetic person and fake worker.
 import assert from "node:assert/strict";
 import { Delivery, ledger } from "../dispatch.ts";
@@ -20,7 +22,7 @@ const mark = ledger(
     body: JSON.stringify({ tag: "history", session }),
   }),
 );
-assert(mark);
+assert((mark != null && mark !== ""));
 const journal = new Memory(),
   lock = locks(),
   errors: string[] = [],
@@ -30,22 +32,22 @@ const cut = Promise.withResolvers<void>(),
 let first = true,
   acknowledged: string | null = null;
 const wire: Call = async (path, init) => {
-  const q = JSON.parse(String(init.body));
-  if (q.tag !== "pause") return send(path, init);
-  if (q.paused && first) {
+  const q = readObject(init.body);
+  if (q["tag"] !== "pause") return send(path, init);
+  if (isTruthy(q["paused"]) && first) {
     first = false;
     cut.resolve();
     throw Error("cut before Pause");
   }
-  writes.push(q.paused ? "hold" : q.pause_mark);
+  writes.push(isTruthy(q["paused"]) ? "hold" : textBody(q["pause_mark"]));
   const response = await send(path, init);
-  if (q.paused) acknowledged = response.headers.get("matrix-pause-mark");
+  if (isTruthy(q["paused"])) acknowledged = response.headers.get("matrix-pause-mark");
   return response;
 };
 async function open() {
   const delivery = new Delivery(
     "test",
-    mark!,
+    required(mark),
     journal,
     wire,
     () => true,
@@ -78,7 +80,7 @@ recover.resolve();
 await Promise.all([hold, release]);
 a.close();
 b.close();
-assert(acknowledged);
+assert(isTruthy(acknowledged));
 assert.deepEqual(writes, ["hold", acknowledged]);
 assert.deepEqual(errors, []);
 assert.deepEqual(journal.rows, []);

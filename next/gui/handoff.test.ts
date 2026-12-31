@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import {expect,test} from "bun:test";
 import {handoff} from "./handoff.ts";
 import type {Call} from "./service.ts";
@@ -6,9 +7,9 @@ test("agent switch pins the placement, submits plain text and leaves queued item
   const writes:Record<string,unknown>[]=[];
   const call:Call=async (path,init)=>{
     expect(path).toBe("/v1/handoff");
-    const q=JSON.parse(String(init.body));writes.push(q);
-    return Response.json(q.action==="stage"?
-      {available:[],revision:1,applied:0,target:q.target,machine:q.machine,sources:q.sources,resumed:false}:
+    const q=readObject(init.body);writes.push(q);
+    return Response.json(q["action"]==="stage"?
+      {available:[],revision:1,applied:0,target:q["target"],machine:q["machine"],sources:q["sources"],resumed:false}:
       {available:[],revision:1,applied:1,sources:[],operation:"op",destination:"n-b",resumed:false});
   };
   const send=(path:string,body:unknown)=>handoff(call,"n-a",path,new Request("https://matrix.test/",{method:path==="context"?"PUT":"POST",body:JSON.stringify(body)}));

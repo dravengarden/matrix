@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 import {
   record, type T_Summary, type T_Call, type T_CallPage, type T_CallText,
   decodeCall,
@@ -20,7 +21,7 @@ export function reviews(call: Call, sessions: () => readonly T_Summary[] = () =>
       .filter((row) => row.worktree === directory && (session === undefined || row.session === session))
       .map((row) => row.project));
     const [project] = projects;
-    if (projects.size !== 1 || !project) throw new Error("Review project unavailable");
+    if (projects.size !== 1 || (project == null || project === "")) throw new Error("Review project unavailable");
     return project;
   }
   async function post(path: string, body: unknown): Promise<unknown> {
@@ -62,7 +63,7 @@ export function reviews(call: Call, sessions: () => readonly T_Summary[] = () =>
     async list(session: string, before?: number): Promise<T_CallPage> {
       const data = await post(
         "/v1/reviews/read",
-        decodeReviewRead({ session, ...(before ? { before } : {}) }),
+        decodeReviewRead({ session, ...(isTruthy(before) ? { before } : {}) }),
       );
       const page = fromService(() => decodeCallPage(data));
       if (page instanceof Refusal) throw new Error("Invalid reviews");

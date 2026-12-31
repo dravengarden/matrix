@@ -296,9 +296,7 @@ export function sessionExperimentsUrl(sessionId: string): string {
 export async function fetchExperiments(
   signal?: AbortSignal,
 ): Promise<ExperimentsListResponse> {
-  const response = await apiFetch(experimentsListUrl(), {
-    ...(signal ? { signal } : {}),
-  });
+  const response = await apiFetch(experimentsListUrl(), (signal ? { signal } : {}));
   await expectHttpOk(response, "Could not load experiments");
   return (await apiFetchJson(response)) as ExperimentsListResponse;
 }
@@ -307,9 +305,7 @@ export async function fetchExperimentDetail(
   id: string,
   signal?: AbortSignal,
 ): Promise<ExperimentDetailResponse> {
-  const response = await apiFetch(experimentDetailUrl(id), {
-    ...(signal ? { signal } : {}),
-  });
+  const response = await apiFetch(experimentDetailUrl(id), (signal ? { signal } : {}));
   await expectHttpOk(response, "Could not load experiment details");
   return (await apiFetchJson(response)) as ExperimentDetailResponse;
 }
@@ -319,9 +315,7 @@ export async function fetchExperimentMetrics(
   options?: { mode?: "preregistered" | "exploratory"; provider?: string | null },
   signal?: AbortSignal,
 ): Promise<ExperimentMetricsReport> {
-  const response = await apiFetch(experimentMetricsUrl(id, options), {
-    ...(signal ? { signal } : {}),
-  });
+  const response = await apiFetch(experimentMetricsUrl(id, options), (signal ? { signal } : {}));
   await expectHttpOk(response, "Could not load experiment metrics");
   return (await apiFetchJson(response)) as ExperimentMetricsReport;
 }
@@ -330,9 +324,7 @@ export async function fetchSessionExperiments(
   sessionId: string,
   signal?: AbortSignal,
 ): Promise<SessionExperimentsResponse> {
-  const response = await apiFetch(sessionExperimentsUrl(sessionId), {
-    ...(signal ? { signal } : {}),
-  });
+  const response = await apiFetch(sessionExperimentsUrl(sessionId), (signal ? { signal } : {}));
   await expectHttpOk(response, "Could not load session experiment assignments");
   return (await apiFetchJson(response)) as SessionExperimentsResponse;
 }

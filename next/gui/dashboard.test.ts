@@ -1,3 +1,5 @@
+import { matcher, fieldAt, readObject, objects } from "./fixture/inspect.ts";
+import { isTruthy } from "./truth.ts";
 import { test, expect } from "bun:test";
 import { dashboard } from "./dashboard.ts";
 import { machines } from "./placements.ts";
@@ -109,7 +111,7 @@ test("the resource directory pages through real accounts and omits private hold 
       signal,
     );
   const list = await query({ from: "account", take: 1 });
-  const data = await list.json();
+  const data: unknown = await list.json();
   expect(data).toMatchObject({
     items: [{ ref: "account:personal", state: "On hold · Usage limit" }],
     next: "1",
@@ -135,7 +137,7 @@ test("about reads only complete nonnegative service counters", async () => {
     daemon_rss_bytes: 99,
     db_bytes: 2000,
   };
-  const result = await (await fetchMetrics({ ...counters, internal: "private" }))?.json();
+  const result: unknown = await (await fetchMetrics({ ...counters, internal: "private" }))?.json();
   expect(result).toMatchObject(counters);
   expect(result).not.toHaveProperty("internal");
   await expect(fetchMetrics({ ...counters, db_bytes: -1 })).rejects.toThrow();
@@ -148,15 +150,15 @@ test("clear only releases the displayed single hold, never a renewed or ambiguou
     Response.json({ providers: [{ ...row, release: holds }] });
   const original = globalThis.fetch;
   const sent: unknown[] = [];
-  globalThis.fetch = (async (url: string, init: RequestInit) => {
-    sent.push([url, JSON.parse(String(init.body))]);
+  globalThis.fetch = Object.assign(async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    sent.push([url, readObject(init?.body)]);
     return Response.json({ owner: "new", login_confirmed: true, brake_unseen: false, holds: [] });
-  }) as unknown as typeof fetch;
+  }, {preconnect:globalThis.fetch.preconnect.bind(globalThis.fetch)});
   try {
     const view = await dashboard(new Request("https://example.test" + api), api, raw, dataset, () =>
       read(),
     );
-    const revision = (await view?.json()).account_controls.accounts[0].revision;
+    const revision: unknown = fieldAt(await view?.json(), "account_controls", "accounts", 0, "revision");
     expect(revision).toBe(71);
     const clear = (items = [release], action = "clear") =>
       dashboard(
@@ -187,12 +189,12 @@ test("one sign-in ends on every Machine, and the card names who did not confirm"
   let current: Record<string, unknown> = { ...row, holds: [], can_logout: true, sign_out: {} };
   const call = async (url: string, init?: RequestInit) => {
     if (url === "/v1/settings/providers") return Response.json({ providers: [current] });
-    sent.push([url, JSON.parse(String(init?.body))]);
+    sent.push([url, readObject(init?.body)]);
     return Response.json({ owner: "new", login_confirmed: false, brake_unseen: false, holds: [] });
   };
   const control = async () => {
     const view = await dashboard(new Request("https://example.test" + api), api, raw, dataset, call);
-    return (await view?.json()).account_controls.accounts[0];
+    return fieldAt(await view?.json(), "account_controls", "accounts", 0);
   };
   const press = (body: unknown) =>
     dashboard(new Request("https://example.test" + path, { method: "POST", body: JSON.stringify(body) }), path, raw, dataset, call);
@@ -200,13 +202,13 @@ test("one sign-in ends on every Machine, and the card names who did not confirm"
   expect(await control()).not.toHaveProperty("logout");
   expect((await press({ action: "logout" }))?.status).toBe(409);
   expect((await press({ action: "logout", confirm: true }))?.status).toBe(204);
-  expect(sent).toEqual([["/v1/account", { tag: "logout", operation: expect.any(String), generation: 3 }]]);
+  expect(sent).toEqual([["/v1/account", { tag: "logout", operation: matcher(expect.any(String)), generation: 3 }]]);
   current = { ...current, signed_in: false, can_logout: false, sign_out: { waiting: ["work"] } };
   expect((await press({ action: "logout", confirm: true }))?.status).toBe(409);
   expect(await control()).toMatchObject({ supports_logout: false,
     logout: { state: "pending", targets: [{ machine_id: "work", state: "pending" }] } });
   current = { ...current, sign_out: { waiting: [] } };
-  expect((await control()).logout).toMatchObject({ state: "signed_out", targets: [] });
+  expect(fieldAt(await control(), "logout")).toMatchObject({ state: "signed_out", targets: [] });
   // Signed in, and a Machine that lost its place still has a copy.
   current = { ...current, signed_in: true, can_logout: true, sign_out: { waiting: ["work"] } };
   expect(await control()).toMatchObject({ supports_logout: true,
@@ -238,7 +240,7 @@ test("layout edits stay with this dataset and leave skill preferences untouched"
       dataset,
       async (url, init) => {
         calls.push(url);
-        expect(JSON.parse(String(init.body))).toEqual(input);
+        expect(readObject(init?.body)).toEqual(input);
         return Response.json({ preferences: saved });
       },
     );
@@ -332,9 +334,9 @@ test("account totals distinguish an absent cache counter from a measured zero", 
     return dashboard(req, new URL(req.url).pathname, raw, dataset, call);
   };
   const account = api + "/bound-personal/";
-  const identity = await (await read(account + "identity-usage"))?.json();
-  expect(identity.all.today).toEqual({ turns: 2, input: 20, output: 8, cache_share_pct: 30 });
-  expect(identity.all.days_7).toEqual({ turns: 4 });
+  const identity: unknown = await (await read(account + "identity-usage"))?.json();
+  expect(fieldAt(identity, "all", "today")).toEqual({ turns: 2, input: 20, output: 8, cache_share_pct: 30 });
+  expect(fieldAt(identity, "all", "days_7")).toEqual({ turns: 4 });
   expect(await (await read(account + "cache-metrics?window=24h"))?.json()).toMatchObject({
     totals: { cached_input_share: 0.3, uncached_input_tokens: 14 },
   });
@@ -363,8 +365,8 @@ test("only manual Codex refresh asks a worker and a missing window stays unknown
         expect(new Headers(init.headers).get("matrix-reads")).toBe("windows");
         return Response.json({ usage: [{ label: "personal", quota: { read_ms: 12, week: { used: 10 } } }] });
       });
-  const report = await (await read(api + "/usage"))?.json();
-  expect(report.accounts[0].usage).toEqual({ provider:"openai", status:"available", source:"worker", observed_at_ms:12,
+  const report: unknown = await (await read(api + "/usage"))?.json();
+  expect(fieldAt(report, "accounts", 0, "usage")).toEqual({ provider:"openai", status:"available", source:"worker", observed_at_ms:12,
     rate_limits: { rateLimits: { secondary: { usedPercent:10, windowDurationMins:10080 } } } });
   for (const a of choice.accounts.slice(1)) await read(api + "/bound-" + a.scope + "/usage","POST");
   expect(posts).toEqual([]);
@@ -391,14 +393,14 @@ test("Google limits show as named windows and say why a reading failed and carry
         if (url.endsWith("providers")) return Response.json({ providers: [row, google] });
         expect(new Headers(init.headers).get("matrix-quota")).toBe("limits");
         return Response.json({ usage: [{ label: "personal" },
-          ...(limits || refresh ? [{ label: "studio", ...(limits ? { quota: { read_ms: 12, limits } } : {}), refresh }] : [])] });
+          ...(isTruthy(limits) || isTruthy(refresh) ? [{ label: "studio", ...(isTruthy(limits) ? { quota: { read_ms: 12, limits } } : {}), refresh }] : [])] });
       });
   const usage = async (offers: unknown = choice) =>
-    (await (await read(api + "/usage", "GET", offers))?.json()).accounts[1];
-  const shown = await usage();
+    fieldAt(await (await read(api + "/usage", "GET", offers))?.json(), "accounts", 1);
+  const shown: unknown = await usage();
   expect(shown).toMatchObject({ provider_id: "antigravity", available: true });
   // The buckets of the old service, which the page names and counts down.
-  expect(shown.usage).toEqual({ provider: "antigravity", status: "available", source: "machine", observed_at_ms: 12,
+  expect(fieldAt(shown, "usage")).toEqual({ provider: "antigravity", status: "available", source: "machine", observed_at_ms: 12,
     rate_limits: { rateLimitsByLimitId: {
       "0000-gemini-models": { limitName: "Gemini models", primary: { usedPercent: 3, resetsAt: 1798550000, windowDurationMins: 300 } },
       "0001-gemini-models": { limitName: "Gemini models", primary: { usedPercent: 41, windowDurationMins: 10080 } },
@@ -413,7 +415,7 @@ test("Google limits show as named windows and say why a reading failed and carry
   });
   limits = undefined;
   expect(await usage()).toMatchObject({ reason: "native_usage_throttled" });
-  expect((await usage()).usage).toBeUndefined();
+  expect(fieldAt(await usage(), "usage")).toBeUndefined();
   expect(posts).toEqual([]);
 
   const press = async (offers: unknown = choice) =>
@@ -455,7 +457,7 @@ test("a transient activity failure holds off other readers, but a refusal ends t
     worker: { state: "available", attempt_id: "first" },
   };
   const matrix = new Matrix(new Service(async (_, init) => Response.json(
-    JSON.parse(String(init.body)).tag === "list" ? { tag: "listing", sessions: [summary] }
+    readObject(init?.body)["tag"] === "list" ? { tag: "listing", sessions: [summary] }
       : { tag: "record", summary, items: [], queue: { prompts: [] } },
   )));
   await matrix.connect(() => {});
@@ -520,7 +522,7 @@ test("pipe-only accounts use confirmed key status, never a subscription or an ed
 
 test("Status Bar choices match named quota accounts, not additional placements", async () => {
   const path = "/api/preferences/about";
-  const get = async (layout: boolean) => (await dashboard(new Request("https://example.test" + path),
+  const get = async (layout: boolean) : Promise<unknown> => (await dashboard(new Request("https://example.test" + path),
     path, {
       ...raw, settings_layout: layout, settings_quota: true, settings_limits: true,
       display_names: { accounts: { google: "Research" } },
@@ -528,9 +530,9 @@ test("Status Bar choices match named quota accounts, not additional placements",
         { scope: "google", provider: "antigravity", machine: "work" },
         { scope: "other", account: "personal", provider: "codex", machine: "away" }],
     }, dataset, async () => Response.json({preferences:{scope:"about",revision:0,values:{}}})))?.json();
-  expect((await get(true)).choices.usage_order).toEqual([
+  expect(fieldAt(await get(true), "choices", "usage_order")).toEqual([
     {id:"bound-personal", name:"personal", identity_id:"bound-personal"},
     {id:"bound-google", name:"Research", identity_id:"bound-google"},
   ]);
-  expect((await get(false)).choices.usage_order.some((item: {identity_id?: string}) => item.identity_id)).toBe(false);
+  expect(objects(fieldAt(await get(false), "choices", "usage_order")).some(item => item["identity_id"] !== undefined)).toBe(false);
 });

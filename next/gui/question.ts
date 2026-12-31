@@ -1,3 +1,4 @@
+import { nonEmpty } from "./truth.ts";
 // What the person saw and asked for on the unchanged page. The page says neither
 // when a confirmation opened nor whether a Restore is an Undo, so both are told
 // by the buttons that were used. Without them nothing is deleted or restored.
@@ -100,7 +101,7 @@ const DIALOG = '[role="dialog"]';
 
 /** An ellipsis means that the button only opens the confirmation. */
 function used(button: Element, asked: Question): void {
-  const name = words(button) || (button.getAttribute("aria-label") ?? "");
+  const name = nonEmpty(words(button)) ?? (button.getAttribute("aria-label") ?? "");
   if (name.startsWith("Delete permanently…")) asked.opens("item");
   else if (name.startsWith("Empty Trash…")) asked.opens("all");
   else if (name.startsWith("Delete permanently")) asked.confirms();

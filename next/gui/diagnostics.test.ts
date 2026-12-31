@@ -1,3 +1,4 @@
+import { textBody } from "./fixture/inspect.ts";
 import { decodeSummary, Refusal } from "../crates/service/contract.generated.ts";
 import { expect, test } from "bun:test";
 import { diagnostics } from "./diagnostics.ts";
@@ -77,7 +78,7 @@ test("reopening Diagnostics reads earlier UI failures using the service, with no
     if (path === "/v1/settings/observability") return Response.json({about:"test"});
     expect(path).toBe("/v1/settings/ui-history");
     if (init.method==="POST") {
-      const text = String(init.body);
+      const text = textBody(init.body);
       for (const word of ["secret","owner","private","msg","fields"]) expect(text).not.toContain(word);
       const batch = decodeUiBatch(JSON.parse(text));
       if (batch instanceof BadHistory) throw new Error("invalid packet");

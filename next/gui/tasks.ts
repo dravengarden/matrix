@@ -20,7 +20,7 @@ export async function tasks(req: Request, call: Call, children: Children, availa
   const session = path.split("/")[3] ?? "";
   const client = activity(call, available, (id, worker) => children.assignments(id, worker));
   const refused = () => Response.json({ error: "Task unavailable. Check the current worker report." }, { status: 409 });
-  if (taskMethod(path) !== req.method || new URL(req.url).search) return refused();
+  if (taskMethod(path) !== req.method || (new URL(req.url).search) !== "") return refused();
   try {
     if (req.method === "POST") {
       const body = strictJson(await req.text(), 16384, 4);

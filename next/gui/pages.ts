@@ -15,7 +15,7 @@ export function pageRequest(path: string, query: URLSearchParams): PageRequest |
   const history = /^\/api\/history\/(n-[^/]+)$/.exec(path);
   const previous = history !== null && query.get("question_page") === "true";
   const session = previous ? history?.[1] : match?.[1];
-  if (!session) return;
+  if ((session == null || session === "")) return;
   const source = match?.[2] ?? session;
   const root = match?.[3] === undefined ? undefined : Number(match[3]);
   const allowed = previous ? ["question_page", "before_seq", "v"]
@@ -32,7 +32,7 @@ export function pageRequest(path: string, query: URLSearchParams): PageRequest |
 
 function title(text: string, ordinal: number): string {
   const chars = Array.from(text.replace(/\s+/g, " ").replace(/^[#>*+.\d` -]+|[#>*+.\d` -]+$/g, ""));
-  if (!chars.length) return "Page " + String(ordinal);
+  if (chars.length === 0) return "Page " + String(ordinal);
   return chars.length > 72 ? chars.slice(0, 72).join("").trimEnd() + "…" : chars.join("");
 }
 
@@ -66,7 +66,7 @@ export async function questionPages(
     for (const row of page.rows.toReversed()) {
       const update = row.kind === "update" ? row.update : undefined;
       const prompt = update?.["sessionUpdate"] === "user_message_chunk" ? row.cmid : undefined;
-      if (prompt !== undefined && update) {
+      if (prompt !== undefined && update != null) {
         const content = update["content"];
         const text = record(content) && typeof content["text"] === "string" ? content["text"] : "";
         if (nextPrompt === prompt && included) summaries.pop();
@@ -88,7 +88,7 @@ export async function questionPages(
         if (++size <= 16384) rows.push(row);
       }
     }
-    if (rows.length) chunks.push(rows.reverse());
+    if (rows.length > 0) chunks.push(rows.reverse());
     if (page.reached || (root !== undefined && page.from < root) ||
         (previous && summaries.filter((s) => s.id < before).length >= 2)) break;
     cursor = page.from;
@@ -99,7 +99,7 @@ export async function questionPages(
     const pages = earlier.slice(start).map(({ id, text }, i) => ({
       id, title: title(text, start + i + 1), ordinal: start + i + 1,
     }));
-    return { total: summaries.length, exact: true, pages, next_before_seq: start ? pages[0]?.id : null };
+    return { total: summaries.length, exact: true, pages, next_before_seq: (start !== 0 && !Number.isNaN(start)) ? pages[0]?.id : null };
   }
   const id = root ?? earlier.at(-1)?.id;
   if (root !== undefined && !earlier.some((s) => s.id === root)) return;

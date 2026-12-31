@@ -68,6 +68,9 @@ export async function runDormantSessionBrowserConformance(
   let holdToolsWrite = false;
   let releaseToolsWrite: (() => void) | undefined;
   let socket: FixtureSocket | undefined;
+  function connectSocket(opened: FixtureSocket): void {
+    socket = opened;
+  }
   const commands: string[] = [];
   const requests: string[] = [];
   const results: string[] = [];
@@ -102,7 +105,7 @@ export async function runDormantSessionBrowserConformance(
     onclose: (() => void) | null = null;
     onerror = null;
     constructor() {
-      socket = this;
+      connectSocket(this);
       setTimeout(() => {
         this.onopen?.();
         this.publish({ type: "sessions", sessions: [session] });

@@ -1,3 +1,4 @@
+import { nonEmpty } from "./truth.ts";
 // Permanent deletion and the waiting time of the Trash. The page asks as it asks
 // the old server. A session leaves the list only with the word of the service.
 import {
@@ -272,7 +273,7 @@ export class TrashView {
       if (root !== undefined && plan.has(root)) {
         if (version === undefined || content === undefined) return CHANGED;
         // Beside a folder the question counts only what is in it.
-        if (trees.size > 0 && !plan.has(session)) return outside(this.#titles.get(root) || "Session");
+        if (trees.size > 0 && !plan.has(session)) return outside(nonEmpty(this.#titles.get(root)) ?? "Session");
         plan.set(session, { version, content });
       }
     // One item with all that belongs to it. For the whole Trash, all of it.
@@ -283,7 +284,7 @@ export class TrashView {
           const [, about, id] = /^(folder|draft|filed):(.*)$/s.exec(key) ?? [];
           if (about === undefined) return wanted.some((it) => goes(state, it.id));
           return about === "folder" ? trees.has(id ?? "") : about === "draft" ? named.has(id) : trees.has(state);
-        }).sort(),
+        }).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0),
       );
     if (part(seen) !== part(now)) return CHANGED;
     const items = decodeTrashItems([...plan].map(([session, seen]) => ({ session, ...seen })));
@@ -341,7 +342,7 @@ export class TrashView {
       return version === undefined ? UNSURE : { kind: "restore", version };
     }
     const title = this.#titles.get(session);
-    return title !== undefined && this.#question.restored(title || "Session") ? { kind: "restore_shown" } : UNSURE;
+    return title !== undefined && this.#question.restored(nonEmpty(title) ?? "Session") ? { kind: "restore_shown" } : UNSURE;
   }
 }
 export type Restoring =
@@ -410,7 +411,7 @@ function folderPlan(
   roots: readonly unknown[],
   sessions: ReadonlySet<string>,
 ): T_FolderPlan | undefined {
-  if (!snapshot) return undefined;
+  if (snapshot == null) return undefined;
   const items: T_TrashFolder[] = [];
   const used = new Set<string>();
   for (const root of roots) {
@@ -449,7 +450,7 @@ export async function purge(service: Service, body: unknown, rows: Rows): Promis
     if (!record(item) || typeof item["id"] !== "string") return no(CHANGED, 409);
     wanted.push({ id: item["id"], at: item["expected_trashed_at_ms"] });
   }
-  const tree = folders.length ? folderPlan(rows.view.folders(), folders, new Set(wanted.map((s) => s.id))) : undefined;
+  const tree = folders.length > 0 ? folderPlan(rows.view.folders(), folders, new Set(wanted.map((s) => s.id))) : undefined;
   const sessions = rows.view.plan(
     wanted,
     wishes.map((it) =>
@@ -461,7 +462,7 @@ export async function purge(service: Service, body: unknown, rows: Rows): Promis
     folders.length,
   );
   if (typeof sessions === "string") return no(sessions, 409);
-  if (folders.length && !tree) return no(CHANGED, 409);
+  if (folders.length > 0 && tree == null) return no(CHANGED, 409);
   const drafts = wishes.map((it) =>
     record(it) ? { id: it["id"], revision: it["expected_revision"], trashed_ms: it["expected_trashed_at_ms"] } : it,
   );
@@ -469,7 +470,7 @@ export async function purge(service: Service, body: unknown, rows: Rows): Promis
     return no("Too much for one step. Delete some items of the Trash on their own first. Nothing was deleted.", 409);
   if (sessions.length + drafts.length + folders.length === 0) return Response.json({ purged_drafts: [] });
   const operation = "t-" + crypto.randomUUID();
-  const ask = decoded({ tag: "erase", operation, sessions, ...(tree ? { folders: tree } : {}), ...(drafts.length > 0 ? { drafts } : {}) });
+  const ask = decoded({ tag: "erase", operation, sessions, ...(tree != null ? { folders: tree } : {}), ...(drafts.length > 0 ? { drafts } : {}) });
   if (ask === undefined) return no(CHANGED, 409);
 
   const answer = await erase(service, ask, operation);
@@ -478,7 +479,7 @@ export async function purge(service: Service, body: unknown, rows: Rows): Promis
   const { done, gone, kept } = answer.state;
   if (done === true) {
     rows.removed(gone);
-    if (tree) await rows.refreshFolders(tree).catch(() => undefined);
+    if (tree != null) await rows.refreshFolders(tree).catch(() => undefined);
     return Response.json({
       purged_drafts: (answer.state.drafts ?? []).map((it) => ({ ...it, purged: true })),
     });

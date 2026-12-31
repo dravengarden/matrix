@@ -1,3 +1,5 @@
+import { fieldAt, readObject, textBody, objectValue, objects } from "./fixture/inspect.ts";
+import { isTruthy } from "./truth.ts";
 import { test, expect } from "bun:test";
 import { SessionTools } from "./sessionTools.ts";
 import type { Call } from "./service.ts";
@@ -9,14 +11,14 @@ test("session calls require a fresh owner revision and never retry a lost write"
   const call:Call = async (path,init) => {
     if (path==="/v1/projects") return Response.json({settings_agents:true,agent_catalog:{open:2,enabled:true,policies:[{provider:"codex",revision:base}]}});
     expect(path).toBe("/v1/session-tools");
-    if(String(init.body).includes('"change"')) {
+    if(textBody(init.body).includes('"change"')) {
       writes++;
-      expect(JSON.parse(String(init.body))).toMatchObject({session,change:{session,provider:"codex",base:3,revision:0,rules:{enabled:false}}});
+      expect(readObject(init.body)).toMatchObject({session,change:{session,provider:"codex",base:3,revision:0,rules:{enabled:false}}});
       throw Error("lost");
     }
     return Response.json({session,provider:"codex",revision:0,base:3});
   };
-  const request=(body?:unknown)=>tools.answer(new Request("https://fixture.invalid",body?{method:"PUT",body:JSON.stringify(body)}:{}),session,call);
+  const request=(body?:unknown)=>tools.answer(new Request("https://fixture.invalid",isTruthy(body)?{method:"PUT",body:JSON.stringify(body)}:{}),session,call);
   const off={schema:1,calls:{enabled:false}};
   expect((await request(off)).status).toBe(409);
   expect((await request()).ok).toBe(true);
@@ -42,7 +44,7 @@ test("a refused choice names its reason and leads to the fresh sign-in only when
     const call: Call = async (path, init) => {
       if (path === "/v1/projects") return Response.json({ settings_agents: true, session_tiers: true,
         agent_catalog: { open: 2, enabled: true, policies: [{ provider: "codex", revision: 0 }] } });
-      if (String(init.body).includes('"change"')) { writes++; return refusal(); }
+      if (textBody(init.body).includes('"change"')) { writes++; return refusal(); }
       return Response.json({ session, provider: "codex", revision: 0, base: 0 });
     };
     // The page shows the text of a request that threw, and only the status of one that answered.
@@ -78,18 +80,18 @@ test("both call targets offer low effort and preserve the owner's exact choice",
   const call: Call = async (path, init) => {
     if (path === "/v1/projects") return Response.json({settings_agents:true,session_tiers:true,
       agent_catalog:{open:2,enabled:true,policies:targets.map(t=>({provider:t.agent,revision:0}))}});
-    const change = JSON.parse(String(init.body)).change;
-    return Response.json({session,provider:"codex",base:0,revision:change?1:0,rules:change?.rules});
+    const change = readObject(init.body)["change"];
+    return Response.json({session,provider:"codex",base:0,revision:isTruthy(change)?1:0,rules:change == null ? undefined : objectValue(change)["rules"]});
   };
   const url = "https://fixture.invalid/tools";
-  const {catalog} = await (await tools.answer(new Request(url), session, call)).json();
-  expect(catalog.call_targets[0].presets.find((p:{is_default:boolean})=>p.is_default).id).toBe("gemini-neon-low");
+  const catalog = objects(fieldAt(await (await tools.answer(new Request(url), session, call)).json(),"catalog","call_targets"));
+  expect(fieldAt(objects(fieldAt(catalog,0,"presets")).find(p=>p["is_default"]===true), "id")).toBe("gemini-neon-low");
   for (const {agent,preset} of targets) {
-    const option = catalog.call_targets.find((t:{agent:string})=>t.agent===agent).presets.find((p:{id:string})=>p.id===preset);
-    expect(option?.values).toEqual(agent==="codex" ? {model:"gpt-6-luna",reasoning_effort:"low"} : {model:"gemini-helium",thought_level:"low"});
+    const option: unknown = objects(fieldAt(catalog.find(t=>t["agent"]===agent), "presets")).find(p=>p["id"]===preset);
+    expect(fieldAt(option, "values")).toEqual(agent==="codex" ? {model:"gpt-6-luna",reasoning_effort:"low"} : {model:"gemini-helium",thought_level:"low"});
   }
   const result = await tools.answer(new Request(url,{method:"PUT",body:JSON.stringify({schema:1,calls:{targets}})}),session,call);
-  expect((await result.json()).override.calls.targets).toEqual(targets);
+  expect(fieldAt(await result.json(), "override", "calls", "targets")).toEqual(targets);
 });
 
 test("a session saves only local choices and keeps them when the global model changes",async()=>{
@@ -103,22 +105,22 @@ test("a session saves only local choices and keeps them when the global model ch
       agent_catalog:{open:2,enabled:true,policies:[{provider:"codex",revision:1,settings:{
         enabled:true,targets:["codex","antigravity"],preferred:"auto",concurrent:1,per_turn:4,codex_preset:globalPin,
       }},{provider:"antigravity",revision:0}]}});
-    const change=JSON.parse(String(init.body)).change;
-    if(change){saved=change.rules; revision++;}
+    const change=readObject(init.body)["change"];
+    if(isTruthy(change)){saved=objectValue(change)["rules"]; revision++;}
     return Response.json({session:"n-1",provider:"codex",base:1,revision,rules:saved});
   };
-  const load=async (targets?:unknown[])=> (await tools.answer(new Request("https://fixture.invalid/tools",
-    targets?{method:"PUT",body:JSON.stringify({schema:1,calls:{targets}})}:{}),"n-1",call)).json();
-  const view=await load();
-  expect(view.effective.calls.targets).toEqual(view.defaults.calls.targets);
-  const keep=view.effective.calls.targets.filter((t:{agent:string})=>t.agent==="codex");
+  const load=async (targets?:unknown[]): Promise<unknown> => (await tools.answer(new Request("https://fixture.invalid/tools",
+    targets != null?{method:"PUT",body:JSON.stringify({schema:1,calls:{targets}})}:{}),"n-1",call)).json();
+  const view: unknown=await load();
+  expect(fieldAt(view, "effective", "calls", "targets")).toEqual(fieldAt(view, "defaults", "calls", "targets"));
+  const keep=objects(fieldAt(view, "effective", "calls", "targets")).filter(t=>t["agent"]==="codex");
   await load(keep);
   expect(saved).toEqual({targets:["codex"]});
   globalPin="luna-6-low";
-  expect((await load()).effective.calls.targets).toEqual([{agent:"codex"}]);
+  expect(fieldAt(await load(), "effective", "calls", "targets")).toEqual([{agent:"codex"}]);
   const chosen=[{agent:"codex",preset:pinned}];
-  const result=await load(chosen);
-  expect(result.effective.calls.targets).toEqual(chosen);
-  expect(result.catalog.call_targets[0].presets.map((p:{id:string})=>p.id)).toContain(pinned);
+  const result: unknown=await load(chosen);
+  expect(fieldAt(result, "effective", "calls", "targets")).toEqual(chosen);
+  expect(objects(fieldAt(result, "catalog", "call_targets", 0, "presets")).map(p=>p["id"])).toContain(pinned);
   expect(saved).toEqual({targets:["codex"],codex_preset:pinned});
 });

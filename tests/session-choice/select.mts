@@ -3081,7 +3081,7 @@ const cases: Readonly<
     assert.equal(requests.filter(p => p.endsWith("/tools/install")).length,1);
     assert.equal(requests.filter(p => p.endsWith("/tools/uninstall")).length,1);
   },
-  async emptyExperiments(context, url, phone) {
+  async emptyExperiments(context, url, _phone) {
     const page = await openWorkSession(context, url, ["experiments"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "experiments" } }));
@@ -3106,7 +3106,7 @@ const cases: Readonly<
     await page.getByText(/Sessions with a held/).filter({ visible: true }).first().waitFor();
     assert(requests.includes("/v1/settings/evals"));
   },
-  async observeSessions(context, url, phone) {
+  async observeSessions(context, url, _phone) {
     const page = await openWorkSession(context, url, ["observe"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "logs" } }));
@@ -3126,7 +3126,7 @@ const cases: Readonly<
     }
     assert(!requests.some(path => path.endsWith("/fixture/maintenance")));
   },
-  async fleetRelease(context, url, phone) {
+  async fleetRelease(context, url, _phone) {
     const page = await openWorkSession(context, url, ["fleet"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "upgrades" } }));
@@ -4450,7 +4450,7 @@ const cases: Readonly<
     assert.equal(await originalText(page,phone),"banana");
     assert.deepEqual(commands.filter(q=>q["tag"]==="steer" || q["tag"]==="prompt").map(q=>q["text"]),["apple"]);
   },
-  async steerWait(context, url, phone) {
+  async steerWait(context, url, _phone) {
     start(["steeringNow","settings","quota","admitted"]);
     running = "n-first";
     const page = context.pages()[0] ?? await context.newPage();
@@ -4458,7 +4458,7 @@ const cases: Readonly<
     await page.getByText(/Wait for this Steer/).filter({visible:true}).first().waitFor({timeout:10000});
     assert.doesNotMatch(await page.locator("body").innerText(), /Steer · taken/);
   },
-  async holderTitle(context, url, phone) {
+  async holderTitle(context, url, _phone) {
     start(["settings","quota","admitted"]);
     titles.set("n-second","Build index");
     failedStart = {id:"n-first",start:{tag:"waiting",reason:"Waiting for a free start place. Occupied by n-second"}};
@@ -5751,7 +5751,7 @@ const cases: Readonly<
   },
   // The stylesheet of the reading font never comes. What is drawn meanwhile
   // still has its look: WebKit holds new rules back for a pending sheet.
-  async textFont(context, url, phone) {
+  async textFont(context, url, _phone) {
     start([]);
     sessions.set("n-second", [spoken]);
     gap = { file: /\/wght-.*css$/, times: 1000, how: "later" };
@@ -7818,7 +7818,7 @@ const cases: Readonly<
   },
   // A device without anything, on a slow line. No file comes twice, and what
   // the first conversation does not need comes after it.
-  async firstVisitSlow(context, url, phone) {
+  async firstVisitSlow(context, url, _phone) {
     start(["shellValidator"]);
     rate = RATE;
     latency = LATENCY;

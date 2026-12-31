@@ -1,5 +1,4 @@
 import { readStoreSource } from "./appSource.test.ts";
-import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import type { ClientSnapshot, Mutation } from "@cowboy/state-sync";

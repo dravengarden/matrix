@@ -142,7 +142,7 @@ export function choiceValues(
 ): Record<string, string> {
   if (choice?.options) return { ...choice.options };
   const preset = presets.find((candidate) => candidate.id === choice?.preset);
-  return { ...(preset?.values ?? {}) };
+  return { ...preset?.values };
 }
 
 /** A choice from values: the preset that sets exactly them, else custom. */

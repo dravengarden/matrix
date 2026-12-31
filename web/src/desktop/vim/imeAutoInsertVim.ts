@@ -98,6 +98,9 @@ function visualSelectionDecorations(
 }
 
 let imeStatusOwner: VimCommandSink | null = null;
+function setImeStatusOwner(owner: VimCommandSink): void {
+  imeStatusOwner = owner;
+}
 /**
  * Desktop-only focus and composition owner, one instance per CM6 view.
  * The non-editable sink is the only Normal/Visual keyboard target; the
@@ -605,7 +608,7 @@ export class VimCommandSink {
     this.focusExit.compositionStart();
     if (!this.cm) this.connect();
     const autoInsert = !!this.cm && !this.insertMode;
-    imeStatusOwner = this;
+    setImeStatusOwner(this);
     setImeComposing(autoInsert);
     // A composition delivered to this editable is stronger evidence of its
     // owner than data-desktop-focused (which React/region sync can lag).

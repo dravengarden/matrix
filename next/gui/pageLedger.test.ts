@@ -15,7 +15,7 @@ function device() {
   };
   return { saved, tab };
 }
-const row = (id: string, mark?: string): Json => ({ id, title: id, ...(mark ? { matrix_ledger: mark } : {}) });
+const row = (id: string, mark?: string): Json => ({ id, title: id, ...((mark != null && mark !== "") ? { matrix_ledger: mark } : {}) });
 
 test("the same ledger never disturbs the page", () => {
   const { tab } = device();

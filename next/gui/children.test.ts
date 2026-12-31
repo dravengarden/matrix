@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { decodeEvent, Refusal } from "../crates/service/contract.generated.ts";
 import { test, expect } from "bun:test";
 import { Children } from "./children.ts";
@@ -13,7 +14,7 @@ test("observed events stay out of the parent and retain a worker gap in the chil
   expect(shown("n-a", event)).toEqual({ tag: "nothing" });
   const client = new Children((path, init) => {
     expect(path).toBe("/v1/children/read");
-    expect(JSON.parse(String(init.body))).toEqual({ session: "n-a", child: "item", after: 3 });
+    expect(readObject(init.body)).toEqual({ session: "n-a", child: "item", after: 3 });
     return Promise.resolve(Response.json({ events: [
       { position: 4, sequence: 3, worker: "one", changed: 42, data: JSON.stringify(u) },
     ], more: true }));
@@ -28,7 +29,7 @@ test("a stop carries only the newest observed worker assignment", async () => {
   const requests: unknown[] = [];
   const client = new Children((path, init) => {
     expect(path).toBe("/v1/activity/stop");
-    requests.push(JSON.parse(String(init.body)));
+    requests.push(readObject(init.body));
     return Promise.resolve(new Response(null, { status: 202 }));
   });
   const u = { sessionUpdate: "cowboy_subagent", sessionId: "id" };

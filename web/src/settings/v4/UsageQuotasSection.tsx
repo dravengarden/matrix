@@ -686,7 +686,7 @@ export function UsageQuotasSection() {
       <RefreshUsageRow usage={usage} />
       {(() => {
         const effectiveSnapshot = ownerPassive.passive
-          ? { ...(usage.snapshot ?? {}), passive: ownerPassive.passive }
+          ? { ...usage.snapshot, passive: ownerPassive.passive }
           : usage.snapshot;
         const spendEntries = passiveSpendEntriesFromCards([...cards.values()], effectiveSnapshot);
         const spendMeta = passiveSpendMetaFromSnapshot(effectiveSnapshot);

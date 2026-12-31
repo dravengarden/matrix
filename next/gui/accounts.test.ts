@@ -84,7 +84,7 @@ test("a device code belongs to Codex alone", () => {
 });
 
 test("Claude is held and released here but never signed in", () => {
-  expect(["codex", "antigravity", "claude-code"].map((p) => signsIn(p as "codex"))).toEqual([
+  expect((["codex", "antigravity", "claude-code"] as const).map((p) => signsIn(p))).toEqual([
     true,
     true,
     false,

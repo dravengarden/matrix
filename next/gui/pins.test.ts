@@ -1,3 +1,4 @@
+import { readObject, textBody } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { pins } from "./pins.ts";
 import { offered } from "./manage.ts";
@@ -6,7 +7,7 @@ import { side } from "./side.ts";
 test("message positions are scoped to the original session and no text is uploaded", async () => {
   const requests: unknown[] = [];
   const client = pins((_path, init) => {
-    requests.push(JSON.parse(String(init.body)));
+    requests.push(readObject(init.body));
     return Promise.resolve(
       Response.json({
         doc: {
@@ -33,7 +34,7 @@ test("a lost side question can only be read back by its operation", async () => 
   const client = side((path, init) => {
     paths.push(path);
     if (path === "/v1/side") return Promise.reject(new Error("lost"));
-    expect(JSON.parse(String(init.body))).toEqual({
+    expect(readObject(init.body)).toEqual({
       session: "n-a",
       operation: "side1",
     });
@@ -57,7 +58,7 @@ test("side polls only reach a known Codex session", async () => {
   const sessions: string[] = [];
   const client = side(
     (_, init) => {
-      sessions.push(JSON.parse(String(init.body)).session);
+      sessions.push(textBody(readObject(init.body)["session"]));
       return Promise.resolve(Response.json({ state: "ready" }));
     },
     (session) => session === "n-codex",

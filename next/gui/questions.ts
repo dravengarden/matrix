@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 import type { Envelope, Frame } from "./wire.ts";
 import { describe, explains } from "./toolCards.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
@@ -37,8 +38,8 @@ export function questionFields(tool: unknown, options: unknown): { tool_call: un
   }
   // The old form understands a schema bound. The exact JSON size, including
   // escaped characters and other answers, is still checked before submission.
-  const fields = Object.entries(properties).map(([key, field]) => {
-    if (!record(field) || field["type"] !== "string" || field["enum"] || field["oneOf"] ||
+  const fields = Object.entries(properties).map(([key, field]): [string,unknown] => {
+    if (!record(field) || field["type"] !== "string" || isTruthy(field["enum"]) || isTruthy(field["oneOf"]) ||
         field["maxLength"] !== undefined) return [key, field];
     const limit = ANSWER_LIMIT - Array.from(JSON.stringify({ [key]: "" })).length;
     return [key, { ...field, maxLength: Math.max(0, limit) }];
@@ -61,7 +62,7 @@ export class QuestionReceipts {
   readonly #inputs = new Map<string, unknown>();
 
   project(row: Envelope, stored: Frame, backwards?: Snapshots, reviewer?: string): Envelope {
-    if (backwards) return this.#receipts(row, stored, backwards);
+    if (backwards != null) return this.#receipts(row, stored, backwards);
     if (row.kind === "turn_end" || (row.kind === "lifecycle" &&
         ["starting", "exited", "crashed"].includes(row.status))) this.#inputs.clear();
     const call = row.kind === "permission_request" ? row.tool_call : row.kind === "update" ? row.update : undefined;
@@ -75,10 +76,10 @@ export class QuestionReceipts {
     const meta = call["_cowboy"];
     const sub = record(meta) ? meta["subagent"] : undefined;
     const child = record(sub) ? sub["sessionId"] : undefined;
-    const bound = typeof worker === "string" && !!worker && typeof id === "string" && !!id &&
-      (sub === undefined || (typeof child === "string" && !!child));
+    const bound = typeof worker === "string" && isTruthy(worker) && typeof id === "string" && isTruthy(id) &&
+      (sub === undefined || (typeof child === "string" && isTruthy(child)));
     const key = JSON.stringify([row.session_id, worker, child, id]);
-    const terminal = call["status"] !== undefined && !["pending","in_progress"].includes(String(call["status"]));
+    const terminal = call["status"] !== undefined && call["status"] !== "pending" && call["status"] !== "in_progress";
     if (terminal || Object.hasOwn(call, "rawInput") && !record(call["rawInput"])) this.#inputs.delete(key);
     if (row.kind === "permission_request") {
       const known = bound && !terminal ? this.#inputs.get(key) : undefined;
@@ -103,13 +104,13 @@ export class QuestionReceipts {
         !(row.kind === "update" && row.update["sessionUpdate"] === "cowboy_subagent")) return row;
     const raw: unknown = JSON.parse(stored.frame);
     const worker = record(raw) && record(raw["frame"]) ? raw["frame"]["worker_epoch"] : undefined;
-    if (typeof worker !== "string" || !worker) return row;
+    if (typeof worker !== "string" || worker === "") return row;
     if (row.kind === "update") {
       const child = row.update["sessionId"];
       const activity = row.update["activity"];
       if (typeof child !== "string" || !array(activity)) return row;
       const key = JSON.stringify([worker, child]);
-      if (backwards?.has(key)) return row;
+      if (backwards?.has(key) === true) return row;
       const completed = new Set<string>();
       const seen = new Set<string>();
       for (const item of activity.toReversed()) {
@@ -117,13 +118,13 @@ export class QuestionReceipts {
         const id = item["id"];
         if (typeof id !== "string" || seen.has(id)) continue;
         seen.add(id);
-        if (!backwards && ["completed","failed","cancelled"].includes(String(item["status"])))
+        if (backwards == null && ["completed","failed","cancelled"].includes(String(item["status"])))
           this.#inputs.delete(JSON.stringify([row.session_id, worker, child, id]));
         if (item["status"] === "completed") completed.add(id);
       }
-      if (backwards) backwards.set(key, completed);
+      if (backwards != null) backwards.set(key, completed);
       else for (const pending of this.#open.values()) {
-        if (pending.worker === worker && pending.child === child && pending.tool)
+        if (pending.worker === worker && pending.child === child && (pending.tool != null && pending.tool !== ""))
           pending.completed = completed.has(pending.tool);
       }
     } else if (row.kind === "permission_request") {
@@ -134,7 +135,7 @@ export class QuestionReceipts {
       const form = record(meta["elicitation"]) && meta["elicitation"]["mode"] === "form";
       const child = record(meta["subagent"]) ? meta["subagent"]["sessionId"] : undefined;
       const tool = call["toolCallId"];
-      if (typeof child === "string" && child && typeof tool === "string" && tool) {
+      if (typeof child === "string" && child !== "" && typeof tool === "string" && tool !== "") {
         const completed = backwards?.get(JSON.stringify([worker, child]))?.has(tool) ?? false;
         this.#open.set(row.request_id, { worker, form, child, tool, completed });
       } else if (form) this.#open.set(row.request_id, { worker, form, completed: false });

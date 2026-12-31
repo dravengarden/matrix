@@ -24,17 +24,17 @@ export function watchMute(apply: (id: string, muted: boolean) => void): void {
   document.addEventListener("click", (event) => {
     if (!(event.target instanceof Element)) return;
     const item = event.target.closest('[role="menuitem"]');
-    if (!item || !/^(Unmute|Mute) notifications/.test(item.textContent.trim())) return;
+    if (item == null || !/^(Unmute|Mute) notifications/.test(item.textContent.trim())) return;
     const before = preferences();
-    if (!before) return;
+    if (before == null) return;
     const previous = ids(before);
     setTimeout(() => {
       const after = preferences();
-      if (!after) return;
+      if (after == null) return;
       const next = ids(after);
       const changes = [...previous.symmetricDifference(next)];
       const id = changes[0];
-      if (changes.length === 1 && id?.startsWith("n-")) apply(id, next.has(id));
+      if (changes.length === 1 && id?.startsWith("n-") === true) apply(id, next.has(id));
     }, 0);
   }, true);
 }
@@ -44,9 +44,9 @@ export function watchMute(apply: (id: string, muted: boolean) => void): void {
 export function showMute(message: Json): void {
   const rows = message["type"] === "session_updated" ? [message["session"]] :
     message["type"] === "sessions" && array(message["sessions"]) ? message["sessions"] : [];
-  if (!rows.length) return;
+  if (rows.length === 0) return;
   const current = preferences();
-  if (!current) return;
+  if (current == null) return;
   const muted = ids(current);
   let changed = false;
   for (const row of rows) {
