@@ -73,8 +73,11 @@ def fixture(root):
 import json, os, sys
 from pathlib import Path
 folder = Path(__file__).parent
-with (folder / "started").open("x") as log:
-    print(os.getppid(), os.getpid(), file=log)
+# Negotiation can use a separate process. Only session/new counts as a start.
+(folder / ("peer-" + str(os.getpid()))).touch()
+def started():
+    with (folder / "started").open("x") as log:
+        print(os.getppid(), os.getpid(), file=log)
 for line in sys.stdin:
     request = json.loads(line)
     if "id" not in request:
@@ -83,6 +86,7 @@ for line in sys.stdin:
     if method == "initialize":
         result = {"protocolVersion": 1, "agentCapabilities": {}}
     elif method == "session/new":
+        started()
         result = {"sessionId": "fixture-thread"}
         (folder / "ready").write_text(request["params"]["cwd"])
     else:
@@ -238,7 +242,9 @@ def check(root, binary):
             assert not alive(proc.pid)
             if (root / "started").exists():
                 assert not any(alive(int(p)) for p in (root / "started").read_text().split())
-            print("PASS test processes gone", flush=True)
+            peers = [int(p.name[5:]) for p in root.glob("peer-*")]
+            until(lambda: not any(map(alive, peers)), "ACP negotiation child survived")
+            print("PASS test processes gone, ACP peers:", len(peers), flush=True)
 
 
 if __name__ == "__main__":
