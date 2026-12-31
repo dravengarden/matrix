@@ -23,7 +23,7 @@ export async function copyId(source: string, operation: string): Promise<string>
 // The page sends only the saved agent ID for a linked copy. Resolve it on
 // the source project and pin the revision for the service to check at creation.
 function linkedProfile(choice: unknown, project: string | undefined, body: Json) {
-  if (!record(choice) || choice["fork_target"] !== true || !profiles(choice) || project == null || project === "")
+  if (!record(choice) || choice["fork_target"] !== true || profiles(choice) == null || project == null || project === "")
     return false;
   const { agent_id, agent_revision, config, overrides, ...rest } = body;
   if ((config != null && (!record(config) || Object.keys(config).length > 0)) ||
