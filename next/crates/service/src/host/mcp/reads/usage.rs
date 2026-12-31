@@ -84,10 +84,19 @@ fn observed(
                 serde_json::from_str::<crate::account_contract::TurnReading>(&text)
                     .map_err(|_| "unavailable")?
             );
-            // Aggregate only for an explicit activity read, in the same
-            // authorized transaction and generation as the last turn.
-            if section == "activity" {
-                let windows = crate::join::usage_totals::windows(tx, id, g, crate::host::now())
+        }
+        // TurnEnded can omit token counts entirely. The time and count are
+        // still observations. Never attach an earlier turn's tokens to them.
+        if matches!(section, "list" | "activity") {
+            let now = crate::host::now();
+            if activity.is_null()
+                && let Some(at) =
+                    crate::join::usage_totals::latest(tx, id, g, now).map_err(|_| "unavailable")?
+            {
+                activity = json!({"read_ms":at});
+            }
+            if section == "activity" && !activity.is_null() {
+                let windows = crate::join::usage_totals::windows(tx, id, g, now)
                     .map_err(|_| "unavailable")?;
                 if windows.month.turns > 0 {
                     activity["windows"] = json!(windows);
@@ -282,6 +291,17 @@ fn a_new_turn_cannot_make_old_quota_look_fresh() -> anyhow::Result<()> {
         assert_eq!(activity["windows"]["month"]["cached"], 4);
         assert!(report(None, "activity").2.is_null());
         assert!(report(Some(4), "activity").2.is_null());
+        let at=crate::host::now();
+        tx.execute("INSERT INTO settings_observed VALUES('a',4,?,NULL,NULL,NULL)", [at])?;
+        let (only,_,turns)=report(Some(4),"activity");
+        assert_eq!(only["observed_at_ms"],at);
+        assert_eq!(turns["windows"]["month"]["turns"],1);
+        assert_eq!(turns["windows"]["month"]["measured"],0);
+        assert!(turns.get("total").is_none());
+        let (list,_,brief)=report(Some(4),"list");
+        assert_eq!(list["observed_at_ms"],at);
+        assert!(brief.get("windows").is_none());
+        assert!(report(Some(4),"quota").0["observed_at_ms"].is_null());
         Ok(())
     })
 }
