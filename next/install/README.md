@@ -564,6 +564,10 @@ Keep the first resident's state, shared temporary links and their targets
 visible. The default is two sessions. Set `NEXT_MAX_SESSIONS` in the private
 environment file to raise it, up to ten, after checking
 shared worker headroom under load. Match the service's configured places.
+`capacity.max_sessions` and `capacity.draining` in
+`state/config/matrix-device.toml` take the place of these values once the file
+sets them, from the next start of the Machine ([manual](../../docs/configuration.md)).
+The limits of an account stay in the service and hold whatever the file says.
 Regenerate the workspace list whenever project assignments change.
 
 Copy the old Machine's tool settings into that file with a `NEXT_` prefix.

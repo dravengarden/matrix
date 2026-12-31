@@ -95,6 +95,26 @@ with tempfile.TemporaryDirectory() as tmp:
                          NEXT_CARGO_BUILD_JOBS="3")
     assert places == "10" and env["TMPDIR"] == env["XDG_CACHE_HOME"] == tmp
     assert env["CARGO_BUILD_JOBS"] == "3"
+    # The Device file decides what it sets, nothing else changes.
+    assert "--draining=false" in launched[-1]
+    plain = launched[-1]
+    device = Path("state/config/matrix-device.toml")
+    device.parent.mkdir()
+    legacy_name = device.with_name("cowboy-device.toml")
+    both = ["--max-sessions", "10", "--draining=false"]
+    for file, text, passed in (
+            (device, "schema = 1\n", both), (device, "not toml", both), (device, "capacity = 1", both),
+            (device, "schema = 1\ncapacity.max_sessions = 5\n", both[2:]),
+            (device, "schema = 1\n[capacity]\ndraining = true\n", both[:2]),
+            (legacy_name, "schema = 1\n[capacity]\nmax_sessions = 5\ndraining = true\n", [])):
+        file.write_text(text)
+        try:
+            launch(NEXT_MAX_SESSIONS="10", NEXT_TMPDIR=tmp)
+        except ValueError:  # no --max-sessions to look at
+            pass
+        assert sorted(launched[-1]) == sorted([a for a in plain if a not in both] + passed), text
+        file.unlink()
+    device.parent.rmdir()
     # Without the file search program the resident starts as before.
     assert not any("code-adapter" in arg for args in launched for arg in args)
     link = Path("state/bootstrap/cowboy-code-adapter")
