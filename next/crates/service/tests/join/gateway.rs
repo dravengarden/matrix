@@ -32,6 +32,15 @@ async fn ask(ws: &mut Socket, g: &Value, action: Value) -> Result<Value> {
 fn invoke(name: &str, args: Value) -> Value {
     json!({"kind":"agent_invoke","action":name,"arguments":args,"operation":"op"})
 }
+async fn help(ws: &mut Socket, g: &Value, topic: &str) -> Result<Value> {
+    let code = format!("return await cowboy.api.help({});", json!(topic));
+    ask(
+        ws,
+        g,
+        json!({"kind":"agent_read","language":"js","code":code}),
+    )
+    .await
+}
 fn task() -> Value {
     json!({"provider":"codex","title":"test","purpose":"task","text":"work"})
 }
@@ -90,6 +99,49 @@ async fn agent_list_does_not_admit_tasks() -> Result<()> {
     assert_eq!(ask(&mut ws, &g, present).await?["state"], "error");
     let list = ask(&mut ws, &g, invoke("calls.list", json!({}))).await?;
     assert_eq!(list["value"]["calls"], json!([]), "{list}");
+    host.stop().await
+}
+/// The Machine forwards what the agent wrote. The line serves all its workers.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn arguments_beyond_the_tree_limits_refuse_only_their_request() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g) = parent(root.path(), "tasks").await?;
+    for tree in [
+        format!("{}0{}", "[".repeat(80), "]".repeat(80)),
+        format!("[{}0]", "0,".repeat(262_144)),
+    ] {
+        let action = invoke("calls.list", json!("HERE"));
+        let text = json!({"type":"event","event":{"event":"managed_call","request_id":"deep","grant":g,"action":action}})
+            .to_string()
+            .replace("\"HERE\"", &tree);
+        ws.send(Message::Text(text.into())).await?;
+        let reply = control(&mut ws).await?;
+        assert_eq!(reply["request_id"], "deep");
+        let error = &reply["response"]["error"];
+        assert_eq!(error["code"], "invalid_argument", "{reply}");
+        assert_eq!(error["admission"], "not_submitted", "{reply}");
+        // The same line answers the next request.
+        let list = ask(&mut ws, &g, invoke("calls.list", json!({}))).await?;
+        assert_eq!(list["value"]["calls"], json!([]), "{list}");
+    }
+    // The worker reports the same arguments as part of the tool call. Such an
+    // event takes its place in the session and leaves it to a person.
+    let update =
+        json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"t","rawInput":"HERE"});
+    let text = json!({"type":"runtime","frame":{"type":"worker_event","session_id":"n-a","worker_epoch":"w","runtime_seq":2,"event":{"event":"update","update":update}}})
+        .to_string()
+        .replace("\"HERE\"", &format!("{}0{}", "[".repeat(80), "]".repeat(80)));
+    ws.send(Message::Text(text.into())).await?;
+    loop {
+        let frame = &read(&mut ws).await?["frame"];
+        if frame["type"] == "ack" && frame["runtime_seq"] == 2 {
+            break;
+        }
+    }
+    ask(&mut ws, &g, invoke("calls.list", json!({}))).await?;
+    let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
+    assert!(page["summary"]["issue"].is_object(), "{page}");
     host.stop().await
 }
 #[tokio::test]
@@ -165,21 +217,10 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
         ask(&mut ws, &g, json!({"kind":"agent_status"})).await?["state"],
         "ok"
     );
-    for topic in [
-        "actions",
-        "index",
-        "skills",
-        "read",
-        "docs",
-        "calls",
-        "calls,review",
-        "review.start",
-        "calls.start",
-        "receipts.get",
-    ] {
-        let help=ask(&mut ws,&g,json!({"kind":"agent_read","language":"js","code":format!(r#"return await cowboy.api.help("{topic}");"#)})).await?;
+    for topic in ["actions", "calls", "review", "calls.start", "receipts.get"] {
+        let help = help(&mut ws, &g, topic).await?;
         assert!(
-            help["value"]
+            help["value"]["types"]
                 .as_str()
                 .is_some_and(|s| s.contains("calls.start")
                     && s.contains("preset")
@@ -191,6 +232,50 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
                     && s.contains("earlier counts messages")),
             "{topic} {help}"
         );
+    }
+    // The old answer names only what works, and a missing one says so.
+    let index = help(&mut ws, &g, "index").await?["value"].take();
+    assert_eq!(index["api"], "cowboy-ts-v1");
+    assert_eq!(index["profile"], "v2_compact");
+    assert_eq!(
+        index["actions"],
+        json!([
+            "calls.start",
+            "calls.continue",
+            "calls.get",
+            "calls.result",
+            "calls.list",
+            "calls.cancel"
+        ])
+    );
+    let both = help(&mut ws, &g, "calls,review").await?["value"].take();
+    assert_eq!(both["revision"], index["revision"]);
+    assert_eq!(
+        both["topics"]["calls"],
+        help(&mut ws, &g, "calls").await?["value"]
+    );
+    for missing in [
+        "widgets.publish",
+        "swarm",
+        "sessions.history",
+        "docs",
+        "calls,code",
+    ] {
+        let answer = help(&mut ws, &g, missing).await?;
+        assert_eq!(answer["error"]["code"], "capability_disabled", "{answer}");
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .is_some_and(|s| s.contains("is not available in the new Matrix"))
+        );
+    }
+    for (name, code) in [
+        ("widgets.publish", "capability_disabled"),
+        ("process.run", "unknown_operation"),
+    ] {
+        let answer = ask(&mut ws, &g, invoke(name, json!({}))).await?;
+        assert_eq!(answer["error"]["code"], code);
+        assert_eq!(answer["error"]["admission"], "not_submitted");
     }
     for topic in [
         "calls,calls",
@@ -975,7 +1060,9 @@ async fn tier(explicit: bool, preset: &str, model: &str, effort: &str) -> Result
     );
     let help=ask(&mut ws,&g,json!({"kind":"agent_read","language":"js","code":r#"return await cowboy.api.help("calls.start");"#})).await?;
     assert!(
-        help["value"].as_str().is_some_and(|v| v.contains(preset)),
+        help["value"]["types"]
+            .as_str()
+            .is_some_and(|v| v.contains(preset)),
         "{help}"
     );
     let mut forged = task();
@@ -1443,7 +1530,12 @@ async fn docs_present_uses_only_the_granted_checkout_and_one_durable_card() -> R
     let start = workers::next(&mut ws, "ensure_session").await?;
     workers::ready(&mut ws, &start, "w").await?;
     let help=ask(&mut ws,&g,json!({"kind":"agent_read","language":"js","code":r#"return await cowboy.api.help("docs");"#})).await?;
-    assert!(help["value"].as_str().unwrap().contains("workspace_file"));
+    assert!(
+        help["value"]["types"]
+            .as_str()
+            .unwrap()
+            .contains("workspace_file")
+    );
     let action = invoke(
         "docs.present",
         json!({"source":{"kind":"workspace_file","path":"notes/a.md"},"title":"Plan","summary":"Review","request_feedback":true}),

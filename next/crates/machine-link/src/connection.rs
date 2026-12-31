@@ -597,6 +597,13 @@ impl<L: Ledger> Inner<L> {
         {
             return self.call(event);
         }
+        if let Err(ref rejected) = frame
+            && rejected.rule == machine_wire::Rule::Size
+            && let Some(machine_wire::MachineEvent::ManagedCall { request_id, .. }) =
+                machine_wire::oversized_call(text)
+        {
+            return self.call_reply(request_id, calls::refused("invalid_argument"));
+        }
         match &frame {
             _ if self.phase == Phase::Online && execution::routes(&frame, text) => {
                 return self.execution_frame(text);

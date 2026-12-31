@@ -2,7 +2,8 @@
 mod access;
 mod activity;
 mod call_stop;
-mod calls;
+mod mcp;
+use mcp::calls;
 mod checkout;
 mod checks;
 mod config;
