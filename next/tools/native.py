@@ -125,11 +125,14 @@ def check(mode, base, record, lines):
         run(lines, "bash", "crates/service/generate-reader.sh", "--check")
     # Even a page edit or receipt hit must exercise the source readers.
     if reused or "service" not in picked:
-        run(lines, *test, "-p", "service", "--lib", *SOURCE)
+        # Reuse the exact Cargo feature graph that produced the success.
+        source_flags = flags if "service" in picked else ["-p", "service", "--lib"]
+        run(lines, *test, *source_flags, *SOURCE)
     if not picked or reused:
         return
     if mode == "desk" and picked == {"service"} and all(
-            f.startswith("next/crates/service/src/") for f in files if f.startswith("next/crates/")):
+            f.startswith("next/crates/service/src/") and not f.endswith("/main.rs") and "/bin/" not in f
+            for f in files if f.startswith("next/crates/")):
         run(lines, *test, *flags, "--lib")
     else:
         run(lines, *test, *flags, "--no-tests", "pass")

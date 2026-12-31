@@ -55,6 +55,9 @@ class Native(unittest.TestCase):
                     patch.object(native, "green", side_effect=bool), patch.object(native, "run") as run:
                 native.check("related", "base", {}, [])
                 run.assert_called_once()
+                if files.startswith("next/crates/"):
+                    self.assertIn("cli", run.call_args.args)
+                    self.assertNotIn("--lib", run.call_args.args)
                 for name in native.SOURCE:
                     self.assertIn(name, run.call_args.args)
 
