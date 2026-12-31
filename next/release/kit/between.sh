@@ -4,6 +4,15 @@ set -eu
 . "$(dirname "$(readlink -f "$0")")/common.sh"
 read -r what from to rest < "$MARK"
 case "$1" in "$from"|"$to") ;; *) exit 3;; esac
+if [ "${2:-}" = --before ]; then
+  case "$what:$1" in
+    rolling:"$from"|switch:"$from") can_return "$from";;
+    back:"$to") can_return "$to";;
+    back:"$from"|switch:"$to"|rolling:"$to"|preparing:"$from") :;;
+    *) exit 3;;
+  esac
+  exit 0
+fi
 for i in $(seq 1 180);do
  state=$(systemctl show -p ActiveState --value matrix-next-upload.service)
  case "$state" in
