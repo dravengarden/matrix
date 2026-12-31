@@ -2921,7 +2921,12 @@ export class Matrix {
         // for this operation's receipt, never repeat the replacement.
         result = await editQueue(this.#service, session, record, { kind: "check", operation });
       }
-      if (result.state === "refused") reject(result.reason ?? "Queue change refused.");
+      // The original page recovers an edit of a departed row as a draft.
+      // Never infer this from a missing row, a lost answer or another refusal.
+      if (result.dispatched && this.#actions.drafts) {
+        this.#send?.({ type: "command_result", session_id: session, cmid, outcome: "stale",
+          message: result.reason });
+      } else if (result.state === "refused") reject(result.reason ?? "Queue change refused.");
       if (result.state === "unclear") this.#error(session, "Queue change unconfirmed. Check before acting again.");
       if (message["type"] === "edit_queued" && result.state === "done") {
         this.#known(session).savedEdits.add(operation);
