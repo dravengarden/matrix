@@ -358,3 +358,38 @@ test("every closed degraded code has reader text and the retired Codex refresh a
   }
   assert.equal(translationDegradedMessage("auth_refresh_required"), "auth_refresh_required");
 });
+
+test("explicit retries never authorize adjacent viewport work", async () => {
+  const units = ["first", "second"].map((id, rowIndex) => ({
+    id,
+    rowIndex,
+    block_hash: id,
+    en_markdown: id,
+  }));
+  const seen: Array<[string[], string | undefined]> = [];
+  const queue = new TranslationQueue(
+    units,
+    async (batch, _lang?: string, retry?: string) => {
+      seen.push([batch.map((b) => b.id), retry]);
+      return { ...reply(batch), results: [] };
+    },
+    () => {},
+  );
+  try {
+    queue.update([0], true);
+    await tick();
+    queue.retry(0);
+    queue.update([0, 1], true);
+    await tick();
+    await tick();
+    assert.deepEqual(
+      seen.map(([ids]) => ids),
+      [["first"], ["first"], ["second"]],
+    );
+    assert.equal(seen[0]![1], undefined);
+    assert.ok(seen[1]![1]);
+    assert.equal(seen[2]![1], undefined);
+  } finally {
+    queue.dispose();
+  }
+});
