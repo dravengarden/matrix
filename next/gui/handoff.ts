@@ -7,6 +7,7 @@ import {
 } from "../crates/service/contract.generated.ts";
 import { forkTarget } from "./forkTarget.ts";
 import { linked, linkedIds } from "./linked.ts";
+import { accountOf, placeOf } from "./names.ts";
 import { accountId, profiles, selectProfile } from "./profiles.ts";
 import { agentId, agents } from "./placements.ts";
 import type { Call } from "./service.ts";
@@ -106,6 +107,8 @@ export async function handoff(
       true,
     );
     if (!target) return undefined;
+    if (typeof target["account"] === "string")
+      target["account"] = placeOf(choice, target["account"], machine_id);
     const agent = named ? { id: next["agent_id"], revision: next["agent_revision"] } : undefined;
     return send({
       session,
@@ -150,7 +153,7 @@ export async function handoff(
   const next_agent =
     t?.provider && t.account
       ? {
-          agent_id: t.agent?.id ?? agentId(t.provider, t.account),
+          agent_id: t.agent?.id ?? agentId(t.provider, accountOf(choice, t.account)),
           agent_revision: t.agent?.revision ?? 1,
           provider: t.provider,
           provider_account_id: accountId(choice, t.account),

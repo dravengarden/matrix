@@ -124,9 +124,9 @@ pub(super) struct Notice {
     fence: calls::Fence,
 }
 impl Notice {
-    pub(super) fn save(&self, tx: &Transaction<'_>, scope: &str, parent: &str) -> Result<()> {
+    pub(super) fn save(&self, tx: &Transaction<'_>, parent: &str) -> Result<()> {
         ensure!(
-            self.fence == calls::Fence::read(tx, scope)? && available(tx, parent)?,
+            self.fence.holds(tx)? && available(tx, parent)?,
             "notice held"
         );
         ensure!(
@@ -650,7 +650,7 @@ impl Joined {
                 let bytes: Option<Vec<u8>> = tx
                     .query_row(
                         "SELECT state FROM snapshots WHERE scope=?",
-                        [&self.scope],
+                        [&self.account_scope()],
                         |r| r.get(0),
                     )
                     .optional()?;
@@ -744,7 +744,7 @@ impl Joined {
                 }
                 let fence = self
                     .db
-                    .read_with(|tx| calls::Fence::read(tx, &self.scope))?;
+                    .read_with(|tx| calls::Fence::read(tx, &self.account_scope()))?;
                 // A refusal or uncertain reply leaves the ledger authoritative.
                 if self
                     .queue_notice(

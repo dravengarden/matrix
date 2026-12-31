@@ -6,7 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use account_authority::{
-    Answer, Authority, By, Failed, Lease, Owner, Reason, Reported, Sent, Stage,
+    Answer, Authority, By, Failed, Lease, Login, Owner, Reason, Reported, Sent, Stage,
 };
 use common::*;
 
@@ -448,4 +448,45 @@ fn a_hold_never_comes_between_the_look_and_the_line() {
     holding.join().unwrap();
     let sent = world.accounts.unheld(ACCOUNT, || unreachable!("held"));
     assert_eq!(sent.unwrap(), None);
+}
+
+/// One account, two Machines, each with a scope of its own.
+#[test]
+fn another_place_shares_the_holds_limits_and_numbers_of_its_account() {
+    let mut host = policy();
+    let mut far = place();
+    far.machine = "far".into();
+    host.places.insert(far.clone());
+    host.limits.sessions_at_once = 1;
+    let world = World::with(host);
+    let service = &world.accounts;
+    assert!(service.share("two", "none").is_err());
+    service.share("two", ACCOUNT).unwrap();
+    assert!(matches!(
+        service.share("two", ACCOUNT),
+        Err(Failed::AlreadyOpen)
+    ));
+    let sign_in = Login {
+        machine: "far".into(),
+        generation: 9,
+    };
+    service.logged_in("two", sign_in).unwrap();
+    service.admission("two", Some(true)).unwrap();
+    assert!(service.state(ACCOUNT).unwrap().logins["far"].usable);
+
+    let mut there = start("s-far", 9);
+    there.place = far;
+    there.login = 9;
+    drop(service.admit("two", &there).unwrap());
+    service.hold("two", "stop").unwrap();
+    assert_eq!(service.state(ACCOUNT).unwrap().holds.len(), 1);
+    assert!(matches!(
+        service
+            .admit(ACCOUNT, &start("s-near", 10))
+            .unwrap_err()
+            .why,
+        Reason::Held { .. }
+    ));
+    service.close().unwrap();
+    assert!(service.state("two").unwrap().closed);
 }

@@ -4,11 +4,11 @@ mod admin;
 mod agents;
 mod dashboard;
 pub(super) mod layout;
-mod ui_history;
 #[path = "login.rs"]
 pub(crate) mod login;
 #[path = "protected.rs"]
 mod protected;
+mod ui_history;
 use super::everyday::Everyday;
 use super::{Config, machine::Machines, now};
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
@@ -38,6 +38,10 @@ pub(super) struct Account {
     #[serde(skip)]
     native: Option<Arc<login::Login>>,
     admitted: bool,
+    /// One sign-in serves several Machines: the scope of the place where a
+    /// person signs in, on every place of the account, itself included.
+    #[serde(default)]
+    one_sign_in: Option<String>,
     /// The one handover this operator approval is for.
     claude_handover: Option<u64>,
     provider: String,
@@ -56,6 +60,21 @@ impl Account {
     }
     pub(super) fn uses_relay(&self, target: &crate::execution::Target) -> bool {
         target.routes(&self.place.machine, &self.provider)
+    }
+    /// This scope is a further place of the account that another one names.
+    pub(super) fn another_place(&self, scope: &str) -> bool {
+        self.one_sign_in
+            .as_deref()
+            .is_some_and(|name| name != scope)
+    }
+    /// The login of the authority is the one that this place works with. Where
+    /// one sign-in serves several Machines it may be an earlier one.
+    fn holds_login(&self, login: &ac::SignedIn) -> bool {
+        let shared = self.native.as_ref().is_some_and(|l| l.shared().is_some());
+        login.usable
+            && self.generation().is_some_and(|current| {
+                login.generation == current || (shared && login.generation < current)
+            })
     }
     /// The Claude policy has to equal its reviewed file.
     fn extras(&self) -> Vec<ac::Extra> {
@@ -263,6 +282,8 @@ pub(super) struct Route {
     time: Time,
     account: Option<Arc<Account>>,
     authority: Arc<Authority>,
+    /// The services of all places of this account, where it has several.
+    places: Arc<std::sync::OnceLock<Vec<Joined>>>,
 }
 impl Route {
     pub(super) fn current_login(&self) -> Option<std::sync::Weak<login::Login>> {
@@ -277,6 +298,10 @@ impl Route {
     pub(super) fn login(&self) -> Option<&login::Login> {
         self.account.as_ref()?.native.as_deref()
     }
+    /// Only where one sign-in serves several Machines.
+    fn first_login(&self) -> Option<u64> {
+        first_login(self.account.as_ref()?, &self.authority, &self.scope)
+    }
     pub fn journal(&self) -> MachineJournal<Route> {
         MachineJournal::new(self.service.clone(), self.clone(), self.authority.clone())
     }
@@ -290,6 +315,10 @@ impl Route {
     }
     pub fn wake(&self) {
         self.service.wake_dispatch();
+        // What ended here may be what another place waited for.
+        for service in self.places.get().into_iter().flatten() {
+            service.wake_dispatch();
+        }
     }
 }
 impl MachineRoute for Route {
@@ -326,6 +355,13 @@ impl MachineRoute for Route {
         {
             return Err(Error::Busy);
         }
+        if matches!(r.action, Action::Prompt(_))
+            && self
+                .login()
+                .is_some_and(|l| !l.may_prompt(&r.attempt.attempt_id))
+        {
+            return Err(Error::Busy);
+        }
         Ok(self.guard.clone())
     }
     fn admission(&self, r: &Request) -> Result<Admission, Error> {
@@ -351,11 +387,24 @@ impl MachineRoute for Route {
             provider: a.provider.clone(),
             provider_account_id: a.provider_account_id.clone(),
             place: a.place.clone(),
-            login: a.generation().ok_or(Error::Account)?,
+            login: self
+                .first_login()
+                .or(a.generation())
+                .ok_or(Error::Account)?,
+            credential: a.generation().ok_or(Error::Account)?,
             by: ticket.by(),
             groups: self.groups(a, &r.attempt.session),
             write_ms: a.policy.write_ms,
         })
+    }
+    fn credential_refused(&self) {
+        if let Some(login) = self.login() {
+            eprintln!(
+                "The provider refused the credential of one session on {}",
+                self.machine
+            );
+            login.session_refused();
+        }
     }
     fn stop_workers(&self, account: &str) {
         if account != self.scope {
@@ -365,6 +414,51 @@ impl MachineRoute for Route {
         // The authority stores the hold. A second latch would survive its release.
         self.wake();
     }
+}
+
+fn first_login(a: &Account, authority: &Authority, scope: &str) -> Option<u64> {
+    a.native.as_ref()?.shared()?;
+    let state = authority.state(scope).ok()?;
+    let login = state.logins.get(&a.place.machine)?;
+    a.holds_login(login).then_some(login.generation)
+}
+
+/// Every place of an account names the same account in the same words. Only
+/// its Machine, its scope and what a session finds there differ.
+pub(super) fn one_sign_in(cfg: &Config) -> Result<()> {
+    let accounts: std::collections::BTreeMap<&str, &Account> = cfg
+        .account
+        .iter()
+        .map(|a| (cfg.scope.as_str(), a))
+        .chain(cfg.accounts.iter().map(|(scope, a)| (scope.as_str(), a)))
+        .collect();
+    let mut machines = std::collections::BTreeSet::new();
+    for (scope, a) in &accounts {
+        let Some(name) = &a.one_sign_in else {
+            continue;
+        };
+        let first = accounts.get(name.as_str()).copied();
+        ensure!(
+            cfg.account_vault.as_ref().is_some_and(|p| p.is_absolute())
+                && a.provider == "codex"
+                && a.service_signer.is_some()
+                && machines.insert((name, &a.place.machine))
+                && first.is_some_and(|first| {
+                    first.one_sign_in.as_ref() == Some(name)
+                        && first.provider == a.provider
+                        && first.provider_account_id == a.provider_account_id
+                        && first.provider_version == a.provider_version
+                        && first.provider_generation_digest == a.provider_generation_digest
+                        && first.auth_contract_fingerprint == a.auth_contract_fingerprint
+                        && first.service_signer == a.service_signer
+                        && first.policy == a.policy
+                        && first.plugin == a.plugin
+                        && first.admitted == a.admitted
+                }),
+            "invalid account with one sign-in: {scope}"
+        );
+    }
+    Ok(())
 }
 
 fn choices(
@@ -384,11 +478,16 @@ fn choices(
         .map(|(name, machine)| json!({"name":name,"machine":machine}))
         .collect();
     let mut portable = Vec::new();
+    let mut further = Vec::new();
     let accounts: Vec<_> = routes
         .values()
         .filter_map(|r| {
             let a = r.account.as_ref()?;
             let mut row = json!({"scope":r.scope,"provider":a.provider,"machine":r.machine});
+            if a.another_place(&r.scope) {
+                row["account"] = json!(a.one_sign_in);
+                further.extend(a.native.clone().map(|login| (r.scope.clone(), login)));
+            }
             if cfg.offers().session_login {
                 row["version"] = json!(a.provider_version);
                 row["digest"] = json!(a.provider_generation_digest);
@@ -692,6 +791,15 @@ fn choices(
                 if !matches!(caller, crate::http::Caller::Person { .. }) {
                     return Err(StatusCode::FORBIDDEN);
                 }
+                // A Machine is offered once it has the credential of the account.
+                for (scope, login) in further {
+                    if let Some(row) = list["accounts"]
+                        .as_array_mut()
+                        .and_then(|rows| rows.iter_mut().find(|row| row["scope"] == scope))
+                    {
+                        row["ready"] = json!(login.current().is_some());
+                    }
+                }
                 for (scope, login, admitted, pi) in portable {
                     if let Some(row) = list["accounts"]
                         .as_array_mut()
@@ -785,7 +893,9 @@ pub(super) fn connect(
     if let Some(a) = &cfg.account {
         configured.insert(cfg.scope.clone(), a.clone());
     }
+    let mut shared = Vec::new();
     if !db.needs_review() {
+        let mut prepared = Vec::new();
         let matched = pin_routes(&db, cfg, &configured)?;
         for (scope, a) in &mut configured {
             if !matched.contains(scope) {
@@ -793,8 +903,14 @@ pub(super) fn connect(
                 continue;
             }
             match prepare(a, scope, cfg, &catalog, &db) {
-                Ok(native) => a.native = Some(Arc::new(native)),
+                Ok(native) => prepared.push((scope.clone(), native)),
                 Err(_) => eprintln!("Account placement unavailable"),
+            }
+        }
+        shared = share(cfg, &configured, &mut prepared, &db)?;
+        for (scope, native) in prepared {
+            if let Some(a) = configured.get_mut(&scope) {
+                a.native = Some(Arc::new(native));
             }
         }
     }
@@ -803,6 +919,31 @@ pub(super) fn connect(
         configured.values().filter_map(|a| a.native.as_deref()),
     );
     let authority = Arc::new(Authority::new(store, time.clone()));
+    for a in configured.values_mut() {
+        a.everyday = cfg.everyday.clone();
+    }
+    // The account opens under its own name before its other places join it.
+    let mut opened = std::collections::BTreeSet::new();
+    for (scope, a) in &configured {
+        if a.native.is_some()
+            && !a.another_place(scope)
+            && authority
+                .open(scope, a.policy.clone(), &a.extras(), db.older(scope)?)
+                .is_ok()
+            && authority.admission(scope, Some(a.admitted)).is_ok()
+        {
+            opened.insert(scope.clone());
+        }
+    }
+    for (scope, a) in &configured {
+        if let Some(name) = a.one_sign_in.as_ref().filter(|name| *name != scope)
+            && a.native.is_some()
+            && opened.contains(name)
+            && authority.share(scope, name).is_ok()
+        {
+            opened.insert(scope.clone());
+        }
+    }
     let mut routes = std::collections::BTreeMap::new();
     let notices = join::order::Notices::new();
     let mut members = std::collections::BTreeMap::new();
@@ -810,20 +951,10 @@ pub(super) fn connect(
     // Machine with no local account routes.
     let mut execution = None;
     let limits = cfg.everyday.account().limits;
-    for (scope, mut a) in configured {
-        a.everyday = cfg.everyday.clone();
+    for (scope, a) in configured {
         let provider = a.provider.clone();
         let machine = a.place.machine.clone();
-        let account = if a.native.is_some()
-            && authority
-                .open(&scope, a.policy.clone(), &a.extras(), db.older(&scope)?)
-                .is_ok()
-            && authority.admission(&scope, Some(a.admitted)).is_ok()
-        {
-            Some(a)
-        } else {
-            None
-        };
+        let account = opened.contains(&scope).then_some(a);
         let catalog = catalog.clone();
         let account = account.map(Arc::new);
         let guard = Guard { stop: stop.clone() };
@@ -833,6 +964,11 @@ pub(super) fn connect(
         let key = scope.clone();
         let configured = account.clone();
         let logins = account.clone();
+        let firsts = (account.clone(), authority.clone(), scope.clone());
+        let vault = account
+            .as_ref()
+            .and_then(|a| a.native.as_ref()?.shared())
+            .is_some();
         let notices_account = account.clone();
         let notices_auth = authority.clone();
         let notices_key = scope.clone();
@@ -867,6 +1003,8 @@ pub(super) fn connect(
             .with_modes(cfg.access_modes)
             .with_offers(cfg.offers())
             .with_login_generation(move || logins.as_ref()?.generation())
+            .with_vault(vault)
+            .with_first_login(move || first_login(firsts.0.as_ref()?, &firsts.1, &firsts.2))
             .with_provider_kinds(cfg.provider_kinds())
             .with_clock(now)
             .hosted(&cfg.scope)
@@ -889,16 +1027,19 @@ pub(super) fn connect(
                 if !gate.valid()
                     || !a.admitted
                     || (a.provider == "matrix-pi-openai" && !a.pi_ready())
-                    || state.admitted != Some(true)
+                    || state.admitted == Some(false)
                     || state.owner != ac::Owner::New
                     || !protected::moved(a, &state)
                 {
                     return StartGate::Held;
                 }
-                if !state
-                    .logins
-                    .get(&a.place.machine)
-                    .is_some_and(|l| l.usable && Some(l.generation) == a.generation())
+                // Not granted yet: between a sign-in on any Machine of the account
+                // and its admission. What is asked for then only waits.
+                if state.admitted.is_none()
+                    || !state
+                        .logins
+                        .get(&a.place.machine)
+                        .is_some_and(|l| a.holds_login(l))
                 {
                     return StartGate::LoginPending;
                 }
@@ -984,8 +1125,19 @@ pub(super) fn connect(
                 time: time.clone(),
                 guard,
                 authority: authority.clone(),
+                places: Arc::default(),
             },
         );
+    }
+    for one in &shared {
+        let places: Arc<std::sync::OnceLock<Vec<Joined>>> = Arc::default();
+        let of = |r: &&mut Route| r.login().and_then(login::Login::stands_for) == Some(&one.scope);
+        let mut all = Vec::new();
+        for route in routes.values_mut().filter(of) {
+            all.push(route.service.clone());
+            route.places = places.clone();
+        }
+        let _ = places.set(all);
     }
     let mut service = Joined::new(db.clone(), catalog, cfg.scope.clone())
         .with_provider_kinds(cfg.provider_kinds())
@@ -1033,17 +1185,20 @@ pub(super) fn connect(
     service.settings_agents = cfg.settings_agents;
     service.session_tiers = cfg.session_tiers;
     service.settings_integration = super::skills::enabled(cfg);
-    let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
-        original: cfg.scope.clone(),
-        execution: execution.clone().filter(|network| network.participates(id)),
-        machine: id.into(),
-        db: db.clone(),
-        auth: authority.clone(),
-        routes: routes
-            .iter()
-            .filter(|(_, r)| r.account.is_some() && r.machine == id)
-            .map(|(k, r)| (k.clone(), r.clone()))
-            .collect(),
+    let machines = Machines::new(cfg, db.clone(), stop.clone(), shared.clone(), |id| {
+        Adapter {
+            shared: shared.clone(),
+            original: cfg.scope.clone(),
+            execution: execution.clone().filter(|network| network.participates(id)),
+            machine: id.into(),
+            db: db.clone(),
+            auth: authority.clone(),
+            routes: routes
+                .iter()
+                .filter(|(_, r)| r.account.is_some() && r.machine == id)
+                .map(|(k, r)| (k.clone(), r.clone()))
+                .collect(),
+        }
     })?;
     if let Some(policy) = cfg.agent_calls {
         super::mcp::install(cfg, policy, &machines, &service, &routes)?;
@@ -1073,6 +1228,20 @@ pub(super) fn connect(
         quotas,
     ));
     let mut tasks = Vec::new();
+    for one in shared {
+        let mut stop = stop.clone();
+        let machines = machines.clone();
+        tokio::spawn(async move {
+            loop {
+                let (machines, account) = (machines.clone(), one.clone());
+                let _ = tokio::task::spawn_blocking(move || machines.deliver(&account)).await;
+                tokio::select! {
+                    _ = stop.changed() => return,
+                    () = one.due() => {}
+                }
+            }
+        });
+    }
     tokio::spawn(follow_limits(
         cfg.everyday.clone(),
         limits,
@@ -1220,6 +1389,51 @@ fn prepare(
     );
     Ok(login)
 }
+/// Give every place of an account with one sign-in the same vault entry. A
+/// place whose account is not there has no sign-in at all.
+fn share(
+    cfg: &Config,
+    accounts: &std::collections::BTreeMap<String, Account>,
+    prepared: &mut Vec<(String, login::Login)>,
+    db: &Journal,
+) -> Result<Vec<Arc<login::Shared>>> {
+    let mut found: Vec<Arc<login::Shared>> = Vec::new();
+    if !accounts.values().any(|a| a.one_sign_in.is_some()) {
+        return Ok(found);
+    }
+    let vault = cfg
+        .account_vault
+        .as_deref()
+        .and_then(|path| account_vault::Vault::open(path).ok());
+    for (scope, login) in prepared.iter() {
+        let a = &accounts[scope];
+        if a.one_sign_in.as_ref() == Some(scope) {
+            match login::Shared::open(login, a, db.clone(), scope, vault.as_ref()) {
+                Ok(shared) => found.push(Arc::new(shared)),
+                Err(_) => eprintln!("One sign-in for all Machines unavailable"),
+            }
+        }
+    }
+    let mut ready = Vec::new();
+    for (scope, mut login) in prepared.drain(..) {
+        if let Some(name) = &accounts[&scope].one_sign_in {
+            let Some(shared) = found.iter().find(|s| s.scope == *name) else {
+                // The place of before goes on with its native sign-in.
+                if name == &scope {
+                    ready.push((scope, login));
+                }
+                continue;
+            };
+            if name != &scope {
+                db.share(&scope, name)?;
+            }
+            login.join(shared.clone(), db.clone(), &scope)?;
+        }
+        ready.push((scope, login));
+    }
+    *prepared = ready;
+    Ok(found)
+}
 fn pin_routes(
     db: &Journal,
     cfg: &Config,
@@ -1237,7 +1451,10 @@ fn pin_routes(
 
         let mut matched=std::collections::BTreeSet::new();
         for (scope,a) in accounts {
-            let values=(scope,&a.provider,a.uuid(),&a.place.machine);
+            // A further place of an account keeps the account's own row as it
+            // is, also for a service that knows one place only.
+            let account=if a.another_place(scope) {format!("{}@{}",a.uuid(),a.place.machine)} else {a.uuid().to_owned()};
+            let values=(scope,&a.provider,&account,&a.place.machine);
             tx.execute("INSERT OR IGNORE INTO service_routes VALUES(?,?,?,?)",values)?;
             if tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM service_routes WHERE scope=? AND provider=? AND account=? AND machine=?)",
@@ -1291,6 +1508,7 @@ fn person_release_reopens_the_same_route_without_sending() -> Result<()> {
         time,
         account: Some(Arc::new(account)),
         authority,
+        places: Arc::default(),
     };
     let allowed = |route: &Route, action: Action| {
         route

@@ -719,7 +719,9 @@ fn refusal_scope() -> Result<()> {
         assert_eq!(end(name), None, "{name}");
         let detail = json!({"codexErrorInfo":name,"httpStatusCode":401});
         assert_eq!(
-            refusal(json!({"event":"turn_ended","turn_id":"turn","stop_reason":format!("error: {detail}")})),
+            refusal(
+                json!({"event":"turn_ended","turn_id":"turn","stop_reason":format!("error: {detail}")})
+            ),
             Some(("fixture".into(), "unknown_refusal".into())),
             "{name}"
         );

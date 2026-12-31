@@ -377,6 +377,20 @@ test("the account card summarises the collected quota or says why there is none"
   assertStringIncludes(markup, "Gemini Flash 100% left");
 });
 
+test("one sign-in for every Machine signs out without a block and names who did not confirm", () => {
+  const shared = control({ provider_id: "codex", requires_admission: false, supports_logout: true, shared_sign_in: true });
+  assertEquals(controlActions(shared).logout, true);
+  assertEquals(controlActions({ ...shared, supports_logout: false }).logout, false);
+  assertEquals(controlActions({ ...shared, shared_sign_in: false }).logout, false);
+  const panel = (value: AccountControl) => render(createElement(AccountControlsPanel, {
+    control: value, observation: {}, disabled: false, onChange: () => undefined,
+  }));
+  const html = panel({ ...shared, supports_logout: false, logout: { operation_id: "op", revision: 0, requested_at_ms: 0, state: "pending",
+    targets: [{ machine_id: "falcon", state: "pending" }] } });
+  assertStringIncludes(html, "Signing out · waiting for falcon");
+  assertStringIncludes(panel(shared), "Sign out…");
+});
+
 test("Phase 3B: named Claude account controls omit Antigravity notice, admission switch, and persistent-home logout", () => {
   const claude = control({
     provider_id: "claude-code",

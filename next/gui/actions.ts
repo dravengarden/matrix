@@ -2,6 +2,7 @@ import { array, record, type T_Summary } from "../crates/service/contract.genera
 import type { Offered } from "./checkout.ts";
 import { notForkable } from "./fork.ts";
 import { acknowledged, type Service } from "./service.ts";
+import { accountOf } from "./names.ts";
 import { agentId, type Told } from "./placements.ts";
 import { Retry } from "../install/claude-guard.ts";
 import type { Json } from "./wire.ts";
@@ -26,6 +27,7 @@ export class Actions {
   readonly selection: Set<string> = new Set();
   explain = false;
   #fork = false;
+  #offers: unknown;
   readonly #rows = new Map<string, T_Summary>();
   readonly service: Service;
   readonly #retry: Retry;
@@ -35,6 +37,7 @@ export class Actions {
   }
   reset(offers: unknown): void {
     this.#rows.clear();
+    this.#offers = offers;
     this.selection.clear();
     if (record(offers) && array(offers["selection_review"])) {
       for (const machine of offers["selection_review"]) if (typeof machine === "string") this.selection.add(machine);
@@ -93,9 +96,10 @@ export class Actions {
   }
   #copies(row: T_Summary): Json {
     const reason = this.#fork ? notForkable(row) : undefined;
+    const account = row.fork_account === undefined ? undefined : accountOf(this.#offers, row.fork_account);
     return {
       ...(reason === undefined ? {} : { next_fork: reason }),
-      ...(row.fork_account !== undefined ? {provider_account_id:row.fork_account,agent_id:agentId(row.provider,row.fork_account)} : {}),
+      ...(account !== undefined ? {provider_account_id:account,agent_id:agentId(row.provider,account)} : {}),
       ...(row.agent !== undefined ? { agent_id: row.agent.id, agent_revision: row.agent.revision } : {}),
       ...(row.continued_from !== undefined ? { continued_from: row.continued_from } : {}),
       ...(row.handoff_resumed === true ? { handoff_resumed: true } : {}),

@@ -81,6 +81,12 @@ fn readable(route: &Route) -> Option<&str> {
     matches!(provider, "codex" | "antigravity").then_some(provider)
 }
 
+/// An account on several Machines is asked once, under its own name.
+fn asks(route: &Route) -> bool {
+    let further = |a: &Arc<Account>| a.another_place(&route.scope);
+    readable(route).is_some() && !route.account.as_ref().is_some_and(further)
+}
+
 impl Quotas {
     pub(in crate::host) fn new(routes: &Routes, machines: Arc<Machines>, db: Journal) -> Arc<Self> {
         let google = machines.clone();
@@ -118,7 +124,7 @@ impl Quotas {
             let mut accounts: Vec<_> = self
                 .routes
                 .iter()
-                .filter(|(_, route)| readable(route).is_some())
+                .filter(|(_, route)| asks(route))
                 .map(|(label, _)| (self.pace(label).map_or(0, |p| p.last), label.clone()))
                 .collect();
             accounts.sort();
@@ -143,16 +149,21 @@ impl Quotas {
         refused.is_some() && refused != generation
     }
     fn pace(&self, label: &str) -> Option<quota::Pace> {
+        self.paced(label).ok().flatten()
+    }
+    /// The last question of this account, on whatever Machine it was asked.
+    fn paced(&self, label: &str) -> Result<Option<quota::Pace>> {
         let renewed = self.renewed(label);
-        self.db
-            .read_with(|tx| quota::pace(tx, label, renewed))
-            .ok()
-            .flatten()
+        let mut last = None;
+        for (scope, _) in places(&self.routes, label) {
+            let pace = self.db.read_with(|tx| quota::pace(tx, scope, renewed))?;
+            last = newer(last, pace, |p| p.last);
+        }
+        Ok(last)
     }
 
     pub(in crate::host) fn state(&self, label: &str) -> Result<Option<QuotaRefresh>> {
-        let renewed = self.renewed(label);
-        let pace = self.db.read_with(|tx| quota::pace(tx, label, renewed))?;
+        let pace = self.paced(label)?;
         let state = self.state.lock().unwrap();
         Ok(pace.map(|p| QuotaRefresh {
             last_ms: p.last,
@@ -179,7 +190,7 @@ impl Quotas {
             && self
                 .routes
                 .iter()
-                .filter(|(other, r)| *other != label && readable(r) == Some(provider))
+                .filter(|(other, r)| *other != label && asks(r) && readable(r) == Some(provider))
                 .all(|(other, _)| self.pace(other).is_none_or(|p| at >= p.last + SPACING))
     }
 
@@ -208,15 +219,27 @@ impl Quotas {
         if !matches!(due, Ok(true)) {
             return Answer::NotDue;
         }
+        let mut asked = label.clone();
         let answer = if provider == "codex" {
-            self.windows(route.clone()).await
+            // A worker on any Machine of the account can answer.
+            let places = places(&self.routes, &label);
+            let places: Vec<_> = places.into_iter().map(|(_, r)| r.clone()).collect();
+            let mut answer = Answer::Unavailable;
+            for place in places {
+                asked = place.scope.clone();
+                answer = self.windows(place).await;
+                if answer != Answer::Unavailable {
+                    break;
+                }
+            }
+            answer
         } else {
             self.limits(route.clone()).await
         };
         let Some(outcome) = answer.outcome() else {
             return answer;
         };
-        let (this, scope) = (self.clone(), label.clone());
+        let (this, scope) = (self.clone(), asked);
         let settled =
             tokio::task::spawn_blocking(move || quota::settle(&this.db, &scope, outcome)).await;
         let failures = settled.ok().and_then(Result::ok).unwrap_or(0);

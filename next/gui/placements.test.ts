@@ -1,6 +1,8 @@
 import { Creation } from "./create.ts";
 import { test, expect } from "bun:test";
-import { agents, choices, machines, options, placement, wanted } from "./placements.ts";
+import { accounts as accounts_ } from "./accounts.ts";
+import { accountName } from "./names.ts";
+import { agents, choices, duplicateOptions, machines, options, placeIn, placement, wanted } from "./placements.ts";
 const placements = (raw: unknown) => ["codex", "antigravity", "deepseek-harness", "matrix-pi-openai", "claude-code"].flatMap((p) => choices(raw, p));
 const projects = [
   { name: "alpha", machine: "one" },
@@ -213,7 +215,6 @@ test("the original fork picker compares the same public account id as the sessio
   expect(agents(offer)[0]).toMatchObject({ account_id:"first" });
 });
 
-import { duplicateOptions } from "./placements.ts";
 
 test("a copy previews only the chosen account's supported settings", () => {
   const raw = { ...offer, session_options:true, fork_target:true, accounts: [
@@ -228,6 +229,60 @@ test("a copy previews only the chosen account's supported settings", () => {
     { preset:"unknown" }, { cwd:"beta" }])
     expect(duplicateOptions(raw, { ...request, ...change }, source)).toBeUndefined();
   expect(duplicateOptions({ ...raw, fork_target:false }, request, source)).toBeUndefined();
+});
+
+test("an account with one sign-in is one agent, on each of its Machines", () => {
+  const shared = {
+    projects,
+    accounts: [
+      { provider: "codex", machine: "one", scope: "first" },
+      { provider: "codex", machine: "two", scope: "first-two", account: "first", ready: true },
+    ],
+    display_names: { accounts: { first: "Codex" } },
+    fork_target: true,
+  };
+  const list = agents(shared);
+  expect(list.map((a) => a["id"])).toEqual(["service:codex:first"]);
+  expect(accounts_(shared).map((a) => a.scope)).toEqual(["first"]);
+  expect(accountName(shared, "first-two")).toBe("Codex");
+  for (const [machine, project, scope] of [["one", "alpha", "first"], ["two", "beta", "first-two"]] as const) {
+    const asked = { agent_id: "service:codex:first", agent_revision: 1, machine_id: machine, cwd: project };
+    expect(placement(shared, JSON.stringify(asked))).toMatchObject({ ready: true, machine_id: machine });
+    expect(choices(shared, "codex").find((c) => c.project === project)?.account).toBe(scope);
+    expect(placeIn(shared, "first", project)).toBe(scope);
+    expect(duplicateOptions(shared, { provider: "codex", provider_account_id: "first", cwd: project },
+      { provider: "codex" })).toEqual({ options: [] });
+  }
+  expect(placement(shared, JSON.stringify({ agent_id: "service:codex:first", agent_revision: 1,
+    machine_id: "one", cwd: "beta" }))["ready"]).toBe(false);
+  // Until the second Machine has the credential, the account is only on the first.
+  const waiting = { ...shared, accounts: shared.accounts.map((a) => ({ ...a, ready: a.machine === "one" })) };
+  expect(choices(waiting, "codex").map((c) => c.machine)).toEqual(["one", "one"]);
+});
+
+test("a session on a further Machine is created in the scope of that Machine", async () => {
+  const offer = { projects, accounts: [
+    { provider: "codex", machine: "one", scope: "first" },
+    { provider: "codex", machine: "two", scope: "first-two", account: "first" },
+  ] };
+  const sent: string[] = [];
+  const kept = new Map<string, string>();
+  const creation = new Creation({
+    read: (key) => kept.get(key) ?? null,
+    write: (key, value) => void kept.set(key, value),
+    side: () => "new",
+    old: async () => new Response(),
+    call: async (path) => {
+      sent.push(path);
+      return path === "/v1/projects" ? Response.json(offer) : new Response(null, { status: 503 });
+    },
+  });
+  await creation.handle(new Request("https://fixture.invalid/api/sessions", {
+    method: "POST",
+    headers: { "idempotency-key": "operation" },
+    body: JSON.stringify({ agent_id: "service:codex:first", agent_revision: 1, machine_id: "two", cwd: "beta" }),
+  }));
+  expect(sent).toContain("/accounts/first-two/v1/commands");
 });
 
 test("a sleeping Machine does not disable the other Machine or move its projects", () => {

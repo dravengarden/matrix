@@ -77,6 +77,8 @@ pub trait MachineRoute: Send {
     fn guard(&self, request: &Request) -> Result<Self::Guard, Error>;
     /// Request a stop for workers on this account without re-entering the link.
     fn stop_workers(&self, account: &str);
+    /// The credential of one session was refused. Only counted.
+    fn credential_refused(&self) {}
 }
 pub struct MachineJournal<R: MachineRoute> {
     service: Joined,
@@ -646,7 +648,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             && v.binding.worker.as_deref() == Some(worker.as_str())
             && !self
                 .db()
-                .read_with(|tx| super::end::suspended(tx, &self.service.scope))
+                .read_with(|tx| super::end::suspended(tx, &self.service.account_scope()))
                 .map_err(storage)?
         {
             self.service
@@ -697,6 +699,21 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         self.db()
             .read_with(|tx| super::answers::ended(tx, v, requests))
             .map_err(storage)
+    }
+    fn rolled(&self, v: &View, exit: Option<u64>) -> Result<(), Error> {
+        self.db()
+            .write_with(|tx| {
+                if v.binding.account != self.service.scope {
+                    return Ok(());
+                }
+                match exit {
+                    Some(position) => super::roll::planned(tx, v, position),
+                    None => super::roll::missed(tx, v),
+                }
+            })
+            .map_err(storage)?;
+        self.service.wake_dispatch();
+        Ok(())
     }
     fn hibernated(&self, v: &View, last: u64) -> Result<(), Error> {
         let s = &v.binding.launch.session_id;
@@ -882,6 +899,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             machine,
             frame,
             super::account::Hooks {
+                vault: self.service.one_sign_in(),
                 crash: &|view, worker, detail, report| {
                     self.report_crash(view, worker, detail, report)?;
                     Ok(None)
@@ -898,16 +916,20 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 pause: &|session, worker, position| {
                     // Persist before ACK or replay advancement. Keep the key after
                     // dismissal so replay cannot recreate a reviewed pause.
-                    self.db()
+                    let new = self
+                        .db()
                         .write_with(|tx| {
-                            tx.execute(
+                            Ok(tx.execute(
                                 "INSERT INTO service_answer_refusals(session,worker,position)
                         VALUES(?,?,?) ON CONFLICT(session,worker,position) DO NOTHING",
                                 (session, worker, position),
-                            )?;
-                            Ok(())
+                            )? == 1)
                         })
-                        .map_err(storage)
+                        .map_err(storage)?;
+                    if new && self.service.one_sign_in() {
+                        self.route.credential_refused();
+                    }
+                    Ok(())
                 },
             },
         )?

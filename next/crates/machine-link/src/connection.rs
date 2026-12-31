@@ -4,6 +4,7 @@ mod delivery;
 mod evidence;
 mod floor;
 mod refusal;
+mod roll;
 pub use floor::vendor;
 pub mod execution;
 mod silence;
@@ -77,6 +78,7 @@ pub(super) struct Inner<L> {
     starts: BTreeMap<String, SentStart>,
     writes: refusal::Writes,
     starting: BTreeSet<String>,
+    rolls: roll::Rolls,
     workers: BTreeMap<String, WorkerSnapshot>,
     panels: BTreeMap<String, activity::Panel>,
     pending: Option<String>,
@@ -138,6 +140,7 @@ impl<L: Ledger> Link<L> {
                 starts: BTreeMap::new(),
                 writes: refusal::Writes::default(),
                 starting: BTreeSet::new(),
+                rolls: Default::default(),
                 workers: BTreeMap::new(),
                 panels: BTreeMap::new(),
                 pending: None,
@@ -283,6 +286,7 @@ impl<L: Ledger> Inner<L> {
         self.starts.clear();
         self.writes = refusal::Writes::default();
         self.starting.clear();
+        self.rolls.clear();
         self.workers.clear();
         self.panels.clear();
         if authenticated {
@@ -464,6 +468,9 @@ impl<L: Ledger> Inner<L> {
             return Ok(());
         };
         if old.previous_worker.as_ref() == Some(&worker.worker_epoch) {
+            return Ok(());
+        }
+        if self.rolled(&old, &worker)? {
             return Ok(());
         }
         // A worker can attach after the inventory that missed it.
@@ -830,6 +837,9 @@ impl<L: Ledger> Inner<L> {
                 reason,
                 ..
             } => {
+                if self.roll_answer(&session_id, &command_id, accepted) {
+                    return Ok(());
+                }
                 if command_id == format!("ensure:{session_id}") {
                     if !accepted {
                         self.ledger.keep(text)?;
@@ -931,6 +941,9 @@ impl<L: Ledger> Inner<L> {
         text: &str,
     ) -> Result<(), Error> {
         use machine_wire::RuntimeEvent as E;
+        if self.rolls.is(&session_id, &worker_epoch) {
+            return Ok(());
+        }
         let options = match event {
             E::ConfigOptions { options } => Some(options),
             _ => None,
