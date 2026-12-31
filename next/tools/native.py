@@ -210,6 +210,9 @@ def check(mode, base, record, lines):
         return
     if mode == "desk":
         run(lines, "bash", "crates/service/generate-reader.sh", "--check")
+    # Rehearsal settings must cover new offers, including on a cached Rust run.
+    if files & {HOST + "config.rs", "tests/all-on-2/choice.json", "tests/all-on-2/rehearsal.test.js"}:
+        run(lines, "bun", "test", "--cwd", "..", "./tests/all-on-2/rehearsal.test.js")
     # Even a page edit or receipt hit must exercise the source readers.
     if reused or "service-core" not in picked:
         # Reuse the exact Cargo feature graph that produced the success.

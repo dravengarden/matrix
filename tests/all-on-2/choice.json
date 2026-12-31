@@ -113,5 +113,16 @@
     "min": 0,
     "max": 2
   },
-  "settings_layout": true
+  "settings_layout": true,
+  "pack_reads": false,
+  "agent_messages": true,
+  "agent_resources": true,
+  "agent_layout": false,
+  "agent_widgets": true,
+  "agent_sessions": false,
+  "agent_create": true,
+  "settings_automations": true,
+  "settings_quota": true,
+  "transcript_search": true,
+  "transcript_follow": true
 }
