@@ -79,6 +79,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("agent_call_wait", Where(BY_ATTEMPT, "SELECT destination FROM attempts WHERE attempt_id=row.attempt")),
     ("agent_calls", Own(&["caller", "child"])),
     ("agent_operations", Own(&["caller"])),
+    ("agent_background", Own(&["caller"])),
     ("agent_watches", Own(&["caller", "child"])),
     // The source of a deleted continuation can then be continued again.
     (
@@ -818,6 +819,9 @@ impl Joined {
                 true,
                 "prompts are waiting, restore it and withdraw them first",
             );
+        }
+        if background::busy(tx, s)? {
+            return stop(true, "a background command has not finished");
         }
         if unknown(tx, s)?
             || machine::pending_review(tx, s)?.is_some()

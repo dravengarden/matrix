@@ -153,6 +153,7 @@ pub(super) fn take(
             );
             let turn = Journal::read_in(tx, &key(&s), None)?.context(CHANGED)?;
             let state: Value = serde_json::from_str(&turn.proposal.state)?;
+            background::before_trash(tx, &s)?;
             service.check_rest(tx, &s, &state["cursor"])?;
             again::drop_wish(tx, &s)?;
             tx.execute("DELETE FROM service_provider_updates WHERE session=?", [&s])?;

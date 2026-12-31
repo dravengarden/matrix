@@ -63,6 +63,7 @@ impl Joined {
         for child in group {
             let s = child.as_str();
             owns(tx, s, who)?;
+            background::before_trash(tx, s)?;
             ensure!(!tx.prepare("SELECT 1 FROM agent_calls WHERE (caller=?1 OR child=?1) AND state IN ('open','unclear','needs_person')")?.exists([s])?,
                 "not accepted: a call is still active or needs review");
             if s == parent {

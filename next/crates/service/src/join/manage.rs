@@ -526,6 +526,7 @@ impl Joined {
             "not accepted: child Trash is unavailable"
         );
         Self::check_revision(tx, s, revision)?;
+        background::before_trash(tx, s)?;
         // A dead worker has no turn that its end could interrupt.
         if !machine::view(tx, s)?.as_ref().is_some_and(again::dead) {
             self.check_rest(tx, s, &state["cursor"])?;

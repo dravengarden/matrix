@@ -42,6 +42,7 @@ const PARKED: &[(&str, Park)] = &[
     ("draft_timers", |tx, _| timers::park(tx)),
     ("agent_calls", calls_notice::park),
     ("agent_watches", control::park),
+    ("agent_background", background::park),
     // Its definition stays. A person resumes it with a new confirmation.
     ("automations", |tx, _| {
         run(
