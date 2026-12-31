@@ -1013,7 +1013,7 @@ pub(super) fn connect(
             .collect(),
     })?;
     if let Some(policy) = cfg.agent_calls {
-        super::calls::install(cfg, policy, &machines, &service)?;
+        super::mcp::install(cfg, policy, &machines, &service)?;
     }
     let translation = super::translation::routes(cfg, db.clone(), stop.clone())?;
     let mut controls = choices(pins, cfg, db.clone(), &routes, translation.is_some());
