@@ -302,6 +302,23 @@ export class Pages {
   }
 }
 
+// Pins, questions, widgets and their answers can change at a fixed
+// position. Only ordinary conversation text and turn markers qualify.
+function plainTail(session: string, page: Page): boolean {
+  let left = 128 * 1024;
+  return page.events.length > 0 && page.events.every(frame => {
+    left -= frame.frame.length;
+    if (left < 0 || frame.card || frame.answer) return false;
+    const row = shown(session, frame);
+    if (row.tag !== "envelope") return false;
+    const event = row.envelope;
+    if (event.kind === "turn_end" || event.kind === "lifecycle") return true;
+    const kind = updateOf(event);
+    return kind === "agent_message_chunk" || kind === "agent_thought_chunk" ||
+      (kind === "user_message_chunk" && frame.prompt !== undefined);
+  });
+}
+
 export class Matrix {
   readonly #receipts: Receipts | undefined;
   readonly #service: Service;
@@ -322,6 +339,9 @@ export class Matrix {
   readonly #sessions = new Map<string, Known>();
   readonly #children = new CallChildren();
   readonly #opened = new Set<string>();
+  // The reader may finish before the directory admits this same connection.
+  // Keep at most its first small page for the one ensuing bootstrap.
+  #opening: { session: string; page: Page } | undefined;
   #deletes = false;
   #library = false;
   readonly #trash: TrashView;
@@ -955,6 +975,7 @@ export class Matrix {
   readable?: () => void;
   /** `shelf` are the sessions this device knew before. */
   async connect(send: Send, offers?: unknown, shelf: readonly string[] = [], preview?: Send, watched?: Promise<void>): Promise<void> {
+    this.#opening = undefined;
     const generation = ++this.#generation;
     this.#closed = false;
     // Only upserts until the entire directory is known. A partial sessions
@@ -1015,6 +1036,7 @@ export class Matrix {
     send({ type: "sync_patch", state: "title", version: 1, value: {}, confirmed: [], resync: true });
     for (const patch of arranged) send(patch);
     for (const row of rows) this.#review(row, send);
+    this.#checkOpening(rows);
     this.#send = send;
     for (const known of this.#sessions.values()) known.told = undefined;
     this.#models(rows);
@@ -1033,6 +1055,13 @@ export class Matrix {
       else if (!this.behind && this.#opened.has(session) && (known.shown?.last ?? 0) > known.position) known.owed++;
       this.#settle(session, 1500);
     }
+  }
+  #checkOpening(rows: readonly T_Summary[]): void {
+    // If the directory already saw a newer position, start its tail
+    // beside history as usual, without waiting for the second check.
+    const opening = this.#opening;
+    if (opening && !rows.some(row => row.session === opening.session && row.last === opening.page.last))
+      this.#opening = undefined;
   }
   /** Whether the list has to be read once more behind a line that is up. */
   behind = false;
@@ -1220,6 +1249,7 @@ export class Matrix {
   close(): void {
     this.#closed = true;
     this.#cut();
+    this.#opening = undefined;
     this.#service.forget();
     this.#leases?.close();
     this.#leases = undefined;
@@ -1366,6 +1396,7 @@ export class Matrix {
   #grewUntil = 0;
 
   select(session: string): void {
+    if (this.#opening?.session !== session) this.#opening = undefined;
     if (this.#growing && this.#growing.session !== session) this.#cut();
     // A cached selection may never bootstrap again. open_session names
     // the new reader before the DOM used by looking() has caught up.
@@ -1600,7 +1631,7 @@ export class Matrix {
   }
 
   // A metadata-only page must not make earlier rows unreachable.
-  async #window(session: string, before?: number, bootstrap = false, cancel?: AbortSignal, cached = false) {
+  async #window(session: string, before?: number, bootstrap = false, cancel?: AbortSignal, cached = false, admitted?: Page) {
     const pages: Page[] = [];
     const opening = before === undefined;
     let prefix: Envelope | undefined;
@@ -1616,7 +1647,8 @@ export class Matrix {
       const range = before !== undefined ? { before }
         : sizeFirst && cached ? { limit: 32 }
         : sizeFirst && busy ? { limit: 2 } : {};
-      const read = await this.#service.transcript(session, range, cancel);
+      const read = admitted ?? await this.#service.transcript(session, range, cancel);
+      admitted = undefined;
       // Nothing before a clear is shown again, here as on a page that saw it happen.
       const cleared = read.events.findLastIndex((event) => {
         const result = shown(session, event);
@@ -1761,10 +1793,16 @@ export class Matrix {
     return this.#serial(session, async () => {
       cancel?.throwIfAborted();
       const debt = this.#known(session).owed;
-      const asked = this.#history(session, false, false, cancel);
+      const opening = this.#send && cached && this.#opening?.session === session ? this.#opening.page : undefined;
+      if (this.#send) this.#opening = undefined;
+      const asked = this.#history(session, false, !!opening, cancel);
       asked.catch(() => undefined);
       if (!this.#service.adaptive) this.#earlier(session, cancel);
-      let { pages, reached, projection } = await this.#window(session, undefined, true, cancel, cached);
+      // Recheck authorization and position. A new frame, including a
+      // clear, needs the ordinary window even if the page had a copy.
+      const admitted = opening && (await asked).summary.last === opening.last &&
+        this.#known(session).position === opening.last ? opening : undefined;
+      let { pages, reached, projection } = await this.#window(session, undefined, true, cancel, cached, admitted);
 
       const history = await asked;
       // The pending decision may predate the first short read. Match by
@@ -1827,6 +1865,11 @@ export class Matrix {
       // the completed read over its live line before any later changes.
       if (expired && this.#service.adaptive && generation === this.#generation) {
         for (const message of result.messages) this.#send?.(message);
+      }
+      const tail = pages[0];
+      if (!this.#send && cached && this.#service.adaptive && !signal?.aborted && !cancel?.aborted &&
+          pages.length === 1 && tail && tail.events.length <= 32 && plainTail(session, tail)) {
+        this.#opening = { session, page: tail };
       }
       queueMicrotask(() => this.#grow(session));
       // What was asked for before the watch may miss a change nobody names.
