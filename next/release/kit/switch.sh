@@ -24,11 +24,12 @@ if [ "$MODE" = --rolling ]; then
 else
   quiet
 fi
+can_return "$OLD" || no "no safe return, cancelled before stop"
 window
 kind=switch
 if [ "$MODE" = --rolling ]; then kind=preparing; fi
 before=$(run_id); begin "$kind" "$OLD" "$NEW" "$(readlink $H/previous || echo none)"   # from here a kill is found by recover.sh
-put "$E/service.to-$NEW.json" $E/service.json || exit 3
+# BETWEEN installs the candidate configuration only once the service has stopped.
 activate "$NEW" "$MODE"; rc=$?
 # The installer can reject the package before calling halt. Only halt
 # replaces the preparation marker with a rolling record before issuing stop.
@@ -38,6 +39,14 @@ if [ "$MODE" = --rolling ] && [ "$rc" != 0 ] &&
   read -r _ _ _ previous < "$MARK" || exit 3
   put "$E/service.of-$OLD.json" "$E/service.json" && before_link "$previous" && finish || exit 3
   no "installer or release hold refused, old service still running"
+fi
+if [ "$rc" = 73 ]; then
+  if [ "$(readlink "$H/current")" = "releases/$NEW" ]; then
+    keep_new "$NEW" "$E/service.to-$NEW.json"
+  fi
+  put "$E/service.of-$OLD.json" "$E/service.json" || exit 3
+  if ! runs || ! answers; then NO_CLOSE=1 bring "$OLD" || exit 3; fi
+  echo "Switch interrupted; original release retained, run recover.sh"; exit 3
 fi
 if [ "$MODE" = --rolling ]; then
   read -r kind from to previous < "$MARK" || exit 3
@@ -54,12 +63,13 @@ fi
 if [ "$rc" = 0 ] && steady; then
   finish; machine_back; echo "SWITCHED to $NEW"; exit 0
 fi
-echo "not accepted; the old configuration goes back into place"
-put "$E/service.of-$OLD.json" $E/service.json || exit 3
-if [ "$(readlink $H/current)" != "releases/$OLD" ]; then
-  activate "$OLD"
-elif [ "$(run_id)" != "$before" ]; then
-  systemctl reset-failed matrix-next.service; systemctl restart matrix-next.service
+echo "not accepted; checking the way back"
+read -r _ _ _ previous < "$MARK" || exit 3
+if [ "$(readlink "$H/current")" != "releases/$OLD" ]; then
+  bring "$OLD" || keep_new "$NEW" "$E/service.to-$NEW.json"
+else
+  put "$E/service.of-$OLD.json" "$E/service.json" || exit 3
+  if ! runs || ! answers; then bring "$OLD" || keep_new "$NEW" "$E/service.to-$NEW.json"; fi
 fi
-if steady; then finish; machine_back; echo "RETURNED to $OLD, it answers"; exit 1; fi
-echo "RETURNED to $OLD, IT DOES NOT ANSWER"; exit 3
+if steady; then before_link "$previous" && finish || exit 3; machine_back; echo "RETURNED to $OLD, it answers"; exit 1; fi
+keep_new "$NEW" "$E/service.to-$NEW.json"

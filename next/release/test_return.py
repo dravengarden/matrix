@@ -1,0 +1,87 @@
+"""Exercise the kit with a private ledger and no host units."""
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from kit import reader
+
+KIT = Path(__file__).parent / "kit"
+
+
+class Return(unittest.TestCase):
+    def test_live_snapshot_includes_wal_and_matching_witness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"store/ledger").mkdir(parents=True)
+            (root/"witness").mkdir()
+            (root/"witness/generation").write_bytes(b"one")
+            (root/"ledger").mkdir()
+            db = sqlite3.connect(root/"store/ledger/ledger.sqlite")
+            self.addCleanup(db.close)
+            db.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t(x); INSERT INTO t VALUES(1)")
+            with patch.object(reader, "STATE", root):
+                reader.capture(root)
+            db.execute("INSERT INTO t VALUES(2)")
+            copy = sqlite3.connect(root/"ledger/ledger.sqlite")
+            self.addCleanup(copy.close)
+            self.assertEqual(copy.execute("SELECT * FROM t").fetchall(), [(1,)])
+            self.assertEqual((root/"generation").read_bytes(), b"one")
+
+    def run_kit(self, path, mode):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"current").symlink_to("releases/new")
+            (root/"previous").symlink_to("releases/old")
+            for name in ("service", "service.of-old", "service.to-new"):
+                (root/(name+".json")).write_text("old" if "old" in name else "new")
+            if path == "recover":
+                (root/"step").write_text("switch old new none\n")
+            for file in ("back.sh", "recover.sh", "between.sh"):
+                (root/file).write_bytes((KIT/file).read_bytes())
+            (root/"common.sh").write_text((KIT/"common.sh").read_text()+r"""
+E=$ROOT H=$ROOT MARK=$ROOT/step
+id() { echo 0; }
+lock() { :; }
+page_pending() { return 1; }
+window() { :; }
+quiet() { :; }
+warn_places() { :; }
+check_config() { :; }
+health() { [ ! -e "$H/down" ]; }
+runs() { health; }
+answers() { health; }
+steady() { return 1; }
+can_return() { echo "read $1"; [ "$MODE" != refuse ]; }
+close_pages() { CLOSER=; }
+python3() {
+    echo "install $4"
+    if [ "$4" = old ]; then touch "$H/down"; return 73; fi
+    rm -f "$H/down"
+}
+""")
+            result = subprocess.run(["bash", root/(path+".sh"), *(["old","new"] if path=="back" else [])],
+                                    text=True, capture_output=True, env=dict(os.environ,ROOT=tmp,MODE=mode))
+            self.assertFalse((root/"down").exists(), result)
+            self.assertEqual((root/"service.json").read_text(), "new")
+            self.assertIn("read old", result.stdout)
+            self.assertEqual(result.returncode, 2 if path=="back" and mode=="refuse" else 3, result)
+            if mode=="refuse":
+                self.assertNotIn("install",result.stdout)
+            else:
+                self.assertIn("install old\ninstall new", result.stdout)
+                self.assertIn("Newer release new is answering", result.stderr)
+                self.assertTrue((root/"step").exists())
+
+    def test_no_gap_on_refusal_and_restart_on_stopped_reader_failure(self):
+        for path in ("back","recover"):
+            for mode in ("refuse","race"):
+                with self.subTest(path=path, mode=mode):
+                    self.run_kit(path,mode)
+
+
+if __name__ == "__main__":
+    unittest.main()
