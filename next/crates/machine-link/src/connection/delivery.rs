@@ -622,12 +622,14 @@ impl<L: Ledger> Link<L> {
                 auth_method,
                 ..
             } => {
-                if provider == "codex" {
+                if matches!(provider.as_str(), "codex" | "antigravity") {
                     vault = Some((provider.clone(), account_id.clone()));
                 }
                 matches!(
                     (provider.as_str(), auth_method.as_deref()),
-                    ("grok", Some("xai-subscription")) | ("codex", Some("chatgpt-subscription"))
+                    ("antigravity", Some("google-subscription"))
+                        | ("grok", Some("xai-subscription"))
+                        | ("codex", Some("chatgpt-subscription"))
                 ) && !account_id.is_default()
             }
             FinalizeProviderAuthCandidate {
@@ -636,16 +638,18 @@ impl<L: Ledger> Link<L> {
                 auth_method,
                 ..
             } => {
-                if provider_id == "codex" {
+                if matches!(provider_id.as_str(), "codex" | "antigravity") {
                     vault = Some((provider_id.clone(), account_id.clone()));
                 }
                 matches!(
                     (provider_id.as_str(), auth_method.as_str()),
-                    ("grok", "xai-subscription") | ("codex", "chatgpt-subscription")
+                    ("antigravity", "google-subscription")
+                        | ("grok", "xai-subscription")
+                        | ("codex", "chatgpt-subscription")
                 ) && !account_id.is_default()
             }
             ApplyProviderAuth { envelope, .. } => {
-                if envelope.provider_id == "codex"
+                if matches!(envelope.provider_id.as_str(), "codex" | "antigravity")
                     || (matches!(
                         envelope.provider_id.as_str(),
                         "grok"
@@ -666,6 +670,7 @@ impl<L: Ledger> Link<L> {
                         | "grok"
                         | "matrix-pi-openai"
                         | "codex"
+                        | "antigravity"
                 ) && !envelope.account_id.is_default()
                     && envelope.auth_generation > 0
                     && (vault.is_some()
@@ -685,6 +690,15 @@ impl<L: Ledger> Link<L> {
                     super::vendor(provider)
                 }
                 CollectNativeUsage { profile, .. } => super::vendor(&profile.provider_id),
+                BeginLogin { provider, .. } if provider == "antigravity" => {
+                    Some(crate::Vendor::Google)
+                }
+                ApplyProviderAuth { envelope, .. }
+                    if envelope.provider_id == "antigravity"
+                        && envelope.action == machine_wire::ProviderAuthAction::Apply =>
+                {
+                    Some(crate::Vendor::Google)
+                }
                 SubmitLoginCode { .. } => Some(crate::Vendor::Google),
                 _ => None,
             };
