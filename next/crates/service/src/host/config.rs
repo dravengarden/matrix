@@ -114,6 +114,9 @@ pub struct Config {
     /// Machines whose package has the sandbox for the read programs of agents.
     #[serde(default)]
     pub(super) agent_programs: BTreeSet<String>,
+    /// A session may write to others of its owner on its own Machine.
+    #[serde(default)]
+    pub(super) agent_messages: bool,
     /// Machines whose sessions may write to sessions on every Machine, as
     /// those on the host of the old Controller. Others stay on their own.
     #[serde(default)]
@@ -432,6 +435,7 @@ impl Config {
             changes: self.change_view.clone(),
             selection: self.selection_review.clone(),
             reach: self.agent_reach.clone(),
+            agent_messages: self.agent_messages,
             agent_sessions: self.agent_sessions,
             agent_create: self.agent_create,
             pulls: self.pull_view.clone(),

@@ -65,6 +65,8 @@ pub(crate) struct Offers {
     pub repository: BTreeSet<String>,
     pub worktrees: BTreeSet<String>,
     pub selection: BTreeSet<String>,
+    /// A session may write to others of its owner.
+    pub agent_messages: bool,
     /// Machines whose sessions may write to sessions on every Machine.
     pub reach: BTreeSet<String>,
     /// A session may act on others of its owner as a whole.

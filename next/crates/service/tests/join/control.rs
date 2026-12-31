@@ -958,6 +958,30 @@ async fn an_open_interrupt_survives_a_return_to_the_release_before() -> Result<(
     r.host.stop().await
 }
 
+/// Without the setting the operation is as if missing, and nothing is stored.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn no_session_writes_to_another_without_the_setting() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        v.as_object_mut().unwrap().remove("agent_messages");
+        v["send_first"] = json!(true);
+        v["queue_control"] = json!(true);
+        v["agent_reach"] = json!(["fixture"]);
+    })
+    .await?;
+    let list = r.ask("n-a", "", "control.list", json!({})).await?;
+    ensure!(list["state"] == "ok" && !list.to_string().contains("queue.submit"));
+    for more in [json!({}), json!({"force":true})] {
+        let sent = r.apply("closed", submit(TARGET, "x", more)).await?;
+        ensure!(sent["state"] == "error", "{sent}");
+    }
+    r.finish(TARGET, "EndTurn").await?;
+    r.pump(1500).await?;
+    ensure!(r.texts(TARGET) == ["keep"] && r.acts(TARGET)?.is_empty());
+    r.host.stop().await
+}
+
 /// "far" is a second Machine. Only the ledger says who is there.
 #[tokio::test]
 #[ignore = "staged service"]

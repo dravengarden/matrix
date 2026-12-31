@@ -882,6 +882,13 @@ checks the vendor of both the launch name and the registered plugin.
 Conflicting protected vendors are refused. Google evidence never grants
 Anthropic permission.
 
+### Messages between sessions
+
+`agent_messages`, off by default, offers `queue.submit` to the sessions of a
+person. They write to other sessions of that person on their own Machine, and
+from a Machine named in `agent_reach` to those on every Machine. Without it the
+operation is as if missing.
+
 ### Optional conversation controls
 
 All four settings default to false. The page discovers each from the project list.
