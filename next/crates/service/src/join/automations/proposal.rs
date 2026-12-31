@@ -2,23 +2,29 @@
 //! current row, its running revision, due cursor and failure count untouched.
 use super::*;
 
-pub(super) fn revision(tx: &Transaction<'_>, owner: &str, id: &str) -> Result<Option<u64>> {
-    if !tx.table_exists(None, "automation_proposals")? {
-        return Ok(None);
-    }
-    Ok(tx
-        .query_row(
-            "SELECT revision FROM automation_proposals WHERE owner=? AND id=?",
+impl Joined {
+    // An owner edit on the reader release can supersede an outstanding
+    // proposal without updating its pointer. Keep the original history, but
+    // never ask for approval of that older plan over the newer owner edit.
+    pub(crate) fn pending_automation_revision(
+        tx: &Transaction<'_>,
+        owner: &str,
+        id: &str,
+    ) -> rusqlite::Result<Option<u64>> {
+        if !tx.table_exists(None, "automation_proposals")? {
+            return Ok(None);
+        }
+        tx.query_row(
+            "SELECT p.revision FROM automation_proposals p
+             JOIN automations a USING(owner,id)
+             WHERE p.owner=?1 AND p.id=?2 AND a.state IN ('active','paused')
+             AND NOT EXISTS(SELECT 1 FROM automation_revisions r
+                            WHERE r.owner=?1 AND r.id=?2 AND r.revision>p.revision)",
             (owner, id),
             |r| r.get(0),
         )
-        .optional()?)
-}
-
-pub(super) fn next(tx: &Transaction<'_>, owner: &str, id: &str, current: u64) -> Result<u64> {
-    let revision:u64=tx.query_row("SELECT max(?3,coalesce(max(revision),0))+1 FROM automation_revisions WHERE owner=?1 AND id=?2",(owner,id,current),|r|r.get(0))?;
-    ensure!(revision <= 9_007_199_254_740_991, "revision limit");
-    Ok(revision)
+        .optional()
+    }
 }
 
 pub(super) fn stage(
@@ -29,7 +35,7 @@ pub(super) fn stage(
     plan: &AutomationPlan,
     pin: &str,
 ) -> Result<()> {
-    let revision = next(tx, owner, id, current)?;
+    let revision = next_revision(tx, owner, id, current)?;
     tx.execute_batch(include_str!("proposals.sql"))?;
     tx.execute(
         "INSERT INTO automation_revisions VALUES(?,?,?,?,?)",

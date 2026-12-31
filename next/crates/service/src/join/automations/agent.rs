@@ -72,7 +72,20 @@ impl Joined {
             if let Some(old) = replay(tx)? {
                 return Ok(old);
             }
-            cmd.expected = Some(agent_revision(tx, owner, &id, machine, cmd.action.clone())?);
+            let current = tx
+                .query_row(
+                    "SELECT revision,plan FROM automations WHERE owner=? AND id=?",
+                    (owner, &id),
+                    |r| Ok((r.get::<_, u64>(0)?, r.get::<_, Vec<u8>>(1)?)),
+                )
+                .optional()?;
+            if let Some((_, bytes)) = &current {
+                ensure!(
+                    serde_json::from_slice::<AutomationPlan>(bytes)?.machine == machine,
+                    "placement"
+                );
+            }
+            cmd.expected = Some(current.map_or(0, |v| v.0));
             change(tx, owner, &id, cmd, (self.now)(), false, binding)?;
             let mut result = read(tx, owner, cmd, false)?;
             result.plan = None;
@@ -89,58 +102,4 @@ impl Joined {
         }
         Ok(result)
     }
-}
-
-// Check under the write lock. An agent proposal must not replace an approved schedule.
-fn agent_revision(
-    tx: &Transaction<'_>,
-    owner: &str,
-    id: &str,
-    machine: &str,
-    action: A,
-) -> Result<u64> {
-    let current = tx
-        .query_row(
-            "SELECT revision,plan,state FROM automations WHERE owner=? AND id=?",
-            (owner, &id),
-            |r| {
-                Ok((
-                    r.get::<_, u64>(0)?,
-                    r.get::<_, Vec<u8>>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            },
-        )
-        .optional()?;
-    if let Some((_, bytes, state)) = &current {
-        ensure!(
-            serde_json::from_slice::<AutomationPlan>(bytes)?.machine == machine,
-            "placement"
-        );
-        ensure!(
-            action != A::Stage || !matches!(state.as_str(), "active" | "paused"),
-            "approved automation"
-        );
-    }
-    Ok(current.map_or(0, |v| v.0))
-}
-
-#[test]
-fn staging_cannot_displace_an_approved_schedule() -> Result<()> {
-    let mut db = rusqlite::Connection::open_in_memory()?;
-    let tx = db.transaction()?;
-    tx.execute_batch("CREATE TABLE automations(owner,id,revision,state,plan,due)")?;
-    let plan = json!({"title":"test","machine":"local","account":"one","text":"task","project":"demo","every_ms":60000,"window_ms":0});
-    tx.execute(
-        "INSERT INTO automations VALUES('owner','daily',3,'active',?,42000)",
-        [serde_json::to_vec(&plan)?],
-    )?;
-    let check = || agent_revision(&tx, "owner", "daily", "local", A::Stage);
-    assert!(check().is_err());
-    assert_eq!(agent_revision(&tx, "owner", "daily", "local", A::Pause)?, 3);
-    tx.execute("UPDATE automations SET state='paused',due=NULL", [])?;
-    assert!(check().is_err());
-    tx.execute("UPDATE automations SET state='pending'", [])?;
-    assert_eq!(check()?, 3);
-    Ok(())
 }

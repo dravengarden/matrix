@@ -268,7 +268,7 @@ fn read(
     let proposals = tx.table_exists(None, "automation_proposals")?;
     for row in &mut rows {
         if proposals {
-            row.proposal = proposal::revision(tx, owner, &row.id)?;
+            row.proposal = Joined::pending_automation_revision(tx, owner, &row.id)?;
         }
         // The name of the old Matrix for a pause after repeated failures.
         if row.state == "paused"
@@ -383,7 +383,7 @@ fn change(
         )
         .optional()?;
     let (rev, state, every) = old.unwrap_or_default();
-    let pending = proposal::revision(tx, owner, id)?;
+    let pending = Joined::pending_automation_revision(tx, owner, id)?;
     let deciding = pending.is_some()
         && matches!(
             q.action,

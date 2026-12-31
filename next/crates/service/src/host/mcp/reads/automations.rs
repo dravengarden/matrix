@@ -1,5 +1,4 @@
 use super::*;
-use rusqlite::OptionalExtension;
 family!(
     "automations",
     [
@@ -63,7 +62,7 @@ fn list(tx: &Transaction<'_>, owner: &str, archived: bool) -> anyhow::Result<Val
         let id:String=r.get(0)?;
         let state:String=r.get(2)?;
         let proposal:Option<u64>=if proposals {
-            tx.query_row("SELECT revision FROM automation_proposals WHERE owner=? AND id=?",(owner,&id),|row|row.get(0)).optional()?
+            crate::join::Joined::pending_automation_revision(tx,owner,&id)?
         }else{None};
         let revision:u64=r.get(3)?;
         Ok(json!({"id":id,"slug":id,"title":r.get::<_,String>(1)?,"state":state,"revision":revision,

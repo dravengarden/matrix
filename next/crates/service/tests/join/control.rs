@@ -1197,17 +1197,23 @@ async fn agent_stages_over_an_approved_plan_through_the_gateway() -> Result<()> 
     let page = json!({"action":"stage","id":"job","operation":"initial","expected":0,
         "plan":{"account":"fixture","machine":"fixture","title":"Daily","project":"demo",
             "text":"approved","every_ms":3600000,"window_ms":0}});
-    let (code, body) = r.host.request(path, Some(&page.to_string()), &headers).await?;
+    let (code, body) = r
+        .host
+        .request(path, Some(&page.to_string()), &headers)
+        .await?;
     assert_eq!(code, 200, "{body}");
     // As in the staged owner test, only the stopped fixture simulates approval.
-    r.restart("UPDATE automations SET state='active',revision=2,due=4102444800000 WHERE id='job'").await?;
+    r.restart("UPDATE automations SET state='active',revision=2,due=4102444800000 WHERE id='job'")
+        .await?;
     let ask = json!({"agent_id":"service:codex:fixture","prompt_text":"proposal","spec":{
         "schema":"cowboy.automation/v1","slug":"job","title":"New",
         "agent":{"provider":"codex","execution_profile":"read_only_offline"},
         "trigger":{"kind":"manual"},"prompt":{"file":"task"},
         "target":{"machine":"fixture","workspace":{"mode":"isolated_worktree","project":"demo"}}}});
     for repeated in [false, true] {
-        let result = r.ask("n-a", "proposal", "automations.stage", ask.clone()).await?;
+        let result = r
+            .ask("n-a", "proposal", "automations.stage", ask.clone())
+            .await?;
         assert_eq!(result["value"]["status"], "committed", "{result}");
         assert_eq!(result["value"]["replayed"], repeated);
         assert_eq!(result["value"]["automation"]["proposal"], 3);

@@ -178,7 +178,7 @@ function intent(data: T_AutomationResult, row: T_AutomationInfo, key: string) {
   const digest = replacement ? data.proposed_digest : data.digest;
   const revision = replacement ? row.proposal : row.revision;
   if (
-    !plan || revision === undefined ||
+    plan === undefined || revision === undefined ||
     !((decision && (replacement || row.state === "pending")) ||
       (stopped(row) && action === "resume_circuit") ||
       (row.state !== "archived" && action === "archive")) ||
@@ -302,7 +302,7 @@ export async function automationRequest(
           automation: definition(current),
           recent_runs: runs,
           step_up_fresh: result.fresh,
-          pending_revision: current.proposal !== undefined && result.proposed_plan
+          pending_revision: current.proposal !== undefined && result.proposed_plan !== undefined
             ? {
                 id: String(current.proposal),
                 definition_digest: result.proposed_digest,
