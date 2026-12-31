@@ -140,7 +140,7 @@ pub(super) fn install(
                     programs,
                     docs,
                 };
-                enter(door, action)
+                gateway(door, action)
             })
             .map_err(|_| anyhow::anyhow!("call gateway unavailable"))?;
     }
@@ -181,14 +181,9 @@ enum Action {
     },
 }
 
-async fn enter(mut door: Door, raw: Value) -> Value {
-    if !matches!(
-        door.binding.launch.provider.as_str(),
-        "codex" | "antigravity"
-    ) || door.root.person_only_account(&door.binding.launch.provider)
-    {
-        return no("provider_refused");
-    }
+// Only the live transport owns a release permit. The direct contract
+// fixtures exercise the same provider and owner checks without a Machine.
+async fn gateway(door: Door, raw: Value) -> Value {
     let Some(peers) = door.peers.upgrade() else {
         return no("gateway_unavailable");
     };
@@ -203,6 +198,17 @@ async fn enter(mut door: Door, raw: Value) -> Value {
         }
         Some(permit)
     };
+    enter(door, raw).await
+}
+
+async fn enter(mut door: Door, raw: Value) -> Value {
+    if !matches!(
+        door.binding.launch.provider.as_str(),
+        "codex" | "antigravity"
+    ) || door.root.person_only_account(&door.binding.launch.provider)
+    {
+        return no("provider_refused");
+    }
     if raw["kind"] == "start" {
         return no("use_calls.start_with_commit_and_base");
     }
