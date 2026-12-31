@@ -34,6 +34,8 @@ SMOKE = ["chromium-desktop releaseSmoke", "chromium-phone releaseSmoke", "chromi
 PAGE = re.compile(r"(web|next/gui|next/release|tests|docs)/|next/install/([\w-]+-guard\.(ts|js)|machines-navigation\.ts|assemble\.py|adapter\.sh)$"
                   r"|next/install/bundle/((start|worker)\.js|release\.py)$|next/install/test_bundle\.py$|tools/provider-marks\.ts$|.*\.md$")
 CAREFUL = re.compile(r"log-?in|sign-?(in|out)|account|claude|auth|device-?proof", re.I)
+# It only shows a browser. No session runs there, so its absence says nothing about a release.
+SPARE = {"ovh-browser-01"}
 GROWS = ("log ", "attempts ", "service_begin ", "service_end ", "service_ops ")
 started = time.time()
 
@@ -217,7 +219,7 @@ def healthy(page, before):
     curl = lambda path: subprocess.run(["curl", "-sS", "-m", "20", "--compressed", SITE + path], capture_output=True).stdout
     bad = [f"{path} is another file" for path, file in (("/", "index.html"), ("/sw.js", "sw.js")) if curl(path) != (page / file).read_bytes()]
     health = json.loads(curl("/healthz") or "{}")
-    if health.get("blocked") is not False or any(health.get("machine_away_since_ms", {"?": 1}).values()):
+    if health.get("blocked") is not False or any(since for name, since in health.get("machine_away_since_ms", {"?": 1}).items() if name not in SPARE):
         bad.append(f"health {health}")
     after = counts()
     bad += [f"{k}: {v} before, {after.get(k)} now" for k, v in before.items() if after.get(k, 0) < v]
