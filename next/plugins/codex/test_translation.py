@@ -24,6 +24,9 @@ class Model(BaseHTTPRequestHandler):
             return
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.calls.append(body)
+        if self.server.attack == "throttled":
+            self.send_error(429)
+            return
         if self.server.attack in ("unauthorized", "redirect"):
             self.send_response(401 if self.server.attack == "unauthorized" else 307)
             self.send_header("Location", "/v1/responses")
@@ -80,6 +83,21 @@ class Model(BaseHTTPRequestHandler):
                 },
             },
         ]
+        if self.server.attack == "metadata":
+            for kind in (
+                "response.metadata",
+                "codex.rate_limits",
+                "keepalive",
+                "response.output_text.annotation.added",
+                "future.event",
+            ):
+                events.insert(-1, {"type": kind})
+        if self.server.attack == "unknown-item":
+            events.insert(
+                -1, {"type": "response.output_item.done", "item": {"type": "future"}}
+            )
+        if self.server.attack == "failed":
+            events.insert(-1, {"type": "response.failed"})
         data = "".join(
             f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events
         ).encode()
@@ -182,11 +200,13 @@ wire_api="responses"
         assert not list(home.glob("matrix-doc-translate-*"))
         assert len(api.calls) == 1
         assert not any(item.get("tools") for item in api.calls[0]["input"])
-        if attack:
+        if attack and attack != "metadata":
             assert proc.returncode != 0 and not proc.stdout
         if attack == "unauthorized":
             assert "authentication required" in proc.stderr, proc.stderr
-        if not attack:
+        if attack == "throttled":
+            assert "HTTP 429" in proc.stderr, proc.stderr
+        if not attack or attack == "metadata":
             assert proc.returncode == 0 and json.loads(proc.stdout)["translations"] == {
                 "b0": "翻译"
             }
@@ -203,6 +223,10 @@ if __name__ == "__main__":
     ] != ["lo"]:
         raise RuntimeError("use a loopback-only network namespace")
     for mode in (
+        "metadata",
+        "throttled",
+        "unknown-item",
+        "failed",
         "command",
         "image",
         "patch",

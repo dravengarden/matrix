@@ -387,7 +387,7 @@ export function parseTranslations(raw, blocks) {
 function modelOnly(batch) {
   const path = "/" + crypto.randomUUID();
   let used = false;
-  let refused = false;
+  let rejection;
   const key = crypto.randomUUID();
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -454,8 +454,12 @@ function modelOnly(batch) {
           }),
         });
         if (response.status === 401 || response.status === 403) {
-          refused = true;
+          rejection = TRANSLATION_AUTHENTICATION_REQUIRED;
           return failed(); // Do not let the CLI try a refresh.
+        }
+        if (response.status === 429) {
+          rejection = "Codex translation rate limited (HTTP 429)";
+          return failed();
         }
         if (!response.ok || !response.body) return failed();
         const reply = await modelAnswer(response.body, batch.blocks);
@@ -484,7 +488,7 @@ function modelOnly(batch) {
   const url = "http://127.0.0.1:" + server.port + path;
   return {
     key,
-    authRequired: () => refused,
+    rejection: () => rejection,
     stop: () => server.stop(true),
     args: [
       'model_provider="translation"',
@@ -516,6 +520,7 @@ async function modelAnswer(stream, blocks) {
   for await (const line of readLines(bounded)) {
     if (!line.startsWith("data:")) continue;
     const e = JSON.parse(line.slice(5));
+    if (typeof e?.type !== "string") break;
     if (e.type === "response.completed") {
       if (!text || e.response?.error || e.response?.status !== "completed") break;
       const usage = {};
@@ -535,11 +540,12 @@ async function modelAnswer(stream, blocks) {
       text = item.content[0].text;
       parseTranslations(text, blocks);
     } else if (
-      !/^response\.(created|in_progress|content_part\.(added|done)|output_text\.(delta|done)|reasoning(_summary)?_(part|text)\.(added|delta|done))$/.test(
-        e.type,
-      )
-    )
+      ["error", "response.failed", "response.incomplete", "response.cancelled"].includes(e.type)
+    ) {
       break;
+    }
+    // Metadata, annotations and future stream events carry no answer.
+    // Never forward them. Only output items above can contribute text.
   }
   throw new Error("invalid model response");
 }
@@ -705,11 +711,11 @@ async function main() {
     } else {
       console.error(
         request?.operation === "translate"
-          ? guard?.authRequired() ||
-            message === TRANSLATION_AUTHENTICATION_REQUIRED ||
-            isTranslationAuthenticationFailure(error)
-            ? TRANSLATION_AUTHENTICATION_REQUIRED
-            : "Invalid translation"
+          ? (guard?.rejection() ??
+              (message === TRANSLATION_AUTHENTICATION_REQUIRED ||
+              isTranslationAuthenticationFailure(error)
+                ? TRANSLATION_AUTHENTICATION_REQUIRED
+                : "Invalid translation"))
           : message,
       );
       process.exitCode = 1;
