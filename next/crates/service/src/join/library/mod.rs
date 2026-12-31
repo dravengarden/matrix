@@ -1,6 +1,7 @@
 //! The existing Drafts HTTP protocol. The account named by the signed-in
 //! cookie owns every row. The page must also still belong to that account.
 mod rules;
+mod session;
 use super::*;
 use axum::{
     Extension, Json, Router,
@@ -277,6 +278,7 @@ pub(super) fn purge(
 }
 
 enum Action {
+    Session(session::Change),
     List,
     Read(String),
     History(String),
@@ -346,12 +348,22 @@ async fn run(
     }
     let result = tokio::task::spawn_blocking(move || -> Result<(Code, Value)> {
         let now = i64::try_from((service.now)())?;
-        if matches!(q, Action::Change(_) | Action::Purge(_)) {
+        if matches!(q, Action::Change(_) | Action::Purge(_) | Action::Session(_)) {
             ensure!(!service.db.needs_review(), "review required");
         }
-        let full = matches!(q, Action::Change(_)) && (service.full)();
+        let full = matches!(q, Action::Change(_) | Action::Session(_)) && (service.full)();
         // Edits and history eviction can free pages long before a purge.
         let reply = match q {
+            Action::Session(change) => {
+                let session = change.session().to_owned();
+                let reply = service
+                    .db
+                    .secure_write_with(|tx| change.apply(&service, tx, &subject, now, full))?;
+                if reply.0.is_success() {
+                    service.changed(&session);
+                }
+                reply
+            }
             Action::Change(m) => service
                 .db
                 .secure_write_with(|tx| mutate(tx, &subject, m, now, full))?,
@@ -408,6 +420,10 @@ impl Joined {
             .route(
                 "/v1/drafts/library/mutations",
                 post(|s, w, h, Json(m): Json<DraftMutation>| run(s, w, h, Action::Change(m))),
+            )
+            .route(
+                "/v1/drafts/library/session/change",
+                post(|s, w, h, Json(q): Json<session::Change>| run(s, w, h, Action::Session(q))),
             )
             .route(
                 "/v1/drafts/library/purge",

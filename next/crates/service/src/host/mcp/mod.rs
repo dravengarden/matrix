@@ -1,0 +1,224 @@
+//! The Matrix MCP of the workers: one door, one file per family of operations.
+//! The private gateway is the only source of caller identity.
+//! Action spellings from the protocol at 68e580ad7ad79c634f211474a3e522253b27a265.
+//!
+//! A family is one constant in its own file and one line in [`FAMILIES`].
+mod answer;
+pub(super) mod calls;
+mod control;
+mod documents;
+mod help;
+mod own;
+mod review;
+mod sessions;
+
+use super::{Config, machine::Machines};
+use crate::join::{Joined, calls::Limits};
+use answer::no;
+use anyhow::Result;
+use calls::{Mode, Policy};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    pin::Pin,
+    sync::{Arc, Weak},
+};
+
+type Reply = Pin<Box<dyn Future<Output = Value> + Send>>;
+
+/// Who asks, and what the service lets this session use. Access is decided
+/// from `binding`, never from the arguments.
+#[derive(Clone)]
+struct Door {
+    root: Joined,
+    policy: Policy,
+    binding: machine_link::Session,
+    peers: Weak<Machines>,
+    /// docs.present is on for this Machine.
+    docs: bool,
+    /// review.start is on for this session.
+    selection: bool,
+}
+
+/// One operation as the agent wrote it.
+struct Ask {
+    action: String,
+    arguments: Value,
+    operation: Option<String>,
+}
+
+struct Family {
+    operations: &'static [&'static str],
+    /// The domain of `receipts.get` that this family answers.
+    receipts: Option<&'static str>,
+    /// A closed family is treated as if it were not there. In the mode
+    /// `list` only calls.list may be open.
+    open: fn(&Door) -> bool,
+    answer: fn(Door, Ask) -> Reply,
+}
+
+const FAMILIES: &[Family] = &[
+    calls::FAMILY,
+    control::FAMILY,
+    documents::FAMILY,
+    own::FAMILY,
+    review::FAMILY,
+    sessions::FAMILY,
+];
+
+pub(super) fn install(
+    cfg: &Config,
+    policy: Policy,
+    machines: &Arc<Machines>,
+    root: &Joined,
+) -> Result<()> {
+    let max = Limits::default();
+    let l = policy.limits;
+    anyhow::ensure!(
+        l.open <= max.open
+            && l.children <= max.children
+            && l.hourly <= max.hourly
+            && l.total_hourly <= max.total_hourly,
+        "call limits exceed policy"
+    );
+    for id in cfg.machines.keys() {
+        let root = root.clone();
+        let peers = Arc::downgrade(machines);
+        let docs = cfg.message_pins && cfg.file_view.contains(id) && policy.mode != Mode::List;
+        let enabled = cfg.selection_review.contains(id);
+        machines
+            .link(id)
+            .enable_calls(cfg.service_id.clone(), move |binding, action| {
+                let door = Door {
+                    selection: enabled
+                        && policy.mode == Mode::Reviews
+                        && binding.launch.provider == "codex"
+                        && !root.person_only_account("codex"),
+                    root: root.clone(),
+                    policy,
+                    binding,
+                    peers: peers.clone(),
+                    docs,
+                };
+                enter(door, action)
+            })
+            .map_err(|_| anyhow::anyhow!("call gateway unavailable"))?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    AgentStatus {},
+    AgentRead {
+        code: String,
+        language: Option<String>,
+        timeout_ms: Option<u64>,
+    },
+    AgentInvoke {
+        action: String,
+        arguments: Value,
+        operation: Option<String>,
+    },
+    Inspect {
+        call_id: String,
+    },
+    Wait {
+        call_id: String,
+        timeout_ms: u64,
+    },
+    Cancel {
+        call_id: String,
+    },
+    Result {
+        call_id: String,
+    },
+    Observe {
+        request_id: String,
+    },
+}
+
+async fn enter(door: Door, raw: Value) -> Value {
+    if !matches!(
+        door.binding.launch.provider.as_str(),
+        "codex" | "antigravity"
+    ) || door.root.person_only_account(&door.binding.launch.provider)
+    {
+        return no("provider_refused");
+    }
+    if raw["kind"] == "start" {
+        return no("use_calls.start_with_commit_and_base");
+    }
+    let review = door.selection && raw["kind"] == "agent_invoke" && raw["action"] == "review.start";
+    let Ok(action) = serde_json::from_value::<Action>(raw) else {
+        return no(if review {
+            "invalid_argument"
+        } else {
+            "unsupported_action"
+        });
+    };
+    match action {
+        Action::AgentStatus {} => {
+            let mode = door.policy.mode;
+            json!({"schema":1,"state":"ok","actions":true,"calls":true,"list_only":mode==Mode::List,"reviews":mode==Mode::Reviews})
+        }
+        Action::AgentRead {
+            code,
+            language,
+            timeout_ms,
+        } => help::read(&door, &code, language.as_deref(), timeout_ms),
+        Action::AgentInvoke {
+            action,
+            arguments,
+            operation,
+        } => {
+            let ask = Ask {
+                action,
+                arguments,
+                operation,
+            };
+            dispatch(door, ask).await
+        }
+        old => calls::direct(door, old).await,
+    }
+}
+
+/// The family of calls also answers the receipts that no other family has.
+async fn dispatch(door: Door, ask: Ask) -> Value {
+    let receipt = ask.action == "receipts.get";
+    let family = FAMILIES.iter().find(|family| {
+        (if receipt {
+            family
+                .receipts
+                .is_some_and(|d| ask.arguments["domain"] == d)
+        } else {
+            family.operations.contains(&ask.action.as_str())
+        }) && (family.open)(&door)
+    });
+    match family {
+        Some(family) => (family.answer)(door, ask).await,
+        None if receipt || door.policy.mode == Mode::List => {
+            (calls::FAMILY.answer)(door, ask).await
+        }
+        None if help::known_before(&ask.action) => help::missing(&ask.action),
+        None => no("unknown_operation"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn every_operation_and_receipt_has_one_family() {
+        let mut seen = BTreeSet::new();
+        for family in FAMILIES {
+            for name in family.operations.iter().chain(&family.receipts) {
+                assert!(seen.insert(*name), "{name} twice");
+            }
+        }
+        assert!(!seen.contains("receipts.get"));
+    }
+}

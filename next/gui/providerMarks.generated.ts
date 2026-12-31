@@ -75,6 +75,77 @@ export const MARKS = [
         "current_surface": "soft"
       }
     },
+    "presets": [
+      {
+        "id": "gemini-neon-high",
+        "name": "Gemini 4 Neon · High",
+        "detail": "Gemini 4 Neon · High thinking",
+        "is_default": true,
+        "values": {
+          "model": "gemini-4-neon",
+          "thought_level": "high"
+        }
+      },
+      {
+        "id": "orchestrator-neon",
+        "name": "Orchestrator · Neon",
+        "detail": "Gemini Pro Orchestrator (Neon) · plans and delegates to subagents",
+        "is_default": false,
+        "values": {
+          "model": "gemini-pro-orchestrator-neon"
+        }
+      },
+      {
+        "id": "gemini-neon-xhigh",
+        "name": "Gemini 4 Neon · Extra",
+        "detail": "Gemini 4 Neon · Extra thinking",
+        "is_default": false,
+        "values": {
+          "model": "gemini-4-neon",
+          "thought_level": "xhigh"
+        }
+      },
+      {
+        "id": "gemini-helium-xhigh",
+        "name": "Gemini Helium · Extra",
+        "detail": "Gemini Helium · Extra thinking",
+        "is_default": false,
+        "values": {
+          "model": "gemini-helium",
+          "thought_level": "xhigh"
+        }
+      },
+      {
+        "id": "gemini-helium-high",
+        "name": "Gemini Helium · High",
+        "detail": "Gemini Helium · High thinking · daily",
+        "is_default": false,
+        "values": {
+          "model": "gemini-helium",
+          "thought_level": "high"
+        }
+      },
+      {
+        "id": "claude-opus-high",
+        "name": "Claude Opus 5.5 · High",
+        "detail": "Claude Opus 5.5 · High thinking · on the Google account's quota",
+        "is_default": false,
+        "values": {
+          "model": "claude-opus-5-5",
+          "thought_level": "high"
+        }
+      },
+      {
+        "id": "claude-sonnet-high",
+        "name": "Claude Sonnet 5.5 · High",
+        "detail": "Claude Sonnet 5.5 · High thinking · on the Google account's quota",
+        "is_default": false,
+        "values": {
+          "model": "claude-sonnet-5-5",
+          "thought_level": "high"
+        }
+      }
+    ],
     "shown": {
       "adapter_slot": "antigravity",
       "visual": {
@@ -169,6 +240,7 @@ export const MARKS = [
         "current_surface": "plain"
       }
     },
+    "presets": [],
     "shown": {
       "adapter_slot": "claude",
       "visual": {
@@ -299,6 +371,68 @@ export const MARKS = [
         "current_surface": "soft"
       }
     },
+    "presets": [
+      {
+        "id": "astra-6-3-medium",
+        "name": "Astra 6.3 · Medium",
+        "detail": "GPT-6.3-Astra · Medium reasoning",
+        "is_default": true,
+        "values": {
+          "model": "gpt-6.3-astra",
+          "reasoning_effort": "medium"
+        }
+      },
+      {
+        "id": "astra-6-3-low",
+        "name": "Astra 6.3 · Low",
+        "detail": "GPT-6.3-Astra · Low reasoning",
+        "is_default": false,
+        "values": {
+          "model": "gpt-6.3-astra",
+          "reasoning_effort": "low"
+        }
+      },
+      {
+        "id": "astra-6-3-high",
+        "name": "Astra 6.3 · High",
+        "detail": "GPT-6.3-Astra · High reasoning",
+        "is_default": false,
+        "values": {
+          "model": "gpt-6.3-astra",
+          "reasoning_effort": "high"
+        }
+      },
+      {
+        "id": "astra-6-3-xhigh",
+        "name": "Astra 6.3 · XHigh",
+        "detail": "GPT-6.3-Astra · Extra high reasoning",
+        "is_default": false,
+        "values": {
+          "model": "gpt-6.3-astra",
+          "reasoning_effort": "xhigh"
+        }
+      },
+      {
+        "id": "astra-6-3-max",
+        "name": "Astra 6.3 · Max",
+        "detail": "GPT-6.3-Astra · Max reasoning",
+        "is_default": false,
+        "values": {
+          "model": "gpt-6.3-astra",
+          "reasoning_effort": "max"
+        }
+      },
+      {
+        "id": "astra-6-3-ultra",
+        "name": "Astra 6.3 · Ultra",
+        "detail": "GPT-6.3-Astra · Ultra reasoning",
+        "is_default": false,
+        "values": {
+          "model": "gpt-6.3-astra",
+          "reasoning_effort": "ultra"
+        }
+      }
+    ],
     "shown": {
       "adapter_slot": "codex",
       "visual": {
@@ -401,6 +535,7 @@ export const MARKS = [
         "current_surface": "soft"
       }
     },
+    "presets": [],
     "shown": {
       "adapter_slot": "codex",
       "visual": {
@@ -490,6 +625,7 @@ export const MARKS = [
         "current_surface": "soft"
       }
     },
+    "presets": [],
     "shown": {
       "adapter_slot": "deepseek-harness",
       "visual": {
@@ -554,6 +690,7 @@ export const MARKS = [
         "current_surface": "soft"
       }
     },
+    "presets": [],
     "shown": {
       "adapter_slot": "grok",
       "visual": {
@@ -652,6 +789,7 @@ export const MARKS = [
         "current_surface": "soft"
       }
     },
+    "presets": [],
     "shown": {
       "adapter_slot": "matrix-pi",
       "visual": {

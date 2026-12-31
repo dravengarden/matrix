@@ -31,7 +31,7 @@ fn media_ok(media: &str) -> bool {
             })
         })
 }
-fn read(tx: &Transaction<'_>, id: &str) -> Result<(String, Vec<u8>)> {
+pub(super) fn read(tx: &Transaction<'_>, id: &str) -> Result<(String, Vec<u8>)> {
     let (media, bytes): (String, Vec<u8>) = tx.query_row(
         "SELECT media,data FROM service_uploads WHERE digest=?",
         [id],
@@ -187,6 +187,12 @@ impl More {
         Ok(())
     }
     fn blocks(&self, tx: &Transaction<'_>) -> Result<Vec<Value>> {
+        self.content_blocks(tx, false)
+    }
+    pub(super) fn preview_blocks(&self, tx: &Transaction<'_>) -> Result<Vec<Value>> {
+        self.content_blocks(tx, true)
+    }
+    fn content_blocks(&self, tx: &Transaction<'_>, preview: bool) -> Result<Vec<Value>> {
         let mut left = LIMIT;
         let mut result = Vec::new();
         for part in self.content.iter().flatten() {
@@ -217,14 +223,18 @@ impl More {
                     let mut uri = String::from("attachment:///");
                     for b in name.bytes() {
                         use std::fmt::Write;
-                        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                        if b.is_ascii_alphanumeric()
+                            || b"-._~".contains(&b)
+                            || (preview && b"!'()*".contains(&b))
+                        {
                             uri.push(char::from(b))
                         } else {
                             write!(uri, "%{b:02X}")?;
                         }
                     }
                     let mut r = json!({"uri":uri,"mimeType":media});
-                    if media.starts_with("text/")
+                    if !preview
+                        && media.starts_with("text/")
                         && let Ok(text) = std::str::from_utf8(&bytes)
                     {
                         r["text"] = json!(text)
@@ -343,18 +353,22 @@ impl Joined {
             .or_else(|| intake.filter(|i| i.id == id)?.more.as_ref());
         let text = self.effective_text(session, id, more.map_or(source, |m| &m.text))?;
         let mut text = text;
-        if self.command_sender(session, id, intake)?.signed_in()
-            && !intake.is_some_and(|i| i.id == id && i.notice.is_some())
-        {
+        let sender = self.command_sender(session, id, intake)?;
+        if sender.signed_in() && !intake.is_some_and(|i| i.id == id && i.notice.is_some()) {
             self.db
                 .read_with(|tx| linked::attach(tx, session, &mut text))?;
         }
-        let blocks = if let Some(m) = more {
-            ensure!(self.uploads, "uploads disabled");
-            self.db.read_with(|tx| m.blocks(tx))?
-        } else {
-            Vec::new()
-        };
+        let blocks =
+            if matches!(sender, Principal::Agent(_)) && more.is_some_and(|m| m.content.is_none()) {
+                // Validated long call text has no attachment to resolve. Do not
+                // require the upload offer or grant any access to upload bytes.
+                Vec::new()
+            } else if let Some(m) = more {
+                ensure!(self.uploads, "uploads disabled");
+                self.db.read_with(|tx| m.blocks(tx))?
+            } else {
+                Vec::new()
+            };
         Ok(machine_link::Action::Prompt(machine_link::Prompt::new(
             text, blocks,
         )))

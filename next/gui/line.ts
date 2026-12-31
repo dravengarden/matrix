@@ -28,7 +28,7 @@ import { LATER } from "./held.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
 import { agentId, homes, inventory, places, type Told } from "./placements.ts";
 import { editFields, QueueLeases } from "./queueLease.ts";
-import { pageEdit, queueFrame } from "./pageQueue.ts";
+import { pageEdit, queueFrame, sameParts } from "./pageQueue.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
 import { arranges, Folders } from "./folders.ts";
 import { listMessage, SessionList } from "./sessionList.ts";
@@ -222,6 +222,15 @@ const row = async (item: T_Entry, service: Service, session: string): Promise<Js
       : { origin: { kind: "cowboy", source: "call" } }),
   };
 };
+
+/** What the Machine settles by itself within seconds, in the words of the old
+ *  page (src/core/wait_reason.rs). Every other refusal of the floor needs a person. */
+const NETWORK_WAIT: ReadonlyMap<string, string> = new Map([
+  ["Machine disconnected", "waiting for Machine connection"],
+  ["Waiting for a signed floor observation", "waiting for the Machine network check"],
+  ["The Machine withdrew its floor observation", "waiting for the Machine network check"],
+  ["The floor observation is stale or the clocks disagree", "waiting for the Machine network check"],
+]);
 
 // A doubtful send is neither a draft nor a queued prompt. Keep its text
 // beside the warning without making it available to the queue dispatcher.
@@ -642,7 +651,10 @@ export class Matrix {
             steer.text,
         );
       }
-    if (summary.issue !== undefined && (!confirming || summary.queued > 0)) {
+    // As in the old page, only a prompt waits for the Machine. No notice follows
+    // when it has proved its network, so an idle session would keep the text.
+    const floor = summary.issue?.input_id === "floor" ? summary.issue.reason : undefined;
+    if (summary.issue !== undefined && ((!confirming && floor === undefined) || summary.queued > 0)) {
       const last = this.#sessions
         .get(summary.session)
         ?.record?.items.findLast((item) => !queued(item));
@@ -662,6 +674,11 @@ export class Matrix {
     // A start under way is progress. The page says so itself, beside a spinner.
     else if (start.tag !== "ready" && start.tag !== "starting") reasons.add(start.reason ?? "Start unconfirmed.");
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
+    // Only alone is it no warning about the account.
+    const network = NETWORK_WAIT.get(floor ?? "");
+    const waits = network !== undefined && reasons.delete(floor ?? "");
+    const transient = waits && reasons.size === 0;
+    if (waits) reasons.add(network);
     return {
       ...this.#actions.show(summary),
       ...this.#service.questions.metadata(summary.session),
@@ -711,6 +728,7 @@ export class Matrix {
           : { attention: { approvals, questions } }),
       ...(queuedEnd(summary) || summary.issue?.input_id?.startsWith("worker:check:") ? { next_delivery_check: true }
         : (reload || recovery || deliveryAttempt(summary)) && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
+      ...(transient ? { resource_wait_kind: "transient" } : {}),
       ...(reasons.size === 0 ? {} : { resource_wait: [...new Set([...reasons].map(reason => this.#wait(reason)))].join(deliveryAttempt(summary) ? " · " : "\n") }),
       ...(usage === undefined
         ? {}
@@ -2299,6 +2317,8 @@ export class Matrix {
           this.#send?.(patch);
         });
       }
+      case "activate_all_drafts":
+        return this.#activateAll(session);
       case "move_draft": {
         const to = message["to_session"];
         if (!this.#actions.moveDraft || typeof to !== "string" || !newSession(to))
@@ -2347,6 +2367,21 @@ export class Matrix {
           request: question.request,
           ...choice,
         });
+        return;
+      }
+      // Like the old socket, ResumeTurn is inert. Only explicit Resume
+      // (set_paused) can lift a hold. CancelSubmitted never stops a turn.
+      case "resume_turn":
+        return;
+      case "cancel_submitted": {
+        const cmid = message["cmid"];
+        if (typeof cmid !== "string" || !cmid) return;
+        const history = this.#known(session).record ?? await this.#history(session);
+        const edit = await pageEdit({ type: "remove_queued", id: cmid }, history, [], this.#actions);
+        if (edit?.kind !== "withdraw") return;
+        const result = await editQueue(this.#service, session, history, edit);
+        if (result.state === "unclear") this.#error(session, "Queue change unconfirmed. Check before acting again.");
+        await this.changed(session);
         return;
       }
       case "cancel": {
@@ -2407,6 +2442,20 @@ export class Matrix {
     }
   }
   /** Reads the queue again whatever the answer was: it shows what is true. */
+  // Undo can arrive after a reload, before this session has been opened.
+  async undoCopy(session: string, id: string, body: unknown): Promise<Response> {
+    const kept = () => Response.json({ error: "This draft was edited, scheduled, sent or removed; it has been kept" }, {status:409});
+    if (!newSession(session) || !this.#actions.drafts || !record(body) || !array(body["content"])) return kept();
+    const known = this.#known(session);
+    if (!known.drafts.items.some(d => d.id === id))
+      await this.#drafts((await this.#history(session)).summary);
+    const draft = known.drafts.items.find(d => d.id === id);
+    if (!draft || draft.schedule || draft.text !== body["text"] || !(await sameParts(body, draft.content))) return kept();
+    const result = await this.edit(session, {kind:"drop_draft", draft:{id:draft.id, revision:draft.revision}});
+    if (result.state === "unclear") return new Response(result.reason, {status:503});
+    return result.state === "done" ? new Response(null, {status:204}) : kept();
+  }
+
   async edit(session: string, edit: Edit): Promise<Edited> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
     const known = this.#known(session);
@@ -2727,6 +2776,35 @@ export class Matrix {
     if (stored !== "stored") return false;
     await this.changed(session).catch(() => undefined);
     return true;
+  }
+
+  // The original page activates in display order. Keep the revision and
+  // hold at the press, never pick up a later addition or a recovery row.
+  async #activateAll(session: string): Promise<void> {
+    const known = this.#known(session);
+    const { drafts, hold } = known;
+    const generation = this.#generation;
+    const ledger = this.#here();
+    const press = pressed(this.#presses?.press(session));
+    if (!this.#actions.drafts || !drafts.items.length) return;
+    for (const source of drafts.items) {
+      if (source.id.startsWith("recovery-")) continue;
+      if (generation !== this.#generation || ledger !== this.#here()) return;
+      const row = this.#actions.row(session);
+      if (!row || row.holds?.length || known.hold !== hold || known.saving.has(source.id) ||
+          drafts.incomplete.has(source.id) || this.canSubmit?.(session) === false) {
+        this.#error(session, "Check the draft and its attachments before sending.");
+        break;
+      }
+      const result = await editQueue(this.#service, session, known.record, {
+        kind: "send_draft", draft: {id:source.id, revision:source.revision}, text:source.text,
+      }, drafts.items, "c-" + crypto.randomUUID(), undefined, press);
+      if (result.state !== "done") {
+        this.#error(session, result.reason ?? "Queue change unconfirmed. Check before acting again.");
+        break;
+      }
+    }
+    if (generation === this.#generation) await this.changed(session);
   }
 
   async #pageQueue(session: string, message: Json): Promise<void> {

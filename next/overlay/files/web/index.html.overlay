@@ -121,6 +121,12 @@
       [aria-hidden="true"]:not([data-obsidian-sheet-scrim="true"])[style*="opacity: 0;"] {
         pointer-events: none !important;
       }
+      /* Chrome on macOS draws the system font in the real weight and then adds
+         synthetic bold on top for weights 501-599, so medium labels looked like
+         another typeface. Every bundled font has its own bold. */
+      html {
+        font-synthesis-weight: none;
+      }
       /* Pre-mount app-shell splash. Painted with the document — before the SPA
          bundle parses and the /ws socket connects — so the first frame is a
          themed spinner, not a blank canvas (cowboy used to flash white for the

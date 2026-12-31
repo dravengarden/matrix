@@ -74,3 +74,26 @@ test("the status bar can show the quota of an account, and of a session on anoth
   expect(rows[1]).toMatchObject({ plugin_version: "1.2.3", artifact_digest: digest });
   expect(hosts(undefined)).toEqual([]);
 });
+
+test("Create can resolve the original presets on both catalogs and the actual account default", () => {
+  for (const compact of [false,true]) {
+    const rows = drawn({
+      settings_quota:true, compact, context_display:{version:"1"}, context_display_antigravity:{version:"2"},
+      session_options:true, accounts:[{provider:"codex"},{provider:"antigravity",models:[
+        {value:"chosen",name:"Chosen",default:"low",efforts:[{value:"low",name:"Low"}]},
+      ]}],
+    });
+    const presets = (id: string) => {
+      const manifest = rows.get(id)?.["manifest"];
+      const config = record(manifest) && manifest["configuration"];
+      const list = record(config) && config["presets"];
+      return array(list) ? list.filter(record) : [];
+    };
+    expect(presets("codex").filter(p => p["is_default"])).toMatchObject([
+      {name:"Astra 6.3 · Medium",values:{model:"gpt-6.3-astra",reasoning_effort:"medium"}},
+    ]);
+    expect(presets("antigravity").filter(p => p["is_default"])).toMatchObject([
+      {name:"Chosen · Low",values:{model:"chosen",thought_level:"low"}},
+    ]);
+  }
+});
