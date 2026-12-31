@@ -950,6 +950,8 @@ function conversation(session: string, req: Request): Promise<Response> {
   if (selected && selected !== session && active?.connected())
     return priority.background(signal => read(AbortSignal.any([signal, req.signal]))).catch(() => no(away("new")));
   const notify = (busy: boolean) => {
+    // The page reads what this conversation does not need after it (web/later.ts).
+    (globalThis as { matrixOpening?: boolean }).matrixOpening = busy;
     try { navigator.serviceWorker?.controller?.postMessage({ type: "matrix.opening", busy }); }
     catch { /* A worker changing hands cannot block the conversation. */ }
   };
