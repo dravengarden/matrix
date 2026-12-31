@@ -50,6 +50,9 @@ impl World {
         Self::placed(root, provider, &TWO)
     }
     fn placed(root: &Path, provider: &str, machines: &[&str]) -> Result<Self> {
+        Self::contract(root, provider, machines, "native")
+    }
+    fn contract(root: &Path, provider: &str, machines: &[&str], fingerprint: &str) -> Result<Self> {
         let (version, digest) = if provider == "codex" {
             package(root)?
         } else {
@@ -88,7 +91,7 @@ impl World {
             accounts.push(serde_json::from_value::<Account>(json!({
                 "policy":policy,"place":place,"plugin":{},"one_sign_in":"scope",
                 "service_signer":signer,"provider_policy":root.join("grant"),"provider_directory":root,
-                "auth_contract_fingerprint":if matches!(provider,"codex"|"grok") {"native"} else {PIN},"admitted":true,"provider":provider,
+                "auth_contract_fingerprint":if matches!(provider,"codex"|"grok") {fingerprint} else {PIN},"admitted":true,"provider":provider,
                 "provider_account_id":UUID,"provider_version":version,
                 "provider_generation_digest":digest,"generation":"build","cwd":"/"}))?);
         }
@@ -1113,5 +1116,25 @@ fn a_machine_that_refuses_the_first_credential_after_a_wipe_is_wiped_again() -> 
     assert_eq!(world.settle(NEAR)?, None);
     assert_eq!(world.login(NEAR).current(), Some(near));
     assert!(world.waiting().is_none());
+    Ok(())
+}
+
+#[test]
+fn a_changed_codex_fingerprint_keeps_the_confirmed_place() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let w = World::open(dir.path())?;
+    w.sign_in("first", "one")?;
+    assert_eq!(w.settle(NEAR)?, Some(1));
+    drop(w);
+    for _ in 0..2 {
+        let w = World::contract(dir.path(), "codex", &TWO, "changed")?;
+        assert_eq!(w.login(NEAR).binding.fingerprint, "changed");
+        let login = w.login(NEAR).current();
+        let mut sends = 0;
+        for _ in 0..5 {
+            sends += usize::from(w.settle(NEAR)?.is_some());
+        }
+        assert_eq!((login, sends), (Some(1), 0));
+    }
     Ok(())
 }

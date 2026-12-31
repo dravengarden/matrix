@@ -391,7 +391,7 @@ impl Login {
         let first = Records::install(db.clone(), &format!("at:{scope}"), &self.binding.machine)?;
         if let Some(row) = first
             .read(None)?
-            .filter(|row| row.binding.same_account(&self.binding))
+            .filter(|row| row.binding.same_shared_account(&self.binding))
         {
             self.generation.store(row.generation, Ordering::Release);
         }
@@ -1187,7 +1187,7 @@ impl Place {
     /// Whether this Machine, as it is enrolled now, confirmed this sign-in.
     fn has(&self, binding: &Binding, sign_in: u64, enrolment: &str) -> Result<bool> {
         Ok(self.first.read(None)?.is_some_and(|row| {
-            row.binding.same_account(binding)
+            row.binding.same_shared_account(binding)
                 && row.generation >= sign_in
                 && row.who == enrolment
                 && self.shared.begins(&row.binding.machine) <= Some(row.generation)

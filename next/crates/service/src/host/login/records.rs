@@ -17,12 +17,12 @@ pub(crate) struct Binding {
 }
 impl Binding {
     // Package versions can change while an existing login stays in use.
-    pub(super) fn same_account(&self, b: &Self) -> bool {
+    pub(super) fn same_shared_account(&self, b: &Self) -> bool {
         self.machine == b.machine
             && self.provider == b.provider
             && self.account_id == b.account_id
             && self.method == b.method
-            && self.fingerprint == b.fingerprint
+            && (self.automation_subscription() || self.fingerprint == b.fingerprint)
     }
 
     pub(super) fn automation_subscription(&self) -> bool {
@@ -217,7 +217,7 @@ impl Records {
     fn current(&self, b: &Binding) -> Result<u64> {
         let row = self.db.read_with(|tx| self.select(tx, None, true))?;
         Ok(row
-            .filter(|r| r.binding.same_account(b))
+            .filter(|r| r.binding.same_shared_account(b) && r.binding.fingerprint == b.fingerprint)
             .map_or(0, |r| r.generation))
     }
     pub fn check_identity(&self, hash: &str) -> Result<()> {
