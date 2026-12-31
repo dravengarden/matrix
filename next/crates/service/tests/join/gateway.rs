@@ -970,6 +970,7 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     for flag in [
         "settings_about",
         "settings_layout",
+        "settings_quota",
         "agent_layout",
         "agent_resources",
         "folders",
@@ -1058,6 +1059,7 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
         }
     }
     let usage = observation(&mut ws, &g, "usage.list", json!({})).await?;
+    assert_eq!(usage["value"]["refresh_interval_ms"], 300_000, "{usage}");
     let scope = &usage["value"]["accounts"][0]["account"];
     assert!(scope.is_string(), "{usage}");
     let page = observation(&mut ws, &g, "usage.read", json!({"account":scope})).await?;
