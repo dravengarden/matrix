@@ -93,7 +93,7 @@ impl Joined {
 
     /// The vault of the service keeps the credential of this account.
     pub(super) fn one_sign_in(&self) -> bool {
-        (self.first_login)().is_some()
+        self.vault
     }
 
     /// The name under which the authority keeps the account of this scope.
@@ -108,6 +108,12 @@ impl Joined {
         current: impl Fn() -> Option<u64> + Send + Sync + 'static,
     ) -> Self {
         self.login_generation = Arc::new(current);
+        self
+    }
+
+    /// True for an account of the vault, also while nobody is signed in.
+    pub fn with_vault(mut self, vault: bool) -> Self {
+        self.vault = vault;
         self
     }
 

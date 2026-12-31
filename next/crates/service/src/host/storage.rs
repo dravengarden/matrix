@@ -926,6 +926,10 @@ pub(super) fn connect(
         let configured = account.clone();
         let logins = account.clone();
         let firsts = (account.clone(), authority.clone(), scope.clone());
+        let vault = account
+            .as_ref()
+            .and_then(|a| a.native.as_ref()?.shared())
+            .is_some();
         let notices_account = account.clone();
         let notices_auth = authority.clone();
         let notices_key = scope.clone();
@@ -959,6 +963,7 @@ pub(super) fn connect(
             .with_modes(cfg.access_modes)
             .with_offers(cfg.offers())
             .with_login_generation(move || logins.as_ref()?.generation())
+            .with_vault(vault)
             .with_first_login(move || first_login(firsts.0.as_ref()?, &firsts.1, &firsts.2))
             .with_provider_kinds(cfg.provider_kinds())
             .with_clock(now)

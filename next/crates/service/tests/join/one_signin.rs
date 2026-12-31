@@ -353,6 +353,9 @@ async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
     applied(&mut far).await?;
     create(&host, &mut far, "other", "n-far").await?;
     drop(far);
+    let near_start = create(&host, &mut near, "fixture", "n-near").await?;
+    let mut refused = snapshot(&near_start);
+    send(&mut near, json!({"type":"snapshot","worker":refused})).await?;
 
     let before = row(&host).await?;
     assert_eq!(before["can_logout"], true, "{before}");
@@ -373,6 +376,10 @@ async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
         "provider_id":"codex","account_id":UUID,"auth_generation":frame["envelope"]["auth_generation"],
         "replica_state":"current","materialization_state":"not_installed"})
     };
+    // A session that still ran is refused. That is about this session alone.
+    refused["state"] = json!("crashed");
+    refused["exit_detail"] = json!(r#"Internal error: {"codexErrorInfo":"unauthorized"}"#);
+    send(&mut near, json!({"type":"snapshot","worker":refused})).await?;
     say(&mut near, gone(&frame)).await?;
     waits(&host, json!(["second"])).await?;
     let after = row(&host).await?;
@@ -385,6 +392,7 @@ async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
         (&json!(false), &json!(false), &json!(true)),
         "{after}"
     );
+    assert_eq!(after["holds"], json!([]), "{after}");
     drop(near);
     host.stop().await?;
 
