@@ -237,10 +237,22 @@ async fn enter(mut door: Door, raw: Value) -> Value {
         }
         Action::AgentInvoke {
             action,
-            arguments,
+            mut arguments,
             operation,
             peer_wait_ms,
         } => {
+            // A direct invoke has eight seconds on the link, even when the
+            // caller permits a longer wait. Return the actual snapshot early.
+            // Leave invalid values for the normal validator and programs alone.
+            if action == "calls.wait"
+                && let Some(args) = arguments.as_object_mut()
+                && matches!(
+                    args.get("timeout_ms").map_or(Some(30_000), Value::as_u64),
+                    Some(7_001..=60_000)
+                )
+            {
+                args.insert("timeout_ms".into(), json!(7_000));
+            }
             door.wait_ms = peer_wait_ms;
             let ask = Ask {
                 action,
