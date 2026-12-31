@@ -68,10 +68,33 @@ pub(super) fn is_message(id: &str) -> bool {
         .is_some_and(|id| id.starts_with(PREFIX))
 }
 
-/// A session asked for this command, and its owner stands for it. It starts
-/// a worker like any program, never like a person.
-pub(super) fn by_session(id: &str) -> bool {
-    is_message(id) || id.starts_with("command:now-agent-")
+/// A session asked for this command, and its owner stands for it. The record
+/// names the session. It starts a worker like any program, never like a person.
+pub(super) fn by_session(id: &str, sender: &Principal) -> bool {
+    matches!(sender, Principal::Agent(_))
+        && (is_message(id)
+            || id.starts_with("command:now-agent-")
+            || id.starts_with("command:stop-agent-"))
+}
+
+/// The session that sent this message, for the page.
+pub(super) fn from_session(tx: &Transaction<'_>, session: &str, id: &str) -> Result<Option<Id>> {
+    if !is_message(id) {
+        return Ok(None);
+    }
+    let by: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT principal FROM service_ops WHERE session=? AND id=?",
+            (session, id),
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(
+        match by.as_deref().map(serde_json::from_slice).transpose()? {
+            Some(Principal::Agent(from)) => Some(from),
+            _ => None,
+        },
+    )
 }
 
 /// One accepted operation. Its receipt is part of the transaction that also
@@ -91,6 +114,8 @@ pub(crate) struct Order {
     /// The revision at which the session slept with nothing waiting. A pause
     /// or a message since then is not touched.
     pub asleep: Option<u64>,
+    /// It only helps a message forward that is stored with its own receipt.
+    pub helps: bool,
 }
 
 /// Whether a session, or the root of a child of a call, is one of `owner`.
@@ -156,14 +181,8 @@ impl Order {
         Ok(())
     }
 
-    pub(super) fn save(
-        &self,
-        tx: &Transaction<'_>,
-        service: &Joined,
-        target: &str,
-        prompt: &str,
-        now: u64,
-    ) -> Result<()> {
+    /// Whether the target takes this now. Asked again in the commit.
+    fn admits(&self, tx: &Transaction<'_>, service: &Joined, target: &str) -> Result<()> {
         let sender = self.check(tx, service, target)?;
         ensure!(
             self.plain || !service.wider_mode(tx, target, &self.caller, &sender)?,
@@ -174,6 +193,21 @@ impl Order {
                 past::running(tx, target)?.is_some_and(|(_, now)| now == *turn),
                 past::TURN_CHANGED
             );
+        }
+        Ok(())
+    }
+
+    pub(super) fn save(
+        &self,
+        tx: &Transaction<'_>,
+        service: &Joined,
+        target: &str,
+        prompt: &str,
+        now: u64,
+    ) -> Result<()> {
+        self.admits(tx, service, target)?;
+        if self.helps {
+            return Ok(());
         }
         self.receipt(tx, now)?;
         if let Some(id) = &self.watch {
@@ -512,7 +546,40 @@ impl Joined {
             Way::Queue { front } => (front, None),
             Way::Turn(..) => bail!("no way"),
         };
-        let (content, files) = self.attach(session, message)?;
+        if !message.only_text() {
+            // What is refused anyway stores no file.
+            let service = self.lane(session)?;
+            self.db
+                .read_with(|tx| order.admits(tx, &service, session))?;
+        }
+        let (content, added) = self.attach(session, message)?;
+        let service = match self
+            .deliver(session, prompt, text, content, front, &order)
+            .await
+        {
+            Ok(service) => service,
+            Err(error) => {
+                let _ = self.detach(session, &order, added);
+                return Err(error);
+            }
+        };
+        if let Some(turn) = past {
+            service.push(session, prompt, turn.as_deref()).await;
+        }
+        Ok(())
+    }
+
+    /// Stores the message in the queue, and gives the service that did it.
+    async fn deliver(
+        &self,
+        session: &str,
+        prompt: &str,
+        text: &str,
+        content: Option<Attachments>,
+        front: bool,
+        order: &Order,
+    ) -> Result<Self> {
+        let by = Principal::Agent(order.caller.clone());
         let request = Request::Prompt(Prompt {
             wrap: None,
             held: None,
@@ -529,26 +596,18 @@ impl Joined {
         });
         ensure!(request.validate().is_ok(), INVALID);
         let service = self.select_account(&request)?;
-        let _guard = service
+        let guard = service
             .entering(&by, &request)
             .map_err(|_| anyhow::anyhow!(BUSY))?;
         let admit =
             || service.accept_all(by.clone(), &request, None, None, None, Some(order.clone()));
-        let sent = if service.recovered.is_some() {
-            service.admit_prompt(session, admit).await
+        if service.recovered.is_some() {
+            service.admit_prompt(session, admit).await?;
         } else {
-            admit().await
-        };
-        if let Err(error) = sent {
-            if !again(&error.to_string()) {
-                let _ = self.detach(files);
-            }
-            return Err(error);
+            admit().await?;
         }
-        if let Some(turn) = past {
-            service.push(session, prompt, turn.as_deref()).await;
-        }
-        Ok(())
+        drop(guard);
+        Ok(service)
     }
 
     /// Finds the watched messages that came to an end, and turns without

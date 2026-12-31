@@ -114,7 +114,7 @@ impl Joined {
         intake: Option<&Intake>,
     ) -> Result<Principal> {
         if let Some(i) = intake.filter(|i| i.id == id) {
-            return Ok(i.caller.clone());
+            return Ok(i.sender());
         }
         self.db.read_with(|tx| {
             let bytes: Vec<u8> = tx.query_row(
@@ -273,14 +273,12 @@ impl Joined {
                                 sender == reg.owner
                             } else {
                                 sender.signed_in()
+                                    // The owner was checked when it was stored.
+                                    || control::by_session(&turn.input_id, &sender)
                             },
                             "unbound start"
                         );
-                        if control::by_session(&turn.input_id) {
-                            account_authority::By::Program
-                        } else {
-                            sender.by()
-                        }
+                        sender.by()
                     };
                     // Never upgrade an unasked start because someone joined
                     // the queue. A repeat of a refused person wake is also
@@ -337,8 +335,17 @@ impl Joined {
                         "wrong stop target"
                     );
                     let sender = self.command_sender(session, &turn.input_id, intake)?;
-                    ensure!(sender == reg.owner || sender.signed_in(), "unbound stop");
-                    by = sender.by();
+                    let asked = control::by_session(&turn.input_id, &sender);
+                    ensure!(
+                        sender == reg.owner || sender.signed_in() || asked,
+                        "unbound stop"
+                    );
+                    // It ends a turn for the owner of both.
+                    by = if asked {
+                        account_authority::By::Person
+                    } else {
+                        sender.by()
+                    };
                     Action::Cancel
                 }
                 _ => bail!("unsupported effect"),

@@ -542,14 +542,19 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
             queue.editing = None;
         }
     }
-    if !reads("drafts") {
+    if !reads("drafts") || !reads("senders") {
         let items = match response {
             Response::RecordPage(page) => page.items.as_mut_slice(),
             Response::LookupResult(found) => found.record.items.as_mut_slice(),
             _ => &mut [],
         };
         for item in items {
-            item.moved = None;
+            if !reads("drafts") {
+                item.moved = None;
+            }
+            if !reads("senders") {
+                item.from_session = None;
+            }
         }
     }
     if !reads("trash_kept")

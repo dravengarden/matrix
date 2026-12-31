@@ -288,6 +288,17 @@ struct Intake {
     choice: Option<QueueChoice>,
 }
 
+impl Intake {
+    /// Who asked for it. A session acts with the rights of its owner, but
+    /// under its own name.
+    fn sender(&self) -> Principal {
+        self.control.as_ref().map_or_else(
+            || self.caller.clone(),
+            |order| Principal::Agent(order.caller.clone()),
+        )
+    }
+}
+
 impl Joined {
     pub(crate) fn with_profiles(mut self, on: bool) -> Self {
         self.agent_profiles = on;
@@ -511,7 +522,7 @@ impl Joined {
                     .db
                     .read_with(|tx| form::stored(tx, session, &command.id))?
                     == command.answer
-                && self.command_sender(session, &command.id, None)? == command.caller,
+                && self.command_sender(session, &command.id, None)? == command.sender(),
             "operation conflict"
         );
         Ok(true)

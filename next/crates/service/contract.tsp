@@ -372,7 +372,8 @@ model Sending { tag: SendingTag; attempt_id: Id; }
 model Running { tag: RunningTag; approval?: Approval; }
 model Ended { tag: EndedTag; reason: HeldReason; }
 union Visible { Held, Waiting, Delivered, Kept, Sending, Running, Ended, Unknown }
-model Entry { origin?: CallOrigin; steers?: Steers; prompt: Id; text: PromptText; content?: Attachments; state: Visible; moved?: CallFlag; }
+/** `from_session` is the session that sent the message, one of the same person. */
+model Entry { origin?: CallOrigin; from_session?: Id; steers?: Steers; prompt: Id; text: PromptText; content?: Attachments; state: Visible; moved?: CallFlag; }
 alias Entries = List<Entry, 32>;
 
 alias AcceptedTag = "accepted";
