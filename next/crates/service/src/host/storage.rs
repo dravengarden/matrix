@@ -50,6 +50,9 @@ impl Account {
     pub(super) fn uses_relay(&self, target: &crate::execution::Target) -> bool {
         target.routes(&self.place.machine, &self.provider)
     }
+    pub(super) fn browser_place(&self) -> (&str, &machine_wire::ProviderAccountId) {
+        (&self.place.machine, &self.provider_account_id)
+    }
     pub(super) fn uuid(&self) -> &str {
         self.provider_account_id.as_str()
     }
@@ -360,6 +363,7 @@ fn choices(
         .map(|(name, machine)| json!({"name":name,"machine":machine}))
         .collect();
     let mut portable = Vec::new();
+    let browsers = !db.needs_review();
     let accounts: Vec<_> = routes
         .values()
         .filter_map(|r| {
@@ -368,6 +372,9 @@ fn choices(
             if cfg.offers().session_login {
                 row["version"] = json!(a.provider_version);
                 row["digest"] = json!(a.provider_generation_digest);
+            }
+            if browsers && cfg.machine_browsers.contains(&r.machine) {
+                row["machine_browser"] = json!(true);
             }
             if cfg.access_modes
                 && let Some(modes) = crate::join::modes::offer(&a.provider)

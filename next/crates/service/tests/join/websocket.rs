@@ -1147,6 +1147,8 @@ async fn uploads_and_push_are_independent() -> Result<()> {
 #[path = "slow.rs"]
 mod slow;
 
+#[path = "browser.rs"]
+mod browser;
 #[path = "gui_guest.rs"]
 mod gui_guest;
 #[path = "slow_guest.rs"]

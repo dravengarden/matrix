@@ -71,6 +71,7 @@ import { LATER, heldAction, folderTrashConfirmation } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
 import { offered, type Change, type Changed } from "./manage.ts";
 import { signedTransport } from "./proof.ts";
+import { browserRequest, browsersOffered, browserStream, withBrowsers } from "./machineBrowser.ts";
 import { deviceDataset, deviceRows, localTransport, openMain, validDataset } from "./off.ts";
 const migrating = document.currentScript?.dataset["old"] !== "off";
 const main = document.currentScript?.dataset["main"];
@@ -484,11 +485,13 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
               detail: { provider_accounts: 1 },
             }));
         });
-        return initial;
+        return withBrowsers(choice, initial);
       }
     }
     const response = await dashboard(req, path, choice, descriptor, call).catch(() => no("Account status unavailable."));
-    if (response) return response;
+    if (response)
+      return path === "/api/provider-accounts" && req.method === "GET"
+        ? withBrowsers(choice, response).catch(() => no("Account status unavailable.")) : response;
   }
   if (path === "/api/automations" || path.startsWith("/api/automations/") || path === "/api/cards/query") {
     if (choice === undefined) await readChoice(req.signal).catch(() => false);
@@ -514,8 +517,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
     if (choice === undefined) await readChoice(req.signal).catch(() => false);
+    const browser = descriptor && await browserRequest(req, path, choice, descriptor, call);
+    if (browser) return browser;
     const login = await sessionLogin(req,choice,descriptor,call,sessionStorage,showLoginSteps);
-    if (login) return login;
+    if (login) return path === "/api/provider-accounts" ? withBrowsers(choice, login) : login;
   }
   // A document can open before the first list.
   if (path.startsWith("/api/doc-translation/") && choice === undefined)
@@ -1502,7 +1507,11 @@ Object.assign(globalThis, {
         address.protocol.replace(/^ws/, "http") === location.protocol
       )
         return new Line(url, typeof protocols === "string" ? [protocols] : (protocols ?? []));
-      if (!migrating) throw new Error("This connection is unavailable.");
+      if (!migrating) {
+        const picture = address.host === location.host ? browserStream(address, choice) : undefined;
+        if (picture === undefined || state !== "ready") throw new Error("This connection is unavailable.");
+        return new target(picture, protocols);
+      }
       return new target(url, protocols);
     },
   }),
@@ -1599,7 +1608,7 @@ if (!migrating) {
     }, true);
     document.addEventListener("click", event => {
       const path = event.composedPath();
-      if (!heldAction(path) && (folderTrashEnabled() || !folderTrashConfirmation(path))) return;
+      if (!heldAction(path, browsersOffered(choice)) && (folderTrashEnabled() || !folderTrashConfirmation(path))) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       active?.tell(LATER);

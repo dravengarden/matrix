@@ -52,6 +52,7 @@ const SILENCE: Duration = Duration::from_secs(30);
 // The account lease covers the actual socket poll. A buffered Sink could
 // accept a command before the first byte leaves. The rest of a short leased
 // frame leaves only under the same lease, see wire.rs.
+pub(super) mod browser;
 mod floor;
 mod memory;
 mod wire;
@@ -135,6 +136,7 @@ struct Presence {
     away: Option<u64>,
 }
 struct Peer {
+    browsers: browser::Browsers,
     view_waiters: tokio::sync::Semaphore,
     policy: Option<super::config::FloorPolicy>,
     routes: Vec<Route>,
@@ -167,6 +169,7 @@ impl Machines {
                 (
                     id.clone(),
                     Arc::new(Peer {
+                        browsers: Default::default(),
                         view_waiters: tokio::sync::Semaphore::new(search::WAITERS),
                         policy: cfg.floors.get(id).cloned(),
                         link: Link::new(id.clone(), adapter, keys.clone()),
@@ -407,6 +410,7 @@ impl Machines {
             });
             state.maximum = Some(hello.capacity.max_sessions);
             state.views.disconnected();
+            peer.browsers.connected(id, hello.browser);
             state.active = Some(id);
             drop(state);
             Ok::<_, anyhow::Error>((Session { peer, id }, access))
@@ -445,6 +449,7 @@ impl Machines {
                                     drop(state);relay.event(home,peer,id,event); return Ok(())
                                 }
                                 if let Ok(MachineFrame::Event{event})=&decoded {
+                                    if peer.browsers.received(event) {return Ok(())}
                                     if state.extensions.receive(event) {return Ok(())}
                                     if state.searches.answered(event) || state.views.answered(event) {return Ok(())}
                                     if let Some(work)=workspace::response(&mut state.preparing,event)? {
@@ -509,6 +514,7 @@ impl Drop for Session {
                 login.disconnected()
             }
             state.active = None;
+            self.peer.browsers.disconnected();
             state.searches.disconnected();
             state.views.disconnected();
             state.away.get_or_insert_with(now);
