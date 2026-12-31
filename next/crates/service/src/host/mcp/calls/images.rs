@@ -1,7 +1,7 @@
 //! Local, pinned image generation only. Preparation cannot start a worker.
 use super::*;
 use calls::images::{self, Pin};
-use machine_wire::{PluginInstallationState, ProviderMaterializationState, execution as ex};
+use machine_wire::execution as ex;
 
 pub(super) fn available(d: &Door) -> bool {
     let l = &d.binding.launch;
@@ -15,12 +15,9 @@ pub(super) fn available(d: &Door) -> bool {
             .upgrade()
             .and_then(|m| m.extension_inventory(&d.machine))
             .is_some_and(|(_, rows)| {
-                rows.into_iter().any(|p| {
-                    p.generation_digest == l.provider_generation_digest
-                        && p.plugin_kind == machine_wire::PluginKind::AgentProvider
-                        && p.state == PluginInstallationState::Active
-                        && p.materialization_state == ProviderMaterializationState::Current
-                })
+                d.sources
+                    .image_login(&d.binding.account)
+                    .is_some_and(|login| login.image_ready(&d.machine, l, &rows))
             })
 }
 pub(super) fn requested(args: &Value) -> bool {

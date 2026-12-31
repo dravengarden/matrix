@@ -82,6 +82,12 @@ fn provider_fixture(root: &Path, provider: &str) -> Result<(Route, Journal)> {
         db,
     ))
 }
+fn image_plugin(login: &Login) -> PluginInventory {
+    let b = &login.binding;
+    serde_json::from_value(json!({"plugin_id":b.provider,"plugin_version":b.provider_version,
+        "plugin_kind":"agent_provider","generation_digest":b.generation_digest,"contract_fingerprint":"contract",
+        "state":"active","active_session_leases":0,"replica_state":"absent","materialization_state":"not_installed"})).unwrap()
+}
 fn event(route: &Route, value: Value) -> Result<()> {
     let raw = json!({"type":"event","event":value}).to_string();
     let MachineFrame::Event { event } =
@@ -209,6 +215,30 @@ fn lost_line_queries_once_per_reconnect_and_requires_bound_evidence() -> Result<
     );
     assert_eq!(launch.provider_version, a.provider_version);
     assert_eq!(launch.provider_credential_auth_generation, None);
+    let machine = &a.place.machine;
+    let mut plugins = [image_plugin(login)];
+    assert!(!login.image_ready(machine, &launch, &plugins));
+    login.inventory(&plugins);
+    assert!(login.image_ready(machine, &launch, &plugins));
+    assert!(!login.image_ready("other", &launch, &plugins));
+    assert!(!login.image_ready(machine, &launch, &[]));
+    plugins[0].materialization_state = machine_wire::ProviderMaterializationState::Current;
+    let mut wrong = launch.clone();
+    wrong.provider_account_id = Default::default();
+    assert!(!login.image_ready(machine, &wrong, &plugins));
+    for generation in [None, Some(0), Some(2)] {
+        wrong = launch.clone();
+        wrong.provider_auth_generation = generation;
+        assert!(!login.image_ready(machine, &wrong, &plugins));
+    }
+    plugins[0].state = machine_wire::PluginInstallationState::Failed;
+    assert!(!login.image_ready(machine, &launch, &plugins));
+    plugins[0] = image_plugin(login);
+    plugins[0].generation_digest.push('0');
+    assert!(!login.image_ready(machine, &launch, &plugins));
+    plugins[0] = image_plugin(login);
+    plugins[0].contract_fingerprint.push('0');
+    assert!(!login.image_ready(machine, &launch, &plugins));
     login.live.lock().unwrap().installed = true;
     let view = op(
         &route,

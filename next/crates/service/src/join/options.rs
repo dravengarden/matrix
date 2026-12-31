@@ -501,7 +501,26 @@ fn option<'a>(event: &'a Value, name: &str) -> Option<&'a Value> {
 }
 pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<Change>> {
     let s = &v.binding.launch.session_id;
-    let options = desired(tx, s, false, ALL)?;
+    let mut options = desired(tx, s, false, ALL)?;
+    // ImageV1 enforces read-only at launch and rejects mode changes. Its
+    // ordinary mode selector cannot confirm the managed sandbox. Require the
+    // exact saved launch and keep checking every other option normally.
+    let launch = &v.binding.launch;
+    if let Some(machine_wire::execution::LaunchBinding::Image(image)) =
+        launch.execution_binding.as_deref()
+    {
+        let pin = calls::images::pin(tx, s)?.context("missing image pin")?;
+        ensure!(
+            launch.provider == "codex"
+                && !launch.system
+                && pin.account == v.binding.account
+                && pin.generation == launch.provider_generation_digest
+                && pin.binding == *image
+                && image.accepts(s, &image.machine_id, &launch.cwd)
+                && options.remove(modes::OPTION) == Some(json!("read-only")),
+            "invalid fixed image mode"
+        );
+    }
     if options.is_empty() {
         return Ok(None);
     }
@@ -624,4 +643,41 @@ impl Joined {
             json!({"session_id":session,"provider":provider,"version":version,"options":options,"preferences":preferences}),
         )
     }
+}
+
+#[test]
+fn image_fixed_mode_needs_the_matching_signed_launch() -> Result<()> {
+    use machine_wire::execution::LaunchBinding;
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx| {
+        let child = "n-child";
+        let raw = json!({"schema":1,"phase":"managed_child","session_id":child,"parent_session_id":"n-parent","machine_id":"fixture","workspace_id":"demo","cwd":"/managed/n-child/workspace","profile":"image_v1"});
+        let image = serde_json::from_value(raw)?;
+        let pin = calls::images::Pin { binding: image, generation: "digest".into(), account: "one".into() };
+        let mut view = View::new(machine_link::Session {
+            account: "one".into(), epoch: 1, worker: Some("worker".into()),
+            launch: machine_wire::StartSession {
+                provider: "codex".into(), provider_generation_digest:"digest".into(),
+                session_id:child.into(),provider_version:"version".into(),generation:"worker-build".into(),
+                cwd:pin.binding.cwd.clone(), ..Default::default()
+            },
+        }).unwrap();
+        tx.execute("INSERT INTO service_modes(session,name,desired,revision) VALUES(?,'mode',?,1)",(child,json!("read-only").to_string()))?;
+        assert!(pending(tx,&view)?.is_some());
+        view.binding.launch.execution_binding = Some(Box::new(LaunchBinding::Image(pin.binding.clone())));
+        tx.execute("INSERT INTO service_sessions VALUES(?,?),(?,?)",("n-parent",b"{}".as_slice(),child,b"{}".as_slice()))?;
+        tx.execute("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms) VALUES('c','n-parent','op','d','task','one',?,'c','text',0)",[child])?;
+        tx.execute("INSERT INTO agent_image_rounds(call,binding) VALUES('c',?)",[serde_json::to_vec(&pin)?])?;
+        assert!(pending(tx,&view)?.is_none());
+        tx.execute("INSERT INTO service_options(session,name,desired,revision) VALUES(?,'model',?,1)",(child,json!("model-a").to_string()))?;
+        assert!(pending(tx,&view)?.is_some());
+        view.binding.account = "other".into();
+        assert!(pending(tx,&view).is_err());
+        view.binding.account = "one".into();
+        tx.execute("UPDATE service_modes SET desired=?",[json!("agent-full-access").to_string()])?;
+        assert!(pending(tx,&view).is_err());
+        Ok(())
+    })
 }
