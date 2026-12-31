@@ -370,16 +370,20 @@ pub(super) fn no_programs() -> Value {
 
 /// The literal programs that need no sandbox, on every Machine.
 pub(super) fn read(door: &Door, program: &Program) -> Option<Value> {
-    if program.language.as_deref() != Some("js")
-        || program.format.as_deref() == Some("module")
+    if program.format.as_deref() == Some("module")
         || !program.timeout_ms.is_none_or(|n| (1..=60000).contains(&n))
     {
         return None;
     }
+    // Older skill prompts omit the language. Only match an exact built-in load.
     if door.root.settings_integration
+        && matches!(program.language.as_deref(), None | Some("js"))
         && let Some(id) = crate::join::skills::requested(&program.code)
     {
         return Some(skill(door, id));
+    }
+    if program.language.as_deref() != Some("js") {
+        return None;
     }
     requested(&program.code).map(|name| topic(door, &name))
 }
