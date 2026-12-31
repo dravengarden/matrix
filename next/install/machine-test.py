@@ -122,11 +122,12 @@ with tempfile.TemporaryDirectory() as tmp:
         else:
             raise AssertionError(floor)
     # No Machine browser unless it is switched on by name.
-    assert all("--no-browser" in args for args in launched)
+    assert all("--no-browser" in args and "--plugin-operation-admission" not in args for args in launched)
     own = Path(tmp).resolve() / "elsewhere"
     own.mkdir()
     (own / "machine-id").write_text("one")
     _, env = launch(NEXT_BROWSER="1", NEXT_STATE=str(own))
+    assert "--plugin-operation-admission" in launched[-1]
     assert "--no-browser" not in launched[-1] and env["MATRIX_MACHINE_BROWSER"] == "1"
     assert f"--state-dir={own}" in launched[-1]
     for invalid in (dict(NEXT_BROWSER="yes"), dict(NEXT_STATE="state"), dict(NEXT_STATE=str(own) + "/none"),
