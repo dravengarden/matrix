@@ -346,6 +346,7 @@ export function logoutStatus(logout: AccountLogout | null | undefined): string |
   const offline = logout.targets.filter((target) => target.state === "pending").map((target) => target.machine_id);
   switch (logout.state) {
     case "pending": return `Signing out · waiting for ${offline.join(", ") || "the Machine"}`;
+    case "removing": return `Removing the sign-in from ${offline.join(", ") || "a Machine"}`;
     case "signed_out": return "Signed out · history kept";
     case "partially_signed_out": return "Signed out on some Machines · history kept";
     case "not_signed_in": return "Nothing to sign out: no Machine was signed in";

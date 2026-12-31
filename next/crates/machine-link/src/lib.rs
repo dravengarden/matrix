@@ -58,9 +58,10 @@ pub struct Admission {
     pub provider_account_id: machine_wire::ProviderAccountId,
     pub place: account_authority::Place,
     pub login: u64,
-    /// The newest generation a session of this login may be pinned to. It is
-    /// above `login` only where one sign-in serves several Machines: there a
-    /// new sign-in does not end what the one before it started.
+    /// The generations a session may be pinned to. They differ from `login`
+    /// only where one sign-in serves several Machines: there a new sign-in
+    /// does not end what the one before it started.
+    pub first: u64,
     pub credential: u64,
     pub by: account_authority::By,
     pub groups: Option<std::collections::BTreeSet<String>>,
@@ -68,7 +69,7 @@ pub struct Admission {
 }
 impl Admission {
     pub(crate) fn accepts(&self, pinned: u64) -> bool {
-        (self.login..=self.credential).contains(&pinned)
+        (self.first..=self.credential).contains(&pinned)
     }
 }
 
@@ -113,9 +114,9 @@ pub trait Ledger: Send {
     fn one_sign_in(&self, _account: &machine_wire::ProviderAccountId) -> bool {
         false
     }
-    /// This account is signed out. A Machine without a place for it any more
-    /// still gets the wipe of its copy, and nothing else.
-    fn signed_out(&self, _account: &machine_wire::ProviderAccountId) -> bool {
+    /// The vault holds this account, with or without a place on this Machine. A
+    /// Machine without one still gets the wipe of its copy, and nothing else.
+    fn vaulted(&self, _account: &machine_wire::ProviderAccountId) -> bool {
         false
     }
     /// The Machine replaced the worker of `view` because of the vault. With a
