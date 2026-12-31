@@ -59,12 +59,16 @@ type Setup = (
     Value,
 );
 async fn setup(root: &Path, mode: &str) -> Result<Setup> {
-    setup_with(root, mode, false).await
+    setup_with(root, mode, false, false).await
 }
-async fn setup_with(root: &Path, mode: &str, stopping: bool) -> Result<Setup> {
+async fn setup_with(root: &Path, mode: &str, stopping: bool, fork: bool) -> Result<Setup> {
     let cfg = config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     v["agent_calls"] = json!({"mode":mode});
+    if fork {
+        v["fork"] = json!(true);
+        v["fork_target"] = json!(true);
+    }
     if stopping {
         v["trash"] = json!(true);
         v["project_checks"] = json!(["fixture"]);
@@ -260,6 +264,10 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             "calls.result",
             "calls.list",
             "calls.cancel",
+            "widgets.publish",
+            "widgets.update",
+            "widgets.list",
+            "widgets.read",
             "control.list",
             "control.describe",
             "control.read",
@@ -310,7 +318,6 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
     }
     for missing in [
         "review.start",
-        "widgets.publish",
         "swarm",
         "docs",
         "calls,code",
@@ -323,10 +330,7 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
                 .is_some_and(|s| s.contains("is not available in the new Matrix"))
         );
     }
-    for (name, code) in [
-        ("widgets.publish", "capability_disabled"),
-        ("process.run", "unknown_operation"),
-    ] {
+    for (name, code) in [("process.run", "unknown_operation")] {
         let answer = ask(&mut ws, &g, invoke(name, json!({}))).await?;
         assert_eq!(answer["error"]["code"], code);
         assert_eq!(answer["error"]["admission"], "not_submitted");
@@ -745,7 +749,7 @@ async fn stop_child(parent: Parent) -> Result<()> {
     let review = matches!(parent, Parent::Review);
     let mode = if review { "reviews" } else { "tasks" };
     let (mut host, mut ws, g, cfg, key, enc, original, prompt) =
-        setup_with(root.path(), mode, true).await?;
+        setup_with(root.path(), mode, true, false).await?;
     let args = if review {
         json!({"provider":"codex","title":"diff","purpose":"review","text":"check","base":"a".repeat(40),"commit":"b".repeat(40)})
     } else {
@@ -2213,4 +2217,191 @@ async fn g3_configuration() -> Result<()> {
         assert_eq!(a["error"]["code"], error, "{a}");
     }
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn widget_decision_and_receipt_survive_return() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut host, mut ws, g) = parent(root.path(), "tasks").await?;
+    let q = invoke(
+        "widgets.publish",
+        json!({"widget_id":"q","document":{"schema":"cowboy.widget/1","title":"Cleanup","root":{"type":"button","id":"yes","label":"Approve","action":{"kind":"prompt"}}}}),
+    );
+    let r = ask(&mut ws, &g, q.clone()).await?;
+    assert_eq!(r["value"]["handle"], "w1", "{r}");
+    assert_eq!(ask(&mut ws, &g, q).await?, r);
+    let list = observation(&mut ws, &g, "widgets.list", json!({})).await?;
+    assert_eq!(list["value"]["widgets"][0]["widget_id"], "q", "{list}");
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let path = "/v1/widgets/n-a/q/interactions";
+    let mut req = json!({"node_id":"yes","revision":1,"values":[]});
+    let (code, body) = host.request(path, Some(&req.to_string()), &headers).await?;
+    assert_eq!(code, 200, "{body}");
+    let preview: Value = serde_json::from_str(&body)?;
+    req["message_sha256"] = json!("wrong");
+    assert_eq!(
+        host.request(path, Some(&req.to_string()), &headers)
+            .await?
+            .0,
+        409
+    );
+    req["message_sha256"] = preview["message_sha256"].clone();
+    let sent = host.request(path, Some(&req.to_string()), &headers).await?;
+    assert_eq!(sent.0, 200, "{sent:?}");
+    assert_eq!(
+        sent,
+        host.request(path, Some(&req.to_string()), &headers).await?
+    );
+    let read = observation(&mut ws, &g, "widgets.read", json!({"widget_id":"q"})).await?;
+    assert_eq!(
+        read["value"]["interactions"][0]["message"], preview["message"],
+        "{read}"
+    );
+    assert_eq!(read["value"]["state_version"], 2);
+    let mut update = invoke(
+        "widgets.update",
+        json!({"widget_id":"q","expected_revision":1,"change":{"type":"close"}}),
+    );
+    update["operation"] = json!("close");
+    assert_eq!(ask(&mut ws, &g, update).await?["value"]["closed"], true);
+    assert_eq!(
+        host.request(path, Some(&req.to_string()), &headers)
+            .await?
+            .0,
+        409
+    );
+    if let Some(bin) = std::env::var_os("READ_WIDGETS") {
+        host.child.kill().await?;
+        for (old, new) in [
+            ("witness", "generation"),
+            ("witness.lock", "generation.lock"),
+        ] {
+            fs::copy(root.path().join(old), root.path().join(new))?;
+        }
+        ensure!(
+            std::process::Command::new(bin)
+                .arg("--check-return")
+                .arg(root.path())
+                .status()?
+                .success(),
+            "reader refused"
+        );
+        return Ok(());
+    }
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn widget_image_from_message_and_later_tool_result() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut host, mut ws, g, _, _, _, _, prompt) = setup(root.path(), "tasks").await?;
+    let id = &prompt["command_id"];
+    event(
+        &mut ws,
+        2,
+        json!({"event":"turn_started","turn_id":id,"command_id":id}),
+    )
+    .await?;
+    for (seq, update) in [
+        (
+            3,
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"image","mimeType":"image/png","data":"YWJj"}}),
+        ),
+        (
+            4,
+            json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"Read"}),
+        ),
+        (
+            5,
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"t","content":[{"type":"content","content":{"type":"image","source":{"media_type":"image/jpeg","data":"ZGVm"}}}]}),
+        ),
+    ] {
+        event(&mut ws, seq, json!({"event":"update","update":update})).await?
+    }
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let page = timeout(Duration::from_secs(5), async {
+        loop {
+            let (_, raw) = host
+                .request("/v1/transcript", Some(r#"{"session":"n-a"}"#), &headers)
+                .await?;
+            if raw.contains("tool_call_update") {
+                break serde_json::from_str::<Value>(&raw).map_err(anyhow::Error::from);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    let pos = |needle: &str| {
+        page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["frame"].as_str().unwrap().contains(needle))
+            .unwrap()["position"]
+            .clone()
+    };
+    let image = |seq: Value| json!({"type":"image","alt":"view","src":{"kind":"event","seq":seq}});
+    let doc = json!({"schema":"cowboy.widget/1","title":"Proof","root":{"type":"stack","children":[image(pos("agent_message_chunk")),image(pos("tool_call"))]}});
+    let publish = ask(
+        &mut ws,
+        &g,
+        invoke("widgets.publish", json!({"widget_id":"art","document":doc})),
+    )
+    .await?;
+    assert_eq!(publish["state"], "ok", "{publish}");
+    let read = observation(&mut ws, &g, "widgets.read", json!({"widget_id":"art"})).await?;
+    let resolved: Value =
+        serde_json::from_str(read["value"]["document"].as_str().context("no document")?)?;
+    for (i, expected) in ["abc", "def"].iter().enumerate() {
+        let url = resolved["root"]["children"][i]["src"]["url"]
+            .as_str()
+            .context("not stored")?
+            .replace("/api/artifacts/", "/v1/images/");
+        assert_ne!(host.request(&url, None, "").await?.0, 200);
+        assert_eq!(
+            host.request(&url, None, &headers).await?,
+            (200, expected.to_string())
+        );
+    }
+    if let Some(bin) = std::env::var_os("READ_IMAGES") {
+        host.child.kill().await?;
+        for (old, new) in [
+            ("witness", "generation"),
+            ("witness.lock", "generation.lock"),
+        ] {
+            fs::copy(root.path().join(old), root.path().join(new))?;
+        }
+        ensure!(
+            std::process::Command::new(bin)
+                .arg("--check-return")
+                .arg(root.path())
+                .status()?
+                .success(),
+            "reader refused"
+        );
+        return Ok(());
+    }
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn managed_call_cannot_be_forked() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g, ..) = setup_with(root.path(), "tasks", false, true).await?;
+    let call = ask(&mut ws, &g, invoke("calls.start", task())).await?;
+    assert_eq!(call["state"], "ok", "{call}");
+    let mut q =
+        json!({"tag":"fork","source":call["value"]["child"],"operation":"copy","session":"n-copy"});
+    for target in [false, true] {
+        if target {
+            q["target"] =
+                json!({"linked":true,"project":"demo","provider":"codex","account":"fixture"})
+        }
+        let error = format!("{:?}", api(&host, &q).await.unwrap_err());
+        ensure!(error.contains("A managed call cannot be forked"), "{error}");
+    }
+    host.stop().await
 }

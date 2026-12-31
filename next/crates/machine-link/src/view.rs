@@ -13,6 +13,10 @@ pub enum Action {
         turn: String,
     },
     Aside {
+        // Used only by the original writer. A reopened target never
+        // sends a question, nor needs the private panel transcript.
+        #[serde(skip)]
+        history: Vec<machine_wire::SideExchange>,
         worker: String,
         question: String,
     },

@@ -1,0 +1,219 @@
+//! The original event/image and tool-span lookup, restricted to this
+//! worker's current transcript. Existing frames already retain inline bytes.
+use super::*;
+use axum::{
+    Extension, Router,
+    extract::Path,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response as HttpReply},
+    routing::get,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+const MAX: usize = 8 * 1024 * 1024;
+fn collect_image_blocks<'v>(value: &'v Value, out: &mut Vec<&'v Value>) {
+    match value {
+        Value::Object(map) => {
+            if map.get("type").and_then(Value::as_str) == Some("image") {
+                out.push(value);
+                return;
+            }
+            for child in map.values() {
+                collect_image_blocks(child, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_image_blocks(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn tool_call_id(payload: &Value) -> Option<&str> {
+    let update = payload.get("update")?;
+    match update.get("sessionUpdate").and_then(Value::as_str)? {
+        "tool_call" | "tool_call_update" => update
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty()),
+        _ => None,
+    }
+}
+
+struct Image {
+    name: String,
+    media: String,
+    bytes: Vec<u8>,
+}
+fn block(event: &Value, index: usize) -> Option<Image> {
+    let mut blocks = Vec::new();
+    collect_image_blocks(event, &mut blocks);
+    let b = blocks.get(index)?;
+    let src = b
+        .get("source")
+        .filter(|s| s.get("data").is_some())
+        .unwrap_or(b);
+    let data = src.get("data")?.as_str()?;
+    if data.len() > MAX.div_ceil(3) * 4 {
+        return None;
+    }
+    let media = src
+        .get("mimeType")
+        .or_else(|| src.get("media_type"))
+        .and_then(Value::as_str)
+        .unwrap_or("image/png");
+    let ext = match media {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => return None,
+    };
+    let bytes = STANDARD.decode(data).ok()?;
+    if bytes.is_empty() || bytes.len() > MAX {
+        return None;
+    }
+    Some(Image {
+        name: format!("{:x}.{ext}", Sha256::digest(&bytes)),
+        media: media.into(),
+        bytes,
+    })
+}
+
+fn event_image(tx: &Transaction<'_>, s: &str, seq: u64, index: usize) -> Result<Option<Image>> {
+    if seq <= clearing::position(tx, s)? || seq > 9007199254740991 {
+        return Ok(None);
+    }
+    let mut stmt = tx.prepare(
+        "SELECT e.frame FROM service_frames f JOIN transcript_events e USING(session,epoch,seq)
+ WHERE f.session=? AND f.position=?",
+    )?;
+    let Some(raw) = stmt
+        .query_row((s, seq), |r| r.get::<_, String>(0))
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let value: Value = serde_json::from_str(&raw)?;
+    let event = &value["frame"]["event"];
+    if let Some(img) = block(event, index) {
+        return Ok(Some(img));
+    }
+    let Some(call) = tool_call_id(event) else {
+        return Ok(None);
+    };
+    let mut stmt=tx.prepare("SELECT e.frame FROM service_frames f JOIN transcript_events e USING(session,epoch,seq)
+ WHERE f.session=? AND f.position>? AND f.position<=? AND f.epoch=(SELECT epoch FROM service_frames WHERE session=? AND position=?) ORDER BY f.position DESC")?;
+    let mut rows = stmt.query((s, seq, seq + 256, s, seq))?;
+    while let Some(r) = rows.next()? {
+        let raw = r.get_ref(0)?.as_str()?;
+        if !raw.contains("tool_call") {
+            continue;
+        }
+        let value: Value = serde_json::from_str(raw)?;
+        let event = &value["frame"]["event"];
+        if tool_call_id(event) == Some(call)
+            && let Some(img) = block(event, index)
+        {
+            return Ok(Some(img));
+        }
+    }
+    Ok(None)
+}
+fn refusal(path: &str, message: &str) -> Option<Value> {
+    Some(
+        json!({"schema":1,"state":"error","error":{"code":"invalid_widget","path":path,"message":message}}),
+    )
+}
+pub(super) fn resolve(tx: &Transaction<'_>, s: &str, doc: &mut Value) -> Result<Option<Value>> {
+    let mut images = std::collections::BTreeMap::new();
+    let mut total = 0;
+    let floor = clearing::position(tx, s)?;
+    for i in rules::image_sources(doc) {
+        let source = &i.source;
+        match source["kind"].as_str() {
+            Some("data") => continue,
+            Some("artifact") => {
+                let name = rules::artifact_name(source["url"].as_str().unwrap_or_default())
+                    .unwrap_or_default();
+                if !tx.query_row("SELECT EXISTS(SELECT 1 FROM session_images WHERE session=? AND name=? AND position>?)",(s,name,floor),|r|r.get::<_,bool>(0))?{return Ok(refusal(&format!("{}.url",i.path),"no such artifact"))}
+            }
+            Some("event") => {
+                let seq = source["seq"].as_u64().unwrap_or_default();
+                let index = source["index"].as_u64().unwrap_or(0) as usize;
+                let Some(img) = event_image(tx, s, seq, index)? else {
+                    return Ok(refusal(
+                        &i.path,
+                        &format!("event {seq} of this session has no image {index}"),
+                    ));
+                };
+                *doc.pointer_mut(&i.pointer).context("image source")? =
+                    json!({"kind":"artifact","url":format!("/api/artifacts/{}",img.name)});
+                if !images.contains_key(&img.name) {
+                    total += img.bytes.len();
+                    if total > 32 * 1024 * 1024 {
+                        return Ok(refusal(
+                            &i.path,
+                            "the widget's images decode to more than 32 MiB together",
+                        ));
+                    }
+                    images.insert(img.name.clone(), img);
+                }
+            }
+            _ => return Ok(refusal(&i.path, "unavailable")),
+        }
+    }
+    if let Err(e) = rules::validate(doc) {
+        return Ok(Some(invalid(&e)));
+    }
+    for img in images.into_values() {
+        tx.execute("INSERT INTO session_images VALUES(?,?,(SELECT max(position)+1 FROM service_frames WHERE session=?),?,?) ON CONFLICT(session,name) DO UPDATE SET position=excluded.position",(s,img.name,s,img.media,img.bytes))?;
+    }
+    Ok(None)
+}
+impl Joined {
+    pub(crate) fn artifact_routes(&self, enabled: bool) -> Router {
+        if !enabled {
+            return Router::new();
+        }
+        let service = self.clone();
+        Router::new().route(
+            "/v1/images/{name}",
+            get(
+                move |Extension(who): Extension<Caller>, Path(name): Path<String>| async move {
+                    tokio::task::spawn_blocking(move || service.image(who, &name))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
+                },
+            ),
+        )
+    }
+    fn image(&self, who: Caller, name: &str) -> Result<HttpReply> {
+        let Caller::Person { subject } = who else {
+            bail!("person only")
+        };
+        let ids = self.db.read_with(|tx| {
+            let mut stmt = tx.prepare("SELECT session FROM session_images WHERE name=?")?;
+            Ok(stmt
+                .query_map([name], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        for s in ids {
+            if self
+                .check_person(&Principal::Person(subject.clone()), &s)
+                .is_err()
+            {
+                continue;
+            }
+            if let Some((media,bytes))=self.read_open(&s,|tx|{
+ Ok(tx.query_row("SELECT media,body FROM session_images WHERE session=? AND name=? AND position>?",(&s,name,clearing::position(tx,&s)?),|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).optional()?)
+ })?{
+ return Ok(([(header::CONTENT_TYPE,media.as_str()),(header::CACHE_CONTROL,"private, no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff")],bytes).into_response())
+ }
+        }
+        bail!("missing")
+    }
+}

@@ -2285,6 +2285,8 @@ export class Matrix {
   async #receive(session: string, message: Json): Promise<void> {
     if (queueFrame(message["type"])) return this.#pageQueue(session, message);
     switch (message["type"]) {
+      case "btw_cancel":
+        return this.#service.questions.cancel(session, message);
       case "btw_discard":
         return this.#service.questions.discard(session, message["conversation_id"]);
       case "btw_ask":

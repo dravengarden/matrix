@@ -101,6 +101,22 @@ fn prompt(
     Ok(op.and_then(|id| id.strip_prefix("command:").map(str::to_owned)))
 }
 
+// The worker cannot author the service's interactive notice metadata.
+fn worker_frame(raw: String) -> Result<String> {
+    if !raw.contains("widget") && !raw.contains(r"\u") {
+        return Ok(raw);
+    }
+    let mut value: Value = serde_json::from_str(&raw)?;
+    if let Some(meta) = value
+        .pointer_mut("/frame/event/update/_cowboy")
+        .and_then(Value::as_object_mut)
+        && meta.remove("widget").is_some()
+    {
+        return Ok(value.to_string());
+    }
+    Ok(raw)
+}
+
 pub(super) fn transcript_page(
     tx: &Transaction<'_>,
     q: &TranscriptAsk,
@@ -131,21 +147,25 @@ pub(super) fn transcript_page(
         // Never infer card authority from the bytes of a worker frame.
         let position: u64 = r.get(0)?;
         let (frame, card) = if r.get::<_, Option<bool>>(4)? == Some(true) {
-            let meta: Option<String> = tx
-                .query_row(
-                    "SELECT metadata FROM presented_files f JOIN message_pins USING(session,id)
+            if let Some(id) = r.get_ref(1)?.as_str()?.strip_prefix("widget:") {
+                (super::widgets::frame(tx, &q.session, id)?, None)
+            } else {
+                let meta: Option<String> = tx
+                    .query_row(
+                        "SELECT metadata FROM presented_files f JOIN message_pins USING(session,id)
                  WHERE f.session=? AND f.position=?",
-                    (&q.session, position),
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let card = meta
-                .map(|m| serde_json::from_str::<PinMeta>(&m))
-                .transpose()?;
-            let frame=json!({"type":"runtime","frame":{"type":"worker_event","session_id":q.session,"event":{"event":"presentation"}}}).to_string();
-            (frame, card)
+                        (&q.session, position),
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let card = meta
+                    .map(|m| serde_json::from_str::<PinMeta>(&m))
+                    .transpose()?;
+                let frame=json!({"type":"runtime","frame":{"type":"worker_event","session_id":q.session,"event":{"event":"presentation"}}}).to_string();
+                (frame, card)
+            }
         } else {
-            (r.get::<_, String>(3)?, None)
+            (worker_frame(r.get(3)?)?, None)
         };
         let prompt = prompt(tx, &q.session, r.get_ref(1)?.as_str()?, r.get(2)?, &frame)?;
         let event = Event {

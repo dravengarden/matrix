@@ -206,6 +206,7 @@ impl Joined {
             more: None,
             answer: None,
             call: None,
+            widget: None,
             notice: None,
             control: None,
             initial: Default::default(),
