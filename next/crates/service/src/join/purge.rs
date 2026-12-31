@@ -68,6 +68,7 @@ const BY_CALL: &str = "call IN (SELECT call FROM agent_calls WHERE caller=?1 OR 
 /// In this order, since some find what is theirs through rows that go later.
 pub(super) const TABLES: &[(&str, Rule)] = &[
     ("hidden_calls", Where(BY_CALL, OF_CALL)),
+    ("agent_image_rounds", Where(BY_CALL, OF_CALL)),
     (
         "selection_reviews",
         Where(
