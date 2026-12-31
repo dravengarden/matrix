@@ -43,6 +43,20 @@ def moved(config, old, new):
     return config
 
 
+def changed(config, values):
+    """The settings with these values, {path: value}, and what stood there. Only a value that is there can be changed."""
+    config, before = json.loads(json.dumps(config)), {}
+    for path, value in values.items():
+        *way, last = path.split(".")
+        at = config
+        for name in way:
+            at = at.get(name) if isinstance(at, dict) else None
+        if not isinstance(at, dict) or type(at.get(last)) is not type(value):
+            no(f"{path} is not there, or is no {type(value).__name__}")
+        before[path], at[last] = at[last], value
+    return config, before
+
+
 def live_config():
     return json.loads(asked("sudo cat /etc/matrix-next/service.json"))
 
@@ -133,7 +147,7 @@ def pack(out, rev, base):
     step(f"packed {label}, its tests may still run")
 
 
-def live(label, minutes, hidden=None):
+def live(label, minutes, hidden=None, values=None):
     out = KEEP / label
     made = json.loads((out / "from.json").read_text())
     old, pack = made["old"], f"/var/tmp/matrix-next-{label}"
@@ -152,7 +166,10 @@ def live(label, minutes, hidden=None):
         config = moved(live_config(), old_home, new_home)
         if hidden:
             config["projects"] = [p for p in config["projects"] if p["machine"] != hidden]
-        return config
+        return changed(config, values or {})[0]
+    were = changed(live_config(), values or {})[1]
+    for path, was in were.items():
+        step(f"{path}: {was} -> {values[path]}")
     put(wanted(), f"service.to-{label}.json")
     before = page.counts()
     print(asked(f"sudo python3 -IB {KIT}/rehearse.py {label} {old} /etc/matrix-next/service.to-{label}.json /etc/matrix-next/service.json"))
@@ -164,7 +181,7 @@ def live(label, minutes, hidden=None):
         print(text)
         return code
     page.when_quiet(switch, minutes)
-    page.remember({"commit": made["commit"], "kind": "service", "new": label, "old": old, "before": made["base"]})
+    page.remember({"commit": made["commit"], "kind": "service", "new": label, "old": old, "before": made["base"], **({"values": were} if were else {})})
     page.check_or_back(page.local(live_config()["page"]), before)
     remote(f"rm -r {pack}")      # this run's own upload; the release is staged and healthy
 
@@ -173,7 +190,8 @@ def back(state):
     old, new = state["old"], state["new"]
     if current() != new:
         no(f"{new} is not the release that runs")
-    put(moved(live_config(), manifest(new)["service"], manifest(old)["service"]), f"service.of-{old}.json")
+    config = moved(live_config(), manifest(new)["service"], manifest(old)["service"])
+    put(changed(config, state.get("values", {}))[0], f"service.of-{old}.json")
     code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/back.sh {old} {new} --busy")
     print(text)
     if code:
@@ -203,6 +221,7 @@ if __name__ == "__main__":
     two.add_argument("id")
     two.add_argument("--wait", type=int, default=15, help="minutes")
     two.add_argument("--hide-projects", metavar="MACHINE", help="take the projects of this Machine out of the settings with the same restart")
+    two.add_argument("--set", nargs="*", default=[], metavar="PATH=VALUE", help="other values with the same restart; the way back restores them")
     a = parser.parse_args()
     if a.do == "build":
         build(a.rev, a.read, a.base, a.full)
@@ -213,4 +232,4 @@ if __name__ == "__main__":
         again(a.id, a.full)
     else:
         with page.locked(f"service release {a.id}"):
-            live(a.id, a.wait, a.hide_projects)
+            live(a.id, a.wait, a.hide_projects, {p: json.loads(v) for p, v in (x.split("=", 1) for x in a.set)})
