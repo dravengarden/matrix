@@ -52,6 +52,17 @@ class Native(unittest.TestCase):
             for name in native.SOURCE:
                 self.assertIn(name, native.host_tests(scope))
 
+    def test_each_desk_group_is_required(self):
+        for scope, names in [
+            ("host", ["host::assembly", "join::person_send::browser_tests::logout"]),
+            ("mcp", ["host::assembly", "host::mcp::help::topic"]),
+        ]:
+            lines = [f" PASS [ 0.001s] (1/5) service {name}" for name in names + native.SOURCE]
+            native.verify_groups(scope, lines)
+            for i in range(len(lines)):
+                with self.assertRaisesRegex(SystemExit, "Missing desk test group"):
+                    native.verify_groups(scope, lines[:i] + lines[i + 1:])
+
     def test_receipt(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_CACHE_HOME=tmp), \
                 patch.object(native, "output", return_value="pinned"):

@@ -72,17 +72,23 @@ def host_scope(files, base):
     return "mcp" if all(f.startswith("mcp/") for f in local) else "host"
 
 
-def host_tests(scope):
-    # Include assembly in the same invocation. The staged gateway uses its
-    # own Pack at release. No module selection applies at landing.
-    terms = [f"test({name})" for name in SOURCE]
+def host_groups(scope):
+    groups = [f"(?:^|::){name}$" for name in SOURCE]
     if scope == "mcp":
-        terms += ["test(/^host::mcp::/)", "test(/^host::[^:]+$/)",
-                  "binary(=call_types)", "binary(=joined)"]
-    else:
-        terms += ["test(/^host::/)", "test(/^join::person_send::browser_tests::/)",
-                  "not kind(lib)"]
-    return " | ".join(terms)
+        return groups + ["^host::mcp::", "^host::[^:]+$"]
+    return groups + ["^host::", "^join::person_send::browser_tests::"]
+
+
+def host_tests(scope):
+    return " | ".join(f"test(/{pattern}/)" for pattern in host_groups(scope))
+
+
+def verify_groups(scope, lines):
+    # nextest only checks the union. A moved module must not disappear silently.
+    names = [line.split()[-1] for line in lines if line.lstrip().startswith("PASS ")]
+    for pattern in host_groups(scope):
+        if not any(re.search(pattern, name) for name in names):
+            raise SystemExit(f"Missing desk test group: {pattern}")
 
 
 def key(tree, selection):
@@ -150,6 +156,8 @@ def test_and_lint(lines, record, test, flags):
         result = "FAILED"
         try:
             run(lines, *test, on_start=start_lint)
+            if scope := record.get("scope"):
+                verify_groups(scope, lines)
             result = "passed"
         finally:
             record["feedback_s"] = round(time.monotonic() - record["start"], 3)
@@ -169,7 +177,8 @@ def check(mode, base, record, lines):
     desk = mode == "desk"
     host_edit = desk and any(f.startswith(HOST) for f in files)
     scope = host_scope(files, base) if host_edit else None
-    changed, picked = select(packages, files, desk and not host_edit)
+    host_library = host_edit and all(f.startswith(HOST) and f.endswith(".rs") for f in files)
+    changed, picked = select(packages, files, desk and (not host_edit or host_library))
     if scope:
         picked = {"service"}
         record["scope"] = scope
@@ -204,8 +213,8 @@ def check(mode, base, record, lines):
     if not picked or reused:
         return
     if scope:
-        test += [*flags, "-E", host_tests(scope)]
-    elif not host_edit and mode == "desk" and picked == {"service"} and all(
+        test += [*flags, "--lib", "-E", host_tests(scope)]
+    elif (not host_edit or host_library) and desk and picked == {"service"} and all(
             f.startswith("next/crates/service/src/") and not f.endswith("/main.rs") and "/bin/" not in f
             for f in files if f.startswith("next/crates/")):
         test += [*flags, "--lib"]
