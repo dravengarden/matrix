@@ -138,7 +138,7 @@ impl Harness {
                 value.sort_all_objects();
                 value
             },
-            review: cardea_core::ApprovalDisplay {
+            review: cardea_legacy::ApprovalDisplay {
                 title: "Install fixture".into(),
                 summary: "Synthetic exact release".into(),
                 facts: vec![],

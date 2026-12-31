@@ -697,7 +697,12 @@
 
       # Fetch the pinned private SDK as the evaluating caller. The sandboxed
       # vendor builder receives source only, never an SSH agent or credential.
-      cardeaSdkRev = "bb74850ac54ff0b2ee7fb2108ecdcf7fac655302";
+      cardeaLegacyRev = "bb74850ac54ff0b2ee7fb2108ecdcf7fac655302";
+      cardeaLegacySource = builtins.fetchGit {
+        url = "ssh://git@github.com/dravengarden/cardea.git";
+        rev = cardeaLegacyRev;
+      };
+      cardeaSdkRev = "a7547dc9deac562f86356a5810b070441c148367";
       cardeaSdkSource = builtins.fetchGit {
         url = "ssh://git@github.com/dravengarden/cardea.git";
         rev = cardeaSdkRev;
@@ -719,6 +724,8 @@
         mkdir -p "$sdk_vendor_out"
         if [ "$sdk_vendor_url" = ssh://git@github.com/dravengarden/cardea.git ] && [ "$sdk_vendor_rev" = ${cardeaSdkRev} ]; then
           cp -a ${cardeaSdkSource}/. "$sdk_vendor_out/"
+        elif [ "$sdk_vendor_url" = ssh://git@github.com/dravengarden/cardea.git ] && [ "$sdk_vendor_rev" = ${cardeaLegacyRev} ]; then
+          cp -a ${cardeaLegacySource}/. "$sdk_vendor_out/"
         elif [ "$sdk_vendor_url" = https://github.com/dravengarden/blitz-mcp.git ] && [ "$sdk_vendor_rev" = ${blitzMcpRev} ]; then
           cp -a ${blitz-mcp}/. "$sdk_vendor_out/"
         else
@@ -731,7 +738,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-63XZbN0sg3h0eMWRFf0v/FsD3pX/BZc+eSfC9l+ecGE=";
+        hash = "sha256-WetxL66IniCYei3YnTmiGiD6+NN4EJee0M1xN+6roqI=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';

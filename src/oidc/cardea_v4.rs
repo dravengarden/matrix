@@ -1,4 +1,4 @@
-//! Host-only Principal X (Cardea v4 Phase 2 Hybrid PQC `cardea-mldsa65-ed25519-v1`).
+//! Host-only Cardea Principal. One profile selects both browser and machine protocols.
 //! No discovery, redirects or legacy client authentication.
 use super::*;
 use crate::store::Store;
@@ -12,9 +12,13 @@ use cardea_core::kernel_v4::{
         SigningSet, components_disjoint,
     },
 };
-use cardea_oidc_client::actions::{ActionHttpError, classify_http_error};
+use cardea_core::kernel_v4::{hybrid::PublicKey, machine};
 use cardea_oidc_client::v4::{
     HybridJwksSet, PrincipalBinding, sign_cardea_assertion, validate_v4_jwks_url,
+};
+use cardea_oidc_client::{
+    actions::ActionHttpError,
+    interface::{Interface, Jwks, SigningKey as PrincipalKey},
 };
 use rand::RngCore as _;
 use serde_json::{Value, json};
@@ -29,10 +33,11 @@ pub use review::{
 mod tests;
 
 const ORIGIN: &str = "https://cardea.stormbird.xyz";
+pub const V1_ISSUER: &str = cardea_core::installation::STANDARD_ISSUER;
 pub const ISSUER: &str = "https://cardea.stormbird.xyz/oauth2/v4";
 pub const RECEIPT_CLOCK_SKEW_SECS: i64 = 5;
 const PREFIX: &str = "urn:ietf:params:oauth:request_uri:";
-const INVALID: &str = "invalid Cardea v4 evidence";
+const INVALID: &str = "invalid Cardea evidence";
 
 /// Cardea gave no answer, which is never a decision: the same step may be
 /// asked again.
@@ -51,14 +56,13 @@ fn invalid(cause: impl std::fmt::Debug) -> anyhow::Error {
 pub const HYBRID_ALG: &str = JOSE_ALG;
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Config {
-    protocol: String,
+    #[serde(flatten)]
+    mode: Mode,
     origin: String,
     issuer: String,
     client_id: String,
     kid: String,
-    public_key: String,
     client_private_key_file: PathBuf,
     account_epoch: u64,
     key_generation: u64,
@@ -68,10 +72,21 @@ struct Config {
     account: String,
     #[serde(default)]
     admin_account: Option<String>,
-    identity_audience: String,
     action_audience: String,
     #[serde(default)]
     environment: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(tag = "protocol", rename_all = "lowercase", deny_unknown_fields)]
+enum Mode {
+    V4(Box<HybridConfig>),
+    V1 { receipt_jwk: machine::PublicJwk },
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HybridConfig {
+    public_key: String,
+    identity_audience: String,
     id_jwks: Pin,
     access_jwks: Pin,
     receipt_jwks: Pin,
@@ -117,15 +132,24 @@ impl Pin {
     }
 }
 
-pub struct Profile {
-    config: Config,
-    environment: ReviewEnvironment,
-    key: HybridSigningKey,
+struct HybridSets {
     id_jwks: HybridJwksSet,
     access_jwks: HybridJwksSet,
     receipt_jwks: HybridJwksSet,
+}
+enum Sets {
+    Hybrid(Box<HybridSets>),
+    Standard { receipt: Jwks, pin: Box<PublicKey> },
+}
+pub struct Profile {
+    config: Config,
+    environment: ReviewEnvironment,
+    key: PrincipalKey,
+    public: Box<PublicKey>,
+    sets: Sets,
     http: reqwest::Client,
-    // Bounded request URI replay cache. Durable login admission remains authoritative.
+    // Short-lived status poll limits and request URI replay cache.
+    polls: parking_lot::Mutex<HashMap<String, Instant>>,
     pushed: parking_lot::Mutex<HashMap<String, Instant>>,
     #[cfg(test)]
     fixture: parking_lot::Mutex<Option<tests::Worker>>,
@@ -136,8 +160,12 @@ impl Profile {
     /// JWKS key (ID, access, and receipt), for cross-role disjointness checks.
     pub fn all_public_key_bytes(&self) -> Vec<&[u8]> {
         let mut keys = Vec::with_capacity(7);
-        keys.push(self.key.public_key().as_slice());
-        for set in [&self.id_jwks, &self.access_jwks, &self.receipt_jwks] {
+        keys.push(self.public.as_bytes());
+        let Sets::Hybrid(h) = &self.sets else {
+            keys.push(self.receipt_pins().public_key.as_bytes());
+            return keys;
+        };
+        for set in [&h.id_jwks, &h.access_jwks, &h.receipt_jwks] {
             for key in set.keys() {
                 keys.push(key.as_bytes());
             }
@@ -147,6 +175,8 @@ impl Profile {
 }
 
 impl OidcProvider {
+    /// Historical accessor for both host Principal profiles. Legacy providers
+    /// never enter this path. The key fixes the interface for every operation.
     pub fn v4(&self) -> Option<&Profile> {
         if let RuntimeClientAuthentication::CardeaV4(p) = &self.client_authentication {
             Some(p)
@@ -160,6 +190,11 @@ pub(super) fn reject_v4_endpoints<'a>(urls: impl IntoIterator<Item = &'a str>) -
     for raw in urls {
         let url = Url::parse(raw)?;
         let path = url.path();
+        ensure!(
+            url.host_str() != Some("cardea.stormbird.xyz")
+                || !(path == "/oidc/v1" || path.starts_with("/oidc/v1/")),
+            "v1 issuer endpoint in legacy configuration"
+        );
         ensure!(
             url.host_str() != Some("cardea.stormbird.xyz") || !path.contains('%'),
             INVALID
@@ -194,7 +229,7 @@ fn decode_hex_nibble(b: u8) -> Result<u8> {
     }
 }
 
-fn load_hybrid_seed(path: &Path) -> Result<HybridSigningKey> {
+fn load_hybrid_seed(path: &Path) -> Result<Box<HybridSigningKey>> {
     let raw_bytes = Zeroizing::new(read_protected_file(path)?);
     let mut seed = Zeroizing::new([0u8; SEED_LEN]);
     if raw_bytes.len() == SEED_LEN {
@@ -215,7 +250,7 @@ fn load_hybrid_seed(path: &Path) -> Result<HybridSigningKey> {
         }
     }
     ensure!(seed[..32] != seed[32..], INVALID);
-    Ok(HybridSigningKey::from_seed(&seed))
+    Ok(Box::new(HybridSigningKey::from_seed(&seed)))
 }
 
 fn valid_v4_audience(aud: &str) -> bool {
@@ -246,11 +281,8 @@ pub(super) fn load(bytes: &[u8]) -> Result<OidcProvider> {
     raw::<16>(&c.client_id)?;
     raw::<32>(&c.kid)?;
     ensure!(
-        c.protocol == "v4"
-            && c.origin == ORIGIN
-            && c.issuer == ISSUER
+        c.origin == ORIGIN
             && valid_subject(&c.subject)
-            && valid_v4_audience(&c.identity_audience)
             && valid_v4_audience(&c.action_audience)
             && [c.account_epoch, c.key_generation, c.capability_generation]
                 .iter()
@@ -279,32 +311,85 @@ pub(super) fn load(bytes: &[u8]) -> Result<OidcProvider> {
         .as_deref()
         .map(crate::credentials::normalize_username)
         .transpose()?;
-    let key = load_hybrid_seed(&c.client_private_key_file)?;
-    ensure!(
-        key.key_id() == c.kid && B64.encode(key.public_key()) == c.public_key,
-        INVALID
-    );
-    let id_jwks = c.id_jwks.parse(SigningSet::Id)?;
-    let access_jwks = c.access_jwks.parse(SigningSet::Access)?;
-    let receipt_jwks = c.receipt_jwks.parse(SigningSet::Receipt)?;
-    let mut kids = BTreeSet::from([c.kid.clone()]);
-    let mut components = vec![key.public_key().as_slice()];
-    for set in [&id_jwks, &access_jwks, &receipt_jwks] {
-        for key in set.keys() {
-            ensure!(kids.insert(key.key_id()), INVALID);
-            components.push(key.as_bytes());
+    let (key, sets) = match &c.mode {
+        Mode::V1 { receipt_jwk } => {
+            ensure!(
+                c.issuer == V1_ISSUER
+                    && c.redirect_uri
+                        == "https://matrix.stormbird.xyz/api/auth/providers/cardea/callback",
+                INVALID
+            );
+            let secret = Zeroizing::new(read_protected_file(&c.client_private_key_file)?);
+            let mut seed = Zeroizing::new([0; 32]);
+            ensure!(
+                secret.len() == 43
+                    && B64.decode_slice(&*secret, &mut *seed).ok() == Some(32)
+                    && *seed != [0; 32],
+                INVALID
+            );
+            let key = machine::SigningKey::from_seed(&seed);
+            let pin = receipt_jwk.key().map_err(invalid)?;
+            ensure!(pin.key_id() != c.kid, INVALID);
+            let receipt = Interface::V1
+                .jwks(
+                    SigningSet::Receipt,
+                    &Interface::V1.jwks_url(SigningSet::Receipt),
+                    &serde_json::to_vec(&json!({"keys":[receipt_jwk]}))?,
+                )
+                .map_err(invalid)?;
+            (
+                PrincipalKey::Ed25519(Box::new(key)),
+                Sets::Standard {
+                    receipt,
+                    pin: Box::new(pin),
+                },
+            )
         }
-    }
-    ensure!(components_disjoint(components), INVALID);
+        Mode::V4(h) => {
+            ensure!(
+                c.issuer == ISSUER && valid_v4_audience(&h.identity_audience),
+                INVALID
+            );
+            let key = load_hybrid_seed(&c.client_private_key_file)?;
+            ensure!(
+                key.key_id() == c.kid && B64.encode(key.public_key()) == h.public_key,
+                INVALID
+            );
+            let id_jwks = h.id_jwks.parse(SigningSet::Id)?;
+            let access_jwks = h.access_jwks.parse(SigningSet::Access)?;
+            let receipt_jwks = h.receipt_jwks.parse(SigningSet::Receipt)?;
+            let mut kids = BTreeSet::from([c.kid.clone()]);
+            let mut components = vec![key.public_key().as_slice()];
+            for set in [&id_jwks, &access_jwks, &receipt_jwks] {
+                for key in set.keys() {
+                    ensure!(kids.insert(key.key_id()), INVALID);
+                    components.push(key.as_bytes());
+                }
+            }
+            ensure!(components_disjoint(components), INVALID);
+
+            (
+                PrincipalKey::Hybrid(key),
+                Sets::Hybrid(Box::new(HybridSets {
+                    id_jwks,
+                    access_jwks,
+                    receipt_jwks,
+                })),
+            )
+        }
+    };
+    let public = Box::new(key.public_key());
+    ensure!(public.key_id() == c.kid, INVALID);
+    let issuer = &c.issuer;
     let http = build_oidc_http_client()?;
     Ok(OidcProvider {
         id: "cardea".into(),
         display_name: "Cardea".into(),
         button_label: "Continue with Cardea".into(),
         issuer: c.issuer.clone(),
-        authorization_endpoint: Url::parse(&format!("{ISSUER}/authorize"))?,
-        pushed_authorization_request_endpoint: Some(format!("{ISSUER}/par")),
-        token_endpoint: format!("{ISSUER}/token"),
+        authorization_endpoint: Url::parse(&format!("{issuer}/authorize"))?,
+        pushed_authorization_request_endpoint: Some(format!("{issuer}/par")),
+        token_endpoint: format!("{issuer}/token"),
         end_session_endpoint: None,
         post_logout_redirect_uri: None,
         scopes: "openid".into(),
@@ -323,10 +408,10 @@ pub(super) fn load(bytes: &[u8]) -> Result<OidcProvider> {
                 config: c,
                 environment,
                 key,
-                id_jwks,
-                access_jwks,
-                receipt_jwks,
+                public,
+                sets,
                 http: http.clone(),
+                polls: Default::default(),
                 pushed: Default::default(),
                 #[cfg(test)]
                 fixture: Default::default(),
@@ -349,18 +434,25 @@ pub(super) fn par_id(location: &str) -> Result<String> {
 }
 
 impl Profile {
+    pub fn protocol(&self) -> &'static str {
+        match self.key.interface() {
+            Interface::V4 => "v4",
+            Interface::V1 => "v1",
+        }
+    }
+
     pub fn registration(&self) -> Value {
         let c = &self.config;
         json!({
-            "protocol": "v4",
-            "alg": JOSE_ALG,
+            "protocol": self.protocol(),
+            "alg": self.public.alg().jose(),
             "principal": c.client_id,
             "kid": c.kid,
-            "public_key": c.public_key,
+            "public_key": B64.encode(self.public.as_bytes()),
             "epoch": c.account_epoch,
             "key": c.key_generation,
             "capability": c.capability_generation,
-            "identity": c.identity_audience,
+            "identity": match &c.mode { Mode::V4(h)=>Some(&h.identity_audience),Mode::V1{..}=>None },
             "action": c.action_audience,
             "environment": self.environment.as_str(),
             "subject": c.subject,
@@ -378,13 +470,15 @@ impl Profile {
 
     // Check all active and retiring hybrid AKP keys for ambiguity, even when only one set signs.
     async fn check_sets(&self) -> Result<()> {
-        let c = &self.config;
-        let mut kids = BTreeSet::from([c.kid.clone()]);
-        let mut all_keys = vec![self.key.public_key().to_vec()];
+        let (Mode::V4(c), Sets::Hybrid(h)) = (&self.config.mode, &self.sets) else {
+            return self.check_machine_sets().await;
+        };
+        let mut kids = BTreeSet::from([self.config.kid.clone()]);
+        let mut all_keys = vec![self.public.as_bytes().to_vec()];
         for (pin, pinned, set) in [
-            (&c.id_jwks, &self.id_jwks, SigningSet::Id),
-            (&c.access_jwks, &self.access_jwks, SigningSet::Access),
-            (&c.receipt_jwks, &self.receipt_jwks, SigningSet::Receipt),
+            (&c.id_jwks, &h.id_jwks, SigningSet::Id),
+            (&c.access_jwks, &h.access_jwks, SigningSet::Access),
+            (&c.receipt_jwks, &h.receipt_jwks, SigningSet::Receipt),
         ] {
             let bytes = self.send_raw(self.http.get(&pin.uri)).await?;
             let text = std::str::from_utf8(&bytes).map_err(invalid)?;
@@ -408,11 +502,48 @@ impl Profile {
         Ok(())
     }
 
+    async fn machine_set(&self, set: SigningSet) -> Result<(Jwks, Vec<u8>)> {
+        let url = Interface::V1.jwks_url(set);
+        let raw = self.send_raw(self.http.get(&url)).await?;
+        Ok((Interface::V1.jwks(set, &url, &raw).map_err(invalid)?, raw))
+    }
+
+    async fn check_machine_sets(&self) -> Result<()> {
+        let (access, _) = self.machine_set(SigningSet::Access).await?;
+        let (receipt, raw) = self.machine_set(SigningSet::Receipt).await?;
+        let (lease, _) = self.machine_set(SigningSet::Lease).await?;
+        Jwks::disjoint(&access, &receipt, &lease).map_err(invalid)?;
+        let pin = self.receipt_pins().public_key;
+        let doc: Value = decode(&raw)?;
+        ensure!(
+            doc["keys"]
+                .as_array()
+                .context(INVALID)?
+                .iter()
+                .any(|k| k["kid"] == pin.key_id()
+                    && k["x"] == B64.encode(pin.as_bytes())
+                    && k["kty"] == "OKP"
+                    && k["crv"] == "Ed25519"
+                    && k["alg"] == "EdDSA"
+                    && k["use"] == "sig"),
+            INVALID
+        );
+        Ok(())
+    }
+
     async fn send_raw(&self, request: reqwest::RequestBuilder) -> Result<Vec<u8>> {
         #[cfg(test)]
         if let Some(worker) = self.fixture.lock().as_mut() {
             return worker.respond(request.build()?);
         }
+        #[cfg(any(test, feature = "test-support"))]
+        let request = if self.config.origin != ORIGIN {
+            let mut req = request.build()?;
+            *req.url_mut() = Url::parse(&format!("{}{}", self.config.origin, req.url().path()))?;
+            reqwest::RequestBuilder::from_parts(self.http.clone(), req)
+        } else {
+            request
+        };
         let res = request.send().await.context(Unavailable)?;
         let status = res.status();
         if status.is_server_error() {
@@ -423,7 +554,7 @@ impl Profile {
         }
         if status == reqwest::StatusCode::CONFLICT {
             let body = read_bounded_bytes(res, 1024, "Cardea").await?;
-            let refusal = classify_http_error(status.as_u16(), &body);
+            let refusal = self.key.interface().classify(status.as_u16(), &body);
             // Only a definite decision can be reported to the deployment gate as replay.
             let conflict = matches!(
                 refusal,
@@ -459,26 +590,21 @@ impl Profile {
         decode(&self.send_raw(request).await?)
     }
 
-    fn assertion(&self, url: &str, bytes: &[u8], iat: i64, jti: [u8; 16]) -> Result<String> {
+    fn binding(&self) -> PrincipalBinding<'_> {
         let c = &self.config;
+        PrincipalBinding {
+            principal_id: &c.client_id,
+            key_generation: c.key_generation,
+            capability_generation: c.capability_generation,
+            account_epoch: c.account_epoch,
+        }
+    }
+    fn assertion(&self, url: &str, bytes: &[u8], iat: i64, jti: [u8; 16]) -> Result<String> {
         let mut rnd = [0u8; 32];
         rand::rngs::OsRng.try_fill_bytes(&mut rnd)?;
-        sign_cardea_assertion(
-            &self.key,
-            Some(PrincipalBinding {
-                principal_id: &c.client_id,
-                key_generation: c.key_generation,
-                capability_generation: c.capability_generation,
-                account_epoch: c.account_epoch,
-            }),
-            "POST",
-            url,
-            bytes,
-            jti,
-            iat,
-            &rnd,
-        )
-        .map_err(invalid)
+        self.key
+            .request(Some(self.binding()), "POST", url, bytes, jti, iat, &rnd)
+            .map_err(invalid)
     }
 
     async fn post_raw(&self, store: &Store, path: &str, body: Vec<u8>) -> Result<Vec<u8>> {
@@ -492,9 +618,6 @@ impl Profile {
         let proof = self.assertion(&url, &body, now, jti_bytes)?;
         let mut header = reqwest::header::HeaderValue::from_str(&proof)?;
         header.set_sensitive(true);
-        // A fixture may route the signed production URL to a loopback listener.
-        #[cfg(feature = "test-support")]
-        let url = format!("{}{path}", self.config.origin);
         self.send_raw(
             self.http
                 .post(url)
@@ -585,8 +708,15 @@ pub fn cardea_v4_provider(root: &std::path::Path) -> std::sync::Arc<OidcProvider
 
 #[cfg(feature = "test-support")]
 pub fn cardea_v4_loopback_provider(root: &Path, port: u16) -> std::sync::Arc<OidcProvider> {
+    loopback_provider(cardea_v4_provider(root), port)
+}
+
+#[cfg(feature = "test-support")]
+pub fn loopback_provider(
+    mut provider: std::sync::Arc<OidcProvider>,
+    port: u16,
+) -> std::sync::Arc<OidcProvider> {
     use std::sync::Arc;
-    let mut provider = cardea_v4_provider(root);
     let RuntimeClientAuthentication::CardeaV4(profile) =
         &mut Arc::get_mut(&mut provider).unwrap().client_authentication
     else {

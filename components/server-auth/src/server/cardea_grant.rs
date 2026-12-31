@@ -4,7 +4,7 @@ use crate::machine_protocol::{DesiredPlugin, plugin_install::InstallTarget};
 use crate::operation_budget::{OperationBudget, TimeSample};
 use crate::plugin_operation::Actor;
 use ::cardea_authorization::{Error, ExecutionContext};
-use cardea_core::authorization::{self as wire, Plan};
+use cardea_legacy::authorization::{self as wire, Plan};
 
 pub mod v4;
 pub const ACTION: &str = "plugin.install";
