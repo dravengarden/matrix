@@ -906,6 +906,63 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     .await?;
     assert_eq!(r["value"]["id"], "review", "{r}");
     assert_eq!(r["value"]["config_revision"], 0);
+    let list = observation(&mut ws, &g, "skills.list", json!({})).await?;
+    assert_eq!(list["value"]["ttlMs"], 300000, "{list}");
+    let uri = &r["value"]["uri"];
+    let entry = observation(&mut ws, &g, "skills.get", json!({"uri":uri})).await?;
+    assert_eq!(
+        entry["value"]["skill"]["resources"][0]["digest"],
+        r["value"]["digest"]
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "skills.read", json!({"uri":uri})).await?["value"]["text"],
+        r["value"]["skill_md"]
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "skills.load", json!({"id":"review"})).await?,
+        r
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "skills.config", json!({"group":"review"})).await?["value"]["config"],
+        r["value"]["config"]
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "skills.config", json!({"group":"upgrade"})).await?["value"]["read_only"],
+        true
+    );
+    let prompt = observation(
+        &mut ws,
+        &g,
+        "skills.prompt",
+        json!({"name":"review","args":{"request":"检查"}}),
+    )
+    .await?;
+    assert!(
+        prompt["value"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("检查")
+    );
+    assert_eq!(
+        observation(
+            &mut ws,
+            &g,
+            "skills.config",
+            json!({"group":"review","owner":"other"})
+        )
+        .await?["error"]["code"],
+        "invalid_argument"
+    );
+    assert_eq!(
+        observation(
+            &mut ws,
+            &g,
+            "skills.get",
+            json!({"uri":"skill://review@000000000000/SKILL.md"})
+        )
+        .await?["error"]["code"],
+        "skill_not_found"
+    );
     assert_eq!(
         ask(
             &mut ws,

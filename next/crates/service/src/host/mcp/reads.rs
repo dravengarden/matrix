@@ -13,6 +13,7 @@ mod json_reads;
 type Read = Result<Value, String>;
 struct Reader<'a> {
     door: &'a Door,
+    owner: &'a str,
     tx: &'a Transaction<'a>,
     machines: Vec<Value>,
 }
@@ -46,6 +47,7 @@ fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Valu
         }
         let reader = Reader {
             door: &door,
+            owner: &owner,
             machines,
             tx,
         };
@@ -106,6 +108,7 @@ macro_rules! family {
 // Families
 pub(super) mod accounts;
 pub(super) mod machines;
+pub(super) mod skills;
 fn binding(tx: &Transaction<'_>, id: &str) -> anyhow::Result<Option<View>> {
     let raw: Option<Vec<u8>> = tx
         .query_row("SELECT body FROM link_views WHERE session=?", [id], |r| {

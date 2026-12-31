@@ -237,13 +237,6 @@ const ACTIONS_END: &str =
     "// All mutations require a stable operation. Receipts are scoped to this parent session.\n";
 const NO_PROGRAMS: &str =
     "// General read programs are unavailable. Use help and matrix_execute.\n";
-// load returns fewer fields than the old one, and only this exact program runs.
-const SKILLS: &str = r#"export type SkillId="review"|"prepare-delegation"|"dispatch-plan"|"perf"|"upgrade";
-export type SkillLoad={id:SkillId;uri:string;digest:string;skill_md:string;config_revision:number;migrated:boolean;routing_source:"skills";config:unknown};
-// matrix_read({code:'return await matrix.skills.load("review");'}) -> SkillLoad. Exactly this program, with any SkillId.
-// Explicit invocation only. load returns immutable skill text and live owner config together; reuse it.
-"#;
-
 type Card = (&'static str, fn(&Door) -> String);
 
 /// One topic of the help, declared by the family that answers its operations.
@@ -262,22 +255,14 @@ pub(super) struct Topic {
 const TOPICS: &[Topic] = &[
     own::TOPIC,
     sessions::TOPIC,
+    super::reads::skills::TOPIC,
     super::reads::accounts::TOPIC,
     super::reads::machines::TOPIC,
     calls::TOPIC,
     review::TOPIC,
     documents::TOPIC,
-    SKILLS_TOPIC,
     control::TOPIC,
 ];
-
-const SKILLS_TOPIC: Topic = Topic {
-    name: "skills",
-    open: |door| door.root.settings_integration && door.policy.mode != Mode::List,
-    value: |_| json!({"types":SKILLS}),
-    actions: |_| String::new(),
-    cards: &[],
-};
 
 /// The operations that work for this session.
 fn operations(door: &Door) -> Vec<&'static str> {
@@ -452,7 +437,7 @@ fn open(door: &Door) -> impl Iterator<Item = &'static Topic> {
 }
 
 fn index(door: &Door) -> Value {
-    let skills = (SKILLS_TOPIC.open)(door).then_some("skills.load");
+    let skills = (super::reads::skills::TOPIC.open)(door).then_some("skills.load");
     let read: Vec<_> = ["api.help"].into_iter().chain(skills).collect();
     let help: Vec<_> = open(door)
         .map(|topic| topic.name)
@@ -482,8 +467,8 @@ fn actions(door: &Door) -> String {
 
 fn read_types(door: &Door) -> String {
     let mut text = String::from(NO_PROGRAMS);
-    if (SKILLS_TOPIC.open)(door) {
-        text.push_str(SKILLS);
+    if (super::reads::skills::TOPIC.open)(door) {
+        text.push_str(super::reads::skills::SDK);
     }
     text
 }
