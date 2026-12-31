@@ -12,6 +12,7 @@ in {
   # released, with the rules of its own commit: those of this one can ask for a newer form.
   installation = if thin then pkgs.callPackage (flake.outPath + "/next/install/service-only.nix") {
     workspace = builtins.storePath service;
+    retained = share;
     session = share + "/session";
     pinnedUpload = if upload == null then null else builtins.storePath upload;
   } else (pkgs.callPackage (flake.outPath + "/next/install") {

@@ -13,7 +13,7 @@ import sys
 
 HOME, PROC = Path("/opt/matrix-next"), Path("/proc")
 COPY = re.compile(r"\.(rehearsal|sixteenth-check|read)-[a-z0-9_]{8}")      # the names of tempfile
-INSIDE = re.compile(r"ledger|witness|copies|signin|[0-9a-f]{12}|generation(\.lock)?|config|ledger\.sqlite(-wal|-shm|-journal)?")
+INSIDE = re.compile(r"component\.sock|ledger|witness|copies|signin|[0-9a-f]{12}|generation(\.lock)?|config|ledger\.sqlite(-wal|-shm|-journal)?")
 # However they are started: from a kit, from the tools of an older one, or by hand in their folder.
 TOOL = re.compile(r"\b(rehearse|reader|snapshot|counts|quiet|pair)\.py|\b(switch|back|setting|recover|look)\.sh")
 

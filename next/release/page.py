@@ -102,7 +102,8 @@ def locked(what):
     try:
         (LOCK / "who").write_text(f"release tool, {what}, since {time.strftime('%FT%TZ', time.gmtime())}\n")
         run("rsync", "-rc", "--delete", "--exclude=release.py", "--exclude=__pycache__", "--chmod=D755,F644", "--chown=root:root",
-            "--rsync-path=sudo rsync", f"{HERE}/kit/", f"ovh:{KIT}/")
+            "--rsync-path=sudo rsync", f"{HERE}/kit/", INSTALL / "page_switch.py", INSTALL / "check-pages.py",
+            INSTALL / "upload_switch.py", f"ovh:{KIT}/")
         code, left = remote(f"sudo python3 -IB {KIT}/leftovers.py")
         if code or left:
             step(left or f"leftovers.py ended with {code}, look for old copies of the ledger")
@@ -111,12 +112,38 @@ def locked(what):
         shutil.rmtree(LOCK)
 
 
+SLOT = re.compile(r"/[a-zA-Z0-9_./-]+/([a-f0-9]{64})/payload")
+
+
+def source(page):
+    seen = set()
+    while SLOT.fullmatch(page):
+        if page in seen:
+            no("cyclic page source")
+        seen.add(page)
+        page = asked(f"sudo cat {Path(page).parent}/source")
+        if not re.fullmatch(r"/[a-zA-Z0-9_./+-]+", page) or ".." in Path(page).parts:
+            no("invalid page source")
+    return page
+
+
 def beside(page, name):
     """What `live` wrote next to a page. A page inside a full release has nothing."""
+    page = source(page)
     return asked(f"sudo cat {Path(page).parent}/{name}") if page.startswith(PAGES + "/") else None
 
 
 def local(page):
+    if slot := SLOT.fullmatch(page):
+        # The shell is from source, but the file list includes later open tabs.
+        source(page)
+        copy = KEEP / ("effective-" + slot[1])
+        if not copy.exists():
+            with tempfile.TemporaryDirectory(dir=KEEP) as scratch:
+                run("rsync", "-rc", "--rsync-path=sudo rsync", f"ovh:{page}/", scratch)
+                run("python3", "-B", INSTALL / "check-pages.py", scratch)
+                Path(scratch).rename(copy)
+        return copy
     return KEEP / Path(page).parent.name / "page" if page.startswith(PAGES + "/") else Path(page)
 
 
@@ -194,6 +221,16 @@ def publish(out, old):
     tool.main()
 
 
+def alone(target, previous):
+    digest = asked("sudo sha256sum /etc/matrix-next/service.json").split()[0]
+    import shlex
+    command = shlex.join(["bash", KIT + "/page.sh", target, digest, previous])
+    result = asked(f"sudo systemd-run --quiet --pipe --wait --collect {command}").splitlines()[-1]
+    if live_page() != result or source(result) != source(target):
+        no("unexpected effective page")
+    return result
+
+
 def switch(page, name, busy=False):
     """Name another page in the file that is live now. Every other value stays."""
     was = asked(f"sudo python3 -I - {page} /etc/matrix-next/service.set-{name}.json", """
@@ -234,7 +271,7 @@ def healthy(page, before):
     return bad
 
 
-def live(name, minutes):
+def live(name, minutes, hot=False):
     out = KEEP / name
     if not (out / "tried").exists():
         no("this page was not built and tried")
@@ -259,9 +296,12 @@ def live(name, minutes):
     sums = "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.relative_to(out)}\n" for f in (out / "page").rglob("*") if f.is_file())
     asked(f"cd {there} && sudo sha256sum -c --quiet -", sums)
     before = counts()
-    step("page is on the host, waiting for a moment without a running turn")
-    when_quiet(lambda: switch(f"{there}/page", f"page-{name}-{time.strftime('%H%M%S')}"), minutes)
-    remember({"commit": (out / "commit").read_text().strip(), "kind": "page", "before": base, "under": under})
+    if hot:
+        alone(f"{there}/page", was)
+    else:
+        step("page is on the host, waiting for a moment without a running turn")
+        when_quiet(lambda: switch(f"{there}/page", f"page-{name}-{time.strftime('%H%M%S')}"), minutes)
+    remember({"commit": (out / "commit").read_text().strip(), "kind": "page", "before": base, "under": under, "alone": hot})
     check_or_back(out / "page", before)
 
 
@@ -302,7 +342,9 @@ def back():
         no("the last release was taken back already")
     page = live_page()
     was = beside(page, "was") or no("the live page comes from a full release, use its own way back")
-    if code := switch(was, "back-" + time.strftime("%m%d%H%M%S"), busy=True):
+    if state.get("alone"):
+        was = alone(was, page)
+    elif code := switch(was, "back-" + time.strftime("%m%d%H%M%S"), busy=True):
         no(f"setting.sh ended with {code}; 9 means an upload is near, repeat in three minutes")
     if live_page() != was:
         no("the host names another page")
@@ -320,6 +362,7 @@ if __name__ == "__main__":
     one.add_argument("--read", nargs="*", default=[], help="a file outside, or with a name of lane 3, that you have read")
     two = does.add_parser("live")
     two.add_argument("id")
+    two.add_argument("--alone", action="store_true")
     two.add_argument("--wait", type=int, default=15, help="minutes")
     does.add_parser("back")
     a = parser.parse_args()
@@ -327,4 +370,4 @@ if __name__ == "__main__":
         build(a.rev, a.base, a.read)
     else:
         with locked(a.do + " page"):
-            live(a.id, a.wait) if a.do == "live" else back()
+            live(a.id, a.wait, a.alone) if a.do == "live" else back()
