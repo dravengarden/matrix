@@ -1,0 +1,201 @@
+//! Local, pinned image generation only. Preparation cannot start a worker.
+use super::*;
+use calls::images::{self, Pin};
+use machine_wire::{PluginInstallationState, ProviderMaterializationState, execution as ex};
+
+pub(super) fn available(d: &Door) -> bool {
+    let l = &d.binding.launch;
+    l.provider == "codex"
+        && !l.system
+        && l.execution_binding.is_none()
+        && d.sources
+            .image_generations
+            .contains(&l.provider_generation_digest)
+        && d.peers
+            .upgrade()
+            .and_then(|m| m.extension_inventory(&d.machine))
+            .is_some_and(|(_, rows)| {
+                rows.into_iter().any(|p| {
+                    p.generation_digest == l.provider_generation_digest
+                        && p.state == PluginInstallationState::Active
+                        && p.materialization_state == ProviderMaterializationState::Current
+                })
+            })
+}
+pub(super) fn requested(args: &Value) -> bool {
+    args["capability"] == "image.generate" || args["purpose"] == "image_generate"
+}
+pub(super) fn capability(d: &Door, args: &Value) -> Value {
+    if args.as_object().is_none_or(|o| {
+        o.keys()
+            .any(|k| !matches!(k.as_str(), "capability" | "if_revision"))
+    }) {
+        return no("invalid_argument");
+    }
+    if !available(d) {
+        return no("unsupported_capability");
+    }
+    let rev = &d.binding.launch.provider_generation_digest;
+    if args["if_revision"] == *rev {
+        return ok(json!({"revision":rev,"unchanged":true}));
+    }
+    ok(json!({"revision":rev,"capability":"image.generate","available":true,"providers":["codex"]}))
+}
+fn parse(mut args: Value, op: &str) -> Result<calls::managed::Start, Value> {
+    if !requested(&args)
+        || args.as_object().is_none_or(|a| {
+            a.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "provider" | "instruction" | "title" | "notify" | "purpose" | "capability"
+                )
+            })
+        })
+        || (args.get("purpose").is_some() && args.get("capability").is_some())
+        || args
+            .get("provider")
+            .is_some_and(|v| v != "codex" && v != "auto")
+    {
+        return Err(no("invalid_argument"));
+    }
+    args.as_object_mut().unwrap().remove("capability");
+    args["purpose"] = json!("analysis");
+    args["provider"] = json!("codex");
+    let mut start = input::parse("calls.start", args, op).map_err(|e| e.value())?;
+    start.purpose = "image_generate".into();
+    Ok(start)
+}
+pub(super) async fn start(d: &Door, args: Value, op: String) -> Value {
+    if !available(d) {
+        return no("unsupported_capability");
+    }
+    let mut start = match parse(args.clone(), &op) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let parent = &d.binding.launch.session_id;
+    let hash = images::operation(&args, start.notify);
+    match images::replay(&d.root, parent, &op, &hash) {
+        Ok(Some(v)) => return ok(v),
+        Err(_) => return no("operation_conflict"),
+        _ => {}
+    }
+    let Ok(round) = images::prepare(&d.root, &d.binding, &d.machine, &op) else {
+        return no("image_unavailable");
+    };
+    let Some(m) = d.peers.upgrade() else {
+        return no("machine_unavailable");
+    };
+    let action = ex::Action::PrepareManagedRound {
+        round: Box::new(round.clone()),
+    };
+    let Ok(ex::Response::ManagedRound { prepared }) =
+        m.link(&d.machine).image_round(&d.binding, action).await
+    else {
+        return no("image_preparation_failed");
+    };
+    let b = ex::ImageChild {
+        schema: 1,
+        phase: "managed_child".into(),
+        machine_id: d.machine.clone(),
+        workspace_id: round.workspace_id,
+        session_id: round.child_session_id,
+        parent_session_id: parent.clone(),
+        cwd: prepared.cwd,
+        profile: ex::ImageProfile::ImageV1,
+    };
+    if !prepared.files.is_empty()
+        || !b.accepts(&b.session_id, &d.machine, &b.cwd)
+        || !available(d)
+        || !m.link(&d.machine).calls_open(&d.binding)
+    {
+        return no("image_preparation_failed");
+    }
+    start.image = Some(Pin {
+        binding: b,
+        generation: d.binding.launch.provider_generation_digest.clone(),
+        account: d.binding.account.clone(),
+    });
+    api::finish(
+        d,
+        calls::managed::start(
+            &d.root,
+            parent,
+            start,
+            "calls.start",
+            args,
+            op,
+            d.policy.limits,
+        )
+        .await,
+    )
+}
+
+#[test]
+fn image_call_cannot_become_a_review_or_use_another_context() {
+    let mut args = json!({"capability":"image.generate","instruction":"paint","notify":true});
+    let q = parse(args.clone(), "op").unwrap();
+    assert_eq!(q.purpose, "image_generate");
+    assert_eq!(q.provider, "codex");
+    assert!(q.notify);
+    for k in [
+        "files",
+        "root",
+        "child_session_id",
+        "risk",
+        "purpose",
+        "provider",
+    ] {
+        args[k] = json!("other");
+        assert!(parse(args.clone(), "op").is_err());
+        args.as_object_mut().unwrap().remove(k);
+    }
+}
+pub(super) async fn deliver(d: &Door, mut value: Value) -> Value {
+    if !available(d) {
+        return no("unsupported_capability");
+    }
+    let Some(id) = value["call_id"].as_str() else {
+        return no("not_found");
+    };
+    let batch = match images::batch(&d.root, &d.binding, id) {
+        Ok(b) => b,
+        Err(e) => {
+            let mut v = json!({"schema":1,"state":"error","call_id":id,"error":{"code":"image_unavailable","admission":"accepted"}});
+            if let Ok(q) = serde_json::from_str::<Value>(&e.to_string())
+                && q["type"] == "usageLimitExceeded"
+            {
+                v["native_failure"] = q;
+            }
+            return v;
+        }
+    };
+    let Some(peers) = d.peers.upgrade() else {
+        return no("machine_unavailable");
+    };
+    if d.machine != batch.pin.binding.machine_id {
+        return no("machine_unavailable");
+    }
+    let mut paths = vec![];
+    for item in &batch.items {
+        let action = ex::Action::DeliverManagedArtifact {
+            delivery: Box::new(item.clone()),
+        };
+        let Ok(ex::Response::ManagedArtifact { path }) =
+            peers.link(&d.machine).image_round(&d.binding, action).await
+        else {
+            return json!({"schema":1,"state":"error","call_id":id,"error":{"code":"delivery_unknown","admission":"accepted"}});
+        };
+        paths.push(path);
+    }
+    match images::delivered(&d.root, &d.binding, &batch, paths) {
+        Ok(records) => {
+            value["result"] = json!({"artifacts":records});
+            value["state"] = json!("completed");
+            ok(value)
+        }
+        Err(_) => {
+            json!({"schema":1,"state":"error","call_id":id,"error":{"code":"delivery_unknown","admission":"accepted"}})
+        }
+    }
+}

@@ -121,6 +121,9 @@ pub struct Config {
     /// A session may write to others of its owner on its own Machine.
     #[serde(default)]
     pub(super) agent_messages: bool,
+    /// Signed Codex generations verified for the native image profile. Empty disables it.
+    #[serde(default)]
+    pub(super) image_generations: BTreeSet<String>,
     /// A session may publish widgets in its own conversation.
     #[serde(default)]
     pub(super) agent_widgets: bool,
