@@ -9,6 +9,7 @@
 mod bundle;
 mod deliveries;
 mod files;
+mod google;
 mod refusals;
 #[cfg(test)]
 mod tests;
@@ -368,7 +369,11 @@ impl Account {
             held.method_id == bundle.method_id,
             "a refresh cannot change the sign-in method"
         );
-        if held.materially_equals(bundle) {
+        if held.materially_equals(bundle)
+            || (contract.provider == "antigravity"
+                && current.state == State::Ready
+                && google::antigravity_refresh_redundant(&held, bundle, now() as i64))
+        {
             return Ok(Refresh::Unchanged(current.status()));
         }
         let sign_in = Some(current.sign_in);
