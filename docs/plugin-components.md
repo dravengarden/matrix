@@ -103,7 +103,7 @@ Claude Code 3.20.189 is an unpublished source-only patch version on component
 release 3.271.0: only a startup test changed, not the runtime.
 
 Component release 3.273.0 records Machine browser 1.1.4. Its guarded policy
-also blocks `file://` and `chrome://`, as the ordinary policy does. Chrome, the
+also blocks local files and internal pages, as the ordinary policy does. Chrome, the
 Ubuntu closure, the display server and the launcher behavior are unchanged.
 No shared component changes.
 
