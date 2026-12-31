@@ -83,6 +83,13 @@ class Test(unittest.TestCase):
         new = service.moved(now, "/a", "/b")
         self.assertEqual(new, {"page": "/p/page", "places": 8, "plugins": [{"directory": "/b/session", "replay": "/b/replay", "digest": "d"}]})
         self.assertEqual(service.moved(new, "/b", "/a"), now)
+        kept = {"account": {"policy": {"gap": 5, "on": True}}, "x": 1}
+        new, before = service.changed(kept, {"account.policy.gap": 1})
+        self.assertEqual((new, before), ({"account": {"policy": {"gap": 1, "on": True}}, "x": 1}, {"account.policy.gap": 5}))
+        self.assertEqual(service.changed(new, before)[0], kept)
+        for path, value in (("account.policy.none", 1), ("none.gap", 1), ("account.policy.gap", "1"), ("account.policy.on", 1)):
+            with self.assertRaises(SystemExit):
+                service.changed(kept, {path: value})
 
     def test_only_a_commit_with_green_tests_goes_live(self):
         with tempfile.TemporaryDirectory() as home:
