@@ -9,12 +9,17 @@ python3 -B next/install/assemble.py --bundle "$ASSET_ORIGIN" "$web" adapter.js p
 python3 next/install/check-pages.py page
 ```
 
+The page names the digests of all kept files. The worker learns them from the
+page and carries none itself.
+
 The service still serves the complete page. The browser requests local URLs,
 so relative imports, fonts, styles and cache keys never move. The service
 worker requests only paths in the service manifest from the second origin,
 without credentials, redirects, query strings or referrer. It discards the
 remote headers, checks the complete bytes and retries locally after a bad
-response or three seconds. A failed host gets a minute to recover. If no
+response. After three seconds without a byte from the host (six if it answered
+within the last minute) it also asks locally and takes what is whole first. A
+failed host gets a minute to recover. If no
 worker controls the page, the browser uses the local service directly.
 The service binds the page manifest at startup and hashes each asset read
 before replying. Only the worker policy allows connections to the static
@@ -26,7 +31,7 @@ An independent reviewer from the other model family must include a security
 section before activation. Keep delivery off while any security finding
 remains open. Latency and recovery never justify skipping verification.
 
-- The service page and worker carry the same SHA-256 list. Unknown names
+- The worker trusts only the SHA-256 digests of the service page. Unknown names
   first restore the stored service shell and check cached bytes, then
   consult the service if necessary. Verified releases refuse unknown names.
   A complete service shell without the bundle switch restores ordinary
