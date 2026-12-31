@@ -34,7 +34,7 @@ for (const dir of dirs.stdout.toString().trim().split("\n")) {
     const source = (await Bun.file(path).text()).split(/#\[cfg\(test\)\]\s*(?:pub\(crate\) )?mod tests\s*\{/)[0];
     for (const [, tag] of source.matchAll(/"tag"\s*:\s*"([^"]+)"/g)) {
       // Other protocols have their own readers.
-      if (path === "crates/service/src/account_client.rs" ||
+      if (path === "crates/service-wire/src/account_client.rs" ||
           (path === "crates/service/src/host/account.rs" &&
             ["release", "adopt", "begin_login", "login_status", "cancel_login", "submit_login_code", "login"].includes(tag)) ||
           (path === "crates/service/src/host/storage.rs" && tag === "release") ||
