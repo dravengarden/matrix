@@ -147,6 +147,12 @@ fn hash(identity: &NativeIdentity) -> Result<String> {
 }
 
 impl Shared {
+    pub(in crate::host) fn wiping(&self) -> bool {
+        self.gone.try_lock().map_or(true, |gone| {
+            gone.values().any(|(_, _, at, _)| at.elapsed() < ANSWER)
+        })
+    }
+
     pub(in crate::host) fn matches_account(
         &self,
         provider: &str,
@@ -403,6 +409,23 @@ fn wipe_applied(event: &Event, generation: u64) -> bool {
 }
 
 impl Login {
+    // Incoming refreshes hold live until the vault commit. A candidate
+    // still on the Machine is observed again on the next connection.
+    pub(in crate::host) fn exchanging(&self) -> bool {
+        let Some(place) = &self.place else {
+            return false;
+        };
+        let Ok(live) = self.live.try_lock() else {
+            return true;
+        };
+        matches!(&live.delivering.apply, Some((_, _, at)) if at.elapsed() < ANSWER)
+            || matches!(&live.delivering.cleanup, Some((_, at)) if at.elapsed() < ANSWER)
+            || place
+                .order
+                .try_lock()
+                .map_or(true, |order| order.taking > now())
+    }
+
     pub(in crate::host) fn join(
         &mut self,
         shared: Arc<Shared>,
