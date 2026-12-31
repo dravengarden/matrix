@@ -259,6 +259,13 @@ impl Shared {
     fn status(&self) -> Option<account_vault::Status> {
         self.vault.as_ref()?.status(&self.contract.provider)
     }
+    pub fn needs_new_key(&self) -> bool {
+        self.binding.method == "api-key"
+            && self
+                .vault
+                .as_ref()
+                .is_some_and(|v| v.contract_changed(&self.contract))
+    }
     pub fn signed_out(&self) -> bool {
         self.status().is_some_and(|s| s.state == State::SignedOut)
     }
@@ -393,7 +400,7 @@ impl Login {
         let first = Records::install(db.clone(), &format!("at:{scope}"), &self.binding.machine)?;
         if let Some(row) = first
             .read(None)?
-            .filter(|row| row.binding.same_shared_account(&self.binding))
+            .filter(|row| row.binding.accepts_confirmation(&self.binding))
         {
             self.generation.store(row.generation, Ordering::Release);
         }
@@ -550,7 +557,9 @@ impl Login {
             return Ok(None);
         };
         // A sign-out ends whatever was tried before it.
-        if id.is_none() && place.shared.over(&row) {
+        if id.is_none()
+            && (place.shared.over(&row) || (!row.open() && place.shared.needs_new_key()))
+        {
             return Ok(None);
         }
         ensure!(row.who == who, "different requester");
@@ -981,6 +990,9 @@ impl Login {
         let (Some(recipient), Some(status)) = (live.recipient, vault.status(provider)) else {
             return Ok(());
         };
+        if shared.needs_new_key() {
+            return Ok(());
+        }
         let waits = |at: &Instant| at.elapsed() < ANSWER;
         if !live.installed || matches!(&live.delivering.cleanup, Some((_, at)) if waits(at)) {
             return Ok(());
@@ -1193,7 +1205,7 @@ impl Place {
     /// Whether this Machine, as it is enrolled now, confirmed this sign-in.
     fn has(&self, binding: &Binding, sign_in: u64, enrolment: &str) -> Result<bool> {
         Ok(self.first.read(None)?.is_some_and(|row| {
-            row.binding.same_shared_account(binding)
+            row.binding.accepts_confirmation(binding)
                 && row.generation >= sign_in
                 && row.who == enrolment
                 && self.shared.begins(&row.binding.machine) <= Some(row.generation)

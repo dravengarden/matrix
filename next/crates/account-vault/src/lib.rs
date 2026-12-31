@@ -103,6 +103,12 @@ struct Stored {
 }
 
 impl Stored {
+    fn matches_contract(&self, contract: &Contract) -> bool {
+        self.fingerprint == contract.fingerprint
+            && self.portable_schema == contract.portable_schema
+            && self.projection_schema == contract.projection_schema
+    }
+
     fn status(&self) -> Status {
         Status {
             provider: self.provider.clone(),
@@ -281,6 +287,16 @@ impl Account {
             .map(Stored::status)
     }
 
+    /// The stored contract belongs to the credential, even if no Machine
+    /// confirmed delivery. A signed-out entry must still distribute its wipe.
+    pub fn contract_changed(&self, contract: &Contract) -> bool {
+        self.providers
+            .read()
+            .unwrap()
+            .get(&contract.provider)
+            .is_some_and(|s| s.state != State::SignedOut && !s.matches_contract(contract))
+    }
+
     /// Run `operation` while exactly this generation is current and usable.
     /// No refresh, sign-in or sign-out can come between check and effect.
     pub fn with_ready<T>(
@@ -346,9 +362,7 @@ impl Account {
             "a signed-out account cannot be refreshed"
         );
         ensure!(
-            current.fingerprint == contract.fingerprint
-                && current.portable_schema == contract.portable_schema
-                && current.projection_schema == contract.projection_schema,
+            current.matches_contract(contract),
             "account contract changed; sign in again"
         );
         let held = bundle::decode(&self.decrypt(current)?)?;

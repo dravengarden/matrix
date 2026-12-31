@@ -21,6 +21,13 @@ impl Binding {
         self.machine == b.machine && self.same_provider_account(b)
     }
 
+    // Subscriptions have a separate portable contract. For a key the
+    // package fingerprint is also the contract of the confirmed delivery.
+    pub(super) fn accepts_confirmation(&self, b: &Self) -> bool {
+        self.same_shared_account(b)
+            && (self.method != "api-key" || self.fingerprint == b.fingerprint)
+    }
+
     fn same_provider_account(&self, b: &Self) -> bool {
         self.provider == b.provider && self.account_id == b.account_id && self.method == b.method
     }

@@ -150,7 +150,10 @@ impl Login {
         self.live.try_lock().is_ok_and(|live| live.installed)
     }
     pub fn current(&self) -> Option<u64> {
-        if self.shared().is_some_and(|s| s.signed_out()) {
+        if self
+            .shared()
+            .is_some_and(|s| s.signed_out() || s.needs_new_key())
+        {
             return None;
         }
         let n = self.generation.load(Ordering::Acquire);

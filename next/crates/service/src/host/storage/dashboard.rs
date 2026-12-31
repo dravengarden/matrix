@@ -330,7 +330,7 @@ fn holders_on(route: &Route) -> Result<Vec<String>> {
         .collect())
 }
 
-fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
+pub(super) fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
     let a = r.account.as_ref().context("missing account")?;
     let login = r.login().context("missing login")?;
     let (installed, pending, uncertain) = login.status()?;
@@ -377,6 +377,9 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
         .collect();
     if state.owner != ac::Owner::New || !a.admitted || state.admitted != Some(true) {
         holds.push("Account not admitted".into());
+    }
+    if login.shared().is_some_and(|s| s.needs_new_key()) {
+        holds.push("Enter the API key again".into());
     }
     if state.brake_unseen || state.looping {
         holds.push("Repeated restarts".into());
