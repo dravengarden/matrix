@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { copyId, fork } from "./fork.ts";
+import { copyId, fork, notForkable } from "./fork.ts";
 import { Matrix } from "./line.ts";
 import { offered } from "./manage.ts";
 import { inspect } from "./paths.ts";
@@ -191,4 +191,11 @@ test("only a native copy of the pinned agent inherits its saved revision", async
   expect((await line.fork("n-a", body)).state).toBe("done");
   expect(asked).toHaveLength(1);
   expect(asked[0]).not.toHaveProperty("target");
+});
+
+test("a managed call cannot be forked even when it has a worktree", () => {
+  const source = { provider: "codex", project: "demo" };
+  const reason = (r: Json) => notForkable(r as Parameters<typeof notForkable>[0]);
+  expect(reason(source)).toBeUndefined();
+  expect(reason({ ...source, parent: "n-source" })).toBe("A managed call cannot be forked");
 });

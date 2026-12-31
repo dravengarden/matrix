@@ -478,6 +478,7 @@ async fn failed_fetch_can_be_retried_by_a_person() -> Result<()> {
 }
 #[path = "gateway.rs"]
 mod gateway;
+mod programs;
 
 #[path = "live_controls.rs"]
 mod live_controls;

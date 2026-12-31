@@ -1,3 +1,4 @@
+import { artifactPath, widgetPath, widgetRequest } from "./widgets.ts";
 import { UiLogs } from "./uiLogs.ts";
 import { OpenFirst } from "./openFirst.ts";
 import { keepApproval, offerApproval } from "./approvalRecovery.ts";
@@ -456,6 +457,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
     return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
+  const image = artifactPath.exec(path);
+  if (image && req.method === "GET") return call("/v1/images/" + image[1], { signal: req.signal });
+  const interaction = widgetRequest(req, path, call);
+  if (interaction) return interaction;
   if (path === "/api/plugins" && req.method === "GET" && choice === undefined)
     await readChoice(req.signal).catch(() => false);
   if (record(choice) && choice["settings_extension_management"] === true) {
@@ -956,6 +961,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
+  if (!migrating && !url.search && (widgetPath.test(url.pathname) || artifactPath.test(url.pathname))) return old(req);
   // Run addresses contain a new session ID. Only this local handler may
   // consume them, and only in the shell with no legacy server.
   if (!migrating && !url.search && /^\/api\/automations\/[\w-]+\/runs\/n-[\w-]+(?:\/(?:seen|continue))?$/.test(url.pathname))
