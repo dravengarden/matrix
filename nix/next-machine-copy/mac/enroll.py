@@ -133,9 +133,11 @@ def exercise(root, repo, binary, ws, events):
           "no ACP session in selected project")
     worker, adapter = map(int, (root / "started").read_text().split())
     assert alive(worker) and alive(adapter)
-    command = subprocess.check_output(["/bin/ps", "-p", str(worker), "-o", "command="], text=True)
+    command = subprocess.check_output(["/bin/ps", "-ww", "-p", str(worker), "-o", "command="], text=True)
     assert str(binary.parent / "matrix-acp-worker") in command and sid in command
     core(command="stop_session", session_id=sid, command_id="finish-fixture")
+    ack = stop_results.get(timeout=12)
+    assert ack["session_id"] == sid and ack["accepted"], ack.get("reason")
     until(lambda: not alive(worker) and not alive(adapter), "worker or adapter survived Stop")
     print("PASS staged worker and scripted ACP started and exited", flush=True)
 
@@ -153,13 +155,18 @@ def controller(ws):
                     adapter_events.put(event)
                 if data.get("type") == "runtime":
                     frame = data["frame"]
-                    print("runtime", frame.get("type"), str(frame)[:360], flush=True)
+                    if frame.get("type") == "command_ack" and frame.get("command_id") == "finish-fixture":
+                        stop_results.put(frame)
+                    worker = frame.get("worker", {})
+                    print("runtime", frame.get("type"), worker.get("state"),
+                          worker.get("exit_detail"), frame.get("reason"), flush=True)
                 yield raw
 
     guest.controller(Observe())
 
 
 adapter_events = queue.Queue()
+stop_results = queue.Queue()
 
 
 def check(root, binary):
