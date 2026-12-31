@@ -17,9 +17,24 @@ pub(super) const FAMILY: Family = Family {
 
 pub(super) const TOPIC: Topic = Topic {
     name: "docs",
-    open: FAMILY.open,
-    value: |_| json!({"types":DOCS_ACTION}),
-    actions: |_| "// docs.present: help(\"docs\").\n".into(),
+    open: |d| (FAMILY.open)(d) || (super::reads::docs::FAMILY.open)(d),
+    value: |d| {
+        let mut text = String::new();
+        if (super::reads::docs::FAMILY.open)(d) {
+            text.push_str(super::reads::docs::SDK);
+        }
+        if (FAMILY.open)(d) {
+            text.push_str(DOCS_ACTION);
+        }
+        json!({"types":text})
+    },
+    actions: |d| {
+        if !d.docs {
+            String::new()
+        } else {
+            "// docs.present: help(\"docs\").\n".into()
+        }
+    },
     cards: &[],
 };
 

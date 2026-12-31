@@ -528,6 +528,7 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 {
                     tx.execute("DELETE FROM service_idle_queue WHERE session=?",[session])?;
                 }
+                if let Some(c)=&i.widget{c.commit(tx,session,(service.now)())?;}
                 if let Some(n)=&i.notice{
                     // Do not enqueue behind another turn. Its completion might
                     // spend the last point or advance a person’s waiting text.

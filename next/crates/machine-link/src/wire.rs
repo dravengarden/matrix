@@ -153,11 +153,16 @@ pub fn command(
                     expected_worker_epoch: Some(worker_epoch),
                 }
             }
-            Action::Aside { worker, question }
-                if worker == &worker_epoch
-                    && s.btw.as_ref().is_some_and(|b| b.supported)
-                    && s.agent_session_id.is_some()
-                    && !question.trim().is_empty() =>
+            Action::Aside {
+                worker,
+                question,
+                history,
+            } if worker == &worker_epoch
+                && s.btw
+                    .as_ref()
+                    .is_some_and(|b| b.supported && (history.is_empty() || b.multi_turn))
+                && s.agent_session_id.is_some()
+                && !question.trim().is_empty() =>
             {
                 CoreCommand::BtwAsk {
                     session_id,
@@ -166,7 +171,7 @@ pub fn command(
                     conversation_id: command_id.clone(),
                     command_id,
                     question: question.clone(),
-                    history: vec![],
+                    history: history.clone(),
                 }
             }
             Action::Wrap { worker, turn }

@@ -109,6 +109,9 @@ pub struct Config {
     pub(super) review_explain: bool,
     #[serde(default)]
     pub(super) selection_review: BTreeSet<String>,
+    /// Machines whose package has the sandbox for the read programs of agents.
+    #[serde(default)]
+    pub(super) agent_programs: BTreeSet<String>,
     /// Machines whose sessions may write to sessions on every Machine, as
     /// those on the host of the old Controller. Others stay on their own.
     #[serde(default)]
@@ -542,6 +545,7 @@ impl Config {
                 .chain(&cfg.project_checks)
                 .chain(&cfg.repository_view)
                 .chain(&cfg.extension_view)
+                .chain(&cfg.agent_programs)
                 .all(|id| cfg.machines.contains_key(id)),
             "unknown Machine for file search"
         );

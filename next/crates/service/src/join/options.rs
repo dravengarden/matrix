@@ -595,3 +595,33 @@ fn option_work_skips_unrelated_frames() -> Result<()> {
         Ok(())
     })
 }
+
+impl Joined {
+    pub(crate) fn observed_options(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        provider: &str,
+        version: &str,
+    ) -> Result<Value> {
+        let mut options = super::summary::latest(tx, session, "config_options")?
+            .unwrap_or_default()["options"]
+            .take();
+        if provider == "grok"
+            && let Some(items) = options.as_array_mut()
+        {
+            items.retain(|o| o["id"] != "mode");
+            for item in items {
+                if item["id"] == "permission_mode" {
+                    item["id"] = json!("mode");
+                }
+            }
+        }
+        self.describe_choices(tx, session, &mut options)?;
+        let mut preferences = desired(tx, session, false, "service_options")?;
+        preferences.extend(desired(tx, session, false, "service_modes")?);
+        Ok(
+            json!({"session_id":session,"provider":provider,"version":version,"options":options,"preferences":preferences}),
+        )
+    }
+}

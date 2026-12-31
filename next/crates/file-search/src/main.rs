@@ -1,12 +1,14 @@
 //! Shows one session checkout: finds file names, lists a directory and reads a
 //! file or a change. The Machine starts it with a private socket and its own directories.
 //! Selection review can add unreferenced objects, never change a checkout.
-//! Project checks require a separate, explicit request from the resident.
+//! Project checks and read programs of agents require a separate, explicit
+//! request from the resident.
 mod changes;
 mod checks;
 mod git;
 mod history;
 mod place;
+mod programs;
 mod search;
 mod selection;
 mod view;
@@ -26,7 +28,9 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const REQUEST_BYTES: u64 = 16 * 1024;
+const REQUEST_BYTES: usize = 16 * 1024;
+/// A program with its SDK, or one answer of 256 KiB for it.
+const PROGRAM_BYTES: u64 = 1024 * 1024;
 const PARALLEL: usize = 8;
 const PEER_PATIENCE: Duration = Duration::from_secs(5);
 
@@ -126,19 +130,33 @@ fn serve(listener: &UnixListener, roots: &Arc<[PathBuf]>) -> Result<()> {
         let busy = open.fetch_add(1, Ordering::Relaxed) >= PARALLEL;
         std::thread::spawn(move || {
             // A peer that went away needs no answer.
-            let _ = converse(&stream, &roots, busy);
+            let _ = converse(&stream, &roots, busy, &open);
             open.fetch_sub(1, Ordering::Relaxed);
         });
     }
     Ok(())
 }
 
-fn converse(mut stream: &UnixStream, roots: &[PathBuf], busy: bool) -> Result<()> {
+fn converse(
+    mut stream: &UnixStream,
+    roots: &[PathBuf],
+    busy: bool,
+    open: &AtomicUsize,
+) -> Result<()> {
     stream.set_read_timeout(Some(PEER_PATIENCE))?;
     stream.set_write_timeout(Some(PEER_PATIENCE))?;
     let mut line = String::new();
-    BufReader::new(stream.take(REQUEST_BYTES)).read_line(&mut line)?;
-    let answer = if busy {
+    BufReader::new(stream.take(PROGRAM_BYTES)).read_line(&mut line)?;
+    let program = programs::requested(&line);
+    let answer = if let Some((session, step)) = program {
+        // A waiting program must not take the place of a file view.
+        open.fetch_sub(1, Ordering::Relaxed);
+        let answer = programs::handle(stream, &session, step);
+        open.fetch_add(1, Ordering::Relaxed);
+        answer
+    } else if line.len() > REQUEST_BYTES {
+        Err(anyhow::anyhow!("not a file search"))
+    } else if busy {
         Err(anyhow::anyhow!("too many file searches"))
     } else {
         answer(&line, roots, stream)

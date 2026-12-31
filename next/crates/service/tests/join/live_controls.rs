@@ -97,13 +97,13 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn side_question_only_on_advertised_worker() -> Result<()> {
-    question(false).await
+    question(false, false).await
 }
 
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn side_question_disconnect_is_unknown_after_restart() -> Result<()> {
-    question(true).await
+    question(true, false).await
 }
 
 // Claude is refused by side_lane. Even the admitted Codex path must never
@@ -115,11 +115,22 @@ async fn no_second_question(ws: &mut Socket) -> Result<()> {
     Ok(())
 }
 
-async fn question(disconnect: bool) -> Result<()> {
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn side_question_followup_and_cancel_are_bound_to_the_worker() -> Result<()> {
+    question(false, true).await
+}
+
+async fn question(disconnect: bool, follow: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (host, mut ws, start) = start(root.path(), "side_questions").await?;
+    let (mut host, mut ws, start) = start(root.path(), "side_questions").await?;
     let config_path = root.path().join("config");
     let q = json!({"session":"n-a","operation":"side1","worker":"w","question":"why?"});
+    let mut q = q;
+    if follow {
+        q["history"] = json!([{"question":"first","answer":"only for the worker"}]);
+        q["question"] = json!("a".repeat(9000));
+    }
     let query = json!({"session":"n-a"});
     assert_eq!(post(&host, "/v1/side", q.clone()).await?.0, 409);
     event(
@@ -150,7 +161,68 @@ async fn question(disconnect: bool) -> Result<()> {
     let status = post(&host, "/v1/side/read", query.clone()).await?;
     assert!(status.1.contains("pending"), "{status:?}");
     let cmd = workers::next(&mut ws, "btw_ask").await?;
-    assert_eq!(cmd["question"], "why?");
+    assert_eq!(cmd["question"], q["question"]);
+    if follow {
+        assert_eq!(cmd["history"], q["history"]);
+        let id = &cmd["request_id"];
+        let send_event = |e: Value| json!({"type":"btw_event","worker_epoch":"w","session_id":"n-a","request_id":id,"conversation_id":id,"event":e});
+        let headers = format!(
+            "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nMatrix-Reads: side\r\n"
+        );
+        let read = json!({"session":"n-a","operation":"side1"}).to_string();
+        send(&mut ws, send_event(json!({"kind":"delta","text":"part"}))).await?;
+        timeout(Duration::from_secs(4), async {
+            loop {
+                let (_, body) = host.request("/v1/side/read", Some(&read), &headers).await?;
+                let r: Value = serde_json::from_str(&body)?;
+                assert_eq!(r["multi_turn"], true);
+                assert_eq!(r["cancel"], true);
+                if r["partial"] == "part" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        let mut control =
+            json!({"session":"n-a","operation":"side1","worker":"other","discard":false});
+        assert_eq!(
+            post(&host, "/v1/side/control", control.clone()).await?.0,
+            409
+        );
+        control["worker"] = json!("w");
+        assert_eq!(
+            post(&host, "/v1/side/control", control.clone()).await?.0,
+            202
+        );
+        let stop = workers::next(&mut ws, "btw_cancel").await?;
+        assert_eq!(&stop["request_id"], id);
+        send(&mut ws, send_event(json!({"kind":"cancelled"}))).await?;
+        workers::next(&mut ws, "btw_discard").await?;
+        let (_, body) = host.request("/v1/side/read", Some(&read), &headers).await?;
+        assert_eq!(serde_json::from_str::<Value>(&body)?["cancelled"], true);
+        assert_eq!(post(&host, "/v1/side/control", control).await?.0, 409);
+        if let Some(bin) = std::env::var_os("READ_SIDE") {
+            host.child.kill().await?;
+            for (old, new) in [
+                ("witness", "generation"),
+                ("witness.lock", "generation.lock"),
+            ] {
+                fs::copy(root.path().join(old), root.path().join(new))?;
+            }
+            ensure!(
+                std::process::Command::new(bin)
+                    .arg("--check-return")
+                    .arg(root.path())
+                    .status()?
+                    .success(),
+                "previous reader refused"
+            );
+            return Ok(());
+        }
+        return host.stop().await;
+    }
     assert_ne!(post(&host, "/v1/side", q.clone()).await?.0, 202);
     no_second_question(&mut ws).await?;
     if disconnect {

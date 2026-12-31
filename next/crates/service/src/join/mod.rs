@@ -108,6 +108,7 @@ mod summary;
 mod transfer;
 pub(crate) mod uploads;
 mod view;
+pub(crate) mod widgets;
 mod wrap;
 
 use crate::{
@@ -272,6 +273,7 @@ struct Intake {
     draft: Option<DraftMark>,
     answer: Option<String>,
     call: Option<calls::Record>,
+    widget: Option<widgets::Click>,
     notice: Option<calls_notice::Notice>,
     control: Option<control::Order>,
     initial: serde_json::Map<String, Value>,
@@ -915,6 +917,7 @@ impl Joined {
                 _ => None,
             },
             call,
+            widget: widgets::current(session, op),
             notice,
             control,
             initial,

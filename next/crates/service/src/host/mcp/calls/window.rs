@@ -1,7 +1,7 @@
 //! Same scalar and serialized-byte windows as agent_api at 444e09200a.
 use super::input::valid_id;
 use serde_json::{Value, json};
-pub(super) fn arg_str<'v>(args: &'v Value, key: &str) -> Result<&'v str, String> {
+pub(in crate::host::mcp) fn arg_str<'v>(args: &'v Value, key: &str) -> Result<&'v str, String> {
     args.get(key)
         .and_then(Value::as_str)
         .filter(|value| valid_id(value))
@@ -9,7 +9,12 @@ pub(super) fn arg_str<'v>(args: &'v Value, key: &str) -> Result<&'v str, String>
 }
 
 // Name the violated bound: a bare code made callers guess and retry.
-pub(super) fn arg_u64(args: &Value, key: &str, default: u64, max: u64) -> Result<u64, String> {
+pub(in crate::host::mcp) fn arg_u64(
+    args: &Value,
+    key: &str,
+    default: u64,
+    max: u64,
+) -> Result<u64, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(default),
         Some(value) => value
@@ -21,7 +26,7 @@ pub(super) fn arg_u64(args: &Value, key: &str, default: u64, max: u64) -> Result
 
 // A text window larger than the bound is a request for "as much as fits":
 // clamp it and let range.next continue, instead of a refusal and a retry.
-fn arg_chars(args: &Value, default: u64, max: u64) -> Result<u64, String> {
+pub(in crate::host::mcp) fn arg_chars(args: &Value, default: u64, max: u64) -> Result<u64, String> {
     match args.get("chars") {
         None | Some(Value::Null) => Ok(default),
         Some(value) => value
@@ -32,7 +37,11 @@ fn arg_chars(args: &Value, default: u64, max: u64) -> Result<u64, String> {
     }
 }
 
-pub(super) fn page_limit(args: &Value, default: u64, max: u64) -> Result<usize, String> {
+pub(in crate::host::mcp) fn page_limit(
+    args: &Value,
+    default: u64,
+    max: u64,
+) -> Result<usize, String> {
     let limit = arg_u64(args, "limit", default, max)?;
     if limit == 0 {
         return Err(format!("invalid_argument: limit must be 1..={max}"));
@@ -40,7 +49,7 @@ pub(super) fn page_limit(args: &Value, default: u64, max: u64) -> Result<usize, 
     usize::try_from(limit).map_err(|_| "invalid_argument".into())
 }
 
-fn explicit_arg(args: &Value, key: &str) -> bool {
+pub(in crate::host::mcp) fn explicit_arg(args: &Value, key: &str) -> bool {
     args.get(key).is_some_and(|value| !value.is_null())
 }
 fn rejected_option_hint(key: &str, allowed: &[&str]) -> &'static str {
@@ -59,7 +68,7 @@ fn rejected_option_hint(key: &str, allowed: &[&str]) -> &'static str {
 
 // Name the rejected key and the accepted ones; a bare code was the most
 // common reason agents retried a read with another guessed option.
-pub(super) fn only_keys(args: &Value, allowed: &[&str]) -> Result<(), String> {
+pub(in crate::host::mcp) fn only_keys(args: &Value, allowed: &[&str]) -> Result<(), String> {
     let Value::Object(map) = args else {
         return Err("invalid_argument: options must be an object".to_owned());
     };
