@@ -27,6 +27,8 @@ if needs page; then
   bash next/install/adapter.sh next/gui "$TMPDIR/adapter.js"
   live=${PAGE_INSTALLED:?}
   older=${PAGE_OLDER:?}
+  test "$(nix hash path "$live" --type sha256 --base32)" = "${PAGE_INSTALLED_HASH:?}"
+  test "$(nix hash path "$older" --type sha256 --base32)" = "${PAGE_OLDER_HASH:?}"
   printf '%s\n' "$live" "$older" > "$out/EARLIER"
   python3 -B next/install/assemble.py "$out/web" "$TMPDIR/adapter.js" "$TMPDIR/page" "$(date +%s)" "$TMPDIR/worker.js" "$live" "$older"
   python3 -B next/install/check-pages.py "$TMPDIR/page"

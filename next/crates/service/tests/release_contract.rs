@@ -10,6 +10,9 @@ fn attachment_round_trip() {
     let request: Request = serde_json::from_value(input.clone()).unwrap();
     request.validate().unwrap();
     let wire = serde_json::to_string(&request).unwrap();
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&wire).unwrap(), input);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&wire).unwrap(),
+        input
+    );
     println!("REQUEST {wire}");
 }

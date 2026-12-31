@@ -30,6 +30,8 @@ def dependency(name, available):
 
 
 def pristine(head):
+    if HERE != (Path.cwd() / "tests/next-release").resolve():
+        raise RuntimeError("execute the candidate's own release script")
     if revision("HEAD") != head or git(
         "status", "--porcelain", "--untracked-files=normal"
     ):
@@ -77,8 +79,16 @@ def run(plan, head, logs, work, args):
     for key in ("FILTER", "PRESS_SEEDS", "SLOW_ROOT", "GAP_BIN", "PYTHONOPTIMIZE"):
         env.pop(key, None)
     candidate.reject(env)
-    for key in ("CLAUDECODE", "CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR", "EDGE_CONFIG",
-                "SLOW_SERVICE", "SLOW_PAGE", "SLOW_CONFIG", "SLOW_OFFERS"):
+    for key in (
+        "CLAUDECODE",
+        "CARGO_TARGET_DIR",
+        "CARGO_BUILD_BUILD_DIR",
+        "EDGE_CONFIG",
+        "SLOW_SERVICE",
+        "SLOW_PAGE",
+        "SLOW_CONFIG",
+        "SLOW_OFFERS",
+    ):
         env.pop(key, None)
     results = {}
 
@@ -203,7 +213,9 @@ def run(plan, head, logs, work, args):
                 step(name, True)
             available = {**args.carried, **results}
             # Consumer proof is part of the cross-language invocation.
-            for name, needs in sorted(dependencies.items(), key=lambda item: item[0].startswith("group:")):
+            for name, needs in sorted(
+                dependencies.items(), key=lambda item: item[0].startswith("group:")
+            ):
                 if name in plan.checks:
                     needs = [dependency(n, available) for n in needs]
                     results[name] = dict(
@@ -317,8 +329,13 @@ def main(argv=None):
         return 0
     pristine(head)
     candidate.reject(os.environ)
-    for driver in (args.driver, os.environ.get("OFFLINE_REHEARSAL") if args.full else None):
+    for driver in (
+        args.driver,
+        os.environ.get("OFFLINE_REHEARSAL") if args.full else None,
+    ):
         if driver:
+            if not Path(driver).is_absolute():
+                parser.error("driver must be an absolute candidate path")
             path = Path(driver).resolve(strict=True).relative_to(Path.cwd())
             git("ls-files", "--error-unmatch", "--", str(path))
     logs = (
@@ -341,11 +358,32 @@ def main(argv=None):
         row["tested_at"] = head
         row["receipt"] = str(status)
     results.update(receipt["carried"])
-    receipt["open_gaps"] = [key for key in receipt["open_gaps"]
-                            if not results.get(receipt["gap_checks"][key], {}).get("passed")]
-    passed = bool(results) and not receipt["open_gaps"] and all(row["passed"] is True for row in results.values())
-    receipt.update(passed=passed, seconds=time.monotonic() - start, results=results)
+    receipt["open_gaps"] = [
+        key
+        for key in receipt["open_gaps"]
+        if not results.get(receipt["gap_checks"][key], {}).get("passed")
+    ]
+    passed = (
+        bool(results)
+        and not receipt["open_gaps"]
+        and all(row["passed"] is True for row in results.values())
+    )
+    receipt.update(
+        candidate_build=head,
+        passed=passed,
+        seconds=time.monotonic() - start,
+        results=results,
+    )
     publish(status, receipt)
+    print(
+        "PASS" if passed else "FAIL",
+        head[:10],
+        len(results),
+        "results,",
+        len(receipt["open_gaps"]),
+        "open gaps",
+        status,
+    )
     return 0 if passed else 1
 
 

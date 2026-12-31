@@ -141,7 +141,9 @@ def repair_state(path, base, head):
             raise ValueError("invalid test receipt for " + name)
         if row["tested_at"] != last:
             git("merge-base", "--is-ancestor", row["tested_at"], last)
-    if prior.get("passed") is not (all(row["passed"] for row in previous.values()) and not prior.get("open_gaps")):
+    if prior.get("passed") is not (
+        all(row["passed"] for row in previous.values()) and not prior.get("open_gaps")
+    ):
         raise ValueError("inconsistent previous verdict")
     if "browser" in previous and "cases_passed" in previous["browser"]:
         batch = previous.pop("browser")
@@ -182,8 +184,14 @@ def build(args):
     links = defaultdict(set)
     gaps = {}
     targets, stale = {}, []
+    legacy = False
     if args.repair:
         previous = json.loads(args.repair.read_text())
+        legacy = previous.get("candidate_build") != previous["head"]
+        if legacy and not args.plan:
+            raise ValueError(
+                "legacy receipt has no verified build origin. Plan from the last verified base"
+            )
         for key in previous.get("open_gaps", previous.get("unknown", {})):
             gaps[key] = previous["unknown"][key]
 
@@ -227,7 +235,11 @@ def build(args):
 
         for path in paths:
             one = related.select(base, head, edges, paths=[path])
-            gaps.update(one.unknown)
+            for key, finding in one.unknown.items():
+                if key in gaps and gaps[key] != finding:
+                    gaps[key + " at " + head] = finding
+                else:
+                    gaps[key] = finding
             for key, proofs in one.links.items():
                 if key == WALK:
                     continue
@@ -235,16 +247,68 @@ def build(args):
                     raise ValueError("recorded links must name a focused case: " + key)
                 for proof in proofs:
                     add(key, path, proof)
+        # Generated files carry the source contract's identity only when
+        # regeneration is itself checked and the sole source edit is the alias.
+        spec = "next/crates/service/contract.tsp"
+        if (
+            spec in paths
+            and "check:bindings" in links
+            and "contract:producer:Attachments" in links
+        ):
+            delta = related.git("diff", "-U0", base, head, "--", spec)
+            changed_lines = [
+                line[1:].strip()
+                for line in delta.splitlines()
+                if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
+            ]
+            if changed_lines and all(
+                re.fullmatch(r"alias Attachments = List<UploadPart, \d+>;", line)
+                for line in changed_lines
+            ):
+                for side in ("producer", "consumer"):
+                    target = f"contract:{side}:Attachments"
+                    source = f"contract:{side}:unresolved"
+                    if source in links and all(
+                        re.fullmatch(
+                            r"next/crates/service/(contract\.part\d+\.generated\.ts|contract\.generated\.ts|descriptor\.json|src/generated\.rs)",
+                            path,
+                        )
+                        for path in files[source]
+                    ):
+                        files[target].update(files[source])
+                        links[target].update(links.pop(source))
+                        links[target].add(
+                            "generated from the sole changed alias, verified by check:bindings"
+                        )
         for key in list(links):
             if key.startswith("group:WebKit opening probe for "):
                 for path in files[key]:
-                    add("stand:legacyNavigate@webkit-phone", path, "WebKit session opening and navigation probe")
+                    add(
+                        "stand:legacyNavigate@webkit-phone",
+                        path,
+                        "WebKit session opening and navigation probe",
+                    )
             if key.startswith("gate:") and key.count(":") == 1:
-                candidates = [n for n in links if n.startswith("gate:service:") and n.endswith("::" + key[5:])]
+                candidates = [
+                    n
+                    for n in links
+                    if n.startswith("gate:service:") and n.endswith("::" + key[5:])
+                ]
                 if len(candidates) == 1:
                     files[candidates[0]].update(files[key])
                     links[candidates[0]].update(links.pop(key))
-        targets, stale = scope.expand(base, head, paths, edges, prior, links, files, gaps, add)
+        targets, stale = scope.expand(
+            base,
+            head,
+            paths,
+            edges,
+            prior,
+            links,
+            files,
+            gaps,
+            add,
+            previous.get("assignments") if args.repair else None,
+        )
         components = tuple(
             c
             for c, k in [
@@ -327,9 +391,12 @@ def build(args):
             del links[key]
         for path in page:
             links.pop("group:screen mapping for " + path, None)
-        gaps = {
-            k: v for k, v in gaps.items() if not v.startswith("screen mapping for ")
-        }
+        for key, value in list(gaps.items()):
+            if (
+                value.startswith("screen mapping for ")
+                and value.removeprefix("screen mapping for ") in page
+            ):
+                gaps[key] = "pictures"
         for path in shared:
             add("pictures", path, picture_reason)
     elif any(shared_kind(p) for p in page):
@@ -365,9 +432,24 @@ def build(args):
             )
     needed = set(components)
     if not args.full:
-        if WALK in links or "real:queueRows" in links or any(k.startswith("group:slow-line") for k in links):
+        if (
+            WALK in links
+            or "real:queueRows" in links
+            or any(k.startswith("group:slow-line") for k in links)
+        ):
             needed.update(("service", "page", "web", "session"))
-        if any(k.startswith(("joined:", "websocket:", "guards:", "gate:service::host:", "gate:service::joined:")) for k in links):
+        if any(
+            k.startswith(
+                (
+                    "joined:",
+                    "websocket:",
+                    "guards:",
+                    "gate:service::host:",
+                    "gate:service::joined:",
+                )
+            )
+            for k in links
+        ):
             needed.add("session")
         if "installer" in needed:
             needed.update(("service", "page", "web", "session"))
@@ -444,8 +526,7 @@ def build(args):
                 case + "@" + layout
                 for case in cases
                 for layout in LAYOUTS
-                if not args.full
-                and layout not in targets[case]
+                if not args.full and layout not in targets[case]
             ),
             screens=[]
             if picture_reason
@@ -454,11 +535,19 @@ def build(args):
         ),
         assignments=targets,
         stale=stale,
+        stale_count=len(stale),
+        legacy_plan_only=legacy,
         carried=carried,
         previous_receipt=str(args.repair) if args.repair else None,
         wait_jobs=args.wait_jobs,
         shards=args.shards,
     )
     return receipt, Plan(
-        receipt["tier"], tuple(checks), cases, receipt["layouts"], components, expected, targets
+        receipt["tier"],
+        tuple(checks),
+        cases,
+        receipt["layouts"],
+        components,
+        expected,
+        targets,
     )

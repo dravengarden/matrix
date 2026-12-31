@@ -18,6 +18,15 @@ SCRIPT = "tests/session-choice/select.mts"
 ORIGIN = "https://localhost:34871"
 
 
+def historical(key):
+    page = Path(os.environ[key]).resolve(strict=True)
+    digest = subprocess.check_output(
+        ["nix", "hash", "path", page, "--type", "sha256", "--base32"], text=True).strip()
+    if digest != os.environ[key + "_HASH"]:
+        raise ValueError(key + " differs from the release record")
+    return page
+
+
 def assemble(root, full):
     def run(*args, **kwargs):
         subprocess.run(args, check=True, **kwargs)
@@ -40,12 +49,7 @@ def assemble(root, full):
         return
 
     # Three distinct historical inputs. Retain the original hashes on disk.
-    previous, installed, legacy = [Path(os.environ[k]).resolve(strict=True)
-                                   for k in ("PAGE_BEFORE", "PAGE_INSTALLED", "PAGE_MIGRATION")]
-    digest = subprocess.check_output(
-        ["nix", "hash", "path", installed, "--type", "sha256", "--base32"], text=True).strip()
-    if digest != os.environ["PAGE_INSTALLED_HASH"]:
-        raise ValueError("installed page hash differs from the release record")
+    previous, installed, legacy = map(historical, ("PAGE_BEFORE", "PAGE_INSTALLED", "PAGE_MIGRATION"))
     copy = root / "installed"
     shutil.copytree(installed, copy)
     copy.chmod(0o755)
@@ -120,6 +124,11 @@ def browser(plan, root, logs, jobs, shards):
                ROUNDS="1", PAGE=str(root / "current"))
     for key in ("PAGE_BEFORE", "PAGE_MIGRATION", "BUNDLE_TEST", "BUNDLE_TRANSITION", "PICTURES", "PYTHONOPTIMIZE"):
         env.pop(key, None)
+    updates = {c for c in plan.cases if c.startswith("update") and c != "updateInstalled"}
+    if updates:
+        env["PAGE_BEFORE"] = str(historical("PAGE_BEFORE"))
+    if updates & {"updateFull", "updateNearlyFull", "updateTabs", "updateSent"}:
+        env["PAGE_MIGRATION"] = str(historical("PAGE_MIGRATION"))
     inventory = json.loads(subprocess.check_output(
         ["node", SCRIPT, "--inventory"], env=dict(env, BUNDLE_TEST="1")))
     expected = getattr(plan, "inventory", CASES)
@@ -127,8 +136,6 @@ def browser(plan, root, logs, jobs, shards):
         raise RuntimeError(f"case inventory drift: {set(inventory) ^ expected}")
     full = "updateInstalled" in plan.cases or any(c.startswith("bundle-") for c in plan.cases)
     package = logs / "packages" / "page"
-    # RETAINED_PAGE belongs to the isolated real stand. Its external bundle
-    # origin is forbidden by the ordinary same-origin browser fixture.
     if not full and package.is_dir():
         package = candidate.package(logs, candidate.revision("HEAD"), "page")
         # Run the narrow page check on the exact Nix output built above.

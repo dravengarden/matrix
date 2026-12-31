@@ -20,9 +20,12 @@ def walk(name, env, stream):
     def pin(key):
         return candidate.package(logs, env["head"], key)
 
-    env = dict(env, SERVICE=str(pin("service") / "bin/service"),
-               SESSION_FIXTURE=str(pin("session")),
-               HOST_TEST=candidate.program(env, "HOST_TEST", stream))
+    env = dict(
+        env,
+        SERVICE=str(pin("service") / "bin/service"),
+        SESSION_FIXTURE=str(pin("session")),
+        HOST_TEST=candidate.program(env, "HOST_TEST", stream),
+    )
     cmd = ["bash", "tests/slow-line/stand.sh", env["SLOW_LEDGER"], pin("page")]
     if name == "real:queueRows":
         for follow in [False, True]:
@@ -95,7 +98,7 @@ def verify_walk(text, actions):
 def service_test(name):
     for label, binary, flags in [
         ("guards:service::joined:", "JOINED_TEST", ["--ignored"]),
-        ("guards:service::host:", "HOST_TEST", ["--ignored"]),
+        ("guards:service::host:", "HOST_TEST", []),
         ("guards:service:", "SERVICE_LIB_TEST", []),
         ("gate:cli::http:", "CLI_HTTP_TEST", []),
         ("gate:service::host:", "HOST_TEST", []),
@@ -107,6 +110,10 @@ def service_test(name):
         if name.startswith(label):
             test = name[len(label) :]
             if re.fullmatch(r"\w+(?:::\w+)*", test):
+                if label == "guards:service::host:" and test.startswith("websocket::"):
+                    flags = ["--ignored"]
+                if label == "guards:service:" and "claude_safety_tests_handoff" in test:
+                    flags = ["--ignored"]
                 return binary, test, flags
     if name.startswith("gate:") and name[5:] in {
         "states_and_notices_have_one_order",
@@ -123,6 +130,7 @@ def service_test(name):
 def execute(name, env, stream, args):
     candidate.reject(env)
     env = {k: v for k, v in env.items() if k != "CLAUDECODE"}
+
     def command(*cmd):
         subprocess.run(
             cmd, env=env, stdout=stream, stderr=subprocess.STDOUT, check=True
@@ -209,8 +217,12 @@ def execute(name, env, stream, args):
     elif (target := service_test(name)) is not None:
         binary, exact, flags = target
         if binary in ("HOST_TEST", "JOINED_TEST"):
-            env["SESSION_FIXTURE"] = str(candidate.package(env["logs"], env["head"], "session"))
-        probes.program_test(binary, exact, flags, env, stream, name.startswith("guards:"))
+            env["SESSION_FIXTURE"] = str(
+                candidate.package(env["logs"], env["head"], "session")
+            )
+        probes.program_test(
+            binary, exact, flags, env, stream, name.startswith("guards:")
+        )
     elif name == "contract:producer:Attachments":
         probes.contract(env, stream)
     elif name.startswith("group:screen mapping for "):

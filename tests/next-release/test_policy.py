@@ -272,6 +272,7 @@ class Policy(unittest.TestCase):
             keys = [gate, "real:queueRows", "real:walk", case, summary]
             data = dict(
                 schema=1,
+                candidate_build=revision(HEAD),
                 kind="release",
                 tier="related",
                 release_base=revision(BASE),
@@ -325,7 +326,9 @@ class Policy(unittest.TestCase):
                 {c.args[0] for c in exact.call_args_list},
                 {"real:walk", "check:harness-types"},
             )
-            self.assertEqual([c.args[0][-1] for c in cmd.run.call_args_list], ["packages"])
+            self.assertEqual(
+                [c.args[0][-1] for c in cmd.run.call_args_list], ["packages"]
+            )
 
     def test_real_actions_and_machine_evidence(self):
         from focused import verify_actions
@@ -423,7 +426,10 @@ class Policy(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "index.json.gz"
             path.write_bytes(gzip.compress(json.dumps(data).encode()))
-            with patch.dict(candidate.RECORDINGS, {hashlib.sha256(path.read_bytes()).hexdigest(): head}):
+            with patch.dict(
+                candidate.RECORDINGS,
+                {hashlib.sha256(path.read_bytes()).hexdigest(): head},
+            ):
                 result = plan(head + "^", head, "--edges", str(path))
             self.assertIn(name, result["checks"])
             self.assertEqual(result["groups"][name]["estimated_minutes"], 0.2)
@@ -459,7 +465,10 @@ class Policy(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             file = Path(tmp) / "edges"
             file.write_text(json.dumps(edge))
-            with patch.dict(candidate.RECORDINGS, {hashlib.sha256(file.read_bytes()).hexdigest(): head}):
+            with patch.dict(
+                candidate.RECORDINGS,
+                {hashlib.sha256(file.read_bytes()).hexdigest(): head},
+            ):
                 p = plan(head + "^", head, "--edges", str(file))
             self.assertEqual(
                 [k for k in p["checks"] if k.startswith("picture")], [edge["case"]]
@@ -486,7 +495,12 @@ class Policy(unittest.TestCase):
             out = Path(tmp) / "pictures"
             out.mkdir()
             (Path(tmp) / "packages/page").mkdir(parents=True)
-            env = {"head": HEAD, "logs": tmp, "PICTURE_BASELINE": tmp, "MATRIX_VISUAL_FONTS": "font"}
+            env = {
+                "head": HEAD,
+                "logs": tmp,
+                "PICTURE_BASELINE": tmp,
+                "MATRIX_VISUAL_FONTS": "font",
+            }
             names = sorted(policy.SCREENS)[:2]
             for name in names:
                 for kind in ("old", "new", "new-undimmed", "diff"):
