@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Workspace members only. Dependencies stay ordinary.
+exec "$@" -C instrument-coverage -C llvm-args=-runtime-counter-relocation
