@@ -24,6 +24,41 @@ pub(super) fn routes(push: Push, choices: bool, auth: signin::SignIn) -> Router 
         .with_state(push)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Presence {
+    device_id: String,
+    session_id: Option<String>,
+}
+
+pub(super) fn presence(push: Push, service: crate::join::Joined, owner: String) -> Router {
+    Router::new()
+        .route(
+            "/v1/push/presence",
+            axum::routing::post(
+                move |Extension(caller): Extension<Caller>, Json(body): Json<Presence>| async move {
+                    if !matches!(&caller, Caller::Person { subject } if *subject == owner) {
+                        return StatusCode::FORBIDDEN;
+                    }
+                    tokio::task::spawn_blocking(move || {
+                        if body
+                            .session_id
+                            .as_ref()
+                            .is_some_and(|s| !service.owns_session(caller, s))
+                            || push.presence(body.device_id, body.session_id).is_err()
+                        {
+                            return StatusCode::BAD_REQUEST;
+                        }
+                        StatusCode::NO_CONTENT
+                    })
+                    .await
+                    .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
+                },
+            ),
+        )
+        .layer(DefaultBodyLimit::max(4096))
+}
+
 /// A sign-out can name the push address of its browser. The page cannot remove
 /// it afterwards, and it must not wait for a browser that never tells it.
 pub(super) fn forget_on_sign_out(push: Push, auth: signin::SignIn, router: Router) -> Router {

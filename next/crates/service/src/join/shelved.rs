@@ -400,6 +400,7 @@ mod tests {
         (Else, "/v1/projects", "host/storage.rs"),
         (Reads, "/v1/pulls", "host/checkout.rs"),
         (Else, "/v1/push", "host/push.rs"),
+        (Else, "/v1/push/presence", "host/push.rs"),
         (Adds, "/v1/queue/lease", "join/queue_lease.rs"),
         (Reads, "/v1/repository/commit", "host/checkout.rs"),
         (Reads, "/v1/repository/explain", "join/explain.rs"),

@@ -59,7 +59,7 @@ import type { Json } from "./wire.ts";
 
 import { agents, duplicateOptions, accountProvider, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
-import { Subscription } from "./push.ts";
+import { Subscription, presence } from "./push.ts";
 import { creationOpen, creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
 import { conversationPaint, screen } from "../install/prompt-guard.ts";
 import { openingSession, PromptTarget } from "./promptTarget.ts";
@@ -969,7 +969,9 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (!migrating && !url.search && url.pathname === "/api/notifications/presence" &&
       (req.method === "PUT" || req.method === "DELETE")) {
     // Never waits for the browser to list its notices.
+    if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
     waiting.show().catch(() => undefined);
+    if (record(choice) && choice["notification_presence"] === true) return presence(call, req);
     return new Response(null, { status: 204 });
   }
   // The legacy archive and its Undo belong to the same signed-in dataset.

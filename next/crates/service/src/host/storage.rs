@@ -406,6 +406,9 @@ fn choices(
     if cfg.settings_maintenance {
         list["settings_maintenance"] = json!(true);
     }
+    if cfg.push.is_some() && !db.needs_review() {
+        list["notification_presence"] = json!(true);
+    }
     if cfg.settings_observability {
         list["settings_observability"] = json!(true);
     }

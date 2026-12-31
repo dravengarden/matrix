@@ -185,7 +185,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let service = service.with_storage(move || full.low());
     let device = push.clone();
     let notifications = if let Some(sender) = push {
-        let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone());
+        let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone())
+            .merge(push::presence(sender.clone(), service.clone(), cfg.signin.owner.clone()));
         tokio::spawn(sender.run(stop.clone()));
         routes
     } else {
