@@ -11,9 +11,12 @@ import tempfile
 import time
 import traceback
 
+import candidate
+import probes
 from browser import browser, groups, case_passes
 from selection import HERE, git, revision
 from policy import build, SCREENS
+import scope
 from focused import execute, pictures, service_test
 
 
@@ -73,6 +76,10 @@ def run(plan, head, logs, work, args):
     )
     for key in ("FILTER", "PRESS_SEEDS", "SLOW_ROOT", "GAP_BIN", "PYTHONOPTIMIZE"):
         env.pop(key, None)
+    candidate.reject(env)
+    for key in ("CLAUDECODE", "CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR", "EDGE_CONFIG",
+                "SLOW_SERVICE", "SLOW_PAGE", "SLOW_CONFIG", "SLOW_OFFERS"):
+        env.pop(key, None)
     results = {}
 
     screens = {k[8:] for k in plan.checks if k.startswith("picture:")}
@@ -103,6 +110,9 @@ def run(plan, head, logs, work, args):
                         stdout=stream,
                         stderr=subprocess.STDOUT,
                     )
+                if name == "packages":
+                    for component in plan.components:
+                        candidate.package(logs, head, component)
                 ok = True
             except Exception:
                 traceback.print_exc(file=stream)
@@ -145,6 +155,8 @@ def run(plan, head, logs, work, args):
                     if name.startswith("build:"):
                         results[name] = packaged.copy()
                 if not ok:
+                    # A prerequisite failure must remain red even if no build
+                    # group was selected explicitly for a walk-only change.
                     return results
             if plan.cases:
                 step("browser")
@@ -175,6 +187,7 @@ def run(plan, head, logs, work, args):
                     "real:queueRows",
                 ],
             }
+            dependencies.update(probes.dependencies(plan, args.selection))
             for name in plan.checks:
                 if name.startswith("group:direct importers of "):
                     path = name.removeprefix("group:direct importers of ")
@@ -189,7 +202,8 @@ def run(plan, head, logs, work, args):
                     continue
                 step(name, True)
             available = {**args.carried, **results}
-            for name, needs in dependencies.items():
+            # Consumer proof is part of the cross-language invocation.
+            for name, needs in sorted(dependencies.items(), key=lambda item: item[0].startswith("group:")):
                 if name in plan.checks:
                     needs = [dependency(n, available) for n in needs]
                     results[name] = dict(
@@ -198,6 +212,7 @@ def run(plan, head, logs, work, args):
                         checks=needs,
                         seconds=0,
                     )
+                    available[name] = results[name]
         finally:
             Path("next/target").unlink()
         pristine(head)
@@ -268,6 +283,8 @@ def main(argv=None):
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--reason", "--full-reason")
     parser.add_argument("--pictures-reason")
+    parser.add_argument("--wide-reason")
+    parser.add_argument("--sign-off", type=Path)
     parser.add_argument("--nightly", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--repair", type=Path, metavar="PREVIOUS_RESULT_JSON")
     parser.add_argument("--edges", type=Path)
@@ -278,6 +295,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         receipt, plan = build(args)
+        args.base_revision = receipt["base"]
+        args.head_revision = receipt["head"]
         args.inventory = plan.inventory
         args.selection = receipt["groups"]
         args.carried = receipt["carried"]
@@ -287,11 +306,21 @@ def main(argv=None):
     receipt["browser_results"] = sum(
         len(labels) for lane in groups(plan, args.shards) for _, labels in lane
     )
+    try:
+        scope.width(receipt, args)
+        scope.decisions(receipt, args)
+    except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+        parser.error(str(exc))
     # Reason is the first field, on the first output line, before any setup.
     print(json.dumps(receipt, indent=2).replace("{\n  ", "{", 1), flush=True)
     if args.plan:
         return 0
     pristine(head)
+    candidate.reject(os.environ)
+    for driver in (args.driver, os.environ.get("OFFLINE_REHEARSAL") if args.full else None):
+        if driver:
+            path = Path(driver).resolve(strict=True).relative_to(Path.cwd())
+            git("ls-files", "--error-unmatch", "--", str(path))
     logs = (
         args.out
         or Path(tempfile.gettempdir()) / f"release-{head[:10]}-{time.time_ns()}"
@@ -312,7 +341,9 @@ def main(argv=None):
         row["tested_at"] = head
         row["receipt"] = str(status)
     results.update(receipt["carried"])
-    passed = bool(results) and all(row["passed"] is True for row in results.values())
+    receipt["open_gaps"] = [key for key in receipt["open_gaps"]
+                            if not results.get(receipt["gap_checks"][key], {}).get("passed")]
+    passed = bool(results) and not receipt["open_gaps"] and all(row["passed"] is True for row in results.values())
     receipt.update(passed=passed, seconds=time.monotonic() - start, results=results)
     publish(status, receipt)
     return 0 if passed else 1

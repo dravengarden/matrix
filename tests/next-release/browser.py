@@ -12,6 +12,7 @@ from threading import Lock
 import time
 
 from selection import CASES
+import candidate
 
 SCRIPT = "tests/session-choice/select.mts"
 ORIGIN = "https://localhost:34871"
@@ -84,7 +85,9 @@ def groups(plan, shards):
     if exact:
         def selected(label):
             layout, case = label.split()
-            return case in exact or case + "@" + layout in exact
+            targets = getattr(plan, "assignments", None) or {}
+            return ((case in exact or case + "@" + layout in exact)
+                    and layout in targets.get(case, plan.layouts))
 
         def keep(groups):
             return [(mode, subset) for mode, labels in groups
@@ -115,7 +118,7 @@ def partial_passes(output, labels, returncode):
 def browser(plan, root, logs, jobs, shards):
     env = dict(os.environ, FONTCONFIG_FILE=os.environ["MATRIX_VISUAL_FONTS"],
                ROUNDS="1", PAGE=str(root / "current"))
-    for key in ("BUNDLE_TEST", "BUNDLE_TRANSITION", "PICTURES", "PYTHONOPTIMIZE"):
+    for key in ("PAGE_BEFORE", "PAGE_MIGRATION", "BUNDLE_TEST", "BUNDLE_TRANSITION", "PICTURES", "PYTHONOPTIMIZE"):
         env.pop(key, None)
     inventory = json.loads(subprocess.check_output(
         ["node", SCRIPT, "--inventory"], env=dict(env, BUNDLE_TEST="1")))
@@ -127,6 +130,7 @@ def browser(plan, root, logs, jobs, shards):
     # RETAINED_PAGE belongs to the isolated real stand. Its external bundle
     # origin is forbidden by the ordinary same-origin browser fixture.
     if not full and package.is_dir():
+        package = candidate.package(logs, candidate.revision("HEAD"), "page")
         # Run the narrow page check on the exact Nix output built above.
         (root / "current").symlink_to(package.resolve(strict=True))
     else:
@@ -193,7 +197,7 @@ def case_passes(plan, logs):
         return {label for label in exact
                 if all(counts[f"{layout} {label.split('@')[0]}"] ==
                        (2 if label.split('@')[0] == "updateInstalled" else 1)
-                       for layout in ([label.split('@')[1]] if '@' in label else plan.layouts))}
+                       for layout in ([label.split('@')[1]] if '@' in label else (getattr(plan, "assignments", None) or {}).get(label, plan.layouts)))}
     return {case for case in plan.cases
             if all(counts[f"{layout} {case}"] == (2 if case == "updateInstalled" else 1)
                    for layout in plan.layouts)}

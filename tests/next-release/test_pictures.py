@@ -169,10 +169,11 @@ class Pictures(unittest.TestCase):
                         )
 
             with (
+                patch("candidate.package", return_value=root / "packages/page"),
                 patch("focused.subprocess.run", side_effect=replay),
                 (root / "log").open("w") as stream,
             ):
-                changed = pictures(frames, dict(os.environ, logs=tmp), stream)
+                changed = pictures(frames, dict(os.environ, logs=tmp, head=HEAD), stream)
             self.assertEqual(changed, {"phone-light-approval": 34684})
 
     @unittest.skipUnless(

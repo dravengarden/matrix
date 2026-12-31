@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 import release
+import candidate
+import hashlib
 import policy
 from focused import verify_walk
 from selection import CASES, revision
@@ -59,7 +61,7 @@ class Policy(unittest.TestCase):
             )
             self.assertIn("real:walk", p["checks"])
         with patch("policy.related.load_edges", return_value=policy.related.Profiles()):
-            self.assertEqual(plan(BASE, HEAD)["browser_results"], 28)
+            self.assertEqual(plan(BASE, HEAD)["browser_results"], 14)
         worked = plan(BASE, HEAD)
         self.assertEqual(
             set(worked["cases"]),
@@ -309,6 +311,7 @@ class Policy(unittest.TestCase):
             patch("release.Path.unlink"),
             patch("release.browser") as browser,
             patch("release.execute") as exact,
+            patch("candidate.package"),
             patch("release.subprocess") as cmd,
             redirect_stdout(StringIO()),
         ):
@@ -322,7 +325,7 @@ class Policy(unittest.TestCase):
                 {c.args[0] for c in exact.call_args_list},
                 {"real:walk", "check:harness-types"},
             )
-            cmd.run.assert_not_called()
+            self.assertEqual([c.args[0][-1] for c in cmd.run.call_args_list], ["packages"])
 
     def test_real_actions_and_machine_evidence(self):
         from focused import verify_actions
@@ -420,7 +423,8 @@ class Policy(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "index.json.gz"
             path.write_bytes(gzip.compress(json.dumps(data).encode()))
-            result = plan(head + "^", head, "--edges", str(path))
+            with patch.dict(candidate.RECORDINGS, {hashlib.sha256(path.read_bytes()).hexdigest(): head}):
+                result = plan(head + "^", head, "--edges", str(path))
             self.assertIn(name, result["checks"])
             self.assertEqual(result["groups"][name]["estimated_minutes"], 0.2)
             self.assertIn(
@@ -455,7 +459,8 @@ class Policy(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             file = Path(tmp) / "edges"
             file.write_text(json.dumps(edge))
-            p = plan(head + "^", head, "--edges", str(file))
+            with patch.dict(candidate.RECORDINGS, {hashlib.sha256(file.read_bytes()).hexdigest(): head}):
+                p = plan(head + "^", head, "--edges", str(file))
             self.assertEqual(
                 [k for k in p["checks"] if k.startswith("picture")], [edge["case"]]
             )
@@ -475,12 +480,13 @@ class Policy(unittest.TestCase):
         with (
             TemporaryDirectory() as tmp,
             patch("focused.stage"),
+            patch("candidate.package", return_value=Path(tmp) / "packages/page"),
             patch("focused.subprocess.run") as run,
         ):
             out = Path(tmp) / "pictures"
             out.mkdir()
             (Path(tmp) / "packages/page").mkdir(parents=True)
-            env = {"logs": tmp, "PICTURE_BASELINE": tmp, "MATRIX_VISUAL_FONTS": "font"}
+            env = {"head": HEAD, "logs": tmp, "PICTURE_BASELINE": tmp, "MATRIX_VISUAL_FONTS": "font"}
             names = sorted(policy.SCREENS)[:2]
             for name in names:
                 for kind in ("old", "new", "new-undimmed", "diff"):
@@ -559,6 +565,8 @@ class Policy(unittest.TestCase):
             patch("release.Path.unlink"),
             patch("policy.changed", return_value=["unknown.zzz"]),
             patch("focused.walk"),
+            patch("release.subprocess"),
+            patch("candidate.package"),
             redirect_stdout(StringIO()),
         ):
             folder = Path(tmp) / "out"
