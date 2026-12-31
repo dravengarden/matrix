@@ -16,7 +16,8 @@ installation and always run. Use tools/test-source-checks only in a disposable
 checkout, alone, because it adds a temporary crate and restores Cargo.lock.
 
 On Hawk, read one UTC day with
-`vela query --file /srv/storage/fast0/agent/builds/next/$(date -u +%F).ndjson --json`.
+`vela query --file "$STORE/$(date -u +%F).ndjson" --json`, where `STORE` is the
+directory of that name in `next/tools/build_log.py`.
 The writer appends privately in a detached child and prunes files older than
 90 days on subsequent writes. Missing history never authorizes reuse.
 Each row covers one native invocation. seconds is wall time, feedback_s ends
