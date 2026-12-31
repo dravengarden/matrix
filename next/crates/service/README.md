@@ -937,23 +937,6 @@ All four settings default to false. The page discovers each from the project lis
   leases. After a lost answer, refresh inventory and check operation
   history. The service keeps the operation ID and never retries a change.
 
-### Migrating ordinary Codex and Antigravity starts
-
-The old session launcher has no separate per-hour or inter-start wait for
-these two providers. The supported account format requires positive delays
-and caps hourly starts at 1000. The shipped profiles use the nearest allowed
-values. Existing installations embed both profiles in their private service
-configuration. To adopt these values, set the following on each applicable
-`account` or `accounts[scope]` entry in the staged copy before switching.
-
-* Set `policy.start_gap_ms` and `policy.first_start_ms` to 1.
-* Set `policy.limits.starts_per_hour` and `plugin.limits.starts_per_hour`
-  to 1000. A stricter private policy or plugin continues to take precedence.
-
-Keep concurrent session and turn limits, recovery and automatic work budgets,
-places, login requirements and existing holds. The old settings remain valid
-on return. A failed prompt is never resent by changing these settings.
-
 ### UI anomaly history
 
 With `settings_observability` enabled, the original UI spool submits only
