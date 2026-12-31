@@ -23,7 +23,10 @@ Each row covers one native invocation. seconds is wall time, feedback_s ends
 at test completion, compiled_s sums Cargo unit times including Clippy,
 test_s sums parallel test durations by package, and cache counts come from
 the invocation's private sccache servers. Missing measurements stay absent
-or null. A null tree identifies a dirty checkout. No test text is retained.
+or null. For the three service packages, case_ms maps the first 24 hex digits of
+SHA-256 of the nextest binary ID, one space and the Rust test name to
+milliseconds. Sum each key across rows to rank daily costs. Match keys
+against the corresponding nextest list locally. A null tree identifies a dirty checkout. No test text is retained.
 
 Desk edits confined to host Rust files use both service libraries. Ordinary
 edits select host units and browser assembly. MCP-only edits select MCP units
