@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -46,6 +47,42 @@ def select(packages, files, desk):
                    if any(d["name"] in reached for d in p["dependencies"])} - reached:
         reached |= more
     return changed, reached.intersection(homes)
+
+
+HOST = "next/crates/service/src/host/"
+# These files also define storage read by join, or wire the whole service.
+SHARED = {"mod.rs", "config.rs", "storage.rs", "translation/erase.rs",
+          "translation/settings.rs", "blocks/cache.rs", "login/records.rs",
+          "extension/history.rs"}
+
+
+def host_scope(files, base):
+    """Narrow only edits to existing implementation files, never a new layout."""
+    local = {f.removeprefix(HOST) for f in files if f.startswith(HOST)}
+    if not local or len(local) != len(files) or SHARED & local or not all(
+            f.endswith(".rs") for f in local):
+        return None
+    if set(git("diff", "--diff-filter=M", "--name-only", "-z", "--no-renames",
+               base, "--", HOST).rstrip("\0").split("\0")) != files:
+        return None
+    patch = git("diff", "--unified=0", base, "--", HOST)
+    if re.search(r"^[+-].*(?:feature\s*=|CREATE\s+(?:TABLE|INDEX)|ALTER\s+TABLE|"
+                 r"SCHEMA|include_str!|pub\s*\(crate\)|pub use )", patch, re.I | re.M):
+        return None
+    return "mcp" if all(f.startswith("mcp/") for f in local) else "host"
+
+
+def host_tests(scope):
+    # Include assembly in the same invocation. The staged gateway uses its
+    # own Pack at release. No module selection applies at landing.
+    terms = [f"test({name})" for name in SOURCE]
+    if scope == "mcp":
+        terms += ["test(/^host::mcp::/)", "test(/^host::[^:]+$/)",
+                  "binary(=call_types)", "binary(=joined)"]
+    else:
+        terms += ["test(/^host::/)", "test(/^join::person_send::browser_tests::/)",
+                  "not kind(lib)"]
+    return " | ".join(terms)
 
 
 def key(tree, selection):
@@ -128,7 +165,14 @@ def check(mode, base, record, lines):
     files.update(git("ls-files", "--others", "--exclude-standard", "-z").split("\0"))
     packages = json.loads(output("cargo", "metadata", "--offline", "--locked",
                                  "--no-deps", "--format-version=1"))["packages"]
-    changed, picked = select(packages, files, mode == "desk")
+    files.discard("")
+    desk = mode == "desk"
+    host_edit = desk and any(f.startswith(HOST) for f in files)
+    scope = host_scope(files, base) if host_edit else None
+    changed, picked = select(packages, files, desk and not host_edit)
+    if scope:
+        picked = {"service"}
+        record["scope"] = scope
     if mode in ("staged", "full"):
         picked = {p["name"] for p in packages}
     tree = clean_tree()
@@ -159,7 +203,9 @@ def check(mode, base, record, lines):
         run(lines, *test, *source_flags, *SOURCE)
     if not picked or reused:
         return
-    if mode == "desk" and picked == {"service"} and all(
+    if scope:
+        test += [*flags, "-E", host_tests(scope)]
+    elif not host_edit and mode == "desk" and picked == {"service"} and all(
             f.startswith("next/crates/service/src/") and not f.endswith("/main.rs") and "/bin/" not in f
             for f in files if f.startswith("next/crates/")):
         test += [*flags, "--lib"]
