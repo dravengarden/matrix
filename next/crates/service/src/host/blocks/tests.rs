@@ -413,7 +413,10 @@ async fn a_proven_non_start_releases_only_new_blocks() -> Result<()> {
     assert_eq!(l.shelf.texts("SELECT key FROM reader_cache")?.len(), 1);
     assert_eq!(l.shelf.texts("SELECT key FROM reader_sources")?.len(), 1);
     account.delivered("codex", ("first", "enrolled"), 13)?;
-    assert_eq!(l.ask(query("uncertain")).await["results"][0]["status"], "failed");
+    assert_eq!(
+        l.ask(query("uncertain")).await["results"][0]["status"],
+        "failed"
+    );
     assert_eq!(l.ask(new).await["results"][0]["status"], "verified");
     assert_eq!(l.count(), 2);
     Ok(())
@@ -433,8 +436,14 @@ async fn an_omitted_block_keeps_its_neighbour_and_counts_tokens() -> Result<()> 
     assert_eq!(reply["results"][0]["translated_md"], "译文");
     assert_eq!(reply["results"][1]["status"], "failed");
     assert_eq!(reply["results"][1]["failure_code"], "upstream");
-    assert_eq!(l.ask(query("good")).await["results"][0]["status"], "verified");
-    assert_eq!(l.ask(query("third")).await["degraded_reason"], "daily_budget_exceeded");
+    assert_eq!(
+        l.ask(query("good")).await["results"][0]["status"],
+        "verified"
+    );
+    assert_eq!(
+        l.ask(query("third")).await["degraded_reason"],
+        "daily_budget_exceeded"
+    );
     assert_eq!(l.count(), 1);
     Ok(())
 }

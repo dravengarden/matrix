@@ -230,7 +230,13 @@ pub(super) fn reserve(
     v: &ReaderView,
     blocks: &[BlockInput],
     retry: Option<&str>,
-) -> Result<bool> {
+) -> Result<Option<Vec<String>>> {
+    ensure!(
+        blocks
+            .iter()
+            .all(|b| b.sessions.as_ref().is_some_and(|s| !s.is_empty())),
+        "missing source"
+    );
     if let Some(operation) = retry {
         ensure!(crate::id("retry", operation).is_ok(), "invalid operation");
         if tx.execute(
@@ -238,9 +244,10 @@ pub(super) fn reserve(
             (owner, operation),
         )? == 0
         {
-            return Ok(false);
+            return Ok(None);
         }
     }
+    let mut fresh = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for b in blocks {
         if seen.insert(&b.block_hash) {
@@ -253,6 +260,9 @@ pub(super) fn reserve(
                     label(&v.values),
                 ),
             )?;
+            if added == 1 {
+                fresh.push(key(v, &b.en_markdown));
+            }
             ensure!(
                 added == 1 || (retry.is_some() && lookup(tx, owner, v, b)? == Some(None)),
                 "already dispatched"
@@ -270,8 +280,27 @@ pub(super) fn reserve(
     );
     // Rolls back what is reserved above.
     ensure!(link(tx, owner, v, blocks)?, "session deleted");
-    Ok(true)
+    Ok(Some(fresh))
 }
+
+/// The caller holds the single dispatch lock. An earlier unconfirmed
+/// translation never belongs to this reservation, even on an explicit retry.
+pub(super) fn not_started(tx: &Transaction<'_>, owner: &str, fresh: &[String]) -> Result<()> {
+    for key in fresh {
+        if tx.execute(
+            "DELETE FROM reader_cache WHERE owner=? AND key=? AND text IS NULL",
+            (owner, key),
+        )? == 1
+        {
+            tx.execute(
+                "DELETE FROM reader_sources WHERE owner=? AND key=?",
+                (owner, key),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn finish(
     tx: &Transaction<'_>,
     owner: &str,

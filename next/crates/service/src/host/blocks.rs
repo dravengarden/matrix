@@ -253,27 +253,49 @@ impl Local {
                 "Daily document translation token budget reached.",
             );
         }
+        if pending
+            .iter()
+            .any(|b| b.sessions.as_ref().is_none_or(|s| s.is_empty()))
+        {
+            return Err(Code::CONFLICT);
+        }
         let started = day();
         let reserved = self
             .db
             .write_with(|tx| cache::reserve(tx, &owner, &v, &pending, q.retry.as_deref()))
             .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
-        if !reserved {
+        let Some(fresh) = reserved else {
             return degraded(
                 out,
                 &pending,
                 "unknown",
                 "This retry was already submitted. Retry again to make a new attempt.",
             );
-        }
+        };
         let (texts, tokens) = match self.settings.translate(&v.values, &pending).await {
             Ok(result) => result,
-            Err((reason, message)) => return degraded(out, &pending, reason, &message),
+            Err(portable::Failure::NotStarted(reason, message)) => {
+                self.db
+                    .write_with(|tx| cache::not_started(tx, &owner, &fresh))
+                    .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+                return degraded(out, &pending, reason, &message);
+            }
+            Err(portable::Failure::Unconfirmed(reason, message)) => {
+                return degraded(out, &pending, reason, &message);
+            }
         };
         let mut completed = Vec::new();
         for b in &pending {
             let Some(md) = texts.get(&b.id) else {
-                return degraded(out, &pending, "unknown", "Incomplete translation response.");
+                completed.push(BlockResult {
+                    id: b.id.clone(),
+                    block_hash: b.block_hash.clone(),
+                    status: "failed".into(),
+                    translated_md: None,
+                    unverified_reason: Some("provider omitted block from response".into()),
+                    failure_code: Some("upstream".into()),
+                });
+                continue;
             };
             let why = match validator::verify_translation(&b.en_markdown, md) {
                 ValidationOutcome::Verified => None,
