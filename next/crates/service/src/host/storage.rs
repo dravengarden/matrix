@@ -1407,7 +1407,7 @@ pub(super) fn connect(
                 };
                 let mut stop = stop;
                 while joined
-                    .dispatch_bound(link, stop.clone(), bind)
+                    .dispatch_bound(link, stop.clone(), bind, &peers.outgoing)
                     .await
                     .is_err()
                 {

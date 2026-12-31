@@ -2483,3 +2483,41 @@ async fn wait_for_running_child(stopping: bool) -> Result<()> {
     assert_eq!(answer["value"]["state"], "running", "{answer}");
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn release_socket_is_private_and_the_caller_holds_the_gate() -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g) = parent(root.path(), "tasks").await?;
+    let path = host
+        .ledger
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("rolling.sock");
+    let info = path.metadata()?;
+    assert_eq!(info.mode() & 0o777, 0o600);
+    let mut client = tokio::net::UnixStream::connect(path).await?;
+    if info.uid() != 0 {
+        let _ = client.write_all(b"H").await;
+        let result = tokio::io::BufReader::new(client).lines().next_line().await;
+        assert!(!matches!(result, Ok(Some(_))));
+    } else {
+        client.write_all(b"H").await?;
+        let mut lines = tokio::io::BufReader::new(client).lines();
+        let line = lines.next_line().await?.context("missing report")?;
+        let state: Value = serde_json::from_str(&line)?;
+        assert_eq!(state["pid"], host.child.id().unwrap());
+        assert!(state["blocked"].as_array().is_some());
+        let reply = ask(&mut ws, &g, invoke("calls.start", task())).await?;
+        assert_eq!(reply["error"]["admission"], "not_submitted", "{reply}");
+        drop(lines);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let list = ask(&mut ws, &g, invoke("calls.list", json!({}))).await?;
+    assert_eq!(list["value"]["calls"], json!([]), "{list}");
+    host.stop().await
+}

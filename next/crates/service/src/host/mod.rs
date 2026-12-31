@@ -158,7 +158,7 @@ async fn application(
     cfg: &Config,
     db: Journal,
     stop: watch::Receiver<bool>,
-) -> Result<(Router, Arc<machine::Machines>)> {
+) -> Result<(Router, Arc<machine::Machines>, signin::SignIn)> {
     let room = limits::Room::new(&cfg.ledger);
     let auth =
         signin::SignIn::open(cfg.signin.clone())?.with_origins(cfg.additional_origins.clone())?;
@@ -341,6 +341,7 @@ async fn application(
         move |headers| hosts.accepts_host(headers),
         move |req| guard.identify(req.method(), req.headers()).map(drop),
     );
+    let login = auth.clone();
     let identify = move |req: &Request| auth.identify(req.method(), req.headers()).ok();
     let app = if cfg.link.is_some() {
         transfers::limit(app, cfg.pack_reads, identify.clone())
@@ -354,6 +355,7 @@ async fn application(
             None => app,
         },
         machines,
+        login,
     ))
 }
 
@@ -375,7 +377,7 @@ fn reports(timings: &timings::Timings) -> Router {
 pub async fn recorded_routes(cfg: &Config) -> Result<Vec<(String, String)>> {
     let db = Journal::open(&cfg.ledger, &cfg.witness)?;
     let (_shutdown, stop) = watch::channel(false);
-    let (app, _) = application(cfg, db, stop).await?;
+    let (app, _, _) = application(cfg, db, stop).await?;
     // The router tells its paths only here.
     let text = format!("{app:?}");
     let quoted = text.split('"').skip(1).step_by(2);
@@ -475,7 +477,8 @@ pub async fn serve(mut cfg: Config) -> Result<()> {
     cfg.everyday.watch(&cfg.ledger);
     let db = Journal::open(&cfg.ledger, &cfg.witness)?;
     let (shutdown, stop) = watch::channel(false);
-    let (app, machines) = application(&cfg, db.clone(), stop.clone()).await?;
+    let (app, machines, login) = application(&cfg, db.clone(), stop.clone()).await?;
+    let app = machines.fence(&cfg.ledger, app, login)?;
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut listener = tokio::net::TcpListener::bind(cfg.listen).await?;
     let mut request =

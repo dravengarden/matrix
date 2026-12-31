@@ -2,6 +2,7 @@
 //! is synthetic.
 use super::accounts::*;
 use super::*;
+use waits::trash::soon;
 
 const PIN: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -26,7 +27,9 @@ fn portable(dir: &Path) -> Result<()> {
 }
 
 fn config(root: &Path) -> Result<PathBuf> {
-    let path = pair(root, true)?;
+    shared(root, pair(root, true)?)
+}
+pub(super) fn shared(root: &Path, path: PathBuf) -> Result<PathBuf> {
     portable(root)?;
     portable(&root.join("other"))?;
     let signer = root.join("signer");
@@ -84,7 +87,7 @@ async fn say(ws: &mut Socket, event: Value) -> Result<()> {
     ws.send(Message::Text(frame.to_string().into())).await?;
     Ok(())
 }
-async fn installed(ws: &mut Socket) -> Result<()> {
+pub(super) async fn installed(ws: &mut Socket) -> Result<()> {
     let (version, digest) = release();
     say(ws, json!({"event":"plugin_inventory","observed_at_ms":1,"plugins":[{
         "plugin_id":"codex","plugin_version":version,"plugin_kind":"agent_provider","generation_digest":digest,
@@ -107,14 +110,14 @@ fn credential(token: &str) -> Value {
     json!({"auth_json":STANDARD.encode(json!({"token":token}).to_string())})
 }
 /// Confirms the delivery and tells its generation.
-async fn applied(ws: &mut Socket) -> Result<u64> {
+pub(super) async fn applied(ws: &mut Socket) -> Result<u64> {
     let frame = asked(ws, "apply_provider_auth").await?;
     let generation = &frame["envelope"]["auth_generation"];
     say(ws, json!({"event":"provider_auth_receipt","request_id":frame["request_id"],"provider_id":"codex",
         "account_id":UUID,"auth_generation":generation,"replica_state":"current","materialization_state":"current"})).await?;
     generation.as_u64().context("generation")
 }
-async fn sign_in(host: &Process, ws: &mut Socket, id: &str, token: &str) -> Result<()> {
+pub(super) async fn sign_in(host: &Process, ws: &mut Socket, id: &str, token: &str) -> Result<()> {
     let begin = json!({"tag":"begin_login","operation":id});
     timeout(Duration::from_secs(3), async {
         while account_request(host, begin.clone()).await.is_err() {
@@ -135,17 +138,21 @@ async fn sign_in(host: &Process, ws: &mut Socket, id: &str, token: &str) -> Resu
     )
     .await
 }
-async fn create(host: &Process, ws: &mut Socket, scope: &str, session: &str) -> Result<Value> {
-    // Its delivery and the wake of its place travel on their own.
+pub(super) async fn placed(host: &Process, scope: &str, mut body: Value) -> Result<String> {
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
     let path = format!("/accounts/{scope}/v1/commands");
     let agents = page(host, "/v1/projects").await?["agent_profiles"].clone();
-    let agent = json!({"id":agents[0]["id"],"revision":agents[0]["revision"]});
-    let body = json!({"tag":"create","session":session,"provider":"codex","operation":"create","agent":agent});
+    body["agent"] = json!({"id":agents[0]["id"],"revision":agents[0]["revision"]});
     let (status, reply) = host
         .request(&path, Some(&body.to_string()), &headers)
         .await?;
     ensure!(status == 200, "{status} {reply}");
+    Ok(reply)
+}
+async fn create(host: &Process, ws: &mut Socket, scope: &str, session: &str) -> Result<Value> {
+    let body = json!({"tag":"create","session":session,"provider":"codex","operation":"create"});
+    // Its delivery and the wake of its place travel on their own.
+    let reply = placed(host, scope, body).await?;
     let start = match workers::next(ws, "ensure_session").await {
         Ok(start) => start,
         Err(error) => {
@@ -638,6 +645,136 @@ async fn a_start_its_machine_replaced_at_once_goes_on_with_its_message() -> Resu
         .context("start after the replacement")?;
     let prompt = workers::ready(&mut near, &again, "y").await?;
     assert_eq!(prompt["content"][0]["text"], "text");
+    host.stop().await
+}
+
+/// One worker of a session: it starts, answers one prompt and sleeps again.
+pub(super) async fn lived(
+    host: &Process,
+    ws: &mut Socket,
+    start: &Value,
+    epoch: &str,
+    end: &str,
+) -> Result<()> {
+    let session = start["session"]["session_id"].as_str().unwrap();
+    let mut w = snapshot(start);
+    w["worker_epoch"] = json!(epoch);
+    w["generation"] = start["session"]["generation"].clone();
+    send(ws, json!({"type":"snapshot","worker":w})).await?;
+    let say = |seq: u64, body: Value| json!({"type":"worker_event","session_id":session,"worker_epoch":epoch,"runtime_seq":seq,"event":body});
+    send(ws, say(1, json!({"event":"ready"}))).await?;
+    let thread = format!("thread-{session}");
+    let known = json!({"event":"agent_session_id","agent_session_id":thread,"materialized":true});
+    send(ws, say(2, known)).await?;
+    let text = format!("{session}-{epoch}");
+    let body = json!({"tag":"prompt","session":session,"operation":text,"text":text});
+    soon(host, &body).await?;
+    let prompt = workers::next(ws, "prompt").await?;
+    assert_eq!(prompt["content"][0]["text"], text);
+    let id = &prompt["command_id"];
+    let began = json!({"event":"turn_started","turn_id":id,"command_id":id});
+    send(ws, say(3, began)).await?;
+    let answer = json!({"sessionUpdate":"agent_message_chunk","messageId":text,"content":{"type":"text","text":text}});
+    send(ws, say(4, json!({"event":"update","update":answer}))).await?;
+    let ended = json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"});
+    send(ws, say(5, ended)).await?;
+    if end == "ended" {
+        let gone = json!({"event":"status","state":"exited"});
+        send(ws, say(6, gone)).await?;
+    } else {
+        let rest = json!({"tag":end,"session":session,"operation":format!("rest-{epoch}")});
+        soon(host, &rest).await?;
+        workers::next(ws, "hibernate_session").await?;
+        w["exit_detail"] = json!("hibernated");
+        w["state"] = json!("exited");
+        w["last_runtime_seq"] = json!(5);
+        w["agent_session_id"] = json!(thread);
+        send(ws, json!({"type":"snapshot","worker":w})).await?;
+    }
+    let mut page = Value::Null;
+    for _ in 0..250 {
+        page = api(host, &json!({"tag":"history","session":session})).await?;
+        let row = &page["summary"];
+        if row["worker"]["state"] == "ended" || row["again"] == "offered" {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    anyhow::bail!("{text} did not end: {page}")
+}
+/// It starts again with the number, and so in the home, that it began with.
+async fn woken(
+    host: &Process,
+    ws: &mut Socket,
+    session: &str,
+    end: &str,
+    number: u64,
+) -> Result<Value> {
+    if end == "trash" {
+        let back =
+            json!({"tag":"restore_shown","session":session,"operation":format!("back-{number}")});
+        soon(host, &back).await?;
+    }
+    let again = json!({"tag":"resume","session":session,"operation":format!("again-{number}")});
+    soon(host, &again).await?;
+    let start = workers::next(ws, "ensure_session")
+        .await
+        .with_context(|| format!("{session} sleeps on"))?;
+    assert_eq!(start["session"]["session_id"], session);
+    assert_eq!(
+        start["session"]["agent_session_id"],
+        format!("thread-{session}")
+    );
+    Ok(start)
+}
+
+/// Whoever sleeps during a new sign-in wakes up with its own conversation.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_session_that_slept_through_a_sign_in_starts_again() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["trash"] = json!(true);
+    cfg["hibernate"] = json!(true);
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    installed(&mut near).await?;
+    // These began with the native sign-in of this Machine.
+    let ends = [("n-a", "ended"), ("n-b", "hibernate"), ("n-c", "trash")];
+    for (session, end) in ends {
+        let start = create(&host, &mut near, "fixture", session).await?;
+        assert_eq!(start["session"]["provider_auth_generation"], 1);
+        lived(&host, &mut near, &start, "one", end).await?;
+    }
+    sign_in(&host, &mut near, "all", "one").await?;
+    assert_eq!(applied(&mut near).await?, 2);
+    for (session, end) in ends {
+        let start = woken(&host, &mut near, session, end, 1).await?;
+        assert_eq!(start["session"]["provider_auth_generation"], 1, "{session}");
+        lived(&host, &mut near, &start, "two", end).await?;
+    }
+    let start = create(&host, &mut near, "fixture", "n-new").await?;
+    assert_eq!(start["session"]["provider_auth_generation"], 2);
+    lived(&host, &mut near, &start, "one", "hibernate").await?;
+
+    // The person signs in once more.
+    sign_in(&host, &mut near, "more", "two").await?;
+    let last = applied(&mut near).await?;
+    assert!(last > 2);
+    for (session, end) in ends.into_iter().chain([("n-new", "hibernate")]) {
+        let number = if session == "n-new" { 2 } else { 1 };
+        let start = woken(&host, &mut near, session, end, 2).await?;
+        assert_eq!(
+            start["session"]["provider_auth_generation"], number,
+            "{session}"
+        );
+        lived(&host, &mut near, &start, "three", "ended").await?;
+    }
+    let start = create(&host, &mut near, "fixture", "n-last").await?;
+    assert_eq!(start["session"]["provider_auth_generation"], last);
     host.stop().await
 }
 
