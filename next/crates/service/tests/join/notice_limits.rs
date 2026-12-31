@@ -207,8 +207,8 @@ impl Rig {
                             self.refusal(&s, &id, reason).await?;
                             continue;
                         }
-                        self.trace = c["trace"].clone();
                         self.blocks = c["content"].clone();
+                        self.trace = c["trace"].clone();
                         self.prompts.push((s.clone(), text.to_owned(), id.clone()));
                         if self.lag > 0 {
                             tokio::time::sleep(Duration::from_millis(self.lag)).await;
