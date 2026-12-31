@@ -808,12 +808,12 @@ impl<L: Ledger> Link<L> {
         conn: Connection,
         command: machine_wire::MachineCommand,
     ) -> Result<(), Error> {
-        use machine_wire::{MachineCommand as Cmd, PluginKind};
+        use machine_wire::MachineCommand as Cmd;
         match &command {
             Cmd::ObservePluginInstallation { .. } | Cmd::UninstallPluginStep { .. } => {}
             Cmd::InstallPluginStep { step, plugin, .. }
-                if step.plugin_kind == PluginKind::WorkspaceExtension
-                    && plugin.release.plugin_kind == PluginKind::WorkspaceExtension => {}
+                if step.plugin_kind.managed() && plugin.release.plugin_kind == step.plugin_kind => {
+            }
             _ => return Err(Error::Protocol),
         }
         self.with(|i| {

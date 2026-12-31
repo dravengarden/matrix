@@ -33,10 +33,14 @@ use signin::SignIn;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 type Result<T> = std::result::Result<T, Code>;
 const UNKNOWN: Code = Code::SERVICE_UNAVAILABLE;
 const STALE: Code = Code::CONFLICT;
+const REPLY: Duration = Duration::from_secs(20);
+/// The Machine downloads and unpacks the browser within the step's lease.
+const BROWSER_INSTALL: Duration = Duration::from_secs(300);
 
 fn hash(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
@@ -209,7 +213,7 @@ impl Manager {
         };
         let Event::PluginInstallationTarget { observation, .. } = self
             .machines
-            .extension_exchange(machine, request_id, cmd, |_| Ok(None))
+            .extension_exchange(machine, request_id, cmd, REPLY, |_| Ok(None))
             .await?
         else {
             return Err(UNKNOWN);
@@ -238,7 +242,7 @@ impl Manager {
                     generation_digest,
                 },
                 Some(p),
-            ) if p.plugin_kind == PluginKind::WorkspaceExtension
+            ) if p.plugin_kind.managed()
                 && p.state == PluginInstallationState::Active
                 && p.installation_revision.as_ref() == Some(revision)
                 && &p.generation_digest == generation_digest => {}
@@ -262,6 +266,14 @@ impl Manager {
         cmd: Cmd,
         headers: HeaderMap,
     ) -> Result<Event> {
+        let limit = match &cmd {
+            Cmd::InstallPluginStep { step, .. }
+                if step.plugin_kind == PluginKind::MachineBrowser =>
+            {
+                BROWSER_INSTALL + REPLY
+            }
+            _ => REPLY,
+        };
         let platform = if let Cmd::InstallPluginStep { plugin, .. } = &cmd {
             let (current, _) = self.machines.extension_inventory(machine).ok_or(UNKNOWN)?;
             let release = self
@@ -290,6 +302,7 @@ impl Manager {
                 machine,
                 request,
                 cmd,
+                limit,
                 dispatch_guard(auth, headers, db, platform),
             )
             .await
@@ -336,6 +349,20 @@ async fn change(
     Json(req): Json<ExtensionAction>,
 ) -> Result<Response> {
     person(caller)?;
+    // A page that leaves during a long installation must not lose its receipt.
+    tokio::spawn(apply(m, machine, plugin, action, headers, req))
+        .await
+        .map_err(|_| UNKNOWN)?
+}
+
+async fn apply(
+    m: Arc<Manager>,
+    machine: String,
+    plugin: String,
+    action: String,
+    headers: HeaderMap,
+    req: ExtensionAction,
+) -> Result<Response> {
     if m.db.needs_review() {
         return Err(UNKNOWN);
     }
@@ -391,6 +418,13 @@ async fn change(
                 return Err(STALE);
             }
             let desired = &release.desired;
+            let expires_at_ms = if desired.release.plugin_kind == PluginKind::MachineBrowser {
+                now()
+                    .saturating_add(BROWSER_INSTALL.as_millis() as u64)
+                    .min(deadline.saturating_mul(1000)) as i64
+            } else {
+                expires_at_ms
+            };
             let step = InstallStep {
                 schema: 1,
                 operation_id: ask.operation_id,
@@ -398,7 +432,7 @@ async fn change(
                 machine_id: machine.clone(),
                 plan_digest: digest(&(&machine, &plugin, &target, &ask.digest))?,
                 plugin_id: plugin.clone(),
-                plugin_kind: PluginKind::WorkspaceExtension,
+                plugin_kind: desired.release.plugin_kind.clone(),
                 plugin_version: ask.version,
                 generation_digest: ask.digest,
                 contract_fingerprint: desired.release.contract_fingerprint.clone(),
