@@ -892,7 +892,9 @@ function conversation(session: string, req: Request): Promise<Response> {
     const reader = active?.reading();
     if (!reader || cancel.aborted || req.signal.aborted || generation !== signOutGeneration)
       return no(away("new"));
-    const body = await reader.bootstrap(session, req.signal, cancel);
+    const since = Number(new URL(req.url).searchParams.get("since_seq"));
+    const tail = () => since > 0 ? Promise.resolve(since) : page.savedPosition?.(session).catch(() => undefined);
+    const body = await reader.bootstrap(session, req.signal, cancel, tail);
     if (cancel.aborted || generation !== signOutGeneration || reader !== active?.reading())
       return no(away("new"));
     return body === undefined ? no("Conversation unavailable.", 404) : Response.json(body);

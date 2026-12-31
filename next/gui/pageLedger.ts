@@ -18,6 +18,7 @@ interface Store extends Shelf {
 }
 
 export class PageLedger {
+  savedPosition?: (session: string) => Promise<number | undefined>;
   readonly #store: () => Store;
   readonly #anew: () => void;
   #owner: string | undefined;

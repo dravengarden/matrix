@@ -1554,7 +1554,11 @@ export class Matrix {
   }
 
   // A metadata-only page must not make earlier rows unreachable.
-  async #window(session: string, before?: number, bootstrap = false, cancel?: AbortSignal) {
+  async #window(session: string, before?: number, bootstrap?: Promise<T_RecordPage>, cancel?: AbortSignal,
+    saved?: () => Promise<number | undefined> | undefined) {
+    let savedAt: number | undefined;
+    const decisions = new Set<string>();
+    let pending = 0;
     const pages: Page[] = [];
     const opening = before === undefined;
     let prefix: Envelope | undefined;
@@ -1582,6 +1586,26 @@ export class Matrix {
         return result.tag === "envelope" ? [result.envelope] : [];
       });
       if (reached) return { pages, from, reached, projection: new Projection() };
+      if (bootstrap && this.#service.adaptive) {
+        // The list can predate a question. Count the newest occurrence of
+        // each request backwards, so an answer cannot satisfy the fresh count.
+        const { summary } = await bootstrap;
+        for (const event of rows.toReversed()) {
+          if (event.kind !== "permission_request" && event.kind !== "permission_resolved") continue;
+          if (!decisions.has(event.request_id) && event.kind === "permission_request") pending++;
+          decisions.add(event.request_id);
+        }
+        budget -= page.events.reduce((n, event) => n + event.frame.length, 0);
+        const needsQuestion = pending < summary.approvals + summary.questions &&
+          pages.length < 8 && budget > 0;
+        // The page discards a replica without an overlapping event. Join
+        // before publishing anything, never across a clear or a reset.
+        if (pages.length === 1) savedAt = await saved?.();
+        if (needsQuestion || (savedAt && savedAt <= read.last && from > savedAt)) {
+          before = from;
+          continue;
+        }
+      }
       // A tail can start in the middle of the reply. Its first fragment
       // may already fill the phone, so viewport paging cannot be relied on
       // to fetch the rest. Walk back only across that reply, within budget.
@@ -1698,7 +1722,7 @@ export class Matrix {
       : "Scheduled drafts not sent. Their times passed in Trash. Check Drafts." }];
   }
 
-  async bootstrap(session: string, signal?: AbortSignal, cancel?: AbortSignal): Promise<Json | undefined> {
+  async bootstrap(session: string, signal?: AbortSignal, cancel?: AbortSignal, saved?: () => Promise<number | undefined> | undefined): Promise<Json | undefined> {
     if (this.#deleted.has(session)) return;
     const generation = this.#generation;
     const start = performance.now();
@@ -1712,7 +1736,7 @@ export class Matrix {
       const asked = this.#history(session, false, false, cancel);
       asked.catch(() => undefined);
       if (!this.#service.adaptive) this.#earlier(session, cancel);
-      const { pages, reached, projection } = await this.#window(session, undefined, true, cancel);
+      const { pages, reached, projection } = await this.#window(session, undefined, asked, cancel, saved);
 
       const history = await asked;
       await this.#noticeHistory(session, pages);

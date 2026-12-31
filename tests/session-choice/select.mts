@@ -48,6 +48,9 @@ let createAnswer: PromiseWithResolvers<void> | undefined;
 let uploadRefusal: PromiseWithResolvers<void> | undefined;
 let unpinned = false;
 let addOnConnect = false;
+let busyTail: "saved" | "question" | undefined;
+let extended = false;
+let tailGate: PromiseWithResolvers<void> | undefined;
 let listGate: PromiseWithResolvers<void> | undefined;
 let projectsGate: PromiseWithResolvers<void> | undefined;
 /** The edge alone answers for the list of offers. It counts from one. */
@@ -241,6 +244,9 @@ function summary(id: string): Json {
       steer: { prompt: "p-running", target: { worker_epoch: "w", turn_id: titles.has(id) ? "second" : "first" } },
     } : {}),
     ...later(),
+    ...(busyTail && id === "n-second" ? {
+      last: extended ? 27 : 22, approvals: extended && busyTail === "question" ? 1 : 0,
+    } : {}),
   };
 }
 const presentation = {
@@ -270,6 +276,19 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
     update: { sessionUpdate, content: { type: "text", text } },
   });
   if (id === failedStart?.id) return { events, first: 0, last: 0 };
+  if (busyTail && id === "n-second") {
+    put(say("agent_message_chunk", history(id)));
+    while (events.length < (extended ? 27 : 22)) {
+      const n = events.length + 1;
+      if (n === 24 && busyTail === "question") {
+        put({ event: "permission_request", request_id: "review", tool_call: { toolCallId: "t1", title: "cargo test", kind: "execute" },
+          options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }, { optionId: "deny", name: "Reject", kind: "reject_once" }] });
+      } else put(say("agent_message_chunk", `\n\nCHUNK${n}. ` + "visible ".repeat(n > 22 ? 500 : 4)));
+    }
+    const end = Math.min(events.length, before - 1);
+    return { events: after ? events.slice(after, after + limit) : events.slice(Math.max(0, end - limit), end),
+      first: 1, last: events.length };
+  }
   if (!copies.has(id) && !offers.has("emptied:" + id)) put(say("agent_message_chunk", offers.has("replaced:" + id) ? "Another history" : history(id)));
   if (offers.has("hiddenForm") && id === "n-second") put(hiddenForm);
   if (!copies.has(id) && !offers.has("emptied:" + id) && offers.has("presented") && id === presentation.session) {
@@ -914,6 +933,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("pending") || offers.has("slowPause") ? { queue_control: true } : {}),
       ...(offers.has("lostPolicy") ? { delivery_policy: true } : {}),
       ...(offers.has("liveTurn") ? { send_first: true } : {}),
+      ...(busyTail ? { link_v2: { min: 0, max: 2, weak_ms: 250, fast_ms: 80, weak_bps: 150000, fast_bps: 1000000,
+        weak: { frames: 32, timeout_ms: 30000 }, ordinary: { frames: 64, timeout_ms: 20000 }, fast: { frames: 128, timeout_ms: 15000 } } } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("automations") ? { settings_automations:true } : {}),
       ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
@@ -993,6 +1014,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     if (asked["tag"] === "release") moved.delete(String(asked["reason"]));
     const holds = [...moved].map((reason, n) => ({ id: String(n + 1), reason, releasable: true }));
     return json({ owner: "new", login_confirmed: true, brake_unseen: false, holds });
+  }
+  // After the list snapshot, before the first record or transcript read.
+  if (busyTail && running === "n-second" && asked["session"] === running &&
+      (path === "/v1/transcript" || asked["tag"] === "history")) {
+    extended = true;
+    if (path === "/v1/transcript") await tailGate?.promise;
   }
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity)));
   if (path === "/v1/trash") {
@@ -2459,6 +2486,52 @@ const cases: Readonly<
     assert.deepEqual(settled.texts, []);
     assert.equal(settled.wait, undefined);
     assert.equal(prompts().length, 0);
+  },
+  async shortTail(context, url, phone) {
+    start([]);
+    busyTail = "question";
+    running = "n-second";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, "n-first");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await rowOf(page, "n-second").click();
+    await page.waitForFunction(() => document.body.innerText.includes("CHUNK27"));
+    const panel = page.locator('[data-approval-session="n-second"]').filter({ visible: true }).first();
+    await panel.waitFor({timeout: 4000});
+    assert(await panel.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return r.bottom > 0 && r.top < innerHeight;
+    }), "the question needs scrolling");
+  },
+  async savedTail(context, url, phone) {
+    start([]);
+    busyTail = "saved";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-second");
+    await page.waitForFunction(() => document.body.innerText.includes("CHUNK22"));
+    await pause(2500);
+    tailGate = Promise.withResolvers<void>();
+    running = "n-second";
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, "n-first");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await rowOf(page, "n-second").click();
+    const text = page.locator('[data-transcript-session="n-second"]').filter({ visible: true }).first();
+    await text.waitFor();
+    try {
+      await until("the saved reply before the service answers", async () => (await text.innerText()).includes("CHUNK22"));
+    } finally {
+      tailGate.resolve();
+      tailGate = undefined;
+    }
+    await until("the saved reply and new messages together", async () => {
+      const chunks: string[] = (await text.innerText()).match(/CHUNK\d+/g) ?? [];
+      assert(chunks.includes("CHUNK22"), "saved text disappeared");
+      if (!chunks.includes("CHUNK27")) return false;
+      assert.deepEqual(chunks, Array.from({length:26}, (_, i) => "CHUNK" + (i + 2)));
+      return true;
+    });
   },
   async stopRace(context, url, phone) {
     if (!phone) return;
@@ -8147,6 +8220,10 @@ function start(offered: readonly string[]): void {
   commandFailure = undefined;
   clearInterval(beats);
   addOnConnect = false;
+  busyTail = undefined;
+  extended = false;
+  tailGate?.resolve();
+  tailGate = undefined;
   devices = [];
   listGate?.resolve();
   listGate = undefined;
