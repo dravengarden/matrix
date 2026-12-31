@@ -87,7 +87,7 @@ def tested(out, rev, base):
         no(f"no green tests are recorded for {rev[:12]} since {base[:12]}")
 
 
-def build(rev, read, base=None, full=False):
+def build(rev, read, base=None, full=False, thin=False, upload=None):
     rev = run("git", "rev-parse", rev + "^{commit}")
     base = run("git", "rev-parse", base + "^{commit}") if base else page.released()["commit"]
     run("git", "merge-base", "--is-ancestor", base, rev)
@@ -99,7 +99,7 @@ def build(rev, read, base=None, full=False):
     out.mkdir(parents=True)
     tests = testing(out, rev, base, full)
     try:
-        pack(out, rev, base)
+        pack(out, rev, base, thin, upload)
     except BaseException:
         tests.terminate()
         raise
@@ -139,10 +139,10 @@ def repack(label):
         (KEEP / label).unlink()
     for name in ("tool", "pack"):
         shutil.rmtree(out / name, ignore_errors=True)
-    pack(out, made["commit"], made["base"])
+    pack(out, made["commit"], made["base"], made.get("thin", False), made.get("upload"))
 
 
-def pack(out, rev, base):
+def pack(out, rev, base, thin=False, upload=None):
     run("scp", "-q", HERE / "package.nix", "falcon:/tmp/matrix-next-package.nix")
     nix = "nix build --impure --no-link --print-out-paths --argstr rev " + rev
     package = run("ssh", "falcon", f"cd columbus/matrix && flock .git/release-fetch git fetch -q origin && {nix} -f /tmp/matrix-next-package.nix package")
@@ -150,8 +150,14 @@ def pack(out, rev, base):
     step("program " + package)
     old = current()
     was = manifest(old)
+    thin = thin or not (Path(was["service"]) / "share/matrix-next/page").is_dir()
+    if upload and not thin:
+        no("standalone upload needs a thin build")
+    if thin and not upload and "upload-active" in (Path(was["service"]) / "lib/systemd/system/matrix-next-upload.service").read_text():
+        upload = asked(f"sudo readlink {HOME}/upload-active")
     installation = run(*nix.replace("--no-link", "").split(), "--out-link", out / "installation", "--argstr", "service", package,
-                       "--argstr", "before", was["service"], "-f", HERE / "package.nix", "installation")
+                       "--argstr", "before", was["service"], "--arg", "thin", str(thin).lower(),
+                       *(["--argstr", "upload", upload] if upload else []), "-f", HERE / "package.nix", "installation")
     # Packed with the tool and the edge files of the release that runs, so only the program differs.
     tool = out / "tool"
     tool.mkdir()
@@ -161,7 +167,7 @@ def pack(out, rev, base):
     print(run("python3", "-B", tool / "release.py", "pack", "--service", installation, "--edge", was["edge"],
               "--ledger-format", was["ledger_format"], "--present", out / "present", "--output", out / "pack"))
     label = json.loads((out / "pack/manifest.json").read_text())["id"]
-    (out / "from.json").write_text(json.dumps({"commit": rev, "old": old, "base": base}))
+    (out / "from.json").write_text(json.dumps({"commit": rev, "old": old, "base": base, "thin": thin, "upload": upload}))
     (KEEP / label).symlink_to(out.name)
     step(f"packed {label}, its tests may still run")
 
@@ -298,6 +304,8 @@ if __name__ == "__main__":
     does = parser.add_subparsers(dest="do", required=True)
     one = does.add_parser("build")
     one.add_argument("rev")
+    one.add_argument("--thin", action="store_true")
+    one.add_argument("--upload", help="pinned standalone uploader store output")
     one.add_argument("--base", metavar="REV", help="the page that goes live before this, so that both can be built at once")
     one.add_argument("--read", nargs="*", default=[])
     one.add_argument("--full", action="store_true", help="careful lane: every native test too")
@@ -319,7 +327,7 @@ if __name__ == "__main__":
     two.add_argument("--unit", choices=["matrix-next-upload.service"], help="this unit differs from the one that runs, and you have read the difference")
     a = parser.parse_args()
     if a.do == "build":
-        build(a.rev, a.read, a.base, a.full)
+        build(a.rev, a.read, a.base, a.full, a.thin, a.upload)
     elif a.do == "back":
         with page.locked("back to the service before"):
             back(under())
