@@ -989,3 +989,16 @@ test("switching while drafts load leaves the saved edit receipt for the next que
     line.close();
   }
 });
+
+test("cancel submitted only withdraws its editable owner row, resume_turn never lifts Pause", async () => {
+  const origin = {call:"o-1",child:"n-child"};
+  const {line,sent,ready,messages}=open([...three,waiting("fixed",{origin})],{prompts:["a","fixed"]},accept);
+  await ready;
+  await line.receive({type:"resume_turn",session_id:session});
+  expect(messages.filter(m=>m["type"]==="error")).toEqual([]);
+  for (const cmid of ["b","fixed","missing","a"])
+    await line.receive({type:"cancel_submitted",session_id:session,cmid});
+  expect(sent).toMatchObject([{tag:"withdraw",session,prompt:"a"}]);
+  expect(sent[0]?.["operation"]).not.toBe("a");
+  expect(messages.filter(m=>m["type"]==="error")).toEqual([]);
+});
