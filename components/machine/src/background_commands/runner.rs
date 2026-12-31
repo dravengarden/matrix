@@ -16,12 +16,14 @@ use signal_codes::SignalCode;
 use std::collections::BTreeSet;
 #[cfg(target_os = "linux")]
 use std::fs::File;
+#[cfg(target_os = "linux")]
 use std::fs::{self, OpenOptions};
 #[cfg(target_os = "linux")]
 use std::io::Read as _;
 use std::io::Write as _;
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd as _, OwnedFd};
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
@@ -31,6 +33,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "linux")]
 use std::time::Instant;
+#[cfg(target_os = "linux")]
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "linux")]
@@ -55,12 +58,16 @@ pub const BG_RUNNER_SUBCOMMAND: &str = "__bg-runner";
 /// Supported `--protocol` version between `Manager` and `--bg-runner`.
 pub const RUNNER_PROTOCOL_VERSION: u32 = 1;
 /// Graceful SIGTERM window before freezing and SIGKILLing `task/`.
+#[cfg(target_os = "linux")]
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// Maximum wait for host-side pre-exec readiness handshake.
+#[cfg(target_os = "linux")]
 const PRE_EXEC_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Interval for flushing live bounded output to `output/<id>.out`.
+#[cfg(target_os = "linux")]
 const OUTPUT_FLUSH_INTERVAL: Duration = Duration::from_millis(500);
 
+#[cfg(target_os = "linux")]
 fn unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -752,6 +759,7 @@ fn drain_output(out_r: OwnedFd, output_path: &Path) -> BoundedOutput {
     bounded
 }
 
+#[cfg(target_os = "linux")]
 fn write_live_output(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut opts = OpenOptions::new();
     opts.create(true).write(true).truncate(true);
@@ -797,8 +805,10 @@ fn cleanup_child(
     cgroup_ok
 }
 
+#[cfg(target_os = "linux")]
 struct ScratchDirGuard(PathBuf);
 
+#[cfg(target_os = "linux")]
 impl Drop for ScratchDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);

@@ -393,6 +393,7 @@ struct UsageUnitGuard {
 }
 
 impl UsageUnitGuard {
+    #[cfg(target_os = "linux")]
     fn new(unit: Option<String>) -> Self {
         Self { unit, cgroup: None }
     }
