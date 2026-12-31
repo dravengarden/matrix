@@ -1,0 +1,659 @@
+//! The rules of the named accounts of the first Matrix, with two Machines on
+//! one account. Every credential here is synthetic.
+use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+
+const PIN: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const NEAR: usize = 0;
+const FAR: usize = 1;
+
+/// The package of Codex with the right and the pin that open the vault.
+fn package(root: &Path) -> Result<(Value, String)> {
+    let made = native::package(root)?;
+    let read =
+        |name: &str| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(root.join(name))?)?) };
+    let write = |name: &str, value: &Value| -> Result<String> {
+        let text = serde_json::to_vec(value)?;
+        fs::write(root.join(name), &text)?;
+        Ok(format!("sha256:{:x}", Sha256::digest(&text)))
+    };
+    let mut manifest = read("manifest.json")?;
+    manifest["requested_rights"] = json!(["start_worker", "login", "service_login"]);
+    let mut program = read("program.json")?;
+    program["portable_fingerprint"] = json!(PIN);
+    let mut grant = read("grant")?;
+    grant["manifest_sha256"] = json!(write("manifest.json", &manifest)?);
+    grant["program_sha256"] = json!(write("program.json", &program)?);
+    write("grant", &grant)?;
+    Ok(made)
+}
+
+struct World {
+    routes: Vec<Route>,
+    sent: Vec<RefCell<Vec<Value>>>,
+    vault: Arc<account_vault::Account>,
+}
+
+impl World {
+    /// Both Machines connected. The same directory again is a restart.
+    fn open(root: &Path) -> Result<Self> {
+        let (version, digest) = package(root)?;
+        let signer = root.join("signer");
+        if !signer.exists() {
+            assert!(
+                Child::new("ssh-keygen")
+                    .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+                    .arg(&signer)
+                    .status()?
+                    .success()
+            );
+        }
+        let (path, witness) = (root.join("ledger"), root.join("witness"));
+        let db = if path.exists() {
+            Journal::open(&path, &witness)?
+        } else {
+            Journal::create(&path, &witness)?
+        };
+        let vaults = account_vault::Vault::open(root)?;
+        let mut policy = settings::policy();
+        policy.own_login_allowed = true;
+        let mut far = settings::place();
+        far.machine = "far".into();
+        policy.places = [settings::place(), far.clone()].into();
+        let mut accounts = Vec::new();
+        for place in [settings::place(), far] {
+            accounts.push(serde_json::from_value::<Account>(json!({
+                "policy":policy,"place":place,"plugin":{},"one_sign_in":"scope",
+                "service_signer":signer,"provider_policy":root.join("grant"),"provider_directory":root,
+                "auth_contract_fingerprint":"native","admitted":true,"provider":"codex",
+                "provider_account_id":UUID,"provider_version":version,
+                "provider_generation_digest":digest,"generation":"build","cwd":"/"}))?);
+        }
+        let scopes = ["scope", "scope-far"];
+        let mut near = Login::open(&accounts[NEAR], db.clone(), scopes[NEAR])?;
+        let shared = Arc::new(Shared::open(
+            &near,
+            &accounts[NEAR],
+            db.clone(),
+            scopes[NEAR],
+            Some(&vaults),
+        )?);
+        let mut far = Login::open(&accounts[FAR], db.clone(), scopes[FAR])?;
+        db.share(scopes[FAR], scopes[NEAR])?;
+        near.join(shared.clone(), db.clone(), scopes[NEAR])?;
+        far.join(shared, db.clone(), scopes[FAR])?;
+        let time = Time::new();
+        let auth = Arc::new(Authority::new(
+            Login::store(db.clone(), [&near, &far].into_iter()),
+            time.clone(),
+        ));
+        auth.open("scope", policy, &[], None).unwrap();
+        if auth.state("scope").unwrap().owner != ac::Owner::New {
+            let approval = "allowed".into();
+            auth.handover("scope", 1, ac::Step::OwnLogin { approval })
+                .unwrap();
+        }
+        auth.admission("scope", Some(true)).unwrap();
+        auth.share("scope-far", "scope").unwrap();
+        let mut routes = Vec::new();
+        for ((mut a, login), scope) in accounts.into_iter().zip([near, far]).zip(scopes) {
+            a.native = Some(Arc::new(login));
+            let (_, stop) = tokio::sync::watch::channel(false);
+            routes.push(Route {
+                machine: a.place.machine.clone(),
+                scope: scope.into(),
+                service: Joined::new(db.clone(), Arc::default(), scope.into()),
+                guard: Guard { stop },
+                time: time.clone(),
+                account: Some(Arc::new(a)),
+                authority: auth.clone(),
+                places: Arc::default(),
+            });
+        }
+        let world = Self {
+            routes,
+            sent: vec![RefCell::default(), RefCell::default()],
+            vault: vaults.account(&UUID.to_owned().try_into().unwrap())?,
+        };
+        world.connect(NEAR)?;
+        world.connect(FAR)?;
+        Ok(world)
+    }
+    fn login(&self, at: usize) -> &Login {
+        self.routes[at].login().unwrap()
+    }
+    fn connect(&self, at: usize) -> Result<()> {
+        let login = self.login(at);
+        let b = &login.binding;
+        login.inventory(&[serde_json::from_value(json!({"plugin_id":"codex",
+            "plugin_version":b.provider_version,"plugin_kind":"agent_provider",
+            "generation_digest":b.generation_digest,"contract_fingerprint":"contract",
+            "state":"active","active_session_leases":0,"replica_state":"absent",
+            "materialization_state":"not_installed"}))?]);
+        login.recipient(Some(&STANDARD.encode([7 + at as u8; 32])));
+        login.reconnect(&|_| panic!("nothing to ask"))
+    }
+    fn send(&self, at: usize) -> impl Fn(Out) -> bool {
+        move |frame| {
+            self.sent[at]
+                .borrow_mut()
+                .push(serde_json::to_value(frame).unwrap());
+            true
+        }
+    }
+    fn receive(&self, at: usize, value: Value) -> Result<()> {
+        let raw = json!({"type":"event","event":value}).to_string();
+        let MachineFrame::Event { event } =
+            machine_wire::decode(&raw).map_err(|_| anyhow::anyhow!("bad event"))?
+        else {
+            unreachable!()
+        };
+        self.login(at)
+            .receive(&self.routes[at], &event, &raw, &self.send(at))
+    }
+    fn op(&self, value: Value) -> Result<LoginView> {
+        op(&self.routes[NEAR], value, &self.send(NEAR))
+    }
+    /// The delivery that this Machine gets now, if it is to get one.
+    fn deliver(&self, at: usize) -> Result<Option<Value>> {
+        let before = self.sent[at].borrow().len();
+        self.login(at).deliver(&self.send(at))?;
+        let sent = self.sent[at].borrow();
+        assert!(sent.len() <= before + 1);
+        Ok(sent
+            .get(before)
+            .inspect(|f| assert_eq!(f["command"], "apply_provider_auth"))
+            .cloned())
+    }
+    fn answer(&self, at: usize, frame: &Value, state: &str) -> Result<()> {
+        self.receive(
+            at,
+            json!({"event":"provider_auth_receipt","request_id":frame["request_id"],
+            "provider_id":"codex","account_id":UUID,
+            "auth_generation":frame["envelope"]["auth_generation"],
+            "replica_state":"current","materialization_state":state}),
+        )
+    }
+    /// Deliver and confirm. The answer is the generation it was.
+    fn settle(&self, at: usize) -> Result<Option<u64>> {
+        let Some(frame) = self.deliver(at)? else {
+            return Ok(None);
+        };
+        self.answer(at, &frame, "current")?;
+        Ok(frame["envelope"]["auth_generation"].as_u64())
+    }
+    fn candidate(&self, id: &str, token: &str, subject: &str) -> Value {
+        let b = &self.login(NEAR).binding;
+        json!({"event":"service_auth_candidate","request_id":id,"provider_id":"codex",
+            "account_id":UUID,"auth_method":"chatgpt-subscription",
+            "provider_version":b.provider_version,"generation_digest":b.generation_digest,
+            "auth_contract_fingerprint":"native","portable_schema":"codex-auth-v1",
+            "native_identity":{"authority":"chatgpt","subject":subject,"tenant":"team"},
+            "bundle":{"auth_json":STANDARD.encode(json!({"token":token}).to_string())}})
+    }
+    fn sign_in(&self, id: &str, token: &str) -> Result<()> {
+        self.op(json!({"tag":"begin_login","operation":id}))?;
+        self.receive(NEAR, self.candidate(id, token, "someone"))?;
+        let last = self.sent[NEAR].borrow().last().unwrap().clone();
+        assert_eq!(last["command"], "finalize_provider_auth_candidate");
+        // Not before the program that signed in is gone.
+        assert!(self.deliver(NEAR)?.is_none());
+        self.receive(
+            NEAR,
+            json!({"event":"command_result","accepted":true,"request_id":last["request_id"]}),
+        )
+    }
+    fn refresh(&self, at: usize, from: u64, token: &str) -> Result<()> {
+        let mut value = self.candidate("offer", token, "someone");
+        let map = value.as_object_mut().unwrap();
+        map.insert("event".into(), json!("provider_auth_refresh_candidate"));
+        map.insert("auth_method".into(), json!("chatgpt"));
+        map.insert("expected_generation".into(), json!(from));
+        self.receive(at, value)
+    }
+    fn generation(&self) -> u64 {
+        self.vault.status("codex").unwrap().generation
+    }
+    fn holds(&self) -> usize {
+        self.routes[NEAR]
+            .authority
+            .state("scope")
+            .unwrap()
+            .holds
+            .len()
+    }
+    fn state(&self) -> String {
+        self.op(json!({"tag":"login_status"})).unwrap().state
+    }
+}
+
+#[test]
+fn one_sign_in_opens_every_machine_and_leaves_no_trace_outside_the_vault() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    assert_eq!(world.login(NEAR).current(), None);
+    // Only at the account, never at a further place.
+    let begin = json!({"tag":"begin_login","operation":"first"});
+    assert!(op(&world.routes[FAR], begin.clone(), &world.send(FAR)).is_err());
+    world.op(begin)?;
+    assert_eq!(world.sent[NEAR].borrow()[0]["command"], "begin_login");
+    world.receive(
+        NEAR,
+        json!({"event":"login_challenge","request_id":"first","provider":"codex",
+        "verification_url":URL,"user_code":"FAKE-CODE","input_required":false,"secret_input":false,
+        "expires_at_ms":now()+30000}),
+    )?;
+    let view = world.op(json!({"tag":"login_status"}))?;
+    assert_eq!(view.user_code.as_deref(), Some("FAKE-CODE"));
+    world.sign_in("first", "synthetic-one")?;
+    assert_eq!(world.state(), "completed");
+    for at in [NEAR, FAR] {
+        assert_eq!(world.routes[at].first_login(), None);
+        assert_eq!(world.settle(at)?, Some(1));
+        assert_eq!(world.settle(at)?, None);
+        assert_eq!(world.login(at).current(), Some(1));
+        assert_eq!(world.routes[at].first_login(), Some(1));
+    }
+    let sent = world.sent.iter().map(|s| json!(*s.borrow()).to_string());
+    for text in sent {
+        assert!(!text.contains("synthetic-one"));
+        assert!(!text.contains(&STANDARD.encode(r#"{"token":"synthetic-one"}"#)));
+    }
+    for name in ["ledger.sqlite", "ledger.sqlite-wal"] {
+        let Ok(data) = fs::read(root.path().join("ledger").join(name)) else {
+            continue;
+        };
+        let coded = STANDARD.encode(r#"{"token":"synthetic-one"}"#);
+        for text in ["synthetic-one", "someone", "FAKE-CODE", coded.as_str()] {
+            assert!(!data.windows(text.len()).any(|w| w == text.as_bytes()));
+        }
+    }
+    // The same after a restart, without another delivery.
+    drop(world);
+    let world = World::open(root.path())?;
+    for at in [NEAR, FAR] {
+        assert_eq!(world.settle(at)?, None);
+        assert_eq!(world.routes[at].first_login(), Some(1));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_first_refresh_wins_and_the_other_machine_gets_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    world.sign_in("first", "one")?;
+    world.settle(NEAR)?;
+    world.settle(FAR)?;
+    world.refresh(FAR, 1, "two")?;
+    assert_eq!(world.generation(), 2);
+    // This Machine was in the middle of its own refresh.
+    world.refresh(NEAR, 1, "three")?;
+    assert_eq!(world.generation(), 2);
+    assert_eq!(world.vault.refused("codex", "node").refreshes, 1);
+    assert_eq!(world.settle(NEAR)?, Some(2));
+    assert_eq!(world.settle(FAR)?, Some(2));
+    // The same late offer again counts once, and only repeats the delivery.
+    world.refresh(NEAR, 1, "three")?;
+    assert_eq!(world.vault.refused("codex", "node").refreshes, 1);
+    assert_eq!(world.settle(NEAR)?, Some(2));
+    // Sessions stay pinned to the first credential of their Machine.
+    for at in [NEAR, FAR] {
+        assert_eq!(world.login(at).current(), Some(1));
+        assert_eq!(world.routes[at].first_login(), Some(1));
+    }
+    assert_eq!(world.holds(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_machine_that_is_away_gets_the_newest_one_and_its_late_refresh_loses() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    world.sign_in("first", "one")?;
+    world.settle(NEAR)?;
+    world.settle(FAR)?;
+    world.login(FAR).disconnected();
+    world.refresh(NEAR, 1, "two")?;
+    world.refresh(NEAR, 2, "three")?;
+    assert_eq!(world.settle(FAR)?, None);
+    world.connect(FAR)?;
+    // The Machine offers what it could not send, after or before it hears.
+    let frame = world.deliver(FAR)?.unwrap();
+    world.refresh(FAR, 1, "late")?;
+    assert_eq!(world.generation(), 3);
+    world.answer(FAR, &frame, "current")?;
+    assert_eq!(world.vault.refused("codex", "far").refreshes, 1);
+    assert!(world.vault.delivery("codex", "far").is_some());
+    assert_eq!(world.holds(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_line_lost_in_the_middle_of_a_delivery_only_repeats_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    world.sign_in("first", "one")?;
+    let lost = world.deliver(FAR)?.unwrap();
+    assert!(world.deliver(FAR)?.is_none(), "one at a time");
+    world.login(FAR).disconnected();
+    world.connect(FAR)?;
+    // An answer of the old line proves nothing on the new one.
+    world.answer(FAR, &lost, "current")?;
+    assert_eq!(world.login(FAR).current(), None);
+    assert_eq!(world.settle(FAR)?, Some(1));
+    assert_eq!(world.login(FAR).current(), Some(1));
+    Ok(())
+}
+
+#[test]
+fn a_failed_delivery_concerns_one_machine_and_waits() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    world.sign_in("first", "one")?;
+    let frame = world.deliver(FAR)?.unwrap();
+    world.answer(FAR, &frame, "failed")?;
+    assert_eq!(world.settle(FAR)?, None);
+    assert_eq!(world.login(FAR).current(), None);
+    assert_eq!(world.settle(NEAR)?, Some(1));
+    assert!(world.routes[NEAR].first_login().is_some());
+    assert_eq!(world.holds(), 0);
+    // A newer credential and a new line are both tried at once.
+    world.refresh(NEAR, 1, "two")?;
+    let frame = world.deliver(FAR)?.unwrap();
+    world.answer(FAR, &frame, "failed")?;
+    assert_eq!(world.settle(FAR)?, None);
+    world.login(FAR).disconnected();
+    world.connect(FAR)?;
+    assert_eq!(world.settle(FAR)?, Some(2));
+    assert_eq!(world.login(FAR).current(), Some(2));
+    Ok(())
+}
+
+#[test]
+fn a_native_sign_in_goes_on_and_only_a_new_start_uses_the_vault() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    {
+        // The account as it was, with a sign-in that lives on one Machine.
+        let world = World::open(root.path())?;
+        let login = world.login(NEAR);
+        let row = login
+            .records
+            .reserve("old", "person:owner", &login.binding, 4, None)?;
+        assert_eq!(row.generation, 5);
+        let identity: machine_wire::NativeIdentity = serde_json::from_value(
+            json!({"authority":"chatgpt","subject":"someone","tenant":"team"}),
+        )?;
+        let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&identity)?));
+        login.records.finish(&row, &hash)?;
+        let machine = "node".into();
+        world.routes[NEAR]
+            .authority
+            .logged_in(
+                "scope",
+                ac::Login {
+                    machine,
+                    generation: 5,
+                },
+            )
+            .unwrap();
+    }
+    let world = World::open(root.path())?;
+    assert_eq!(world.login(NEAR).current(), Some(5));
+    assert_eq!(world.routes[NEAR].first_login(), Some(5));
+    assert_eq!(world.routes[FAR].first_login(), None);
+    world.sign_in("first", "one")?;
+    assert_eq!(
+        world.generation(),
+        6,
+        "never the number of a native sign-in"
+    );
+    world.settle(NEAR)?;
+    world.settle(FAR)?;
+    // What runs keeps its login. A new session gets the credential of the vault.
+    assert_eq!(world.routes[NEAR].first_login(), Some(5));
+    assert_eq!(world.login(NEAR).current(), Some(6));
+    assert_eq!(world.routes[FAR].first_login(), Some(6));
+    let logins = world.routes[NEAR].authority.state("scope").unwrap().logins;
+    assert!(logins["node"].usable && logins["node"].generation == 5);
+    Ok(())
+}
+
+#[test]
+fn a_further_sign_in_ends_nothing_and_another_person_is_refused() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    world.sign_in("first", "one")?;
+    world.settle(NEAR)?;
+    world.settle(FAR)?;
+    world.op(json!({"tag":"begin_login","operation":"wrong"}))?;
+    world.receive(NEAR, world.candidate("wrong", "other", "somebody else"))?;
+    let view = world.op(json!({"tag":"login_status"}))?;
+    assert_eq!(view.state, "failed");
+    assert!(view.detail.unwrap().contains("Another ChatGPT account"));
+    assert_eq!(world.generation(), 1);
+    let last = world.sent[NEAR].borrow().last().unwrap().clone();
+    assert_eq!(last["command"], "finalize_provider_auth_candidate");
+    let id = &last["request_id"];
+    world.receive(
+        NEAR,
+        json!({"event":"command_result","accepted":true,"request_id":id}),
+    )?;
+    // A refresh of somebody else is refused as well.
+    let mut other = world.candidate("offer", "other", "somebody else");
+    let map = other.as_object_mut().unwrap();
+    map.insert("event".into(), json!("provider_auth_refresh_candidate"));
+    map.insert("auth_method".into(), json!("chatgpt"));
+    map.insert("expected_generation".into(), json!(1));
+    let refused = world.receive(FAR, other).unwrap_err();
+    assert_eq!(refused.to_string(), "another identity");
+    assert_eq!(world.generation(), 1);
+
+    world.sign_in("second", "fresh")?;
+    let new = world.generation();
+    assert!(new > 1);
+    for at in [NEAR, FAR] {
+        assert_eq!(world.settle(at)?, Some(new));
+        assert_eq!(world.routes[at].first_login(), Some(1));
+        assert_eq!(world.login(at).current(), Some(new));
+    }
+    assert_eq!(world.holds(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_sign_in_without_its_line_can_be_cancelled_and_completes_never() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    world.op(json!({"tag":"begin_login","operation":"first"}))?;
+    world.login(NEAR).disconnected();
+    world.connect(NEAR)?;
+    world.receive(NEAR, world.candidate("first", "one", "someone"))?;
+    assert!(world.vault.status("codex").is_none());
+    let view = world.op(json!({"tag":"cancel_login","request_id":"first"}))?;
+    assert_eq!(view.state, "cancelled");
+    world.sign_in("second", "two")?;
+    assert_eq!(world.state(), "completed");
+    Ok(())
+}
+
+#[test]
+fn a_machine_enrolled_anew_gets_it_again_and_a_sign_out_reaches_one_that_was_away() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    world.sign_in("first", "one")?;
+    world.settle(NEAR)?;
+    world.settle(FAR)?;
+    world.login(FAR).disconnected();
+    world.connect(FAR)?;
+    world.login(FAR).recipient(Some(&STANDARD.encode([42; 32])));
+    assert_eq!(world.settle(FAR)?, Some(1));
+
+    world.login(FAR).disconnected();
+    let wipe = world.vault.sign_out("codex")?.generation;
+    let frame = world.deliver(NEAR)?.unwrap();
+    assert_eq!(frame["envelope"]["action"], "wipe");
+    assert!(world.deliver(FAR)?.is_none());
+    // Nobody refreshes a credential that is gone.
+    let _ = world.refresh(FAR, 1, "late");
+    assert_eq!(world.generation(), wipe);
+    world.connect(FAR)?;
+    assert_eq!(world.deliver(FAR)?.unwrap()["envelope"]["action"], "wipe");
+    Ok(())
+}
+
+#[test]
+fn a_refused_credential_of_one_session_is_only_counted() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    world.sign_in("first", "one")?;
+    world.settle(FAR)?;
+    crate::join::MachineRoute::credential_refused(&world.routes[FAR]);
+    assert_eq!(world.vault.refused("codex", "far").sessions, 1);
+    assert_eq!(world.holds(), 0);
+    Ok(())
+}
+
+impl World {
+    fn sign_out(&self, who: &str, generation: u64) -> Result<()> {
+        let cmd = json!({"tag":"logout","operation":"out","generation":generation});
+        let (route, send) = (&self.routes[NEAR], self.send(NEAR));
+        let cmd = serde_json::from_value(cmd)?;
+        self.login(NEAR).operate(route, cmd, who, false, &send)?;
+        Ok(())
+    }
+    fn waiting(&self) -> Option<Vec<String>> {
+        self.login(NEAR).shared().unwrap().waiting()
+    }
+}
+
+#[test]
+fn a_person_signs_out_everywhere_and_a_machine_is_named_until_it_confirms() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    let shared = || world.login(NEAR).shared().unwrap().clone();
+    assert!(!shared().can_sign_out()?);
+    world.sign_in("first", "one")?;
+    let near = world.settle(NEAR)?.unwrap();
+    world.settle(FAR)?;
+    for (who, seen) in [
+        ("agent:one", near),
+        ("local", near),
+        ("person:", near),
+        ("person:owner", near + 1),
+    ] {
+        assert!(world.sign_out(who, seen).is_err(), "{who} {seen}");
+    }
+    assert!(world.waiting().is_none() && shared().can_sign_out()?);
+    // Not in the middle of another sign-in.
+    world.op(json!({"tag":"begin_login","operation":"second"}))?;
+    assert!(world.sign_out("person:owner", near).is_err());
+    world.receive(
+        NEAR,
+        json!({"event":"command_result","request_id":"second","accepted":false}),
+    )?;
+
+    // The far Machine is away, and one never confirmed what it was sent.
+    world.login(FAR).disconnected();
+    world.vault.offered("codex", ("gone", "earlier"))?;
+    let before = world.generation();
+    world.sign_out("person:owner", near)?;
+    world.sign_out("person:owner", near)?;
+    assert_eq!(world.generation(), before + 1);
+    assert_eq!(world.waiting().unwrap(), ["far", "gone", "node"]);
+    assert!(!shared().can_sign_out()?);
+    let state = world.routes[NEAR].authority.state("scope").unwrap();
+    assert!(state.logins.values().all(|l| !l.usable) && state.holds.is_empty());
+    assert!(world.login(NEAR).current().is_none() && world.login(FAR).current().is_none());
+    assert!(
+        world.op(json!({"tag":"login_status"})).is_err(),
+        "no sign-in"
+    );
+    let file = fs::read_to_string(
+        root.path()
+            .join("account-vault/accounts")
+            .join(UUID)
+            .join("providers/codex.json"),
+    )?;
+    let stored: Value = serde_json::from_str(&file)?;
+    assert_eq!(
+        STANDARD
+            .decode(stored["ciphertext"].as_str().unwrap())?
+            .len(),
+        16
+    );
+
+    let wipe = world.deliver(NEAR)?.unwrap();
+    assert_eq!(wipe["envelope"]["action"], "wipe");
+    // A failed wipe keeps the Machine on the list.
+    world.answer(NEAR, &wipe, "failed")?;
+    assert_eq!(world.waiting().unwrap(), ["far", "gone", "node"]);
+    drop(world);
+
+    let world = World::open(root.path())?;
+    assert_eq!(world.waiting().unwrap(), ["far", "gone", "node"]);
+    let wipe = world.deliver(NEAR)?.unwrap();
+    world.answer(NEAR, &wipe, "not_installed")?;
+    assert_eq!(world.waiting().unwrap(), ["far", "gone"]);
+    let wipe = world.deliver(FAR)?.unwrap();
+    assert_eq!(wipe["envelope"]["action"], "wipe");
+    world.answer(FAR, &wipe, "not_installed")?;
+    assert_eq!(world.waiting().unwrap(), ["gone"]);
+
+    // The next sign-in opens every place again.
+    world.sign_in("third", "two")?;
+    assert!(world.waiting().is_none());
+    assert_eq!(world.settle(NEAR)?, Some(world.generation()));
+    assert_eq!(world.settle(FAR)?, Some(world.generation()));
+    assert_eq!(world.holds(), 0);
+    assert!(world.login(FAR).current().is_some());
+    Ok(())
+}
+
+#[test]
+fn a_machine_without_a_place_gets_the_wipe_and_never_the_credential() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    let shared = world.login(NEAR).shared().unwrap().clone();
+    let key = STANDARD.encode([9; 32]);
+    let sent = RefCell::new(Vec::new());
+    let send = |frame| {
+        sent.borrow_mut().push(serde_json::to_value(frame).unwrap());
+        true
+    };
+    let answer = |id: &Value, generation: u64, files: &str| -> Result<()> {
+        let event = json!({"event":"provider_auth_receipt","request_id":id,"provider_id":"codex",
+            "account_id":UUID,"auth_generation":generation,"replica_state":"current",
+            "materialization_state":files});
+        shared.wiped("gone", &serde_json::from_value(event)?)
+    };
+    world.sign_in("first", "one")?;
+    let near = world.settle(NEAR)?.unwrap();
+    world.vault.offered("codex", ("gone", "earlier"))?;
+    shared.wipe("gone", Some(&key), &send)?;
+    assert!(sent.borrow().is_empty());
+    world.sign_out("person:owner", near)?;
+    shared.wipe("never", Some(&key), &send)?;
+    assert!(shared.wipe("gone", None, &send).is_err() && sent.borrow().is_empty());
+    shared.wipe("gone", Some(&key), &send)?;
+    shared.wipe("gone", Some(&key), &send)?;
+    assert_eq!(sent.borrow().len(), 1, "one at a time");
+    assert_eq!(sent.borrow()[0]["envelope"]["action"], "wipe");
+    // A cut line, then a refusal, then the confirmation.
+    shared.reconnected("gone");
+    shared.wipe("gone", Some(&key), &send)?;
+    let wipe = world.generation();
+    let last = || sent.borrow().last().unwrap()["request_id"].clone();
+    answer(&json!("another"), wipe, "not_installed")?;
+    answer(&last(), wipe, "failed")?;
+    shared.wipe("gone", Some(&key), &send)?;
+    assert_eq!(sent.borrow().len(), 2, "it waits before the next try");
+    shared.deliver_again("gone");
+    shared.wipe("gone", Some(&key), &send)?;
+    assert!(world.waiting().unwrap().contains(&"gone".to_owned()));
+    answer(&last(), wipe, "not_installed")?;
+    assert!(!world.waiting().unwrap().contains(&"gone".to_owned()));
+    shared.wipe("gone", Some(&key), &send)?;
+    assert_eq!(sent.borrow().len(), 3);
+    Ok(())
+}

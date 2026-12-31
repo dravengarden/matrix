@@ -36,7 +36,9 @@ export function accounts(raw: unknown): Account[] {
   if (!record(raw) || !array(raw["accounts"])) return [];
   return raw["accounts"].flatMap((a): Account[] => {
     if (!record(a)) return [];
-    const { scope, provider, machine } = a;
+    const { scope, provider, machine, account } = a;
+    // A further Machine of an account has no sign-in of its own.
+    if (account !== undefined && account !== scope) return [];
     return typeof scope === "string" &&
       /^[A-Za-z0-9_-]{1,48}$/.test(scope) &&
       (provider === "grok" || provider === "matrix-pi-openai" ||

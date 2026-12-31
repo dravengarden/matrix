@@ -71,6 +71,7 @@ mod trash_waits;
 pub(crate) use purge::Remains;
 #[cfg(test)]
 pub(crate) use purge::tests::Shelf;
+mod roll;
 mod sidebar;
 mod sleep;
 mod wait;
@@ -177,6 +178,8 @@ pub struct Joined {
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
+    first_login: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
+    vault: bool,
     notice_gate: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     notice_places: Arc<Places>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
@@ -375,6 +378,8 @@ impl Joined {
             runtime: Default::default(),
             idle_plugins: Default::default(),
             login_generation: Arc::new(|| None),
+            first_login: Arc::new(|| None),
+            vault: false,
             notice_gate: Arc::new(|_| true),
             notice_places: Arc::new(|_| Ok(Vec::new())),
             gate: Arc::new(|_| StartGate::Held),

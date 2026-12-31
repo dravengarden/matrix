@@ -2679,6 +2679,91 @@ fn pi_openai_apply_requires_named_account_and_positive_generation() {
 }
 
 #[test]
+fn a_codex_credential_leaves_its_machine_only_for_an_account_with_one_sign_in() {
+    let id = "11111111-2222-3333-4444-555555555555";
+    let commands = |account: &str, method: &str| {
+        let apply = |action: &str| {
+            json!({"command":"apply_provider_auth","request_id":"apply","envelope":{
+                "envelope_schema":2,"provider_id":"codex","account_id":account,
+                "auth_generation":7,"auth_contract_fingerprint":"contract",
+                "projection_schema":"codex-home-v1","action":action,
+                "ephemeral_public_key":"fixture","nonce":"fixture","ciphertext":"sealed",
+                "service_public_key":"fixture","signature":"fixture"}})
+        };
+        [
+            json!({"command":"begin_login","request_id":"login","provider":"codex",
+                "account_id":account,"auth_method":method}),
+            json!({"command":"finalize_provider_auth_candidate","request_id":"end",
+                "provider_id":"codex","account_id":account,"auth_method":method,
+                "candidate_request_id":"login"}),
+            apply("apply"),
+            apply("wipe"),
+        ]
+    };
+    for (configured, account, method, allowed) in [
+        (false, id, "chatgpt-subscription", [false; 4]),
+        (true, id, "chatgpt-subscription", [true; 4]),
+        (true, "default", "chatgpt-subscription", [false; 4]),
+        (
+            true,
+            "11111111-2222-3333-4444-666666666666",
+            "chatgpt-subscription",
+            [false; 4],
+        ),
+        (true, id, "api-key", [false, false, true, true]),
+    ] {
+        let (store, link) = setup(None);
+        if configured {
+            store.one_sign_in(id.to_string().try_into().unwrap(), 1);
+        }
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "a", vec![]).unwrap();
+        for (command, allowed) in commands(account, method).into_iter().zip(allowed) {
+            let name = command["command"].clone();
+            let sent = link.login(c, serde_json::from_value(command).unwrap());
+            assert_eq!(sent.is_ok(), allowed, "{configured} {account} {name}");
+        }
+    }
+}
+
+#[test]
+fn a_login_admits_the_sessions_of_its_later_sign_ins() {
+    for (pinned, newest, admitted) in [
+        (1, 1, true),
+        (2, 1, false),
+        (1, 7, true),
+        (5, 7, true),
+        (7, 7, true),
+        (8, 7, false),
+    ] {
+        let store = Store::default();
+        let link = store.link();
+        link.enroll(enrollment()).unwrap();
+        store.one_sign_in(
+            "11111111-2222-3333-4444-555555555555"
+                .to_string()
+                .try_into()
+                .unwrap(),
+            newest,
+        );
+        let peer = Machine::new(&store, None);
+        open(&link, &peer, "a", vec![]).unwrap();
+        let mut binding = session("n-a", None);
+        binding.launch.provider_auth_generation = Some(pinned);
+        store.route(&binding.launch);
+        link.bind(binding).unwrap();
+        let start = commit(&store, "start", Action::Start);
+        let outcome = run(link.start(&start));
+        if admitted {
+            unknown(outcome);
+        } else {
+            waiting(outcome, "waiting-admission");
+        }
+        assert_eq!(peer.commands().len(), usize::from(admitted));
+    }
+}
+
+#[test]
 fn checkpoint_requires_the_current_workers_own_capability() {
     for enabled in [false, true] {
         let (store, link) = setup(Some("w"));

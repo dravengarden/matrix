@@ -233,7 +233,7 @@ impl Joined {
                 .context("account unavailable")?,
             &project.source_path,
             pin.digest(),
-            (self.login_generation)(),
+            (self.first_login)().or_else(|| (self.login_generation)()),
         ))?))
     }
 }

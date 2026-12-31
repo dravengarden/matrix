@@ -1,4 +1,4 @@
-use super::{Arc, Config, Machines, Result, Route, holders, read};
+use super::{Arc, Config, Machines, Result, Route, holders_on, read};
 use crate::account_contract::SettingsSnapshot;
 use axum::Router;
 use sha2::{Digest, Sha256};
@@ -34,7 +34,7 @@ pub(in crate::host::storage) fn routes(
             let mut rows = machines.inventory(extended);
             for route in accounts.values().filter(|r| r.account.is_some()) {
                 if let Some(row) = rows.iter_mut().find(|m| m.machine == route.machine) {
-                    row.used += holders(route)?.len() as u64;
+                    row.used += holders_on(route)?.len() as u64;
                 }
             }
             Ok(SettingsSnapshot {

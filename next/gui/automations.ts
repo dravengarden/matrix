@@ -1,3 +1,4 @@
+import { placeOf } from "./names.ts";
 import { agents, agentId } from "./placements.ts";
 import { strictJson } from "../contract/strict-json.ts";
 import {
@@ -31,6 +32,7 @@ export function staged(
   id: string,
   body: Record<string, unknown>,
   expected: number,
+  place: (account: string, machine: unknown) => string = (account) => account,
 ): Record<string, unknown> | undefined {
   const files = body["files"],
     agent = body["agent_id"];
@@ -103,7 +105,7 @@ export function staged(
     expected,
     operation: body["operation_id"],
     plan: {
-      account: agent.slice("service:codex:".length),
+      account: place(agent.slice("service:codex:".length), target["machine"]),
       title: config["title"],
       project: workspace["project"],
       machine: target["machine"],
@@ -347,7 +349,8 @@ export async function automationRequest(
           a["usable"] === true && !a["archived"]);
         const scope = selected?.["account_label"];
         if (typeof scope !== "string") return fail("Choose an available Codex subscription agent.");
-        const plan = staged(id, {...body, agent_id: agentId("codex", scope)}, current?.revision ?? 0);
+        const plan = staged(id, {...body, agent_id: agentId("codex", scope)}, current?.revision ?? 0,
+          (account, machine) => placeOf(raw, account, machine));
         if (!plan)
           return fail(
             "Choose a manual or fixed interval read-only automation with one prompt and an isolated project.",

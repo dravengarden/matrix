@@ -194,6 +194,15 @@ impl Package {
         self.manifest.requested_rights.iter().any(|r| r == right)
     }
 
+    /// The credential contract that every Machine accepts: the schema of the
+    /// bundle, that of its files, and the pinned fingerprint without the
+    /// recipes that only sign in natively. None without that pin.
+    pub fn portable(&self) -> Option<[&str; 3]> {
+        let p = &self.program;
+        let pin = p.portable_fingerprint.as_deref()?;
+        Some([&p.portable_schema, &p.projection_schema, pin])
+    }
+
     /// Only for an offline, dedicated state tree. Components are addressed by
     /// hex digest in the staging directory. Never follow a URL from a release.
     pub fn preload(&self, state: &Path, source: &Path, target: &PlatformTarget) -> Result<()> {

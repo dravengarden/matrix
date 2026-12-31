@@ -327,7 +327,7 @@ impl Joined {
 
     pub(super) fn end_account_workers(&self, pending: &mut Vec<String>) -> Result<()> {
         let workers=self.db.read_with(|tx|{
-            if !suspended(tx,&self.scope)? {return Ok(Vec::new())}
+            if !suspended(tx, &self.account_scope())? {return Ok(Vec::new())}
             let mut stmt=tx.prepare("SELECT session,body FROM link_views JOIN service_runs r USING(session)
               WHERE r.exited=0 AND NOT EXISTS(SELECT 1 FROM service_ends e WHERE e.session=r.session AND e.epoch=r.epoch)")?;
             Ok(stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -366,7 +366,7 @@ impl Joined {
         };
         self.enqueue_end(&q, &v, operation, |tx| {
             ensure!(
-                suspended(tx, &self.scope)?
+                suspended(tx, &self.account_scope())?
                     && !tx.query_row(
                         "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
                         (s, v.binding.epoch),
@@ -517,7 +517,7 @@ impl Joined {
             &reference,
             |tx, _| {
                 ensure!(
-                    !suspended(tx, &self.scope)?,
+                    !suspended(tx, &self.account_scope())?,
                     "account suspension requires End"
                 );
                 ensure!(

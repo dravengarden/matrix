@@ -6,6 +6,8 @@ mod limits;
 mod portable;
 #[path = "login/records.rs"]
 mod records;
+#[path = "login/shared.rs"]
+mod shared;
 use super::{Account, Authority, Route, ac, now, protected};
 use crate::account_client::generated::{AccountCommand as Command, LoginView};
 use anyhow::{Context, Result, ensure};
@@ -18,6 +20,7 @@ use provider_plugins::{Package, Policy, ProfileCheck};
 pub(crate) use records::Binding;
 use records::{Records, Row};
 use sha2::{Digest, Sha256};
+pub(in crate::host) use shared::Shared;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -39,6 +42,7 @@ struct Live {
     query: Option<(String, ProfileCheck)>,
     cancel: Option<(String, String)>,
     reason: Option<(String, String)>,
+    delivering: shared::Delivering,
 }
 pub(in crate::host) struct Login {
     records: Records,
@@ -49,6 +53,8 @@ pub(in crate::host) struct Login {
     generation: AtomicU64,
     live: Mutex<Live>,
     limits: Mutex<Option<limits::Reading>>,
+    /// One sign-in serves this and other Machines.
+    place: Option<shared::Place>,
 }
 fn nonce() -> Result<String> {
     let mut id = [0; 16];
@@ -121,6 +127,7 @@ impl Login {
             generation,
             live: Mutex::default(),
             limits: Mutex::default(),
+            place: None,
         })
     }
     pub fn store<'a>(db: Journal, logins: impl Iterator<Item = &'a Self>) -> Journal {
@@ -133,12 +140,16 @@ impl Login {
         self.live.try_lock().is_ok_and(|live| live.installed)
     }
     pub fn current(&self) -> Option<u64> {
+        if self.shared().is_some_and(|s| s.signed_out()) {
+            return None;
+        }
         let n = self.generation.load(Ordering::Acquire);
         (n != 0).then_some(n)
     }
     pub fn inventory(&self, plugins: &[PluginInventory]) {
         let r = &self.package.desired().release;
         let mut live = self.live.lock().unwrap();
+        let before = live.installed;
         live.installed = plugins.iter().any(|p| {
             p.state == machine_wire::PluginInstallationState::Active
                 && p.plugin_kind == r.plugin_kind
@@ -147,8 +158,12 @@ impl Login {
                 && p.generation_digest == r.artifact_digest
                 && p.contract_fingerprint == r.contract_fingerprint
         });
+        if let Some(place) = self.place.as_ref().filter(|_| live.installed && !before) {
+            self.one_reconnected(place);
+        }
     }
     pub fn disconnected(&self) {
+        self.taken();
         *self.live.lock().unwrap() = Live::default();
         // A lost line ends the reading. It is never repeated on the next one.
         *self.limits.lock().unwrap() = None;
@@ -181,6 +196,10 @@ impl Login {
         Ok(())
     }
     pub fn reconnect(&self, send: &SendFrame) -> Result<()> {
+        if let Some(place) = &self.place {
+            self.one_reconnected(place);
+            return Ok(());
+        }
         let mut live = self.live.lock().unwrap();
         if let Some(row) = self.records.read(None)?.filter(Row::open) {
             self.observe(&row, &mut live, send)?;
@@ -285,6 +304,9 @@ impl Login {
                 ),
             "only the existing login"
         );
+        if let Some(place) = &self.place {
+            return self.one_operate(place, route, &cmd, who, online, send);
+        }
         let mut live = self.live.lock().unwrap();
         if self.binding.method == "xai-account" {
             ensure!(
@@ -474,6 +496,9 @@ impl Login {
         }
         if !event.private_reply() || self.limits_event(route, event, send) {
             return Ok(());
+        }
+        if let Some(place) = &self.place {
+            return self.one_event(place, route, event, raw, send);
         }
         let mut live = self.live.lock().unwrap();
         let Some(row) = self.records.read(None)?.filter(Row::open) else {
@@ -665,21 +690,23 @@ impl Login {
     }
     fn fail(&self, row: &Row, live: &mut Live, detail: Option<&str>) -> Result<()> {
         self.records.mark(row, "failed")?;
-        // Only known static Machine reasons may be reflected in a response.
-        let message = detail
-            .filter(|s| {
-                matches!(
-                    *s,
-                    "native account required"
-                        | "native profile generation already reserved"
-                        | "native login process launch refused"
-                        | "login request is inactive or cleanup remains unconfirmed"
-                )
-            })
-            .unwrap_or("Machine login failed");
-        live.reason = Some((row.id.clone(), message.into()));
+        live.reason = Some((row.id.clone(), known_reason(detail).into()));
         Ok(())
     }
+}
+/// Only known static Machine reasons may be reflected in a response.
+fn known_reason(detail: Option<&str>) -> &str {
+    detail
+        .filter(|s| {
+            matches!(
+                *s,
+                "native account required"
+                    | "native profile generation already reserved"
+                    | "native login process launch refused"
+                    | "login request is inactive or cleanup remains unconfirmed"
+            )
+        })
+        .unwrap_or("Machine login failed")
 }
 fn google_address(url: &str) -> bool {
     url.len() <= 8192
@@ -752,6 +779,9 @@ impl Login {
                 .is_some_and(|r| r.state == "completed" && r.binding == self.binding))
     }
     pub(super) fn status(&self) -> Result<(bool, bool, bool)> {
+        if let Some(place) = &self.place {
+            return self.one_status(place);
+        }
         let live = self.live.lock().unwrap();
         Ok((
             live.installed,

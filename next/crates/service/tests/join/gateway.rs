@@ -316,12 +316,7 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             assert!(types.contains(&format!("\n    {method}(")), "{method}");
         }
     }
-    for missing in [
-        "review.start",
-        "swarm",
-        "docs",
-        "calls,code",
-    ] {
+    for missing in ["review.start", "swarm", "docs", "calls,code"] {
         let answer = help(&mut ws, &g, missing).await?;
         assert_eq!(answer["error"]["code"], "capability_disabled", "{answer}");
         assert!(

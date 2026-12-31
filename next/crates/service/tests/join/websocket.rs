@@ -822,6 +822,8 @@ async fn provider_kind_required_at_intake_and_dispatch() -> Result<()> {
 
 #[path = "accounts.rs"]
 pub(super) mod accounts;
+#[path = "one_signin.rs"]
+mod one_signin;
 #[path = "websocket_workers.rs"]
 mod workers;
 

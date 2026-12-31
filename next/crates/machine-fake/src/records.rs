@@ -115,6 +115,14 @@ impl Store {
 }
 
 impl Ledger for Store {
+    fn one_sign_in(&self, account: &machine_wire::ProviderAccountId) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .one_sign_in
+            .as_ref()
+            .is_some_and(|(shared, _)| shared == account)
+    }
     fn calls_allowed(&self, _: &machine_link::Session) -> bool {
         !self.0.lock().unwrap().paused
     }
@@ -159,6 +167,13 @@ impl Ledger for Store {
             provider_account_id,
             place: account::place(),
             login: 1,
+            credential: self
+                .0
+                .lock()
+                .unwrap()
+                .one_sign_in
+                .as_ref()
+                .map_or(1, |(_, credential)| *credential),
             by: account_authority::By::Person,
             groups: None,
             write_ms: account::WRITE_MS,

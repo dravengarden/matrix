@@ -62,6 +62,7 @@ pub fn account_refusal(
             lookup: &|s, _| ledger.view(s),
             pause: &|_, _, _| Ok(()),
             crash: &|_, _, _, report| Ok(Some(report)),
+            vault: false,
         },
     )
 }
@@ -75,6 +76,9 @@ pub(super) struct Hooks<'a> {
     pub lookup: &'a Lookup<'a>,
     pub pause: &'a Pause<'a>,
     pub crash: &'a Crash<'a>,
+    /// The service keeps the newest credential of this account. One that is
+    /// refused stops its own session and never the account.
+    pub vault: bool,
 }
 
 pub(super) fn classify(
@@ -128,7 +132,7 @@ pub(super) fn classify(
             if !bound && !source.starting(&view)? {
                 return Ok(None);
             }
-            let decision = provider_signals::event(&b.launch.provider, event);
+            let decision = source.decide(&b.launch.provider, event);
             if decision == Some(Decision::HoldSession) {
                 (source.hooks.pause)(session_id, worker_epoch, *runtime_seq)?;
             }
@@ -154,9 +158,15 @@ pub(super) fn classify(
             }
             // No epoch on an Ensure ack. Never attribute it to a newer sign-in
             // or use it to settle delivery of the start.
+            let provider = &view.binding.launch.provider;
+            if source.hooks.vault
+                && provider_signals::credential_failure(provider, reason.as_deref())
+            {
+                return Ok(None);
+            }
             Ok(source.report(
                 &view,
-                provider_signals::failure(&view.binding.launch.provider, reason.as_deref()),
+                provider_signals::failure(provider, reason.as_deref()),
                 false,
             ))
         }
@@ -208,6 +218,13 @@ impl<L: Ledger> Source<'_, L> {
             .filter(|v| v.binding.account == self.account && v.binding.launch.session_id == id))
     }
 
+    fn decide(&self, provider: &str, event: &RuntimeEvent) -> Option<Decision> {
+        if self.hooks.vault && provider_signals::credential_refused(provider, event) {
+            return Some(Decision::HoldSession);
+        }
+        provider_signals::event(provider, event)
+    }
+
     fn starting(&self, v: &View) -> Result<bool, Error> {
         let b = &v.binding;
         // A person's settlement closes delivery, not the failure channel.
@@ -241,7 +258,7 @@ impl<L: Ledger> Source<'_, L> {
         {
             return Ok(None);
         }
-        let Some(decision) = provider_signals::event(
+        let Some(decision) = self.decide(
             &launch.provider,
             &RuntimeEvent::Status {
                 state: w.state.clone(),
