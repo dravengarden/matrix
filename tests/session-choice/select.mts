@@ -40,6 +40,7 @@ let asks = new Questions();
 let commands: Json[] = [];
 const checks: Json[] = [];
 let requests: string[] = [];
+const shellBytes: number[] = [];
 let held = 0;
 // Release the list only after the attempted press, even on a slow browser.
 let createArrival: PromiseWithResolvers<void> | undefined;
@@ -1246,6 +1247,13 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   const bytes = await readFile(join(dist, file)).catch(() => undefined);
   // The service knows no such address. Before it kept earlier parts it said 401 for them.
   if (bytes === undefined) return json({}, dist !== newest && file.startsWith("/assets/") ? 401 : 404);
+  if (offers.has("shellValidator") && file === "/index.html") {
+    const tag = '"' + createHash("sha256").update(bytes).digest("hex") + '"';
+    reply.setHeader("etag", tag);
+    const held = reply.req.headers["if-none-match"] === tag;
+    shellBytes.push(held ? 0 : bytes.length);
+    if (held) return void reply.writeHead(304).end();
+  }
   if (gap !== undefined && gap.times > 0 && gap.file.test(path)) {
     gap.times--;
     if (gap.how === "later") {
@@ -2512,6 +2520,25 @@ const cases: Readonly<
     assert.equal(await editor.inputValue(), "Edited once");
     assert(!commands.some((q) => q["tag"] === "prompt"));
   },
+  async unchangedShell(context, url, phone) {
+    const page = await opened(context, url, phone, ["shellValidator"]);
+    await until("stored validator", () => page.evaluate(async () => !!(await caches.match("/"))?.headers.get("etag")));
+    shellBytes.length = 0;
+    assert(await page.evaluate(async () => {
+      const response = await fetch("/?cowboy-bundle-probe=again", { cache: "no-store" });
+      return response.ok && (await response.text()).includes("cowboy-web-build");
+    }));
+    assert(shellBytes.length > 0);
+    const before = shellBytes.length;
+    assert(await page.evaluate(async () => {
+      const channel = new MessageChannel();
+      const done = new Promise<boolean>(resolve => { channel.port1.onmessage = e => resolve(e.data.ok); });
+      navigator.serviceWorker.controller?.postMessage({type:"matrix.refresh-shell"}, [channel.port2]);
+      return done;
+    }));
+    assert(shellBytes.length > before);
+    assert.equal(shellBytes.reduce((sum, size) => sum + size, 0), 0);
+  },
   async restoredBootstrap(context,url,phone) {
     const page=await opened(context,url,phone);
     listGate=Promise.withResolvers<void>();
@@ -2519,9 +2546,7 @@ const cases: Readonly<
       await page.reload();
       await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
       const pending=page.evaluate(async()=> (await fetch("/api/sessions/n-first/bootstrap")).status);
-      await pause(250);
-      listGate.resolve();
-      assert.equal(await pending,200);
+      assert.equal(await Promise.race([pending, pause(4000).then(() => "blocked on list")]),200);
     } finally {listGate.resolve();listGate=undefined;}
   },
   async removedDraft(context,url,phone) {

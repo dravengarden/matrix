@@ -476,11 +476,11 @@ export class Matrix {
   /** The messages of a session and what became of them. The answers stay out
    *  unless `replies` asks: the conversation has them. A delivered message never
    *  changes again, so a page of these is read once. */
-  async #history(session: string, replies = false, fresh = false): Promise<T_RecordPage> {
+  async #history(session: string, replies = false, fresh = false, cancel?: AbortSignal): Promise<T_RecordPage> {
     for (;;) {
       const known = this.#known(session);
       const floor = Math.max(known.shown?.order ?? 0, known.record?.summary.order ?? 0);
-      const read = await this.#messages(session, replies, fresh);
+      const read = await this.#messages(session, replies, fresh, cancel);
       const order = read.summary.order ?? Infinity;
       // Asked for after all that is known here, and still older: the service
       // counts anew, and what was known does not compare with it.
@@ -495,7 +495,7 @@ export class Matrix {
       fresh = true;
     }
   }
-  async #messages(session: string, replies: boolean, fresh: boolean): Promise<T_RecordPage> {
+  async #messages(session: string, replies: boolean, fresh: boolean, cancel?: AbortSignal): Promise<T_RecordPage> {
     const before = replies ? undefined : this.#known(session).finished;
     let after = before?.after;
     const items: T_Entry[] = [...before?.items ?? []];
@@ -506,7 +506,7 @@ export class Matrix {
         tag: "history",
         session,
         ...(after === undefined ? {} : { after }),
-      }, undefined, !replies, fresh);
+      }, undefined, !replies, fresh, cancel);
       if (
         answer.tag !== "ok" ||
         answer.response.tag !== "record" ||
@@ -794,13 +794,13 @@ export class Matrix {
   }
 
   /** The same for the conversation the page is about to open. */
-  earlyConversation(session: string, call?: Call): void {
+  earlyConversation(session: string, call?: Call, cancel?: AbortSignal): void {
     if (this.#hidden || this.#deleted.has(session) || !newSession(session)) return;
-    this.#service.early("/v1/commands", { tag: "history", session }, true, call);
+    this.#service.early("/v1/commands", { tag: "history", session }, true, call, cancel);
     if (!this.#service.expects(session)) {
       // Before the offers arrive there is no throughput estimate yet.
-      const limit = this.#service.adaptive ? this.#service.tail(session) : 32;
-      this.#service.early("/v1/transcript", {session, limit}, false, call);
+      const limit = !cancel && this.#service.adaptive ? this.#service.tail(session) : 32;
+      this.#service.early("/v1/transcript", {session, limit}, false, call, cancel);
     }
   }
 
@@ -918,8 +918,9 @@ export class Matrix {
     const value = Object.fromEntries(rows.flatMap(row => row.handoff_version ? [[`session_context:${row.session}`, row.handoff_version]] : []));
     if (Object.keys(value).length) send?.({type:"sync_patch",state:"preferences",version:++this.#version,value,confirmed:[],resync:true});
   }
+  readable?: () => void;
   /** `shelf` are the sessions this device knew before. */
-  async connect(send: Send, offers?: unknown, shelf: readonly string[] = [], preview?: Send): Promise<void> {
+  async connect(send: Send, offers?: unknown, shelf: readonly string[] = [], preview?: Send, watched?: Promise<void>): Promise<void> {
     const generation = ++this.#generation;
     this.#closed = false;
     // Only upserts until the entire directory is known. A partial sessions
@@ -930,7 +931,10 @@ export class Matrix {
       if (!preview || !ready || generation !== this.#generation || !first) return;
       for (const row of first) if (!this.#deleted.has(row.session)) preview({type:"session_updated", session:this.#meta(row)});
     };
-    const listing = this.#listing(rows => { first = rows; show(); });
+    // A conversation needs the verified identity and offers. Only the list
+    // has to start after the watch so no intervening change is missed.
+    const list = () => this.#listing(rows => { first = rows; show(); });
+    const listing = watched ? watched.then(list) : list();
     listing.catch(() => undefined);
     const offered = await offers;
     if (generation !== this.#generation) return;
@@ -955,6 +959,7 @@ export class Matrix {
     this.#trash.empty = record(offered) && offered["empty_trash"] === true;
     this.#library = record(offered) && offered["draft_library"] === true;
     ready = true;
+    this.readable?.();
     show();
     const [listed, arranged] = await Promise.all([listing, this.#folders.open(offered)]);
     if (generation !== this.#generation) return;
@@ -1315,6 +1320,9 @@ export class Matrix {
   #growing: Growing | undefined;
   #grewUntil = 0;
 
+  select(session: string): void {
+    if (this.#growing && this.#growing.session !== session) this.#cut();
+  }
   /** One conversation at a time comes as a stream, the one that is seen. A
    *  stream that ended by itself is not opened again at once. */
   #grow(session: string): void {
@@ -1495,7 +1503,7 @@ export class Matrix {
     }
   }
 
-  async #prior(session: string, from: number, missing: Set<string>) {
+  async #prior(session: string, from: number, missing: Set<string>, cancel?: AbortSignal) {
     const projection = new Projection();
     // Walking backwards, keep only the newest activity per child until
     // we find the matching request on the other side of the page edge.
@@ -1504,8 +1512,8 @@ export class Matrix {
     let before = from;
     // The start of a long turn can be far back: each step looks further ahead.
     for (let count = 1; missing.size !== 0; count = Math.min(count * 2, 4)) {
-      this.#ahead(session, before, count);
-      const page = await this.#service.transcript(session, { before });
+      this.#ahead(session, before, count, cancel);
+      const page = await this.#service.transcript(session, { before }, cancel);
       previous ??= page;
       for (const frame of page.events.toReversed()) {
         const result = shown(session, frame);
@@ -1544,13 +1552,13 @@ export class Matrix {
   }
 
   // A metadata-only page must not make earlier rows unreachable.
-  async #window(session: string, before?: number, bootstrap = false) {
+  async #window(session: string, before?: number, bootstrap = false, cancel?: AbortSignal) {
     const pages: Page[] = [];
     const opening = before === undefined;
     let prefix: Envelope | undefined;
     let budget = 4 * 1024 * 1024;
     for (;;) {
-      const read = await this.#service.transcript(session, before === undefined ? {} : { before });
+      const read = await this.#service.transcript(session, before === undefined ? {} : { before }, cancel);
       // Nothing before a clear is shown again, here as on a page that saw it happen.
       const cleared = read.events.findLastIndex((event) => {
         const result = shown(session, event);
@@ -1578,7 +1586,7 @@ export class Matrix {
               row.update["messageId"] === id))) {
             prefix = head;
             before = from;
-            this.#ahead(session, before, Math.min(2 ** (pages.length - 1), 4, 8 - pages.length));
+            this.#ahead(session, before, Math.min(2 ** (pages.length - 1), 4, 8 - pages.length), cancel);
             continue;
           }
         }
@@ -1586,7 +1594,7 @@ export class Matrix {
       if (rows.length > 0) {
         const missing = priorEdges(rows);
         const phaseOnly = missing.size === 1 && missing.has("phase");
-        const { projection, previous } = await this.#prior(session, from, missing);
+        const { projection, previous } = await this.#prior(session, from, missing, cancel);
         if (bootstrap && phaseOnly && before === undefined && page.events.length === 128 && previous) {
           const tail = this.#textTail(session, previous);
           const first = tail?.events[0];
@@ -1681,7 +1689,7 @@ export class Matrix {
       : "Scheduled drafts not sent. Their times passed in Trash. Check Drafts." }];
   }
 
-  async bootstrap(session: string, signal?: AbortSignal): Promise<Json | undefined> {
+  async bootstrap(session: string, signal?: AbortSignal, cancel?: AbortSignal): Promise<Json | undefined> {
     if (this.#deleted.has(session)) return;
     const generation = this.#generation;
     const start = performance.now();
@@ -1690,14 +1698,16 @@ export class Matrix {
     signal?.addEventListener("abort", ended, { once: true });
     const early = this.#service.expects(session);
     return this.#serial(session, async () => {
+      cancel?.throwIfAborted();
       const debt = this.#known(session).owed;
-      const asked = this.#history(session);
+      const asked = this.#history(session, false, false, cancel);
       asked.catch(() => undefined);
-      if (!this.#service.adaptive) this.#earlier(session);
-      const { pages, reached, projection } = await this.#window(session, undefined, true);
+      if (!this.#service.adaptive) this.#earlier(session, cancel);
+      const { pages, reached, projection } = await this.#window(session, undefined, true, cancel);
 
       const history = await asked;
       await this.#noticeHistory(session, pages);
+      cancel?.throwIfAborted();
       if (this.#deleted.has(session) || generation !== this.#generation) return;
       this.#known(session).projection = projection;
       const events = pages.flatMap((page) => this.#take(session, page, false));
@@ -1750,23 +1760,25 @@ export class Matrix {
       } else if (early || late) known.owed++;
       else known.paid = Math.max(known.paid, debt);
       if (this.#hidden && this.looking() !== session) this.#deferredSessions.add(session);
-      queueMicrotask(() => this.#settle(session));
+      // connect pays this debt after the watch and list arrive. Paying
+      // earlier could consume a change with no live recipient.
+      if (this.#send) queueMicrotask(() => this.#settle(session));
       return result;
     }).finally(() => signal?.removeEventListener("abort", ended));
   }
 
   /** A long turn needs the frames before the newest ones as well. The list says
    *  where these end, so both are asked for at once. A wrong guess is unused. */
-  #earlier(session: string): void {
+  #earlier(session: string, cancel?: AbortSignal): void {
     const last = this.#actions.row(session)?.last ?? 0;
-    this.#ahead(session, last - this.#service.tail(session) + 1, 1);
+    this.#ahead(session, last - this.#service.tail(session) + 1, 1, cancel);
   }
   /** Older frames never change, and a page holds 128 of them unless they are
    *  large. A guess that does not fit is unused. */
-  #ahead(session: string, before: number, count: number): void {
+  #ahead(session: string, before: number, count: number, cancel?: AbortSignal): void {
     if (this.#service.adaptive) return;
     for (let i = 0; i < count && before - i * 128 > 1; i++)
-      this.#service.early("/v1/transcript", { session, limit: 128, before: before - i * 128 });
+      this.#service.early("/v1/transcript", { session, limit: 128, before: before - i * 128 }, false, undefined, cancel);
   }
 
   /** The details the page shows beside the row of a session. */
