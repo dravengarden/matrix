@@ -169,8 +169,8 @@ impl Reader<'_> {
              JOIN transcript_events e USING(session,epoch,seq)
              WHERE f.session=? AND f.kind='context_usage' AND f.position>? ORDER BY f.position DESC LIMIT 1",
             (id,cleared),|r|r.get(0)).optional()?;
-        let usage = if let Some(raw) = raw {
-            let mut frame = serde_json::from_str::<Value>(&raw)?;
+        let frame = raw.and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+        let usage = if let Some(mut frame) = frame {
             let event = frame.pointer_mut("/frame/event").context("usage")?;
             json!({"used":event["used"],"size":event["size"],"raw":event["raw"],
                 "observed_at_ms":event["observed_at_ms"].as_i64().unwrap_or_default()})
