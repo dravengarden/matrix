@@ -218,5 +218,9 @@ test("plugin-publish rejects cross-root version collisions against legacy plugin
       pubKey,
       source,
     ] }).output();
-    assertEquals(matching.code, 0);
+    // The matching version passes collision detection. The unreviewed
+    // fixture must still stop before publication (positive case in the shell test).
+    assertNotEquals(matching.code, 0);
+    assertMatch(new TextDecoder().decode(matching.stderr), /Unreviewed release\/old-matrix/);
+    assertEquals((await readdir(root)).includes("plugins"), false);
   }));

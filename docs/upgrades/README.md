@@ -1,8 +1,13 @@
 # Matrix upgrade runbooks
 
+> Old Matrix only. Use protected `release/old-matrix` at `444e09200a`.
+> Activation, publication and convergence are frozen through retirement.
+> For new Matrix on main use `next/install/README.md`.
+
+
 Stable entry point for the built-in `/matrix:upgrade` Meta Skill. Resolve the
-Matrix repository using `harness-cli project path matrix`, fetch origin/main
-and create a fresh isolated worktree of origin/main. Never edit the stable
+Matrix repository using `harness-cli project path matrix`, fetch origin/release/old-matrix
+and create a fresh isolated worktree of origin/release/old-matrix. Never edit the stable
 checkout. Read its AGENTS.md, use the pinned shell and distinguish source
 verification, publication, convergence and activation authorization.
 

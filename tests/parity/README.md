@@ -1,6 +1,6 @@
 # Web migration evidence
 
-Fetch the reference with `git fetch origin main`. Run
+Fetch the reference with `git fetch origin release/old-matrix`. Run
 `nix develop -c python3 tests/parity/build.py /path/to/parity` from the repository root.
 Use a fresh output directory. The report is its sibling `parity.md`.
 The reference build uses an archive of the exact resolved commit. The candidate

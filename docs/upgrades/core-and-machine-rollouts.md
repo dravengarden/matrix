@@ -1,9 +1,14 @@
 # Core and Machine rollouts (S5–S7)
 
+> Old Matrix only. Use protected `release/old-matrix` at `444e09200a`.
+> Activation, publication and convergence are frozen through retirement.
+> For new Matrix on main use `next/install/README.md`.
+
+
 Read [rolling updates](../architecture/12-rolling-updates.md),
 [agent-driven Plugin release](../agent-driven-plugin-release.md) and the root
 AGENTS.md deployment contract. Use exact committed source whose complete
-`nix develop -c just check-compact` passed. Integrate current origin/main and
+`nix develop -c just check-compact` passed. Integrate current origin/release/old-matrix and
 repeat the gate on the integrated commit before building. Never use a stable
 checkout or /etc/nixos as deployment source. Resolve target IDs and current
 component activator configuration from live observations, not historical

@@ -6,6 +6,7 @@ import react from "@vitejs/plugin-react";
 import { splashLoadingCss } from "../components/app-shell/loading";
 import { EDITOR_PLUGIN_SANDBOX_BOOT, EDITOR_PLUGIN_SANDBOX_BOOT_ID } from "./src/editorPlugins/sandboxBoot";
 import { checkedBootAssets, looseStylesheets, readingAssetPaths, repeatedReads } from "./bootAssets";
+import { bootList, readingList } from "./assetLists";
 import { productName } from "./productName";
 
 const webRoot = dirname(fileURLToPath(import.meta.url));
@@ -146,7 +147,7 @@ export default defineConfig({
       enforce: "pre",
       transform(code, id) {
         const root = webRoot + "/src/";
-        if (!id.startsWith(root) || !/cowboy/i.test(code)) return;
+        if (!id.startsWith(root)) return;
         const updated = productName(id.slice(root.length), code);
         if (updated !== code) return updated;
       },
@@ -288,7 +289,7 @@ export default defineConfig({
     },
     react(),
     {
-      name: "cowboy-lazy-parts",
+      name: "matrix-lazy-parts",
       apply: "build",
       transform(code, id) {
         if (!id.includes("vite/preload-helper")) return null;
@@ -315,7 +316,7 @@ export default defineConfig({
             `<script type="application/json" id="${id}">${JSON.stringify(assets)}</script>`;
           return html.replace(
             "</head>",
-            `${list("cowboy-boot-assets", checkedBootAssets(chunks))}${list("cowboy-reading-assets", readingAssetPaths(chunks))}</head>`,
+            `${list(bootList, checkedBootAssets(chunks))}${list(readingList, readingAssetPaths(chunks))}</head>`,
           );
         },
       },

@@ -9,6 +9,9 @@ import {
   withheldResult,
 } from "./context-mod.js";
 
+const socketPath = "/tmp/cowboy-claude-mod-test/bridge.sock";
+const skillPrefix = "cowboy-target:";
+
 test("bridge denial keeps HTTP status and closed reason codes without leaking raw diagnostics", () => {
   assert.equal(
     bridgeFailure({ status: 409, text: JSON.stringify({ code: "bridge_busy", deny: "secret" }) }),
@@ -250,7 +253,7 @@ test("R4-F10: context-mod drops post-edit diagnostic when turn or subagent write
   const fakeContext = {
     schema: 1,
     nonce: "0".repeat(32),
-    socketPath: "/tmp/cowboy-claude-mod-test/bridge.sock",
+    socketPath,
     bridgeToken: "1".repeat(64),
     diagnostics: true,
     turnNonceFile: "/tmp/turn-nonce.json",
@@ -264,7 +267,7 @@ test("R4-F10: context-mod drops post-edit diagnostic when turn or subagent write
     git: null,
     instructionFiles: [],
     skills: {
-      prefix: "cowboy-target:",
+      prefix: skillPrefix,
       entries: [],
       marker: "",
       omitted: [],
@@ -390,7 +393,7 @@ test("with background work off, a tool whose review was left out does not run", 
     const context = {
       schema: 1,
       nonce: "0".repeat(32),
-      socketPath: "/tmp/cowboy-claude-mod-test/bridge.sock",
+      socketPath,
       bridgeToken: "1".repeat(64),
       descriptions: {},
       agents: {},
@@ -402,7 +405,7 @@ test("with background work off, a tool whose review was left out does not run", 
       git: null,
       instructionFiles: [],
       skills: {
-        prefix: "cowboy-target:",
+        prefix: skillPrefix,
         entries: [],
         marker: "",
         omitted: [],

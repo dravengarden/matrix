@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 
+OLD_MATRIX = "444e09200ad6c651fee9cdd347ff187a660f1a10"
 INDEX = "web/PARITY.md"
 INITIAL_LIMIT = 162
 # The approved kept-session warning spans these two files only. Both
@@ -54,4 +55,4 @@ def check(base):
 
 
 if __name__ == "__main__":
-    check("origin/main")
+    check(OLD_MATRIX)

@@ -1,6 +1,6 @@
 # Matrix service installation
 
-Before releasing a page, fetch `origin/main` in the full checkout and run
+Before releasing a page, fetch `origin/release/old-matrix` (reference 444e09200a) in the full checkout and run
 `nix develop -c just -f next/justfile release-gate /absolute/fresh/directory`
 from the repository root. Keep the sorted comparison and pictures with the
 release evidence. Any difference outside central action dimming blocks

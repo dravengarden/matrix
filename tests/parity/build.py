@@ -5,6 +5,8 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from inventory import OLD_MATRIX
+
 
 def run(*args, cwd=None):
     subprocess.run(args, cwd=cwd, check=True)
@@ -46,4 +48,4 @@ def build(base, output, gate):
 if __name__ == "__main__":
     if (len(sys.argv) != 2 and sys.argv[2:] != ["--gate"]) or ("FILTER" in os.environ and len(sys.argv) == 3):
         sys.exit("usage: python3 tests/parity/build.py OUTPUT_DIRECTORY [--gate]")
-    build("origin/main", Path(sys.argv[1]).resolve(), len(sys.argv) == 3)
+    build(OLD_MATRIX, Path(sys.argv[1]).resolve(), len(sys.argv) == 3)

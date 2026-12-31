@@ -20,6 +20,11 @@ Frontend specifics live in `web/AGENTS.md`; this is the cross-cutting layer.
 
 ## Toolchain
 
+For new Matrix use the related checks under `next/`. The old warm-up,
+complete gate and visual suite instructions below apply only to the legacy
+root workflow. Run only affected checks unless the owner gives a written
+reason for a complete round.
+
 - Use the pinned Biome formatter and the existing Rust-based linters. Do not
   introduce dprint, Deno runtimes, or libraries maintained by the Deno
   organization (including its standard-library packages). Tests use Bun and
@@ -95,10 +100,13 @@ Frontend specifics live in `web/AGENTS.md`; this is the cross-cutting layer.
   a collector that starts its provider CLI carries its own `process.js`.
 
 ## Deploy (read before deploying)
-- User preference: completed product fixes include verification, integration into
-  remote `main`, and production activation by default. Do not stop at local
-  edits or ask again for routine merge/deploy approval. Preserve the component
-  and active-session boundaries below and report actual release receipts.
+- Main carries new Matrix. Use `next/` and `next/install/README.md` for its
+  releases. Before a join, list the change, affected paths and related tests.
+  Only run a complete round on an explicit order with a written reason.
+- The root application instructions below are historical. Old Matrix requires
+  protected `release/old-matrix` at `444e09200a`. Freeze old activation, Plugin
+  publication and convergence until retirement. Never deploy root outputs
+  from main or use an earlier checkout's unguarded release commands.
 
 iOS Xcode 27 builds use the build-local Swift runtime export adapter described
 in `apps/native-shell/README.md`. Keep registry dependency checksums and the
@@ -109,14 +117,12 @@ require the exact successful build receipt and App Store Connect / TestFlight up
   full NixOS generation. From a clean committed task worktree, build the
   narrowest affected output: `.#cowboy-web-release`,
   `.#cowboy-controller-release`, or `.#cowboy-machine-release`. Hand each
-  immutable result to the machine-owned Matrix component activator. Publishing
-  the Matrix commit is independent from local activation; the target pins an
-  unpublished successful revision until the task pushes it or deploys a
-  descendant revert. `/etc/nixos` and Columbus stable checkouts are never
+  immutable result to the machine-owned Matrix component activator. Use only the
+  published old tip. `/etc/nixos` and Columbus stable checkouts are never
   deployment sources.
 - Release outputs do not rerun the Rust suite (`checks.cowboy-tests` keeps it
   hermetic). Build a release only from the exact commit whose complete gate
-  passed; after merging or rebasing onto newer `main`, rerun the gate on the
+  passed; after a change to `release/old-matrix`, rerun the gate on the
   merged commit before building it.
 - Resident Machine fixes use `.#cowboy-machine-host-release` to retain the
   separately accepted worker/Code/Zed bundle pinned by the `cowboy-workers`

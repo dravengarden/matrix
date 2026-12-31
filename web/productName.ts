@@ -5,6 +5,7 @@ function label(original: string, replacement = "Matrix"): string {
 }
 
 export function productName(file: string, source: string): string {
+  if (!/cowboy/i.test(source)) return source;
   switch (file) {
     case "auth/ProductAuthGate.tsx":
     case "setup/MachineSetupPage.tsx":

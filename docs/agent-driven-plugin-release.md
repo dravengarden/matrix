@@ -1,5 +1,10 @@
 # Agent-driven Plugin release and upgrade
 
+> Old Matrix only. Use protected `release/old-matrix` at `444e09200a`.
+> Activation, publication and convergence are frozen through retirement.
+> For new Matrix on main use `next/install/README.md`.
+
+
 Matrix separates publishing an immutable release from installing it on a
 registered Machine. Agents with delegated host authority can perform both
 through owned commands, without copying a browser session or editing live
@@ -206,7 +211,7 @@ client uses reqwest's
    [upgrade runbooks](upgrades/README.md). Publish its
    signature, package, host bundle and immutable runtime artifacts; verify their
    public hashes. Keep the receipt.
-2. When core changes are needed, integrate remote main, build the narrowest
+2. When core changes are needed, integrate remote release/old-matrix, build the narrowest
    immutable component and activate it with the host-owned activator. A
    Controller restart is separate from Machine maintenance.
 3. With upgrade authorization and host delegation, inspect Catalog, Machine

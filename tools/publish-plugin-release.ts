@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { Command } from "./lib/command.ts";
+import oldReleases from "./old-matrix-releases.json";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import memoryBackendSchema from "../components/plugin-contract/memory-backend.schema.json";
@@ -150,6 +153,22 @@ async function validateReleasePayload(
   return hostBundleSource;
 }
 
+// Freeze the complete release identities packed at 444e09200a. Only the
+// transport URL and signature are added later. A new runtime binding needs
+// separate review even if the package and host bundle are unchanged.
+async function requireOldRelease(release: PluginRelease) {
+  const identity = { ...release, signature: undefined, artifact_url: undefined };
+  const digest = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+  if (!Object.hasOwn(oldReleases, release.plugin_id) ||
+      oldReleases[release.plugin_id as keyof typeof oldReleases] !== digest) {
+    throw new Error("Unreviewed release/old-matrix plugin or runtime digest");
+  }
+  const check = await new Command("bash", {
+    args: [join(import.meta.dir, "old-matrix-source.sh")],
+  }).output();
+  if (!check.success) throw new Error("Publication requires the protected release/old-matrix tip");
+}
+
 async function publishFromCli() {
   const pluginId = process.argv.slice(2)[0] ?? "";
   const rawCatalogRoot = process.argv.slice(2)[1] ?? "";
@@ -213,6 +232,7 @@ if (sameVersion.length > 0) {
     )}); bump the version instead of publishing beside it`,
   );
 }
+await requireOldRelease(release);
 await copyImmutableText(
   publicKey,
   `${catalogRoot}/trusted-publishers/${release.publisher}.pub`,
