@@ -984,3 +984,50 @@ async fn a_folder_goes_with_its_session_and_its_drafts() -> Result<()> {
     assert_eq!(trash_api(&l.host, &good).await?.1, said);
     l.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn managed_picture_cleanup_survives_restart_and_requires_its_own_ack() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = projects::config(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["trash"] = json!(true);
+    cfg["delete_permanently"] = json!(true);
+    fs::write(&path, cfg.to_string())?;
+    let mut host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    host.child.kill().await?;
+    // A stopped disposable ledger after purging a conversation. The worker
+    // has already gone. Only its managed directory remains on the Machine.
+    let id = format!("n-c-{}", "a".repeat(64));
+    {
+        let db = rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?;
+        db.execute_batch(include_str!("../../src/join/image_cleanup.sql"))?;
+        db.execute(
+            "INSERT INTO service_image_cleanup VALUES(?,'fixture',NULL,1)",
+            [&id],
+        )?;
+    }
+    host = Process::start(&path).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    let ask = told(&mut ws).await?;
+    assert_eq!(
+        ask["request"]["action"],
+        json!({"kind":"close_managed_child","child_session_id":id})
+    );
+    host.child.kill().await?;
+    host = Process::start(&path).await?;
+    ws = online(&host, &key, &enc).await?;
+    let again = told(&mut ws).await?;
+    assert_eq!(ask["request"], again["request"]);
+    assert_ne!(ask["request_id"], again["request_id"]);
+    let closed = |cmd: &Value| json!({"type":"event","event":{"event":"execution_response","request_id":cmd["request_id"],"response":{"kind":"closed"}}});
+    ws.send(Message::Text(closed(&ask).to_string().into()))
+        .await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(rows(root.path())?["service_image_cleanup"].len(), 1);
+    ws.send(Message::Text(closed(&again).to_string().into()))
+        .await?;
+    wait_for(root.path(), "service_image_cleanup", 0).await?;
+    host.stop().await
+}

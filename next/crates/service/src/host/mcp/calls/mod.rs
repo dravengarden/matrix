@@ -2,6 +2,7 @@
 //! The owner's limits for them are part of this family.
 mod api;
 mod arguments;
+mod images;
 pub(super) mod input;
 pub(super) mod window;
 
@@ -108,6 +109,9 @@ fn gateway(door: &Door) -> String {
     let root = &door.root;
     let session = &door.binding.launch.session_id;
     let mut text = String::from(HELP);
+    if images::available(door) {
+        text.push_str("\nNative images: calls.start {capability: image.generate, instruction, provider: codex, notify?}. Only calls.result(call_id) delivers the verified image files. Check the same operation after an uncertain reply.\n");
+    }
     if root.settings_agents {
         if let Ok(Some(provider)) = root.preferred_target(session) {
             text.push_str(&format!(" Preferred provider is {provider}."));
