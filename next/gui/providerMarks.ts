@@ -95,13 +95,42 @@ export interface Drawn {
   readonly digest?: string;
 }
 
+/** The display of each provider that the present server sends beside the catalog.
+ *  Without it the page has no quota strip, no name of a limit and no order. */
+export function hosts(choice: unknown, sessions: readonly Drawn[] = []): readonly unknown[] {
+  const releases = MARKS.filter((mark) => used(choice, sessions).has(mark.id)).flatMap((mark) => [
+    { mark, version: String(mark.version), digest: String(mark.source), first: true },
+    ...sessions.flatMap(({ provider, version, digest }) =>
+      provider === mark.id && version !== undefined && digest !== undefined && digest !== mark.source
+        ? [{ mark, version, digest, first: false }]
+        : [],
+    ),
+  ]);
+  return [...new Map(releases.map((row) => [row.mark.id + row.version + row.digest, row])).values()]
+    .map(({ mark, version, digest, first }) => ({
+      id: mark.id,
+      plugin_version: version,
+      artifact_digest: digest,
+      generation: digest.replace(/^sha256:/, ""),
+      default_for_id: first,
+      slots: "usage" in mark.shown ? ["provider.usage"] : [],
+      ui: { schema_version: 1, renderers: "usage" in mark.shown ? { "provider.usage": "provider-usage-v1" } : {} },
+      ...mark.shown,
+    }));
+}
+
+function used(choice: unknown, sessions: readonly Drawn[]): ReadonlySet<unknown> {
+  const ids = new Set<unknown>(sessions.map((row) => row.provider));
+  if (record(choice) && array(choice["accounts"]))
+    for (const row of choice["accounts"]) if (record(row)) ids.add(row["provider"]);
+  return ids;
+}
+
 /** What the page draws for the accounts of this service and its sessions. */
 export function catalog(choice: unknown, sessions: readonly Drawn[] = []): readonly unknown[] {
   const checked = contextProviders(choice);
   const known = new Set(checked.filter(record).map((row) => row["provider_id"]));
-  const used = new Set<unknown>(sessions.map((row) => row.provider));
-  if (record(choice) && array(choice["accounts"]))
-    for (const row of choice["accounts"]) if (record(row)) used.add(row["provider"]);
+  const drawn = used(choice, sessions);
   // The page reads the name of a pinned session from exactly its release.
   const pinned = new Map(
     sessions.flatMap(({ provider, version, digest }) => {
@@ -113,7 +142,7 @@ export function catalog(choice: unknown, sessions: readonly Drawn[] = []): reado
   );
   return [
     ...checked,
-    ...MARKS.filter((p) => used.has(p.id) && !known.has(p.id)).map(entry),
+    ...MARKS.filter((p) => drawn.has(p.id) && !known.has(p.id)).map(entry),
     ...pinned.values(),
   ];
 }
