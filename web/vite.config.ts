@@ -78,6 +78,14 @@ const laterChanges = new Map<string, readonly (readonly [string, string])[]>([
     ["            Try fewer words or another scope.\n", '            {searchNote("Try fewer words or another scope.")}\n'],
   ]],
 ]);
+const readingFonts = resolve(webRoot, "src/fonts.ts");
+/** Names the file of a font's stylesheet that nearly every text needs. */
+function fontFile(css: string): string {
+  const [, folder, name, sheet] = /^((?:@[\w-]+\/)([\w-]+))\/([\w-]+)\.css$/.exec(css) ?? [];
+  if (!sheet) throw new Error("Unknown reading font: " + css);
+  const part = sheet.startsWith("chinese-") ? sheet : `latin-${sheet}`;
+  return `${folder}/files/${name}-${part}-normal.woff2?url`;
+}
 const workbenchEditor = "/ui/workbench/DraftEditor.tsx";
 const shellEntries = [
   ["auth/passkeyExternalPage.ts", "shared-auth"],
@@ -114,7 +122,7 @@ export default defineConfig({
           includeDependenciesRecursively: false,
           groups: [
             { name: "react-vendor", priority: 10, test: /\/node_modules\/(react|react-dom|scheduler)\// },
-            { name: "preload", priority: 10, test: /vite\/preload-helper|\/web\/lazyParts\.ts$/ },
+            { name: "preload", priority: 10, test: /vite\/preload-helper|\/web\/lazyParts\.ts$|\.woff2\?url$/ },
             { name: "babel-runtime", priority: 10, test: /\/node_modules\/@babel\/runtime\// },
             { name: "mui", test: /\/node_modules\/(@mui|@emotion)\// },
             // Shell and JSON are part of every conversation (cowboyShellGrammar.ts).
@@ -297,6 +305,17 @@ export default defineConfig({
         return laterParts.find(([from, name]) => importer === from && source === name)?.[2] ?? null;
       },
       transform(code, id) {
+        if (id === readingFonts) {
+          const files: string[] = [];
+          code = code.replace(/import\("(@fontsource[^"]+)"\)/g, (load, css: string) =>
+            `readingFont(() => ${load}, fontFile${String(files.push(fontFile(css)))})`);
+          if (files.length !== 11) this.error("The reading fonts have changed");
+          return [
+            `import { readingFont } from ${JSON.stringify(resolve(webRoot, "fontsLater.ts"))};`,
+            ...files.map((file, index) => `import fontFile${String(index + 1)} from ${JSON.stringify(file)};`),
+            code,
+          ].join("\n");
+        }
         const changes = laterChanges.get(id);
         if (!changes) return null;
         for (const [text, changed] of changes) {
