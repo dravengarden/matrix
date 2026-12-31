@@ -177,3 +177,25 @@ fn windows_match_the_page() {
         json!({"rateLimitsByLimitId":{"k":{"limitName":"A","primary":{"usedPercent":3,"resetsAt":1798550000,"windowDurationMins":300}}}})
     );
 }
+
+#[test]
+fn diagnostics_are_paged_without_machine_details() -> anyhow::Result<()> {
+    let (_dir, d) = super::super::sessions::tests::fixture_of("mine")?;
+    d.root.journal().read_with(|tx| {
+        let reader = Reader {
+            door: &d,
+            owner: "me",
+            tx,
+            machines: vec![json!({"id":"m","name":"desk","status":"online","health":"private"})],
+        };
+        let page = read(
+            &reader,
+            "usage.diagnostics",
+            &json!({"path":"/machines","limit":1}),
+        )
+        .unwrap();
+        assert_eq!(page["page"]["data"][0]["name"], "desk", "{page}");
+        assert!(!page.to_string().contains("private"));
+        Ok(())
+    })
+}

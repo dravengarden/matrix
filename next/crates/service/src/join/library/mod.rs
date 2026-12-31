@@ -483,7 +483,7 @@ impl Joined {
                 return Ok(invalid("Invalid draft change"));
             };
             let id = m.document_id.clone();
-            let result = mutate(tx, owner, m, (self.now)() as i64, full)?;
+            let result = mutate(tx, owner, m, i64::try_from((self.now)())?, full)?;
             if result.0.is_success() {
                 tx.execute(
                     "INSERT OR IGNORE INTO library_operations VALUES(?,?,?)",

@@ -150,6 +150,7 @@ macro_rules! family {
 }
 // Families
 pub(super) mod accounts;
+pub(super) mod automations;
 pub(super) mod configuration;
 pub(super) mod docs;
 pub(super) mod documents;

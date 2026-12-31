@@ -146,3 +146,153 @@ mod tests {
         Ok(())
     }
 }
+
+mod plan;
+pub(super) const AUTOMATIONS: Family = Family {
+    operations: &[
+        "automations.check",
+        "automations.stage",
+        "automations.mark_seen",
+        "automations.pause",
+        "automations.run_now",
+        "automations.report_outcome",
+    ],
+    receipts: Some("automations"),
+    open: reads::automations::FAMILY.open,
+    answer: |d, q| Box::pin(async move { automation(&d, q) }),
+};
+const ACTIONS: &str = "// automations.check({spec}), stage({agent_id,spec,prompt_text} or {agent_id,files}), pause({automation}), mark_seen({automation,run_id}). Only offline read-only Codex plans on this Machine. Stage waits for human approval. run_now needs recent human confirmation. report_outcome is restricted to a bound run.\n";
+pub(super) const AUTOMATION_TOPIC: Topic = Topic {
+    actions: |_| ACTIONS.into(),
+    value: |d| {
+        let data = (reads::automations::TOPIC.value)(d);
+        json!({"types":format!("{}{ACTIONS}",data["types"].as_str().unwrap_or_default())})
+    },
+    ..reads::automations::TOPIC
+};
+fn automation(d: &Door, q: Ask) -> Value {
+    if !d
+        .root
+        .journal()
+        .read_with(|tx| authorized(d, tx))
+        .unwrap_or(false)
+    {
+        return no("permission_denied");
+    }
+    let args = &q.arguments;
+    let cmd = match q.action.as_str() {
+        "automations.run_now" => return no("recent_sign_in_required"),
+        "automations.report_outcome" => return no("automation_run_required"),
+        "automations.check" | "automations.stage" => {
+            let check = q.action == "automations.check";
+            let Some(value) = plan::parse(args, &d.machine, check) else {
+                return no("invalid_automation_bundle");
+            };
+            if check {
+                return ok(json!({"valid":true,"diagnostics":[]}));
+            }
+            value
+        }
+        "automations.mark_seen" | "automations.pause" => {
+            let seen = q.action == "automations.mark_seen";
+            if args
+                .as_object()
+                .is_none_or(|o| o.len() != if seen { 2 } else { 1 })
+                || seen && !args["run_id"].is_string()
+            {
+                return no("invalid_argument");
+            }
+            json!({"id":args["automation"],"action":if seen{"seen"}else{"pause"},"run":args["run_id"]})
+        }
+        "receipts.get" => Value::Null,
+        _ => return no("unknown_operation"),
+    };
+    let Some(key) = key(d, &q) else {
+        return no("invalid_operation");
+    };
+    let Ok(cmd) = serde_json::from_value(cmd) else {
+        return no("invalid_argument");
+    };
+    match d
+        .root
+        .agent_automation(&d.sources.owner, &d.machine, &key, cmd, |tx| {
+            authorized(d, tx)
+        }) {
+        Ok(v) => ok(v),
+        Err(e) if e.to_string() == "operation conflict" => no("operation_conflict"),
+        Err(_) => {
+            json!({"schema":1,"state":"error","error":{"code":"automation_unavailable","message":"Check the automations receipt before retrying."}})
+        }
+    }
+}
+
+#[tokio::test]
+async fn automation_mutations_enforce_placement_replay_and_no_approval() -> anyhow::Result<()> {
+    use super::{dispatch, sessions::tests::fixture_of};
+    use crate::join::manage::Offers;
+    let (_dir, mut d) = fixture_of("mine")?;
+    let s = std::sync::Arc::get_mut(&mut d.sources).unwrap();
+    s.owner = "me".into();
+    s.resources = true;
+    d.root = d.root.with_offers(Offers {
+        automations: true,
+        ..Default::default()
+    });
+    d.root.journal().write_with(|tx|{
+        for (id,owner,machine) in [("a","me","fixture"),("b","other","fixture"),("c","me","remote")]{
+            let plan=json!({"title":"test","machine":machine,"account":"one","text":"private","project":"demo","every_ms":0,"window_ms":0});
+            tx.execute("INSERT INTO automations(owner,id,title,revision,state,account,plan,every_ms,window_ms,binding) VALUES(?,?,'test',2,'active','one',?,0,0,'')",(owner,id,serde_json::to_vec(&plan)?))?;
+        }
+        Ok(())
+    })?;
+    let invoke = |action: &str, arguments: Value, op: Option<&str>| {
+        dispatch(
+            d.clone(),
+            Ask {
+                action: action.into(),
+                arguments,
+                operation: op.map(str::to_owned),
+            },
+        )
+    };
+    let list = invoke("automations.list", json!({}), None).await;
+    assert_eq!(list["value"]["automations"].as_array().unwrap().len(), 2);
+    assert!(!list.to_string().contains("private"));
+    for id in ["b", "c"] {
+        assert_eq!(
+            invoke("automations.pause", json!({"automation":id}), Some("pause")).await["state"],
+            "error"
+        );
+    }
+    for replayed in [false, true] {
+        let result = invoke(
+            "automations.pause",
+            json!({"automation":"a"}),
+            Some("pause"),
+        )
+        .await;
+        assert_eq!(result["value"]["replayed"], replayed, "{result}");
+        assert_eq!(result["value"]["automation"]["revision"], 3);
+    }
+    assert_eq!(
+        invoke(
+            "receipts.get",
+            json!({"domain":"automations","operation":"pause"}),
+            None
+        )
+        .await["value"]["status"],
+        "committed"
+    );
+    for action in [
+        "automations.approve",
+        "automations.resume",
+        "automations.run_now",
+        "automations.report_outcome",
+    ] {
+        assert_eq!(
+            invoke(action, json!({"automation":"a"}), Some("bad")).await["state"],
+            "error"
+        );
+    }
+    Ok(())
+}
