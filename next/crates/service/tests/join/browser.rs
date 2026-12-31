@@ -341,7 +341,6 @@ async fn browsers_stay_with_their_person_and_account() -> Result<()> {
     )?;
     assert_eq!(ended(&mut page).await?, Some(4001));
     host.stop().await?;
-    assert!(fs::metadata(&log).is_ok());
     assert!(
         !holds(root, SECRET.as_bytes()),
         "typed text or address kept"

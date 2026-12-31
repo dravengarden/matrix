@@ -610,6 +610,16 @@ sides start with the rule only after a restart. A missing file, another key or
 a changed address closes the Google accounts of this Machine and nothing else.
 Without the variable the resident runs as before.
 
+The Machine browser of the old service is off. To open it for the accounts of
+a Machine, set `NEXT_BROWSER=1` in its `resident.env`, name the Machine in
+`machine_browsers` of the private configuration and restart both. The host
+must meet `docs/machine-browser.md` and the signed `machine-browser` plugin
+must be installed in the state directory. The AppArmor policy on ovh-us names
+that directory by its full path. Put it there and set `NEXT_STATE` to it, and
+set `ipv4_per_unit = true` under `[browser]` in the Device configuration.
+Without either switch no browser is offered or opened. Remove
+`machine_browsers` before going back to a service without it.
+
 For first enrollment only, provision `config/enroll.once` (0600). The launcher
 moves it to `config/enroll.pending` before passing its path once. The resident
 writes `state/machine-id` and removes the file. Subsequent starts require the

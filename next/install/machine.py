@@ -10,8 +10,8 @@ def refuse(reason):
     sys.exit(78)
 
 
-def enrollment(machine):
-    receipt = Path("state/machine-id")
+def enrollment(machine, state):
+    receipt = state / "machine-id"
     token = Path("config/enroll.once")
     pending = Path("config/enroll.pending")
     if receipt.exists():
@@ -32,12 +32,18 @@ resident = root / "pins/machine/bin/next-machine-copy"
 workspaces = root / "config/workspaces.json"
 machine = os.environ["NEXT_MACHINE_ID"]
 worker = os.environ["NEXT_WORKER"]
+# The host policy of a Machine browser names the state directory by its full
+# path, so such a Machine keeps its state there.
+state = Path(os.environ.get("NEXT_STATE", root / "state"))
+browser = os.environ.get("NEXT_BROWSER", "0")
+if browser not in ("0", "1"):
+    refuse("invalid Machine browser switch")
 if not all((machine, os.environ["NEXT_SERVICE_ID"], os.environ["NEXT_URL"],
             os.environ["NEXT_GENERATION"], Path(worker).is_absolute())):
     refuse("incomplete resident configuration")
 if not os.access(resident, os.X_OK) or not os.access(worker, os.X_OK):
     refuse("missing Machine or worker executable")
-if not (root / "state").is_dir() or not (root / "worktrees").is_dir():
+if not state.is_absolute() or state.resolve() != state or not state.is_dir() or not (root / "worktrees").is_dir():
     refuse("missing dedicated Machine directories")
 if not json.loads(workspaces.read_bytes())["workspaces"]:
     refuse("empty Machine workspace list")
@@ -62,12 +68,14 @@ for name in ("CARGO_BUILD_JOBS", "RAYON_NUM_THREADS", "CMAKE_BUILD_PARALLEL_LEVE
             refuse("invalid Machine parallelism " + name)
         env[name] = value
 sockets = os.environ.get("RUNTIME_DIRECTORY", f"{runtime}/matrix-next-01")
-args = [str(resident), "--no-browser", "--spawn-mode", "systemd-user", "--max-sessions", places,
+if browser == "1":
+    env["MATRIX_MACHINE_BROWSER"] = "1"
+args = [str(resident), *([] if browser == "1" else ["--no-browser"]), "--spawn-mode", "systemd-user", "--max-sessions", places,
         "--draining=false", "--controller-url=" + os.environ["NEXT_URL"],
         "--service-id=" + os.environ["NEXT_SERVICE_ID"], "--machine-id=" + machine,
         "--display-name=next-01", "--worker-command=" + worker,
         "--desired-generation=" + os.environ["NEXT_GENERATION"],
-        f"--state-dir={root}/state", f"--worktree-root={root}/worktrees",
+        f"--state-dir={state}", f"--worktree-root={root}/worktrees",
         f"--workspace-config={workspaces}", f"--socket={sockets}/broker.sock",
         f"--provider-usage-socket={sockets}/usage.sock"]
 floor = os.environ.get("NEXT_FLOOR")
@@ -83,7 +91,7 @@ if files:
     if not Path(files).is_absolute() or not os.access(files, os.X_OK):
         refuse("missing file search program")
     # The resident starts and restarts the program it finds under this name.
-    link = root / "state/bootstrap/cowboy-code-adapter"
+    link = state / "bootstrap/cowboy-code-adapter"
     link.parent.mkdir(exist_ok=True)
     link.unlink(missing_ok=True)
     link.symlink_to(files)
@@ -94,4 +102,4 @@ if execution is not None:
     if Path(execution).parent != Path("/nix/store") or not Path(execution).is_file():
         refuse("missing execution configuration")
     args.append("--execution-config=" + execution)
-os.execve(resident, args + enrollment(machine), env)
+os.execve(resident, args + enrollment(machine, state), env)
