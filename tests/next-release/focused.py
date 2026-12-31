@@ -8,6 +8,8 @@ import sys
 
 from selection import HERE
 from baseline import stage
+import candidate
+import probes
 
 
 def walk(name, env, stream):
@@ -16,14 +18,14 @@ def walk(name, env, stream):
     logs = Path(env["logs"])
 
     def pin(key):
-        path = logs / "packages" / key
-        return (
-            path.resolve(strict=True)
-            if path.is_dir()
-            else Path(env["RETAINED_" + key.upper()]).resolve(strict=True)
-        )
+        return candidate.package(logs, env["head"], key)
 
-    env = dict(env, SERVICE=str(pin("service") / "bin/service"))
+    env = dict(
+        env,
+        SERVICE=str(pin("service") / "bin/service"),
+        SESSION_FIXTURE=str(pin("session")),
+        HOST_TEST=candidate.program(env, "HOST_TEST", stream),
+    )
     cmd = ["bash", "tests/slow-line/stand.sh", env["SLOW_LEDGER"], pin("page")]
     if name == "real:queueRows":
         for follow in [False, True]:
@@ -95,6 +97,9 @@ def verify_walk(text, actions):
 
 def service_test(name):
     for label, binary, flags in [
+        ("guards:service::joined:", "JOINED_TEST", ["--ignored"]),
+        ("guards:service::host:", "HOST_TEST", []),
+        ("guards:service:", "SERVICE_LIB_TEST", []),
         ("gate:cli::http:", "CLI_HTTP_TEST", []),
         ("gate:service::host:", "HOST_TEST", []),
         ("gate:service::joined:", "JOINED_TEST", []),
@@ -105,6 +110,10 @@ def service_test(name):
         if name.startswith(label):
             test = name[len(label) :]
             if re.fullmatch(r"\w+(?:::\w+)*", test):
+                if label == "guards:service::host:" and test.startswith("websocket::"):
+                    flags = ["--ignored"]
+                if label == "guards:service:" and "claude_safety_tests_handoff" in test:
+                    flags = ["--ignored"]
                 return binary, test, flags
     if name.startswith("gate:") and name[5:] in {
         "states_and_notices_have_one_order",
@@ -113,10 +122,15 @@ def service_test(name):
         "text_work_stops_at_a_control_and_at_the_received_prefix",
     }:
         return "SERVICE_LIB_TEST", "join::gui_read::" + name[5:], []
+    if re.fullmatch(r"gate:\w+", name):
+        return "SERVICE_LIB_TEST", name[5:], []
     return None
 
 
 def execute(name, env, stream, args):
+    candidate.reject(env)
+    env = {k: v for k, v in env.items() if k != "CLAUDECODE"}
+
     def command(*cmd):
         subprocess.run(
             cmd, env=env, stdout=stream, stderr=subprocess.STDOUT, check=True
@@ -203,32 +217,16 @@ def execute(name, env, stream, args):
     elif (target := service_test(name)) is not None:
         binary, exact, flags = target
         if binary in ("HOST_TEST", "JOINED_TEST"):
-            pack = Path(env["logs"]) / "packages" / "session"
-            if pack.is_dir():
-                env = dict(env, SESSION_FIXTURE=str(pack.resolve(strict=True)))
-            elif env.get("RETAINED_SESSION"):
-                env = dict(
-                    env,
-                    SESSION_FIXTURE=str(
-                        Path(env["RETAINED_SESSION"]).resolve(strict=True)
-                    ),
-                )
-            elif not Path(env["SESSION_FIXTURE"]).is_dir():
-                command("bash", HERE / "steps", "session-fixture")
-        output = subprocess.run(
-            [env[binary], *flags, "--exact", exact],
-            env=env,
-            cwd="next/crates/cli"
-            if binary == "CLI_HTTP_TEST"
-            else "next/crates/service",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
+            env["SESSION_FIXTURE"] = str(
+                candidate.package(env["logs"], env["head"], "session")
+            )
+        probes.program_test(
+            binary, exact, flags, env, stream, name.startswith("guards:")
         )
-        stream.write(output.stdout)
-        output.check_returncode()
-        if output.stdout.splitlines().count(f"test {exact} ... ok") != 1:
-            raise RuntimeError("no exact service test pass")
+    elif name == "contract:producer:Attachments":
+        probes.contract(env, stream)
+    elif name.startswith("group:screen mapping for "):
+        probes.screen(name.removeprefix("group:screen mapping for "), args, stream)
     else:
         if not args.driver:
             raise RuntimeError(
@@ -255,7 +253,7 @@ def pictures(screens, env, stream):
     out = Path(env["logs"]) / "pictures"
     pattern = "^(?:" + "|".join(map(re.escape, sorted(screens))) + ")$"
     stage(screens, Path(env["PICTURE_BASELINE"]), out)
-    page = Path(env["logs"]) / "packages/page"
+    page = candidate.package(env["logs"], env["head"], "page")
     if not page.is_dir():
         raise RuntimeError("picture comparison requires the built candidate page")
     for cmd in (

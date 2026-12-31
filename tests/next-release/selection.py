@@ -138,6 +138,7 @@ class Plan:
     layouts: tuple
     components: tuple
     inventory: frozenset = CASES
+    assignments: dict | None = None
 
 
 def packages(paths, tier):

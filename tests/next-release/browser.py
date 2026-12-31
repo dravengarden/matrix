@@ -12,9 +12,19 @@ from threading import Lock
 import time
 
 from selection import CASES, layouts_for
+import candidate
 
 SCRIPT = "tests/session-choice/select.mts"
 ORIGIN = "https://localhost:34871"
+
+
+def historical(key):
+    page = Path(os.environ[key]).resolve(strict=True)
+    digest = subprocess.check_output(
+        ["nix", "hash", "path", page, "--type", "sha256", "--base32"], text=True).strip()
+    if digest != os.environ[key + "_HASH"]:
+        raise ValueError(key + " differs from the release record")
+    return page
 
 
 def assemble(root, full):
@@ -39,12 +49,7 @@ def assemble(root, full):
         return
 
     # Three distinct historical inputs. Retain the original hashes on disk.
-    previous, installed, legacy = [Path(os.environ[k]).resolve(strict=True)
-                                   for k in ("PAGE_BEFORE", "PAGE_INSTALLED", "PAGE_MIGRATION")]
-    digest = subprocess.check_output(
-        ["nix", "hash", "path", installed, "--type", "sha256", "--base32"], text=True).strip()
-    if digest != os.environ["PAGE_INSTALLED_HASH"]:
-        raise ValueError("installed page hash differs from the release record")
+    previous, installed, legacy = map(historical, ("PAGE_BEFORE", "PAGE_INSTALLED", "PAGE_MIGRATION"))
     copy = root / "installed"
     shutil.copytree(installed, copy)
     copy.chmod(0o755)
@@ -91,7 +96,9 @@ def groups(plan, shards):
 
         def selected(label):
             layout, case = label.split()
-            return case in exact or case + "@" + layout in exact
+            targets = getattr(plan, "assignments", None) or {}
+            return ((case in exact or case + "@" + layout in exact)
+                    and layout in targets.get(case, plan.layouts))
 
         def keep(groups):
             return [(mode, subset) for mode, labels in groups
@@ -122,8 +129,13 @@ def partial_passes(output, labels, returncode):
 def browser(plan, root, logs, jobs, shards):
     env = dict(os.environ, FONTCONFIG_FILE=os.environ["MATRIX_VISUAL_FONTS"],
                ROUNDS="1", PAGE=str(root / "current"))
-    for key in ("BUNDLE_TEST", "BUNDLE_TRANSITION", "PICTURES", "PYTHONOPTIMIZE"):
+    for key in ("PAGE_BEFORE", "PAGE_MIGRATION", "BUNDLE_TEST", "BUNDLE_TRANSITION", "PICTURES", "PYTHONOPTIMIZE"):
         env.pop(key, None)
+    updates = {c for c in plan.cases if c.startswith("update") and c != "updateInstalled"}
+    if updates:
+        env["PAGE_BEFORE"] = str(historical("PAGE_BEFORE"))
+    if updates & {"updateFull", "updateNearlyFull", "updateTabs", "updateSent"}:
+        env["PAGE_MIGRATION"] = str(historical("PAGE_MIGRATION"))
     inventory = json.loads(subprocess.check_output(
         ["node", SCRIPT, "--inventory"], env=dict(env, BUNDLE_TEST="1")))
     expected = getattr(plan, "inventory", CASES)
@@ -131,9 +143,8 @@ def browser(plan, root, logs, jobs, shards):
         raise RuntimeError(f"case inventory drift: {set(inventory) ^ expected}")
     full = "updateInstalled" in plan.cases or any(c.startswith("bundle-") for c in plan.cases)
     package = logs / "packages" / "page"
-    # RETAINED_PAGE belongs to the isolated real stand. Its external bundle
-    # origin is forbidden by the ordinary same-origin browser fixture.
     if not full and package.is_dir():
+        package = candidate.package(logs, candidate.revision("HEAD"), "page")
         # Run the narrow page check on the exact Nix output built above.
         (root / "current").symlink_to(package.resolve(strict=True))
     else:
@@ -200,7 +211,7 @@ def case_passes(plan, logs):
         return {label for label in exact
                 if all(counts[f"{layout} {label.split('@')[0]}"] ==
                        (2 if label.split('@')[0] == "updateInstalled" else 1)
-                       for layout in ([label.split('@')[1]] if '@' in label else layouts_for(label, plan.layouts)))}
+                       for layout in ([label.split('@')[1]] if '@' in label else (getattr(plan, "assignments", None) or {}).get(label, layouts_for(label, plan.layouts))))}
     return {case for case in plan.cases
             if all(counts[f"{layout} {case}"] == (2 if case == "updateInstalled" else 1)
                    for layout in layouts_for(case, plan.layouts))}

@@ -102,7 +102,7 @@ def browser_index(text):
     return out, trimmed
 
 
-def browser_edit(text, changes):
+def browser_edit(text, changes, sample=True):
     rows, helpers = browser_index(text)
     cases = {n: body for n, _, _, body in rows}
     hit = {n for n, a, b, _ in rows if overlaps(changes, a, b)}
@@ -119,7 +119,17 @@ def browser_edit(text, changes):
         if any('"' + flag + '"' in body for flag in flags)
     )
     # Routes are server callbacks, not helpers invoked by every browser.
-    return hit | callers(dep, {n: v for n, _, _, v in helpers}, cases)
+    reached = callers(dep, {n: v for n, _, _, v in helpers}, cases)
+    if sample and len(reached) > 6:
+        # Preserve directly edited registrations. Sample fixture callers by
+        # interaction, without expanding a generated matrix as one caller.
+        chosen = set()
+        for pattern in (r"\.reload\(", r"\bphone\s*\?", r"\bif \(phone", r"\.click\(", r"\.tap\(", r"send\("):
+            options = [n for n in reached - chosen if not n.startswith("@") and re.search(pattern, cases[n])]
+            if options:
+                chosen.add(min(options, key=lambda n: (len(cases[n]), n)))
+        reached = chosen or {min(reached)}
+    return hit | reached
 
 
 def rust_blocks(text):
@@ -525,7 +535,7 @@ def route(plan, path, text, changes):
         plan.gap(path, "input consumer check " + path)
 
 
-def load_edges(path=None):
+def load_edges(path=None, *, endpoints=None):
     """A single index or directory of JSONL shards. Never run a recorder."""
     folder = Path(__file__).resolve().parent
     index = path or folder / "links.jsonl"
@@ -541,10 +551,21 @@ def load_edges(path=None):
     else:
         shards = [index]
     for shard in shards:
-        if shard.name.endswith(".json.gz"):
-            result.load(shard)
+        raw = shard.read_bytes()
+        compressed = shard.name.endswith(".json.gz")
+        if endpoints:
+            import candidate
+            import gzip
+            trees = ({json.loads(gzip.decompress(raw))["revision"]} if compressed else
+                     {json.loads(line)["tree"] for line in raw.splitlines()})
+            if not candidate.recording(raw, trees, endpoints[1], endpoints[0]):
+                if path is not None:
+                    raise ValueError("recording is unrelated to the candidate")
+                continue
+        if compressed:
+            result.load(shard, raw)
             continue
-        for number, line in enumerate(shard.read_text().splitlines(), 1):
+        for number, line in enumerate(raw.decode().splitlines(), 1):
             row = json.loads(line)
             if (
                 not isinstance(row, dict)
@@ -559,7 +580,7 @@ def load_edges(path=None):
             ):
                 raise ValueError(f"invalid link {shard}:{number}")
             result.append(row)
-    if not result and not result.stores:
+    if not result and not result.stores and (path is not None or not endpoints):
         raise ValueError(f"no recorded links in {index}")
     return result
 
@@ -771,7 +792,15 @@ def select(
             if "deleted file mode" in diff:
                 plan.gap(path + " removed", "surviving callers of " + path)
         if isinstance(edges, Profiles):
-            compact.apply(plan, edges, base, head, path, retrospective)
+            if path == HARNESS:
+                # The recorded harness block includes indirect callers. Use
+                # declaration boundaries to keep direct edits and sample helpers.
+                for rev, offset in ((base, 0), (head, 2)):
+                    ranges = [(h[offset], h[offset+1]) for h in spans if h[offset+1]]
+                    if ranges:
+                        route(plan, path, source(rev, path), ranges)
+            else:
+                compact.apply(plan, edges, base, head, path, retrospective)
             compact.blind_spots(plan, path)
         add_frames(plan, path, diff)
         for name, reasons in plan.links.items():

@@ -15,8 +15,8 @@ class Profiles(list):
         self.indexes = {}
         self.seconds = {}
 
-    def load(self, path):
-        data = json.loads(gzip.decompress(path.read_bytes()))
+    def load(self, path, raw=None):
+        data = json.loads(gzip.decompress(path.read_bytes() if raw is None else raw))
         tree = data["revision"]
         if not re.fullmatch("[0-9a-f]{40}", tree) or tree in self.stores:
             raise ValueError(f"invalid or duplicate profile revision in {path}")
