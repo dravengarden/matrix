@@ -1,3 +1,4 @@
+import type { UploadProgress } from "./uploadProgress.ts";
 import { validMark } from "./holds.ts";
 import { isTruthy, nonEmpty } from "./truth.ts";
 import { waitStep } from "./waitStep.ts";
@@ -538,5 +539,5 @@ export abstract class LineState {
   steerOnly?: (session: string, operation: string, text: unknown) => boolean;
   canSubmit?: (session: string, operation?: string) => boolean;
   // Page-local only. A receipt confirms one attachment, never the prompt.
-  protected readonly uploads: Map<string, { done: number; total: number }> = new Map<string, { done: number; total: number }>();
+  protected readonly uploads: Map<string, UploadProgress> = new Map();
 }
