@@ -476,7 +476,7 @@ function createMessageJumpHandler(
   return { start, cancel };
 }
 
-function createNavigationScrollHandlers(
+export function createNavigationScrollHandlers(
   el: HTMLDivElement,
   refs: TranscriptSharedRefs,
   state: ScrollMutableState,
@@ -491,7 +491,7 @@ function createNavigationScrollHandlers(
     managesScrollHistoryRef,
     scheduleHistoryRelease,
   } = refs;
-  const { tracker, sCtx, sGeom, detach, captureAnchor, saveViewport, markNativeScrollActive } =
+  const { tracker, sCtx, sGeom, detach, markNativeScrollActive } =
     core;
   const messageJump = createMessageJumpHandler(el, refs, core);
   const onScroll = createOnScrollHandler(el, refs, state, core);
@@ -551,11 +551,6 @@ function createNavigationScrollHandlers(
     detach("explore_page_start");
     freezeRef.current.key = null;
   };
-  const onSaveViewport = (): void => {
-    if (refs.viewportRestoreActiveRef.current) return;
-    if (!stick.current) captureAnchor();
-    saveViewport();
-  };
   const onDesktopNavigation = (rawEvent: Event): void => {
     const { action, request } =
       (rawEvent as CustomEvent<{ action?: string; request?: DesktopMessageJumpRequest }>).detail ?? {};
@@ -592,7 +587,7 @@ function createNavigationScrollHandlers(
     onScroll,
     onExploreCurrentPageBottom,
     onExplorePageStart,
-    onSaveViewport,
+    onSaveViewport: core.saveReaderViewport,
     onDesktopNavigation,
     cancelMessageJump: messageJump.cancel,
   };
