@@ -1050,6 +1050,8 @@ mod files;
 mod trusted;
 #[path = "waits.rs"]
 mod waits;
+#[path = "image_isolation.rs"]
+mod image_isolation;
 
 #[tokio::test]
 #[ignore = "staged Pack"]
