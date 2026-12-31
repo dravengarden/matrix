@@ -152,7 +152,8 @@ fn diagnostic(provider: &str, raw: &str) -> Option<Decision> {
 /// Protocol 81. The join must select one report per failure. A bare Error
 /// can be a session diagnostic for Codex or Antigravity. Claude requires
 /// review even for an unknown bare error.
-/// An unrecognized error ending, in contrast, must reach a person.
+/// As in account_controls::signal_transition, an unclassified runtime
+/// failure does not by itself establish an account refusal.
 pub fn event(provider: &str, event: &RuntimeEvent) -> Option<Decision> {
     if pi::matches(provider) {
         return pi::event(event);
@@ -177,7 +178,15 @@ pub fn event(provider: &str, event: &RuntimeEvent) -> Option<Decision> {
     }
     let parsed = diagnostic(provider, raw);
     if ending {
-        Some(parsed.unwrap_or(UNKNOWN))
+        Some(parsed.unwrap_or_else(|| match provider {
+            // Malformed refusal envelopes still require review. Never turn
+            // conflicting structured evidence into an ordinary session error.
+            "antigravity" if !raw.starts_with("antigravity_") => Conversation,
+            "codex" if !raw.contains("codexErrorInfo") && !raw.contains("httpStatusCode") => {
+                Conversation
+            }
+            _ => UNKNOWN,
+        }))
     } else {
         parsed.filter(|d| matches!(d, Account { .. }))
     }
@@ -195,7 +204,9 @@ fn codex(raw: &str) -> Option<Decision> {
         }
         _ => return None,
     };
-    let decision = known("codex", name)?;
+    let decision = known("codex", name).or_else(|| {
+        (nested.is_none() && data.get("httpStatusCode").is_none()).then_some(Conversation)
+    })?;
     // A nested null must never mask an explicit refusal on the envelope.
     for status in [nested, data.get("httpStatusCode")].into_iter().flatten() {
         if status.is_null() {
@@ -238,11 +249,10 @@ fn antigravity(raw: &str) -> Option<Decision> {
         // A new backend refusal class cannot borrow a local step name.
         return match code {
             // This proxy class carries no trusted reset time.
-            "rate_limited"
-            | "verification_required"
-            | "location_unsupported"
-            | "suspended"
-            | "unknown_refusal" => known("antigravity", code),
+            "rate_limited" | "verification_required" | "location_unsupported" | "suspended" => {
+                known("antigravity", code)
+            }
+            "unknown_refusal" => Some(Conversation),
             _ => None,
         };
     }

@@ -1,3 +1,4 @@
+import { forgetTail } from "./tail.ts";
 import type { Hits } from "../install/find-guard.ts";
 import { watchMissingWorker } from "./missingWorker.ts";
 import { paidReturn, PaidReturns, decide } from "./paid.ts";
@@ -301,6 +302,7 @@ export class Pages {
 export class Matrix {
   readonly #receipts: Receipts | undefined;
   readonly #service: Service;
+  get weak(): boolean { return this.#service.weak; }
   get children(): Service["children"] { return this.#service.children; }
   #searching: Promise<Found> | undefined;
   #wanted: object | undefined;
@@ -1043,6 +1045,7 @@ export class Matrix {
       this.#deleted.set(item.session, item);
       this.#actions.forget(item.session);
       this.#trash.forget(item.session);
+      forgetTail(item.session);
       this.#sessions.delete(item.session);
       if (this.#back?.session === item.session) this.#back = undefined;
       this.#deferredSessions.delete(item.session);
@@ -1740,9 +1743,27 @@ export class Matrix {
       const asked = this.#history(session, false, false, cancel);
       asked.catch(() => undefined);
       if (!this.#service.adaptive) this.#earlier(session, cancel);
-      const { pages, reached, projection } = await this.#window(session, undefined, true, cancel, cached);
+      let { pages, reached, projection } = await this.#window(session, undefined, true, cancel, cached);
 
       const history = await asked;
+      // The pending decision may predate the first short read. Match by
+      // request, not by the presence of an unrelated permission card.
+      const pending = new Set<string>(history.items.flatMap(item => waitingApproval(item)?.request ?? []));
+      let inspect = pages;
+      while (pending.size && !reached) {
+        for (const part of inspect) for (const event of part.events) {
+          const entry = shown(session,event);
+          if (entry.tag === "envelope" && entry.envelope.kind === "permission_request")
+            pending.delete(await questionKey(entry.envelope.request_id) ?? "");
+        }
+        const before = inspect[0]?.events[0]?.position;
+        if (!pending.size || !before) break;
+        const olderWindow = await this.#window(session, before, false, cancel);
+        inspect = olderWindow.pages;
+        reached = olderWindow.reached;
+        projection = olderWindow.projection;
+        pages = [...inspect, ...pages];
+      }
       await this.#noticeHistory(session, pages);
       cancel?.throwIfAborted();
       if (this.#deleted.has(session) || generation !== this.#generation) return;
@@ -2445,6 +2466,11 @@ export class Matrix {
     } catch {
       return { state: "unclear", reason: "Could not confirm Steer. Keep the text." };
     }
+  }
+  /** An undelivered prompt of the history, shown among the drafts but not saved as one. */
+  undelivered(session: string, id: string): boolean {
+    const { drafts, record } = this.#known(session);
+    return !drafts.items.some(d => d.id === id) && record?.items.some(item => item.prompt === id && kept(item)) === true;
   }
   /** Reads the queue again whatever the answer was: it shows what is true. */
   // Undo can arrive after a reload, before this session has been opened.
