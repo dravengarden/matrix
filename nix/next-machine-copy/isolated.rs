@@ -29,7 +29,10 @@ fn unused(path: &Path) -> Result<()> {
 }
 
 pub(super) fn bind(args: &Args) -> Result<(UnixListener, UnixListener)> {
-    ensure!(args.no_browser, "this copy requires --no-browser");
+    ensure!(
+        args.no_browser || std::env::var_os("MATRIX_MACHINE_BROWSER").is_some_and(|v| v == "1"),
+        "this copy requires --no-browser or an explicit MATRIX_MACHINE_BROWSER=1"
+    );
     ensure!(
         args.zed_adapter_socket.is_none(),
         "editor adapter socket unavailable"

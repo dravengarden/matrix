@@ -147,7 +147,16 @@ with tempfile.TemporaryDirectory() as tmp:
             assert error.code == 78
         else:
             raise AssertionError(floor)
-    for invalid in (dict(NEXT_MAX_SESSIONS="11"), dict(NEXT_TMPDIR="relative"),
+    # No Machine browser unless it is switched on by name.
+    assert all("--no-browser" in args for args in launched)
+    own = Path(tmp).resolve() / "elsewhere"
+    own.mkdir()
+    (own / "machine-id").write_text("one")
+    _, env = launch(NEXT_BROWSER="1", NEXT_STATE=str(own))
+    assert "--no-browser" not in launched[-1] and env["MATRIX_MACHINE_BROWSER"] == "1"
+    assert f"--state-dir={own}" in launched[-1]
+    for invalid in (dict(NEXT_BROWSER="yes"), dict(NEXT_STATE="state"), dict(NEXT_STATE=str(own) + "/none"),
+                    dict(NEXT_MAX_SESSIONS="11"), dict(NEXT_TMPDIR="relative"),
                     dict(NEXT_CARGO_BUILD_JOBS="0"), dict(NEXT_FILES="relative"),
                     dict(NEXT_FILES=tmp + "/missing")):
         try:

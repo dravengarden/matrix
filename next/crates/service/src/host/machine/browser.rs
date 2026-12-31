@@ -235,6 +235,8 @@ impl Machines {
         known.record(event);
         if event.instance.instance_id.is_empty() {
             known.cancel(key);
+        } else {
+            known.end_mismatched(event);
         }
     }
 
