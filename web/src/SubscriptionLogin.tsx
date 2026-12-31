@@ -1,3 +1,4 @@
+import { CodexDeviceSignIn, deviceCode } from "./CodexDeviceSignIn";
 import { desktopSize } from "./surface/desktopSize";
 import {
   Alert,
@@ -367,15 +368,23 @@ function SubscriptionLoginPendingStatus({
   codeState: string | undefined;
   verifying: boolean;
 }): React.JSX.Element {
-  const { view, checksPaused, challenge, clock, owner } = c;
+  const { view, checksPaused, challenge, clock, owner, sharedCodex, zh } = c;
+  const code = sharedCodex && link && challenge ? deviceCode(challenge) : undefined;
+  const expired = challenge && challenge.expires_at_ms <= Math.max(clock, Date.now()) &&
+    view.observation?.status === "active";
   return (
     <>
       {done && (
         <Alert severity="success" role="status">
-          Signed in on this Machine
+          {sharedCodex ? (zh ? "Codex 登录成功。" : "Signed in to Codex.") : "Signed in on this Machine"}
         </Alert>
       )}
-      {view.pending && !failure && !done && (
+      {code && loginAllowed && (
+        <Typography role="status" variant="body2" fontWeight={600}>
+          {zh ? "正在等待 Codex 登录…" : "Waiting for Codex sign-in…"}
+        </Typography>
+      )}
+      {view.pending && !failure && !done && !code && !(sharedCodex && expired) && (
         <Stack direction="row" alignItems="center" spacing={1} role="status">
           {verifying && !checksPaused && (
             <CircularProgress size={desktopSize(16)} aria-label="Checking sign-in" />
@@ -400,7 +409,7 @@ function SubscriptionLoginPendingStatus({
       )}
       {checksPaused && !done && !cancelling && (
         <Typography variant="caption" color="text.secondary">
-          Automatic checks paused. Choose Check status to continue.
+          {zh ? "自动检查已暂停。请选择“检查状态”继续。" : "Automatic checks paused. Choose Check status to continue."}
         </Typography>
       )}
       {codeState === "unconfirmed" && !done && !cancelling && !failure && (
@@ -412,14 +421,18 @@ function SubscriptionLoginPendingStatus({
       {!failure &&
         !cancelling &&
         !codeState &&
-        challenge &&
-        challenge.expires_at_ms <= Math.max(clock, Date.now()) &&
-        view.observation?.status === "active" && (
+        expired && (
           <Alert severity="info">
-            The authorization link has expired. Choose Start again to request a new one.
+            {sharedCodex
+              ? zh ? "代码已过期，请重新开始。" : "Code expired. Choose Start again for a new code."
+              : "The authorization link has expired. Choose Start again to request a new one."}
           </Alert>
         )}
-      {loginAllowed && link && challenge && (
+      {loginAllowed && code && challenge && (
+        <CodexDeviceSignIn key={challenge.request_id} label={label} code={code}
+          until={challenge.expires_at_ms} zh={zh} />
+      )}
+      {loginAllowed && !code && link && challenge && (
         <SubscriptionAuthorization
           key={JSON.stringify([challenge.request_id, link, challenge.expires_at_ms])}
           label={label}
@@ -521,12 +534,12 @@ function SubscriptionLoginActions({
             })()
           }
         >
-          Start again
+          {c.zh ? "重新开始" : "Start again"}
         </Button>
       )}
       {view.pending && !done && (
         <Button disabled={view.busy} onClick={checkStatus}>
-          Check status
+          {c.zh ? "检查状态" : "Check status"}
         </Button>
       )}
       {view.pending &&
@@ -540,12 +553,12 @@ function SubscriptionLoginActions({
         )}
       {reference && !view.pending && (
         <Button disabled={view.busy} onClick={() => void owner.resume(reference)}>
-          Check status
+          {c.zh ? "检查状态" : "Check status"}
         </Button>
       )}
       {view.pending && !done && !cancellationAcknowledged && (
         <Button disabled={view.busy} onClick={() => void owner.cancel()}>
-          {view.pending.cancelling ? "Retry cancellation" : "Cancel sign-in"}
+          {view.pending.cancelling ? (c.zh ? "重试取消" : "Retry cancellation") : (c.zh ? "取消登录" : "Cancel sign-in")}
         </Button>
       )}
       {done && (
@@ -557,10 +570,10 @@ function SubscriptionLoginActions({
             if (!owner.snapshot.pending) onClose();
           }}
         >
-          Done
+          {c.zh ? "完成" : "Done"}
         </Button>
       )}
-      {done && (
+      {done && !c.sharedCodex && (
         <Button
           disabled={!loginAllowed || view.busy}
           onClick={() => {

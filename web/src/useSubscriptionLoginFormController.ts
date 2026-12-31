@@ -1,3 +1,5 @@
+import { loadedAccountControl } from "./accountControls";
+import { useSubscriptionAccounts } from "./subscriptionAccounts";
 import { apiFetchJson } from "./api/httpClient";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchProviderAccountLoginReadinessRaw, providerApiFetch } from "./api/providerApi";
@@ -271,7 +273,14 @@ export function useSubscriptionLoginFormController({
   const challenge = view.events.findLast((event) => event.event === "login_challenge");
   const clock = useChallengeClock(challenge?.expires_at_ms);
 
+  // A resumed request can open without passing through the Machine picker.
+  const { data } = useSubscriptionAccounts();
+  const sharedCodex = scope.provider === "codex" && (options?.shared_sign_in === true ||
+    (data?.dataset.dataset_id === scope.dataset && data.dataset.user_id === scope.owner &&
+      loadedAccountControl(data, scope.account)?.shared_sign_in === true));
   return {
+    sharedCodex,
+    zh: sharedCodex && /^zh(?:-|$)/i.test(navigator.language),
     machines,
     view,
     machine,

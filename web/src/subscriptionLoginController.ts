@@ -4,6 +4,7 @@ import { eventsFrom, type ProviderLoginEvent } from "./providerAuthenticationOwn
 
 export interface LoginScope { owner: string; dataset: string; account: string; provider: string }
 export interface LoginOptions {
+  shared_sign_in?: boolean;
   account_id: string; provider_id: string; machine_id: string; available: boolean; reason: string | null;
   release: { provider_version: string; generation_digest: string } | null;
   methods: { id: string; label?: string; available: boolean; reason: string | null }[];

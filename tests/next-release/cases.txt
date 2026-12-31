@@ -261,6 +261,7 @@ sessionTools
 sessionToolsOpening
 sessionUpdate
 settings
+sharedCodex
 shorterTrash
 sideQuestion
 signInDevice

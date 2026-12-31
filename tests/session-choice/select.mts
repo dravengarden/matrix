@@ -874,7 +874,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({ [name]: settings[name] });
   }
   if (offers.has("session_login") && path === "/v1/settings/providers")
-    return json({providers:[{label:"fixture",provider:signIn.provider,primary:true,signed_in:signIn.state==="completed",generation:signIn.state==="completed"?1:0,holds:[],pending:signIn.state==="sent",can_login:true,can_logout:false,uncertain:false}]});
+    return json({providers:[{label:"fixture",provider:signIn.provider,primary:true,...(offers.has("sharedCodex") ? {sign_out:{}} : {}),signed_in:signIn.state==="completed",generation:signIn.state==="completed"?1:0,holds:[],pending:signIn.state==="sent",can_login:true,can_logout:false,uncertain:false}]});
   if (offers.has("session_login") && path === "/v1/account/fixture") {
     const cmd:unknown = JSON.parse(body);
     assert(record(cmd));
@@ -935,6 +935,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           provider: offers.has("google") ? "antigravity" : gapProvider(),
           scope: "fixture",
           ...(offers.has("session_login") ? { version:"1",digest:"release" } : {}),
+          ...(offers.has("sharedCodex") ? { machine_browser:true } : {}),
           ...(offers.has("mode") ? { access_modes: modes } : {}),
           ...later(),
         },
@@ -946,6 +947,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("automatic_updates") ? {automatic_updates:true,session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_login") ? { session_login:true } : {}),
+      ...(offers.has("sharedCodex") ? { settings_providers:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
       ...(offers.has("namedMachine") ? { display_names: { machines: { fixture: "Studio" } } } : {}),
@@ -1466,7 +1468,7 @@ async function beginSignIn(page: Page, phone: boolean): Promise<void> {
   await page.getByRole("combobox", { name: "Machine" }).click();
   await page.getByRole("option", { name: "fixture" }).click();
   await button(/^Start sign-in$/).click();
-  await page.locator("[data-subscription-authorization] > code").waitFor({ state: "attached" });
+  await page.locator("[data-subscription-authorization] code").waitFor({ state: "attached" });
   await pause(300);
 }
 /** What this device's clipboard does with the next copy. */
@@ -4102,6 +4104,45 @@ const cases: Readonly<
     await pictures(page, phone, "google-failed");
     assert.equal(codes().length, 1);
     assert(await page.getByRole("button", { name: "Start again" }).isEnabled());
+  },
+  async sharedCodex(context, url, phone) {
+    for (const zh of [false, true]) {
+      const page = await opened(context, url, phone, ["session_login", "sharedCodex"]);
+      await page.evaluate(chinese => {
+        Object.defineProperty(navigator, "language", { configurable:true, value:chinese ? "zh-CN" : "en-US" });
+      }, zh);
+      await beginSignIn(page, phone);
+      const name = zh ? "device-zh" : "device-en";
+      await pictures(page, phone, name);
+      const panel = page.locator("[data-subscription-authorization]");
+      const link = panel.getByRole("link", {name:deviceAddress, exact:true});
+      await link.waitFor({timeout:4000});
+      assert.equal(await link.getAttribute("href"), deviceAddress);
+      assert.equal(await link.getAttribute("target"), "_blank");
+      assert.match(await link.getAttribute("rel") ?? "", /noreferrer/);
+      assert.equal(await page.locator("[data-link-browser-unavailable]").count(), 0);
+      await page.evaluate(() => {
+        Reflect.set(globalThis, "__TAURI__", { opener: { openUrl: async (target:string) => {
+          Reflect.set(globalThis, "testExternalUrl", target);
+        } } });
+      });
+      await tapping(page, phone, link);
+      assert.equal(await page.evaluate(() => Reflect.get(globalThis, "testExternalUrl")), deviceAddress);
+      await page.evaluate(() => Reflect.deleteProperty(globalThis, "__TAURI__"));
+      await panel.getByText(zh ? /有效期还剩/ : /Code expires in/).waitFor();
+      await page.getByText(zh ? /等待 Codex 登录/ : /Waiting for Codex sign-in/).waitFor();
+      await clipboard(page, "works");
+      await tapping(page, phone, panel.getByRole("button", {name:zh ? "复制代码" : "Copy code"}));
+      assert.equal(await copied(page), "TEST-ONLY");
+      await unkept(page, "TEST-ONLY");
+      signIn.state = "completed";
+      await page.getByText(zh ? /Codex 登录成功/ : /Signed in to Codex/).first().waitFor({timeout:10000});
+      assert.equal(await page.getByText("TEST-ONLY").count(),0);
+      assert.equal(await link.count(),0);
+      await pictures(page, phone, name + "-done");
+      await tapping(page, phone, page.getByRole("button", {name:zh ? "完成" : "Done", exact:true}).last());
+      await page.goto("about:blank");
+    }
   },
   async signInDevice(context, url, phone) {
     const page = await opened(context, url, phone, ["session_login"]);
