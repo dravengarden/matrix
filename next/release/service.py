@@ -29,7 +29,7 @@ from page import KEEP, KIT, asked, no, remote, run, step
 HERE = Path(__file__).resolve().parent
 HOME = "/opt/matrix-next"
 LIST = "bundle-hashes.json"      # beside a page that names only its own files
-SERVICE = re.compile(r"next/crates/(service|machine-(wire|link|fake))/(src/|tests/)|(tests|docs|next/release)/|.*\.md$")
+SERVICE = re.compile(r"next/crates/(service(?:-core|-mcp)?|machine-(wire|link|fake))/(src/|tests/)|(tests|docs|next/release)/|.*\.md$")
 CAREFUL = re.compile(r"log-?in|sign|account|claude|auth|access|trust|trash|purge|erase|deliver|dispatch|queue|steer|link|push|migrat|schema|restored", re.I)
 
 
@@ -262,6 +262,16 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False):
     remote(f"rm -r {pack}")      # this run's own upload; the release is staged and healthy
 
 
+def page_reader(rev):
+    # Rollback can cross the move of the host into service-core.
+    new = "next/crates/service-core/src/host/page.rs"
+    old = "next/crates/service/src/host/page.rs"
+    path = run("git", "ls-tree", "--full-tree", "--name-only", rev, "--", new, old)
+    if path not in (new, old):
+        no("cannot locate the previous page reader")
+    return run("git", "show", f"{rev}:{path}")
+
+
 def back(state):
     old, new = state["old"], state["new"]
     if current() != new:
@@ -276,7 +286,7 @@ def back(state):
             no("page return failed")
         page.remember(state)
     config = moved(live_config(), manifest(new)["service"], manifest(old)["service"])
-    if not remote(f"sudo test -e {config['page']}/{LIST}")[0] and LIST not in run("git", "show", state["before"] + ":next/crates/service/src/host/page.rs"):
+    if not remote(f"sudo test -e {config['page']}/{LIST}")[0] and LIST not in page_reader(state["before"]):
         no("the service before does not start with the page that is live: page.py back first")
     # Files of sessions that are already deleted are still removed only with this setting on.
     config = closed(config, sorted(set(state.get("added", [])) - {"delete_permanently"}))

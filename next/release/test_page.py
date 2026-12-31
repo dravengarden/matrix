@@ -14,6 +14,13 @@ import service
 
 
 class Test(unittest.TestCase):
+    def test_page_reader_across_service_move(self):
+        for crate in ("service", "service-core"):
+            path = f"next/crates/{crate}/src/host/page.rs"
+            with patch.object(service, "run", side_effect=[path, "reader"]) as run:
+                self.assertEqual(service.page_reader("before"), "reader")
+                run.assert_called_with("git", "show", f"before:{path}")
+
     def test_effective_page_and_original_metadata(self):
         slot = "/opt/matrix-next/page-updates/" + "a" * 64
         calls = []
@@ -51,7 +58,7 @@ class Test(unittest.TestCase):
                                        "tests/session-choice/select.mts", "next/release/page.py",
                                        # Only assemble.py imports it, and only to put a page together.
                                        "next/install/bundle/release.py", "next/install/test_bundle.py"]), [])
-        for path in ("next/crates/service/src/http.rs", "next/contract/commands.generated.ts", "next/install/matrix-next.service",
+        for path in ("next/crates/service-core/src/http.rs", "next/contract/commands.generated.ts", "next/install/matrix-next.service",
                      "next/install/login-guard.ts", "next/install/bundle/publish.py", "next/install/bundle/history.py", "next/gui/signIn.ts", "components/server/src/a.rs", "flake.nix", "next/Cargo.lock"):
             self.assertEqual(page.outside([path]), [path])
 
@@ -107,10 +114,10 @@ class Test(unittest.TestCase):
                 self.assertTrue(Path(home, "pages/ledger.sqlite").exists())
 
     def test_the_service_lane(self):
-        self.assertEqual(service.outside(["next/crates/service/src/host/mcp/help.rs", "next/crates/service/tests/join/gateway.rs"]), [])
-        for path in ("next/gui/line.ts", "next/crates/machine-link/src/lib.rs", "next/crates/service/src/host/login.rs", "next/Cargo.lock"):
+        self.assertEqual(service.outside(["next/crates/service-mcp/src/host/mcp/help.rs", "next/crates/service/tests/join/gateway.rs"]), [])
+        for path in ("next/gui/line.ts", "next/crates/machine-link/src/lib.rs", "next/crates/service-core/src/host/login.rs", "next/Cargo.lock"):
             self.assertEqual(service.outside([path]), [path])
-        queue = "next/crates/service/src/host/mcp/control/queue.rs"
+        queue = "next/crates/service-mcp/src/host/mcp/control/queue.rs"
         self.assertEqual((service.outside([queue]), service.outside([queue], [queue])), ([queue], []))
         now = {"page": "/p/page", "places": 8, "plugins": [{"directory": "/a/session", "replay": "/a/replay", "digest": "d"}]}
         new = service.moved(now, "/a", "/b")
