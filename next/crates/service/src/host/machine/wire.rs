@@ -238,6 +238,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Wire<S> {
         }
     }
 
+    pub(super) fn queued(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
     /// Only the serving task calls this. Ready when the queue moved, so that
     /// the caller sees a new deadline, or on an error.
     pub(super) fn drain(&mut self, cx: &mut Task<'_>) -> Poll<io::Result<()>> {

@@ -154,7 +154,11 @@ fn newest(db: &Journal) -> Result<String> {
     )
 }
 
-async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> Result<Router> {
+async fn application(
+    cfg: &Config,
+    db: Journal,
+    stop: watch::Receiver<bool>,
+) -> Result<(Router, Arc<machine::Machines>)> {
     let room = limits::Room::new(&cfg.ledger);
     let auth =
         signin::SignIn::open(cfg.signin.clone())?.with_origins(cfg.additional_origins.clone())?;
@@ -250,6 +254,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         );
     }
     let extensions = extension::routes(cfg, peers.clone(), auth.clone(), db.clone(), pins)?;
+    let machines = peers.clone();
     let health = move || async move {
         let blocked = db.needs_review();
         let backup = db.last_backup_ms();
@@ -343,10 +348,13 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         app
     };
     let app = limits::Places::new().guard(app, move |req| identify(req).is_some());
-    Ok(match timings {
-        Some(timings) => timings.watch(app),
-        None => app,
-    })
+    Ok((
+        match timings {
+            Some(timings) => timings.watch(app),
+            None => app,
+        },
+        machines,
+    ))
 }
 
 /// What the page of the signed-in person measured.
@@ -367,7 +375,7 @@ fn reports(timings: &timings::Timings) -> Router {
 pub async fn recorded_routes(cfg: &Config) -> Result<Vec<(String, String)>> {
     let db = Journal::open(&cfg.ledger, &cfg.witness)?;
     let (_shutdown, stop) = watch::channel(false);
-    let app = application(cfg, db, stop).await?;
+    let (app, _) = application(cfg, db, stop).await?;
     // The router tells its paths only here.
     let text = format!("{app:?}");
     let quoted = text.split('"').skip(1).step_by(2);
@@ -467,7 +475,7 @@ pub async fn serve(mut cfg: Config) -> Result<()> {
     cfg.everyday.watch(&cfg.ledger);
     let db = Journal::open(&cfg.ledger, &cfg.witness)?;
     let (shutdown, stop) = watch::channel(false);
-    let app = application(&cfg, db.clone(), stop.clone()).await?;
+    let (app, machines) = application(&cfg, db.clone(), stop.clone()).await?;
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut listener = tokio::net::TcpListener::bind(cfg.listen).await?;
     let mut request =
@@ -544,6 +552,8 @@ pub async fn serve(mut cfg: Config) -> Result<()> {
         tokio::spawn(newest.serve(connection(tcp, app.clone(), shutdown.subscribe())));
     }
     drop(listener);
+    machines.drain_gateway().await;
+    drop(machines);
     drop(app);
     drain(shutdown).await;
     Ok(())

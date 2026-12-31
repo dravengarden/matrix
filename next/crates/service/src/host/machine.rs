@@ -90,6 +90,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Channel for Controls<S> {
         }
         Ok(Some(delay))
     }
+    fn queued(&self) -> bool {
+        self.socket.try_lock().map_or(true, |s| s.queued())
+    }
     fn control(&mut self, text: &str) -> Result<(), Error> {
         if let Some(sent) = self.challenge.take() {
             return if text == sent {
@@ -157,6 +160,7 @@ pub(super) struct Machines {
     keys: Keys,
     db: Journal,
     stop: watch::Receiver<bool>,
+    draining: std::sync::atomic::AtomicBool,
     shared: Vec<Arc<Shared>>,
     reclaims: Mutex<reclaim::Reclaims>,
 }
@@ -212,6 +216,7 @@ impl Machines {
             keys,
             db,
             stop,
+            draining: false.into(),
             shared,
             reclaims: Default::default(),
         }))
@@ -357,6 +362,24 @@ impl Machines {
             )
             .route("/api/machine/connect", get(connect))
             .with_state(self)
+    }
+
+    pub(super) fn stopping(&self) -> bool {
+        self.draining.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    // Keep authorities and dispatch alive until admitted gateway requests
+    // have sent their replies. Never wait indefinitely for a stuck program.
+    pub(super) async fn drain_gateway(&self) {
+        self.draining
+            .store(true, std::sync::atomic::Ordering::Release);
+        let until = tokio::time::Instant::now() + Duration::from_secs(1);
+        while self.peers.values().any(|p| p.link.gateway_pending()) {
+            if tokio::time::Instant::now() >= until {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     async fn serve(self: &Arc<Self>, io: Socket) -> Result<()> {
