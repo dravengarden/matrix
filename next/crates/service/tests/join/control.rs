@@ -445,8 +445,13 @@ async fn an_answer_can_wait_for_the_result() -> Result<()> {
     r.until("the caller was not told", |r| r.told().len() == 1)
         .await?;
     ensure!(!r.told()[0].contains("inline"));
-    for (count, seen) in [(1, true), (2, false)] {
-        let op = if seen { "seen" } else { "unseen" };
+    // The words before the answer say nothing about its arrival.
+    for (op, handed, end, told) in [
+        ("seen", true, "EndTurn", 1),
+        ("cut", true, "Cancelled", 2),
+        ("unseen", false, "EndTurn", 3),
+    ] {
+        r.says("n-a", "I ask").await?;
         let id = r.waiting(op, 9000).await?;
         r.until("the message did not arrive", |r| {
             r.texts(TARGET).last() == Some(&op)
@@ -465,20 +470,27 @@ async fn an_answer_can_wait_for_the_result() -> Result<()> {
         assert_eq!(value["result"]["stop_reason"], "EndTurn");
         assert_eq!(value["result"]["reply_tail"], "all done");
         assert_eq!(r.control_receipt(op).await?, value);
-        if seen {
+        if handed {
             let mut handoff = invoke("control.peer_inline_handoff", json!({}));
             handoff["operation"] = json!(op);
             let done = r.raw(r.grants["n-a"].clone(), handoff).await?;
             assert_eq!(done["state"], "ok", "{done}");
+            r.pump(1000).await?;
         }
-        r.says("n-a", "I see").await?;
-        r.pump(1000).await?;
-        r.finish("n-a", "EndTurn").await?;
+        if end == "EndTurn" {
+            r.says("n-a", "I see").await?;
+            r.pump(1000).await?;
+        }
+        r.finish("n-a", end).await?;
         r.pump(1500).await?;
-        let told = r.told();
-        let notices = told.iter().filter(|text| text.starts_with("[Matrix]"));
-        assert_eq!(notices.count(), count, "{told:?}");
-        if seen {
+        let texts = r.told();
+        let notices: Vec<_> = texts
+            .iter()
+            .filter(|text| text.starts_with("[Matrix]"))
+            .collect();
+        assert_eq!(notices.len(), told, "{op}: {texts:?}");
+        ensure!(told == 1 || notices[told - 1].ends_with("ignore it if you saw it."));
+        if told == 1 {
             // It needs a turn for the next call.
             r.person(json!({"tag":"prompt","session":"n-a","operation":"on","text":"go on"}))
                 .await?;
@@ -486,7 +498,6 @@ async fn an_answer_can_wait_for_the_result() -> Result<()> {
                 .await?;
         }
     }
-    ensure!(r.told()[2].ends_with("ignore it if you saw it."));
     r.host.stop().await
 }
 

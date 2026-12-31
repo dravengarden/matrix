@@ -67,6 +67,12 @@ pub(super) fn is_message(id: &str) -> bool {
         .is_some_and(|id| id.starts_with(PREFIX))
 }
 
+/// A session asked for this command, and its owner stands for it. It starts
+/// a worker like any program, never like a person.
+pub(super) fn by_session(id: &str) -> bool {
+    is_message(id) || id.starts_with("command:now-agent-")
+}
+
 /// One accepted operation. Its receipt is part of the transaction that also
 /// stores the effect, so there is never one without the other.
 #[derive(Clone)]
@@ -136,6 +142,23 @@ impl Order {
     }
 }
 
+/// The state of the addition that a person made of a waiting message, and the
+/// prompt of the turn it went into.
+fn steered_into(
+    tx: &Transaction<'_>,
+    session: &str,
+    prompt: &str,
+) -> Result<Option<(String, String)>> {
+    Ok(tx
+        .query_row(
+            "SELECT t.state,t.prompt FROM steer_sources x JOIN service_steers t USING(session,operation)
+             WHERE x.session=? AND x.queued=?",
+            (session, prompt),
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
 fn full(tx: &Transaction<'_>) -> Result<bool> {
     let open: usize = tx.query_row(
         "SELECT count(*) FROM agent_watches WHERE state='open'",
@@ -146,6 +169,7 @@ fn full(tx: &Transaction<'_>) -> Result<bool> {
 }
 
 /// How the text joins the target session.
+#[derive(Clone)]
 pub(crate) enum Way {
     Queue {
         front: bool,
@@ -330,7 +354,7 @@ impl Joined {
 
     /// The digest of the input and the receipt of an operation of this session.
     pub(crate) fn operation(&self, caller: &str, op: &str) -> Result<Option<(String, Value)>> {
-        self.db.read_with(|tx| {
+        let mut known = self.db.read_with(|tx| {
             let found: Option<(String, String)> = tx
                 .query_row(
                     "SELECT digest,receipt FROM agent_operations WHERE caller=? AND operation=?",
@@ -342,9 +366,7 @@ impl Joined {
                 return Ok(None);
             };
             let mut receipt: Value = serde_json::from_str(&raw)?;
-            if receipt["status"] == "pending" && receipt["delivery"] == "interrupt" {
-                past::outcome(tx, &mut receipt)?;
-            } else if receipt["status"] == "pending" {
+            if receipt["status"] == "pending" && receipt["delivery"] != "interrupt" {
                 // An addition to a turn is settled by the worker, later.
                 let state: Option<String> = tx
                     .query_row(
@@ -371,7 +393,14 @@ impl Joined {
                 }
             }
             Ok(Some((digest, receipt)))
-        })
+        })?;
+        if let Some((_, receipt)) = &mut known
+            && receipt["status"] == "pending"
+            && receipt["delivery"] == "interrupt"
+        {
+            self.past_outcome(receipt)?;
+        }
+        Ok(known)
     }
 
     /// Stores a definite refusal. The same operation cannot run later.
@@ -426,7 +455,7 @@ impl Joined {
             Way::Queue { front } => (front, None),
             Way::Turn(..) => bail!("no way"),
         };
-        let content = self.attach(session, message)?;
+        let (content, files) = self.attach(session, message)?;
         let request = Request::Prompt(Prompt {
             wrap: None,
             held: None,
@@ -448,10 +477,16 @@ impl Joined {
             .map_err(|_| anyhow::anyhow!(BUSY))?;
         let admit =
             || service.accept_all(by.clone(), &request, None, None, None, Some(order.clone()));
-        if service.recovered.is_some() {
-            service.admit_prompt(session, admit).await?;
+        let sent = if service.recovered.is_some() {
+            service.admit_prompt(session, admit).await
         } else {
-            admit().await?;
+            admit().await
+        };
+        if let Err(error) = sent {
+            if !again(&error.to_string()) {
+                let _ = self.detach(files);
+            }
+            return Err(error);
         }
         if let Some(turn) = past {
             service.push(session, prompt, turn.as_deref()).await;
@@ -542,16 +577,7 @@ impl Joined {
         let s = &w.child;
         // A person may have put it into the running turn. Then that turn is
         // its own, once the worker took it. Until then nobody knows.
-        let steered: Option<(String, String)> = self.db.read_with(|tx| {
-            Ok(tx
-                .query_row(
-                    "SELECT t.state,t.prompt FROM steer_sources x JOIN service_steers t USING(session,operation)
-                     WHERE x.session=? AND x.queued=?",
-                    (s, &w.prompt),
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?)
-        })?;
+        let steered = self.db.read_with(|tx| steered_into(tx, s, &w.prompt))?;
         let id = match steered {
             Some((state, turn)) if state == "taken" => command(&turn),
             Some(_) => return Ok(None),
@@ -678,5 +704,10 @@ pub(crate) const INVALID: &str = "invalid message";
 
 /// Nothing was stored, and the same operation may be tried again.
 pub(crate) fn again(error: &str) -> bool {
-    !error.starts_with("not accepted: ") || error == BUSY || error == CHANGED
+    !error.starts_with("not accepted: ") || busy(error)
+}
+
+/// Something else was at work on the session.
+pub(crate) fn busy(error: &str) -> bool {
+    error == BUSY || error == CHANGED
 }

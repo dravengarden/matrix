@@ -43,6 +43,36 @@ fn read(tx: &Transaction<'_>, id: &str) -> Result<(String, Vec<u8>)> {
     );
     Ok((media, bytes))
 }
+/// A file of a message between sessions, which no page uploaded. Also whether
+/// the session did not have it before.
+pub(super) fn keep(
+    tx: &Transaction<'_>,
+    scope: Option<&transfer::Scope>,
+    media: &str,
+    data: &[u8],
+) -> Result<(String, bool)> {
+    ensure!(
+        media_ok(media) && !data.is_empty() && data.len() <= LIMIT,
+        "not accepted: invalid or oversized attachment"
+    );
+    let id = digest(data);
+    tx.execute(
+        "INSERT OR IGNORE INTO service_uploads(digest,media,data) VALUES(?,?,?)",
+        (&id, media, data),
+    )?;
+    ensure!(
+        read(tx, &id)?.0 == media,
+        "not accepted: this file is known with another media type"
+    );
+    let mut new = false;
+    if let Some(scope) = scope {
+        scope.open(tx)?;
+        new = !scope.bound(tx, &id)?;
+        scope.bind(tx, &id, data.len() as u64)?;
+    }
+    Ok((id, new))
+}
+
 async fn put(
     State(service): State<Joined>,
     identity: Option<Extension<Caller>>,
@@ -244,37 +274,6 @@ impl More {
     }
 }
 impl Joined {
-    /// A file of a message between sessions. No page uploaded it.
-    pub(super) fn store_upload(
-        &self,
-        scope: Option<&transfer::Scope>,
-        media: &str,
-        data: &[u8],
-    ) -> Result<String> {
-        ensure!(
-            self.uploads && media_ok(media) && !data.is_empty() && data.len() <= LIMIT,
-            "not accepted: invalid or oversized attachment"
-        );
-        let id = digest(data);
-        self.db.write_with(|tx| {
-            if let Some(scope) = scope {
-                scope.open(tx)?;
-            }
-            tx.execute(
-                "INSERT OR IGNORE INTO service_uploads(digest,media,data) VALUES(?,?,?)",
-                (&id, media, data),
-            )?;
-            ensure!(
-                read(tx, &id)?.0 == media,
-                "not accepted: this file is known with another media type"
-            );
-            if let Some(scope) = scope {
-                scope.bind(tx, &id, data.len() as u64)?;
-            }
-            Ok(())
-        })?;
-        Ok(id)
-    }
     pub(crate) fn with_link(mut self, owner: &str) -> Result<Self> {
         if self.uploads && !self.db.needs_review() {
             self.db.write_with(transfer::install)?;

@@ -84,25 +84,67 @@ fn resource(value: &Value) -> Result<File, String> {
     })
 }
 
+/// The files that a message made known to its session.
+pub(super) struct Bound {
+    person: String,
+    session: String,
+    files: Vec<String>,
+}
+
 impl Joined {
     /// Stores the files as the page does before it sends a prompt.
-    pub(super) fn attach(&self, session: &str, message: &Message) -> Result<Option<Attachments>> {
+    pub(super) fn attach(
+        &self,
+        session: &str,
+        message: &Message,
+    ) -> Result<(Option<Attachments>, Option<Bound>)> {
         if message.files.is_empty() {
-            return Ok(None);
+            return Ok((None, None));
         }
         let person = match self.registration(session)?.owner {
             Principal::Person(subject) if self.link_owner.is_some() => Some(subject),
             _ => None,
         };
         let scope = person
-            .map(|subject| self.transfer(&subject, session))
+            .as_deref()
+            .map(|subject| self.transfer(subject, session))
             .transpose()?;
-        let mut parts = Vec::new();
-        for file in &message.files {
-            let id = self.store_upload(scope.as_ref(), &file.media, &file.bytes)?;
-            parts.push(json!({"type":file.kind,"digest":id,"name":file.name}));
-        }
-        Ok(Some(serde_json::from_value(json!(parts))?))
+        ensure!(self.uploads, "not accepted: attachments are not available");
+        let (parts, files) = self.db.write_with(|tx| {
+            let (mut parts, mut fresh) = (Vec::new(), Vec::new());
+            for file in &message.files {
+                let (id, new) = uploads::keep(tx, scope.as_ref(), &file.media, &file.bytes)?;
+                parts.push(json!({"type":file.kind,"digest":id,"name":file.name}));
+                if new {
+                    fresh.push(id);
+                }
+            }
+            Ok((parts, fresh))
+        })?;
+        Ok((
+            Some(serde_json::from_value(json!(parts))?),
+            person.map(|person| Bound {
+                person,
+                session: session.into(),
+                files,
+            }),
+        ))
+    }
+
+    /// A refused message leaves nothing on the account of the session.
+    pub(super) fn detach(&self, bound: Option<Bound>) -> Result<()> {
+        let Some(bound) = bound.filter(|bound| !bound.files.is_empty()) else {
+            return Ok(());
+        };
+        self.db.write_with(|tx| {
+            for id in &bound.files {
+                tx.execute(
+                    "DELETE FROM service_link_uploads WHERE person=? AND session=? AND digest=?",
+                    (&bound.person, &bound.session, id),
+                )?;
+            }
+            Ok(())
+        })
     }
 }
 

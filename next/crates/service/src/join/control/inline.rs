@@ -96,7 +96,8 @@ impl Joined {
             )?;
             let at = tx
                 .query_row(
-                    "SELECT r.worker,c.seq FROM service_runs r JOIN service_cursor c USING(session) WHERE session=?",
+                    "SELECT e.epoch,e.seq FROM transcript_events e JOIN service_runs r USING(session)
+                     WHERE session=? AND e.epoch=r.worker ORDER BY e.seq DESC LIMIT 1",
                     [&w.caller],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )

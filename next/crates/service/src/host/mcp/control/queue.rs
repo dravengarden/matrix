@@ -6,7 +6,7 @@ use super::{
 use crate::{
     generated::{DeliveryMode, DeliveryTarget},
     join::{
-        control::{INVALID, Target, Way, again, content::Message, past},
+        control::{INVALID, Target, Way, again, busy, content::Message, past},
         present::NoRoom,
     },
 };
@@ -114,7 +114,9 @@ const CHECK: &str = "check required fields, argument types and accepted enum opt
 /// The delivery, checked as in the old Matrix, and the text.
 fn message(input: &Value, delivery: &str) -> Result<(Way, Message), Error> {
     let turn = match delivery {
-        "current_turn" | "next_checkpoint" | "interrupt" => true,
+        "current_turn" | "next_checkpoint" => true,
+        // The short form `force` names no turn.
+        "interrupt" => input.get("delivery").is_some(),
         "next_turn" | "wrap_up" => false,
         _ => return Err(argument(CHECK)),
     };
@@ -157,7 +159,7 @@ fn message(input: &Value, delivery: &str) -> Result<(Way, Message), Error> {
     if matches!(delivery, "current_turn" | "next_checkpoint") && !text.only_text() {
         return Err(argument("a running turn takes only text blocks"));
     }
-    if delivery == "interrupt" && input.get("delivery").is_none() {
+    if delivery == "interrupt" && !turn {
         return Ok((Way::Past(None), text));
     }
     if !turn {
@@ -251,9 +253,21 @@ async fn submit(mut write: Write) -> Value {
     if notify {
         write.watch(&mut order, waits);
     }
-    let sent = root
-        .send_message(&session, &write.domain, &text, way, order)
-        .await;
+    // The state of the target can change while this is decided. Then nothing
+    // is stored, and the same message is tried again.
+    let mut pauses = [100, 300, 800].into_iter();
+    let sent = loop {
+        let sent = root
+            .send_message(&session, &write.domain, &text, way.clone(), order.clone())
+            .await;
+        let retry = sent
+            .as_ref()
+            .is_err_and(|error| busy(&error.to_string()))
+            .then(|| pauses.next())
+            .flatten();
+        let Some(pause) = retry else { break sent };
+        tokio::time::sleep(Duration::from_millis(pause)).await;
+    };
     let Err(error) = sent else {
         return if turn {
             taken(&write, if interrupt { STOPPED } else { REPLY }).await

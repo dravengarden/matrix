@@ -54,44 +54,65 @@ fn uncertain(state: &Value) -> bool {
             .is_some_and(|n| n > 0)
 }
 
-/// What is known about a message that replaces a turn.
-pub(super) fn outcome(tx: &Transaction<'_>, receipt: &mut Value) -> Result<()> {
-    let target = receipt["target"].as_str().unwrap_or_default().to_owned();
-    let id = command(receipt["domain_operation"].as_str().unwrap_or_default());
-    let found: Option<(bool, bool)> = tx
-        .query_row(
-            "SELECT attempt IS NOT NULL,EXISTS(SELECT 1 FROM service_dropped d WHERE d.session=o.session AND d.id=o.id)
-             FROM service_ops o WHERE session=? AND id=?",
-            (&target, &id),
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let (status, error) = match found {
-        Some((_, true)) => (
-            "not_delivered",
-            Some("the message left the queue without running"),
-        ),
-        Some((true, _)) => ("submitted", None),
-        Some(_) if uncertain(&state(tx, &target)?) => {
-            ("unknown", Some("Turn settlement is unknown; queue held."))
-        }
-        Some(_) => return Ok(()),
-        None => ("unknown", None),
-    };
-    receipt["status"] = json!(status);
-    if let Some(error) = error {
-        receipt["error"] = json!(error);
-    }
-    if status != "unknown" {
-        receipt
-            .as_object_mut()
-            .context("receipt")?
-            .remove("outcome");
-    }
-    Ok(())
-}
-
 impl Joined {
+    /// What is known about a message that replaces a turn. Only a write that
+    /// the worker got counts as submitted.
+    pub(super) fn past_outcome(&self, receipt: &mut Value) -> Result<()> {
+        let target = receipt["target"].as_str().unwrap_or_default().to_owned();
+        let prompt = receipt["domain_operation"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let id = command(&prompt);
+        let service = self.select_account(&Request::Info(serde_json::from_value(
+            json!({"tag":"info","session":target}),
+        )?))?;
+        let (stored, dropped, steered, held) = self.db.read_with(|tx| {
+            let exists = |table: &str| -> Result<bool> {
+                Ok(tx
+                    .prepare(&format!("SELECT 1 FROM {table} WHERE session=? AND id=?"))?
+                    .exists((&target, &id))?)
+            };
+            Ok((
+                exists("service_ops")?,
+                exists("service_dropped")?,
+                steered_into(tx, &target, &prompt)?,
+                uncertain(&state(tx, &target)?),
+            ))
+        })?;
+        let (status, error) = match (stored, steered) {
+            (false, _) => ("unknown", None),
+            // A person put it into the turn that ran.
+            (_, Some((state, _))) if state == "taken" => ("submitted", None),
+            (_, Some((state, _))) if state == "unclear" => ("unknown", None),
+            (_, Some(_)) => return Ok(()),
+            _ if dropped => (
+                "not_delivered",
+                Some("the message left the queue without running"),
+            ),
+            _ => match service.prompt_status(&target, &id)? {
+                ledger::Status::Recorded(_, a::Outcome::Written(_)) => ("submitted", None),
+                ledger::Status::Recorded(_, a::Outcome::NotWritten(_)) => {
+                    ("not_delivered", Some("the message was not sent"))
+                }
+                ledger::Status::Recorded(_, a::Outcome::Unknown(_)) => ("unknown", None),
+                _ if held => ("unknown", Some("Turn settlement is unknown; queue held.")),
+                _ => return Ok(()),
+            },
+        };
+        receipt["status"] = json!(status);
+        if let Some(error) = error {
+            receipt["error"] = json!(error);
+        }
+        if status != "unknown" {
+            receipt
+                .as_object_mut()
+                .context("receipt")?
+                .remove("outcome");
+        }
+        Ok(())
+    }
+
     /// The prompt whose turn has to end for this message, if one runs.
     pub(super) fn before(
         &self,
