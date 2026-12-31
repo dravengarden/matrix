@@ -43,6 +43,15 @@ def check(root, joined):
             "/assets/" + file.name: base64.b64encode(hashlib.sha256(file.read_bytes()).digest()).decode()
             for file in (root / "assets").iterdir()
         }
+        packed = root / "packed"
+        listed = json.loads((packed / "hashes.json").read_text())
+        assert listed == {
+            file.name: base64.b64encode(hashlib.sha256(file.read_bytes()).digest()).decode()
+            for file in packed.iterdir() if file.name != "hashes.json"
+        }
+        assert listed.keys() == {
+            path.removeprefix("/assets/") + ".br" for path in hashes if path.endswith((".js", ".css", ".ttf"))
+        }
         for tag, path in re.findall(r'(<(?:link|script) [^>]*?(?:href|src)="(/assets/[^"]+)"[^>]*>)', html):
             assert f' integrity="sha256-{hashes[path]}"' in tag and "crossorigin" in tag
         assert f'data-integrity="sha256-{hashes[main]}"' in html

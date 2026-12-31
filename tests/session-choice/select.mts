@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { text as readText } from "node:stream/consumers";
 import { setTimeout as pause } from "node:timers/promises";
-import { gzipSync } from "node:zlib";
+import { brotliDecompressSync, gzipSync } from "node:zlib";
 import { chromium, webkit, type BrowserContext, type Locator, type Page } from "playwright";
 import { answerAll, asking, freeText, Questions, readWhole, starts } from "./answers.mts";
 import { gaps, gap as deliveryGap, pending as pendingPrompts } from "./gap.mts";
@@ -1378,6 +1378,16 @@ function cutsAssetRequest(path: string): boolean {
 /** As the service that brings the newest page. */
 const keep = (file: string): string =>
   dist === newest && file.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";
+/** What both hosts send: a file as the release packed it, else gzip. */
+async function wire(file: string, bytes: Buffer, reply: ServerResponse): Promise<[Buffer, string]> {
+  if (file.startsWith("/assets/") && /\bbr\b/.test(String(reply.req.headers["accept-encoding"])))
+    for (const root of new Set([dist, newest])) {
+      const packed = await readFile(join(root, "packed", `${file.slice(8)}.br`)).catch(() => undefined);
+      // A case can hand out other bytes than the release holds.
+      if (packed && brotliDecompressSync(packed).equals(bytes)) return [packed, "br"];
+    }
+  return [gzipSync(bytes), "gzip"];
+}
 /** One line for all files at once, 200 ms long. */
 async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?: OutgoingHttpHeaders): Promise<void> {
   // The HTTP/2 compatibility response has no destroyed flag. A cut
@@ -1386,11 +1396,11 @@ async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?
   reply.once("close", () => { closed = true; });
   await pause(latency ?? (bundle ? 300 : 200));
   if (closed || reply.destroyed) return;
-  const packed = gzipSync(bytes);
+  const [packed, coding] = await wire(file, bytes, reply);
   lineBytes.set(file, [lineBytes.get(file)?.[0] ?? 0, (lineBytes.get(file)?.[1] ?? 0) + 1]);
-  reply.writeHead(200, headers ? { ...headers, "content-encoding": "gzip" } : {
+  reply.writeHead(200, headers ? { ...headers, "content-encoding": coding } : {
     "content-type": types[extname(file)] ?? "application/octet-stream",
-    "content-encoding": "gzip",
+    "content-encoding": coding,
     "cache-control": keep(file),
     ...(extname(file) === ".html" && dist === newest ? { "content-security-policy": policy(bytes.toString()) } : {}),
   });
