@@ -6839,6 +6839,10 @@ const cases: Readonly<
     await page.getByRole("link",{name:"Review staged revision"}).click();
     // The five-minute approval window can expire after the review opens.
     const approve = page.getByRole("button",{name:"Approve & Activate Revision"});
+    const revision = page.getByText(/Revision 1 · Def/).first();
+    await revision.waitFor();
+    assert(await revision.evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.doesNotMatch(await revision.innerText(), /Tree/);
     offers.add("expiredReview");
     await approve.click();
     await page.locator('a[href="/auth/sign-in"]').filter({visible:true}).first().click();

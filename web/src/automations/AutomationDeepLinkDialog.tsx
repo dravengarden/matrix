@@ -103,14 +103,14 @@ function IntentApprovalBody({
         )}
       </Stack>
       {intentData.revision && (
-        <Stack spacing={1.5}>
+        <Stack spacing={1.5} sx={{ overflowWrap: "anywhere" }}>
           <Typography variant="caption" color="text.secondary" sx={{ fontFamily: "monospace" }}>
-            Revision {intentData.revision.id} · Def {intentData.revision.definition_digest} · Tree{" "}
-            {intentData.revision.context_tree_digest}
+            Revision {intentData.revision.id} · Def {intentData.revision.definition_digest}
+            {intentData.revision.context_tree_digest && ` · Tree ${intentData.revision.context_tree_digest}`}
           </Typography>
           <Typography variant="caption" color="text.secondary" sx={{ fontFamily: "monospace" }}>
-            Exec FP: {intentData.revision.execution_machine_fingerprint} · Workspace:{" "}
-            {intentData.revision.workspace_canonical_path || "(context_only)"}
+            {intentData.revision.execution_machine_fingerprint && `Exec FP: ${intentData.revision.execution_machine_fingerprint} · `}
+            Workspace: {intentData.revision.workspace_canonical_path || "(context_only)"}
           </Typography>
           {files.map(([rel, content]) => (
             <Box key={rel}>
