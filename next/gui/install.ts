@@ -88,7 +88,13 @@ else signedTransport(() => principal() !== undefined && saved().read("old") !== 
 import { movedAccounts } from "../install/claude-guard.ts";
 const timings = new Timings(globalThis.fetch.bind(globalThis),
   /adapter-([0-9a-f]{12})/.exec(document.currentScript?.getAttribute?.("src") ?? "")?.[1] ?? "");
-const network = migrating ? globalThis.fetch.bind(globalThis) : timings.fetch;
+const network: typeof timings.fetch = migrating ? globalThis.fetch.bind(globalThis) : async (input, init) => {
+  const reply = await timings.fetch(input, init);
+  if (!active && watchFirst && (reply.ok || reply.status === 304) &&
+      new URL(input instanceof Request ? input.url : input, location.href).origin === location.origin)
+    globalThis.dispatchEvent(new Event("matrix:server-reached"));
+  return reply;
+};
 const Native = globalThis.WebSocket;
 /** The conversation of the address. The page takes it out before its line starts. */
 const asked = !migrating && main && globalThis.location ? openingSession(new URL(location.href)) :
@@ -1253,6 +1259,7 @@ let cameBack = 0;
 // After a connection breaks, WebKit can still reuse dead connections for
 // parallel GETs. Let a new watch prove the line before starting those reads.
 let watchFirst = false;
+let silentAttempts = 0;
 /** A sign-in confirmed for the page or for a failed attempt counts this long. */
 const KEPT_MS = 30_000;
 /** The service says something every ten seconds. */
@@ -1354,7 +1361,7 @@ class Line extends EventTarget {
     else if (migrating) this.#lost("old");
 
     this.#newSide().catch(() => this.#lost("new"));
-    this.#wait();
+    this.#wait(watchFirst);
     if (migrating) return;
     // The GUI drops a line that is quiet for 8 seconds. It counts as connected,
     // and sends, after the live list alone.
@@ -1362,15 +1369,21 @@ class Line extends EventTarget {
   }
 
   // A side that stays silent must not keep the other one from working.
-  #wait(): void {
+  #wait(retrying = false): void {
+    // Bound a silent retry, including an identity read before the watch.
+    // Widen the allowance on repeated timeouts. Once data arrives, keep
+    // the full per-answer allowance for slow lists and conversations.
+    const limit = retrying ? Math.min(ANSWER_MS, 2500 * 2 ** silentAttempts)
+      : this.#begun - cameBack < BACK_MS ? BACK_MS : ANSWER_MS;
     clearTimeout(this.#limit);
     this.#limit = setTimeout(
       () => {
         if (this.readyState === Line.CLOSED || this.#both.open) return;
+        if (retrying) silentAttempts++;
         if (this.#both.up.size === 0) return this.#finish(1006, false, "no_answer");
         for (const side of sides) if (!this.#both.up.has(side)) this.#lost(side);
       },
-      Math.max(this.#patience, this.#begun - cameBack < BACK_MS ? BACK_MS : ANSWER_MS),
+      Math.max(this.#patience, limit),
     );
   }
 
@@ -1400,6 +1413,7 @@ class Line extends EventTarget {
     clearInterval(this.#alive);
     if (!this.#both.up.has("new")) return;
     watchFirst = false;
+    silentAttempts = 0;
     confirmed = 0;
     if (!migrating) timings.lineOpened();
     globalThis.dispatchEvent(new Event(CONNECTED));

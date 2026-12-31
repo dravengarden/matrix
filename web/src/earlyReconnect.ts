@@ -40,6 +40,12 @@ export function createEarlyReconnect(now: () => number = () => performance.now()
     waiting(capacity: boolean): void {
       capacityWait = capacity;
     },
+    takeActivity(): boolean {
+      if (capacityWait || now() - earlyAt < 1000) return false;
+      earlyAt = now();
+      atOnce = false;
+      return true;
+    },
     /** Claim the attempt that a recent resume allows at once. */
     takeResumed(): boolean {
       if (capacityWait || !atOnce || now() - resumedAt > RESUME_NOW_MS) return false;
@@ -64,4 +70,12 @@ export function createEarlyReconnect(now: () => number = () => performance.now()
 /** Clients that notice the same recovery still arrive spread out. */
 export function earlyReconnectDelay(random: () => number = Math.random): number {
   return Math.round(SPREAD_MS * random());
+}
+
+/** Give brief outages two chances at the four-second step. Background tabs
+ * spread their checks across the long interval until brought forward. */
+export function returnDelay(attempts: number, hidden: boolean, random = Math.random): number {
+  if (hidden) return Math.round(6000 + 4000 * random());
+  const step = [500, 1000, 2000, 4000, 4000, 8000][attempts] ?? 10_000;
+  return Math.round(step * (0.9 + random() * 0.1));
 }
