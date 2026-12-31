@@ -431,6 +431,7 @@ mod tests {
         (Else, "/v1/settings/maintenance", "host/storage/fleet.rs"),
         (Else, "/v1/settings/metrics", "host/storage/dashboard.rs"),
         (Else, "/v1/settings/observability", "host/storage/fleet.rs"),
+        (Else, "/v1/settings/ui-history", "host/storage/ui_history.rs"),
         (Else, "/v1/settings/providers", "host/storage/dashboard.rs"),
         (Else, "/v1/settings/skills", "host/skills.rs"),
         (Else, "/v1/settings/translation", "host/translation.rs"),
