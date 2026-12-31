@@ -12,7 +12,11 @@ if [ "${1-}" = --breaks ]; then
   python3 crates/service/test-claude-open-breaks.py "$stage/copy"
   exit
 fi
-run() { cargo test --locked -p service --features claude-open "$@"; }
+run() {
+  local packages=(-p service)
+  if [[ $1 == --lib ]]; then packages+=(-p service-core -p service-mcp); fi
+  cargo test --locked "${packages[@]}" --features service/claude-open "$@"
+}
 guards() {
   run --lib -- --skip claude_safety_tests person_send:: protected::
   run --test joined -- --ignored --skip claude_safety_tests person_send::

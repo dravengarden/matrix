@@ -296,12 +296,18 @@ fn check_call_rollback(path: &Path) -> Result<()> {
         &[],
     )?;
     let defaults = if db.table_exists(None, "service_agent_defaults")? {
-        named(include_str!("join/agent_rollback.sql"), &[])?
+        named(
+            include_str!("../../service-core/src/join/agent_rollback.sql"),
+            &[],
+        )?
     } else {
         vec![]
     };
     let restricted = if db.table_exists(None, "service_agent_bindings")? {
-        named(include_str!("join/profile_rollback.sql"), &[])?
+        named(
+            include_str!("../../service-core/src/join/profile_rollback.sql"),
+            &[],
+        )?
     } else {
         vec![]
     };

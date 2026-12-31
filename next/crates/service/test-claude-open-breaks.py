@@ -9,13 +9,13 @@ import shutil
 import subprocess
 import sys
 
-JOIN = "crates/service/src/join/"
-HOST = "crates/service/src/host/"
+JOIN = "crates/service-core/src/join/"
+HOST = "crates/service-core/src/host/"
 OPEN = ["--features", "claude-open"]
 LAB = ["--test", "joined", "--", "--ignored", "person_send::"]
 LIB = ["--lib", "--", "host::storage"]
 UNITS = ["--lib", "--"]
-RELAY = "crates/service/src/execution/network.rs"
+RELAY = "crates/service-core/src/execution/network.rs"
 RULES = "crates/account-authority/src/rules.rs"
 AUTHORITY = ["--test", "rules", "--"]
 RUNTIME = "../plugins/claude-code/runtime/"
@@ -83,7 +83,7 @@ BREAKS = [
      'phase != Some("uncertain"),\n            "not accepted: an outcome is unknown, review it first"',
      'true,\n            "not accepted: an outcome is unknown, review it first"',
      OPEN, UNITS, "claude_safety_tests_preferences_and_background"),
-    ("another request inherits the action", "crates/service/src/http.rs",
+    ("another request inherits the action", "crates/service-core/src/http.rs",
      "original == request && ", "", OPEN, UNITS, "claude_safety_tests_no_background_authority_or_substitution"),
     ("handoff route drops the browser", JOIN + "handoff.rs",
      "q, browser.map(|Extension(b)| b)", "q, None", OPEN, HANDOFF, "claude_safety_tests_handoff"),
@@ -414,7 +414,7 @@ def main(copy):
             print("CAUGHT" if failed else "MISSED", name, test, flush=True)
             bad += not failed
             continue
-        crate = "account-authority" if args is AUTHORITY else "machine-floor" if args is FLOOR else "service"
+        crate = "account-authority" if args is AUTHORITY else "machine-floor" if args is FLOOR else "service-core" if "--lib" in args else "service"
         cut = args.index("--")
         build = ["cargo", "test", "--locked", "-p", crate, *features, *args[:cut]]
         # Keep the original target and ignored-test mode. Run the named

@@ -27,7 +27,11 @@ expect() {
   done
   return "$status"
 }
-service() { cargo test --locked -p service --features claude-open "$@"; }
+service() {
+  local packages=(-p service)
+  if [[ $1 == --lib ]]; then packages+=(-p service-core -p service-mcp); fi
+  cargo test --locked "${packages[@]}" --features service/claude-open "$@"
+}
 
 # The page asks a side question once.
 # Bun suppresses individual pass lines in agent sessions. Require the names here.

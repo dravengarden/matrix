@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import choice from "./choice.json";
 
 test("every boolean service offer has a deliberate rehearsal setting", () => {
-  const config = readFileSync("next/crates/service/src/host/config.rs", "utf8")
+  const config = readFileSync("next/crates/service-core/src/host/config.rs", "utf8")
     .split("pub struct Config {")[1]
     .split("\n}")[0];
   const keys = [...config.matchAll(/^    pub\(super\) (\w+): bool,/gm)].map((x) => x[1]);

@@ -3,20 +3,19 @@
 mod intake {
     use super::{GUEST, Joined, ProviderKind};
     use crate::http::{Backend, Caller};
-    use actor_contract::EffectClass;
     use anyhow::Result;
     use ledger::Journal;
-    use pack_host::{Catalog, Directory, Limits, Runtime, Sample};
     use serde_json::json;
-    use std::{fs, path::Path, sync::Arc};
 
-    // CATALOG
+    mod staged {
+        // CATALOG
+    }
 
     #[tokio::test]
     async fn guest_agent() -> Result<()> {
         super::offline::isolated();
         let id = "claude-code";
-        let catalog = catalog_for(id).await?;
+        let catalog = staged::catalog_for(id).await?;
         let digest = catalog.pin(id)?.digest().to_owned();
         let root = tempfile::tempdir()?;
         let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;

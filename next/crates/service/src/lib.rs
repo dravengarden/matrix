@@ -1,26 +1,30 @@
-//! Public HTTP contract shared by the transport and its clients.
-pub use service_wire::{MAX_RESPONSE, PATH, account, account_contract, problem};
-
-pub mod generated {
-    pub use service_wire::generated::*;
-    #[cfg(feature = "server")]
-    pub(crate) use service_wire::valid_json;
+//! Stable service API. Only this outer layer assembles the agent gateway.
+pub use service_core::{MAX_RESPONSE, PATH, account, account_contract, generated, problem};
+#[cfg(feature = "server")]
+pub use service_core::{execution, fake, http};
+#[cfg(feature = "server")]
+pub mod join {
+    pub use service_core::join::{
+        AccountRefusal, Joined, MachineJournal, MachineRoute, PrivatePlacement, ProviderKind,
+        Reservation, StartGate, account_policy, account_refusal, return_check,
+    };
+    pub mod calls {
+        pub use service_core::join::calls::{Limits, invoke};
+    }
 }
+#[cfg(feature = "server")]
+pub mod host {
+    #[cfg(feature = "claude-open")]
+    pub use service_core::host::protect;
+    pub use service_core::host::{
+        Config, check_backup, credential, initialize, release_restored, restore,
+    };
 
-#[cfg(feature = "server")]
-use service_wire::{MAX_COUNT, account_client, id, preferences, text, valid_item};
-#[cfg(feature = "server")]
-pub mod execution;
-#[cfg(feature = "server")]
-pub mod fake;
-#[cfg(feature = "server")]
-pub mod host;
-#[cfg(feature = "server")]
-pub mod http;
-#[cfg(feature = "server")]
-pub mod join;
-#[cfg(feature = "server")]
-mod presentation;
-
-#[cfg(all(test, feature = "server"))]
-mod client_form;
+    pub async fn serve(cfg: Config) -> anyhow::Result<()> {
+        service_core::host::serve(cfg, service_mcp::host::mcp::handle).await
+    }
+    #[cfg(feature = "test-fixture")]
+    pub async fn recorded_routes(cfg: &Config) -> anyhow::Result<Vec<(String, String)>> {
+        service_core::host::recorded_routes(cfg, service_mcp::host::mcp::handle).await
+    }
+}

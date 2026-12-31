@@ -1002,7 +1002,9 @@ async fn managed_picture_cleanup_survives_restart_and_requires_its_own_ack() -> 
     let id = format!("n-c-{}", "a".repeat(64));
     {
         let db = rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?;
-        db.execute_batch(include_str!("../../src/join/image_cleanup.sql"))?;
+        db.execute_batch(include_str!(
+            "../../../service-core/src/join/image_cleanup.sql"
+        ))?;
         db.execute(
             "INSERT INTO service_image_cleanup VALUES(?,'fixture',NULL,1)",
             [&id],

@@ -30,7 +30,7 @@ reject() {
 }
 reject tag bash crates/service/generate-reader.sh --check
 for name in every_table_is_named_once every_table_of_the_service_is_known every_route_says_what_it_does_in_the_trash; do
-  reject "$name" cargo nextest run --locked -p service --lib "$name"
+  reject "$name" cargo nextest run --locked -p service-core --lib "$name"
 done
 cargo nextest list --locked --workspace --run-ignored only \
   -E "$(grep -v '^#' tools/staged-filter) & package(=source-trial)" | grep -F trial_staged
