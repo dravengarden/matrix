@@ -1,8 +1,7 @@
 //! Matrix skills are guidance. Only an existing person-owned parent with a
 //! live gateway grant may load its own configuration. No code is evaluated.
-use super::{Joined, Principal};
 use crate::preferences::*;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -236,27 +235,6 @@ pub(crate) fn write(
         (owner, q.operation, hash),
     )?;
     Ok(None)
-}
-
-impl Joined {
-    pub(crate) fn load_skill(&self, session: &str, id: &str) -> Result<Value> {
-        ensure!(
-            self.settings_integration && !self.db.needs_review(),
-            "unavailable"
-        );
-        let reg = self.registration(session)?;
-        let Principal::Person(owner) = reg.owner else {
-            anyhow::bail!("parent required")
-        };
-        self.db.read_with(|tx| {
-            let (revision, c) = read(tx, &owner)?;
-            let skill = directory()
-                .into_iter()
-                .find(|s| s.id == id)
-                .context("unknown skill")?;
-            Ok(load(&skill, revision, &c))
-        })
-    }
 }
 
 pub(crate) fn group(skill: &Skill) -> &str {

@@ -77,16 +77,14 @@ fn code(r: &Reader) -> Read {
                     .value
                     .as_deref()
                     .and_then(|v| v.strip_prefix("session::"))
-                {
-                    if registration(r.tx, s)
+                    && (registration(r.tx, s)
                         .map_err(|_| "unavailable")?
                         .is_none_or(|v| v["owner"]["Person"] != r.owner)
                         || binding(r.tx, s)
                             .map_err(|_| "unavailable")?
-                            .is_none_or(|v| v.binding.launch.system)
-                    {
-                        continue;
-                    }
+                            .is_none_or(|v| v.binding.launch.system))
+                {
+                    continue;
                 }
                 own = json!({"directory":setting.value});
             }

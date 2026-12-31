@@ -102,9 +102,25 @@ impl Sources {
                     )
                 })
                 .collect(),
-            drafts:cfg.draft_library,pins:cfg.message_pins,about:cfg.settings_about && cfg.settings_layout,code:cfg.folders && cfg.folder_defaults,
- projects:cfg.projects.iter().map(|p|json!({"directory":format!("workspace::{}::{}",p.machine,p.name),"machine":p.machine,"project":p.name,"path":p.source_path})).collect(),
- service: json!({"idle_hibernate_ms":cfg.idle_hibernate_ms,"session_options":cfg.session_options,"message_pins":cfg.message_pins,"draft_library":cfg.draft_library,"folders":cfg.folders}),
+            drafts: cfg.draft_library,
+            pins: cfg.message_pins,
+            about: cfg.settings_about && cfg.settings_layout,
+            code: cfg.folders && cfg.folder_defaults,
+            projects: cfg
+                .projects
+                .iter()
+                .map(|p| {
+                    json!({
+                        "directory":format!("workspace::{}::{}",p.machine,p.name),
+                        "machine":p.machine,"project":p.name,"path":p.source_path
+                    })
+                })
+                .collect(),
+            service: json!({
+                "idle_hibernate_ms":cfg.idle_hibernate_ms,
+                "session_options":cfg.session_options,"message_pins":cfg.message_pins,
+                "draft_library":cfg.draft_library,"folders":cfg.folders
+            }),
             usage: cfg.settings_usage,
             names: json!(cfg.display_names),
         }
@@ -139,13 +155,12 @@ fn binding(tx: &Transaction<'_>, id: &str) -> anyhow::Result<Option<View>> {
     Ok(raw.map(|b| serde_json::from_slice(&b)).transpose()?)
 }
 
-// The same exclusions as linked contexts, plus hidden/system sessions.
+// Muting changes notifications only. The caller also checks ownership and system status.
 fn registration(tx: &Transaction<'_>, id: &str) -> anyhow::Result<Option<Value>> {
     let raw: Option<Vec<u8>> = tx
         .query_row(
             "SELECT registration FROM service_sessions WHERE session=?1
         AND NOT EXISTS(SELECT 1 FROM service_trash WHERE session=?1)
-        AND NOT EXISTS(SELECT 1 FROM service_muted WHERE session=?1)
         AND NOT EXISTS(SELECT 1 FROM service_unbound u WHERE session=?1 AND NOT EXISTS
           (SELECT 1 FROM service_reviews WHERE session=?1 AND input_id='unbound:'||u.id))
         AND NOT EXISTS(SELECT 1 FROM service_answer_refusals u WHERE session=?1 AND NOT EXISTS
@@ -204,4 +219,34 @@ fn after_id(args: &Value) -> Result<Option<&str>, String> {
     args.get("after")
         .map(|_| arg_str(args, "after"))
         .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn muted_is_still_owned_but_trashed_is_not_visible() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        let tx = db.transaction().unwrap();
+        tx.execute_batch(
+            r#"
+ CREATE TABLE service_sessions(session,registration);
+ CREATE TABLE service_trash(session);
+ CREATE TABLE service_muted(session);
+ CREATE TABLE service_unbound(session,id);
+ CREATE TABLE service_answer_refusals(session,id);
+ CREATE TABLE service_reviews(session,input_id);
+ INSERT INTO service_sessions VALUES('a',CAST('{"owner":{"Person":"p"}}' AS BLOB));
+ INSERT INTO service_muted VALUES('a');
+ "#,
+        )
+        .unwrap();
+        assert_eq!(
+            registration(&tx, "a").unwrap().unwrap()["owner"]["Person"],
+            "p"
+        );
+        tx.execute("INSERT INTO service_trash VALUES('a')", [])
+            .unwrap();
+        assert!(registration(&tx, "a").unwrap().is_none());
+    }
 }

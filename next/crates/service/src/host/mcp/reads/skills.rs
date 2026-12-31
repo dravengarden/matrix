@@ -103,6 +103,18 @@ pub fn fits_load_budget(value: &Value) -> bool {
     serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= MAX_LOAD_BYTES)
 }
 
+pub(in crate::host::mcp) fn load(door: &Door, id: &str) -> Value {
+    answer(
+        door.clone(),
+        Ask {
+            action: "skills.load".into(),
+            arguments: json!({"id":id}),
+            operation: None,
+        },
+        read,
+    )
+}
+
 fn read(r: &Reader, op: &str, args: &Value) -> Read {
     let items = skills::directory();
     let by_id = |id: &str| items.iter().find(|s| s.id == id).ok_or("skill_not_found");

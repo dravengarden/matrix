@@ -387,10 +387,7 @@ pub(super) fn skill(door: &Door, id: &str) -> Value {
     if !(super::reads::skills::TOPIC.open)(door) {
         return missing("skills.load");
     }
-    match door.root.load_skill(&door.binding.launch.session_id, id) {
-        Ok(data) => ok(data),
-        Err(_) => no("skill_unavailable"),
-    }
+    super::reads::skills::load(door, id)
 }
 
 fn help(door: &Door, topic: &str) -> Result<Value, Value> {
@@ -534,9 +531,6 @@ fn read_types(door: &Door) -> String {
     for mut types in topics {
         for shared in [SDK_HEADER, TEXT_TYPES, SESSION_VIEW, SESSION_TYPES] {
             types = types.replace(shared, "");
-        }
-        if text.contains("export type TextWindow=") {
-            types = types.replace("type TextWindow = {offset?:number;chars?:number};", "");
         }
         text.push_str(&types);
     }
