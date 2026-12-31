@@ -77,8 +77,19 @@ async fn tree(ws: &mut Socket, s: &str, base: &str) -> Result<Value> {
         }
         ensure!(frame["frame"]["type"] != "core_command", "{frame}");
     };
+    let mut payload = frame["command"]["payload"].clone();
+    let operation = payload
+        .as_object_mut()
+        .and_then(|payload| payload.remove("operation"));
+    ensure!(
+        operation
+            .as_ref()
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with("worktree-")),
+        "{frame}"
+    );
     assert_eq!(
-        frame["command"]["payload"],
+        payload,
         json!({"root":"/source","session_id":s,"base_session_id":base}),
         "{frame}"
     );
