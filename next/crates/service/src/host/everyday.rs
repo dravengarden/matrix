@@ -38,6 +38,18 @@ impl Everyday {
         }
         reviewed.min(file.get(key).try_into().unwrap_or(u32::MAX))
     }
+    /// The authority always takes the lower one of these and the reviewed limits.
+    pub(super) fn account(&self) -> account_authority::Extra {
+        account_authority::Extra {
+            limits: Some(account_authority::Limits {
+                sessions_at_once: self.least(&keys::ACCOUNT_MAX_SESSIONS, u32::MAX),
+                turns_at_once: self.least(&keys::ACCOUNT_MAX_TURNS, u32::MAX),
+                starts_per_hour: self.least(&keys::ACCOUNT_MAX_STARTS_PER_HOUR, u32::MAX),
+                sessions_kept: u32::MAX,
+            }),
+            ..Default::default()
+        }
+    }
     pub(super) fn open_calls(&self, reviewed: u32) -> u32 {
         self.least(&keys::CALLS_MAX_ACTIVE_PER_PARENT, reviewed)
     }

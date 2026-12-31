@@ -132,6 +132,18 @@ schema = 1
 # Disabling refuses new opens and closes viewer streams; snapshots are kept.
 # boolean (true or false); applies live.
 # machine_browser = false
+# New Service only: sessions of one account that hold a worker at the same time.
+# The reviewed limit of an account applies when it is lower. Claude is not affected.
+# integer from 1 to 1024; applies live.
+# max_sessions_per_account = 1024
+# New Service only: turns of one account that run at the same time.
+# The reviewed limit of an account applies when it is lower. Claude is not affected.
+# integer from 1 to 1024; applies live.
+# max_turns_per_account = 1024
+# New Service only: workers that one account may start in an hour.
+# The reviewed limit of an account applies when it is lower. Claude is not affected.
+# integer from 1 to 1024; applies live.
+# max_starts_per_hour_per_account = 1024
 # Delay between bounded recovery pages of existing account revocation intents.
 # Does not start login, probe Providers, or declare upstream logout complete.
 # duration string such as "6h", from 30s to 1d; applies live.

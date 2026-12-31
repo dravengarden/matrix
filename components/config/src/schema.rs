@@ -112,6 +112,12 @@ pub const SESSIONS_CACHE_BREAKING_OPTIONS: Key<Vec<String>> =
 pub const SESSIONS_SUPERVISOR_ENABLED: Key<bool> =
     Key::new(Scope::Service, "sessions.supervisor_enabled");
 
+/// The new Service only: below the reviewed limits of each account.
+pub const ACCOUNT_MAX_SESSIONS: Key<i64> =
+    Key::new(Scope::Service, "accounts.max_sessions_per_account");
+pub const ACCOUNT_MAX_TURNS: Key<i64> = Key::new(Scope::Service, "accounts.max_turns_per_account");
+pub const ACCOUNT_MAX_STARTS_PER_HOUR: Key<i64> =
+    Key::new(Scope::Service, "accounts.max_starts_per_hour_per_account");
 pub const CALLS_MAX_ACTIVE_PER_PARENT: Key<i64> =
     Key::new(Scope::Service, "calls.max_active_per_parent");
 pub const CALLS_MAX_CHILDREN_PER_PARENT: Key<i64> =
@@ -403,6 +409,27 @@ Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKi
         default: Value::Bool(false),
         reload: Reload::Live,
         doc: "Allow owners to open Machine browsers for accounts they enabled one for.\nRequires the machine_browser Plugin and its host policy on the Machine.\nDisabling refuses new opens and closes viewer streams; snapshots are kept.",
+    },
+    Field {
+        key: "accounts.max_sessions_per_account",
+        kind: Kind::Integer { min: 1, max: 1024 },
+        default: Value::Integer(1024),
+        reload: Reload::Live,
+        doc: "New Service only: sessions of one account that hold a worker at the same time.\nThe reviewed limit of an account applies when it is lower. Claude is not affected.",
+    },
+    Field {
+        key: "accounts.max_turns_per_account",
+        kind: Kind::Integer { min: 1, max: 1024 },
+        default: Value::Integer(1024),
+        reload: Reload::Live,
+        doc: "New Service only: turns of one account that run at the same time.\nThe reviewed limit of an account applies when it is lower. Claude is not affected.",
+    },
+    Field {
+        key: "accounts.max_starts_per_hour_per_account",
+        kind: Kind::Integer { min: 1, max: 1024 },
+        default: Value::Integer(1024),
+        reload: Reload::Live,
+        doc: "New Service only: workers that one account may start in an hour.\nThe reviewed limit of an account applies when it is lower. Claude is not affected.",
     },
     Field {
         key: "accounts.revocation_retry_interval",

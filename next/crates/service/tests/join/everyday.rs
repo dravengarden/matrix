@@ -32,3 +32,29 @@ async fn the_idle_time_changes_while_running_and_a_bad_edit_changes_nothing() ->
     ensure!(Process::start(&r.cfg).await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn account_limits_change_while_running_and_never_above_the_reviewed_one() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = Rig::new(root.path(), tasks(), |v| {
+        let limits = &mut v["account"]["policy"]["limits"];
+        limits["sessions_at_once"] = json!(2);
+        limits["turns_at_once"] = json!(2);
+    })
+    .await?;
+    everyday(root.path(), "[accounts]\nmax_sessions_per_account = 1\n")?;
+    r.pump(6500).await?;
+    r.person(create("n-1")).await?;
+    r.until("no start", |r| r.texts("n-1") == ["keep"]).await?;
+    r.person(create("n-2")).await?;
+    r.pump(1500).await?;
+    ensure!(r.texts("n-2").is_empty());
+    everyday(root.path(), "[accounts]\nmax_sessions_per_account = 9\n")?;
+    r.until("the place stayed closed", |r| r.texts("n-2") == ["keep"])
+        .await?;
+    r.person(create("n-3")).await?;
+    r.pump(1500).await?;
+    ensure!(r.texts("n-3").is_empty() && r.slept.is_empty());
+    r.host.stop().await
+}
