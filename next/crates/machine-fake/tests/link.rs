@@ -2698,17 +2698,26 @@ fn shared_google_needs_a_named_place_and_current_floor_except_for_wipe() {
         )
         .unwrap()
     };
+    let read = || {
+        link.read_shared_limits(conn, "read".into(),serde_json::from_value(json!({
+        "account_id":id, "plugin_id":"antigravity","plugin_version":"1","generation_digest":"digest",
+        "auth_generation":7,"payload":{"token_refresh":false}
+    })).unwrap(),|send|Some(send()))
+    };
     peer.allow_google();
     store.one_sign_in(id.to_owned().try_into().unwrap(), 1);
     assert!(link.login(conn, begin()).is_err());
     assert!(link.login(conn, apply("apply")).is_err());
+    assert!(read().is_err());
     store.pin_vendor(machine_link::Vendor::Google);
+    read().unwrap();
     link.login(conn, begin()).unwrap();
     link.login(conn, apply("apply")).unwrap();
     peer.deliver(&link, conn, "matrix.egress_facts.v1:{}", 3)
         .unwrap();
     assert!(link.login(conn, begin()).is_err());
     assert!(link.login(conn, apply("apply")).is_err());
+    assert!(read().is_err());
     link.login(conn, apply("wipe")).unwrap();
 }
 

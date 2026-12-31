@@ -102,7 +102,7 @@ fn observation(r: &Reader, id: &str, section: &str) -> Result<(Value, Value, Val
         .login
         .as_ref()
         .and_then(std::sync::Weak::upgrade)
-        .and_then(|l| l.current())
+        .and_then(|l| l.usage_login())
         .filter(|_| a.enabled);
     let (mut header, quota, activity) =
         observed(r.tx, id, r.label(id), &a.provider, generation, section)?;

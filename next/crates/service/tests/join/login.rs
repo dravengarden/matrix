@@ -149,3 +149,47 @@ async fn login_pin_survives_new_launch_and_reopen() -> Result<()> {
     assert_eq!(peer.commands().len(), 2);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn shared_google_keeps_the_thread_home_until_sign_out() -> Result<()> {
+    for shared in [true, false] {
+        let (mut lab, _) = exited().await?;
+        let digest = lab.cat.pin("fixture")?.digest().to_owned();
+        lab.service = lab
+            .service
+            .with_provider_kinds([(digest, service::join::ProviderKind::Antigravity)]);
+        lab.service = lab
+            .service
+            .with_vault(shared)
+            .with_first_login(|| Some(1))
+            .with_login_generation(|| Some(2));
+        let mut journal = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+        let old = journal.view(SESSION).unwrap().unwrap();
+        let mut changed = old.binding.clone();
+        changed.epoch += 1;
+        changed.worker = None;
+        changed.launch.agent_session_id = Some("thread".into());
+        changed.launch.provider_auth_generation = Some(2);
+        let mut bind = |s| journal.bind(&machine_link::View::new(s).unwrap(), Some(&old), None);
+        if !shared {
+            bind(changed).unwrap();
+            continue;
+        }
+        assert!(
+            bind(changed.clone()).is_err(),
+            "thread opened in another home"
+        );
+        changed.launch.provider_auth_generation = Some(1);
+        bind(changed).unwrap();
+        let svc = lab.service.with_first_login(|| Some(2));
+        let (status, answer) = post(
+            &svc,
+            json!({"tag":"resume","session":SESSION,"operation":"after-wipe"}),
+        )
+        .await?;
+        assert_eq!(status, 409);
+        assert!(matches!(answer,Response::Problem(p) if p.rule.contains("new session")));
+    }
+    Ok(())
+}
