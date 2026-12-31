@@ -646,3 +646,6 @@ async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
 
 #[path = "call_upgrade.rs"]
 mod upgrade;
+
+#[path = "control.rs"]
+mod control;

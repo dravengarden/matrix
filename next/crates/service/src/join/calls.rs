@@ -394,7 +394,7 @@ fn route<'a>(root: &'a Joined, reg: &Registration) -> Result<&'a Joined> {
     root.member(reg).context("unavailable account")
 }
 
-fn live(tx: &Transaction<'_>, parent: &str, hosted: bool) -> Result<()> {
+pub(super) fn live(tx: &Transaction<'_>, parent: &str, hosted: bool) -> Result<()> {
     if hosted {
         let v = machine::view(tx, parent)?.context("worker unavailable")?;
         ensure!(

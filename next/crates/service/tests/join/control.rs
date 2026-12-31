@@ -1,0 +1,401 @@
+// Messages between sessions through control.apply, against the real service.
+use super::*;
+
+const TARGET: &str = "n-b";
+
+/// Two running sessions of one person. Both work on their first prompt.
+async fn pair(root: &Path, tweak: impl Fn(&mut Value)) -> Result<Rig> {
+    let mut r = ready(root, tweak).await?;
+    r.person(create(TARGET)).await?;
+    r.until("the second session did not start", |r| {
+        !r.texts(TARGET).is_empty()
+    })
+    .await?;
+    Ok(r)
+}
+
+fn submit(session: &str, text: &str, more: Value) -> Value {
+    let mut input = json!({"session_id":session,"text":text});
+    for (key, value) in more.as_object().unwrap() {
+        input[key] = value.clone();
+    }
+    json!({"name":"queue.submit","input":input})
+}
+
+impl Rig {
+    async fn apply(&mut self, op: &str, args: Value) -> Result<Value> {
+        self.ask("n-a", op, "control.apply", args).await
+    }
+    async fn control_receipt(&mut self, op: &str) -> Result<Value> {
+        let args = json!({"domain":"control","operation":op});
+        Ok(self.ask("n-a", "", "receipts.get", args).await?["value"].clone())
+    }
+    /// What the caller was told, without its own first prompt.
+    fn told(&self) -> Vec<String> {
+        self.texts("n-a")[1..]
+            .iter()
+            .map(|text| (*text).to_owned())
+            .collect()
+    }
+    fn ledger(&self, sql: &str) -> Result<()> {
+        let path = self.cfg.parent().context("no root")?;
+        let db = rusqlite::Connection::open(path.join("ledger/ledger.sqlite"))?;
+        db.execute_batch(sql)?;
+        Ok(())
+    }
+    /// The service dies at once and starts again. Both workers live on.
+    async fn restart(&mut self, between: &str) -> Result<()> {
+        self.host.child.kill().await?;
+        self.ledger(between)?;
+        self.host = Process::start(&self.cfg).await?;
+        let mut ws = dial(&self.host, &self.line.0, &self.line.1).await?;
+        let hello = read(&mut ws).await?;
+        read(&mut ws).await?;
+        let mut inventory = frame("runtime");
+        inventory["frame"]["controller_epoch"] = hello["controller_epoch"].clone();
+        inventory["frame"]["workers"] = json!([self.worker("n-a")?, self.worker(TARGET)?]);
+        ws.send(Message::Text(inventory.to_string().into())).await?;
+        self.ws = ws;
+        self.pump(1000).await?;
+        // The grant of the worker is confirmed again.
+        for _ in 0..20 {
+            let list = self.ask("n-a", "", "control.list", json!({})).await?;
+            if list["state"] == "ok" {
+                return Ok(());
+            }
+            self.pump(250).await?;
+        }
+        anyhow::bail!("the caller has no tools: {:?}", self.other)
+    }
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_message_arrives_once_when_its_answer_is_lost() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |_| {}).await?;
+    let ask = submit(TARGET, "hello", json!({"notify":true}));
+    let g = r.grants["n-a"].clone();
+    let mut action = invoke("control.apply", ask.clone());
+    action["operation"] = json!("hello");
+    let lost = json!({"type":"event","event":{"event":"managed_call","request_id":"lost","grant":g,"action":action}});
+    r.ws.send(Message::Text(lost.to_string().into())).await?;
+    // Nobody reads the answer. The service stores the message and dies.
+    timeout(Duration::from_secs(8), async {
+        while r.hist(TARGET).await?["items"].as_array().map(Vec::len) != Some(2) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    r.restart("").await?;
+    let first = r.apply("hello", ask.clone()).await?;
+    ensure!(first["state"] == "ok", "{first}");
+    let receipt = &first["value"];
+    assert_eq!(receipt["status"], "accepted", "{receipt}");
+    assert_eq!(receipt["notify"], true);
+    assert_eq!(r.apply("hello", ask).await?, first);
+    assert_eq!(r.control_receipt("hello").await?, *receipt);
+    let changed = r.apply("hello", submit(TARGET, "other", json!({}))).await?;
+    assert_eq!(changed["error"]["code"], "operation_conflict");
+
+    r.finish(TARGET, "EndTurn").await?;
+    r.until("the message did not arrive", |r| r.texts(TARGET).len() == 2)
+        .await?;
+    let id = r.prompts.last().context("no prompt")?.2.clone();
+    r.ev(TARGET, json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"all done"}}}))
+        .await?;
+    r.ev(
+        TARGET,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+    )
+    .await?;
+    r.pump(1500).await?;
+    ensure!(r.told().is_empty(), "told in the middle of its turn");
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the caller was not told", |r| r.told().len() == 1)
+        .await?;
+    let prompt = receipt["prompt"].as_str().context("no prompt")?;
+    let told = r.told()[0].clone();
+    ensure!(
+        told.starts_with("[Matrix] Session n-b (keep) finished the turn for your message ")
+            && told.contains(&format!(
+                "{prompt}: EndTurn. Its last reply ends:\n\nall done\n\nRead it with matrix_read: "
+            )),
+        "{told}"
+    );
+    r.finish("n-a", "EndTurn").await?;
+    r.restart("").await?;
+    r.pump(1500).await?;
+    ensure!(r.told().len() == 1 && r.texts(TARGET) == ["keep", "hello"]);
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_message_waits_for_a_place_of_a_full_account() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = ready(root.path(), |v| {
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(1);
+    })
+    .await?;
+    r.person(create(TARGET)).await?;
+    let sent = r
+        .apply("wait", submit(TARGET, "hello", json!({"notify":true})))
+        .await?;
+    assert_eq!(sent["value"]["status"], "accepted", "{sent}");
+    r.pump(2000).await?;
+    ensure!(r.launched() == ["n-a"], "started without a place");
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the target did not start", |r| !r.texts(TARGET).is_empty())
+        .await?;
+    ensure!(r.slept == ["n-a"]);
+    r.finish(TARGET, "EndTurn").await?;
+    r.until("the message did not arrive", |r| r.texts(TARGET).len() == 2)
+        .await?;
+    r.finish(TARGET, "EndTurn").await?;
+    // The sender gave its place away and is woken for the notice.
+    r.until("the caller was not told", |r| r.told().len() == 1)
+        .await?;
+    ensure!(
+        r.launched() == ["n-a", TARGET, "n-a"] && r.texts(TARGET) == ["keep", "hello"],
+        "{:?} {:?}",
+        r.launched(),
+        r.prompts
+    );
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_message_wakes_a_sleeping_session_and_a_withdrawn_one_is_told() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        v["queue_control"] = json!(true);
+        v["idle_hibernate_ms"] = json!(500);
+    })
+    .await?;
+    r.finish(TARGET, "EndTurn").await?;
+    r.until("the target does not sleep", |r| r.slept == [TARGET])
+        .await?;
+    r.pump(500).await?;
+    r.apply("one", submit(TARGET, "wake", json!({}))).await?;
+    r.until("the target was not woken", |r| r.texts(TARGET).len() == 2)
+        .await?;
+    ensure!(r.launched() == ["n-a", TARGET, TARGET]);
+    let sent = r
+        .apply("two", submit(TARGET, "later", json!({"notify":true})))
+        .await?;
+    let prompt = sent["value"]["prompt"].clone();
+    r.person(json!({"tag":"withdraw","session":TARGET,"operation":"drop","prompt":prompt}))
+        .await?;
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the caller was not told", |r| r.told().len() == 1)
+        .await?;
+    ensure!(r.told()[0].contains("left its queue without running"));
+    ensure!(r.texts(TARGET) == ["keep", "wake"]);
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_silent_turn_is_reported_once_before_its_end() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |_| {}).await?;
+    r.finish(TARGET, "EndTurn").await?;
+    r.apply("one", submit(TARGET, "work", json!({"notify":true})))
+        .await?;
+    r.until("the message did not arrive", |r| r.texts(TARGET).len() == 2)
+        .await?;
+    r.pump(500).await?;
+    r.restart("UPDATE service_frames SET changed=changed-1860000 WHERE session='n-b'")
+        .await?;
+    r.pump(1500).await?;
+    r.finish("n-a", "EndTurn").await?;
+    r.until("no reminder", |r| r.told().len() == 1).await?;
+    ensure!(
+        r.told()[0].starts_with("[Matrix] Reminder: session n-b (keep), running your message "),
+        "{:?}",
+        r.told()
+    );
+    r.finish("n-a", "EndTurn").await?;
+    r.pump(1500).await?;
+    ensure!(r.told().len() == 1);
+    r.finish(TARGET, "EndTurn").await?;
+    r.until("the caller was not told", |r| r.told().len() == 2)
+        .await?;
+    ensure!(r.told()[1].contains(" finished the turn for your message "));
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_message_joins_the_running_turn_or_says_that_it_did_not() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        for flag in ["steer", "delivery_steer"] {
+            v[flag] = json!(true);
+        }
+    })
+    .await?;
+    let now = submit(TARGET, "turn left", json!({"delivery":"current_turn"}));
+    r.pump(500).await?;
+    let sent = r.apply("now", now.clone()).await?;
+    assert_eq!(sent["value"]["status"], "pending", "{sent}");
+    r.until("no addition", |r| !r.other.is_empty()).await?;
+    ensure!(r.other.len() == 1 && r.other[0].starts_with("steer "));
+    let command: Value = serde_json::from_str(&r.other[0]["steer ".len()..])?;
+    ensure!(command["session_id"] == TARGET && r.other[0].contains("turn left"));
+    r.ev(TARGET, json!({"event":"update","update":{"sessionUpdate":"cowboy_steering_result","cmid":command["cmid"],"outcome":"injected"}}))
+        .await?;
+    r.pump(500).await?;
+    let taken = r.apply("now", now).await?;
+    assert_eq!(taken["value"]["status"], "injected", "{taken}");
+    assert_eq!(r.control_receipt("now").await?, taken["value"]);
+    r.finish(TARGET, "EndTurn").await?;
+    r.pump(1000).await?;
+    let late = r
+        .apply(
+            "late",
+            submit(TARGET, "x", json!({"delivery":"current_turn"})),
+        )
+        .await?;
+    assert_eq!(late["value"]["status"], "not_delivered", "{late}");
+    ensure!(r.other.len() == 1 && r.texts(TARGET) == ["keep"]);
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn only_open_sessions_of_the_same_person_take_messages() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |_| {}).await?;
+    // Two turns at once is the limit of the account.
+    r.finish(TARGET, "EndTurn").await?;
+    let child = r.ask("n-a", "call", "calls.start", job("child")).await?;
+    let child = child["value"]["child"].as_str().context("no child")?;
+    r.until("the child did not start", |r| !r.texts(child).is_empty())
+        .await?;
+    let own = r.apply("child", submit(child, "x", json!({}))).await?;
+    assert_eq!(
+        own["value"]["error"], "subagent_or_managed_child_protected",
+        "{own}"
+    );
+    // The child itself gets no tools at all, so it cannot send either.
+    ensure!(!r.grants.contains_key(child));
+    let registration = |path: &str, value: &str| {
+        format!(
+            "UPDATE service_sessions SET registration=CAST(json_set(CAST(registration AS TEXT),'{path}','{value}') AS BLOB) WHERE session='n-b'"
+        )
+    };
+    r.pump(1500).await?;
+    ensure!(r.texts(TARGET) == ["keep"] && r.texts(child) == ["child"]);
+    r.host.stop().await?;
+    for (path, value, code) in [
+        ("$.provider", "claude-code", "provider_refused"),
+        ("$.owner.Person", "somebody", "not_found"),
+    ] {
+        let root = tempfile::tempdir()?;
+        let mut r = pair(root.path(), |_| {}).await?;
+        r.restart(&registration(path, value)).await?;
+        let sent = r.apply(code, submit(TARGET, "x", json!({}))).await?;
+        let said = [&sent["value"]["error"], &sent["error"]["code"]];
+        ensure!(said.iter().any(|said| **said == code), "{code}: {sent}");
+        r.pump(500).await?;
+        ensure!(r.texts(TARGET) == ["keep"]);
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
+/// The same requests as the recording of the old Matrix (444e09200a), with
+/// its answers in control-answers.json. Every difference is named here.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn answers_are_those_of_the_old_matrix() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |_| {}).await?;
+    let requests: Vec<(String, String, Value, Option<String>)> =
+        serde_json::from_str(include_str!("../data/control-requests.json"))?;
+    let old: BTreeMap<String, Value> =
+        serde_json::from_str(include_str!("../data/control-answers.json"))?;
+    let mut different = BTreeMap::new();
+    for (name, action, args, operation) in requests {
+        let args = args
+            .to_string()
+            .replace("PEER", TARGET)
+            .replace("ME", "n-a");
+        let answer = r
+            .ask(
+                "n-a",
+                operation.as_deref().unwrap_or_default(),
+                &action,
+                serde_json::from_str(&args)?,
+            )
+            .await?;
+        if let Some(difference) = compare(&old[&name], &answer) {
+            different.insert(name, difference);
+        }
+    }
+    if let Some(path) = std::env::var_os("RECORD_DIFFERENCES") {
+        std::fs::write(path, serde_json::to_string_pretty(&different)? + "\n")?;
+        return r.host.stop().await;
+    }
+    let expected: BTreeMap<String, String> =
+        serde_json::from_str(include_str!("../data/control-differences.json"))?;
+    ensure!(
+        different == expected,
+        "{}",
+        serde_json::to_string_pretty(&different)?
+    );
+    r.host.stop().await
+}
+
+/// The fields that differ, with the text of both.
+fn compare(old: &Value, new: &Value) -> Option<String> {
+    fn flat(prefix: &str, value: &Value, out: &mut BTreeMap<String, String>) {
+        match value {
+            Value::Object(map) => map
+                .iter()
+                .for_each(|(key, value)| flat(&format!("{prefix}/{key}"), value, out)),
+            other => {
+                let text = other
+                    .to_string()
+                    .replace("PEER", TARGET)
+                    .replace("ME", "n-a");
+                // Numbers made of hashes differ, their form does not.
+                let text = match text.find("agent-") {
+                    Some(at) if prefix.ends_with("prompt") || prefix.ends_with("operation") => {
+                        assert_eq!(text.len() - at, "agent-".len() + 64 + 1, "{text}");
+                        "a number".into()
+                    }
+                    _ => text,
+                };
+                out.insert(prefix.into(), text);
+            }
+        }
+    }
+    let (mut before, mut after) = (BTreeMap::new(), BTreeMap::new());
+    flat("", old, &mut before);
+    flat("", new, &mut after);
+    let keys: std::collections::BTreeSet<_> = before.keys().chain(after.keys()).collect();
+    let lines: Vec<_> = keys
+        .into_iter()
+        .filter(|key| {
+            before.get(*key) != after.get(*key)
+                && !matches!(
+                    key.as_str(),
+                    "/value/watch" | "/value/revision" | "/error/admission"
+                )
+        })
+        .map(|key| {
+            let show = |side: &BTreeMap<String, String>| {
+                side.get(key).map_or("-".into(), |text| {
+                    text.chars().take(1200).collect::<String>()
+                })
+            };
+            format!("{key}: {} => {}", show(&before), show(&after))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}

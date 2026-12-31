@@ -1,0 +1,602 @@
+//! What one session asks of another through control.apply: the receipt of the
+//! operation, and the watch that tells the sender how its message ended.
+use super::*;
+use rusqlite::{OptionalExtension, Transaction};
+
+/// A watch older than this stops silently; the sender can still read state.
+const MAX_WATCH_MS: u64 = 24 * 60 * 60 * 1000;
+const MAX_WATCHES: usize = 256;
+const EXCERPT_CHARS: usize = 1200;
+/// A busy turn with no activity for this long is reported once.
+const IDLE_REMINDER_AFTER_MS: u64 = 30 * 60 * 1000;
+/// Do not start a planner turn merely to report a stalled peer after this
+/// much parent inactivity.
+const IDLE_PARENT_ALERT_AFTER_MS: u64 = 5 * 60 * 1000;
+/// Prompts under this prefix come from a session, never from a person.
+const PREFIX: &str = "agent-";
+pub(crate) const WIDER: &str =
+    "not accepted: the target session has a wider access mode than the calling session";
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS agent_operations(
+          caller TEXT NOT NULL REFERENCES service_sessions(session),
+          operation TEXT NOT NULL, digest TEXT NOT NULL, created_ms INTEGER NOT NULL,
+          receipt TEXT NOT NULL, PRIMARY KEY(caller,operation)) STRICT;
+         CREATE TABLE IF NOT EXISTS agent_watches(
+          call TEXT PRIMARY KEY,
+          caller TEXT NOT NULL REFERENCES service_sessions(session),
+          child TEXT NOT NULL REFERENCES service_sessions(session),
+          prompt TEXT NOT NULL, created_ms INTEGER NOT NULL,
+          state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open','ended')),
+          notice_text TEXT,
+          notice TEXT NOT NULL DEFAULT 'none' CHECK(notice IN ('none','owed','queued','dropped')),
+          CHECK(caller<>child), CHECK((state='open')=(notice='none')),
+          CHECK(notice NOT IN ('owed','queued') OR notice_text IS NOT NULL)) STRICT;
+         CREATE INDEX IF NOT EXISTS agent_watch_open ON agent_watches(created_ms) WHERE state='open';
+         CREATE INDEX IF NOT EXISTS agent_watch_caller ON agent_watches(caller,child);
+         CREATE INDEX IF NOT EXISTS agent_watch_child ON agent_watches(child);
+         CREATE INDEX IF NOT EXISTS agent_watch_due ON agent_watches(notice) WHERE notice='owed';",
+    )?;
+    Ok(())
+}
+
+/// In a copy of a lost service. Nobody is told by itself, as for calls.
+pub(super) fn park(tx: &Transaction<'_>, _: u64) -> Result<()> {
+    tx.execute(
+        "UPDATE agent_watches SET state='ended',notice='dropped' WHERE state='open' OR notice='owed'",
+        [],
+    )?;
+    Ok(())
+}
+
+/// The number under which the target knows this operation of the caller.
+pub(crate) fn domain_operation(caller: &str, operation: &str) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let raw = serde_json::to_vec(&(caller, operation))?;
+    Ok(format!("{PREFIX}{:x}", Sha256::digest(raw)))
+}
+
+pub(super) fn is_message(id: &str) -> bool {
+    id.strip_prefix("command:")
+        .is_some_and(|id| id.starts_with(PREFIX))
+}
+
+/// One accepted operation. Its receipt is part of the transaction that also
+/// stores the effect, so there is never one without the other.
+#[derive(Clone)]
+pub(crate) struct Order {
+    pub caller: String,
+    pub operation: String,
+    pub digest: String,
+    pub receipt: Value,
+    /// The watch to open on the message.
+    pub watch: Option<String>,
+}
+
+impl Order {
+    fn receipt(&self, tx: &Transaction<'_>, now: u64) -> Result<()> {
+        ensure!(
+            tx.execute(
+                "INSERT INTO agent_operations VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
+                (
+                    &self.caller,
+                    &self.operation,
+                    &self.digest,
+                    now,
+                    self.receipt.to_string()
+                ),
+            )? == 1,
+            "operation conflict"
+        );
+        Ok(())
+    }
+
+    pub(super) fn save(
+        &self,
+        tx: &Transaction<'_>,
+        service: &Joined,
+        target: &str,
+        prompt: &str,
+        now: u64,
+    ) -> Result<()> {
+        calls::live(tx, &self.caller, service.recovered.is_some())?;
+        let sender = Joined::registration_in(tx, &self.caller)?.context("unknown session")?;
+        let reg = Joined::registration_in(tx, target)?.context("unknown session")?;
+        ensure!(
+            sender.owner.signed_in() && sender.owner == reg.owner,
+            "not the owner"
+        );
+        ensure!(
+            !service.wider_mode(tx, target, &self.caller, &sender)?,
+            WIDER
+        );
+        self.receipt(tx, now)?;
+        if let Some(id) = &self.watch {
+            ensure!(!full(tx)?, "too many watches");
+            tx.execute(
+                "INSERT INTO agent_watches(call,caller,child,prompt,created_ms) VALUES(?,?,?,?,?)",
+                (id, &self.caller, target, prompt, now),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn full(tx: &Transaction<'_>) -> Result<bool> {
+    let open: usize = tx.query_row(
+        "SELECT count(*) FROM agent_watches WHERE state='open'",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(open >= MAX_WATCHES)
+}
+
+/// How the text joins the target session.
+pub(crate) enum Way {
+    Queue {
+        front: bool,
+    },
+    /// Into the turn that runs, at the next checkpoint if the flag is set.
+    Turn(Option<DeliveryTarget>, bool),
+}
+
+pub(crate) enum Target {
+    Missing,
+    /// A child of a call, or a run of an automation.
+    Protected,
+    PersonOnly,
+    /// The calling session works on another Machine.
+    Elsewhere,
+    Open(DeliveryMode),
+}
+
+struct Watch {
+    id: String,
+    caller: String,
+    child: String,
+    prompt: String,
+    created: u64,
+}
+
+enum Outcome {
+    Finished(String, String),
+    Stopped(&'static str),
+    Ended,
+    Withdrawn,
+    Drafted,
+}
+
+fn read_hint(target: &str) -> String {
+    format!(
+        "Read it with matrix_read: matrix.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
+    )
+}
+
+fn notice_text(target: &str, title: &str, prompt: &str, outcome: &Outcome) -> String {
+    let read = read_hint(target);
+    match outcome {
+        Outcome::Finished(reason, reply) => {
+            let excerpt = if reply.is_empty() {
+                " ".to_owned()
+            } else {
+                format!(" Its last reply ends:\n\n{reply}\n\n")
+            };
+            format!(
+                "[Matrix] Session {target}{title} finished the turn for your message {prompt}: \
+                 {reason}.{excerpt}{read}"
+            )
+        }
+        Outcome::Stopped(status) => format!(
+            "[Matrix] Session {target}{title} stopped before finishing your message {prompt}: \
+             {status}. {read}"
+        ),
+        Outcome::Ended => format!(
+            "[Matrix] Session {target}{title} ended the turn for your message {prompt}; its \
+             result is no longer in memory. {read}"
+        ),
+        Outcome::Withdrawn => format!(
+            "[Matrix] Your message {prompt} to session {target}{title} left its queue without \
+             running (removed or moved to drafts). {read}"
+        ),
+        Outcome::Drafted => format!(
+            "[Matrix] Your message {prompt} to session {target}{title} did not run. It is held as \
+             a draft there, after a restore from the Trash or because a person moved it. Only a \
+             person can send it: do not send it again. {read}"
+        ),
+    }
+}
+
+fn reminder_text(target: &str, title: &str, prompt: &str) -> String {
+    format!(
+        "[Matrix] Reminder: session {target}{title}, running your message {prompt}, has shown no \
+         activity for 30 minutes while busy. It may be stuck; Matrix does not stop it. \
+         This is not the end of its turn: your completion notice still follows. Inspect it \
+         with matrix_read: matrix.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
+    )
+}
+
+fn tail(text: &str) -> String {
+    let text = text.trim();
+    let count = text.chars().count();
+    if count <= EXCERPT_CHARS {
+        return text.to_owned();
+    }
+    let tail: String = text.chars().skip(count - EXCERPT_CHARS).collect();
+    format!("…{tail}")
+}
+
+impl Joined {
+    /// Only sessions of a person use control.apply, never a child of a call.
+    pub(crate) fn controls(&self, caller: &str) -> Result<bool> {
+        Ok(self.registration(caller)?.owner.signed_in())
+    }
+
+    pub(crate) fn message_target(&self, caller: &str, target: &str) -> Result<Target> {
+        let owner = self.registration(caller)?.owner;
+        self.db.read_with(|tx| {
+            let Some(reg) = Self::registration_in(tx, target)? else {
+                return Ok(Target::Missing);
+            };
+            if manage::trashed(tx, target)?.is_some() {
+                return Ok(Target::Missing);
+            }
+            if reg.owner != owner {
+                let mine = match &reg.owner {
+                    Principal::Agent(parent) => Self::registration_in(tx, parent)?
+                        .is_some_and(|parent| parent.owner == owner),
+                    Principal::Automation { approver, .. } => {
+                        owner == Principal::Person(approver.clone())
+                    }
+                    Principal::Person(_) => false,
+                };
+                return Ok(if mine {
+                    Target::Protected
+                } else {
+                    Target::Missing
+                });
+            }
+            if self.person_only(&reg.provider, Some(&reg.digest)) {
+                return Ok(Target::PersonOnly);
+            }
+            let machine = |s: &str| {
+                tx.query_row(
+                    "SELECT machine FROM service_projects WHERE session=?",
+                    [s],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+            };
+            if caller != target && machine(caller)? != machine(target)? {
+                return Ok(Target::Elsewhere);
+            }
+            Ok(Target::Open(delivery_policy::read(tx, target)?.mode))
+        })
+    }
+
+    pub(crate) fn is_antigravity(&self, session: &str) -> bool {
+        self.registration(session)
+            .is_ok_and(|reg| reg.provider == "antigravity")
+    }
+
+    pub(crate) fn watches_full(&self) -> Result<bool> {
+        self.db.read_with(full)
+    }
+
+    /// The digest of the input and the receipt of an operation of this session.
+    pub(crate) fn operation(&self, caller: &str, op: &str) -> Result<Option<(String, Value)>> {
+        self.db.read_with(|tx| {
+            let found: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT digest,receipt FROM agent_operations WHERE caller=? AND operation=?",
+                    (caller, op),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((digest, raw)) = found else {
+                return Ok(None);
+            };
+            let mut receipt: Value = serde_json::from_str(&raw)?;
+            // An addition to a turn is settled by the worker, later.
+            if receipt["status"] == "pending" {
+                let state: Option<String> = tx
+                    .query_row(
+                        "SELECT state FROM service_steers WHERE session=? AND operation=?",
+                        (
+                            receipt["target"].as_str().unwrap_or_default(),
+                            receipt["domain_operation"].as_str().unwrap_or_default(),
+                        ),
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let status = match state.as_deref() {
+                    Some("waiting" | "sending") => "pending",
+                    Some("taken") => "injected",
+                    Some("not_delivered") => "not_delivered",
+                    _ => "unknown",
+                };
+                receipt["status"] = json!(status);
+                if status != "pending" && status != "unknown" {
+                    receipt
+                        .as_object_mut()
+                        .context("receipt")?
+                        .remove("outcome");
+                }
+            }
+            Ok(Some((digest, receipt)))
+        })
+    }
+
+    /// Stores a definite refusal. The same operation cannot run later.
+    pub(crate) fn refuse(&self, order: &Order) -> Result<()> {
+        self.db.write_with(|tx| order.receipt(tx, (self.now)()))
+    }
+
+    /// Stores the message and its receipt in one transaction. After an error
+    /// the receipt alone says whether that happened.
+    pub(crate) async fn send_message(
+        &self,
+        session: &str,
+        prompt: &str,
+        text: &str,
+        way: Way,
+        order: Order,
+    ) -> Result<()> {
+        ensure!(!(self.full)(), present::NoRoom);
+        let by = Principal::Agent(order.caller.clone());
+        if let Way::Turn(target, checkpoint) = way {
+            let probe = Request::Info(serde_json::from_value(
+                json!({"tag":"info","session":session}),
+            )?);
+            let service = self.select_account(&probe)?;
+            let reg = service.registration(session)?;
+            let running = service.steer_target(session, &reg)?.context(NO_TURN)?;
+            ensure!(
+                running.target.is_some() && (!checkpoint || running.checkpoint == Some(true)),
+                NO_TURN
+            );
+            let mut raw = json!({"tag":"steer","operation":prompt,"session":session,
+                "prompt":running.prompt,"text":text,"target":target.or(running.target)});
+            if checkpoint {
+                raw["checkpoint"] = json!(true);
+            }
+            let q: Steer = serde_json::from_value(raw)?;
+            let request = Request::Steer(q.clone());
+            ensure!(request.validate().is_ok(), INVALID);
+            let _guard = service
+                .entering(&by, &request)
+                .map_err(|_| anyhow::anyhow!(BUSY))?;
+            service.steer_with(&by, &q, Some(&order))?;
+            return Ok(());
+        }
+        let Way::Queue { front } = way else {
+            bail!("no way")
+        };
+        let request = Request::Prompt(Prompt {
+            wrap: None,
+            held: None,
+            pause_mark: None,
+            own_holds: None,
+            content: None,
+            tag: PromptTag::Prompt,
+            operation: prompt.into(),
+            session: session.into(),
+            text: text.into(),
+            after_stop: None,
+            front: front.then_some(true),
+            draft: None,
+        });
+        ensure!(request.validate().is_ok(), INVALID);
+        let service = self.select_account(&request)?;
+        let _guard = service
+            .entering(&by, &request)
+            .map_err(|_| anyhow::anyhow!(BUSY))?;
+        let admit =
+            || service.accept_all(by.clone(), &request, None, None, None, Some(order.clone()));
+        if service.recovered.is_some() {
+            service.admit_prompt(session, admit).await?;
+        } else {
+            admit().await?;
+        }
+        Ok(())
+    }
+
+    /// Finds the watched messages that came to an end, and turns without
+    /// any activity. The notice lane of the calls then tells the senders.
+    pub(super) fn settle_watches(&self, now: u64) -> Result<()> {
+        let open = self.db.read_with(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT call,caller,child,prompt,created_ms FROM agent_watches WHERE state='open' ORDER BY created_ms",
+            )?;
+            Ok(stmt
+                .query_map([], |r| {
+                    Ok(Watch {
+                        id: r.get(0)?,
+                        caller: r.get(1)?,
+                        child: r.get(2)?,
+                        prompt: r.get(3)?,
+                        created: r.get(4)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        for watch in open {
+            // What cannot be read now is read again in the next sweep.
+            if self.owns(&watch.child)? && self.settle_watch(&watch, now).unwrap_or(false) {
+                self.changed(&watch.child);
+            }
+        }
+        Ok(())
+    }
+
+    fn settle_watch(&self, w: &Watch, now: u64) -> Result<bool> {
+        let title = self.db.read_with(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT title FROM service_activity WHERE session=?",
+                    [&w.child],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .filter(|title| !title.is_empty())
+                .map(|title| format!(" ({})", title.replace(['\n', '\r'], " ")))
+                .unwrap_or_default())
+        })?;
+        let reminder = format!("{}-idle", w.id);
+        let (notice, text) = match self.outcome_of(w)? {
+            Some(outcome) => (
+                "owed",
+                Some(notice_text(&w.child, &title, &w.prompt, &outcome)),
+            ),
+            None if now.saturating_sub(w.created) >= MAX_WATCH_MS => ("dropped", None),
+            None => {
+                if !self.stalled(w, &reminder, now)? {
+                    return Ok(false);
+                }
+                let text = reminder_text(&w.child, &title, &w.prompt);
+                return self.db.write_with(|tx| {
+                    Ok(tx.execute(
+                        "INSERT OR IGNORE INTO agent_watches(call,caller,child,prompt,created_ms,state,notice_text,notice)
+                         SELECT ?,caller,child,prompt,?,'ended',?,'owed' FROM agent_watches WHERE call=? AND state='open'",
+                        (&reminder, now, text, &w.id),
+                    )? == 1)
+                });
+            }
+        };
+        self.db.write_with(|tx| {
+            tx.execute(
+                "UPDATE agent_watches SET notice='dropped' WHERE call=? AND notice='owed'",
+                [&reminder],
+            )?;
+            Ok(tx.execute(
+                "UPDATE agent_watches SET state='ended',notice=?,notice_text=? WHERE call=? AND state='open'",
+                (notice, text, &w.id),
+            )? == 1)
+        })
+    }
+
+    fn outcome_of(&self, w: &Watch) -> Result<Option<Outcome>> {
+        let (s, id) = (&w.child, command(&w.prompt));
+        let (attempt, dropped, drafted, end) = self.db.read_with(|tx| {
+            let attempt: Option<String> = tx.query_row(
+                "SELECT attempt FROM service_ops WHERE session=? AND id=?",
+                (s, &id),
+                |r| r.get(0),
+            )?;
+            let exists = |sql: &str, id: &str| {
+                tx.query_row(sql, (s, id), |r| r.get::<_, bool>(0))
+            };
+            let dropped = exists(
+                "SELECT EXISTS(SELECT 1 FROM service_dropped WHERE session=? AND id=?)",
+                &id,
+            )? || steer_source::consumed(tx, s, &w.prompt)?;
+            let drafted = exists(
+                "SELECT EXISTS(SELECT 1 FROM service_drafts WHERE session=? AND id=? AND body IS NOT NULL)",
+                &w.prompt,
+            )?;
+            let end: Option<String> = tx
+                .query_row(
+                    "SELECT frame FROM service_end e JOIN transcript_events t
+                     ON t.session=e.session AND t.epoch=e.worker AND t.seq=e.position
+                     WHERE e.session=? AND e.attempt=?",
+                    (s, &attempt),
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok((attempt, dropped, drafted, end))
+        })?;
+        if dropped {
+            return Ok(Some(if drafted {
+                Outcome::Drafted
+            } else {
+                Outcome::Withdrawn
+            }));
+        }
+        let Some(attempt) = attempt else {
+            let reg = self.registration(s)?;
+            let start = self.summary(s, &reg)?.start;
+            // It stays queued there for a person.
+            return Ok(matches!(start, Start::Refused(_)).then_some(Outcome::Stopped("crashed")));
+        };
+        if let Some(raw) = end {
+            let raw: Value = serde_json::from_str(&raw)?;
+            let event = &raw["frame"]["event"];
+            return Ok(Some(match event["stop_reason"].as_str() {
+                Some(reason) => Outcome::Finished(reason.into(), self.last_words(s, &attempt)?),
+                None if event["event"] == "exit" => Outcome::Stopped("exited"),
+                None => Outcome::Ended,
+            }));
+        }
+        let status = self.prompt_status(s, &id)?;
+        let ledger::Status::Recorded(at, outcome) = status else {
+            return Ok(None);
+        };
+        if matches!(outcome, a::Outcome::NotWritten(_)) {
+            return Ok(Some(Outcome::Stopped("not_sent")));
+        }
+        let gone = self.db.read_with(|tx| {
+            if machine::view(tx, s)?.is_some_and(|v| v.crashed && v.binding.epoch == at.epoch) {
+                return Ok(Some("crashed"));
+            }
+            Ok(tx
+                .query_row(
+                    "SELECT EXISTS(
+                     SELECT 1 FROM service_runs WHERE session=?1 AND (epoch>?2 OR (epoch=?2 AND exited=1))
+                     UNION ALL SELECT 1 FROM service_exits WHERE session=?1 AND epoch=?2)",
+                    (s, at.epoch),
+                    |r| r.get::<_, bool>(0),
+                )?
+                .then_some("interrupted"))
+        })?;
+        Ok(gone.map(Outcome::Stopped))
+    }
+
+    fn last_words(&self, session: &str, attempt: &str) -> Result<String> {
+        let (mut text, mut offset) = (String::new(), 0);
+        while let Some(page) = self.final_answer(session, attempt, offset, u64::MAX)? {
+            text.push_str(&page.text);
+            if page.next == 0 {
+                break;
+            }
+            offset = page.next;
+        }
+        Ok(tail(&text))
+    }
+
+    /// Whether to remind this sender now, for the first time.
+    fn stalled(&self, w: &Watch, reminder: &str, now: u64) -> Result<bool> {
+        self.db.read_with(|tx| {
+            let since = |sql: &str, id: &str| {
+                tx.query_row(sql, [id], |r| r.get::<_, u64>(0)).optional()
+            };
+            let last = "SELECT changed FROM service_frames WHERE session=? ORDER BY position DESC LIMIT 1";
+            let running = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_ops o JOIN service_begin b ON b.attempt=o.attempt
+                 WHERE o.session=? AND o.id=?) AND NOT EXISTS(SELECT 1 FROM agent_watches WHERE call=?)",
+                (&w.child, command(&w.prompt), reminder),
+                |r| r.get::<_, bool>(0),
+            )?;
+            if !running || since(last, &w.child)?.is_none_or(|t| now.saturating_sub(t) < IDLE_REMINDER_AFTER_MS)
+            {
+                return Ok(false);
+            }
+            // It waits for a person, or nobody can see whether it works.
+            if machine::view(tx, &w.child)?.is_none_or(|v| {
+                !v.permissions.is_empty() || v.held || v.unreachable || v.turn().is_none()
+            }) {
+                return Ok(false);
+            }
+            Ok(machine::view(tx, &w.caller)?.is_some_and(|v| v.turn().is_some())
+                || since(last, &w.caller)?
+                    .is_some_and(|t| now.saturating_sub(t) < IDLE_PARENT_ALERT_AFTER_MS))
+        })
+    }
+}
+
+pub(crate) const NO_TURN: &str = "not accepted: no turn takes this text now";
+pub(crate) const INVALID: &str = "invalid message";
+
+/// Nothing was stored, and the same operation may be tried again.
+pub(crate) fn again(error: &str) -> bool {
+    !error.starts_with("not accepted: ") || error == BUSY || error == CHANGED
+}
