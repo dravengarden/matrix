@@ -1144,3 +1144,43 @@ async fn a_deep_event_beside_a_picture_an_inline_answer_and_a_link() -> Result<(
     assert!(s.inline_seen(&super::control::inline::Offered::after("n-0", "z", 2))?);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_widget_is_sent_at_its_first_and_latest_position() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let document = |n: u64| json!({"schema":"cowboy.widget/1","title":format!("step {n}"),"root":{"type":"text","text":"x".repeat(4000)}});
+    let write = |n: u64, action, args| -> Result<()> {
+        let done = s.write_widget("n-0", &format!("op{n}"), action, &args, |_| Ok(true))?;
+        assert_eq!(done["state"], "ok", "{done}");
+        Ok(())
+    };
+    write(
+        1,
+        "widgets.publish",
+        json!({"widget_id":"a","document":document(1)}),
+    )?;
+    for n in 2..=200 {
+        let update = json!({"widget_id":"a","expected_revision":n - 1,"change":{"type":"replace","document":document(n)}});
+        write(n, "widgets.update", update)?;
+    }
+    // Every position stays, so no page and no cursor changes.
+    let mut full = Vec::new();
+    for ask in [
+        json!({"session":"n-0","before":73}),
+        json!({"session":"n-0"}),
+    ] {
+        let read = page(&s, ask).await;
+        assert!(serde_json::to_vec(&read)?.len() < 64 * 1024);
+        for e in read.events {
+            let frame: Value = serde_json::from_str(&e.frame)?;
+            let event = &frame["frame"]["event"];
+            if event["event"] == "presentation" {
+                continue;
+            }
+            assert_eq!(event["update"]["title"], "step 200");
+            full.push(e.position);
+        }
+    }
+    assert_eq!(full, [1, 200]);
+    Ok(())
+}
