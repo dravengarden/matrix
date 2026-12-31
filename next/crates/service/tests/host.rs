@@ -949,6 +949,21 @@ async fn only_verified_callers_read_data_and_admin_names_are_separate() -> Resul
             403
         );
     }
+    // A stranger is refused after 64 KiB, long before the announced end.
+    for path in ["/v1/drafts/library/mutations", "/v1/folders", "/v1/trash"] {
+        let mut stream = TcpStream::connect(host.addr).await?;
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: {NAME}\r\nContent-Length: 900000\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await?;
+        stream.write_all(&[b'x'; 65537]).await?;
+        let mut status = [0; 12];
+        timeout(Duration::from_secs(2), stream.read_exact(&mut status)).await??;
+        assert_eq!(&status, b"HTTP/1.1 401", "{path}");
+    }
+    let large = "x".repeat(70_000);
+    let (status, _) = host.request("/v1/commands", Some(&large), &cli).await?;
+    assert!(![401, 413].contains(&status), "{status}");
     admin(&cfg, "revoke", "host", "n-same").await?;
     assert_eq!(host.request("/v1/commands", Some("{}"), &cli).await?.0, 401);
     assert_eq!(

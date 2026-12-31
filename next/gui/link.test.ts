@@ -18,10 +18,12 @@ test("passive observations need sustained improvement and obey bounds", () => {
   expect(Number(link.step.frames)).toBe(64);
   link.observe(500, 32000);
   expect(Number(link.step.frames)).toBe(32);
+  expect(link.weak).toBe(true);
   for (let i = 0; i < 3; i++) link.observe(10, 100);
   expect(Number(link.step.frames)).toBe(32);
   link.observe(10, 100);
   expect(Number(link.step.frames)).toBe(64);
+  expect(link.weak).toBe(false);
   link.failed();
   expect(Number(link.step.frames)).toBe(32);
   const fixed = policy({ link_v2: { ...table, min: 2 } });

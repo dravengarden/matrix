@@ -233,7 +233,7 @@ impl Joined {
                 .context("account unavailable")?,
             &project.source_path,
             pin.digest(),
-            (self.login_generation)(),
+            (self.first_login)().or_else(|| (self.login_generation)()),
         ))?))
     }
 }
@@ -250,7 +250,7 @@ fn read(
         Some(q.id.as_deref().context("missing id")?)
     };
     let mut stmt=tx.prepare("SELECT id,title,revision,state,due FROM automations WHERE owner=?1 AND (?2 IS NULL OR id=?2) ORDER BY id LIMIT 64")?;
-    let rows = stmt
+    let mut rows = stmt
         .query_map((owner, id), |r| {
             Ok(AutomationInfo {
                 id: r.get(0)?,
@@ -261,6 +261,14 @@ fn read(
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    for row in &mut rows {
+        // The name of the old Matrix for a pause after repeated failures.
+        if row.state == "paused"
+            && schedule::failing(tx, owner, &row.id, row.revision.saturating_sub(1))?
+        {
+            row.state = "circuit_open".into();
+        }
+    }
     let mut result = AutomationResult {
         rows,
         runs: vec![],

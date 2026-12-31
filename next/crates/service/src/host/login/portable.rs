@@ -85,7 +85,11 @@ impl Login {
         live.line = getrandom::u64().unwrap_or_default();
         live.recipient = key.and_then(|s| STANDARD.decode(s).ok()?.try_into().ok());
     }
-    fn pending(&self, row: &Row, live: &Live) -> Result<(Out, provider_plugins::Pending<'_>)> {
+    pub(super) fn pending(
+        &self,
+        row: &Row,
+        live: &Live,
+    ) -> Result<(Out, provider_plugins::Pending<'_>)> {
         ensure!(
             row.binding == self.binding && live.installed,
             "changed account"

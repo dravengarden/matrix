@@ -334,11 +334,15 @@ impl Joined {
     }
     pub(super) fn steers(&self, s: &str, prompt: &str) -> Result<Option<Vec<SteerView>>> {
         self.db.read_with(|tx|{
-            let mut stmt=tx.prepare("SELECT operation,text,state FROM service_steers WHERE session=? AND prompt=? AND operation NOT GLOB 'wrap/*' ORDER BY rowid")?;
+            let mut stmt=tx.prepare("SELECT operation,text,state,person FROM service_steers WHERE session=? AND prompt=? AND operation NOT GLOB 'wrap/*' ORDER BY rowid")?;
             let mut items=vec![];
             let mut rows=stmt.query((s,prompt))?;
             while let Some(r)=rows.next()?{
-                items.push(SteerView{operation:r.get(0)?,text:r.get(1)?,state:serde_json::from_value(Value::String(r.get(2)?))?,reason:None});
+                let from_session=match serde_json::from_slice(&r.get::<_,Vec<u8>>(3)?)? {
+                    Principal::Agent(from)=>Some(from),
+                    _=>None,
+                };
+                items.push(SteerView{operation:r.get(0)?,text:r.get(1)?,state:serde_json::from_value(Value::String(r.get(2)?))?,reason:None,from_session});
             }
             Ok((!items.is_empty()).then_some(items))
         })

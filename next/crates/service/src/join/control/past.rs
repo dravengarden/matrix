@@ -1,8 +1,9 @@
 //! `force` and `interrupt`: a message that does not wait for the turn or the
 //! pause before it. The message is stored first in the queue, with its receipt.
-//! Then the turn is stopped as the page stops it. A service that dies between
-//! the two leaves a message which runs first after that turn.
+//! Then the turn is stopped as the page stops it. The receipt names that turn
+//! until then, so a service that dies between the two stops it later.
 use super::*;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 pub(crate) const TURN_CHANGED: &str = "not accepted: the captured turn has changed";
@@ -16,6 +17,17 @@ pub(crate) fn is_reason(said: &str) -> bool {
         || said == NEEDS_PERSON
 }
 const TRIES: [u64; 4] = [0, 200, 500, 1000];
+
+/// What is still to do for a stored message, as part of its receipt.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Past {
+    session: String,
+    prompt: String,
+    /// The turn to stop, with its prompt. Never a later one.
+    turn: Option<(String, DeliveryTarget)>,
+    /// The queue was paused when the message came.
+    held: bool,
+}
 
 /// The turn that runs now, with its prompt.
 pub(super) fn running(tx: &Transaction<'_>, s: &str) -> Result<Option<(String, DeliveryTarget)>> {
@@ -114,12 +126,14 @@ impl Joined {
         Ok(())
     }
 
-    /// The prompt whose turn has to end for this message, if one runs.
+    /// The turn that has to end for this message, if one runs, and the pause
+    /// that it passes.
     pub(super) fn before(
         &self,
         session: &str,
+        prompt: &str,
         captured: Option<&DeliveryTarget>,
-    ) -> Result<Option<String>> {
+    ) -> Result<Past> {
         self.db.read_with(|tx| {
             let state = state(tx, session)?;
             ensure!(!uncertain(&state), "not accepted: {NEEDS_PERSON}");
@@ -135,28 +149,94 @@ impl Joined {
                     NOT_CANCELLED
                 );
             }
-            Ok(now.map(|(prompt, _)| prompt))
+            Ok(Past {
+                session: session.into(),
+                prompt: prompt.into(),
+                turn: now,
+                held: pausing::mark(tx, session)?.is_some() || state["paused_by_stop"] == true,
+            })
         })
     }
 
     /// After the message is stored. It only helps the message forward: what
     /// fails here leaves it first in the queue.
-    pub(super) async fn push(&self, session: &str, prompt: &str, turn: Option<&str>) {
+    pub(super) async fn push(&self, caller: &str, operation: &str, past: &Past) {
         for wait in TRIES {
             tokio::time::sleep(Duration::from_millis(wait)).await;
-            match self.push_once(session, prompt, turn).await {
-                Err(error) if again(&error.to_string()) => {}
-                _ => return,
+            if self.pushed(caller, operation, past).await {
+                return;
             }
         }
     }
 
-    async fn push_once(&self, session: &str, prompt: &str, turn: Option<&str>) -> Result<()> {
-        // Stopping and sending past a pause belong to the owner of both.
-        let owner = self.registration(session)?.owner;
-        let (state, held) = self
-            .db
-            .read_with(|tx| Ok((state(tx, session)?, pausing::mark(tx, session)?.is_some())))?;
+    /// Whether nothing is left to do. Then the receipt forgets it.
+    async fn pushed(&self, caller: &str, operation: &str, past: &Past) -> bool {
+        if let Err(error) = self.push_once(past).await
+            && again(&error.to_string())
+        {
+            return false;
+        }
+        self.db
+            .write_with(|tx| {
+                tx.execute(
+                    "UPDATE agent_operations SET receipt=json_remove(receipt,'$.past') WHERE caller=? AND operation=?",
+                    (caller, operation),
+                )?;
+                Ok(())
+            })
+            .is_ok()
+    }
+
+    /// What a crash or a busy session left. Every act has the number of its
+    /// message, so it happens once.
+    pub(crate) async fn push_rest(&self) -> Result<()> {
+        let rest = self.db.read_with(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT caller,operation,json_extract(receipt,'$.past') FROM agent_operations
+                 WHERE json_extract(receipt,'$.past') IS NOT NULL",
+            )?;
+            Ok(stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<(String, String, String)>>>()?)
+        })?;
+        for (caller, operation, past) in rest {
+            // One that cannot be read never holds up the others.
+            let Ok(past) = serde_json::from_str::<Past>(&past) else {
+                continue;
+            };
+            if self.owns(&past.session).unwrap_or(false) {
+                Box::pin(self.pushed(&caller, &operation, &past)).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn push_once(&self, past: &Past) -> Result<()> {
+        let (session, prompt) = (past.session.as_str(), past.prompt.as_str());
+        // Stopping and sending past a pause belong to the owner of both. The
+        // record names the session that sent the message.
+        let Principal::Agent(caller) = self.command_sender(session, &command(prompt), None)? else {
+            bail!("unknown sender")
+        };
+        let order = Order {
+            helps: true,
+            plain: true,
+            caller,
+            operation: prompt.into(),
+            digest: String::new(),
+            receipt: Value::Null,
+            watch: None,
+            turn: None,
+            asleep: None,
+            place: None,
+        };
+        let (state, held, now) = self.db.read_with(|tx| {
+            Ok((
+                state(tx, session)?,
+                pausing::mark(tx, session)?.is_some(),
+                running(tx, session)?,
+            ))
+        })?;
         let cursor = &state["cursor"];
         if !cursor["queue"]
             .as_array()
@@ -164,28 +244,29 @@ impl Joined {
         {
             return Ok(());
         }
-        // The others behind it stay paused.
-        if held || state["paused_by_stop"] == true {
+        // The others behind it stay paused. A later pause stays too.
+        if past.held && (held || state["paused_by_stop"] == true) {
             let now = Request::SendNow(SendNow {
                 tag: SendNowTag::SendNow,
                 operation: format!("now-{prompt}"),
                 session: session.into(),
                 prompt: prompt.into(),
             });
-            self.accept(owner.clone(), &now).await?;
+            self.act(session, &now, &order).await?;
         }
-        if let Some(turn) = turn
-            && cursor["current"] == turn
+        if let Some((turn, _)) = &past.turn
+            && past.turn == now
+            && cursor["current"] == *turn
             && cursor["stop_id"].is_null()
         {
             let stop = Request::Stop(Stop {
                 tag: StopTag::Stop,
                 operation: format!("stop-{prompt}"),
                 session: session.into(),
-                prompt: turn.into(),
+                prompt: turn.clone(),
                 turn_only: Some(true),
             });
-            self.accept(owner, &stop).await?;
+            self.act(session, &stop, &order).await?;
         }
         Ok(())
     }

@@ -327,3 +327,39 @@ async fn clear_is_a_boundary_for_usage_and_for_every_transcript_read() -> Result
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_deep_event_refuses_no_read() -> Result<()> {
+    let (_dir, door) = fixture()?;
+    let deep = (0..200).fold(json!("widget"), |v, _| json!([v]));
+    door.root.journal().write_with(|tx| {
+        frame(
+            tx,
+            2,
+            json!({"event":"update","update":{"sessionUpdate":"tool_call","rawInput":deep}}),
+        )?;
+        frame(
+            tx,
+            3,
+            json!({"event":"context_usage","used":1,"size":2,"raw":deep}),
+        )?;
+        tx.execute(
+            "UPDATE service_frames SET kind='context_usage' WHERE position=3",
+            [],
+        )?;
+        Ok(())
+    })?;
+    for (op, args) in [
+        ("sessions.events", json!({"session_id":"mine"})),
+        ("sessions.history", json!({"session_id":"mine"})),
+        (
+            "sessions.search",
+            json!({"session_id":"mine","query":"reply"}),
+        ),
+        ("sessions.usage", json!({"id":"mine"})),
+    ] {
+        let read = invoke(&door, op, args).await;
+        assert_eq!(read["state"], "ok", "{op} {read}");
+    }
+    Ok(())
+}

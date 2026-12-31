@@ -71,6 +71,7 @@ mod trash_waits;
 pub(crate) use purge::Remains;
 #[cfg(test)]
 pub(crate) use purge::tests::Shelf;
+mod roll;
 mod sidebar;
 mod sleep;
 mod wait;
@@ -177,6 +178,8 @@ pub struct Joined {
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
+    first_login: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
+    vault: bool,
     notice_gate: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     notice_places: Arc<Places>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
@@ -291,6 +294,27 @@ struct Intake {
     choice: Option<QueueChoice>,
 }
 
+impl Intake {
+    /// The person for whom a session asks, or who asked.
+    fn author(&self) -> &Principal {
+        match &self.control {
+            Some(_) => &self.registration.owner,
+            None => &self.caller,
+        }
+    }
+}
+
+impl Intake {
+    /// Who asked for it. A session acts with the rights of its owner, but
+    /// under its own name.
+    fn sender(&self) -> Principal {
+        self.control.as_ref().map_or_else(
+            || self.caller.clone(),
+            |order| Principal::Agent(order.caller.clone()),
+        )
+    }
+}
+
 impl Joined {
     pub(crate) fn with_profiles(mut self, on: bool) -> Self {
         self.agent_profiles = on;
@@ -354,6 +378,8 @@ impl Joined {
             runtime: Default::default(),
             idle_plugins: Default::default(),
             login_generation: Arc::new(|| None),
+            first_login: Arc::new(|| None),
+            vault: false,
             notice_gate: Arc::new(|_| true),
             notice_places: Arc::new(|_| Ok(Vec::new())),
             gate: Arc::new(|_| StartGate::Held),
@@ -517,7 +543,7 @@ impl Joined {
                     .db
                     .read_with(|tx| form::stored(tx, session, &command.id))?
                     == command.answer
-                && self.command_sender(session, &command.id, None)? == command.caller,
+                && self.command_sender(session, &command.id, None)? == command.sender(),
             "operation conflict"
         );
         Ok(true)
@@ -578,7 +604,10 @@ impl Joined {
             let provider = self.catalog.pin(&c.provider)?;
             registration = Some(Registration {
                 scope: self.create_scope(c)?,
-                owner: caller.clone(),
+                owner: match &control {
+                    Some(order) => self.registration(&order.caller)?.owner,
+                    None => caller.clone(),
+                },
                 provider: c.provider.clone(),
                 digest: provider.digest().into(),
                 creation: op.into(),
@@ -614,7 +643,7 @@ impl Joined {
                     || r.owner == caller
                     || ((notice.is_some() || control.is_some())
                         && r.owner.signed_in()
-                        && matches!(request, Request::Prompt(_)))
+                        && (matches!(request, Request::Prompt(_)) || (create && control.is_some())))
                     || (self.person_prompts
                         && caller.signed_in()
                         && matches!(r.owner, Principal::Agent(_))
@@ -670,10 +699,13 @@ impl Joined {
         }
         let by = caller.sender();
         // Its text is as long as one of the person for whom both sessions work.
-        let author = control.as_ref().map_or(&caller, |_| &reg.owner);
+        let author = match &control {
+            Some(_) => reg.owner.clone(),
+            None => caller.clone(),
+        };
         let more = match call.as_ref().and_then(|c| c.long_text(request)) {
             Some(body) => Some(body),
-            None => self.prepare_more(author, request)?,
+            None => self.prepare_more(&author, request)?,
         };
         let reference = more.as_ref().map(uploads::More::reference).transpose()?;
         let submit =
@@ -840,7 +872,7 @@ impl Joined {
             _ => bail!("not a command"),
         };
         let initial = if let Request::Create(c) = request {
-            let mut initial = self.creation_options(&caller, reg, c)?;
+            let mut initial = self.creation_options(&author, reg, c)?;
             if let Some(call) = call.as_ref() {
                 call_presets::apply(
                     call.preset,
@@ -883,7 +915,7 @@ impl Joined {
                 Request::Create(c) => {
                     if let Some(title) = &c.title {
                         ensure!(
-                            caller.signed_in() && self.offers.rename && manage::readable(title),
+                            author.signed_in() && self.offers.rename && manage::readable(title),
                             "not accepted: title unavailable or invalid"
                         );
                     }
@@ -894,7 +926,7 @@ impl Joined {
             sources: match request {
                 Request::Create(c) if c.sources.is_some() => {
                     ensure!(
-                        caller.signed_in() && self.offers.create_context,
+                        author.signed_in() && self.offers.create_context,
                         "not accepted: context unavailable"
                     );
                     c.sources.clone().unwrap_or_default()
@@ -904,7 +936,7 @@ impl Joined {
             profile: match request {
                 Request::Create(c) if c.agent.is_some() => {
                     ensure!(
-                        self.agent_profiles && caller.signed_in(),
+                        self.agent_profiles && author.signed_in(),
                         "not accepted: agent unavailable"
                     );
                     c.agent.clone()

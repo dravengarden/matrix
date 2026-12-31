@@ -31,6 +31,7 @@ export type DraftEdit =
       readonly front?: true;
     };
 export interface Edited {
+  readonly dispatched?: true;
   readonly state: "done" | "refused" | "unclear";
   readonly reason?: string;
   readonly operation?: string;
@@ -142,7 +143,11 @@ export async function editQueue(
     ...(edit.kind === "send_draft" ? press : {}),
     ...(edit.kind === "pause" && !edit.paused && record?.pause_mark ? {pause_mark: record.pause_mark} : {}),
   }, edit.kind==="pause" && edit.paused ? record?.pause_mark : undefined);
-  if (answer.tag === "refused") return refused(plain(answer.reason));
+  if (answer.tag === "refused") {
+    const result = refused(plain(answer.reason));
+    return edit.kind === "replace" && answer.reason === "not accepted: prompt already dispatched"
+      ? { ...result, dispatched: true } : result;
+  }
   // The door refused the sign-in before it read the command.
   if (answer.tag === "signed_out") return refused("Sign in again. Nothing was changed.");
   // A Stop ahead of this press in the journal requires actor Resume.

@@ -14,18 +14,20 @@ interface Placement {
   machine: string;
   version: string;
   digest: string;
+  browser: boolean;
 }
 function placements(raw: unknown): Placement[] {
   if (!record(raw) || raw["session_login"] !== true || !array(raw["accounts"])) return [];
   const result: Placement[] = [];
   for (const item of raw["accounts"]) {
     if (!record(item)) return [];
+    if (item["account"] !== undefined && item["account"] !== item["scope"]) continue;
     const { provider, scope, machine, version, digest } = item;
     if (provider !== "codex" && provider !== "antigravity" && provider !== "grok") continue;
     if (typeof scope !== "string" || !/^[A-Za-z0-9_-]{1,48}$/.test(scope) ||
       result.some(p => p.scope === scope) || typeof machine !== "string" ||
       typeof version !== "string" || typeof digest !== "string") return [];
-    result.push({ provider, scope, machine, version, digest });
+    result.push({ provider, scope, machine, version, digest, browser: item["machine_browser"] === true });
   }
   return result;
 }
@@ -71,7 +73,8 @@ export function initialInventory(raw: unknown, dataset: Json): Response | undefi
   if (!record(raw) || raw["settings_providers"] !== true || started.has(dataset)) return undefined;
   started.add(dataset);
   const rows = placements(raw);
-  if (!rows.length || !array(raw["accounts"]) || rows.length !== raw["accounts"].length) return undefined;
+  if (!rows.length || !array(raw["accounts"]) || rows.length !== raw["accounts"].filter(a =>
+    !record(a) || a["account"] === undefined || a["account"] === a["scope"]).length) return undefined;
   return json({
     dataset,
     session_admission: "enabled",
@@ -157,8 +160,9 @@ export async function sessionLogin(req: Request, raw: unknown, dataset: Json, ca
     // SubscriptionAuthorization renders user_code as text in the scoped
     // challenge. Let the page own its lifetime, including unmount and expiry.
     // Keep the device code on its own line. Never put the URL in recovery data.
-    const text = c?.code ? c.url + "\nDevice code " + c.code : c?.url;
-    if (c) shown?.();
+    // With a Machine browser the page opens the address there itself.
+    const text = p.browser ? c?.code : c?.code ? c.url + "\nDevice code " + c.code : c?.url;
+    if (c && !p.browser) shown?.();
     return json({ request_id:id, events:c ? [{ event:"login_challenge",request_id:id,provider:p.provider,
       verification_url:c.url,user_code:text,input_required:login.input_required,expires_at_ms:c.until }] : [] });
   } catch {

@@ -42,8 +42,9 @@ impl Pin {
     }
     fn check(&self, desired: DesiredPlugin) -> Result<Release> {
         let r = &desired.release;
+        let browser = r.plugin_kind == PluginKind::MachineBrowser;
         ensure!(
-            r.plugin_kind == PluginKind::WorkspaceExtension
+            r.plugin_kind.managed()
                 && r.plugin_id == self.plugin_id
                 && r.artifact_digest == self.artifact_digest
                 && desired.publisher_public_key == self.publisher_public_key
@@ -51,7 +52,11 @@ impl Pin {
                 && r.host_bundle_digest.is_none()
                 && r.artifact_url.starts_with("https://")
                 && r.runtime_artifacts.len() == r.supported_platforms.len()
-                && r.runtime_artifacts.iter().all(|a| a.components.is_empty())
+                && r.runtime_artifacts.iter().all(|a| if browser {
+                    a.components.len() == 1
+                } else {
+                    a.components.is_empty()
+                })
                 && r.supported_platforms.iter().all(|p| r
                     .runtime_artifacts
                     .iter()
@@ -59,8 +64,12 @@ impl Pin {
                     .count()
                     == 1)
                 && !r.supported_platforms.is_empty()
-                && matches!(r.release_schema, 3 | 8),
-            "not a pinned workspace extension"
+                && if browser {
+                    r.release_schema == 7
+                } else {
+                    matches!(r.release_schema, 3 | 8)
+                },
+            "not a pinned extension"
         );
         let bytes = STANDARD.decode(&desired.package_base64)?;
         ensure!(hash(&bytes) == r.package_digest, "wrong extension bytes");
@@ -68,7 +77,11 @@ impl Pin {
         let m = &pkg["manifest"];
         let payload = &pkg["payload"];
         let c = &payload["contract"];
-        let kind = "workspace_extension";
+        let kind = if browser {
+            "machine_browser"
+        } else {
+            "workspace_extension"
+        };
         ensure!(
             c["supported_platforms"] == json!(r.supported_platforms)
                 && m["kind"] == kind
@@ -85,7 +98,7 @@ impl Pin {
                 && m["schema_version"] == 1
                 && matches!(
                     (r.release_schema, c["schema_version"].as_u64()),
-                    (3, Some(1 | 2)) | (8, Some(3))
+                    (3, Some(1 | 2)) | (7, Some(1)) | (8, Some(3))
                 ),
             "extension contract mismatch"
         );
@@ -228,6 +241,7 @@ pub(super) fn compatible(release: &Value, machine: &Value) -> bool {
         return false;
     };
     let minimum = match requirements["payload_schema"].as_u64() {
+        Some(1) if requirements["plugin_kind"] == "machine_browser" => Version::new(1, 14, 0),
         Some(1) => Version::new(1, 9, 0),
         Some(2) => Version::new(1, 10, 0),
         Some(3) => Version::new(1, 26, 0),

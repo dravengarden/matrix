@@ -468,6 +468,7 @@ each placement.
 | auth_contract_fingerprint | Expected native authentication contract from the installed release |
 | provider, provider_account_id, provider_version | `codex` or `antigravity`, named lowercase account UUID and installed manifest version |
 | provider_generation_digest, generation, cwd | Machine provider digest, worker build and absolute working directory on that Machine |
+| one_sign_in | Optional. Scope of the account whose sign-in this entry shares, see below |
 
 When one scope serves a provider, use `/v1/commands` as before. With
 multiple scopes serving the same provider, create via
@@ -476,6 +477,29 @@ one account is usable. The create transaction records the scope. Later
 requests follow that binding. Removing the placement leaves history readable
 and prevents dispatch. Reassigning its UUID, Machine or provider closes
 that placement. Existing single-account sessions retain the original scope.
+
+**One sign-in for several Machines (Codex).** Set `account_vault` to an absolute
+private directory on the service host and give the entries of all places of the
+account the same `one_sign_in`, the scope of the entry people see. These entries
+share the account UUID, version, digest, contract and policy. The policy names
+every place. The service then keeps the credential encrypted, seals it for each
+Machine and is the only writer. A Machine reports a renewed credential with the
+generation it started from, and an older one is refused. A Machine that is away
+gets the current one when it returns. A refused session stops alone, and the
+account stays signed in. Without `one_sign_in` nothing changes. A new scope is
+needed for a Machine that served another account before. Never back up the
+vault's `providers/*.json` together with its `vault.key` files.
+
+A person signs the account out on its card. The vault forgets the credential at
+once, and every Machine that may have a copy gets the wipe until it confirmed
+it. The card names those that did not. This also reaches a Machine whose place
+was removed, as long as it stays under `machines`: sign out, wait for the
+confirmation, and only then remove the Machine or `one_sign_in`. A native
+sign-in from before stays in its profile on its own Machine, unused. A stolen
+Machine must also be ended at the provider.
+
+On the installed host the directory is `/var/lib/matrix-next/vault`. The unit of
+the service creates it, and the upload unit cannot see it.
 
 Before switching back to the first version, finish or cancel every open login
 while the multi-account service is still running.
@@ -882,6 +906,19 @@ checks the vendor of both the launch name and the registered plugin.
 Conflicting protected vendors are refused. Google evidence never grants
 Anthropic permission.
 
+### Messages between sessions
+
+`agent_messages`, off by default, offers `queue.submit` to the sessions of a
+person. They write to other sessions of that person on their own Machine, and
+from a Machine named in `agent_reach` to those on every Machine. Without it the
+operation is as if missing.
+
+### Widgets of a session
+
+`agent_widgets`, off by default, lets a session publish widgets in its own
+conversation and lets a person answer them there. It needs `agent_calls`.
+Without it the operations and both page routes are missing.
+
 ### Optional conversation controls
 
 All four settings default to false. The page discovers each from the project list.
@@ -920,10 +957,15 @@ All four settings default to false. The page discovers each from the project lis
 
   A release without these three refuses a configuration that names them. Remove
   them before you go back.
+* `machine_browsers` is empty by default. It names the Machine where an account
+  scope opens its browser; see `next/install/README.md`. Remove it before going
+  back to a release without it.
 * `extension_catalog` is empty by default. Each entry pins `plugin_id`,
   `artifact_digest`, `publisher_public_key` (OpenSSH Ed25519) and `file`,
   the absolute path to a local `DesiredPlugin` JSON envelope. Only signed,
-  data-only workspace extensions are accepted. The service reads up to 64
+  data-only workspace extensions and the signed `machine-browser` package are
+  accepted. The Machine downloads the browser itself and has up to five minutes
+  for it. The service reads up to 64
   envelopes of at most 2 MiB each at startup. If any pin fails verification
   or ssh-keygen is unavailable, the service omits the entire management offer
   and reports the reason on startup and in `/v1/projects`. Machine challenges

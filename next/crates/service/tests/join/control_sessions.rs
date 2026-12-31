@@ -8,7 +8,7 @@ fn trash(sessions: &[&str]) -> Value {
     json!({"name":"sessions.trash","input":{"session_ids":sessions}})
 }
 
-async fn arrange(host: &Process, operation: &str, change: Value) -> Result<()> {
+pub(super) async fn arrange(host: &Process, operation: &str, change: Value) -> Result<()> {
     let body = json!({"operation":operation,"change":change}).to_string();
     let head = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
     let (status, now) = host.request("/v1/folders", Some(&body), &head).await?;
@@ -72,6 +72,9 @@ async fn a_cancel_ends_the_turn_once_and_the_queue_goes_on() -> Result<()> {
     assert_eq!(idle["value"]["status"], "accepted", "{idle}");
     r.pump(500).await?;
     ensure!(r.other.len() == 1, "{:?}", r.other);
+    // One of the four found a turn. The others left nothing here.
+    let acts = r.acts(TARGET)?;
+    ensure!(acts == ["stop"], "{acts:?}");
     r.host.stop().await
 }
 
@@ -132,6 +135,8 @@ async fn a_session_is_sent_to_sleep_and_woken_without_a_prompt() -> Result<()> {
     assert_eq!(held["value"]["status"], "rejected", "{held}");
     r.pump(1000).await?;
     ensure!(r.starts.len() == 3 && r.options(TARGET).await?["paused"] == true);
+    let acts = r.acts(TARGET)?;
+    ensure!(acts == ["hibernate", "hibernate", "resume"], "{acts:?}");
     r.host.stop().await
 }
 
@@ -212,6 +217,10 @@ async fn all_named_sessions_go_to_the_trash_or_none() -> Result<()> {
     r.person(json!({"tag":"restore_shown","session":"n-c","operation":"back"}))
         .await?;
     ensure!(!r.trashed("n-c").await?);
+    for session in [TARGET, "n-c"] {
+        let acts = r.acts(session)?;
+        ensure!(acts == ["trash"], "{session} {acts:?}");
+    }
     r.restart("").await?;
     // The answer was lost. What a person took back stays.
     assert_eq!(r.apply("away", trash(&[TARGET, "n-c"])).await?, sent);

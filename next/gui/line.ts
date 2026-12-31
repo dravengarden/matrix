@@ -1,3 +1,4 @@
+import { forgetTail } from "./tail.ts";
 import type { Hits } from "../install/find-guard.ts";
 import { watchMissingWorker } from "./missingWorker.ts";
 import { paidReturn, PaidReturns, decide } from "./paid.ts";
@@ -10,7 +11,7 @@ import { fileLink } from "./fileLinks.ts";
 import { ReplyRanges } from "./documents.ts";
 import { ReviewState } from "./reviewState.ts";
 import { branches } from "./branches.ts";
-import { machineName } from "./names.ts";
+import { accountOf, machineName } from "./names.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
 import { deliveryAttempt, endDelivery, launchAction, recoverLaunch, reload } from "./reload.ts";
@@ -26,7 +27,7 @@ import type { Drawn } from "./providerMarks.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
-import { agentId, homes, inventory, places, type Told } from "./placements.ts";
+import { agentId, homes, inventory, placeIn, places, type Told } from "./placements.ts";
 import { editFields, QueueLeases } from "./queueLease.ts";
 import { pageEdit, queueFrame, sameParts } from "./pageQueue.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
@@ -94,6 +95,8 @@ interface Known {
   savedEdits: Set<string>;
   refusedSteers: Set<string>;
   notices: Map<string, T_Entry>;
+  /** What other sessions added to a running turn. */
+  added: Set<string>;
   memoryNotice?: string;
   missedDrafts?: string;
   record: T_RecordPage | undefined;
@@ -218,7 +221,7 @@ const row = async (item: T_Entry, service: Service, session: string): Promise<Js
     content,
     ...(detail === undefined ? {} : kept ? { kept_reason: detail } : { wait_reason: detail }),
     ...(item.origin === undefined
-      ? { cmid: item.prompt, origin: {kind:"owner"} }
+      ? { cmid: item.prompt, origin: item.from_session === undefined ? { kind: "owner" } : { kind: "peer", from_session: item.from_session } }
       : { origin: { kind: "cowboy", source: "call" } }),
   };
 };
@@ -301,6 +304,7 @@ export class Pages {
 export class Matrix {
   readonly #receipts: Receipts | undefined;
   readonly #service: Service;
+  get weak(): boolean { return this.#service.weak; }
   get children(): Service["children"] { return this.#service.children; }
   #searching: Promise<Found> | undefined;
   #wanted: object | undefined;
@@ -418,6 +422,7 @@ export class Matrix {
       savedEdits: new Set(),
       refusedSteers: new Set(),
       notices: new Map(),
+      added: new Set(),
       record: undefined,
       owed: 0,
       paid: 0,
@@ -544,8 +549,10 @@ export class Matrix {
     if (known.record && older(complete.summary, known.record.summary)) return known.record;
     this.#observeDispatch(known, complete);
     known.record = complete;
+    for (const steer of complete.items.flatMap((item) => item.steers ?? []))
+      if (steer.from_session !== undefined) known.added.add(steer.operation);
     for (const item of complete.items)
-      if (item.origin !== undefined) known.notices.set(item.prompt, item);
+      if (item.origin !== undefined || item.from_session !== undefined) known.notices.set(item.prompt, item);
     return complete;
   }
 
@@ -691,7 +698,7 @@ export class Matrix {
       provider: summary.provider,
       ...updateMeta(this.#updates ? summary.update : undefined,this.#automatic && summary.automatic?.enabled===true),
       ...(summary.login_scope === undefined ? {} : {
-        provider_account_id: "bound-" + summary.login_scope, owner_user_id: this.loginOwner(),
+        provider_account_id: "bound-" + accountOf(this.#choice, summary.login_scope), owner_user_id: this.loginOwner(),
       }),
       machine_id: machine ?? "local",
       ...(machine === undefined || label === machine ? {} : { machine_name: label }),
@@ -1043,6 +1050,7 @@ export class Matrix {
       this.#deleted.set(item.session, item);
       this.#actions.forget(item.session);
       this.#trash.forget(item.session);
+      forgetTail(item.session);
       this.#sessions.delete(item.session);
       if (this.#back?.session === item.session) this.#back = undefined;
       this.#deferredSessions.delete(item.session);
@@ -1169,7 +1177,12 @@ export class Matrix {
   }
   #placed(summary: T_Summary): Placed {
     const id = this.#machine(summary);
-    return { id, name: id === undefined ? undefined : machineName(this.#choice, id) };
+    const account = summary.login_scope;
+    return {
+      id,
+      name: id === undefined ? undefined : machineName(this.#choice, id),
+      account: account === undefined ? undefined : accountOf(this.#choice, account),
+    };
   }
   providers(): Drawn[] {
     return this.#actions.rows.map(({ provider, update }) =>
@@ -1655,7 +1668,8 @@ export class Matrix {
       pages.some((page) =>
         page.events.some(
           (e) =>
-            e.prompt?.startsWith("notice:") === true &&
+            (e.prompt?.startsWith("notice:") === true || e.prompt?.startsWith("agent-") === true) &&
+            !known.added.has(e.prompt) &&
             known.record?.items.some((item) => item.prompt === e.prompt) !== true,
         ),
       );
@@ -1675,6 +1689,8 @@ export class Matrix {
       entry?.origin === undefined
         ? undefined
         : { entry, href: this.#children.link(session, entry.origin.child) },
+      entry?.from_session !== undefined ||
+        (event.prompt !== undefined && this.#sessions.get(session)?.added.has(event.prompt) === true),
     );
     if (result.tag === "envelope" && result.envelope.kind === "update" &&
         result.envelope.update["sessionUpdate"] === "available_commands_update") {
@@ -1740,9 +1756,27 @@ export class Matrix {
       const asked = this.#history(session, false, false, cancel);
       asked.catch(() => undefined);
       if (!this.#service.adaptive) this.#earlier(session, cancel);
-      const { pages, reached, projection } = await this.#window(session, undefined, true, cancel, cached);
+      let { pages, reached, projection } = await this.#window(session, undefined, true, cancel, cached);
 
       const history = await asked;
+      // The pending decision may predate the first short read. Match by
+      // request, not by the presence of an unrelated permission card.
+      const pending = new Set<string>(history.items.flatMap(item => waitingApproval(item)?.request ?? []));
+      let inspect = pages;
+      while (pending.size && !reached) {
+        for (const part of inspect) for (const event of part.events) {
+          const entry = shown(session,event);
+          if (entry.tag === "envelope" && entry.envelope.kind === "permission_request")
+            pending.delete(await questionKey(entry.envelope.request_id) ?? "");
+        }
+        const before = inspect[0]?.events[0]?.position;
+        if (!pending.size || !before) break;
+        const olderWindow = await this.#window(session, before, false, cancel);
+        inspect = olderWindow.pages;
+        reached = olderWindow.reached;
+        projection = olderWindow.projection;
+        pages = [...inspect, ...pages];
+      }
       await this.#noticeHistory(session, pages);
       cancel?.throwIfAborted();
       if (this.#deleted.has(session) || generation !== this.#generation) return;
@@ -1857,7 +1891,8 @@ export class Matrix {
   async fork(source: string, body: unknown, linked = false): Promise<Copied & { readonly row?: Json }> {
     const copied = !linked && this.#actions.explain && record(body) && body["latest_completed"] === true
       ? await explain(this.#service, source, body)
-      : await fork(this.#service, source, body, linked, this.#actions.row(source)?.agent);
+      : await fork(this.#service, source, body, linked, this.#actions.row(source)?.agent,
+          (account, project) => placeIn(this.#choice, account, project ?? this.#actions.row(source)?.project));
     if (copied.state !== "done") return copied;
     const history = await this.#history(copied.session).catch(() => undefined);
     return history === undefined ? copied : { ...copied, row: this.#meta(history.summary) };
@@ -2886,7 +2921,12 @@ export class Matrix {
         // for this operation's receipt, never repeat the replacement.
         result = await editQueue(this.#service, session, record, { kind: "check", operation });
       }
-      if (result.state === "refused") reject(result.reason ?? "Queue change refused.");
+      // The original page recovers an edit of a departed row as a draft.
+      // Never infer this from a missing row, a lost answer or another refusal.
+      if (result.dispatched && this.#actions.drafts) {
+        this.#send?.({ type: "command_result", session_id: session, cmid, outcome: "stale",
+          message: result.reason });
+      } else if (result.state === "refused") reject(result.reason ?? "Queue change refused.");
       if (result.state === "unclear") this.#error(session, "Queue change unconfirmed. Check before acting again.");
       if (message["type"] === "edit_queued" && result.state === "done") {
         this.#known(session).savedEdits.add(operation);

@@ -95,6 +95,33 @@ pub(crate) fn windows(
     })
 }
 
+/// The same account on another Machine.
+pub(crate) fn add_windows(all: ObservedWindows, more: ObservedWindows) -> ObservedWindows {
+    let add = |a: ObservedTotals, b: ObservedTotals| {
+        let sum = |a: Option<u64>, b: Option<u64>| {
+            a.zip(b)
+                .map(|(a, b)| a.saturating_add(b))
+                .filter(|n| *n <= MAX)
+        };
+        ObservedTotals {
+            turns: a.turns + b.turns,
+            measured: a.measured + b.measured,
+            hits_known: a.hits_known + b.hits_known,
+            input: sum(a.input, b.input),
+            output: sum(a.output, b.output),
+            cached: sum(a.cached, b.cached),
+            covered_input: sum(a.covered_input, b.covered_input),
+        }
+    };
+    ObservedWindows {
+        at: all.at,
+        today: add(all.today, more.today),
+        day: add(all.day, more.day),
+        week: add(all.week, more.week),
+        month: add(all.month, more.month),
+    }
+}
+
 #[test]
 fn observations_are_scoped_and_unknown_cache_is_not_zero() -> Result<()> {
     let mut db = rusqlite::Connection::open_in_memory()?;

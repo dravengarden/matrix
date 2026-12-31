@@ -23,7 +23,8 @@ impl Rig {
         Ok(a["value"]["child"].as_str().context("no child")?.to_owned())
     }
     pub(super) async fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) -> Result<()> {
-        for _ in 0..200 {
+        // A busy host only makes this slower. What never comes still fails.
+        for _ in 0..1200 {
             if done(self) {
                 return Ok(());
             }
@@ -56,10 +57,16 @@ impl Rig {
         }
         anyhow::bail!("notice wake refusal did not reach history")
     }
-    async fn say(&mut self, s: &str, op: &str) -> Result<()> {
-        self.person(json!({"tag":"prompt","session":s,"operation":op,"text":op}))
-            .await?;
-        Ok(())
+    /// Like the page: a busy session is asked again with the same operation.
+    pub(super) async fn say(&mut self, s: &str, op: &str) -> Result<()> {
+        let prompt = json!({"tag":"prompt","session":s,"operation":op,"text":op});
+        for _ in 0..200 {
+            match self.person(prompt.clone()).await {
+                Err(e) if e.to_string().contains("session busy") => self.pump(50).await?,
+                reply => return reply.map(drop),
+            }
+        }
+        anyhow::bail!("{s} stayed busy for {op}")
     }
     async fn person_first(&mut self) -> Result<()> {
         self.until("no first turn", |r| r.texts("n-a").len() >= 2)

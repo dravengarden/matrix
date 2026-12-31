@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# tests.sh REV BASE LOGS LIVE [full]: test exactly this commit, beside the package build. The quick tests that the changes since
+# BASE reach, by the selection of main (next/overlay/related), then all tests of the service that need the staged Pack when native
+# code or the Pack changed: they take 90 s together, so none is chosen. LIVE: the local copy of the release that runs, for the tests
+# of the way back. full: also every native test and the kills at each commit, for the careful lane.
+set -euo pipefail
+rev=$1 base=$2 logs=$3 live=$4 full=${5:-}
+home=/srv/storage/fast0/agent/worktrees/matrix/release-tests work=$home/work   # one checkout that stays, so its builds stay warm
+mkdir -p "$home" "$logs"
+exec 9>"$home/lock"
+flock 9
+git fetch -q origin main
+git cat-file -e "$rev^{commit}" && git merge-base --is-ancestor "$base" "$rev"
+git -C "$work" rev-parse -q --verify HEAD >/dev/null 2>&1 || { git worktree prune; git worktree add -q --force --detach "$work" "$rev"; }
+git -C "$work" reset -q --hard
+git -C "$work" clean -fdq
+git -C "$work" checkout -q --detach "$rev"
+tool=$(mktemp -d -p "${TMPDIR:?}")
+trap 'rm -rf "$tool"' EXIT
+git archive origin/main next/overlay | tar -x -C "$tool"
+# The shell of the tested commit. The Pack needs a Rust with the Wasm target, which that shell does not hold.
+export WASM_TOOLCHAIN=/nix/store/2yhb985pk1li9ixgd26kcybcj95m33is-rust-minimal-1.99.1
+# Each shell nests a folder in TMPDIR, and sockets need short paths.
+short=$(mktemp -d -p /srv/storage/fast0/agent/tmp t.XXXX)
+trap 'rm -rf "$tool" "$short"' EXIT
+shell() { nix develop "git+file://$work?rev=$rev&allRefs=1" -c env TMPDIR="$short" "$@" 9>&-; }
+shell bash "$tool/next/overlay/related" "$work" "$base" "$logs"
+cd "$work/next"
+native() { git diff --name-only --no-renames "$base" "$rev" | grep -qE '^next/(crates|contract|packs|Cargo\.)|^components/config/'; }
+if [[ $full ]] || native; then
+  parts=$(git rev-parse "$rev:next/crates" "$rev:next/packs" "$rev:next/contract" "$rev:next/Cargo.lock" | sha256sum | cut -c1-16)
+  export SESSION_FIXTURE=$home/session-$parts
+  if [[ ! -d $SESSION_FIXTURE ]]; then
+    find "$home" -maxdepth 1 -name 'session-*' -mtime +3 -exec rm -rf {} +
+    wasm=$(shell bash crates/session-core/build-wasm.sh | tail -1)
+    [[ -s $wasm ]]
+    shell bash packs/session/stage.sh "$wasm" "$SESSION_FIXTURE.new"
+    mv "$SESSION_FIXTURE.new" "$SESSION_FIXTURE"
+  fi
+  export ROLLBACK_SERVICE=$live/package/bin/service ROLLBACK_INSTALL=$live/installation MATRIX_NEXT_FILES=$live/package/bin/matrix-next-files
+  # These three are driven by test-kills.py, below.
+  shell nice bash tools/with-c-cache cargo nextest run -p service --locked --run-ignored only --no-fail-fast --retries 0 \
+    --test-threads 24 --status-level fail --failure-output final \
+    -E 'not (test(=recovery) | test(=aside::recovery_interrupt) | test(=aside::recovery_check))'
+fi
+if [[ $full ]]; then
+  shell nice bash tools/with-c-cache cargo nextest run --workspace --locked --no-fail-fast --retries 0 --status-level fail --failure-output final
+  shell nice python3 crates/service/test-kills.py
+fi
+if [[ $(git -C "$work" rev-parse HEAD) != "$rev" ]] || ! git -C "$work" diff --quiet HEAD; then echo "the checkout changed while it was tested"; exit 1; fi
+echo "GREEN $rev"

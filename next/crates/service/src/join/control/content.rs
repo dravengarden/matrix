@@ -84,22 +84,24 @@ fn resource(value: &Value) -> Result<File, String> {
     })
 }
 
-/// The files that a message made known to its session.
-pub(super) struct Bound {
-    person: String,
-    session: String,
-    files: Vec<String>,
+/// What a message added before it was accepted.
+#[derive(Default)]
+pub(in crate::join) struct Added {
+    /// Bytes that nobody had.
+    stored: Vec<String>,
+    /// Files that the session did not have, with its person.
+    bound: Option<(String, Vec<String>)>,
 }
 
 impl Joined {
     /// Stores the files as the page does before it sends a prompt.
-    pub(super) fn attach(
+    pub(in crate::join) fn attach(
         &self,
         session: &str,
         message: &Message,
-    ) -> Result<(Option<Attachments>, Option<Bound>)> {
+    ) -> Result<(Option<Attachments>, Added)> {
         if message.files.is_empty() {
-            return Ok((None, None));
+            return Ok((None, Added::default()));
         }
         let person = match self.registration(session)?.owner {
             Principal::Person(subject) if self.link_owner.is_some() => Some(subject),
@@ -110,40 +112,52 @@ impl Joined {
             .map(|subject| self.transfer(subject, session))
             .transpose()?;
         ensure!(self.uploads, "not accepted: attachments are not available");
-        let (parts, files) = self.db.write_with(|tx| {
-            let (mut parts, mut fresh) = (Vec::new(), Vec::new());
+        let (parts, stored, bound) = self.db.write_with(|tx| {
+            let (mut parts, mut stored, mut bound) = (Vec::new(), Vec::new(), Vec::new());
             for file in &message.files {
-                let (id, new) = uploads::keep(tx, scope.as_ref(), &file.media, &file.bytes)?;
+                let (id, fresh, new) = uploads::keep(tx, scope.as_ref(), &file.media, &file.bytes)?;
                 parts.push(json!({"type":file.kind,"digest":id,"name":file.name}));
+                if fresh {
+                    stored.push(id.clone());
+                }
                 if new {
-                    fresh.push(id);
+                    bound.push(id);
                 }
             }
-            Ok((parts, fresh))
+            Ok((parts, stored, bound))
         })?;
         Ok((
             Some(serde_json::from_value(json!(parts))?),
-            person.map(|person| Bound {
-                person,
-                session: session.into(),
-                files,
-            }),
+            Added {
+                stored,
+                bound: person.map(|person| (person, bound)),
+            },
         ))
     }
 
-    /// A refused message leaves nothing on the account of the session.
-    pub(super) fn detach(&self, bound: Option<Bound>) -> Result<()> {
-        let Some(bound) = bound.filter(|bound| !bound.files.is_empty()) else {
+    /// A message that was not stored leaves none of its files. What something
+    /// else has or names by now stays.
+    pub(in crate::join) fn detach(&self, session: &str, order: &Order, added: Added) -> Result<()> {
+        let Added { stored, bound } = added;
+        let (person, bound) = bound.unwrap_or_default();
+        if stored.is_empty() && bound.is_empty() {
             return Ok(());
-        };
-        self.db.write_with(|tx| {
-            for id in &bound.files {
+        }
+        self.db.erase_with(&[], |tx, tables| {
+            // The error may have come after the commit.
+            if tx
+                .prepare("SELECT 1 FROM agent_operations WHERE caller=? AND operation=?")?
+                .exists((&order.caller, &order.operation))?
+            {
+                return Ok(());
+            }
+            for id in &bound {
                 tx.execute(
                     "DELETE FROM service_link_uploads WHERE person=? AND session=? AND digest=?",
-                    (&bound.person, &bound.session, id),
+                    (&person, session, id),
                 )?;
             }
-            Ok(())
+            self.drop_uploads(tx, tables, stored.into_iter().collect(), &[])
         })
     }
 }

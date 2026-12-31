@@ -240,7 +240,7 @@ impl Joined {
             if let Some(target) = &q.target {
                 if let Some(agent) = &target.agent {
                     ensure!(self.agent_profiles, "agent unavailable");
-                    profiles::selected(tx, owner, target.account.as_deref().context("missing account")?,
+                    profiles::selected(tx, owner, &self.db.account(target.account.as_deref().context("missing account")?),
                         target.provider.as_deref().context("missing provider")?, agent)?;
                 }
                 Self::check_revision(tx,s,revision)?;

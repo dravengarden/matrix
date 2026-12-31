@@ -401,6 +401,25 @@ impl<S: Store, C: Clock> Authority<S, C> {
         Ok(())
     }
 
+    /// Another name for an open account: its place on another Machine has a
+    /// scope of its own, but one set of holds, limits and numbers. The policy
+    /// of the account lists that place. Everything is stored under `account`.
+    ///
+    /// # Errors
+    /// The account is not open, or the name is taken.
+    pub fn share(&self, name: &str, account: &str) -> Result<(), Failed> {
+        let _opening = lock(&self.opening);
+        if self.account(name).is_ok() {
+            return Err(Failed::AlreadyOpen);
+        }
+        let actor = self.account(account)?;
+        self.accounts
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.into(), actor);
+        Ok(())
+    }
+
     /// Other plugins or settings. What the host said stays. If the crash brake
     /// becomes tighter, that is stored first.
     ///
@@ -560,7 +579,8 @@ impl<S: Store, C: Clock> Authority<S, C> {
     pub fn close(&self) -> Result<(), Failed> {
         let accounts: Vec<_> = {
             let accounts = self.accounts.read().unwrap_or_else(PoisonError::into_inner);
-            accounts.values().cloned().collect()
+            let own = accounts.iter().filter(|(name, it)| **name == it.id);
+            own.map(|(_, it)| it.clone()).collect()
         };
         let mut closed = Ok(());
         for account in accounts {

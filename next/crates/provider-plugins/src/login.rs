@@ -4,17 +4,11 @@
 //! committed, single-use login request and its authenticated connection.
 use crate::{Package, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use chacha20poly1305::{
-    KeyInit, XChaCha20Poly1305,
-    aead::{Aead, Payload},
-};
 use machine_wire::NativeIdentity;
 use machine_wire::{
     MachineCommand, MachineEvent, ProviderAccountId, ProviderAuthAction, SealedProviderAuth,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use x25519_dalek::{EphemeralSecret, PublicKey};
 use zeroize::{Zeroize, Zeroizing};
 
 pub struct Native {
@@ -312,20 +306,6 @@ impl Pending<'_> {
         if plain.len() > 1048576 {
             return Err("oversized bundle");
         }
-        let ephemeral = EphemeralSecret::random_from_rng(rand_core::OsRng);
-        let ephemeral_public_key = STANDARD.encode(PublicKey::from(&ephemeral).as_bytes());
-        let shared = ephemeral.diffie_hellman(&PublicKey::from(dest.recipient));
-        if !shared.was_contributory() {
-            return Err("invalid recipient");
-        }
-        let key = Zeroizing::new(<[u8; 32]>::from(
-            Sha256::new()
-                .chain_update(b"cowboy-provider-auth-seal-v1\0")
-                .chain_update(shared.as_bytes())
-                .finalize(),
-        ));
-        let mut nonce = [0; 24];
-        getrandom::fill(&mut nonce).map_err(|_| "randomness unavailable")?;
         let auth_generation = expected.spec.generation;
         // The candidate above proves the full signed login contract. The
         // Machine verifies the sealed projection against the contract with
@@ -337,55 +317,18 @@ impl Pending<'_> {
             .clone()
             .unwrap_or(auth_contract_fingerprint);
         let projection_schema = self.package.program.projection_schema.clone();
-        let aad = format!(
-            "2\n{provider_id}\n{auth_generation}\n{auth_contract_fingerprint}\n{projection_schema}\napply\n{}\n",
-            account_id.as_str()
-        );
-        let ciphertext = STANDARD.encode(
-            XChaCha20Poly1305::new((&*key).into())
-                .encrypt(
-                    (&nonce).into(),
-                    Payload {
-                        msg: &plain,
-                        aad: aad.as_bytes(),
-                    },
-                )
-                .map_err(|_| "seal failed")?,
-        );
-        let nonce = STANDARD.encode(nonce);
-        let mut proof = String::from("cowboy-provider-auth-envelope-v1\n");
-        for field in [
-            "2",
-            &provider_id,
-            &auth_generation.to_string(),
-            &auth_contract_fingerprint,
-            &projection_schema,
-            "apply",
-            &ephemeral_public_key,
-            &nonce,
-            &ciphertext,
-            account_id.as_str(),
-        ] {
-            proof.push_str(&format!("{}:{field}\n", field.len()));
-        }
-        let service_public_key = signer.public_key();
-        let signature = signer.sign("cowboy-provider-auth-v1", proof.as_bytes())?;
-        if service_public_key.is_empty() || signature.is_empty() {
-            return Err("missing signature");
-        }
-        Ok(SealedProviderAuth {
-            envelope_schema: 2,
-            provider_id,
-            account_id,
-            auth_generation,
-            auth_contract_fingerprint,
-            projection_schema,
-            action: ProviderAuthAction::Apply,
-            ephemeral_public_key,
-            nonce,
-            ciphertext,
-            service_public_key,
-            signature,
-        })
+        crate::seal(
+            crate::Sealing {
+                provider_id,
+                account_id,
+                auth_generation,
+                auth_contract_fingerprint,
+                projection_schema,
+                action: ProviderAuthAction::Apply,
+                recipient: dest.recipient,
+            },
+            &plain,
+            signer,
+        )
     }
 }

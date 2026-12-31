@@ -177,10 +177,12 @@ mod tests {
     #[tokio::test]
     async fn retry_has_the_same_body_budget_as_a_prompt() {
         for uploads in [true, false] {
-            let app =
-                super::super::requests(Router::new().fallback(|| async { "ok" }), uploads, |_| {
-                    true
-                });
+            let app = super::super::requests(
+                Router::new().fallback(|| async { "ok" }),
+                uploads,
+                |_| true,
+                |_| Ok(()),
+            );
             // A receipt replay can have a large body even with uploads off.
             for (path, limit) in [
                 (crate::PATH, crate::http::COMMAND_LIMIT),
@@ -195,6 +197,54 @@ mod tests {
                     let allowed = len <= limit;
                     assert_eq!(status, if allowed { 200 } else { 413 }, "{path} {len}");
                 }
+            }
+        }
+    }
+
+    /// Every path with a limit above 64 KiB, also those outside every pool.
+    #[tokio::test]
+    async fn only_an_identified_caller_sends_a_large_body() {
+        let app = super::super::requests(
+            Router::new().fallback(|| async { "guard" }),
+            true,
+            |_| true,
+            |req| match req.headers().contains_key("known") {
+                true => Ok(()),
+                false => Err(signin::Refusal::NoCredential),
+            },
+        );
+        for path in [
+            "/v1/uploads/a",
+            crate::PATH,
+            "/accounts/a/v1/commands",
+            "/v1/commands/retry",
+            "/v1/drafts/time",
+            "/v1/drafts/library/mutations",
+            "/v1/drafts/library/session/change",
+            "/v1/drafts/library/purge",
+            "/v1/translation/documents",
+            "/v1/folders",
+            "/v1/trash",
+        ] {
+            for (known, len, status) in
+                [(true, 65537, 200), (false, 65536, 200), (false, 65537, 401)]
+            {
+                // Never ends, so nothing waits for the rest of a refused body.
+                let more = len > 65536 && !known;
+                let body = futures_util::stream::iter([Ok::<_, std::io::Error>("x".repeat(len))]);
+                let body = if more {
+                    Body::from_stream(body.chain(futures_util::stream::pending()))
+                } else {
+                    Body::from_stream(body)
+                };
+                let mut request = Request::post(path);
+                if known {
+                    request = request.header("known", "yes");
+                }
+                let answer = app.clone().oneshot(request.body(body).unwrap());
+                let answer = tokio::time::timeout(Duration::from_secs(2), answer).await;
+                let answer = answer.expect(path).unwrap();
+                assert_eq!(answer.status(), status, "{path} {known} {len}");
             }
         }
     }
@@ -297,8 +347,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn partial_bodies_expire_and_leave_person_routes_available() {
-        let router =
-            super::super::requests(Router::new().fallback(|| async { "ok" }), true, |_| true);
+        let router = super::super::requests(
+            Router::new().fallback(|| async { "ok" }),
+            true,
+            |_| true,
+            |_| Ok(()),
+        );
         let app = limit(router, false, |req| {
             match req.headers()["role"].to_str().unwrap() {
                 "person" => person(req),
@@ -414,8 +468,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn only_a_person_upload_gets_fifteen_seconds_between_chunks() {
-        let router =
-            super::super::requests(Router::new().fallback(|| async { "ok" }), true, |_| true);
+        let router = super::super::requests(
+            Router::new().fallback(|| async { "ok" }),
+            true,
+            |_| true,
+            |_| Ok(()),
+        );
         let app = limit(router, false, |req| {
             match req.headers()["role"].to_str().unwrap() {
                 "person" => person(req),
@@ -467,6 +525,7 @@ mod tests {
                     .layer(axum::extract::DefaultBodyLimit::max(LIMIT)),
                 true,
                 |_| true,
+                |_| Ok(()),
             ),
             false,
             person,

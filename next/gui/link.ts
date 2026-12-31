@@ -19,6 +19,7 @@ export class Link {
     this.#table = table;
     this.#level = Math.max(table.min, Math.min(table.max, 1));
   }
+  get weak(): boolean { return this.#level === 0; }
   get step(): T_LinkStep {
     return this.#level === 0 ? this.#table.weak :
       this.#level === 1 ? this.#table.ordinary : this.#table.fast;

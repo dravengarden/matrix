@@ -48,33 +48,33 @@ pub(super) fn read(tx: &Transaction<'_>, id: &str) -> Result<(String, Vec<u8>)> 
     Ok((media, bytes))
 }
 /// A file of a message between sessions, which no page uploaded. Also whether
-/// the session did not have it before.
+/// nobody had it before, and whether the session did not.
 pub(super) fn keep(
     tx: &Transaction<'_>,
     scope: Option<&transfer::Scope>,
     media: &str,
     data: &[u8],
-) -> Result<(String, bool)> {
+) -> Result<(String, bool, bool)> {
     ensure!(
         media_ok(media) && !data.is_empty() && data.len() <= LIMIT,
         "not accepted: invalid or oversized attachment"
     );
     let id = digest(data);
-    tx.execute(
+    let stored = tx.execute(
         "INSERT OR IGNORE INTO service_uploads(digest,media,data) VALUES(?,?,?)",
         (&id, media, data),
-    )?;
+    )? == 1;
     ensure!(
         read(tx, &id)?.0 == media,
         "not accepted: this file is known with another media type"
     );
-    let mut new = false;
+    let mut bound = false;
     if let Some(scope) = scope {
         scope.open(tx)?;
-        new = !scope.bound(tx, &id)?;
+        bound = !scope.bound(tx, &id)?;
         scope.bind(tx, &id, data.len() as u64)?;
     }
-    Ok((id, new))
+    Ok((id, stored, bound))
 }
 
 async fn put(
@@ -395,7 +395,12 @@ impl Joined {
         let text = self.effective_text(session, id, more.map_or(source, |m| &m.text))?;
         let mut text = text;
         let sender = self.command_sender(session, id, intake)?;
-        if sender.signed_in() && !intake.is_some_and(|i| i.id == id && i.notice.is_some()) {
+        // The first text of a new session, whoever asked for it.
+        let opens = control::is_message(id)
+            && id.strip_prefix("command:") == Some(self.registration(session)?.creation.as_str());
+        if (sender.signed_in() || opens)
+            && !intake.is_some_and(|i| i.id == id && i.notice.is_some())
+        {
             self.db
                 .read_with(|tx| linked::attach(tx, session, &mut text))?;
         }

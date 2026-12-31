@@ -423,7 +423,7 @@ impl<L: Ledger> Inner<L> {
                     .binding
                     .launch
                     .provider_auth_generation
-                    .is_some_and(|g| g != info.login)
+                    .is_some_and(|g| !info.accepts(g))
             {
                 return Ok(Err(not_written("waiting-admission")));
             }
@@ -574,6 +574,10 @@ impl<L: Ledger> Link<L> {
         send: impl FnOnce(&mut Inner<L>, machine_wire::MachineCommand) -> Result<(), Error>,
     ) -> Result<(), Error> {
         use machine_wire::MachineCommand::*;
+        // Set when the credential would leave its Machine. Only an account the
+        // host configured with one sign-in for all its Machines may do that.
+        let mut vault = None;
+        let mut wipe = false;
         let allowed = match &command {
             NativeLogout { logout, .. } => {
                 logout.provider_id == "codex"
@@ -618,9 +622,13 @@ impl<L: Ledger> Link<L> {
                 auth_method,
                 ..
             } => {
-                provider == "grok"
-                    && auth_method.as_deref() == Some("xai-subscription")
-                    && !account_id.is_default()
+                if provider == "codex" {
+                    vault = Some(account_id.clone());
+                }
+                matches!(
+                    (provider.as_str(), auth_method.as_deref()),
+                    ("grok", Some("xai-subscription")) | ("codex", Some("chatgpt-subscription"))
+                ) && !account_id.is_default()
             }
             FinalizeProviderAuthCandidate {
                 provider_id,
@@ -628,17 +636,26 @@ impl<L: Ledger> Link<L> {
                 auth_method,
                 ..
             } => {
-                provider_id == "grok"
-                    && auth_method == "xai-subscription"
-                    && !account_id.is_default()
+                if provider_id == "codex" {
+                    vault = Some(account_id.clone());
+                }
+                matches!(
+                    (provider_id.as_str(), auth_method.as_str()),
+                    ("grok", "xai-subscription") | ("codex", "chatgpt-subscription")
+                ) && !account_id.is_default()
             }
             ApplyProviderAuth { envelope, .. } => {
+                if envelope.provider_id == "codex" {
+                    vault = Some(envelope.account_id.clone());
+                    wipe = envelope.action == machine_wire::ProviderAuthAction::Wipe;
+                }
                 matches!(
                     envelope.provider_id.as_str(),
-                    "codex-deepseek" | "deepseek-harness" | "grok" | "matrix-pi-openai"
+                    "codex-deepseek" | "deepseek-harness" | "grok" | "matrix-pi-openai" | "codex"
                 ) && !envelope.account_id.is_default()
                     && envelope.auth_generation > 0
-                    && envelope.action == machine_wire::ProviderAuthAction::Apply
+                    && (vault.is_some()
+                        || envelope.action == machine_wire::ProviderAuthAction::Apply)
             }
             SubmitLoginCode { code, .. } => {
                 code.len() <= 4096 && !code.trim().is_empty() && !code.contains(['\r', '\n', '\0'])
@@ -660,7 +677,11 @@ impl<L: Ledger> Link<L> {
             if i.floor(vendor).is_err() {
                 return Err(Error::Untrusted);
             }
-            if !allowed {
+            if !allowed
+                || vault.is_some_and(|account| {
+                    !(i.ledger.one_sign_in(&account) || wipe && i.ledger.vaulted(&account))
+                })
+            {
                 return Err(Error::Protocol);
             }
             if i.connection != conn {
@@ -808,12 +829,12 @@ impl<L: Ledger> Link<L> {
         conn: Connection,
         command: machine_wire::MachineCommand,
     ) -> Result<(), Error> {
-        use machine_wire::{MachineCommand as Cmd, PluginKind};
+        use machine_wire::MachineCommand as Cmd;
         match &command {
             Cmd::ObservePluginInstallation { .. } | Cmd::UninstallPluginStep { .. } => {}
             Cmd::InstallPluginStep { step, plugin, .. }
-                if step.plugin_kind == PluginKind::WorkspaceExtension
-                    && plugin.release.plugin_kind == PluginKind::WorkspaceExtension => {}
+                if step.plugin_kind.managed() && plugin.release.plugin_kind == step.plugin_kind => {
+            }
             _ => return Err(Error::Protocol),
         }
         self.with(|i| {
@@ -824,6 +845,30 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Busy);
             }
             i.send(machine_wire::MachineFrame::Command { command })
+        })
+    }
+
+    /// A browser command is never kept or repeated. A write in progress goes
+    /// first, the caller asks again.
+    pub fn browser(
+        &self,
+        conn: Connection,
+        request_id: String,
+        browser: machine_wire::browser::Command,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            i.send(machine_wire::MachineFrame::Command {
+                command: machine_wire::MachineCommand::Browser {
+                    request_id,
+                    browser,
+                },
+            })
         })
     }
 

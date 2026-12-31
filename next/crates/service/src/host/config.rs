@@ -55,6 +55,10 @@ pub struct Config {
     pub(super) call_clear: bool,
     pub listen: SocketAddr,
     pub ledger: PathBuf,
+    /// Where the credentials of accounts with one sign-in are kept, below a
+    /// directory `account-vault`. A copy of it never holds a `vault.key`
+    /// together with the credentials that it opens.
+    pub(super) account_vault: Option<PathBuf>,
     pub backup: PathBuf,
     pub witness: PathBuf,
     pub public_name: String,
@@ -114,6 +118,12 @@ pub struct Config {
     /// Machines whose package has the sandbox for the read programs of agents.
     #[serde(default)]
     pub(super) agent_programs: BTreeSet<String>,
+    /// A session may write to others of its owner on its own Machine.
+    #[serde(default)]
+    pub(super) agent_messages: bool,
+    /// A session may publish widgets in its own conversation.
+    #[serde(default)]
+    pub(super) agent_widgets: bool,
     /// Machines whose sessions may write to sessions on every Machine, as
     /// those on the host of the old Controller. Others stay on their own.
     #[serde(default)]
@@ -121,6 +131,9 @@ pub struct Config {
     /// A session may cancel, wake, hibernate and trash others of its owner.
     #[serde(default)]
     pub(super) agent_sessions: bool,
+    /// Whether a session may create others through control.apply.
+    #[serde(default)]
+    pub(super) agent_create: bool,
     /// Each device can choose which notifications it gets.
     #[serde(default)]
     pub(super) notification_choices: bool,
@@ -234,6 +247,10 @@ pub struct Config {
     /// Machines which have the file search program.
     #[serde(default)]
     pub(super) file_search: BTreeSet<String>,
+    /// The Machine where an account scope opens its browser. The Machine needs
+    /// no sign-in, worker or project of that account.
+    #[serde(default)]
+    pub(super) machine_browsers: BTreeMap<String, String>,
     /// Machines whose program also shows directories and files.
     #[serde(default)]
     pub(super) file_view: BTreeSet<String>,
@@ -425,7 +442,10 @@ impl Config {
             changes: self.change_view.clone(),
             selection: self.selection_review.clone(),
             reach: self.agent_reach.clone(),
+            agent_messages: self.agent_messages,
+            agent_widgets: self.agent_widgets,
             agent_sessions: self.agent_sessions,
+            agent_create: self.agent_create,
             pulls: self.pull_view.clone(),
             extensions: self.extension_view.clone(),
             project_checks: self.project_checks.clone(),
@@ -443,6 +463,19 @@ impl Config {
             super::translation::Settings::read(raw)?;
         }
         Ok(())
+    }
+
+    pub(super) fn browser_accounts(
+        &self,
+    ) -> impl Iterator<Item = (&str, &str, &machine_wire::ProviderAccountId)> {
+        self.machine_browsers.iter().filter_map(|(scope, machine)| {
+            let account = if *scope == self.scope {
+                self.account.as_ref()
+            } else {
+                self.accounts.get(scope)
+            }?;
+            Some((scope.as_str(), machine.as_str(), account.browser_id()))
+        })
     }
 
     pub fn read(path: &Path) -> Result<Self> {
@@ -549,13 +582,18 @@ impl Config {
         ensure!(
             (cfg.file_search.iter())
                 .chain(&cfg.file_view)
+                .chain(cfg.machine_browsers.values())
                 .chain(&cfg.change_view)
                 .chain(&cfg.project_checks)
                 .chain(&cfg.repository_view)
                 .chain(&cfg.extension_view)
                 .chain(&cfg.agent_programs)
                 .all(|id| cfg.machines.contains_key(id)),
-            "unknown Machine for file search"
+            "unknown Machine for file search or browser"
+        );
+        ensure!(
+            cfg.browser_accounts().count() == cfg.machine_browsers.len(),
+            "unknown account for a Machine browser"
         );
         ensure!(
             cfg.agent_reach
@@ -630,8 +668,12 @@ impl Config {
                 );
             }
             account.validate(&cfg)?;
-            ensure!(names.insert(account.uuid()), "repeated named account");
+            ensure!(
+                names.insert(account.uuid()) || account.another_place(scope),
+                "repeated named account"
+            );
         }
+        super::storage::one_sign_in(&cfg)?;
         Ok(cfg)
     }
 

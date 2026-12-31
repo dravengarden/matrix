@@ -313,6 +313,95 @@ impl Records {
     }
 }
 
+/// The records of an account with one sign-in. They have scopes of their own,
+/// so a service that does not know the vault never takes one for a native
+/// sign-in of its Machine.
+impl Records {
+    /// The digest of who signed in last.
+    pub fn identity(&self) -> Result<Option<String>> {
+        self.db.read_with(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT identity_hash FROM native_logins
+                     WHERE scope=? AND state='completed' ORDER BY generation DESC LIMIT 1",
+                    [&self.scope],
+                    |r| r.get(0),
+                )
+                .optional()?)
+        })
+    }
+    /// The last sign-in of the account, here or native, named the same person.
+    pub fn agrees(&self, native: &str, hash: &str) -> Result<bool> {
+        self.db.read_with(|tx| {
+            let last: Option<String> = tx
+                .query_row(
+                    "SELECT identity_hash FROM native_logins
+                     WHERE scope IN (?,?) AND state='completed' ORDER BY generation DESC LIMIT 1",
+                    [&self.scope, native],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(last.is_none_or(|last| last == hash))
+        })
+    }
+    /// Keep `number` if it is the highest one so far.
+    pub fn above(&self, b: &Binding, number: u64) -> Result<()> {
+        if self.read(None)?.is_some_and(|row| row.generation >= number) {
+            return Ok(());
+        }
+        let key = self.key(&format!("{}-{number}", self.scope.replace(':', "-")), false);
+        let binding = serde_json::to_string(b)?;
+        self.db.write_with(|tx| {
+            tx.execute(
+                "DELETE FROM native_logins WHERE scope=? AND generation<=?",
+                params![self.scope, number],
+            )?;
+            tx.execute(
+                "INSERT INTO native_logins VALUES(?,?,?,?,'',?,'failed',NULL)",
+                params![self.scope, key, number, binding, now()],
+            )?;
+            Ok(())
+        })
+    }
+    pub fn finish(&self, row: &Row, hash: &str) -> Result<()> {
+        self.settle(row, "completed", Some(hash))
+    }
+    /// Also after `finish`: the vault did not take the credential.
+    pub fn fail(&self, row: &Row) -> Result<()> {
+        self.settle(row, "failed", None)
+    }
+    fn settle(&self, row: &Row, state: &str, hash: Option<&str>) -> Result<()> {
+        self.db.write_with(|tx| {
+            let changed = tx.execute(
+                "UPDATE native_logins SET state=?,identity_hash=? WHERE scope=? AND request=?",
+                params![state, hash, self.scope, row.key],
+            )?;
+            ensure!(changed == 1, "unknown login");
+            Ok(())
+        })
+    }
+    /// What the Machine of `scope`, enrolled as `enrolment`, confirmed first.
+    pub fn place(
+        &self,
+        b: &Binding,
+        scope: &str,
+        enrolment: &str,
+        generation: u64,
+        hash: &str,
+    ) -> Result<()> {
+        let key = self.key(&format!("at-{scope}-{generation}"), false);
+        let binding = serde_json::to_string(b)?;
+        self.db.write_with(|tx| {
+            tx.execute(
+                "INSERT INTO native_logins VALUES(?,?,?,?,?,?,'completed',?)
+                 ON CONFLICT(scope,generation) DO UPDATE SET who=excluded.who",
+                params![self.scope, key, generation, binding, enrolment, now(), hash],
+            )?;
+            Ok(())
+        })
+    }
+}
+
 impl Records {
     pub fn uncertain(&self) -> Result<bool> {
         self.db.read_with(|tx| {

@@ -822,6 +822,8 @@ async fn provider_kind_required_at_intake_and_dispatch() -> Result<()> {
 
 #[path = "accounts.rs"]
 pub(super) mod accounts;
+#[path = "one_signin.rs"]
+mod one_signin;
 #[path = "websocket_workers.rs"]
 mod workers;
 
@@ -1147,6 +1149,8 @@ async fn uploads_and_push_are_independent() -> Result<()> {
 #[path = "slow.rs"]
 mod slow;
 
+#[path = "browser.rs"]
+mod browser;
 #[path = "gui_guest.rs"]
 mod gui_guest;
 #[path = "slow_guest.rs"]

@@ -66,6 +66,7 @@ expired
 explain
 extensionManagement
 finishedDialog
+firstVisitSlow
 fleetRelease
 folders
 fork
@@ -313,11 +314,13 @@ updateInstalled
 updateLoads
 updateMissing
 updateNearlyFull
+updateOldFile
 updateReload
 updateReloadSlow
 updateSent
 updateSlow
 updateTabs
+updateTap
 updateTyped
 uploadRefusal
 viewRefused

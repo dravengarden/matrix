@@ -135,3 +135,32 @@ test("saved and built-in agent IDs resolve through the offered subscription acco
     expect(sent).toEqual(ok ? ["one"] : []);
   }
 });
+
+test("a definition stopped after repeated failures says so and offers the old way to resume", async () => {
+  const stopped = { ...row, state: "circuit_open", revision: 3 };
+  const read = async () => Response.json({ ...fixture, rows: [stopped], digest: "d" });
+  const query = new Request("https://example.invalid/api/cards/query", {
+    method: "POST",
+    body: JSON.stringify({ from: "automation" }),
+  });
+  const cards = await (await automationRequest(query, "/api/cards/query", offered, read))?.json();
+  expect(cards.items[0].state).toBe("circuit_open");
+  expect(cards.items[0].facts.resume).toBe(
+    "/?automation=morning&approval_intent=resume_circuit-3",
+  );
+  const list = await (
+    await automationRequest(
+      new Request("https://example.invalid/api/automations"),
+      "/api/automations",
+      offered,
+      read,
+    )
+  )?.json();
+  expect(list.automations[0]).toMatchObject({
+    state: "circuit_open",
+    circuit_open_latched: true,
+    active_revision_id: "3",
+  });
+  const resume = path + "intents/resume_circuit-3";
+  expect((await automationRequest(get(""), resume, offered, read))?.ok).toBe(true);
+});

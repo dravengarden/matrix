@@ -65,6 +65,7 @@ async fn setup_with(root: &Path, mode: &str, stopping: bool, fork: bool) -> Resu
     let cfg = config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     v["agent_calls"] = json!({"mode":mode});
+    v["agent_widgets"] = json!(true);
     if fork {
         v["fork"] = json!(true);
         v["fork_target"] = json!(true);
@@ -316,12 +317,7 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             assert!(types.contains(&format!("\n    {method}(")), "{method}");
         }
     }
-    for missing in [
-        "review.start",
-        "swarm",
-        "docs",
-        "calls,code",
-    ] {
+    for missing in ["review.start", "swarm", "docs", "calls,code"] {
         let answer = help(&mut ws, &g, missing).await?;
         assert_eq!(answer["error"]["code"], "capability_disabled", "{answer}");
         assert!(

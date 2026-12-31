@@ -181,6 +181,41 @@ test("clear only releases the displayed single hold, never a renewed or ambiguou
     globalThis.fetch = original;
   }
 });
+test("one sign-in ends on every Machine, and the card names who did not confirm", async () => {
+  const path = api + "/bound-personal/controls";
+  const sent: unknown[] = [];
+  let current: Record<string, unknown> = { ...row, holds: [], can_logout: true, sign_out: {} };
+  const call = async (url: string, init?: RequestInit) => {
+    if (url === "/v1/settings/providers") return Response.json({ providers: [current] });
+    sent.push([url, JSON.parse(String(init?.body))]);
+    return Response.json({ owner: "new", login_confirmed: false, brake_unseen: false, holds: [] });
+  };
+  const control = async () => {
+    const view = await dashboard(new Request("https://example.test" + api), api, raw, dataset, call);
+    return (await view?.json()).account_controls.accounts[0];
+  };
+  const press = (body: unknown) =>
+    dashboard(new Request("https://example.test" + path, { method: "POST", body: JSON.stringify(body) }), path, raw, dataset, call);
+  expect(await control()).toMatchObject({ supports_logout: true, shared_sign_in: true });
+  expect(await control()).not.toHaveProperty("logout");
+  expect((await press({ action: "logout" }))?.status).toBe(409);
+  expect((await press({ action: "logout", confirm: true }))?.status).toBe(204);
+  expect(sent).toEqual([["/v1/account", { tag: "logout", operation: expect.any(String), generation: 3 }]]);
+  current = { ...current, signed_in: false, can_logout: false, sign_out: { waiting: ["work"] } };
+  expect((await press({ action: "logout", confirm: true }))?.status).toBe(409);
+  expect(await control()).toMatchObject({ supports_logout: false,
+    logout: { state: "pending", targets: [{ machine_id: "work", state: "pending" }] } });
+  current = { ...current, sign_out: { waiting: [] } };
+  expect((await control()).logout).toMatchObject({ state: "signed_out", targets: [] });
+  // Signed in, and a Machine that lost its place still has a copy.
+  current = { ...current, signed_in: true, can_logout: true, sign_out: { waiting: ["work"] } };
+  expect(await control()).toMatchObject({ supports_logout: true,
+    logout: { state: "removing", targets: [{ machine_id: "work", state: "pending" }] } });
+  // Without one sign-in nothing is new on the card.
+  current = { ...row, can_logout: true };
+  expect(await control()).not.toHaveProperty("shared_sign_in");
+  expect(sent).toHaveLength(1);
+});
 test("layout edits stay with this dataset and leave skill preferences untouched", async () => {
   const path = "/api/preferences";
   const rawLayout = { ...raw, settings_layout: true };
@@ -337,7 +372,7 @@ test("only manual Codex refresh asks a worker and a missing window stays unknown
   expect(posts).toEqual(["/v1/settings/usage/personal"]);
 });
 
-test("Google limits show as named windows and are read only when a person asks", async () => {
+test("Google limits show as named windows and say why a reading failed and carry its schedule", async () => {
   const google = { ...row, label: "studio", provider: "antigravity" };
   const choice = { ...raw, settings_quota: true, settings_limits: true, accounts: [...raw.accounts,
     { provider: "antigravity", scope: "studio", machine: "work" },
@@ -348,6 +383,7 @@ test("Google limits show as named windows and are read only when a person asks",
     { id: "0000-gemini-models", name: "Gemini models", used: 3, reset: 1798550000, minutes: 300 },
     { id: "0001-gemini-models", name: "Gemini models", used: 41, minutes: 10080 },
   ];
+  let refresh: unknown;
   const read = (path: string, method = "GET", offers: unknown = choice) =>
     dashboard(new Request("https://example.test" + path, { method }), path, offers, dataset,
       async (url, init) => {
@@ -355,7 +391,7 @@ test("Google limits show as named windows and are read only when a person asks",
         if (url.endsWith("providers")) return Response.json({ providers: [row, google] });
         expect(new Headers(init.headers).get("matrix-quota")).toBe("limits");
         return Response.json({ usage: [{ label: "personal" },
-          ...(limits ? [{ label: "studio", quota: { read_ms: 12, limits } }] : [])] });
+          ...(limits || refresh ? [{ label: "studio", ...(limits ? { quota: { read_ms: 12, limits } } : {}), refresh }] : [])] });
       });
   const usage = async (offers: unknown = choice) =>
     (await (await read(api + "/usage", "GET", offers))?.json()).accounts[1];
@@ -367,7 +403,16 @@ test("Google limits show as named windows and are read only when a person asks",
       "0000-gemini-models": { limitName: "Gemini models", primary: { usedPercent: 3, resetsAt: 1798550000, windowDurationMins: 300 } },
       "0001-gemini-models": { limitName: "Gemini models", primary: { usedPercent: 41, windowDurationMins: 10080 } },
     } } });
+  google.holds = [];
+  refresh = { last_ms: 100, next_ms: 300_100, busy: true, failed: "throttled" };
+  expect(await usage()).toMatchObject({
+    refreshing: true, reason: "native_usage_throttled",
+    message: "The Provider asked Matrix to slow down. Usage will refresh later.",
+    usage: { observed_at_ms: 12, refresh: { last_attempt_at_ms: 100, manual_refresh_after_ms: 300_100,
+      next_auto_refresh_at_ms: 300_100, stale: true } },
+  });
   limits = undefined;
+  expect(await usage()).toMatchObject({ reason: "native_usage_throttled" });
   expect((await usage()).usage).toBeUndefined();
   expect(posts).toEqual([]);
 
@@ -381,7 +426,6 @@ test("Google limits show as named windows and are read only when a person asks",
     [502, "on_hold", "The account went on hold. Google was not asked."],
     [502, "<private text>", "No new reading confirmed."],
     [502, "toString", "No new reading confirmed."],
-    [429, "", "Refresh is limited to once per minute."],
     [409, "", "Account on hold or Machine unavailable."],
   ] as const) {
     answer = () => new Response(body, { status });
@@ -389,6 +433,9 @@ test("Google limits show as named windows and are read only when a person asks",
     expect(refused?.status).toBe(409);
     expect(await refused?.text()).toBe("studio · " + text + " Last reading kept.");
   }
+  // Asked a short time ago: the stored reading stays, without a complaint.
+  answer = () => new Response(null, { status: 429 });
+  expect((await press())?.status).toBe(204);
   posts.length = 0;
   answer = () => new Response(null, { status: 204 });
   await read("/api/usage", "POST");

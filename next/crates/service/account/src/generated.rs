@@ -102,6 +102,8 @@ pub struct AccountReading {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quota: Option<Quota>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<QuotaRefresh>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<TurnReading>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed: Option<ObservedWindows>,
@@ -116,6 +118,8 @@ impl<'de> serde::Deserialize<'de> for AccountReading {
             since_ms: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             quota: Option<Quota>,
+            #[serde(default, deserialize_with = "present")]
+            refresh: Option<QuotaRefresh>,
             #[serde(default, deserialize_with = "present")]
             turn: Option<TurnReading>,
             #[serde(default, deserialize_with = "present")]
@@ -148,6 +152,7 @@ impl<'de> serde::Deserialize<'de> for AccountReading {
             label: wire.label,
             since_ms: wire.since_ms,
             quota: wire.quota,
+            refresh: wire.refresh,
             turn: wire.turn,
             observed: wire.observed,
         })
@@ -1445,6 +1450,8 @@ pub struct ProviderRow {
     pub can_login: Flag,
     pub can_logout: Flag,
     pub uncertain: Flag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_out: Option<SignOut>,
 }
 impl<'de> serde::Deserialize<'de> for ProviderRow {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1463,6 +1470,8 @@ impl<'de> serde::Deserialize<'de> for ProviderRow {
             can_login: Flag,
             can_logout: Flag,
             uncertain: Flag,
+            #[serde(default, deserialize_with = "present")]
+            sign_out: Option<SignOut>,
         }
         let wire: Wire = object(d)?;
         if wire.label.len() > 128
@@ -1533,6 +1542,7 @@ impl<'de> serde::Deserialize<'de> for ProviderRow {
             can_login: wire.can_login,
             can_logout: wire.can_logout,
             uncertain: wire.uncertain,
+            sign_out: wire.sign_out,
         })
     }
 }
@@ -1599,6 +1609,63 @@ impl<'de> serde::Deserialize<'de> for Quota {
             short: wire.short,
             week: wire.week,
             limits: wire.limits,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct QuotaRefresh {
+    pub last_ms: Count,
+    pub next_ms: Count,
+    pub busy: Flag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<Id>,
+}
+impl<'de> serde::Deserialize<'de> for QuotaRefresh {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            last_ms: Count,
+            next_ms: Count,
+            busy: Flag,
+            #[serde(default, deserialize_with = "present")]
+            failed: Option<Id>,
+        }
+        let wire: Wire = object(d)?;
+        if !(0..=9007199254740991).contains(&wire.last_ms) {
+            return Err(serde::de::Error::custom(format!(
+                "QuotaRefresh.last_ms: expected 0..=9007199254740991, got {:?}",
+                wire.last_ms
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.next_ms) {
+            return Err(serde::de::Error::custom(format!(
+                "QuotaRefresh.next_ms: expected 0..=9007199254740991, got {:?}",
+                wire.next_ms
+            )));
+        }
+
+        for value in wire.failed.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "QuotaRefresh.failed: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            last_ms: wire.last_ms,
+            next_ms: wire.next_ms,
+            busy: wire.busy,
+            failed: wire.failed,
         })
     }
 }
@@ -1743,6 +1810,50 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
             machines: wire.machines,
             providers: wire.providers,
             usage: wire.usage,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SignOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<WaitingMachines>,
+}
+impl<'de> serde::Deserialize<'de> for SignOut {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            waiting: Option<WaitingMachines>,
+        }
+        let wire: Wire = object(d)?;
+        for value in wire.waiting.as_slice() {
+            if value.len() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "SignOut.waiting: expected length <= 1024, got {:?}",
+                    value.len()
+                )));
+            }
+            for item in value {
+                if item.len() > 128
+                    || !item.starts_with(|c: char| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                    })
+                    || !item.chars().skip(1).all(|c| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-"
+                            .contains(c)
+                    })
+                {
+                    return Err(serde::de::Error::custom(format!(
+                        "SignOut.waiting[]: expected Id token up to 128, got {:?}",
+                        item
+                    )));
+                }
+            }
+        }
+        Ok(Self {
+            waiting: wire.waiting,
         })
     }
 }
@@ -2604,3 +2715,5 @@ impl TryFrom<String> for UiSurface {
         }
     }
 }
+
+pub type WaitingMachines = Vec<Id>;

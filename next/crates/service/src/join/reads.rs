@@ -102,11 +102,18 @@ fn prompt(
 }
 
 // The worker cannot author the service's interactive notice metadata.
-fn worker_frame(raw: String) -> Result<String> {
+// An agent chooses how deep its values are, so a stored event can be beyond
+// this reader. Its text could then still hold such metadata: show a notice in
+// its place, and keep every other event readable.
+fn worker_frame(session: &str, raw: String) -> Result<String> {
     if !raw.contains("widget") && !raw.contains(r"\u") {
         return Ok(raw);
     }
-    let mut value: Value = serde_json::from_str(&raw)?;
+    let Ok(mut value) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(json!({"type":"runtime","frame":{"type":"worker_event","session_id":session,
+            "event":{"event":"update","update":{"sessionUpdate":"notice","title":"This event cannot be shown","severity":"warning"}}}})
+        .to_string());
+    };
     if let Some(meta) = value
         .pointer_mut("/frame/event/update/_cowboy")
         .and_then(Value::as_object_mut)
@@ -148,7 +155,10 @@ pub(super) fn transcript_page(
         let position: u64 = r.get(0)?;
         let (frame, card) = if r.get::<_, Option<bool>>(4)? == Some(true) {
             if let Some(id) = r.get_ref(1)?.as_str()?.strip_prefix("widget:") {
-                (super::widgets::frame(tx, &q.session, id)?, None)
+                (
+                    super::widgets::frame(tx, &q.session, id, position, r.get(2)?)?,
+                    None,
+                )
             } else {
                 let meta: Option<String> = tx
                     .query_row(
@@ -165,7 +175,7 @@ pub(super) fn transcript_page(
                 (frame, card)
             }
         } else {
-            (worker_frame(r.get(3)?)?, None)
+            (worker_frame(&q.session, r.get(3)?)?, None)
         };
         let prompt = prompt(tx, &q.session, r.get_ref(1)?.as_str()?, r.get(2)?, &frame)?;
         let event = Event {
@@ -194,6 +204,59 @@ pub(super) fn transcript_page(
         last,
         events,
     })
+}
+
+// Only a hint. Read and authorize the normal tail, including mutable answers
+// and pins. Omit an overlap only after checking its exact bytes on this read.
+fn tail_bytes(
+    tx: &Transaction<'_>,
+    q: &TranscriptAsk,
+    answers: bool,
+    hint: Option<&str>,
+) -> Result<Vec<u8>> {
+    let page = transcript_page(tx, q, answers)?;
+    if q.before.is_none()
+        && q.after.is_none()
+        && let Some((range, digest)) = hint.and_then(|s| s.split_once(':'))
+        && let Some((start, end)) = range.split_once('-')
+        && let (Ok(start), Ok(end)) = (start.parse::<u64>(), end.parse::<u64>())
+        && start > 0
+        && start <= end
+        && end <= page.last
+        && end - start < 128
+        && let Some(first) = page.events.first().map(|e| e.position)
+        && start <= first
+        && first <= end
+    {
+        use sha2::{Digest, Sha256};
+        let take = page.events.partition_point(|e| e.position <= end);
+        // New frames can have pushed the beginning out of the window.
+        let previous;
+        let prefix = if start == first {
+            &page.events[..take]
+        } else {
+            previous = transcript_page(
+                tx,
+                &TranscriptAsk {
+                    session: q.session.clone(),
+                    after: Some(start - 1),
+                    before: None,
+                    limit: Some(end - start + 1),
+                },
+                answers,
+            )?;
+            &previous.events[..]
+        };
+        if prefix.len() as u64 == end - start + 1
+            && format!("{:x}", Sha256::digest(serde_json::to_vec(prefix)?)) == digest
+        {
+            return Ok(serde_json::to_vec(
+                &json!({"first":page.first,"last":page.last,
+                "reuse":take,"events":&page.events[take..]}),
+            )?);
+        }
+    }
+    Ok(serde_json::to_vec(&page)?)
 }
 
 fn within_page_limit(bytes: usize) -> bool {
@@ -242,8 +305,8 @@ impl Joined {
         let result = tokio::task::spawn_blocking(move || {
             let _slot = slot;
             self.check_read(identity.as_deref(), &q.session)?;
-            let page = self.read_open(&q.session, |tx| transcript_page(tx, &q, answers))?;
-            Ok::<_, anyhow::Error>(serde_json::to_vec(&page)?)
+            let hint = headers.get("matrix-tail").and_then(|v| v.to_str().ok());
+            self.read_open(&q.session, |tx| tail_bytes(tx, &q, answers, hint))
         })
         .await;
         match result {

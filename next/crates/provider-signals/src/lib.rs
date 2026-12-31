@@ -10,14 +10,15 @@ use serde_json::Value;
 #[must_use]
 pub enum Decision {
     Conversation,
-    /// A classifier refused this answer. Pause this session before dispatch.
+    /// The model refused this answer, or the worker outlives a failure that
+    /// proves nothing about the account. Pause this session before dispatch.
     HoldSession,
     Account {
         name: &'static str,
         stop_workers: bool,
     },
 }
-use Decision::{Account, Conversation};
+use Decision::{Account, Conversation, HoldSession};
 
 const fn signal(name: &'static str) -> Decision {
     Account {
@@ -192,6 +193,45 @@ pub fn event(provider: &str, event: &RuntimeEvent) -> Option<Decision> {
     }
 }
 
+/// The provider refused the credential that one worker works with. Where the
+/// service keeps the newest credential of an account, this says nothing about
+/// the account: another Machine can have used up the older one.
+pub fn credential_refused(provider: &str, event: &RuntimeEvent) -> bool {
+    match event {
+        RuntimeEvent::Status {
+            state: machine_wire::WorkerState::Crashed,
+            detail,
+        } => credential_failure(provider, detail.as_deref()),
+        RuntimeEvent::Error { message } => provider == "codex" && unauthorized(message),
+        RuntimeEvent::TurnEnded { stop_reason, .. } => {
+            provider == "codex"
+                && stop_reason
+                    .strip_prefix("error: ")
+                    .is_some_and(unauthorized)
+        }
+        _ => false,
+    }
+}
+
+/// The same for a rejected start or a crash.
+pub fn credential_failure(provider: &str, detail: Option<&str>) -> bool {
+    provider == "codex" && detail.is_some_and(|raw| unauthorized(claude::unwrapped(raw)))
+}
+
+fn unauthorized(raw: &str) -> bool {
+    // Only what the rules below already took for a refusal of the account.
+    codex(raw) == Some(UNKNOWN)
+        && serde_json::from_str::<Value>(raw.strip_prefix("Internal error: ").unwrap_or(raw))
+            .is_ok_and(|data| {
+                let info = &data["codexErrorInfo"];
+                let nested = info.as_object().and_then(|tag| tag.values().next());
+                info == "unauthorized"
+                    || info.get("unauthorized").is_some()
+                    || data["httpStatusCode"] == 401
+                    || nested.is_some_and(|detail| detail["httpStatusCode"] == 401)
+            })
+}
+
 // Matrix 68e580ad7a, src/acp_session_conformance_tests.rs, and Codex v2.
 fn codex(raw: &str) -> Option<Decision> {
     let data: Value =
@@ -252,16 +292,21 @@ fn antigravity(raw: &str) -> Option<Decision> {
             "rate_limited" | "verification_required" | "location_unsupported" | "suspended" => {
                 known("antigravity", code)
             }
-            "unknown_refusal" => Some(Conversation),
+            // Its worker lives on, so nothing else would stop the queue.
+            "unknown_refusal" => Some(HoldSession),
             _ => None,
         };
     }
-    if evidence.contains_key("uncertain_effect") {
-        return None;
-    }
+    // As in signal_transition: neither an uncertain effect nor missing proof
+    // says anything about the account. Listed refusals and other classes do.
+    let unproven = matches!(class, "ok" | "unknown_refusal")
+        && backend
+            .get("refusals")
+            .is_none_or(|r| r.as_array().is_some_and(Vec::is_empty));
     let code = match header {
         "antigravity_prompt_rejected:image_answer"
             if class == "not_dispatched"
+                && !evidence.contains_key("uncertain_effect")
                 && evidence.get("prompt_rejected")? == "image_answer"
                 && ["dispatches", "successes", "transient"]
                     .iter()
@@ -270,7 +315,7 @@ fn antigravity(raw: &str) -> Option<Decision> {
         {
             "image_answer"
         }
-        "antigravity_turn_error" if class == "ok" => {
+        "antigravity_turn_error" if unproven => {
             return match data.get("errorKind") {
                 None if !evidence.contains_key("antigravity_step_failure") => Some(Conversation),
                 Some(kind) if kind == "provider_auth_failed" => Some(UNKNOWN),
@@ -278,7 +323,7 @@ fn antigravity(raw: &str) -> Option<Decision> {
                 _ => None,
             };
         }
-        _ if class == "ok" && data["errorKind"] == "provider_step_failed" => {
+        _ if class == "ok" && unproven && data["errorKind"] == "provider_step_failed" => {
             return step(
                 header.strip_prefix("antigravity_step_failed:")?,
                 evidence.get("antigravity_step_failure")?,
@@ -321,7 +366,10 @@ fn step(name: &str, step: &Value) -> Option<Decision> {
         }
         (Some("UNAVAILABLE" | "INTERNAL" | "DEADLINE_EXCEEDED"), None | Some(500..=599))
         | (None, Some(500..=599)) => Some(OVERLOAD),
-        _ => Some(UNKNOWN),
+        // Google refused access or quota without a reason the proxy knows.
+        (Some("UNAUTHENTICATED" | "PERMISSION_DENIED" | "RESOURCE_EXHAUSTED"), _)
+        | (_, Some(401 | 403 | 429)) => Some(UNKNOWN),
+        _ => Some(HoldSession),
     }
 }
 

@@ -1,11 +1,13 @@
 //! What one session asks of another through control.apply: the receipt of the
 //! operation, and the watch that tells the sender how its message ended.
 use super::*;
+use acts::{ELSEWHERE, PERSON_ONLY};
 use rusqlite::{OptionalExtension, Transaction};
 use std::collections::BTreeSet;
 
 pub(crate) mod acts;
 pub(crate) mod content;
+pub(crate) mod create;
 pub(crate) mod inline;
 pub(crate) mod past;
 
@@ -42,6 +44,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
          CREATE INDEX IF NOT EXISTS agent_watch_open ON agent_watches(created_ms) WHERE state='open';
          CREATE INDEX IF NOT EXISTS agent_watch_caller ON agent_watches(caller,child);
          CREATE INDEX IF NOT EXISTS agent_watch_child ON agent_watches(child);
+         CREATE INDEX IF NOT EXISTS agent_past ON agent_operations(caller) WHERE json_extract(receipt,'$.past') IS NOT NULL;
          CREATE INDEX IF NOT EXISTS agent_watch_due ON agent_watches(notice) WHERE notice='owed';",
     )?;
     Ok(())
@@ -51,6 +54,10 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 pub(super) fn park(tx: &Transaction<'_>, _: u64) -> Result<()> {
     tx.execute(
         "UPDATE agent_watches SET state='ended',notice='dropped' WHERE state='open' OR notice='owed'",
+        [],
+    )?;
+    tx.execute(
+        "UPDATE agent_operations SET receipt=json_remove(receipt,'$.past') WHERE json_extract(receipt,'$.past') IS NOT NULL",
         [],
     )?;
     Ok(())
@@ -68,10 +75,33 @@ pub(super) fn is_message(id: &str) -> bool {
         .is_some_and(|id| id.starts_with(PREFIX))
 }
 
-/// A session asked for this command, and its owner stands for it. It starts
-/// a worker like any program, never like a person.
-pub(super) fn by_session(id: &str) -> bool {
-    is_message(id) || id.starts_with("command:now-agent-")
+/// A session asked for this command, and its owner stands for it. The record
+/// names the session. It starts a worker like any program, never like a person.
+pub(super) fn by_session(id: &str, sender: &Principal) -> bool {
+    matches!(sender, Principal::Agent(_))
+        && (is_message(id)
+            || id.starts_with("command:now-agent-")
+            || id.starts_with("command:stop-agent-"))
+}
+
+/// The session that sent this message, for the page.
+pub(super) fn from_session(tx: &Transaction<'_>, session: &str, id: &str) -> Result<Option<Id>> {
+    if !is_message(id) {
+        return Ok(None);
+    }
+    let by: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT principal FROM service_ops WHERE session=? AND id=?",
+            (session, id),
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(
+        match by.as_deref().map(serde_json::from_slice).transpose()? {
+            Some(Principal::Agent(from)) => Some(from),
+            _ => None,
+        },
+    )
 }
 
 /// One accepted operation. Its receipt is part of the transaction that also
@@ -91,6 +121,10 @@ pub(crate) struct Order {
     /// The revision at which the session slept with nothing waiting. A pause
     /// or a message since then is not touched.
     pub asleep: Option<u64>,
+    /// Where the session goes that this order creates.
+    pub place: Option<create::Place>,
+    /// It only helps a message forward that is stored with its own receipt.
+    pub helps: bool,
 }
 
 /// Whether a session, or the root of a child of a call, is one of `owner`.
@@ -156,14 +190,8 @@ impl Order {
         Ok(())
     }
 
-    pub(super) fn save(
-        &self,
-        tx: &Transaction<'_>,
-        service: &Joined,
-        target: &str,
-        prompt: &str,
-        now: u64,
-    ) -> Result<()> {
+    /// Whether the target takes this now. Asked again in the commit.
+    fn admits(&self, tx: &Transaction<'_>, service: &Joined, target: &str) -> Result<()> {
         let sender = self.check(tx, service, target)?;
         ensure!(
             self.plain || !service.wider_mode(tx, target, &self.caller, &sender)?,
@@ -175,7 +203,29 @@ impl Order {
                 past::TURN_CHANGED
             );
         }
+        Ok(())
+    }
+
+    pub(super) fn save(
+        &self,
+        tx: &Transaction<'_>,
+        service: &Joined,
+        target: &str,
+        prompt: &str,
+        now: u64,
+    ) -> Result<()> {
+        self.admits(tx, service, target)?;
+        if self.helps {
+            return Ok(());
+        }
         self.receipt(tx, now)?;
+        match &self.place {
+            Some(create::Place::Beside) => folders::spawned(tx, &self.caller, target, None)?,
+            Some(create::Place::In(folder)) => {
+                folders::spawned(tx, &self.caller, target, Some(folder))?;
+            }
+            None => {}
+        }
         if let Some(id) = &self.watch {
             ensure!(!full(tx)?, "too many watches");
             tx.execute(
@@ -384,6 +434,14 @@ impl Joined {
         })
     }
 
+    pub(crate) fn writes_to_sessions(&self) -> bool {
+        self.offers.agent_messages
+    }
+
+    pub(crate) fn publishes_widgets(&self) -> bool {
+        self.offers.agent_widgets
+    }
+
     pub(crate) fn acts_on_sessions(&self) -> bool {
         self.offers.agent_sessions
     }
@@ -417,6 +475,9 @@ impl Joined {
                 return Ok(None);
             };
             let mut receipt: Value = serde_json::from_str(&raw)?;
+            if let Some(receipt) = receipt.as_object_mut() {
+                receipt.remove("past");
+            }
             if receipt["status"] == "pending" && receipt["delivery"] != "interrupt" {
                 // An addition to a turn is settled by the worker, later.
                 let state: Option<String> = tx
@@ -505,14 +566,48 @@ impl Joined {
         }
         let (front, past) = match way {
             Way::Past(turn) => {
-                let before = self.before(session, turn.as_ref())?;
+                let before = self.before(session, prompt, turn.as_ref())?;
+                order.receipt["past"] = serde_json::to_value(&before)?;
                 order.turn = turn;
                 (true, Some(before))
             }
             Way::Queue { front } => (front, None),
             Way::Turn(..) => bail!("no way"),
         };
-        let (content, files) = self.attach(session, message)?;
+        if !message.only_text() {
+            // What is refused anyway stores no file.
+            let service = self.lane(session)?;
+            self.db
+                .read_with(|tx| order.admits(tx, &service, session))?;
+        }
+        let (content, added) = self.attach(session, message)?;
+        let service = match self
+            .deliver(session, prompt, text, content, front, &order)
+            .await
+        {
+            Ok(service) => service,
+            Err(error) => {
+                let _ = self.detach(session, &order, added);
+                return Err(error);
+            }
+        };
+        if let Some(past) = past {
+            service.push(&order.caller, &order.operation, &past).await;
+        }
+        Ok(())
+    }
+
+    /// Stores the message in the queue, and gives the service that did it.
+    async fn deliver(
+        &self,
+        session: &str,
+        prompt: &str,
+        text: &str,
+        content: Option<Attachments>,
+        front: bool,
+        order: &Order,
+    ) -> Result<Self> {
+        let by = Principal::Agent(order.caller.clone());
         let request = Request::Prompt(Prompt {
             wrap: None,
             held: None,
@@ -529,26 +624,18 @@ impl Joined {
         });
         ensure!(request.validate().is_ok(), INVALID);
         let service = self.select_account(&request)?;
-        let _guard = service
+        let guard = service
             .entering(&by, &request)
             .map_err(|_| anyhow::anyhow!(BUSY))?;
         let admit =
             || service.accept_all(by.clone(), &request, None, None, None, Some(order.clone()));
-        let sent = if service.recovered.is_some() {
-            service.admit_prompt(session, admit).await
+        if service.recovered.is_some() {
+            service.admit_prompt(session, admit).await?;
         } else {
-            admit().await
-        };
-        if let Err(error) = sent {
-            if !again(&error.to_string()) {
-                let _ = self.detach(files);
-            }
-            return Err(error);
+            admit().await?;
         }
-        if let Some(turn) = past {
-            service.push(session, prompt, turn.as_deref()).await;
-        }
-        Ok(())
+        drop(guard);
+        Ok(service)
     }
 
     /// Finds the watched messages that came to an end, and turns without

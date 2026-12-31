@@ -3,7 +3,7 @@
 import { record } from "../crates/service/contract.generated.ts";
 import type { Json } from "./wire.ts";
 
-export function forkTarget(body: Json, linked: boolean): Json | false | undefined {
+export function forkTarget(body: Json, linked: boolean): Record<string, unknown> | false | undefined {
   const {
     agent_id, provider, provider_account_id, overrides, config, inherit_settings,
     copy_workspace, include_uncommitted, project, before_seq, ...rest

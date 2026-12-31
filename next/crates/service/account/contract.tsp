@@ -42,11 +42,14 @@ model Meter { used: Percentage; reset?: Count; }
 model Limit { id: Id; name: Detail; used: Percentage; reset?: Count; minutes?: Count; }
 alias Limits = List<Limit, 64>;
 model Quota { read_ms: Count; short?: Meter; week?: Meter; limits?: Limits; }
-model AccountReading { label: Id; since_ms?: Count; quota?: Quota; turn?: TurnReading; observed?: ObservedWindows; }
+model QuotaRefresh { last_ms: Count; next_ms: Count; busy: Flag; failed?: Id; }
+model AccountReading { label: Id; since_ms?: Count; quota?: Quota; refresh?: QuotaRefresh; turn?: TurnReading; observed?: ObservedWindows; }
 alias Readings = List<AccountReading, 1024>;
 model SettingsSnapshot { about?: Detail; capacity?: CapacityRows; machines?: MachineRows; providers?: ProviderRows; usage?: Readings; }
 alias Reasons = List<Detail, 1024>;
-model ProviderRow { label: Id; provider: Id; primary: Flag; signed_in: Flag; generation: Count; holds: Reasons; release?: Holds; pending: Flag; can_login: Flag; can_logout: Flag; uncertain: Flag; }
+alias WaitingMachines = List<Id, 1024>;
+model SignOut { waiting?: WaitingMachines; }
+model ProviderRow { label: Id; provider: Id; primary: Flag; signed_in: Flag; generation: Count; holds: Reasons; release?: Holds; pending: Flag; can_login: Flag; can_logout: Flag; uncertain: Flag; sign_out?: SignOut; }
 alias ProviderRows = List<ProviderRow, 1024>;
 model MachineRow { machine: Id; connected: Flag; since_ms: Count; version?: Detail; generation?: Id; maximum?: Count; used: Count; }
 alias MachineRows = List<MachineRow, 1024>;

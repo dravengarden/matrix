@@ -48,6 +48,11 @@ impl Rig {
         if let Some(m) = mode {
             v["agent_calls"] = m;
         }
+        // The limits of a real service. The 40 ms of the other fixtures close
+        // the line on a busy host; slow.rs proves what happens then.
+        v["account"]["policy"]["write_ms"] = json!(15_000);
+        v["account"]["policy"]["lease_ms"] = json!(10_000);
+        v["agent_messages"] = json!(true);
         tweak(&mut v);
         fs::write(&cfg, v.to_string())?;
         Self::launch(root, cfg, Path::new(BIN)).await
@@ -288,6 +293,15 @@ impl Rig {
     async fn person(&mut self, body: Value) -> Result<Value> {
         api(&self.host, &body).await
     }
+    async fn idle(&mut self, s: &str) -> Result<()> {
+        timeout(Duration::from_secs(60), async {
+            while self.hist(s).await?["summary"]["activity"] != "idle" {
+                self.pump(25).await?;
+            }
+            anyhow::Ok(())
+        })
+        .await?
+    }
     fn texts(&self, s: &str) -> Vec<&str> {
         self.prompts
             .iter()
@@ -323,13 +337,7 @@ async fn blocked_by_notice(
 
     for n in 0..=allowed {
         r.finish("n-a", "EndTurn").await?;
-        timeout(Duration::from_secs(10), async {
-            while r.hist("n-a").await?["summary"]["activity"] != "idle" {
-                r.pump(25).await?;
-            }
-            anyhow::Ok(())
-        })
-        .await??;
+        r.idle("n-a").await?;
         let a = r
             .ask(
                 "n-a",
@@ -594,21 +602,27 @@ async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut r = ready(root.path(), |_| {}).await?;
         r.finish("n-a", "EndTurn").await?;
+        r.idle("n-a").await?;
         let a = r
             .ask("n-a", "one", "calls.start", job("child work"))
             .await?;
         let child = a["value"]["child"].as_str().unwrap().to_owned();
-        r.pump(1500).await?;
+        r.until("the child did not start", |r| r.texts(&child).len() == 1)
+            .await?;
         // The first call ends. The person then sends two prompts to the child.
         r.finish(&child, "EndTurn").await?;
-        r.pump(1500).await?;
+        r.until("no notice of the first call", |r| r.texts("n-a").len() == 2)
+            .await?;
+        r.idle(&child).await?;
         for op in ["person1", "person2"] {
-            r.person(json!({"tag":"prompt","session":child,"operation":op,"text":op}))
-                .await?;
+            r.say(&child, op).await?;
         }
-        r.pump(1500).await?;
+        r.until("the person's first prompt did not start", |r| {
+            r.texts(&child).len() == 2
+        })
+        .await?;
         r.finish("n-a", "EndTurn").await?;
-        r.pump(800).await?;
+        r.idle("n-a").await?;
         let b = r
             .ask(
                 "n-a",
@@ -620,6 +634,11 @@ async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
         ensure!(b["state"] == "ok", "{b}");
         r.lag = lag;
         r.finish(&child, "EndTurn").await?;
+        r.until("the person's second prompt did not start", |r| {
+            r.texts(&child).len() == 3
+        })
+        .await?;
+        // Time for a wrong end of the call that only waits behind it.
         r.pump(1500).await?;
         r.lag = 0;
         let state = r
@@ -629,10 +648,17 @@ async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
         assert_eq!(state["state"], "open");
         // Everything then goes well.
         r.finish(&child, "EndTurn").await?;
-        r.pump(1500).await?;
+        r.until("the second call did not start", |r| {
+            r.texts(&child).last() == Some(&"more work")
+        })
+        .await?;
         r.finish(&child, "EndTurn").await?;
-        r.pump(1500).await?;
+        r.until("no notice of the second call", |r| {
+            r.texts("n-a").len() == 3
+        })
+        .await?;
         r.finish("n-a", "EndTurn").await?;
+        // Time for a second notice of the same call.
         r.pump(1500).await?;
         let state = r
             .ask("n-a", "x", "calls.get", json!({"call":b["value"]["call"]}))

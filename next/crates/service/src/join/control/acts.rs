@@ -46,7 +46,7 @@ impl Joined {
     }
 
     /// A command of the owner, asked for by one of their sessions.
-    async fn act(&self, session: &str, request: &Request, order: &Order) -> Result<()> {
+    pub(super) async fn act(&self, session: &str, request: &Request, order: &Order) -> Result<()> {
         ensure!(request.validate().is_ok(), INVALID);
         let owner = self.registration(session)?.owner;
         let _guard = self
@@ -141,6 +141,7 @@ impl Joined {
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?)
         };
+        let by = Principal::Agent(order.caller.clone());
         let change = |tx: &Transaction<'_>| {
             order.sender(tx, self)?;
             let before = gone(tx)?;
@@ -149,7 +150,7 @@ impl Joined {
                 if manage::trashed(tx, &q.session)?.is_some() {
                     continue;
                 }
-                Self::once_in(tx, &owner, ("trash", &q.operation, &q.session), q, |tx| {
+                Self::once_in(tx, &by, ("trash", &q.operation, &q.session), q, |tx| {
                     service.trash_in(tx, &owner, q, *revision, state)
                 })?;
             }

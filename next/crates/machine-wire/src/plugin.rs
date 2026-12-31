@@ -136,6 +136,14 @@ pub enum PluginKind {
     EvalMetricPack,
 }
 
+impl PluginKind {
+    /// What a person may install on a Machine from a release pinned by the host.
+    #[must_use]
+    pub fn managed(&self) -> bool {
+        matches!(self, Self::WorkspaceExtension | Self::MachineBrowser)
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct PluginContractInventory {

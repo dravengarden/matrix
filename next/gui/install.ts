@@ -1,3 +1,4 @@
+import { forgetTail } from "./tail.ts";
 import { artifactPath, widgetPath, widgetRequest } from "./widgets.ts";
 import { UiLogs } from "./uiLogs.ts";
 import { OpenFirst } from "./openFirst.ts";
@@ -74,6 +75,7 @@ import { LATER, heldAction, folderTrashConfirmation } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
 import { offered, type Change, type Changed } from "./manage.ts";
 import { signedTransport } from "./proof.ts";
+import { browserRequest, browsersOffered, browserStream, withBrowsers } from "./machineBrowser.ts";
 import { deviceDataset, deviceRows, localTransport, openMain, validDataset } from "./off.ts";
 const migrating = document.currentScript?.dataset["old"] !== "off";
 const main = document.currentScript?.dataset["main"];
@@ -244,6 +246,7 @@ function signedOut(): void {
 /** Invalidate outstanding reads before another tab or a late reply can
  * reopen this screen. A successful explicit logout reloads in the page. */
 function forgetPage(): void {
+  forgetTail();
   signOutGeneration++;
   priority.cancel();
   // Asked for by the page that ends here.
@@ -304,6 +307,12 @@ function person(): Json | undefined {
 
 // The cached name opens device storage only. It never advances the service
 // deadline or authorizes a network request.
+function tailScope(): string | undefined {
+  try {
+    const user = principal();
+    return !migrating && user && !page.left ? JSON.stringify([user, page.mark]) : undefined;
+  } catch { return undefined; }
+}
 function principal(): string | undefined {
   const raw: unknown = JSON.parse(localStorage.getItem(IDENTITY) ?? "null");
   if (!record(raw) || !record(raw["me"])) return undefined;
@@ -370,6 +379,9 @@ function drawn(): Drawn[] {
     typeof row["provider"] === "string" ? [{ provider: row["provider"] }] : []);
 }
 const priority = new OpenFirst();
+if (!migrating) Object.assign(globalThis, {
+  matrixWeakLine: () => active?.reading()?.weak === true,
+});
 const READABLE = "matrix-readable";
 async function waitForList(signal: AbortSignal, conversation = false): Promise<void> {
   const readyLine = () => conversation ? active?.reading() : active?.connected();
@@ -512,11 +524,13 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
               detail: { provider_accounts: 1 },
             }));
         });
-        return initial;
+        return withBrowsers(choice, initial, call);
       }
     }
     const response = await dashboard(req, path, choice, descriptor, call).catch(() => no("Account status unavailable."));
-    if (response) return response;
+    if (response)
+      return path === "/api/provider-accounts" && req.method === "GET"
+        ? withBrowsers(choice, response, call).catch(() => no("Account status unavailable.")) : response;
   }
   if (path === "/api/automations" || path.startsWith("/api/automations/") || path === "/api/cards/query") {
     if (choice === undefined) await readChoice(req.signal).catch(() => false);
@@ -549,8 +563,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
     if (choice === undefined) await readChoice(req.signal).catch(() => false);
+    const browser = descriptor && await browserRequest(req, path, choice, descriptor, call);
+    if (browser) return browser;
     const login = await sessionLogin(req,choice,descriptor,call,sessionStorage,showLoginSteps);
-    if (login) return login;
+    if (login) return path === "/api/provider-accounts" ? withBrowsers(choice, login, call) : login;
   }
   // A document can open before the first list.
   if (path.startsWith("/api/doc-translation/") && choice === undefined)
@@ -951,6 +967,25 @@ function conversation(session: string, req: Request): Promise<Response> {
   return answer.promise;
 }
 
+/** What this device holds of it. On a new device nothing is stored yet, and the
+ *  document that has just come from the service is not read a second time. */
+async function heldPage(): Promise<Response | undefined> {
+  const order = (name: string): number => Number(/^(?:matrix-v|cowboy-v)(\d+)-shell$/.exec(name)?.[1] ?? 0);
+  try {
+    // What the page or its worker has read last (off-worker.js).
+    const seen = await caches.match("/matrix-seen", { cacheName: "matrix-seen" });
+    if (seen) return seen;
+    const names = (await caches.keys()).filter((name) => order(name) > 0).sort((a, b) => order(b) - order(a));
+    for (const name of names) {
+      const page = await caches.match("/", { cacheName: name });
+      if (page) return page;
+    }
+  } catch {
+    // The page is asked for as a whole.
+  }
+  return undefined;
+}
+
 async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : input, location.href);
   if (!migrating && url.origin === location.origin && (url.pathname === "/sw.js" ||
@@ -962,13 +997,20 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     // A timestamp would discard the static shell's validator on each check.
     if (!migrating && !(input instanceof Request) && (init?.method ?? "GET") === "GET")
       return priority.background(async signal => {
-        const cached = await globalThis.caches?.match("/").catch(() => undefined);
+        const cached = await heldPage();
+        if (!cached && main && performance.now() < 120_000)
+          return new Response(`<script type="module" src="${main}"></script>`, { headers: { "content-type": "text/html" } });
         const tag = cached?.headers.get("etag");
         const headers = new Headers(init?.headers);
         if (tag) headers.set("If-None-Match", tag);
         const reply = await network("/", { ...init, headers, cache: "no-cache",
           signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
-        return cached && tag && reply.status === 304 ? cached : reply;
+        if (cached && tag && reply.status === 304) return cached;
+        if (reply.ok) {
+          const copy = reply.clone();
+          await globalThis.caches?.open("matrix-seen").then((cache) => cache.put("/matrix-seen", copy)).catch(() => undefined);
+        }
+        return reply;
       });
   }
   // Only its version is read. Asked with what is held, that is a few bytes.
@@ -1240,7 +1282,7 @@ class Line extends EventTarget {
       this.#same(reply);
       if (reply.ok) this.#answered();
       return reply;
-    }, uploads, (reply) => this.#same(reply), listings, firstSession, migrating ? undefined : priority),
+    }, uploads, (reply) => this.#same(reply), listings, firstSession, migrating ? undefined : priority, tailScope),
     undefined, undefined, undefined, reviewState, undefined, presses,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
@@ -1648,7 +1690,11 @@ Object.assign(globalThis, {
         address.protocol.replace(/^ws/, "http") === location.protocol
       )
         return new Line(url, typeof protocols === "string" ? [protocols] : (protocols ?? []));
-      if (!migrating) throw new Error("This connection is unavailable.");
+      if (!migrating) {
+        const picture = address.host === location.host ? browserStream(address, choice) : undefined;
+        if (picture === undefined || state !== "ready") throw new Error("This connection is unavailable.");
+        return new target(picture, protocols);
+      }
       return new target(url, protocols);
     },
   }),
@@ -1673,7 +1719,7 @@ function prepare(): void {
   preparedProjects = projects(AbortSignal.timeout(ANSWER_MS));
   preparedProjects.catch(() => undefined);
   if (firstSession) return;
-  prepared = new Service(network, undefined, undefined, listings, firstSession, priority);
+  prepared = new Service(network, undefined, undefined, listings, firstSession, priority, tailScope);
   prepared.earlyList(0);
   prepared.earlyFolders();
 }
@@ -1757,7 +1803,7 @@ if (!migrating) {
     }, true);
     document.addEventListener("click", event => {
       const path = event.composedPath();
-      if (!heldAction(path) && (folderTrashEnabled() || !folderTrashConfirmation(path))) return;
+      if (!heldAction(path, browsersOffered(choice)) && (folderTrashEnabled() || !folderTrashConfirmation(path))) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       active?.tell(LATER);

@@ -1,6 +1,8 @@
 // Messages between sessions through control.apply, against the real service.
 use super::*;
 
+#[path = "control_create.rs"]
+mod created;
 #[path = "control_sessions.rs"]
 mod sessions;
 
@@ -50,6 +52,48 @@ impl Rig {
         db.execute_batch(sql)?;
         Ok(())
     }
+    /// What the calling session did there. The record names that session, and
+    /// never the person for whom it acts.
+    fn acts(&self, session: &str) -> Result<Vec<String>> {
+        let path = self.cfg.parent().context("no root")?;
+        let db = rusqlite::Connection::open(path.join("ledger/ledger.sqlite"))?;
+        let mut rows = db.prepare(
+            "SELECT (SELECT CAST(payload AS TEXT) FROM deliveries WHERE recipient='session:'||?1 AND input_id=o.id),
+               CAST(principal AS TEXT) FROM service_ops o WHERE session=?1 AND id GLOB '*agent-*'
+             UNION ALL SELECT CASE WHEN operation GLOB 'request/*' THEN 'request' ELSE input_id END,
+               CAST(principal AS TEXT) FROM service_reviews WHERE session=?1 AND operation GLOB '*agent-*'",
+        )?;
+        let mut acts = Vec::new();
+        for row in rows.query_map([session], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            let (what, by): (String, String) = row?;
+            ensure!(
+                by.contains(r#"{"Agent":"n-a"}"#) && !by.contains("Person"),
+                "{what} is of {by}"
+            );
+            let what = match serde_json::from_str::<Value>(&what) {
+                Ok(input) => {
+                    let command = input["payload"].as_str().context("no command")?;
+                    serde_json::from_str::<Value>(command)?["tag"]
+                        .as_str()
+                        .context("no tag")?
+                        .to_owned()
+                }
+                Err(_) => what,
+            };
+            acts.push(what);
+        }
+        acts.retain(|act| act != "request" && act != "submit");
+        acts.sort();
+        Ok(acts)
+    }
+    fn uploads(&self) -> Result<Vec<String>> {
+        let path = self.cfg.parent().context("no root")?;
+        let db = rusqlite::Connection::open(path.join("ledger/ledger.sqlite"))?;
+        let mut rows = db.prepare("SELECT digest FROM service_uploads ORDER BY digest")?;
+        Ok(rows
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
     /// The service dies at once and starts again. Both workers live on.
     async fn restart(&mut self, between: &str) -> Result<()> {
         self.restart_as(Path::new(BIN), between).await
@@ -57,19 +101,76 @@ impl Rig {
     async fn restart_as(&mut self, binary: &Path, between: &str) -> Result<()> {
         self.host.child.kill().await?;
         self.ledger(between)?;
+        if binary != Path::new(BIN) {
+            self.forget_new_settings()?;
+        }
         self.host = Process::start_with(&self.cfg, binary).await?;
+        self.join(&["n-a", TARGET]).await?;
+        if binary != Path::new(BIN) {
+            return Ok(());
+        }
+        self.granted().await
+    }
+    /// The way back takes out what the release before does not know.
+    fn forget_new_settings(&self) -> Result<()> {
+        let mut v: Value = serde_json::from_slice(&fs::read(&self.cfg)?)?;
+        v.as_object_mut()
+            .context("no settings")?
+            .remove("agent_messages");
+        fs::write(&self.cfg, v.to_string())?;
+        Ok(())
+    }
+    /// The program answers whether it can take this ledger over.
+    fn check_return(&self, binary: &Path) -> Result<()> {
+        self.forget_new_settings()?;
+        let root = self.cfg.parent().context("no folder")?;
+        // The check marks the ledger it reads, so it gets a copy.
+        let copy = tempfile::tempdir()?;
+        fs::copy(&self.cfg, copy.path().join("config"))?;
+        fs::create_dir(copy.path().join("ledger"))?;
+        for file in fs::read_dir(root.join("ledger"))? {
+            let file = file?;
+            fs::copy(
+                file.path(),
+                copy.path().join("ledger").join(file.file_name()),
+            )?;
+        }
+        for (old, new) in [
+            ("witness", "generation"),
+            ("witness.lock", "generation.lock"),
+        ] {
+            fs::copy(root.join(old), copy.path().join(old))?;
+            fs::copy(root.join(old), copy.path().join(new))?;
+        }
+        let check = std::process::Command::new(binary)
+            .arg("--check-return")
+            .arg(copy.path())
+            .output()?;
+        ensure!(
+            check.status.success(),
+            "{}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+        Ok(())
+    }
+    /// The Machine is back, with these workers alive.
+    async fn join(&mut self, alive: &[&str]) -> Result<()> {
         let mut ws = dial(&self.host, &self.line.0, &self.line.1).await?;
         let hello = read(&mut ws).await?;
         read(&mut ws).await?;
         let mut inventory = frame("runtime");
         inventory["frame"]["controller_epoch"] = hello["controller_epoch"].clone();
-        inventory["frame"]["workers"] = json!([self.worker("n-a")?, self.worker(TARGET)?]);
+        inventory["frame"]["workers"] = json!(
+            alive
+                .iter()
+                .map(|s| self.worker(s))
+                .collect::<Result<Vec<_>>>()?
+        );
         ws.send(Message::Text(inventory.to_string().into())).await?;
         self.ws = ws;
-        self.pump(1000).await?;
-        if binary != Path::new(BIN) {
-            return Ok(());
-        }
+        self.pump(1000).await
+    }
+    async fn granted(&mut self) -> Result<()> {
         // The grant of the worker is confirmed again.
         for _ in 0..20 {
             let list = self.ask("n-a", "", "control.list", json!({})).await?;
@@ -265,6 +366,14 @@ async fn a_message_joins_the_running_turn_or_says_that_it_did_not() -> Result<()
     let taken = r.apply("now", now).await?;
     assert_eq!(taken["value"]["status"], "injected", "{taken}");
     assert_eq!(r.control_receipt("now").await?, taken["value"]);
+    // The conversation says who sent it. An old reader is not told.
+    let ask = json!({"tag":"history","session":TARGET});
+    let page = api_reading(&r.host, &ask, "senders").await?;
+    let added = &page["items"][0]["steers"][0];
+    assert_eq!(added["from_session"], "n-a", "{page}");
+    assert_eq!(added["operation"], taken["value"]["domain_operation"]);
+    let page = api(&r.host, &ask).await?;
+    assert!(page["items"][0]["steers"][0]["from_session"].is_null());
     r.finish(TARGET, "EndTurn").await?;
     r.pump(1000).await?;
     let late = r
@@ -330,7 +439,71 @@ async fn an_interrupt_replaces_the_turn_it_names() -> Result<()> {
     r.until("the queue did not go on", |r| r.texts(TARGET).len() == 3)
         .await?;
     ensure!(r.texts(TARGET) == ["keep", "now", "later"] && r.other.len() == 1);
+    let acts = r.acts(TARGET)?;
+    ensure!(acts == ["stop"], "{acts:?}");
     r.host.stop().await
+}
+
+/// The service dies after it stored the message and before it stored the Stop.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn an_interrupt_stops_its_turn_after_a_crash() -> Result<()> {
+    // No Stop can be stored, as if the service had died before it.
+    const CRASH: &str = "CREATE TRIGGER crash BEFORE INSERT ON service_ops
+         WHEN NEW.id GLOB 'command:stop-agent-*' BEGIN SELECT RAISE(ABORT,'crash'); END";
+    for later in [false, true] {
+        let root = tempfile::tempdir()?;
+        let mut r = pair(root.path(), |v| {
+            v["send_first"] = json!(true);
+            v["queue_control"] = json!(true);
+        })
+        .await?;
+        r.pump(500).await?;
+        r.restart(CRASH).await?;
+        let target = r.options(TARGET).await?["target"].clone();
+        let ask = submit(
+            TARGET,
+            "now",
+            json!({"delivery":"interrupt","target":target}),
+        );
+        // Its answer is lost with the service.
+        let mut action = invoke("control.apply", ask.clone());
+        action["operation"] = json!("now");
+        let call = json!({"type":"event","event":{"event":"managed_call","request_id":"lost","grant":r.grants["n-a"],"action":action}});
+        r.ws.send(Message::Text(call.to_string().into())).await?;
+        r.pump(2000).await?;
+        ensure!(r.other.is_empty(), "{:?}", r.other);
+        ensure!(r.acts(TARGET)?.is_empty());
+        if later {
+            // The turn ended before the service was back. The next one stays.
+            r.finish(TARGET, "EndTurn").await?;
+            r.until("the message did not run", |r| r.texts(TARGET).len() == 2)
+                .await?;
+        }
+        r.restart("DROP TRIGGER crash").await?;
+        if later {
+            r.pump(1500).await?;
+            ensure!(r.other.is_empty(), "stopped a later turn: {:?}", r.other);
+            ensure!(r.texts(TARGET) == ["keep", "now"]);
+            r.host.stop().await?;
+            continue;
+        }
+        r.until("the turn was not stopped", |r| !r.other.is_empty())
+            .await?;
+        ensure!(r.other.len() == 1 && r.other[0].contains("cancel"));
+        let again = r.apply("now", ask.clone()).await?;
+        assert_eq!(again["value"]["status"], "pending", "{again}");
+        assert!(again["value"]["past"].is_null(), "{again}");
+        r.finish(TARGET, "Cancelled").await?;
+        r.until("the message did not run", |r| r.texts(TARGET).len() == 2)
+            .await?;
+        assert_eq!(r.apply("now", ask).await?["value"]["status"], "submitted");
+        r.pump(1000).await?;
+        ensure!(r.texts(TARGET) == ["keep", "now"] && r.other.len() == 1);
+        ensure!(r.acts(TARGET)? == ["stop"]);
+        r.host.stop().await?;
+    }
+    Ok(())
 }
 
 /// It passes a pause alone. The others behind it wait on.
@@ -366,6 +539,8 @@ async fn a_forced_message_passes_the_turn_and_the_pause() -> Result<()> {
     r.finish(TARGET, "EndTurn").await?;
     r.pump(1000).await?;
     ensure!(r.texts(TARGET) == ["keep", "cut", "idle"] && r.other.len() == 1);
+    let acts = r.acts(TARGET)?;
+    ensure!(acts == ["send_now", "send_now", "stop"], "{acts:?}");
     let both = submit(TARGET, "x", json!({"force":true,"notify":true}));
     let both = r.apply("both", both).await?;
     assert_eq!(both["value"]["error"], "notify_requires_next_turn");
@@ -402,6 +577,58 @@ async fn a_message_carries_images_and_files() -> Result<()> {
     assert_eq!(audio["value"]["status"], "rejected", "{audio}");
     r.pump(500).await?;
     ensure!(r.texts(TARGET).len() == 2);
+    r.host.stop().await
+}
+
+/// What another message uses stays, also when the same file comes again.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_refused_message_leaves_no_file_behind() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| v["uploads"] = json!(true)).await?;
+    let file = |text: &str| json!({"type":"resource","resource":{"uri":"file:///x/a.md","mimeType":"text/markdown","text":text}});
+    let sent = submit(TARGET, "x", json!({"content":[file("used")]}));
+    let sent = r.apply("sent", sent).await?;
+    assert_eq!(sent["value"]["status"], "accepted", "{sent}");
+    let before = r.uploads()?;
+    ensure!(!before.is_empty());
+    // Only the store refuses this: sending first is not offered here.
+    let more = json!({"force":true,"content":[file("used"),file("new")]});
+    let no = r.apply("no", submit(TARGET, "x", more.clone())).await?;
+    assert_eq!(no["value"]["status"], "rejected", "{no}");
+    assert_eq!(r.uploads()?, before);
+    // Nothing is stored for a target that is not of this person.
+    let gone = r.apply("gone", submit("n-x", "x", more)).await?;
+    assert_eq!(gone["error"]["code"], "not_found", "{gone}");
+    assert_eq!(r.uploads()?, before);
+    r.finish(TARGET, "EndTurn").await?;
+    r.until("the message did not arrive", |r| r.texts(TARGET).len() == 2)
+        .await?;
+    assert_eq!(r.blocks[0]["resource"]["text"], "used", "{}", r.blocks);
+    r.host.stop().await
+}
+
+/// A page that does not know the field yet gets the answer it knows.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_message_shows_which_session_sent_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |_| {}).await?;
+    for text in ["one", "two"] {
+        r.apply(text, submit(TARGET, text, json!({}))).await?;
+    }
+    let ask = json!({"tag":"history","session":TARGET});
+    let page = api_reading(&r.host, &ask, "senders").await?;
+    let last = page["items"][2]["prompt"].clone();
+    r.person(json!({"tag":"withdraw","session":TARGET,"operation":"off","prompt":last}))
+        .await?;
+    let page = api_reading(&r.host, &ask, "senders").await?;
+    let items = page["items"].as_array().context("no items")?;
+    let from: Vec<_> = items.iter().map(|i| i["from_session"].clone()).collect();
+    assert_eq!(from, [Value::Null, json!("n-a"), json!("n-a")], "{page}");
+    assert_eq!(items[2]["state"]["tag"], "kept", "{page}");
+    let old = r.hist(TARGET).await?;
+    ensure!(!old.to_string().contains("from_session"), "{old}");
     r.host.stop().await
 }
 
@@ -671,33 +898,7 @@ async fn stored_messages_survive_a_return_to_the_release_before() -> Result<()> 
     r.pump(1500).await?;
     ensure!(r.told().is_empty());
     r.host.child.kill().await?;
-    // The check marks the ledger it reads, so it gets a copy.
-    let copy = tempfile::tempdir()?;
-    fs::copy(&r.cfg, copy.path().join("config"))?;
-    fs::create_dir(copy.path().join("ledger"))?;
-    for file in fs::read_dir(root.path().join("ledger"))? {
-        let file = file?;
-        fs::copy(
-            file.path(),
-            copy.path().join("ledger").join(file.file_name()),
-        )?;
-    }
-    for (old, new) in [
-        ("witness", "generation"),
-        ("witness.lock", "generation.lock"),
-    ] {
-        fs::copy(root.path().join(old), copy.path().join(old))?;
-        fs::copy(root.path().join(old), copy.path().join(new))?;
-    }
-    let check = std::process::Command::new(binary)
-        .arg("--check-return")
-        .arg(copy.path())
-        .output()?;
-    ensure!(
-        check.status.success(),
-        "{}",
-        String::from_utf8_lossy(&check.stderr)
-    );
+    r.check_return(binary)?;
     r.restart_as(binary, "").await?;
     r.finish(TARGET, "EndTurn").await?;
     r.until("three did not run", |r| r.texts(TARGET).len() == 4)
@@ -718,6 +919,130 @@ async fn stored_messages_survive_a_return_to_the_release_before() -> Result<()> 
     r.pump(1500).await?;
     ensure!(r.told().len() == 3 && r.texts(TARGET) == ["keep", "one", "two", "three"]);
     r.host.stop().await
+}
+
+/// The release before does not know the Stop that is still owed. It lets the
+/// turn end and sends the message once. The way forward stops no later turn.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn an_open_interrupt_survives_a_return_to_the_release_before() -> Result<()> {
+    const CRASH: &str = "CREATE TRIGGER crash BEFORE INSERT ON service_ops
+         WHEN NEW.id GLOB 'command:stop-agent-*' BEGIN SELECT RAISE(ABORT,'crash'); END";
+    let Some(before) = std::env::var_os("RETURN_SERVICE").map(PathBuf::from) else {
+        return Ok(());
+    };
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        v["send_first"] = json!(true);
+        v["queue_control"] = json!(true);
+    })
+    .await?;
+    r.pump(500).await?;
+    r.restart(CRASH).await?;
+    let target = r.options(TARGET).await?["target"].clone();
+    let ask = submit(
+        TARGET,
+        "now",
+        json!({"delivery":"interrupt","target":target}),
+    );
+    let mut action = invoke("control.apply", ask);
+    action["operation"] = json!("now");
+    let call = json!({"type":"event","event":{"event":"managed_call","request_id":"lost","grant":r.grants["n-a"],"action":action}});
+    r.ws.send(Message::Text(call.to_string().into())).await?;
+    r.pump(2000).await?;
+    ensure!(r.other.is_empty() && r.acts(TARGET)?.is_empty());
+    r.host.child.kill().await?;
+    r.ledger("DROP TRIGGER crash")?;
+    r.check_return(&before)?;
+    r.restart_as(&before, "").await?;
+    r.pump(1500).await?;
+    ensure!(r.other.is_empty(), "{:?}", r.other);
+    ensure!(r.texts(TARGET) == ["keep"]);
+    r.finish(TARGET, "EndTurn").await?;
+    r.until("the message did not run", |r| r.texts(TARGET).len() == 2)
+        .await?;
+    // The third start within the window brakes the account, so nobody has tools.
+    r.host.child.kill().await?;
+    r.host = Process::start_with(&r.cfg, Path::new(BIN)).await?;
+    r.join(&["n-a", TARGET]).await?;
+    r.pump(3000).await?;
+    ensure!(r.other.is_empty(), "stopped a later turn: {:?}", r.other);
+    ensure!(r.texts(TARGET) == ["keep", "now"] && r.acts(TARGET)?.is_empty());
+    r.host.stop().await
+}
+
+/// Without the setting the operation is as if missing, and nothing is stored.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn no_session_writes_to_another_without_the_setting() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        v.as_object_mut().unwrap().remove("agent_messages");
+        v["send_first"] = json!(true);
+        v["queue_control"] = json!(true);
+        v["agent_reach"] = json!(["fixture"]);
+    })
+    .await?;
+    let list = r.ask("n-a", "", "control.list", json!({})).await?;
+    ensure!(list["state"] == "ok" && !list.to_string().contains("queue.submit"));
+    for more in [json!({}), json!({"force":true})] {
+        let sent = r.apply("closed", submit(TARGET, "x", more)).await?;
+        ensure!(sent["state"] == "error", "{sent}");
+    }
+    r.finish(TARGET, "EndTurn").await?;
+    r.pump(1500).await?;
+    ensure!(r.texts(TARGET) == ["keep"] && r.acts(TARGET)?.is_empty());
+    r.host.stop().await
+}
+
+/// Without the setting no agent publishes a widget and no page can answer one.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn no_session_publishes_a_widget_without_the_setting() -> Result<()> {
+    let document = json!({"schema":"cowboy.widget/1","title":"Q","root":{"type":"button","id":"yes","label":"Yes","action":{"kind":"prompt"}}});
+    for open in [false, true] {
+        let root = tempfile::tempdir()?;
+        let mut r = ready(root.path(), |v| {
+            if open {
+                v["agent_widgets"] = json!(true);
+            }
+        })
+        .await?;
+        let state = if open { "ok" } else { "error" };
+        let publish = json!({"widget_id":"q","document":document});
+        for (op, name, args) in [
+            ("w", "widgets.publish", publish),
+            ("", "widgets.list", json!({})),
+            ("", "widgets.read", json!({"widget_id":"q"})),
+            (
+                "",
+                "receipts.get",
+                json!({"domain":"widgets","operation":"w"}),
+            ),
+        ] {
+            let answer = r.ask("n-a", op, name, args).await?;
+            assert_eq!(answer["state"], state, "{name} {answer}");
+        }
+        let (code, _) = r
+            .host
+            .request(
+                "/v1/widgets/n-a/q/interactions",
+                Some(r#"{"node_id":"yes","revision":1,"values":[]}"#),
+                &format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n"),
+            )
+            .await?;
+        assert_eq!(code, if open { 200 } else { 404 });
+        let db = rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?;
+        let count = |table: &str| {
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get::<_, i64>(0)
+            })
+        };
+        assert_eq!(count("session_widgets")?, i64::from(open));
+        assert_eq!(count("widget_receipts")?, i64::from(open));
+        r.host.stop().await?;
+    }
+    Ok(())
 }
 
 /// "far" is a second Machine. Only the ledger says who is there.

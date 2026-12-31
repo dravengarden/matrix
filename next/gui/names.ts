@@ -1,4 +1,4 @@
-import { record } from "../crates/service/contract.generated.ts";
+import { array, record } from "../crates/service/contract.generated.ts";
 import type { Json } from "./wire.ts";
 
 // What a person reads instead of an account scope or a Machine ID. A name is only
@@ -14,8 +14,28 @@ function table(raw: unknown, kind: "accounts" | "machines"): ReadonlyMap<string,
   );
 }
 
-export const accountName = (raw: unknown, scope: string): string =>
-  table(raw, "accounts").get(scope) ?? scope;
+const rows = (raw: unknown): readonly Json[] =>
+  record(raw) && array(raw["accounts"]) ? raw["accounts"].filter(record) : [];
+
+/** Where one sign-in serves several Machines, each has a scope of its own. A
+ *  person reads and chooses only the account that they all belong to. */
+export function accountOf(raw: unknown, scope: string): string {
+  const name = rows(raw).find((a) => a["scope"] === scope)?.["account"];
+  return typeof name === "string" ? name : scope;
+}
+
+/** The scope of an account on one Machine. The service checks what is sent. */
+export function placeOf(raw: unknown, account: string, machine: unknown): string {
+  const place = rows(raw).find(
+    (a) => a["machine"] === machine && (a["account"] ?? a["scope"]) === account,
+  )?.["scope"];
+  return typeof place === "string" ? place : account;
+}
+
+export function accountName(raw: unknown, scope: string): string {
+  const account = accountOf(raw, scope);
+  return table(raw, "accounts").get(account) ?? account;
+}
 
 export const machineName = (raw: unknown, id: string): string =>
   table(raw, "machines").get(id) ?? id;
