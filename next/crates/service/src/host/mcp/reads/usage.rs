@@ -20,7 +20,9 @@ export interface Cowboy {
 // selection_too_large: describe:true then deeper path (32KiB/page).
 // observed_at_ms/refresh: freshness; unavailable quota is unknown.
 // rateLimits: usedPercent is USED; resetsAt epoch seconds; windowDurationMins minutes.
-// Activity is not quota. Select paths before returning data."#
+// Activity is not quota. Latest worker report plus /windows/{today,day,week,month}
+// when measured. UTC today, rolling 24h/7d/30d for this placement and sign-in.
+// measured and hits_known count turns with token and cache readings. Not lifetime totals."#
 );
 pub(in crate::host::mcp) const DIAGNOSTICS: Family = Family {
     operations: &["usage.diagnostics"],
@@ -46,7 +48,7 @@ pub(in crate::host::mcp) const OFFERED: Topic = Topic {
     },
     ..TOPIC
 };
-fn observation(r: &Reader, id: &str) -> Result<(Value, Value, Value), String> {
+fn observation(r: &Reader, id: &str, section: &str) -> Result<(Value, Value, Value), String> {
     let a = r.door.sources.accounts.get(id).ok_or("not_found")?;
     let generation = a
         .login
@@ -54,12 +56,23 @@ fn observation(r: &Reader, id: &str) -> Result<(Value, Value, Value), String> {
         .and_then(std::sync::Weak::upgrade)
         .and_then(|l| l.current())
         .filter(|_| a.enabled);
+    observed(r.tx, id, r.label(id), &a.provider, generation, section)
+}
+
+fn observed(
+    tx: &Transaction<'_>,
+    id: &str,
+    label: &str,
+    provider: &str,
+    generation: Option<u64>,
+    section: &str,
+) -> Result<(Value, Value, Value), String> {
     let mut quota = Value::Null;
     let mut activity = Value::Null;
     if let Some(g) = generation {
-        quota = json!(crate::join::quota::latest(r.tx, id, g).map_err(|_| "unavailable")?);
-        let text: Option<String> =
-            r.tx.query_row(
+        quota = json!(crate::join::quota::latest(tx, id, g).map_err(|_| "unavailable")?);
+        let text: Option<String> = tx
+            .query_row(
                 "SELECT reading FROM settings_turn WHERE scope=? AND generation=?",
                 (id, g),
                 |row| row.get(0),
@@ -71,12 +84,35 @@ fn observation(r: &Reader, id: &str) -> Result<(Value, Value, Value), String> {
                 serde_json::from_str::<crate::account_contract::TurnReading>(&text)
                     .map_err(|_| "unavailable")?
             );
+            // Aggregate only for an explicit activity read, in the same
+            // authorized transaction and generation as the last turn.
+            if section == "activity" {
+                let windows = crate::join::usage_totals::windows(tx, id, g, crate::host::now())
+                    .map_err(|_| "unavailable")?;
+                if windows.month.turns > 0 {
+                    activity["windows"] = json!(windows);
+                }
+            }
         }
     }
-    let at = quota["read_ms"].as_u64().max(activity["read_ms"].as_u64());
-    let usage = limits(&a.provider, &quota);
-    let header = json!({"account":id,"label":r.label(id),"status":if at.is_some(){"available"}else{"unavailable"},
- "source":usage["source"],"observed_at_ms":at.filter(|n|*n>0),"refresh":null,"refreshing":false,"error":null});
+    // A turn can arrive hours after the quota reading. Neither reading
+    // supplies the timestamp of the other or of an absent account profile.
+    let usage = limits(provider, &quota);
+    let activity_only = section == "activity" || (section == "list" && usage.is_null());
+    let at = match section {
+        "account" => None,
+        _ if activity_only => activity["read_ms"].as_u64(),
+        _ => usage["observed_at_ms"].as_u64(),
+    };
+    let source = if activity_only && at.is_some() {
+        json!("worker")
+    } else if at.is_some() {
+        usage["source"].clone()
+    } else {
+        Value::Null
+    };
+    let header = json!({"account":id,"label":label,"status":if at.is_some(){"available"}else{"unavailable"},
+ "source":source,"observed_at_ms":at.filter(|n|*n>0),"refresh":null,"refreshing":false,"error":null});
     Ok((header, usage["rate_limits"].clone(), activity))
 }
 
@@ -113,7 +149,7 @@ fn read(r: &Reader, op: &str, args: &Value) -> Read {
             .filter(|id| after.is_none_or(|a| id.as_str() > a));
         let mut accounts = vec![];
         for id in ids.by_ref().take(limit) {
-            let (mut header, quota, activity) = observation(r, id)?;
+            let (mut header, quota, activity) = observation(r, id, "list")?;
             header["sections"] =
                 json!({"account":false,"quota":!quota.is_null(),"activity":!activity.is_null()});
             accounts.push(header);
@@ -131,12 +167,12 @@ fn read(r: &Reader, op: &str, args: &Value) -> Read {
         &["account", "section", "path", "offset", "limit", "describe"],
     )?;
     let account = arg_str(args, "account")?;
-    let (mut value, quota, activity) = observation(r, account)?;
     let section = match args.get("section") {
         None | Some(Value::Null) => "quota",
         Some(Value::String(s)) if matches!(s.as_str(), "quota" | "account" | "activity") => s,
         _ => return Err("invalid_argument: section must be quota, account or activity".into()),
     };
+    let (mut value, quota, activity) = observation(r, account, section)?;
     let data = match section {
         "quota" => &quota,
         "activity" => &activity,
@@ -220,6 +256,32 @@ fn diagnostics_are_paged_without_machine_details() -> anyhow::Result<()> {
         .unwrap();
         assert_eq!(page["page"]["data"][0]["name"], "desk", "{page}");
         assert!(!page.to_string().contains("private"));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_new_turn_cannot_make_old_quota_look_fresh() -> anyhow::Result<()> {
+    let (_dir, d) = super::super::sessions::tests::fixture_of("mine")?;
+    d.root.journal().write_with(|tx| {
+        tx.execute_batch(r#"
+          INSERT INTO settings_quota(scope,generation,at,reading) VALUES('a',3,10,'{"read_ms":10,"week":{"used":15}}');
+          INSERT INTO settings_turn VALUES('a',3,'{"read_ms":20,"total":88,"context_size":500}');
+        "#)?;
+        for (scope, generation) in [("a", 3), ("a", 2), ("b", 3)] {
+            tx.execute("INSERT INTO settings_observed VALUES(?,?,?,10,2,4)", (scope, generation, crate::host::now()))?;
+        }
+        let report = |g, section| observed(tx, "a", "Personal", "codex", g, section).unwrap();
+        let (header, _, latest) = report(Some(3), "list");
+        assert_eq!(header["observed_at_ms"], 10);
+        assert!(latest.get("windows").is_none());
+        let (header, _, activity) = report(Some(3), "activity");
+        assert_eq!(header["observed_at_ms"], 20);
+        assert_eq!(activity["context_size"], 500);
+        assert_eq!(activity["windows"]["month"]["turns"], 1);
+        assert_eq!(activity["windows"]["month"]["cached"], 4);
+        assert!(report(None, "activity").2.is_null());
+        assert!(report(Some(4), "activity").2.is_null());
         Ok(())
     })
 }
