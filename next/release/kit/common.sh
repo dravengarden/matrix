@@ -71,6 +71,15 @@ def between(label, manifest):
     if subprocess.run(["bash",sys.argv[1]+"/between.sh",label]).returncode:
         sys.exit(73)
 release.BETWEEN = between
+# activate() may call switch() a second time on its own. Run the return
+# precheck before that call can stop even the edge.
+install = release.switch
+def guarded(label, *args, **kwargs):
+    if label != sys.argv[2] and subprocess.run(
+            ["bash", sys.argv[1]+"/between.sh", label, "--before"]).returncode:
+        sys.exit(73)
+    return install(label, *args, **kwargs)
+release.switch = guarded
 release.PATIENCE, ask, ended = 60, release.answers, []
 
 
@@ -100,7 +109,7 @@ try:
 except release.Refused as refusal:
     sys.exit(f"refused: {refusal}")
 P
-  rc=$?; no_closer; if [ "$rc" = 73 ]; then echo "held after stop, inspect and recover"; exit 3; fi; return $rc; }
+  rc=$?; no_closer; return "$rc"; }
 put() { install -m 600 "$1" "$E/.new.tmp" && mv -f "$E/.new.tmp" "$2"; }
 MARK=$H/.sixteenth-step   # what is under way; a killed script leaves it, recover.sh reads it
 lock() { exec 9>/run/matrix-next-sixteenth.lock; flock -n 9 || no "another step of this kit is running"; }
@@ -108,6 +117,7 @@ page_pending() { local dir; dir=$(python3 -I -c 'import json,sys; print(json.loa
 begin() { page_pending && no "run recover.sh for pending page"; [ ! -e "$MARK" ] || no "a step was cut ($(cat "$MARK")): run recover.sh first"; echo "$*" > "$MARK.tmp" && mv -f "$MARK.tmp" "$MARK"; }
 finish() { rm -f "$MARK"; }
 bring() { # bring ID: use the slice-aware installer for either version, also when half of it is done already. Gap: some seconds
+  [ "${2:-}" = checked ] || bash "$HERE/between.sh" "$1" --before || return 73
   close_pages; python3 -I - "$HERE" "$1" <<'P'
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -118,10 +128,35 @@ def between(label, manifest):
     if subprocess.run(["bash",sys.argv[1]+"/between.sh",label]).returncode:
         sys.exit(73)
 release.BETWEEN = between
+manifest = release.release(sys.argv[2])[1]
+if not release.readable(manifest):
+    sys.exit("target cannot read this ledger format")
 release.switch(sys.argv[2], release.ByHand())
 P
-  local rc=$?; no_closer; if [ "$rc" = 73 ]; then echo "held after stop, inspect and recover"; exit 3; fi; return $rc; }
+  local rc=$?; no_closer; return "$rc"; }
 before_link() { if [ -n "$1" ] && [ "$1" != none ]; then ln -sfn "$1" $H/.previous.tmp && mv -Tf $H/.previous.tmp $H/previous; else rm -f $H/previous; fi; }
+can_return() {
+  python3 -IB "$HERE/reader.py" --before "$1" "$E/service.of-$1.json"
+}
+
+# Keep the marker on refusal. Restore the matching config, units and timers
+# even if BETWEEN failed after halt. Never stop an answering candidate merely
+# because a return was refused. Re-entering after a kill uses the same files.
+keep_new() {
+  local label=$1 file=$2
+  echo "RETURN REFUSED or interrupted. Keeping newer release $label; marker retained for recovery." >&2
+  put "$file" "$E/service.json" || exit 3
+  if [ "$(readlink "$H/current")" != "releases/$label" ] || ! runs || ! answers; then
+    NO_CLOSE=1 bring "$label" || echo "Reinstall of $label failed" >&2
+  fi
+  if [ "$(readlink "$H/current")" = "releases/$label" ] && health; then
+    echo "Newer release $label is answering; inspect the refusal before recover.sh" >&2
+  else
+    echo "Neither release verified; immediate intervention required" >&2
+  fi
+  exit 3
+}
+
 settled_ledger() { # on the stopped ledger: may the version before go on with it? $1 its ID, $2 its configuration. Prints every reason
   local direction from to rest current config
   read -r direction from to rest < "$MARK" || return 1
@@ -130,7 +165,6 @@ settled_ledger() { # on the stopped ledger: may the version before go on with it
     switch|rolling) current=$to; config=$E/service.to-$to.json ;;
     *) return 1 ;;
   esac
-  runuser -u matrix-next -- python3 -I "$HERE/pair.py" "$LEDGER" || return 1
   python3 -I "$HERE/reader.py" "$current" "$config" "$1" "$2"; }
 
 window() {
