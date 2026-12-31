@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -18,9 +19,13 @@ import urllib.request
 HOME = Path("/opt/matrix-next")
 
 
-def inside(program, config):
+def inside(program, config, uploader=None):
     """In the closed unit: healthy within a minute, and it ends by itself when asked."""
     listen, name = (json.loads(Path(config).read_text())[k] for k in ("listen", "public_name"))
+    if uploader:
+        copies = Path(json.loads(Path(config).read_text())["backup"])
+        if any(copies.iterdir()):
+            raise ValueError("expected empty rehearsal copies")
     service = subprocess.Popen([program, "--config", config])
     try:
         for _ in range(60):
@@ -33,6 +38,15 @@ def inside(program, config):
             except (OSError, ValueError):
                 continue
             if health["blocked"] is False:
+                if uploader:
+                    if not any(p.suffix == ".sqlite" for p in copies.iterdir()):
+                        service.send_signal(signal.SIGUSR1)
+                    for _ in range(180):
+                        time.sleep(1)
+                        if any(p.suffix == ".sqlite" for p in copies.iterdir()):
+                            break
+                    subprocess.run([sys.executable, "-IB", Path(__file__).with_name("read_copy.py"),
+                                    uploader, copies], check=True)
                 return
         sys.exit("not healthy after a minute")
     finally:
@@ -77,12 +91,19 @@ def main(new, old, *configurations):
         closed(program(new), "--restore", work / new)
         closed(program(new), "--release-restored", work / new)
         before = rows()
+        staged = HOME / "releases" / new
+        unit_text = (staged / "host/matrix-next-upload.service").read_text()
+        upload = (HOME / "upload-active/upload" if "ExecStart=/opt/matrix-next/upload-active/upload" in unit_text
+                  else staged / "service/share/matrix-next/upload")
+        upload = upload.resolve(strict=True)
         for label in (new, old):
-            closed(sys.executable, "-IB", Path(__file__).resolve(), "--inside", program(label), work / label)
+            closed(sys.executable, "-IB", Path(__file__).resolve(), "--inside", program(label), work / label, *([upload] if label == new else []))
             after = rows()
             print(f"{label} started on the copy, healthy, ended; log, attempts, operations, sessions {after}")
             if any(b < a for a, b in zip(before, after)):
                 sys.exit(f"refused: rows are gone, before {before}")
+        if "ExecStart=/opt/matrix-next/upload-active/upload" in unit_text:
+            Path("/run/matrix-next-rehearsed-upload").write_text(f"{new} {upload}\n")
 
 
 if __name__ == "__main__":

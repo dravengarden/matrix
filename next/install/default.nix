@@ -1,7 +1,7 @@
 # Assemble an already checked program, page and staged session Pack.
 # No registration export or operator configuration enters the store.
 # A package with the opened gate is refused unless `claudeOpen` names it.
-{ claudeOpen ? false, callPackage, lib, runCommand, python3, writeShellScript, systemd, package, page, session, pinnedUpload ? null }:
+{ claudeOpen ? false, callPackage, lib, runCommand, python3, writeShellScript, systemd, package, page, session, pinnedUpload ? null, retained ? null }:
 let
   full = page != null;
   # A separately activated uploader stays pinned through a service release.
@@ -56,6 +56,12 @@ in runCommand "matrix-next-install" {
     cp -R "${page}/." "$share/page/"
   ''}
   cp ${session}/{index.js,manifest.json,*.wasm} "$share/session/"
+  ${if retained != null then ''
+    # A program-only release must not change a provider or the replay sample.
+    test "$opened" = no
+    test ! -e ${retained}/provider-claude
+    cp -R ${retained}/provider ${retained}/provider-* ${retained}/replay.jsonl "$share/"
+  '' else ''
   mkdir -p "$share/provider-matrix-pi-openai"
   cp ${../plugins/matrix-pi-openai/manifest.json} "$share/provider-matrix-pi-openai/manifest.json"
   mkdir -p "$share/provider-matrix-pi-anthropic"
@@ -80,5 +86,6 @@ in runCommand "matrix-next-install" {
   fi
   cp ${../plugins/antigravity/manifest.json} "$share/provider-antigravity/manifest.json"
   cp ${../crates/service/tests/join/replay.jsonl} "$share/replay.jsonl"
+  ''}
   ${python3}/bin/python3 ${./digests.py} "$share" > "$share/digests"
 ''

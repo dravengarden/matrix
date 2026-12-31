@@ -9,11 +9,12 @@
 
   service.py on NAME=VALUE...             settings that were not there, for the program that runs; `back` takes them out again
   service.py off NAME...                  the same out again, at once
-  service.py back                         the service before, also when a page followed; the page stays
+  service.py back                         return any later page first, then the service
 
-`page.py back` is the way back for this too. Page, Pack, settings, Machine and workers stay.
+`page.py back` is the way back for this too. Pack, unrelated settings, Machine and workers stay.
 """
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -172,6 +173,29 @@ def pack(out, rev, base, thin=False, upload=None):
     step(f"packed {label}, its tests may still run")
 
 
+def recheck(label, pack):
+    """Resuming after staging, possibly after a power cut."""
+    if manifest(label) != json.loads((pack / "manifest.json").read_bytes()):
+        no("the staged manifest differs")
+    digest = hashlib.sha256((pack / "release.py").read_bytes()).hexdigest()
+    asked(f"sudo python3 -IB - {HOME}/releases/{label} {digest}", """
+import hashlib, json, runpy, sys
+from pathlib import Path
+folder = Path(sys.argv[1])
+tool = folder / "release.py"
+if hashlib.sha256(tool.read_bytes()).hexdigest() != sys.argv[2]:
+    sys.exit("staged tool differs")
+digest = runpy.run_path(str(tool))["tree_digest"]
+data = json.loads((folder / "manifest.json").read_bytes())
+for name in ("service", "edge"):
+    if str((folder / name).readlink()) != data[name]:
+        sys.exit("staged link differs: " + name)
+for name, wanted in {**data["paths"], str(folder / "host"): data["host"]}.items():
+    if digest(Path(name)) != wanted:
+        sys.exit("staged files differ: " + name)
+""")
+
+
 def live(label, minutes, hidden=None, values=None, unit=None, rolling=False):
     if rolling and (hidden or values or unit):
         no("rolling is only for a service program with unchanged settings and units")
@@ -185,6 +209,8 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False):
         run("rsync", "-r", f"{out}/pack/", f"ovh:{pack}/")
         print(asked(f"sudo nice -n 15 ionice -c3 python3 {pack}/release.py stage {pack} --apply"))
         step("staged")
+    else:
+        recheck(label, out / "pack")
     # The tool of this release drives the switch, as before.
     asked(f"sudo install -m 644 {HOME}/releases/{label}/release.py {KIT}/release.py")
     old_home, new_home = manifest(old)["service"], manifest(label)["service"]
@@ -212,7 +238,7 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False):
             no(f"rolling switch ended with {code}, see its last line")
     else:
         page.when_quiet(switch, minutes)
-    page.remember({"commit": made["commit"], "kind": "service", "new": label, "old": old, "before": made["base"], **({"values": were} if were else {})})
+    page.remember({"commit": made["commit"], "kind": "service", "new": label, "old": old, "before": made["base"], "page": live_config()["page"], **({"values": were} if were else {})})
     page.check_or_back(page.local(live_config()["page"]), before)
     remote(f"rm -r {pack}")      # this run's own upload; the release is staged and healthy
 
@@ -221,6 +247,15 @@ def back(state):
     old, new = state["old"], state["new"]
     if current() != new:
         no(f"{new} is not the release that runs")
+    target = state.get("page")
+    if not target and page.released().get("kind") == "page":
+        target = json.loads(asked(f"sudo cat /etc/matrix-next/service.of-{old}.json"))["page"]
+    if target and page.source(target) != page.source(page.live_page()):
+        if live_config().get("component_updates"):
+            page.alone(target, page.live_page())
+        elif page.switch(target, "back-page-" + time.strftime("%m%d%H%M%S"), busy=True):
+            no("page return failed")
+        page.remember(state)
     config = moved(live_config(), manifest(new)["service"], manifest(old)["service"])
     if not remote(f"sudo test -e {config['page']}/{LIST}")[0] and LIST not in run("git", "show", state["before"] + ":next/crates/service/src/host/page.rs"):
         no("the service before does not start with the page that is live: page.py back first")

@@ -6,11 +6,15 @@
 set -u
 OLD=$1; NEW=$2; UNIT=; MODE=; case ${3:-} in "") ;; --rolling) MODE=--rolling; NO_CLOSE=1 ;; --unit=matrix-next-upload.service) UNIT=${3#--unit=} ;; *) echo "refused: $3"; exit 2 ;; esac; . "$(dirname "$(readlink -f "$0")")/common.sh"
 [ "$(id -u)" = 0 ] || no "root is needed"
-lock; [ ! -e "$MARK" ] || no "a step was cut ($(cat "$MARK")): run recover.sh first"
+lock; page_pending && no "recover pending page first"; [ ! -e "$MARK" ] || no "a step was cut ($(cat "$MARK")): run recover.sh first"
 [ "$(readlink $H/current)" = "releases/$OLD" ] || no "release $OLD is not the current one"
 [ -f "$H/releases/$NEW/release.py" ] || no "release $NEW is not staged"
 [ "$(stat -c %a:%u "$E/service.to-$NEW.json")" = 600:0 ] || no "service.to-$NEW.json is missing or open"
 preflight "$NEW" "$E/service.to-$NEW.json" "$UNIT"
+if grep -q '^ExecStart=/opt/matrix-next/upload-active/upload$' "$H/releases/$NEW/host/matrix-next-upload.service"; then
+  launcher=$(readlink -e "$H/upload-active/upload") &&
+    [ "$(cat /run/matrix-next-rehearsed-upload)" = "$NEW $launcher" ] || no "rehearse this uploader with $NEW first"
+fi
 health || no "the old version is not healthy"
 put $E/service.json "$E/service.of-$OLD.json" || no "copy failed" || exit 3
 if [ "$MODE" = --rolling ]; then
