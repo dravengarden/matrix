@@ -2,7 +2,7 @@
 //! The owner's limits for them are part of this family.
 mod api;
 mod arguments;
-mod input;
+pub(super) mod input;
 pub(super) mod window;
 
 use super::{

@@ -66,6 +66,7 @@ const FAMILIES: &[Family] = &[
     own::FAMILY,
     review::FAMILY,
     sessions::FAMILY,
+    reads::models::FAMILY,
     reads::skills::FAMILY,
     reads::accounts::FAMILY,
     reads::machines::FAMILY,

@@ -215,6 +215,7 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             "calls.result",
             "calls.list",
             "calls.cancel",
+            "models.resolve",
             "accounts.list",
             "accounts.usage",
             "machines.list",
@@ -1098,6 +1099,17 @@ async fn tier(explicit: bool, preset: &str, model: &str, effort: &str) -> Result
             .is_some_and(|v| v.contains(preset)),
         "{help}"
     );
+    let resolved = observation(
+        &mut ws,
+        &g,
+        "models.resolve",
+        json!({"intents":[{"role":"analyst","provider":"codex"}]}),
+    )
+    .await?;
+    assert_eq!(
+        resolved["value"]["resolutions"][0]["binding"]["preset"], preset,
+        "{resolved}"
+    );
     let mut forged = task();
     forged["preset"] = json!("astra-6-3-max");
     assert_eq!(
@@ -1922,5 +1934,29 @@ async fn g3_accounts() -> Result<()> {
         observation(&mut ws, &g, "accounts.logins", json!({})).await?["error"]["code"],
         "capability_disabled"
     );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn g3_models() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_host, mut ws, g) = parent(root.path(), "tasks").await?;
+    let result=observation(&mut ws,&g,"models.resolve",json!({"intents":[{"role":"analyst","provider":"codex"},{"role":"reviewer"},{"role":"analyst","provider":"claude-code"}]})).await?;
+    let rows = &result["value"]["resolutions"];
+    assert_eq!(rows.as_array().map(Vec::len), Some(3), "{result}");
+    assert!(rows[1]["binding"].is_null() && rows[1]["refusal"].is_object());
+    assert!(rows[2]["binding"].is_null() && rows[2]["refusal"].is_object());
+    for intents in [
+        json!([]),
+        json!(vec![json!({"role":"reviewer"}); 17]),
+        json!([{"role":"analyst","owner":"other"}]),
+    ] {
+        assert_eq!(
+            observation(&mut ws, &g, "models.resolve", json!({"intents":intents})).await?["error"]
+                ["code"],
+            "invalid_argument"
+        );
+    }
     Ok(())
 }

@@ -255,6 +255,7 @@ pub(super) struct Topic {
 const TOPICS: &[Topic] = &[
     own::TOPIC,
     sessions::TOPIC,
+    super::reads::models::TOPIC,
     super::reads::skills::TOPIC,
     super::reads::accounts::TOPIC,
     super::reads::machines::TOPIC,

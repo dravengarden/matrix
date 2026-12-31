@@ -108,6 +108,7 @@ macro_rules! family {
 // Families
 pub(super) mod accounts;
 pub(super) mod machines;
+pub(super) mod models;
 pub(super) mod skills;
 fn binding(tx: &Transaction<'_>, id: &str) -> anyhow::Result<Option<View>> {
     let raw: Option<Vec<u8>> = tx
