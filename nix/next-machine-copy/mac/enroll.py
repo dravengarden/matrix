@@ -16,6 +16,8 @@ from websockets.sync.server import serve
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+import projects
 import guest  # existing Machine guest challenge, welcome and runtime controller
 
 SERVICE = "svc-" + "3" * 32
@@ -50,6 +52,7 @@ def agent(root, binary, endpoint, token):
         str(binary), "--no-browser", "--spawn-mode", "direct", "--max-sessions", "1",
         "--service-id", SERVICE, "--machine-id", MACHINE, "--controller-url", endpoint,
         "--worker-command", "/usr/bin/false", "--desired-generation", "fixture",
+        "--workspace-config", str(root / "projects.json"),
         "--state-dir", str(root / "state"), "--worktree-root", str(root / "worktrees"),
         "--socket", str(root / "broker"), "--provider-usage-socket", str(root / "usage"),
         "--enrollment-token-file", str(token),
@@ -64,6 +67,20 @@ def agent(root, binary, endpoint, token):
 def check(root, binary):
     for name in ("state", "worktrees", "home"):
         (root / name).mkdir(mode=0o700)
+    home = root / "home"
+    repo = home / "repo"
+    repo.mkdir()
+    alias = home / "alias"
+    alias.symlink_to(repo)
+    old = dict(version=1, workspaces=["old=" + str(p) for p in (home, repo, alias)])
+    assert len(projects.document(old, [str(repo)], home)["workspaces"]) == 1
+    for denied in (home, alias, root):
+        try:
+            projects.document(old, [str(denied)], home)
+        except ValueError:
+            continue
+        raise AssertionError("non-project root accepted")
+    (root / "projects.json").write_text(json.dumps(projects.document(old, [], home)))
     token = root / "enroll.once"
     token.write_text(TOKEN)
     guest.connections = queue.Queue()
@@ -92,6 +109,14 @@ def check(root, binary):
                     answer = replies.get(timeout=10)
                     assert answer["request_id"] == "query" and answer["accepted"] is False
                     assert answer["detail"] == "browser disabled"
+                    # A transport drop models the link loss during sleep, not a reboot.
+                    ws.close()
+                    back, second, _ = guest.connections.get(timeout=25)
+                    assert second is not ws and back["machine_id"] == MACHINE
+                    assert back["encryption_public_key"] == http.key
+                    assert back["challenge_signature"] and proc.poll() is None
+                    assert not token.exists() and not back.get("workspaces")
+                    second.close()
                 finally:
                     server.shutdown()
                     thread.join(timeout=5)
