@@ -64,6 +64,7 @@ export const useDeferredSidebarOrder: typeof original = (incoming, rows, listRef
   const pointer = useRef<{ x: number; y: number; finger: Element | null } | null>(null);
   /** These rows would move it, and no scroll can make up for that. */
   const waiting = useRef(new Set<string>());
+  const resizing = useRef<ResizeObserver | null>(null);
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -75,6 +76,10 @@ export const useDeferredSidebarOrder: typeof original = (incoming, rows, listRef
 
   useEffect(() => {
     let lifted: ReturnType<typeof setTimeout> | undefined;
+    const release = () => {
+      resizing.current?.disconnect();
+      resizing.current = null;
+    };
     const free = () => {
       if (waiting.current.size === 0) return;
       waiting.current.clear();
@@ -83,6 +88,7 @@ export const useDeferredSidebarOrder: typeof original = (incoming, rows, listRef
     // Only keep where it is. WebKit tells no row of a pointer that rests
     // while a dialog above the list closes, so the row is looked up later.
     const move = (event: PointerEvent) => {
+      release();
       clearTimeout(lifted);
       const finger = event.pointerType !== "mouse" && event.target instanceof Element ? event.target : null;
       pointer.current = { x: event.clientX, y: event.clientY, finger };
@@ -98,6 +104,7 @@ export const useDeferredSidebarOrder: typeof original = (incoming, rows, listRef
       }, 400);
     };
     const out = () => {
+      release();
       pointer.current = null;
       free();
     };
@@ -107,6 +114,7 @@ export const useDeferredSidebarOrder: typeof original = (incoming, rows, listRef
     window.addEventListener("pointercancel", up);
     document.documentElement.addEventListener("mouseleave", out);
     return () => {
+      release();
       clearTimeout(lifted);
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerdown", move, true);
@@ -148,7 +156,27 @@ export const useDeferredSidebarOrder: typeof original = (incoming, rows, listRef
     const moved = () => (place() ?? before) - before;
     const { scrollTop } = list;
     if (Math.abs(moved()) >= 1) list.scrollTop += moved();
-    if (Math.abs(moved()) < 1) return;
+    if (Math.abs(moved()) < 1) {
+      // A restored desktop row can grow after its first layout. Keep the
+      // same row under a resting mouse, without fighting a user scroll.
+      if (!at || at.finger) return;
+      resizing.current?.disconnect();
+      let adjusted = list.scrollTop;
+      const observer = new ResizeObserver(() => {
+        if (at !== pointer.current || list.scrollTop !== adjusted) return observer.disconnect();
+        const drift = moved();
+        if (Math.abs(drift) >= 1) list.scrollTop += drift;
+        adjusted = list.scrollTop;
+      });
+      resizing.current = observer;
+      for (const key of added) {
+        const addedRow = rows.get(key);
+        if (addedRow?.kind !== "session") continue;
+        const element = list.querySelector(`[data-desktop-item="${CSS.escape(addedRow.session.id)}"]`);
+        if (element) observer.observe(element, { box: "border-box" });
+      }
+      return;
+    }
     list.scrollTop = scrollTop;
     for (const key of added) waiting.current.add(key);
     renew();
