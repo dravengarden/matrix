@@ -670,6 +670,74 @@ async fn first_start_waits_for_login_and_continues_without_resume() -> Result<()
     host.stop().await
 }
 
+/// Two accounts, two places, both at work, and a third session of the second
+/// account waits. Then that account gets a hold.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_held_account_takes_no_place_of_another_one() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = pair(root.path(), false)?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    for key in ["sessions_at_once", "turns_at_once"] {
+        cfg["accounts"]["other"]["policy"]["limits"][key] = json!(2);
+    }
+    fs::write(&path, cfg.to_string())?;
+    capacity(root.path(), 2, false)?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    other(&host, json!({"tag":"open","number":1,"approval":"allowed"})).await?;
+    adopt(&host, &mut ws, false).await?;
+    let mut turns = vec![];
+    for (session, account) in [("n-a", UUID), ("n-b", SECOND)] {
+        let first = start(&host, &mut ws, session, true, account).await?;
+        let snapshot = json!({"type":"snapshot","worker":snapshot(&first)});
+        send(&mut ws, snapshot).await?;
+        says(&mut ws, session, 1, json!({"event":"ready"})).await?;
+        let ask = json!({"tag":"prompt","session":session,"operation":format!("ask-{session}"),"text":"test"});
+        scoped(&host, account, &ask).await?;
+        let id = workers::next(&mut ws, "prompt").await?["command_id"].clone();
+        let thread =
+            json!({"event":"agent_session_id","agent_session_id":session,"materialized":true});
+        says(&mut ws, session, 2, thread).await?;
+        let began = json!({"event":"turn_started","turn_id":id,"command_id":id});
+        says(&mut ws, session, 3, began).await?;
+        turns.push(id);
+    }
+    let create = json!({"tag":"create","session":"n-c","provider":"codex","operation":"create"});
+    scoped(&host, SECOND, &create).await?;
+    let ask = json!({"tag":"prompt","session":"n-c","operation":"ask-n-c","text":"test"});
+    scoped(&host, SECOND, &ask).await?;
+    let quiet = async |ws: &mut Socket| -> Result<()> {
+        let sleep = workers::next(ws, "hibernate_session");
+        match timeout(Duration::from_millis(2500), sleep).await {
+            Ok(frame) => anyhow::bail!("{frame:?}"),
+            Err(_) => Ok(()),
+        }
+    };
+    quiet(&mut ws).await.context("both are at work")?;
+    let error = r#"error: Internal error: {"codexErrorInfo":"usageLimitExceeded"}"#;
+    for (session, id, reason) in [("n-b", &turns[1], error), ("n-a", &turns[0], "EndTurn")] {
+        let end = json!({"event":"turn_ended","turn_id":id,"stop_reason":reason});
+        says(&mut ws, session, 4, end).await?;
+        quiet(&mut ws)
+            .await
+            .with_context(|| format!("{session} is idle"))?;
+    }
+    let holds = other(&host, json!({"tag":"status"})).await?["holds"].clone();
+    for h in holds.as_array().context("holds")? {
+        let release = json!({"tag":"release","id":h["id"],"reason":h["reason"]});
+        other(&host, release).await?;
+    }
+    workers::next(&mut ws, "hibernate_session").await?;
+    host.stop().await
+}
+
+async fn says(ws: &mut Socket, session: &str, seq: u64, event: Value) -> Result<()> {
+    let frame = json!({"type":"worker_event","session_id":session,"worker_epoch":"w","runtime_seq":seq,"event":event});
+    send(ws, frame).await
+}
+
 #[path = "rollback_projects.rs"]
 pub(crate) mod rollback_projects;
 

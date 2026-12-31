@@ -94,13 +94,18 @@ impl Joined {
         // chooses at a time, so one waiting start costs one place.
         let machine = self.capacity.clone();
         let choice = machine.as_ref().and_then(|c| c.choice.try_lock().ok());
+        let foreign = |s: &String| !self.owns(s).unwrap_or(true);
+        let mut shared = owners.iter().any(foreign);
         let owners = machine.as_ref().map_or(owners.clone(), |c| {
-            let foreign = |s: &String| !self.owns(s).unwrap_or(true);
-            let all = c.pressed(&self.scope, on_machine || owners.iter().any(foreign));
-            if owners.is_empty() && choice.is_some() {
-                all
-            } else {
-                owners
+            c.keep(&self.scope, pending);
+            let all = c.pressed(&self.scope, on_machine || shared);
+            match choice {
+                Some(_) if owners.is_empty() => {
+                    shared = true;
+                    all
+                }
+                None if shared => vec![],
+                _ => owners,
             }
         });
         let short = choice.is_some() && machine.as_ref().is_some_and(|c| c.short(&self.everyday));
@@ -122,11 +127,25 @@ impl Joined {
             .idle
             .retain(|s, (w, _, _)| candidates.iter().any(|(id, worker)| id == s && w == worker));
         // Wait for an End already in progress before asking for another place.
-        let mut pressure = !owners.is_empty() && !owners.iter().any(|s|{
+        let mut ending = owners.clone();
+        ending.retain(|s|{
             self.db.read_with(|tx|Ok(tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM service_ends JOIN service_runs USING(session,epoch) WHERE session=?)",
                 [s],|r|r.get::<_,bool>(0))?)).unwrap_or(true)
         });
+        // Of another account it may never finish: its worker is unreachable
+        // or its outcome waits for a person.
+        let ends = match &machine {
+            Some(c) if shared => {
+                ending.retain(|s| {
+                    let view = self.db.read_with(|tx| machine::view(tx, s));
+                    !matches!(view, Ok(Some(v)) if v.unreachable)
+                });
+                c.ending(&owners, &ending)
+            }
+            _ => !ending.is_empty(),
+        };
+        let mut pressure = !owners.is_empty() && !ends;
         // The dispatcher ends no crashed worker as an idle one.
         for s in &leaving {
             let _ = self.end_dead(s);

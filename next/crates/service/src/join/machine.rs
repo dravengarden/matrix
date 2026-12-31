@@ -854,6 +854,15 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .then(|| self.service.capacity.as_ref()?.full(&attempt.session))
             .flatten()
             .filter(|full| answer.is_ok() || full.holders.is_empty());
+        if attempt.kind == ac::Kind::Start
+            && let Some(c) = &self.service.capacity
+        {
+            if full.is_none() && answer.is_ok() {
+                c.starts(&attempt.session);
+            } else {
+                c.waits(&self.service.scope, &attempt.session, answer.is_ok());
+            }
+        }
         if full.is_some() {
             answer = Err(ac::Reason::SessionsAtOnce.into());
         }

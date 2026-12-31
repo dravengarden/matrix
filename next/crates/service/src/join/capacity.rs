@@ -6,6 +6,7 @@
 //! `session_maintenance.rs`, `session_reclaim.rs` and `memory_reclaim.rs`.
 use matrix_config::{Handle, schema as keys};
 use std::{
+    collections::BTreeMap,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -37,7 +38,35 @@ struct State {
     memory: Option<(u64, Instant)>,
     /// The accounts of which a start waits for a place on this Machine.
     waiting: std::collections::BTreeSet<String>,
+    /// The starts that wait, of every account. The longest waiter goes first.
+    line: BTreeMap<String, Waiter>,
+    /// The Ends in progress and since when they are seen.
+    ends: BTreeMap<String, Instant>,
     reclaim: Reclaim,
+}
+
+struct Waiter {
+    scope: String,
+    since: Instant,
+    /// When it last lacked nothing but a place here. Only then it holds back
+    /// others. Each account asks for itself, so one that stopped asking must
+    /// not hold them forever.
+    ready: Option<Instant>,
+}
+
+impl State {
+    /// How many starts go before this one.
+    fn ahead(&self, session: &str) -> usize {
+        let since = self.line.get(session).map(|w| w.since);
+        self.line
+            .iter()
+            .filter(|(s, w)| {
+                *s != session
+                    && w.ready.is_some_and(|at| at.elapsed() < RELEASE_TIMEOUT)
+                    && since.is_none_or(|mine| w.since < mine)
+            })
+            .count()
+    }
 }
 
 #[derive(Default)]
@@ -106,9 +135,52 @@ impl Capacity {
                 holders: vec![],
             });
         }
-        (holders.len() >= max).then(|| Full {
+        let ahead = self.state.lock().unwrap().ahead(session);
+        (holders.len() + ahead >= max).then(|| Full {
             reason: super::wait::occupied(&holders),
             holders,
+        })
+    }
+
+    /// This start waits; `ready` when it lacks nothing but a place here. Its
+    /// turn counts from its first wait, whatever it waited for.
+    pub(super) fn waits(&self, scope: &str, session: &str, ready: bool) {
+        let now = Instant::now();
+        let mut state = self.state.lock().unwrap();
+        let waiter = state.line.entry(session.into()).or_insert(Waiter {
+            scope: scope.into(),
+            since: now,
+            ready: None,
+        });
+        waiter.ready = ready.then_some(now);
+    }
+    /// It cannot start now, whatever the Machine takes. It keeps its turn.
+    pub(super) fn held(&self, session: &str) {
+        if let Some(waiter) = self.state.lock().unwrap().line.get_mut(session) {
+            waiter.ready = None;
+        }
+    }
+    pub(super) fn starts(&self, session: &str) {
+        self.state.lock().unwrap().line.remove(session);
+    }
+    pub(super) fn keep(&self, scope: &str, pending: &[String]) {
+        let mut state = self.state.lock().unwrap();
+        state
+            .line
+            .retain(|s, w| w.scope != scope || pending.contains(s));
+    }
+
+    /// Whether a place is about to become free: one of `ending` ends for less
+    /// than the time a release may take. `holders` are those that were asked.
+    pub(super) fn ending(&self, holders: &[String], ending: &[String]) -> bool {
+        let now = Instant::now();
+        let mut state = self.state.lock().unwrap();
+        state
+            .ends
+            .retain(|s, _| !holders.contains(s) || ending.contains(s));
+        ending.iter().fold(false, |any, s| {
+            let since = *state.ends.entry(s.clone()).or_insert(now);
+            any | (now.duration_since(since) < RELEASE_TIMEOUT)
         })
     }
 
@@ -231,6 +303,47 @@ mod tests {
         }
         c.report(1, false);
         assert!(c.pressed("one", false).is_empty());
+    }
+
+    #[test]
+    fn the_longest_waiter_of_all_accounts_goes_first() {
+        let c = capacity(&["n-a"]);
+        c.report(1, false);
+        c.waits("one", "n-1", true);
+        c.waits("two", "n-2", true);
+        c.report(2, false);
+        // The place is for the first, whoever asks first.
+        assert!(c.full("n-2").is_some() && c.full("n-3").is_some());
+        assert!(c.full("n-1").is_none());
+        // Held, it keeps its turn but holds nobody back.
+        c.held("n-1");
+        assert!(c.full("n-2").is_none());
+        c.waits("one", "n-1", true);
+        assert!(c.full("n-2").is_some());
+        // An account that stopped asking holds nobody back either.
+        let past = Instant::now().checked_sub(RELEASE_TIMEOUT);
+        c.state.lock().unwrap().line.get_mut("n-1").unwrap().ready = past;
+        assert!(c.full("n-2").is_none());
+        c.waits("one", "n-1", true);
+        c.starts("n-1");
+        assert!(c.full("n-2").is_none() && c.full("n-3").is_some());
+        c.keep("one", &[]);
+        assert!(c.full("n-3").is_some());
+        c.keep("two", &[]);
+        assert!(c.full("n-3").is_none());
+    }
+
+    #[test]
+    fn an_end_without_an_end_stops_nobody() {
+        let c = capacity(&["n-a", "n-b"]);
+        let (all, a) = (["n-a".to_owned(), "n-b".into()], ["n-a".to_owned()]);
+        assert!(!c.ending(&all, &[]));
+        assert!(c.ending(&all, &a) && c.ending(&all, &a));
+        let past = Instant::now().checked_sub(RELEASE_TIMEOUT).unwrap();
+        c.state.lock().unwrap().ends.insert("n-a".into(), past);
+        assert!(!c.ending(&all, &a) && c.ending(&all, &all));
+        // Refused and asked again, it has its time again.
+        assert!(!c.ending(&all, &[]) && c.ending(&all, &a));
     }
 
     #[test]

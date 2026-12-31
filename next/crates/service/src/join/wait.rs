@@ -214,6 +214,16 @@ impl Joined {
         };
         self.waits(a, &reason, holders);
     }
+    /// Something else than a place holds this start. It asks for none.
+    pub(super) fn wait_is_over(&self, session: &str) {
+        let mut rt = self.runtime.lock().unwrap();
+        rt.waiting.remove(session);
+        rt.on_machine.remove(session);
+        drop(rt);
+        if let Some(c) = &self.capacity {
+            c.held(session);
+        }
+    }
     /// The same wait for a place on the Machine, over all of its accounts.
     pub(super) fn wait_for_machine(&self, a: &ac::Attempt, full: super::capacity::Full) {
         // Draining, a place that somebody gives would not help.
