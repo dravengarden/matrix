@@ -19,11 +19,14 @@ Script and style files are packed once with Brotli at its highest level, into
 browser that reads them. `packed/hashes.json` names their digests: the service
 checks them at each read and sends the plain file if one differs. The browser
 still checks the unpacked bytes against the page. Later releases take the packed
-files of earlier ones over, so only new files cost time.
+files of earlier ones over, so only new files cost time. The build and the
+publisher unpack every one of them and compare it with the plain file.
 
 The asset host needs its own small script (`host.js`) for this. Cloudflare packs
 by itself, but about a quarter larger, and a header rule alone would pack the
 packed file a second time. Each file asked for now counts as one Worker request.
+To go back to plain static files, publish the same pages with the publisher from
+before `host.js`. The page and the service need no change.
 
 The service still serves the complete page. The browser requests local URLs,
 so relative imports, fonts, styles and cache keys never move. The service

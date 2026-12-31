@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,7 +15,16 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 from email.message import Message
 
-import publish
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from bundle import packed, publish
+
+
+def brotli(data):
+    return subprocess.run(["node", "-e", "process.stdout.write(require('zlib').brotliCompressSync("
+                           "require('fs').readFileSync(0)))"], input=data, stdout=subprocess.PIPE, check=True).stdout
+
+
+SMALL = brotli(b"good")
 
 
 class Public(io.BytesIO):
@@ -38,9 +48,9 @@ def release(page):
         '<meta name="matrix-bundle" content="https://files.test">'
         f'<script type="application/json" id="bundle-hashes">{manifest}</script>')
     (page / "packed").mkdir()
-    (page / "packed/main-12345678.js.br").write_bytes(b"small")
+    (page / "packed/main-12345678.js.br").write_bytes(SMALL)
     (page / "packed/hashes.json").write_text(json.dumps({
-        "main-12345678.js.br": base64.b64encode(hashlib.sha256(b"small").digest()).decode()}))
+        "main-12345678.js.br": base64.b64encode(hashlib.sha256(SMALL).digest()).decode()}))
 
 
 def negative(request):
@@ -143,6 +153,35 @@ class Publisher(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "mismatched"):
                 publish.stage(root, [root], "https://files.test", "https://page.test")
 
+    def test_packed_file_of_another(self):
+        """The list beside the packed files fits them. Only their contents tell."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            release(root)
+            for out, data in enumerate([brotli(b"other"), b"not packed at all"]):
+                (root / str(out)).mkdir()
+                (root / "packed/main-12345678.js.br").write_bytes(data)
+                (root / "packed/hashes.json").write_text(json.dumps({
+                    "main-12345678.js.br": base64.b64encode(hashlib.sha256(data).digest()).decode()}))
+                with self.assertRaisesRegex(ValueError, "holds other bytes"):
+                    publish.stage(root / str(out), [root], "https://files.test", "https://page.test")
+
+    def test_earlier_packed_file_of_another(self):
+        with tempfile.TemporaryDirectory() as directory:
+            earlier, page = Path(directory, "earlier"), Path(directory, "page")
+            for root in (earlier, page):
+                (root / "assets").mkdir(parents=True)
+                (root / "assets/one-12345678.js").write_bytes(b"one()")
+                (root / "assets/two-12345678.js").write_bytes(b"two()")
+            (earlier / "packed").mkdir()
+            kept = brotli(b"two()")
+            for name in ["one", "two"]:
+                (earlier / f"packed/{name}-12345678.js.br").write_bytes(kept)
+            packed.pack(page, [earlier])
+            self.assertEqual({path.name[:3]: held for path, held in publish.unpacked(page.glob("packed/*.br")).items()},
+                             {name[:3]: hashlib.sha256(name.encode()).hexdigest() for name in ["one()", "two()"]})
+            self.assertEqual((page / "packed/two-12345678.js.br").read_bytes(), kept)
+
     def test_names(self):
         with tempfile.TemporaryDirectory() as directory, chdir(directory), \
                 patch.object(publish, "check_profile"), patch.object(publish, "inventory") as inspect, \
@@ -197,7 +236,7 @@ if test "$1" = auth; then echo '{"token":"fixture"}'; exit; fi
 test "$1" = deploy
 grep -q 11111111111111111111111111111111 wrangler.jsonc
 test "$(find public -type f | wc -l)" = 2
-test "$(cat public/packed/main-12345678.js.br)" = small
+cmp public/packed/main-12345678.js.br "$HOME"/one/packed/main-12345678.js.br
 test -s host.js
 grep -q https://page.test wrangler.jsonc
 grep -q files.test wrangler.jsonc
@@ -220,7 +259,7 @@ cp public/assets/main-12345678.js "$HOME/copied"
                         self.assertIsNone(request.get_header("Authorization"))
                         if request.get_header("Accept-encoding") != "br":
                             return Public(out.read_bytes())
-                        answer = Public(b"small")
+                        answer = Public(SMALL)
                         answer.headers = copy(Public.headers)
                         answer.headers["Content-Encoding"] = coding[0]
                         return answer
@@ -259,7 +298,7 @@ cp public/assets/main-12345678.js "$HOME/copied"
                 Path("one/packed/main-12345678.js.br").write_bytes(b"other")
                 with self.assertRaisesRegex(ValueError, "unexpected packed"):
                     publish.main()
-                Path("one/packed/main-12345678.js.br").write_bytes(b"small")
+                Path("one/packed/main-12345678.js.br").write_bytes(SMALL)
                 out.write_bytes(b"bad")
                 with self.assertRaisesRegex(ValueError, "verification"):
                     publish.main()
