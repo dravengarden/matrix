@@ -840,7 +840,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     fn preflight(&self, account: &str, attempt: &ac::Attempt) -> Result<(), Error> {
         let mut state = self.authority.state(account).map_err(|_| Error::Account)?;
         let (policy, now) = self.route.policy().ok_or(Error::Account)?;
-        let answer = ac::apply(
+        let mut answer = ac::apply(
             &mut state,
             &policy,
             &now,
@@ -848,16 +848,26 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 attempt: attempt.clone(),
             },
         );
+        // The Machine writes one attempt at a time, so no other start can take
+        // the place between this look and the lease.
+        let full = (attempt.kind == ac::Kind::Start)
+            .then(|| self.service.capacity.as_ref()?.full(&attempt.session))
+            .flatten()
+            .filter(|full| answer.is_ok() || full.holders.is_empty());
+        if full.is_some() {
+            answer = Err(ac::Reason::SessionsAtOnce.into());
+        }
         if attempt.kind == ac::Kind::Start {
             self.service
                 .observe_automation_wait(&attempt.session, answer.as_ref().err());
-            self.service
-                .runtime
-                .lock()
-                .unwrap()
-                .waiting
-                .remove(&attempt.session);
-            if let Err(r) = &answer {
+            {
+                let mut rt = self.service.runtime.lock().unwrap();
+                rt.waiting.remove(&attempt.session);
+                rt.on_machine.remove(&attempt.session);
+            }
+            if let Some(full) = full {
+                self.service.wait_for_machine(attempt, full);
+            } else if let Err(r) = &answer {
                 let reopening = state.run > 1
                     && state
                         .opened
@@ -1185,10 +1195,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             );
         }
         if request.action == Action::Start && self.service.recovered.is_some() {
-            self.service.runtime.lock().unwrap().sent.insert(
-                a.session.clone(),
-                (a.attempt_id.clone(), std::time::Instant::now()),
-            );
+            let mut rt = self.service.runtime.lock().unwrap();
+            let now = std::time::Instant::now();
+            rt.sent
+                .insert(a.session.clone(), (a.attempt_id.clone(), now));
+            rt.woken.insert(a.session.clone(), now);
         }
         Ok(WriteGuard(guard, candidate.first_byte))
     }

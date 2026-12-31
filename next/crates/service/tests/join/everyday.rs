@@ -58,3 +58,90 @@ async fn account_limits_change_while_running_and_never_above_the_reviewed_one() 
     ensure!(r.texts("n-3").is_empty() && r.slept.is_empty());
     r.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_full_machine_holds_the_start_and_a_minimum_idle_time_keeps_its_places() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    capacity(root.path(), 1, false)?;
+    everyday(root.path(), "[sessions]\nreclaim_on_capacity = true\n")?;
+    let mut r = Rig::new(root.path(), tasks(), |v| {
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(3);
+    })
+    .await?;
+    r.person(create("n-1")).await?;
+    r.until("no start", |r| r.texts("n-1") == ["keep"]).await?;
+    // It is accepted, and waits for the Machine, not for its account.
+    r.person(create("n-2")).await?;
+    r.pump(1500).await?;
+    let start = r.hist("n-2").await?["summary"]["start"].clone();
+    ensure!(
+        start["reason"] == "Waiting for a free start place. Occupied by n-1",
+        "{start}"
+    );
+    r.finish("n-1", "EndTurn").await?;
+    r.pump(3000).await?;
+    ensure!(r.slept.is_empty() && r.texts("n-2").is_empty());
+    // Without the minimum the place is given at once, as before.
+    everyday(root.path(), "[sessions]\nreclaim_on_capacity = false\n")?;
+    r.until("the place was kept", |r| r.texts("n-2") == ["keep"])
+        .await?;
+    ensure!(r.slept == ["n-1"], "{:?}", r.slept);
+
+    // Draining, the worker goes on and nothing else begins or gives way.
+    r.finish("n-2", "EndTurn").await?;
+    r.pump(300).await?;
+    capacity(root.path(), 9, true)?;
+    let alive = vec![r.worker("n-2")?];
+    r.ws = workers::inventory_of(&r.host, &r.line.0, &r.line.1, alive).await?;
+    r.person(json!({"tag":"prompt","session":"n-2","operation":"on","text":"on"}))
+        .await?;
+    r.person(json!({"tag":"prompt","session":"n-1","operation":"on","text":"on"}))
+        .await?;
+    r.until("the worker stopped", |r| r.texts("n-2") == ["keep", "on"])
+        .await?;
+    r.finish("n-2", "EndTurn").await?;
+    r.pump(2500).await?;
+    let start = r.hist("n-1").await?["summary"]["start"].clone();
+    ensure!(start["reason"] == "Machine is draining", "{start}");
+    ensure!(r.slept == ["n-1"] && r.texts("n-1") == ["keep"]);
+    capacity(root.path(), 9, false)?;
+    let alive = vec![r.worker("n-2")?];
+    r.ws = workers::inventory_of(&r.host, &r.line.0, &r.line.1, alive).await?;
+    r.until("a message was lost", |r| r.texts("n-1") == ["keep", "on"])
+        .await?;
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn low_memory_ends_no_session_that_was_just_woken() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    everyday(root.path(), "[sessions]\nmemory_reclaim = true\n")?;
+    let mut r = Rig::new(root.path(), tasks(), |_| {}).await?;
+    r.person(create("n-1")).await?;
+    r.until("no start", |r| r.texts("n-1") == ["keep"]).await?;
+    r.finish("n-1", "EndTurn").await?;
+    let resources = json!({"memory_total_bytes":1,"memory_available_bytes":1,"swap_total_bytes":0,
+        "swap_free_bytes":0,"load_1m_milli":0,"cpu_count":1,"disk_total_bytes":1,
+        "disk_available_bytes":1,"memory_headroom_bytes":1,"uptime_seconds":1});
+    let mut report = json!({"type":"event","event":{"event":"host_resources","observed_at_ms":1,"resources":resources}});
+    r.ws.send(Message::Text(report.to_string().into())).await?;
+    r.pump(3000).await?;
+    ensure!(r.slept.is_empty(), "{:?}", r.slept);
+    // Twenty minutes later, seen from the ledger after a restart.
+    r.host.child.kill().await?;
+    let db = rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?;
+    db.execute("UPDATE service_activity SET changed=changed-1200000", [])?;
+    drop(db);
+    r.host = Process::start(&r.cfg).await?;
+    let alive = vec![r.worker("n-1")?];
+    r.ws = workers::inventory_of(&r.host, &r.line.0, &r.line.1, alive).await?;
+    r.pump(2500).await?;
+    ensure!(r.slept.is_empty(), "nothing is short: {:?}", r.slept);
+    report["event"]["resources"]["uptime_seconds"] = json!(2);
+    r.ws.send(Message::Text(report.to_string().into())).await?;
+    r.pump(2500).await?;
+    ensure!(r.slept == ["n-1"], "{:?}", r.slept);
+    r.host.stop().await
+}

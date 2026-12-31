@@ -1,6 +1,15 @@
 //! Only an idle, resumable worker can yield a place to another session.
-use super::*;
+use super::{capacity::WAKE_PROTECTION, *};
+use matrix_config::schema as keys;
 use std::time::{Duration, Instant};
+
+struct Used {
+    /// It waits for the end of a call.
+    caller: bool,
+    /// It was started by one. With a minimum idle time it goes first.
+    child: bool,
+    changed: u64,
+}
 
 impl Joined {
     pub(super) fn idle_withdrawn(&self, session: &str) {
@@ -47,7 +56,7 @@ impl Joined {
         link: &machine_link::Link<L>,
         pending: &[String],
     ) {
-        let owners = {
+        let (owners, on_machine) = {
             let mut runtime = self.runtime.lock().unwrap();
             runtime
                 .sent
@@ -64,20 +73,44 @@ impl Joined {
                 .retry_idle
                 .retain(|_, until| *until > Instant::now());
             runtime.waiting.retain(|s, _| pending.contains(s));
-            runtime
+            runtime.on_machine.retain(|s| pending.contains(s));
+            runtime.woken.retain(|_, at| at.elapsed() < WAKE_PROTECTION);
+            let own = runtime
                 .waiting
-                .values()
-                .find(|(_, _, holders)| !holders.is_empty())
-                .map(|(_, _, holders)| holders.clone())
-                // Starts that were accepted already go first.
-                .unwrap_or_else(|| runtime.notice.clone())
+                .iter()
+                .find(|(s, (_, _, holders))| {
+                    !holders.is_empty() && !runtime.on_machine.contains(*s)
+                })
+                .map(|(_, (_, _, holders))| holders.clone());
+            let on_machine = !runtime.on_machine.is_empty();
+            // Starts that were accepted already go first.
+            let owners = match own {
+                None if !on_machine => runtime.notice.clone(),
+                own => own.unwrap_or_default(),
+            };
+            (owners, on_machine)
         };
+        // A full Machine takes the place of any of its accounts. One of them
+        // chooses at a time, so one waiting start costs one place.
+        let machine = self.capacity.clone();
+        let choice = machine.as_ref().and_then(|c| c.choice.try_lock().ok());
+        let owners = machine.as_ref().map_or(owners.clone(), |c| {
+            let foreign = |s: &String| !self.owns(s).unwrap_or(true);
+            let all = c.pressed(&self.scope, on_machine || owners.iter().any(foreign));
+            if owners.is_empty() && choice.is_some() {
+                all
+            } else {
+                owners
+            }
+        });
+        let short = choice.is_some() && machine.as_ref().is_some_and(|c| c.short(&self.everyday));
         // They end at once, those in Trash also with waiting prompts or after a stop.
         let mut leaving = self.leaving_workers().unwrap_or_default();
         leaving.extend(self.clearing_workers().unwrap_or_default());
         if !self.offers.automations
             && self.idle_delay().is_none()
             && owners.is_empty()
+            && !short
             && leaving.is_empty()
         {
             return;
@@ -107,8 +140,22 @@ impl Joined {
             }
         }
         let mut candidates = candidates;
-        if pressure {
-            candidates.sort_by_cached_key(|(s, _)| self.last_used(s).unwrap_or((true, u64::MAX)));
+        let mut released = false;
+        // Off, a place is given at once: the limits of an account are low, and
+        // a minimum would make the next session wait for all of it.
+        let least = self
+            .everyday
+            .get(&keys::SESSIONS_RECLAIM_ON_CAPACITY)
+            .then(|| self.everyday.get(&keys::SESSIONS_RECLAIM_MIN_IDLE));
+        if pressure || short {
+            candidates.sort_by_cached_key(|(s, _)| {
+                let u = self.last_used(s).unwrap_or(Used {
+                    caller: true,
+                    child: false,
+                    changed: u64::MAX,
+                });
+                (u.caller, (short || least.is_some()) && !u.child, u.changed)
+            });
         }
         for (s, w) in candidates {
             let leaving = leaving.contains(&s);
@@ -119,11 +166,22 @@ impl Joined {
             {
                 continue;
             }
-            if !leaving && self.idle_delay().is_none() && (!pressure || !owners.contains(&s)) {
+            let gives = pressure && owners.contains(&s) && self.idle_enough(&s, least);
+            let short = short && !released && {
+                let key = &keys::SESSIONS_MEMORY_RECLAIM_MIN_IDLE;
+                self.idle_enough(&s, Some(self.everyday.get(key)))
+            };
+            if !leaving && self.idle_delay().is_none() && !gives && !short {
                 continue;
             }
-            match self.sleep_one(&s, &w, pressure && owners.contains(&s), leaving) {
-                Ok(true) => pressure = false,
+            match self.sleep_one(&s, &w, gives || short, leaving) {
+                Ok(true) => {
+                    pressure = false;
+                    if short && let Some(c) = &machine {
+                        c.releasing(&s);
+                        released = true;
+                    }
+                }
                 Ok(false) => {}
                 Err(_) => {
                     self.runtime.lock().unwrap().idle.remove(&s);
@@ -136,15 +194,31 @@ impl Joined {
     /// call that runs or has yet to be told of its end after all others.
     /// Otherwise a caller and its child would take the place from each other
     /// while a third session does not need its own.
-    fn last_used(&self, s: &str) -> Result<(bool, u64)> {
+    fn last_used(&self, s: &str) -> Result<Used> {
         self.db.read_with(|tx| {
             Ok(tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=?1 AND (state='open' OR notice='owed')),
+                 EXISTS(SELECT 1 FROM agent_calls WHERE child=?1),
                  coalesce((SELECT changed FROM service_activity WHERE session=?1),0)",
                 [s],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| {
+                    Ok(Used {
+                        caller: r.get(0)?,
+                        child: r.get(1)?,
+                        changed: r.get(2)?,
+                    })
+                },
             )?)
         })
+    }
+
+    /// Without any event for `least`, and not woken a short time ago.
+    fn idle_enough(&self, s: &str, least: Option<Duration>) -> bool {
+        let Some(least) = least else { return true };
+        !self.runtime.lock().unwrap().woken.contains_key(s)
+            && self.last_used(s).is_ok_and(|u| {
+                Duration::from_millis((self.now)().saturating_sub(u.changed)) >= least
+            })
     }
 
     fn sleep_one(&self, s: &str, w: &str, pressure: bool, leaving: bool) -> Result<bool> {

@@ -406,6 +406,9 @@ impl Machines {
                     && v.bytes().all(|b| b.is_ascii_digit() || b".-+".contains(&b))
             });
             state.maximum = Some(hello.capacity.max_sessions);
+            for capacity in peer.routes.iter().filter_map(Route::capacity) {
+                capacity.report(hello.capacity.max_sessions, hello.capacity.draining);
+            }
             state.views.disconnected();
             state.active = Some(id);
             drop(state);
@@ -443,6 +446,10 @@ impl Machines {
                                 let decoded=machine_wire::decode(&text);
                                 if let Ok(MachineFrame::Event{event:event @ (machine_wire::MachineEvent::MemoryRelayRequest{..}|machine_wire::MachineEvent::MemoryRelayResponse{..})})=decoded {
                                     drop(state);relay.event(home,peer,id,event); return Ok(())
+                                }
+                                if let Ok(MachineFrame::Event{event:machine_wire::MachineEvent::HostResources{resources,..}})=&decoded {
+                                    if let Some(c)=peer.routes.iter().find_map(Route::capacity) {c.memory(resources.memory_headroom_bytes);}
+                                    return Ok(())
                                 }
                                 if let Ok(MachineFrame::Event{event})=&decoded {
                                     if state.extensions.receive(event) {return Ok(())}

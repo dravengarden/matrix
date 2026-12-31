@@ -672,3 +672,52 @@ async fn first_start_waits_for_login_and_continues_without_resume() -> Result<()
 
 #[path = "rollback_projects.rs"]
 pub(crate) mod rollback_projects;
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_full_machine_takes_an_idle_place_of_another_account() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = pair(root.path(), false)?;
+    capacity(root.path(), 1, false)?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    other(&host, json!({"tag":"open","number":1,"approval":"allowed"})).await?;
+    adopt(&host, &mut ws, false).await?;
+    let first = start(&host, &mut ws, "n-a", true, UUID).await?;
+    let create = json!({"tag":"create","session":"n-b","provider":"codex","operation":"create"});
+    scoped(&host, SECOND, &create).await?;
+    let worker = json!({"type":"snapshot","worker":snapshot(&first)});
+    send(&mut ws, worker).await?;
+    event(&mut ws, 1, json!({"event":"ready"})).await?;
+    let ask = json!({"tag":"prompt","session":"n-a","operation":"ask","text":"test"});
+    scoped(&host, UUID, &ask).await?;
+    let prompt = workers::next(&mut ws, "prompt").await?;
+    let id = &prompt["command_id"];
+    for (seq, body) in [
+        (
+            2,
+            json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
+        ),
+        (
+            3,
+            json!({"event":"turn_started","turn_id":id,"command_id":id}),
+        ),
+        (
+            4,
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+        ),
+    ] {
+        event(&mut ws, seq, body).await?;
+    }
+    let sleep = workers::next(&mut ws, "hibernate_session").await?;
+    assert_eq!(sleep["session_id"], "n-a");
+    let mut ended = snapshot(&first);
+    ended["state"] = json!("exited");
+    ended["exit_detail"] = json!("hibernated");
+    ended["last_runtime_seq"] = json!(4);
+    send(&mut ws, json!({"type":"snapshot","worker":ended})).await?;
+    let second = workers::next(&mut ws, "ensure_session").await?;
+    assert_eq!(second["session"]["provider_account_id"], SECOND);
+    host.stop().await
+}

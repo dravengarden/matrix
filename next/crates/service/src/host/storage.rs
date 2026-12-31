@@ -10,6 +10,7 @@ pub(crate) mod login;
 mod protected;
 use super::everyday::Everyday;
 use super::{Config, machine::Machines, now};
+use crate::join::capacity::Capacity;
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
 use account_authority::{self as ac, Clock};
 use anyhow::{Result, ensure};
@@ -277,6 +278,9 @@ impl Route {
     }
     pub(super) fn clear_line(&self) {
         self.service.disconnected();
+    }
+    pub(super) fn capacity(&self) -> Option<&crate::join::capacity::Capacity> {
+        self.service.capacity.as_deref()
     }
     pub fn wake(&self) {
         self.service.wake_dispatch();
@@ -796,6 +800,22 @@ pub(super) fn connect(
     // Machine with no local account routes.
     let mut execution = None;
     let limits = cfg.everyday.account().limits;
+    let mut capacities = std::collections::BTreeMap::new();
+    for machine in cfg.machines.keys() {
+        let here = configured
+            .iter()
+            .filter(|(_, a)| a.place.machine == *machine);
+        let scopes: Vec<_> = here.map(|(scope, _)| scope.clone()).collect();
+        let auth = authority.clone();
+        let holders = move || {
+            let accounts = scopes.iter().filter_map(|scope| auth.state(scope).ok());
+            accounts
+                .flat_map(|state| state.sessions)
+                .filter_map(|(id, s)| s.start.map(|_| id))
+                .collect()
+        };
+        capacities.insert(machine.clone(), Capacity::new(holders));
+    }
     for (scope, mut a) in configured {
         a.everyday = cfg.everyday.clone();
         let provider = a.provider.clone();
@@ -840,6 +860,8 @@ pub(super) fn connect(
             Some((a, state, notices_time.now(), turn))
         };
         let places = preview.clone();
+        let capacity = capacities.get(&machine).cloned();
+        let (room, rooms) = (capacity.clone(), capacity.clone());
         let clock = time.clone();
         let service = Joined::new(db.clone(), catalog, scope.clone())
             .with_profiles(cfg.agent_profiles)
@@ -859,11 +881,16 @@ pub(super) fn connect(
             .with_notice_gate(move |session| {
                 preview(session).is_some_and(|(a, state, now, turn)| {
                     state.notice_fits(&a.current(), &now, &turn)
+                        && room.as_ref().is_none_or(|c| c.free(session))
                 })
             })
             .with_notice_places(move |session| {
                 let (a, state, now, turn) = places(session).ok_or(ac::Reason::NotOpen)?;
-                state.notice_waits_for(&a.current(), &now, &turn)
+                let waits = state.notice_waits_for(&a.current(), &now, &turn)?;
+                Ok(match &rooms {
+                    Some(c) => c.instead(session, waits),
+                    None => waits,
+                })
             })
             .with_admission(move |session| {
                 let Some(a) = &configured else {
@@ -954,6 +981,7 @@ pub(super) fn connect(
                 .map(|a| (cfg.signin.owner.clone(), a.uuid().to_owned()));
         }
         service.notices = notices.clone();
+        service.capacity = capacity;
         if let Some(target) = &cfg.execution
             && !db.needs_review()
         {
