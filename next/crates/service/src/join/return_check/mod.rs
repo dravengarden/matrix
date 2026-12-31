@@ -58,6 +58,8 @@ pub(super) fn reference() -> Result<(tempfile::TempDir, Connection)> {
     let expected = Connection::open(dir.join("ledger.sqlite"))?;
     expected.execute_batch(include_str!("../../host/login/schema.sql"))?;
     for installer in [
+        include_str!("../automations/proposals.sql"),
+        include_str!("../image_cleanup.sql"),
         session_push::SCHEMA,
         crate::execution::SCHEMA,
         crate::host::ROUTES_SCHEMA,
@@ -544,6 +546,20 @@ fn decode_state_columns(db: &Connection) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn rollback_recognizes_pending_and_retired_images_without_changing_debts() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../image_cleanup.sql"))?;
+        db.execute_batch(
+            "INSERT INTO service_image_cleanup VALUES ('child','one','gone',0),
+                                                      ('retired','two',NULL,1)",
+        )?;
+        let before = db.total_changes();
+        assert!(schema(&db)?.contains("service_image_cleanup"));
+        assert_eq!(db.total_changes(), before);
+        Ok(())
+    }
+
+    #[test]
     fn return_checks_automation_and_trash_records_even_when_off() -> Result<()> {
         let (_tmp, db) = reference()?;
         let plan = br#"{"account":"fixture","machine":"fixture","title":"Daily","project":"demo","text":"report","every_ms":3600000,"window_ms":0}"#;
@@ -555,7 +571,13 @@ mod tests {
             "INSERT INTO automation_revisions VALUES('u','job',1,?,'binding')",
             [plan.as_slice()],
         )?;
-        db.execute_batch(r#"INSERT INTO automation_ops VALUES('u','op','digest',CAST('{"rows":[],"runs":[],"fresh":true}' AS BLOB));
+        db.execute(
+            "INSERT INTO automation_revisions VALUES('u','job',2,?,'new')",
+            [plan.as_slice()],
+        )?;
+        db.execute("INSERT INTO automation_proposals VALUES('u','job',2)", [])?;
+        assert!(schema(&db)?.contains("automation_proposals"));
+        db.execute_batch(r#"INSERT INTO automation_ops VALUES('u','op','digest',CAST('{"rows":[{"id":"job","title":"Daily","revision":1,"state":"active","proposal":2}],"runs":[],"fresh":true}' AS BLOB));
             INSERT INTO service_trash_waits VALUES('folder','u','id','f','m',1)"#)?;
         contents(&db)?;
         for (table, change) in [

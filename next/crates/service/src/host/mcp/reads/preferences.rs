@@ -17,7 +17,10 @@ fn read(r: &Reader, op: &str, args: &Value) -> Read {
                   "machine_order":{"type":"unique_id_array","default":[]},
                   "usage_windows":{"type":"unique_id_array","default":[],"meaning":"Per Identity, identity_id::meter::5h::W or identity_id::meter::W::5h. Use auto for default meter. W means weekly. Hide identity_id in usage_top_bar_hidden."},
                   "usage_top_bar_hidden":{"type":"unique_id_array","default":[],"meaning":"Usage choice IDs hidden from the Desktop top-bar usage strip; every other account is shown in usage_order"}},
-        "unique_id_array":{"max_items":512}});
+        "unique_id_array":{"max_items":256,"max_bytes":128}});
+            if (super::super::resources::layout::FAMILY.open)(d) {
+                scopes["about"]["write"] = json!("preferences.update");
+            }
         }
         if d.root.settings_integration {
             scopes["skills"] =
@@ -41,9 +44,9 @@ fn read(r: &Reader, op: &str, args: &Value) -> Read {
             let machines=r.machines.iter().map(|m|{let id=&m["id"];json!({"id":id,"name":d.sources.names["machines"].get(id.as_str().unwrap_or_default()).unwrap_or(id)})}).collect::<Vec<_>>();
             let accounts = d
                 .sources
-                .accounts
-                .keys()
-                .map(|id| json!({"id":id,"name":r.label(id)}))
+                .layout_accounts
+                .iter()
+                .map(|id| json!({"id":format!("bound-{id}"),"identity_id":format!("bound-{id}"),"name":r.label(id)}))
                 .collect::<Vec<_>>();
             v["choices"] = json!({"machine_order":machines,"usage_order":accounts});
             Ok(v)

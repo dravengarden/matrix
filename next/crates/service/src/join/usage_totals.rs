@@ -58,6 +58,19 @@ pub(crate) fn first(
     )?)
 }
 
+pub(crate) fn latest(
+    tx: &Transaction<'_>,
+    scope: &str,
+    generation: u64,
+    now: u64,
+) -> Result<Option<u64>> {
+    Ok(tx.query_row(
+        "SELECT max(at) FROM settings_observed WHERE scope=? AND generation=? AND at BETWEEN ? AND ?",
+        (scope, generation, now.saturating_sub(30 * DAY), now),
+        |row| row.get(0),
+    )?)
+}
+
 pub(crate) fn windows(
     tx: &Transaction<'_>,
     scope: &str,

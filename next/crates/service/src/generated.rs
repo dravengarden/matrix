@@ -657,6 +657,8 @@ impl<'de> serde::Deserialize<'de> for AutomationCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AutomationInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<Count>,
     pub id: Id,
     pub title: Detail,
     pub revision: Count,
@@ -669,6 +671,8 @@ impl<'de> serde::Deserialize<'de> for AutomationInfo {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            proposal: Option<Count>,
             id: Id,
             title: Detail,
             revision: Count,
@@ -677,6 +681,14 @@ impl<'de> serde::Deserialize<'de> for AutomationInfo {
             due: Option<Count>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.proposal.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "AutomationInfo.proposal: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
         if wire.id.len() > 128
             || !wire.id.starts_with(|c: char| {
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
@@ -724,6 +736,7 @@ impl<'de> serde::Deserialize<'de> for AutomationInfo {
             }
         }
         Ok(Self {
+            proposal: wire.proposal,
             id: wire.id,
             title: wire.title,
             revision: wire.revision,
@@ -834,6 +847,10 @@ impl<'de> serde::Deserialize<'de> for AutomationPlan {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AutomationResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposed_plan: Option<AutomationPlan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposed_digest: Option<UploadDigest>,
     pub rows: AutomationRows,
     pub runs: AutomationRuns,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -849,6 +866,10 @@ impl<'de> serde::Deserialize<'de> for AutomationResult {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            proposed_plan: Option<AutomationPlan>,
+            #[serde(default, deserialize_with = "present")]
+            proposed_digest: Option<UploadDigest>,
             rows: AutomationRows,
             runs: AutomationRuns,
             #[serde(default, deserialize_with = "present")]
@@ -860,6 +881,21 @@ impl<'de> serde::Deserialize<'de> for AutomationResult {
             fresh: CallFlag,
         }
         let wire: Wire = object(d)?;
+
+        for value in wire.proposed_digest.as_slice() {
+            if value.len() > 64
+                || !value.starts_with(|c: char| "0123456789abcdef".contains(c))
+                || !value
+                    .chars()
+                    .skip(1)
+                    .all(|c| "0123456789abcdef".contains(c))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "AutomationResult.proposed_digest: expected UploadDigest token up to 64, got {:?}",
+                    value
+                )));
+            }
+        }
         if wire.rows.len() > 64 {
             return Err(serde::de::Error::custom(format!(
                 "AutomationResult.rows: expected length <= 64, got {:?}",
@@ -903,6 +939,8 @@ impl<'de> serde::Deserialize<'de> for AutomationResult {
             }
         }
         Ok(Self {
+            proposed_plan: wire.proposed_plan,
+            proposed_digest: wire.proposed_digest,
             rows: wire.rows,
             runs: wire.runs,
             plan: wire.plan,

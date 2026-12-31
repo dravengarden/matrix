@@ -16,6 +16,7 @@ struct Reader<'a> {
     owner: &'a str,
     tx: &'a Transaction<'a>,
     machines: Vec<Value>,
+    refresh: usage::Schedules,
 }
 fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Value {
     if ask.operation.is_some() {
@@ -43,6 +44,7 @@ fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Valu
     } else {
         Vec::new()
     };
+    let refresh = usage::schedules(&door.sources, &ask);
     let result = db.read_with(|tx| {
         let Some(owner) = caller(tx, &door.binding)? else {
             return Ok(Err("permission_denied".into()));
@@ -54,6 +56,7 @@ fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Valu
             door: &door,
             owner: &owner,
             machines,
+            refresh,
             tx,
         };
         Ok(read(&reader, &ask.action, &ask.arguments))
@@ -72,12 +75,16 @@ pub(super) struct Sources {
     names: Value,
     pins: bool,
     pub(super) resources: bool,
+    pub(super) layout_write: bool,
+    layout_accounts: Vec<String>,
     pub(super) drafts: bool,
     about: bool,
     code: bool,
     pub(super) projects: Vec<Value>,
     service: Value,
+    everyday: crate::host::everyday::Everyday,
     usage: bool,
+    quotas: Option<std::sync::Weak<crate::host::storage::Quotas>>,
     pub(super) accounts: std::collections::BTreeMap<String, accounts::Account>,
 }
 impl Sources {
@@ -92,9 +99,11 @@ impl Sources {
     pub(super) fn new(
         cfg: &super::Config,
         routes: &std::collections::BTreeMap<String, crate::host::storage::Route>,
+        quotas: Option<std::sync::Weak<crate::host::storage::Quotas>>,
     ) -> Self {
         Self {
             owner: cfg.signin.owner.clone(),
+            quotas,
             accounts: cfg
                 .accounts
                 .iter()
@@ -114,6 +123,24 @@ impl Sources {
                 })
                 .collect(),
             resources: cfg.agent_resources,
+            layout_write: cfg.agent_resources
+                && cfg.agent_layout
+                && cfg.settings_about
+                && cfg.settings_layout,
+            layout_accounts: cfg
+                .accounts
+                .iter()
+                .chain(cfg.account.iter().map(|a| (&cfg.scope, a)))
+                .filter(|(id, a)| {
+                    !a.another_place(id)
+                        && match a.public_state().0 {
+                            "codex" => true,
+                            "antigravity" => cfg.settings_usage && cfg.settings_quota,
+                            _ => false,
+                        }
+                })
+                .map(|(id, _)| id.clone())
+                .collect(),
             drafts: cfg.draft_library,
             pins: cfg.message_pins,
             about: cfg.settings_about && cfg.settings_layout,
@@ -128,6 +155,7 @@ impl Sources {
                     })
                 })
                 .collect(),
+            everyday: cfg.everyday.clone(),
             service: json!({
                 "idle_hibernate_ms":cfg.idle_hibernate_ms,
                 "session_options":cfg.session_options,"message_pins":cfg.message_pins,
