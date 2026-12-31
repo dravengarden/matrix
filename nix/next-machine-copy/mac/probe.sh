@@ -87,30 +87,40 @@ for root in (".", "components/cli", "components/store", "components/server-auth"
     text = text.replace("[profile.dev.package.cardea-core]\nopt-level = 3\n", "")
     manifest.write_text(text)
 lock = Path("Cargo.lock")
-header, *blocks = lock.read_text().split("[[package]]")
-packages = {}
-for block in blocks:
-    name, version = re.match(r'\nname = "([^"]+)"\nversion = "([^"]+)"', block).groups()
-    if name.startswith("cardea-"):
-        continue
-    key = (name, version)
-    if key in packages:
-        raise ValueError("ambiguous package source")
-    if "\nsource = " not in block:
-        block = re.sub(r'(?m)^ "cardea-[a-z-]+",\n', '', block)
-    packages[key] = block
-todo = [k for k, block in packages.items() if "\nsource = " not in block]
-seen = set()
-while todo:
-    key = todo.pop()
-    if key in seen:
-        continue
-    seen.add(key)
-    for dep in re.findall(r'(?m)^ "([^"]+)",$', packages[key]):
-        parts = dep.split()
-        match, = [k for k in packages if k[:len(parts)] == tuple(parts)]
-        todo.append(match)
-lock.write_text(header + "".join("[[package]]" + block for k, block in packages.items() if k in seen))
+import subprocess
+
+# Cargo may shorten formerly ambiguous dependency names and prune features
+# no remaining member needs. Resolve metadata only, then validate every edge
+# and source before compiling anything.
+original = lock.read_text()
+subprocess.run(["cargo", "tree", "--no-default-features", "--features", "machine-host",
+                "-p", "matrix-machine", "--depth", "0"], check=True)
+
+
+def graph(text):
+    units = {}
+    for block in text.split("[[package]]")[1:]:
+        head, _, deps = block.strip().partition("dependencies = [")
+        name, version = re.match(r'name = "([^"]+)"\nversion = "([^"]+)"', head).groups()
+        key = (name, version)
+        if key in units:
+            raise ValueError("ambiguous package source")
+        units[key] = (head.strip(), re.findall(r'(?m)^ "([^"]+)",$', deps))
+    for key, (identity, deps) in units.items():
+        edges = set()
+        for dep in deps:
+            parts = dep.split()
+            match, = [k for k in units if k[:len(parts)] == tuple(parts)]
+            edges.add(match)
+        yield key, (identity, edges)
+
+
+allowed = dict(graph(original))
+for key, (identity, edges) in graph(lock.read_text()):
+    if (key not in allowed or identity != allowed[key][0] or not edges <= allowed[key][1]
+            or key[0].startswith("cardea-")):
+        raise ValueError("not a subset of the pinned graph: " + str(key))
+
 PYTHON
 CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --no-default-features --features machine-host \
     --jobs 2 -p matrix-machine --bin matrix-machine
