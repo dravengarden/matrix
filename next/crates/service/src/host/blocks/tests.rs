@@ -90,7 +90,17 @@ impl Lab {
     fn new() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let shelf = Shelf::new()?;
-        shelf.add("source", &json!([]), &json!([]))?;
+        // The rollback check decodes every log entry. Register a source
+        // without the synthetic actor messages of a purge fixture.
+        shelf.db().write_with(|tx| {
+            let reg = json!({"owner":{"Person":"owner"},"provider":"fixture",
+                "digest":"digest","creation":"first","idle_restart":false});
+            tx.execute(
+                "INSERT INTO service_sessions VALUES('source',?)",
+                [serde_json::to_vec(&reg)?],
+            )?;
+            Ok(())
+        })?;
         let vault = Arc::new(Vault::open(root.path())?);
         let fake = Arc::new(Fake::default());
         let settings = Settings {
