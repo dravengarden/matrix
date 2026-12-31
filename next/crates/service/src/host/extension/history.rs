@@ -41,7 +41,13 @@ pub(super) fn complete(db: &Journal, id: &str, receipt: Value) -> Result<()> {
         Ok(())
     }).map_err(|_|UNKNOWN)
 }
-fn read(db: &Journal, machine: &str, plugin: &str, enabled: bool) -> Result<Value> {
+fn read(
+    db: &Journal,
+    machine: &str,
+    plugin: &str,
+    plugin_kind: &PluginKind,
+    enabled: bool,
+) -> Result<Value> {
     db.read_with(|tx|{
         let mut entries=Vec::new();
         let mut unresolved=false;
@@ -62,7 +68,7 @@ fn read(db: &Journal, machine: &str, plugin: &str, enabled: bool) -> Result<Valu
                     op["attention_from"]=json!(if kind=="install"{"installing"}else{"uninstalling"});
                 }
                 if kind=="install"{
-                    op["plugin_kind"]=json!("workspace_extension");
+                    op["plugin_kind"]=json!(plugin_kind);
                     op["machine_receipt"]=serde_json::from_str(row.get::<_,Option<String>>(5)?.as_deref().unwrap_or("null"))?;
                     entries.push(json!({"kind":kind,"operation":op}));
                 }else{
@@ -85,7 +91,14 @@ pub(super) async fn list(
 ) -> Result<Response> {
     person(caller)?;
     let enabled = m.target(&machine, &plugin).await.is_ok();
-    let rows = tokio::task::spawn_blocking(move || read(&m.db, &machine, &plugin, enabled))
+    let kind = m
+        .releases
+        .iter()
+        .find(|r| r.desired.release.plugin_id == plugin)
+        .map_or(PluginKind::WorkspaceExtension, |r| {
+            r.desired.release.plugin_kind.clone()
+        });
+    let rows = tokio::task::spawn_blocking(move || read(&m.db, &machine, &plugin, &kind, enabled))
         .await
         .map_err(|_| UNKNOWN)??;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(rows)).into_response())
@@ -122,13 +135,27 @@ fn lost_extension_reply_is_visible_and_cannot_be_dispatched_again() -> anyhow::R
     };
     let id = claim(&db, &cmd).unwrap();
     assert_eq!(claim(&db, &cmd), Err(STALE));
-    let view = read(&db, "fixture", "tools", true).unwrap();
+    let view = read(
+        &db,
+        "fixture",
+        "tools",
+        &PluginKind::WorkspaceExtension,
+        true,
+    )
+    .unwrap();
     assert_eq!(view["requires_reconciliation"], true);
     assert_eq!(view["entries"][0]["operation"]["phase"], "needs_attention");
     complete(&db, &id, json!({"state":"applied"})).unwrap();
     assert_eq!(claim(&db, &cmd), Err(STALE));
     assert_eq!(
-        read(&db, "fixture", "tools", true).unwrap()["entries"][0]["operation"]["phase"],
+        read(
+            &db,
+            "fixture",
+            "tools",
+            &PluginKind::WorkspaceExtension,
+            true
+        )
+        .unwrap()["entries"][0]["operation"]["phase"],
         "completed"
     );
     Ok(())

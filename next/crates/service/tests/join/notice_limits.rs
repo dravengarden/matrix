@@ -52,6 +52,7 @@ impl Rig {
         // the line on a busy host; slow.rs proves what happens then.
         v["account"]["policy"]["write_ms"] = json!(15_000);
         v["account"]["policy"]["lease_ms"] = json!(10_000);
+        v["agent_messages"] = json!(true);
         tweak(&mut v);
         fs::write(&cfg, v.to_string())?;
         Self::launch(root, cfg, Path::new(BIN)).await

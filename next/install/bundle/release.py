@@ -5,9 +5,11 @@ import json
 import re
 from pathlib import Path
 
+from .history import HISTORY
 from .publish import TYPES, files, origin
 
 HERE = Path(__file__).parent
+LIST = "bundle-hashes.json"
 
 
 def bind_entry(page, main):
@@ -38,7 +40,11 @@ def enable(page, remote):
         "/assets/" + file.name: base64.b64encode(hashlib.sha256(file.read_bytes()).digest()).decode()
         for file in files(page)
     }
-    manifest = json.dumps(hashes, separators=(",", ":"))
+    # Every kept file, for the service and for a tab of an earlier release. The
+    # page itself names only its own.
+    (page / LIST).write_text(json.dumps(hashes, separators=(",", ":")))
+    own = json.loads((page / HISTORY).read_text())[0]
+    manifest = json.dumps({f"/assets/{name}": hashes[f"/assets/{name}"] for name in own}, separators=(",", ":"))
     adapter, = re.findall(r'<script data-old="off"[^>]+></script>', html)
     main, = re.findall(r'data-main="([^"]+)"', adapter)
     secured = adapter.replace("></script>", f' data-integrity="sha256-{hashes[main]}"></script>')
