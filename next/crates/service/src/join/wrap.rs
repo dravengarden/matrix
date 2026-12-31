@@ -72,10 +72,10 @@ pub(super) fn claim(
         v.turn() == Some(turn)
             && v.binding.worker.as_deref() == Some(worker)
             && valid(tx, &a.session, &a.attempt_id)?,
-        "wrap changed"
+        machine::Changed("wrap changed")
     );
     ensure!(tx.execute("UPDATE service_steers SET state='sending' WHERE effect=? AND state='waiting' AND worker=? AND turn=? AND epoch=? AND operation GLOB 'wrap/*'",
-        (&a.attempt_id,worker,turn,a.epoch))?==1,"wrap changed");
+        (&a.attempt_id,worker,turn,a.epoch))?==1,machine::Changed("wrap changed"));
     tx.execute(
         "DELETE FROM service_wrap_pending WHERE effect=?",
         [&a.attempt_id],
