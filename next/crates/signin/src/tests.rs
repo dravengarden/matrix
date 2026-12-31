@@ -900,6 +900,35 @@ async fn a_session_ends_by_time_by_sign_out_and_by_configuration() {
 }
 
 #[tokio::test]
+async fn a_cookie_of_another_name_never_decides() {
+    let w = World::new();
+    let token = w.sign_in().await;
+    let who = |cookies: &[&[u8]]| {
+        let mut headers = HeaderMap::new();
+        for cookie in cookies {
+            headers.append(header::COOKIE, HeaderValue::from_bytes(cookie).unwrap());
+        }
+        w.signin.identify(&Method::GET, &headers)
+    };
+    let own = format!("{SESSION_COOKIE}={token}").into_bytes();
+    let with = |before: &[u8], after: &[u8]| [before, &own, after].concat();
+    // A page of a neighbour name can set such a cookie for the whole domain.
+    assert_eq!(who(&[&with("x=ü; ".as_bytes(), b"")]), owner());
+    assert_eq!(who(&[&with(b"\xff\xfe; ", b" ; y=\xc3")]), owner());
+    assert_eq!(who(&["x=ü".as_bytes(), &own]), owner());
+    assert_eq!(who(&[&with(b"=; ;;a; ", b";")]), owner());
+    // The own cookie is as strict as before.
+    let bad = Err(Refusal::BadCredential);
+    assert_eq!(who(&[&with(b"", "ü".as_bytes())]), bad);
+    assert_eq!(who(&[&with(b"", b"\xff")]), bad);
+    assert_eq!(who(&[&own, &own]), bad);
+    assert_eq!(who(&[&with(&with(b"", b"; "), b"")]), bad);
+    let none = Err(Refusal::NoCredential);
+    assert_eq!(who(&[&with(b"x", b"")]), none);
+    assert_eq!(who(&["x=ü".as_bytes()]), none);
+}
+
+#[tokio::test]
 async fn a_changing_request_of_a_browser_must_come_from_the_own_page() {
     let w = World::new();
     let token = w.sign_in().await;
