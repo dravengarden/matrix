@@ -121,7 +121,7 @@ export async function gap(
     await pause(50);
     original = await pending(page);
   }
-  console.log("cut", provider, pressed - cut, away, reload, original, attempts.length);
+  console.log("cut", provider, pressed - cut, away, reload, original.length, attempts.length);
   assert.deepEqual(
     original.map((q) => q.text),
     texts,
@@ -171,6 +171,6 @@ export async function gap(
     "POSTs at service",
     h.arrived().length,
     "accepted",
-    h.accepted().map((q) => q.operation),
+    h.accepted().length,
   );
 }

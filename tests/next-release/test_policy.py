@@ -37,6 +37,17 @@ class Policy(unittest.TestCase):
             release.main(list(args))
         run.assert_not_called()
 
+    def test_summary_has_a_hard_line_budget(self):
+        rows = {f"case {i}\nextra": {"passed": True} for i in range(16)}
+        data = dict(head=HEAD, results=rows, seconds=1.25, passed=True)
+        self.assertEqual(len(release.summary(data, "logs").splitlines()), 1)
+        for row in rows.values():
+            row.update(passed=False, log="diagnostic.log")
+        data["passed"] = False
+        red = release.summary(data, "logs").splitlines()
+        self.assertEqual(len(red), 10)
+        self.assertIn("8 more", red[-1])
+
     def test_default_is_never_a_complete_round(self):
         for base, head in [
             (HEAD, HEAD),

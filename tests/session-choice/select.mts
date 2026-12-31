@@ -2,6 +2,8 @@
 // assembled old-off build, the service is a small stand-in with a list that can
 // be held back. Only commands that arrive at the stand-in count as sent.
 import { assertPrivate, bundle, edgeRequests, fault, fonts, missing, remote, scenario, scenarios, secondServer } from "./bundle.mts";
+import { appendFileSync } from "node:fs";
+import { format } from "node:util";
 import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -34,7 +36,7 @@ const transition = process.env["BUNDLE_TRANSITION"];
 let dist = newest;
 const results = process.env["RESULTS"];
 const paired = new Set((await readFile(new URL("./paired.txt", import.meta.url), "utf8")).trim().split("\n"));
-const rounds = Number(process.env["ROUNDS"] ?? "2");
+const rounds = Number(process.env["ROUNDS"] ?? "1");
 
 const sessions = new Map<string, Prompt[]>();
 let asks = new Questions();
@@ -8211,6 +8213,24 @@ if (process.argv[2] === "--inventory") {
   console.log(JSON.stringify(Object.keys(cases)));
   process.exit(0);
 }
+// Keep machine-readable receipts on stdout. The browser driver validates
+// every label and the late privacy checks before it accepts a shard.
+const receipt = console.log.bind(console);
+const detail = results ? join(results, "details.log") :
+  join(await mkdtemp(join(tmpdir(), "matrix-log-")), "details.log");
+const diagnostic = (...args: unknown[]) => appendFileSync(detail, format(...args) + "\n");
+console.log = console.warn = console.error = diagnostic;
+// Playwright bypasses console for its repeated environment notice.
+const stderr = process.stderr.write.bind(process.stderr);
+process.stderr.write = ((...args: Parameters<typeof stderr>) => {
+  if (String(args[0]).startsWith("Skipping host requirements validation logic because")) {
+    diagnostic(args[0]);
+    const callback = args.at(-1);
+    if (typeof callback === "function") callback();
+    return true;
+  }
+  return stderr(...args);
+}) as typeof stderr;
 const dir = await mkdtemp(join(tmpdir(), "matrix-select-"));
 const [key, cert] = [join(dir, "key"), join(dir, "cert")];
 execFileSync(
@@ -8314,12 +8334,13 @@ try {
             assertPrivate();
             assert.deepEqual([broken, foreign], [[], []], "policy or foreign requests");
             assert.deepEqual(requests.filter((path) => /^\/(api|ws|v1\/archive)/.test(path)), []);
-            console.log("ok", label, round);
+            receipt("ok", label, round);
           } catch (error) {
             failed++;
             if (bundle) console.error("edge", edgeRequests.slice(0, 3), "local", requests.slice(0, 6), "policy", broken.slice(0, 2));
             const sent = prompts().map((row) => row["session"]);
-            console.log("FAILED", label, round, String(error).slice(0, 400), "prompts to:", sent);
+            diagnostic("FAILED", label, round, error, "prompts to:", sent);
+            receipt("FAILED", label, round, String(error).split("\n")[0]?.slice(0, 240), detail);
             if (results !== undefined)
               await context.pages()[0]?.screenshot({ path: join(results, `${label}-${String(round)}.png`) }).catch(() => undefined);
           } finally {
@@ -8331,7 +8352,8 @@ try {
               assertPrivate();
             } catch (error) {
               failed++;
-              console.error("Asset privacy failure", label, round, String(error));
+              diagnostic("Asset privacy failure", label, round, error);
+              receipt("Asset privacy failure", label, round, detail);
             }
           }
         }

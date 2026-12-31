@@ -1,6 +1,7 @@
 """Run from repository root in the pinned shell on a clean disposable checkout."""
 
 import argparse
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -117,7 +118,6 @@ def run(plan, head, logs, work, args):
                 differences=differences.copy(),
             )
         (logs / f"{filename}.json").write_text(json.dumps(results[name]))
-        print(name, results[name], flush=True)
         return results[name]["passed"]
 
     def compare():
@@ -260,6 +260,39 @@ def publish(status, receipt):
     tmp.replace(status)
 
 
+@contextmanager
+def diagnostics(path):
+    # Also capture setup and inherited descriptors of tools invoking children.
+    with path.open("w") as stream:
+        saved = [os.dup(fd) for fd in (1, 2)]
+        try:
+            for fd in (1, 2):
+                os.dup2(stream.fileno(), fd)
+            yield stream
+        finally:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            for fd, original in enumerate(saved, 1):
+                os.dup2(original, fd)
+                os.close(original)
+
+
+def summary(receipt, logs):
+    results = receipt["results"]
+    failures = [name for name, row in results.items() if not row["passed"]]
+    state = "PASS" if receipt["passed"] else "FAIL"
+    lines = [f"{state} {receipt['head'][:10]} {len(results)-len(failures)}/{len(results)} "
+             f"in {receipt['seconds']:.2f}s  {logs}"]
+    failures.sort(key=lambda key: results[key].get("skipped", False))
+    for name in failures[:8]:
+        row = results[name]
+        detail = "skipped" if row.get("skipped") else row.get("log", "result.json")
+        lines.append(" ".join(f"{name}  {detail}".split())[:250])
+    if len(failures) > 8:
+        lines.append(f"{len(failures)-8} more in result.json")
+    return "\n".join(lines) + "\n"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("base")
@@ -288,8 +321,8 @@ def main(argv=None):
         len(labels) for lane in groups(plan, args.shards) for _, labels in lane
     )
     # Reason is the first field, on the first output line, before any setup.
-    print(json.dumps(receipt, indent=2).replace("{\n  ", "{", 1), flush=True)
     if args.plan:
+        print(json.dumps(receipt, indent=2).replace("{\n  ", "{", 1), flush=True)
         return 0
     pristine(head)
     logs = (
@@ -299,14 +332,29 @@ def main(argv=None):
     if logs.is_relative_to(Path.cwd()):
         raise ValueError("keep evidence outside the checkout")
     logs.mkdir(parents=True)
-    print(f"Evidence in {logs}", flush=True)
+    prefix = " ".join((receipt.get("reason") or "").split())
+    if prefix:
+        print(prefix, end="  ", flush=True)
+    publish(logs / "plan.json", receipt)
     status = logs / "result.json"
     publish(status, dict(receipt, passed=False))
     start = time.monotonic()
-    with tempfile.TemporaryDirectory(dir=Path.cwd().parent, prefix="r-") as root:
-        results = run(plan, head, logs, Path(root), args)
-    if set(results) - set(plan.checks):
-        raise RuntimeError("executed an unplanned group")
+    with diagnostics(logs / "runner.log") as stream:
+        try:
+            with tempfile.TemporaryDirectory(dir=Path.cwd().parent, prefix="r-") as root:
+                results = run(plan, head, logs, Path(root), args)
+            if set(results) - set(plan.checks):
+                raise RuntimeError("executed an unplanned group")
+        except Exception:
+            traceback.print_exc(file=stream)
+            receipt.update(seconds=time.monotonic()-start, error="runner.log")
+            publish(status, receipt)
+            line = f"FAIL {head[:10]}  {logs / 'runner.log'}"
+            (logs / "summary.txt").write_text(line + "\n")
+            results = None
+    if results is None:
+        print(line)
+        return 1
     for name in plan.checks:
         row = results.setdefault(name, dict(passed=False, skipped=True))
         row["tested_at"] = head
@@ -315,6 +363,9 @@ def main(argv=None):
     passed = bool(results) and all(row["passed"] is True for row in results.values())
     receipt.update(passed=passed, seconds=time.monotonic() - start, results=results)
     publish(status, receipt)
+    message = summary(receipt, logs)
+    (logs / "summary.txt").write_text(message)
+    print(message, end="")
     return 0 if passed else 1
 
 
