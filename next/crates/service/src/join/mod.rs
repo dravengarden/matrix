@@ -70,6 +70,7 @@ mod trash_waits;
 pub(crate) use purge::Remains;
 #[cfg(test)]
 pub(crate) use purge::tests::Shelf;
+mod roll;
 mod sidebar;
 mod sleep;
 mod wait;

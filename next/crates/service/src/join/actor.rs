@@ -564,6 +564,8 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
             .map(|(id, effect)| (effect.as_str(), id.as_str()))
             .into_iter()
             .collect::<Vec<_>>();
+        let empty = self.event.is_some()
+            && serde_json::from_str::<Value>(&turn.proposal.state)?["cursor"]["queue"] == json!([]);
         self.service.db.commit_for(turn,&binds,|tx|{
             save(tx)?;
             if let Some((op, attempt)) = &unsent {
@@ -581,6 +583,10 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 ensure!(tx.execute("UPDATE service_runs SET exited=1,restart=? WHERE session=? AND worker=? AND epoch=? AND exited=0",
                     (normal,session,&pos.worker,epoch))?==1,"wrong exit worker");
                 tx.execute("INSERT OR IGNORE INTO service_cursor VALUES(?,0,NULL)",[session])?;
+                if normal && empty {
+                    // Nothing waited for a worker that its Machine replaced.
+                    tx.execute("DELETE FROM service_idle_queue WHERE session=? AND epoch=?",(session,epoch))?;
+                }
             }
             let updated=tx.execute("UPDATE service_cursor SET seq=?1,active=CASE WHEN ?2 THEN NULL ELSE active END WHERE session=?3 AND seq=?4",
                 (pos.sequence,pos.ended.is_some(),session,pos.sequence-1))?;

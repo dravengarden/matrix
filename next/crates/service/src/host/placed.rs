@@ -104,6 +104,9 @@ impl Ledger for Placed {
     fn questions_ended(&self, v: &View, requests: &[String]) -> Result<bool, Error> {
         self.target(&v.binding)?.questions_ended(v, requests)
     }
+    fn rolled(&self, v: &View, exit: Option<u64>) -> Result<(), Error> {
+        self.target(&v.binding)?.rolled(v, exit)
+    }
     fn hibernated(&self, v: &View, last: u64) -> Result<(), Error> {
         self.target(&v.binding)?.hibernated(v, last)
     }

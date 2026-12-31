@@ -700,6 +700,21 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .read_with(|tx| super::answers::ended(tx, v, requests))
             .map_err(storage)
     }
+    fn rolled(&self, v: &View, exit: Option<u64>) -> Result<(), Error> {
+        self.db()
+            .write_with(|tx| {
+                if v.binding.account != self.service.scope {
+                    return Ok(());
+                }
+                match exit {
+                    Some(position) => super::roll::planned(tx, v, position),
+                    None => super::roll::missed(tx, v),
+                }
+            })
+            .map_err(storage)?;
+        self.service.wake_dispatch();
+        Ok(())
+    }
     fn hibernated(&self, v: &View, last: u64) -> Result<(), Error> {
         let s = &v.binding.launch.session_id;
         self.db().write_with(|tx|{

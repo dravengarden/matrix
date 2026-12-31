@@ -542,7 +542,13 @@ pub(super) fn finish_hibernation(tx: &Transaction<'_>, v: &View) -> Result<()> {
     Ok(())
 }
 
-fn close(tx: &Transaction<'_>, s: &str, id: &str, v: &View, confirmed: bool) -> Result<()> {
+pub(super) fn close(
+    tx: &Transaction<'_>,
+    s: &str,
+    id: &str,
+    v: &View,
+    confirmed: bool,
+) -> Result<()> {
     let epoch_key = v.end_epoch();
     let w = epoch_key.as_str();
     let stream = Stream::new(s, w)?;

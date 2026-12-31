@@ -449,6 +449,9 @@ impl<L: Ledger> Inner<L> {
                 state: WorkerState::Exited,
                 ..
             }) => {
+                if self.planned(v) {
+                    self.ledger.rolled(v, Some(source.position))?;
+                }
                 report = self.exit(&mut next)?;
             }
             Some(Event::Status {
