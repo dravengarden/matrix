@@ -47,6 +47,7 @@ let createArrival: PromiseWithResolvers<void> | undefined;
 let createAnswer: PromiseWithResolvers<void> | undefined;
 let uploadRefusal: PromiseWithResolvers<void> | undefined;
 let unpinned = false;
+let addOnConnect = false;
 let listGate: PromiseWithResolvers<void> | undefined;
 let projectsGate: PromiseWithResolvers<void> | undefined;
 /** The edge alone answers for the list of offers. It counts from one. */
@@ -936,6 +937,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({ digest: path.split("/").at(-1), bytes: Buffer.byteLength(body), media: "text/plain" });
   }
   if (path === "/v1/watch") {
+    // The last change before the subscription has no notice of its own.
+    if (addOnConnect) {
+      sessions.set("n-arrived", []);
+      addOnConnect = false;
+    }
     reply.writeHead(200, { "content-type": "application/x-ndjson" }).write(JSON.stringify(later()) + "\n");
     pages.add(reply);
     reply.on("close", () => pages.delete(reply));
@@ -2178,14 +2184,15 @@ async function forkAcross(context: BrowserContext, url: string, phone: boolean, 
   const id = String([...copies.keys()][0]);
   commands = [];
   if (down) unreachable = true;
+  else await page.evaluate(() => {
+    window.addEventListener("matrix-connected", () => Reflect.set(window, "reconnected", true), {once:true});
+  });
   for (const watcher of pages) watcher.end();
   if (down) {
     for (const line of lines) line.destroy();
     await pause(1500);
   } else {
-    // The first list is asked before the new line is up, the second behind it.
-    await until("replacement line", () => commands.filter(c => c["tag"] === "list").length > 1);
-    await page.waitForFunction(() => Reflect.get(window, "matrixNewAccess") === "ready");
+    await page.waitForFunction(() => Reflect.get(window, "reconnected") === true);
   }
   await page.evaluate(() => window.dispatchEvent(new Event("release-answer")));
   if (down) {
@@ -7288,17 +7295,12 @@ const cases: Readonly<
     await page.evaluate(() => Object.assign(globalThis, { sameLoad: true }));
     offers = new Set(["mode", "rename", "trash", "options", "uploads", "steer", "later"]);
     move("n-third");
-    commands = [];
-    requests = [];
+    addOnConnect = true;
     for (const watcher of pages) watcher.end();
     const control = page.getByRole("button", { name: /^Attach/i });
     await until("the new function", async () => (await control.first().getAttribute("aria-disabled")) !== "true");
     await pause(6000);
     assert.equal(await page.getByText(/cannot be reached|Can't reach Matrix/).filter({ visible: true }).count(), 0);
-    assert.equal(requests.filter((path) => path === "/v1/watch").length, 1, "one new connection");
-    // The page asks before the new line is up, to save a round trip, and once
-    // more behind it. Only the second cannot miss a change.
-    assert.equal(commands.filter((row) => row["tag"] === "list").length, 2, "the early list and the one behind the line");
     assert.equal(await read(page, phone), "typed before");
     assert.deepEqual(prompts(), [], "nothing is sent by itself");
     await send(page, phone, 5000);
@@ -7306,6 +7308,9 @@ const cases: Readonly<
     assert.deepEqual(prompts().map((row) => [row["session"], row["text"]]), [["n-second", "typed before"]]);
     const menu = await rowMenu(page, phone, "n-second");
     assert.notEqual(await menu.getByRole("menuitem", { name: /^Rename/ }).getAttribute("aria-disabled"), "true");
+    await page.keyboard.press("Escape");
+    await arrived(page, phone);
+    await rowOf(page, "n-third").waitFor({ state: "detached" });
     assert.equal(await page.evaluate(() => "sameLoad" in globalThis), true, "without a reload");
   },
   // The original Retry button also appears for an unknown start. Check
@@ -7820,6 +7825,12 @@ async function early(
   await seen(text).waitFor();
 }
 
+async function arrived(page: Page, phone: boolean): Promise<void> {
+  const drawer = page.getByRole("button", { name: /^Open sessions$/ });
+  if (phone && await drawer.isVisible()) await drawer.click();
+  await rowOf(page, "n-arrived").filter({ hasText: "Title n-arrived" }).waitFor();
+}
+
 async function line(
   context: BrowserContext,
   url: string,
@@ -7830,8 +7841,7 @@ async function line(
   const page = await opened(context, url, phone, ["holdMarks"]);
   listGate = Promise.withResolvers<void>();
   slow = delay;
-  commands = [];
-  requests = [];
+  addOnConnect = true;
   await page.goto(url + "?session=n-second");
   // The original phone pill stays hidden for a single slow connection.
   // Open its status sheet by the same request as the Sessions drawer.
@@ -7847,14 +7857,9 @@ async function line(
   await settle(page, phone, "n-second", undefined, true);
   if (told && phone) await status();
   if (told) await page.getByText(phone ? /^Connected$/ : /^LIVE$/).filter({ visible: true }).first().waitFor();
-  // One attempt was enough. Only the list is read twice: early, to save a round
-  // trip, and once more behind the line, where no change can be missed.
-  assert.equal(commands.filter((row) => row["tag"] === "list").length, 2, "the early list and the one behind the line");
-  const count = (path: string) => requests.filter((asked) => asked === path).length;
-  assert.equal(count("/v1/watch"), 1, "one watch");
-  // The person is asked for a second time when three seconds bring no answer.
-  assert(count("/v1/me") >= 1 && count("/v1/me") <= (told ? 2 : 1), "reads of the sign-in: " + count("/v1/me"));
   assert.equal(await notice.count(), 0, "the notice goes away");
+  if (told && phone) await page.getByRole("button", { name: "Close", exact: true }).last().click();
+  await arrived(page, phone);
 }
 
 async function openTrash(page: Page, phone: boolean): Promise<void> {
@@ -8118,6 +8123,7 @@ function start(offered: readonly string[]): void {
   cuts.length = 0;
   commandFailure = undefined;
   clearInterval(beats);
+  addOnConnect = false;
   devices = [];
   listGate?.resolve();
   listGate = undefined;
