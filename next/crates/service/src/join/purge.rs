@@ -243,6 +243,11 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("push_operations", Not),
     ("push_scope", Not),
     ("push_seen", Not),
+    // Rows of the session go through `reader_sources`, before these links do.
+    ("reader_cache", Apart("SELECT session FROM reader_sources WHERE owner=row.owner AND key=row.key")),
+    ("reader_sources", SESSION),
+    ("reader_retries", Not),
+    ("reader_usage", Not),
     ("reader_dataset", Not),
     ("reader_receipts", Not),
     // What the translator has of it, see `forget_session`.
@@ -1043,6 +1048,7 @@ impl Joined {
                     gone
                 }
             };
+            Self::forget_texts(tx, tables, plan, who.map(|(who, _)| who))?;
             let mut uploads = BTreeSet::new();
             for s in plan.keys() {
                 self.own_uploads(tx, tables, s, &mut uploads)?;
@@ -1121,6 +1127,39 @@ impl Joined {
             for digest in rows.query_map([s], |r| r.get(0))? {
                 found.insert(digest?);
             }
+        }
+        Ok(())
+    }
+
+    /// The translations of these sessions, made for the person they belong to. One
+    /// that is still on its way finds no row any more and is not stored. A text
+    /// that this person also read in another session stays.
+    fn forget_texts(
+        tx: &Transaction<'_>,
+        tables: &[ledger::Table],
+        plan: &Plan,
+        who: Option<&Principal>,
+    ) -> Result<()> {
+        if !tables.iter().any(|t| t.name == "reader_sources") {
+            return Ok(());
+        }
+        let mut owners = BTreeMap::new();
+        for s in plan.keys() {
+            let asks = match who {
+                Some(Principal::Person(subject)) => Some(subject.clone()),
+                _ => None,
+            };
+            owners.insert(s, person_of(tx, s)?.or(asks));
+        }
+        let all = serde_json::to_string(&plan.keys().collect::<Vec<_>>())?;
+        for (s, owner) in owners {
+            tx.execute(
+                "DELETE FROM reader_cache WHERE owner=?1
+                 AND key IN (SELECT key FROM reader_sources WHERE owner=?1 AND session=?2)
+                 AND NOT EXISTS(SELECT 1 FROM reader_sources o WHERE o.owner=?1 AND o.key=reader_cache.key
+                 AND o.session NOT IN (SELECT value FROM json_each(?3)))",
+                (owner, s, &all),
+            )?;
         }
         Ok(())
     }
@@ -1771,6 +1810,7 @@ pub(crate) mod tests {
             db.write_with(|tx| {
                 tx.execute_batch(include_str!("../host/login/schema.sql"))?;
                 crate::host::install_reader_schema(tx)?;
+                crate::host::install_block_schema(tx)?;
                 Ok(tx.execute_batch(session_push::SCHEMA)?)
             })?;
             let now = Arc::new(std::sync::atomic::AtomicU64::new(DAY_MS));
@@ -1820,6 +1860,15 @@ pub(crate) mod tests {
         }
         pub(crate) fn db(&self) -> Journal {
             self.joined.db.clone()
+        }
+        pub(crate) fn check_return(&self) -> Result<()> {
+            let db = rusqlite::Connection::open_with_flags(
+                self.path.join("ledger.sqlite"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            db.execute_batch("PRAGMA trusted_schema=OFF; BEGIN")?;
+            super::super::return_check::schema(&db)?;
+            super::super::return_check::contents(&db)
         }
         pub(crate) fn texts(&self, sql: &str) -> Result<Vec<String>> {
             self.joined.db.read_with(|tx| {

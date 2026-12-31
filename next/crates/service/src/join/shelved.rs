@@ -434,6 +434,10 @@ mod tests {
         (Else, "/v1/settings/ui-history", "host/storage/ui_history.rs"),
         (Else, "/v1/settings/providers", "host/storage/dashboard.rs"),
         (Else, "/v1/settings/skills", "host/skills.rs"),
+        (Else, "/v1/settings/translation-blocks", "host/blocks.rs"),
+        (Else, "/v1/translation/blocks", "host/blocks.rs"),
+        (Else, "/v1/translation/cached", "host/blocks.rs"),
+        (Else, "/v1/translation/cache/{scope}", "host/blocks.rs"),
         (Else, "/v1/settings/translation", "host/translation.rs"),
         (Else, "/v1/settings/upgrades", "host/storage/fleet.rs"),
         (
