@@ -332,3 +332,99 @@ async fn expired_queue_entry_is_skipped_before_intake() -> Result<()> {
     );
     Ok(())
 }
+
+fn finish(db: &Journal, service: &Joined, now: u64, state: &str) -> Result<bool> {
+    let session = db.write_with(|tx| {
+        if !schedule::enqueue(tx, "owner", "job", now, None)? {
+            return Ok(None);
+        }
+        tx.execute(
+            "UPDATE automation_runs SET state='starting' WHERE state='queued'",
+            [],
+        )?;
+        Ok(Some(tx.query_row(
+            "SELECT session FROM automation_runs WHERE state='starting'",
+            [],
+            |r| r.get::<_, String>(0),
+        )?))
+    })?;
+    let Some(session) = session else {
+        return Ok(false);
+    };
+    service.set_run(&session, "starting", state)?;
+    Ok(true)
+}
+
+// contracts/actor-sdk-v1/automation/runs.ts `settle` and approval.ts
+// `resume_circuit` of the old Matrix, with its default of five.
+#[test]
+fn five_failures_in_a_row_pause_until_a_person_resumes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx| stage(tx, "job", 0))?;
+    let service = Joined::new(db.clone(), Arc::default(), "one".into()).with_clock(|| 2);
+    let row = || {
+        let q = command(json!({"action":"list"}));
+        Ok::<_, anyhow::Error>(
+            db.read_with(|tx| read(tx, "owner", &q, false))?
+                .rows
+                .remove(0),
+        )
+    };
+    // A success starts the count again. A run that never started does not.
+    for state in [
+        "failed",
+        "failed",
+        "failed",
+        "failed",
+        "completed",
+        "failed",
+        "failed",
+        "skipped",
+        "failed",
+        "blocked",
+        "cancelled",
+        "failed",
+    ] {
+        assert!(finish(&db, &service, 10, state)?);
+        assert_eq!(row()?.state, "active", "{state}");
+    }
+    assert!(finish(&db, &service, 11, "launch_unknown")?);
+    let stopped = row()?;
+    assert_eq!(
+        (stopped.state.as_str(), stopped.due),
+        ("circuit_open", None)
+    );
+    assert_eq!(stopped.revision, 3);
+    assert!(!finish(&db, &service, 12, "completed")?);
+    db.write_with(|tx| schedule::tick(tx, "one", 48 * 3_600_000))?;
+    let runs = |tx: &Transaction<'_>| {
+        Ok(
+            tx.query_row("SELECT count(*) FROM automation_runs", [], |r| {
+                r.get::<_, usize>(0)
+            })?,
+        )
+    };
+    assert_eq!(db.read_with(runs)?, 13);
+
+    let mut q = command(json!({"action":"challenge_resume","expected":3,"operation":"again"}));
+    let write = |q: &AutomationCommand, fresh| {
+        db.write_with(|tx| change(tx, "owner", "job", q, 20, fresh, None))
+    };
+    assert!(write(&q, false).is_err());
+    q.token = write(&q, true)?;
+    q.action = A::Resume;
+    write(&q, true)?;
+    let resumed = row()?;
+    assert_eq!(resumed.state, "active");
+    assert_eq!(resumed.due, Some(20 + 3_600_000));
+    // The count starts at zero, and an ordinary pause is still a pause.
+    for _ in 0..4 {
+        assert!(finish(&db, &service, 21, "failed")?);
+    }
+    assert_eq!(row()?.state, "active");
+    write(&command(json!({"action":"pause","expected":4})), false)?;
+    assert_eq!(row()?.state, "paused");
+    Ok(())
+}
