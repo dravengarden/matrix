@@ -688,7 +688,7 @@ AppArmor profiles from the old ones, which stay as they are:
 python3 next/install/browser-policy.py "$columbus/infra/machines/ovh/apparmor" "$profiles" matrix-browser "$uid"
 ```
 
-They name `/home/matrix-browser/.local/state/cowboy-machine/services/svc-*`, so
+They name `.local/state/cowboy-machine/services/svc-*` in the home of `matrix-browser`, so
 set `NEXT_STATE` to that directory of this service. Load both sealed profiles
 before the bootstrap profile, always in enforce mode.
 
