@@ -425,7 +425,9 @@ impl Joined {
         let (revision, state) = self.latest(s)?;
         let cursor = &state["cursor"];
         let admitted = q.reload != Some(true) || matches!((self.gate)(s), StartGate::Open);
-        self.store_once(caller, ("hibernate", &q.operation, s), q, |tx| {
+        let agent = order.map(|order| Principal::Agent(order.caller.clone()));
+        let by = agent.as_ref().unwrap_or(caller);
+        self.store_once(by, ("hibernate", &q.operation, s), q, |tx| {
             Self::check_revision(tx, s, revision)?;
             ensure!(
                 q.reload != Some(true) || self.update_plan(tx, s, &reg)?.is_none(),

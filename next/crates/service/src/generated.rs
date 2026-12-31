@@ -4265,6 +4265,8 @@ pub struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<CallOrigin>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_session: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub steers: Option<Steers>,
     pub prompt: Id,
     pub text: PromptText,
@@ -4282,6 +4284,8 @@ impl<'de> serde::Deserialize<'de> for Entry {
             #[serde(default, deserialize_with = "present")]
             origin: Option<CallOrigin>,
             #[serde(default, deserialize_with = "present")]
+            from_session: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
             steers: Option<Steers>,
             prompt: Id,
             text: PromptText,
@@ -4293,6 +4297,21 @@ impl<'de> serde::Deserialize<'de> for Entry {
         }
         let wire: Wire = object(d)?;
 
+        for value in wire.from_session.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Entry.from_session: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
         for value in wire.steers.as_slice() {
             if value.len() > 128 {
                 return Err(serde::de::Error::custom(format!(
@@ -4331,6 +4350,7 @@ impl<'de> serde::Deserialize<'de> for Entry {
 
         Ok(Self {
             origin: wire.origin,
+            from_session: wire.from_session,
             steers: wire.steers,
             prompt: wire.prompt,
             text: wire.text,

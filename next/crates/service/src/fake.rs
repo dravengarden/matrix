@@ -471,6 +471,7 @@ impl Session {
                 moved: None,
                 content: None,
                 origin: None,
+                from_session: None,
                 steers: None,
                 prompt: item.prompt.clone(),
                 text: item.text.clone(),
