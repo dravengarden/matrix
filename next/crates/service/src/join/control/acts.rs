@@ -76,7 +76,7 @@ impl Joined {
     /// lifts a pause and never sends what waits.
     pub(crate) async fn wake_now(&self, session: &str, id: &str, order: &Order) -> Result<()> {
         let service = self.lane(session)?;
-        let (_, state) = service.latest(session)?;
+        let (revision, state) = service.latest(session)?;
         let cursor = &state["cursor"];
         if cursor["phase"] != "cold" {
             return self.keep(order);
@@ -98,7 +98,11 @@ impl Joined {
             session: session.into(),
             pause_mark: None,
         });
-        service.act(session, &resume, order).await
+        let order = Order {
+            asleep: Some(revision),
+            ..order.clone()
+        };
+        service.act(session, &resume, &order).await
     }
 
     /// Moves all of them in one write, or none. Every session takes its
@@ -138,6 +142,7 @@ impl Joined {
                 .collect::<rusqlite::Result<_>>()?)
         };
         let change = |tx: &Transaction<'_>| {
+            order.sender(tx, self)?;
             let before = gone(tx)?;
             for (service, q, revision, state) in &moves {
                 order.check(tx, service, &q.session)?;
@@ -175,6 +180,8 @@ impl Joined {
             for session in gone(tx)?.difference(&before) {
                 ensure!(*session != order.caller, INTERRUPTS);
                 let reg = Self::registration_in(tx, session)?.context("unknown session")?;
+                // Children of calls and runs of the same person go along.
+                ensure!(works_for(tx, &reg, &owner)?, "not accepted: not the owner");
                 ensure!(
                     !self.person_only(&reg.provider, Some(&reg.digest)),
                     PERSON_ONLY

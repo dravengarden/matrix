@@ -536,6 +536,7 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                     ensure!(!Joined::confirmed_idle(tx,session)? || start.is_some(),"idle restart not admitted");
                 }
                 if let Some(order) = &i.control {
+                    order.still_asleep(tx, session, i.restart.as_ref())?;
                     let prompt = i.id.strip_prefix("command:").context("invalid command")?;
                     order.save(tx, &service, session, prompt, self.now)?;
                 }

@@ -88,19 +88,55 @@ pub(crate) struct Order {
     pub turn: Option<DeliveryTarget>,
     /// It gives no work to the target, so the access modes do not matter.
     pub plain: bool,
+    /// The revision at which the session slept with nothing waiting. A pause
+    /// or a message since then is not touched.
+    pub asleep: Option<u64>,
+}
+
+/// Whether a session, or the root of a child of a call, is one of `owner`.
+fn works_for(tx: &Transaction<'_>, reg: &Registration, owner: &Principal) -> Result<bool> {
+    Ok(match &reg.owner {
+        Principal::Agent(parent) => {
+            Joined::registration_in(tx, parent)?.is_some_and(|parent| parent.owner == *owner)
+        }
+        Principal::Automation { approver, .. } => *owner == Principal::Person(approver.clone()),
+        Principal::Person(_) => reg.owner == *owner,
+    })
 }
 
 impl Order {
-    /// Both sessions still belong to one person, and the caller still acts.
-    fn check(&self, tx: &Transaction<'_>, service: &Joined, target: &str) -> Result<Registration> {
+    /// The caller still acts, for a person.
+    fn sender(&self, tx: &Transaction<'_>, service: &Joined) -> Result<Registration> {
         calls::live(tx, &self.caller, service.recovered.is_some())?;
         let sender = Joined::registration_in(tx, &self.caller)?.context("unknown session")?;
-        let reg = Joined::registration_in(tx, target)?.context("unknown session")?;
-        ensure!(
-            sender.owner.signed_in() && sender.owner == reg.owner,
-            "not the owner"
-        );
+        ensure!(sender.owner.signed_in(), "not the owner");
         Ok(sender)
+    }
+
+    /// Both sessions still belong to that person.
+    fn check(&self, tx: &Transaction<'_>, service: &Joined, target: &str) -> Result<Registration> {
+        let sender = self.sender(tx, service)?;
+        let reg = Joined::registration_in(tx, target)?.context("unknown session")?;
+        ensure!(sender.owner == reg.owner, "not the owner");
+        Ok(sender)
+    }
+
+    /// A wake decides on the state it was asked for, before its Resume can
+    /// lift anything.
+    pub(super) fn still_asleep(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        restart: Option<&resume::Restart>,
+    ) -> Result<()> {
+        if let Some(revision) = self.asleep {
+            ensure!(
+                restart.is_some_and(|r| r.revision() == revision)
+                    && pausing::mark(tx, session)?.is_none(),
+                CHANGED
+            );
+        }
+        Ok(())
     }
 
     fn receipt(&self, tx: &Transaction<'_>, now: u64) -> Result<()> {
@@ -323,15 +359,7 @@ impl Joined {
                 return Ok(Target::Missing);
             };
             if reg.owner != owner {
-                let mine = match &reg.owner {
-                    Principal::Agent(parent) => Self::registration_in(tx, parent)?
-                        .is_some_and(|parent| parent.owner == owner),
-                    Principal::Automation { approver, .. } => {
-                        owner == Principal::Person(approver.clone())
-                    }
-                    Principal::Person(_) => false,
-                };
-                return Ok(if mine {
+                return Ok(if works_for(tx, &reg, &owner)? {
                     Target::Protected
                 } else {
                     Target::Missing

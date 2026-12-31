@@ -102,6 +102,7 @@ impl Write {
             watch: None,
             turn: None,
             plain: false,
+            asleep: None,
         }
     }
 

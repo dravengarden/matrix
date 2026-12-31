@@ -242,3 +242,39 @@ async fn all_named_sessions_go_to_the_trash_or_none() -> Result<()> {
     ensure!(r.trashed("n-c").await? && !r.trashed("n-a").await?);
     r.host.stop().await
 }
+
+/// A folder can hold a child whose root is of nobody, or of someone else.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_folder_with_a_session_of_someone_else_stays() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        for flag in ["agent_sessions", "trash", "folders", "folder_trash"] {
+            v[flag] = json!(true);
+        }
+        v["agent_reach"] = json!(["fixture"]);
+    })
+    .await?;
+    r.finish(TARGET, "EndTurn").await?;
+    for (operation, change) in [
+        ("make", json!({"tag":"create","id":"f-a","name":"One"})),
+        (
+            "file",
+            json!({"tag":"file","sessions":[TARGET],"folder":"f-a"}),
+        ),
+    ] {
+        arrange(&r.host, operation, change).await?;
+    }
+    r.pump(1000).await?;
+    r.restart(
+        "UPDATE service_sessions SET registration=CAST(json_set(CAST(registration AS TEXT),
+           '$.owner',json('{\"Agent\":\"n-gone\"}')) AS BLOB) WHERE session='n-b';",
+    )
+    .await?;
+    let folder = json!({"name":"sessions.trash","input":{"folder_ids":["f-a"]}});
+    let no = r.apply("folder", folder).await?;
+    assert_eq!(no["value"]["status"], "rejected", "{no}");
+    assert_eq!(no["value"]["message"], "not the owner", "{no}");
+    ensure!(!r.trashed(TARGET).await?);
+    r.host.stop().await
+}
