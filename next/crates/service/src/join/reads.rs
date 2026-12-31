@@ -155,7 +155,10 @@ pub(super) fn transcript_page(
         let position: u64 = r.get(0)?;
         let (frame, card) = if r.get::<_, Option<bool>>(4)? == Some(true) {
             if let Some(id) = r.get_ref(1)?.as_str()?.strip_prefix("widget:") {
-                (super::widgets::frame(tx, &q.session, id)?, None)
+                (
+                    super::widgets::frame(tx, &q.session, id, position, r.get(2)?)?,
+                    None,
+                )
             } else {
                 let meta: Option<String> = tx
                     .query_row(
