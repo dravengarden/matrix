@@ -104,6 +104,7 @@ export function useUsageInfoController(accounts: ReturnType<typeof useSubscripti
     refreshing,
     [snapshotIssue, accounts.issue, native.issue],
     clock,
+    native.accounts,
   );
   const observedAccounts = useMemo(
     () =>

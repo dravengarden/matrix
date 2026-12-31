@@ -864,7 +864,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       providers: [{ label, provider: "codex", primary: true, signed_in: true, generation: 1, holds: offers.has("admitted") ? [] : ["Usage limit"], pending: false, can_login: false, can_logout: false, uncertain: false }],
       machines: [{ machine, connected: true, since_ms: at, version: "1.2.3", maximum: changing ? 5 : 4, used: changing ? 3 - asleep.size : 1 }],
       capacity: [{ machine, label, maximum: 4, holders: ["n-first"] }],
-      usage: [{ label, observed, quota, since_ms, turn: { read_ms: at, total: 125, input: 105, output: 20 } }, { label: "second", turn: { read_ms: at, total: 91, context_size: 500 } }],
+      usage: [{ label, observed, quota, since_ms, ...(offers.has("layout") ? {refresh:{last_ms:at,next_ms:at+300000,busy:false}} : {}), turn: { read_ms: at, total: 125, input: 105, output: 20 } }, { label: "second", turn: { read_ms: at, total: 91, context_size: 500 } }],
       about: "4.5.6",
     };
     const name = path.slice("/v1/settings/".length);
@@ -3254,7 +3254,7 @@ const cases: Readonly<
     assert.deepEqual(prompts().map(row => row["text"]), ["release check"]);
   },
   async quotaLayout(context, url, phone) {
-    const page = await openWorkSession(context, url, ["settings", "quota", "layout"]);
+    const page = await openWorkSession(context, url, ["settings", "quota", "layout", "admitted"]);
     async function openUsage() {
       if (phone) {
         await page.getByRole("button", {name:"Open sessions",exact:true}).first().tap();
@@ -3276,6 +3276,7 @@ const cases: Readonly<
     await openUsage();
     const row = page.locator('[data-status-bar-identity="bound-fixture"]');
     await row.waitFor({timeout:5000});
+    await page.getByText("Next refresh in 4m", {exact:true}).first().waitFor({timeout:4000});
     await row.getByLabel(/window order: 5h then weekly/).click();
     await page.locator('[data-settings-choice][aria-label="Weekly then 5h"]').first().click({timeout:3000});
     await until("weekly first", () => layoutRevision === 1);

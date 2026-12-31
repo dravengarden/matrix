@@ -385,6 +385,9 @@ export async function dashboard(
           provider_id: provider,
           machine_id: machine,
           refreshing: read?.refresh?.busy === true,
+          ...(read?.refresh && row?.signed_in && !hold(row) &&
+            ((quota && provider === "codex") || (google && provider === "antigravity"))
+            ? { next_refresh_at_ms: read.refresh.next_ms } : {}),
           ...(quota && provider === "codex" ? { available: true, usage: limits(report?.quota, provider, report?.refresh) } : {}),
           ...(google && provider === "antigravity" ? { available: true, usage: limits(read?.quota, provider, read?.refresh) } : {}),
           signed_in: row && !row.uncertain && !row.pending ? row.signed_in : undefined,
