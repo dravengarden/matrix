@@ -95,6 +95,8 @@ interface Known {
   savedEdits: Set<string>;
   refusedSteers: Set<string>;
   notices: Map<string, T_Entry>;
+  /** What other sessions added to a running turn. */
+  added: Set<string>;
   memoryNotice?: string;
   missedDrafts?: string;
   record: T_RecordPage | undefined;
@@ -420,6 +422,7 @@ export class Matrix {
       savedEdits: new Set(),
       refusedSteers: new Set(),
       notices: new Map(),
+      added: new Set(),
       record: undefined,
       owed: 0,
       paid: 0,
@@ -546,6 +549,8 @@ export class Matrix {
     if (known.record && older(complete.summary, known.record.summary)) return known.record;
     this.#observeDispatch(known, complete);
     known.record = complete;
+    for (const steer of complete.items.flatMap((item) => item.steers ?? []))
+      if (steer.from_session !== undefined) known.added.add(steer.operation);
     for (const item of complete.items)
       if (item.origin !== undefined || item.from_session !== undefined) known.notices.set(item.prompt, item);
     return complete;
@@ -1659,6 +1664,7 @@ export class Matrix {
         page.events.some(
           (e) =>
             (e.prompt?.startsWith("notice:") === true || e.prompt?.startsWith("agent-") === true) &&
+            !known.added.has(e.prompt) &&
             known.record?.items.some((item) => item.prompt === e.prompt) !== true,
         ),
       );
@@ -1678,7 +1684,8 @@ export class Matrix {
       entry?.origin === undefined
         ? undefined
         : { entry, href: this.#children.link(session, entry.origin.child) },
-      entry?.from_session !== undefined,
+      entry?.from_session !== undefined ||
+        (event.prompt !== undefined && this.#sessions.get(session)?.added.has(event.prompt) === true),
     );
     if (result.tag === "envelope" && result.envelope.kind === "update" &&
         result.envelope.update["sessionUpdate"] === "available_commands_update") {

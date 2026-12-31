@@ -321,6 +321,14 @@ async fn a_message_joins_the_running_turn_or_says_that_it_did_not() -> Result<()
     let taken = r.apply("now", now).await?;
     assert_eq!(taken["value"]["status"], "injected", "{taken}");
     assert_eq!(r.control_receipt("now").await?, taken["value"]);
+    // The conversation says who sent it. An old reader is not told.
+    let ask = json!({"tag":"history","session":TARGET});
+    let page = api_reading(&r.host, &ask, "senders").await?;
+    let added = &page["items"][0]["steers"][0];
+    assert_eq!(added["from_session"], "n-a", "{page}");
+    assert_eq!(added["operation"], taken["value"]["domain_operation"]);
+    let page = api(&r.host, &ask).await?;
+    assert!(page["items"][0]["steers"][0]["from_session"].is_null());
     r.finish(TARGET, "EndTurn").await?;
     r.pump(1000).await?;
     let late = r
@@ -389,6 +397,68 @@ async fn an_interrupt_replaces_the_turn_it_names() -> Result<()> {
     let acts = r.acts(TARGET)?;
     ensure!(acts == ["stop"], "{acts:?}");
     r.host.stop().await
+}
+
+/// The service dies after it stored the message and before it stored the Stop.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn an_interrupt_stops_its_turn_after_a_crash() -> Result<()> {
+    // No Stop can be stored, as if the service had died before it.
+    const CRASH: &str = "CREATE TRIGGER crash BEFORE INSERT ON service_ops
+         WHEN NEW.id GLOB 'command:stop-agent-*' BEGIN SELECT RAISE(ABORT,'crash'); END";
+    for later in [false, true] {
+        let root = tempfile::tempdir()?;
+        let mut r = pair(root.path(), |v| {
+            v["send_first"] = json!(true);
+            v["queue_control"] = json!(true);
+        })
+        .await?;
+        r.pump(500).await?;
+        r.restart(CRASH).await?;
+        let target = r.options(TARGET).await?["target"].clone();
+        let ask = submit(
+            TARGET,
+            "now",
+            json!({"delivery":"interrupt","target":target}),
+        );
+        // Its answer is lost with the service.
+        let mut action = invoke("control.apply", ask.clone());
+        action["operation"] = json!("now");
+        let call = json!({"type":"event","event":{"event":"managed_call","request_id":"lost","grant":r.grants["n-a"],"action":action}});
+        r.ws.send(Message::Text(call.to_string().into())).await?;
+        r.pump(2000).await?;
+        ensure!(r.other.is_empty(), "{:?}", r.other);
+        ensure!(r.acts(TARGET)?.is_empty());
+        if later {
+            // The turn ended before the service was back. The next one stays.
+            r.finish(TARGET, "EndTurn").await?;
+            r.until("the message did not run", |r| r.texts(TARGET).len() == 2)
+                .await?;
+        }
+        r.restart("DROP TRIGGER crash").await?;
+        if later {
+            r.pump(1500).await?;
+            ensure!(r.other.is_empty(), "stopped a later turn: {:?}", r.other);
+            ensure!(r.texts(TARGET) == ["keep", "now"]);
+            r.host.stop().await?;
+            continue;
+        }
+        r.until("the turn was not stopped", |r| !r.other.is_empty())
+            .await?;
+        ensure!(r.other.len() == 1 && r.other[0].contains("cancel"));
+        let again = r.apply("now", ask.clone()).await?;
+        assert_eq!(again["value"]["status"], "pending", "{again}");
+        assert!(again["value"]["past"].is_null(), "{again}");
+        r.finish(TARGET, "Cancelled").await?;
+        r.until("the message did not run", |r| r.texts(TARGET).len() == 2)
+            .await?;
+        assert_eq!(r.apply("now", ask).await?["value"]["status"], "submitted");
+        r.pump(1000).await?;
+        ensure!(r.texts(TARGET) == ["keep", "now"] && r.other.len() == 1);
+        ensure!(r.acts(TARGET)? == ["stop"]);
+        r.host.stop().await?;
+    }
+    Ok(())
 }
 
 /// It passes a pause alone. The others behind it wait on.
