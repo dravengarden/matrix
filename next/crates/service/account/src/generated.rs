@@ -102,6 +102,8 @@ pub struct AccountReading {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quota: Option<Quota>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<QuotaRefresh>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<TurnReading>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed: Option<ObservedWindows>,
@@ -116,6 +118,8 @@ impl<'de> serde::Deserialize<'de> for AccountReading {
             since_ms: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             quota: Option<Quota>,
+            #[serde(default, deserialize_with = "present")]
+            refresh: Option<QuotaRefresh>,
             #[serde(default, deserialize_with = "present")]
             turn: Option<TurnReading>,
             #[serde(default, deserialize_with = "present")]
@@ -148,6 +152,7 @@ impl<'de> serde::Deserialize<'de> for AccountReading {
             label: wire.label,
             since_ms: wire.since_ms,
             quota: wire.quota,
+            refresh: wire.refresh,
             turn: wire.turn,
             observed: wire.observed,
         })
@@ -1599,6 +1604,63 @@ impl<'de> serde::Deserialize<'de> for Quota {
             short: wire.short,
             week: wire.week,
             limits: wire.limits,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct QuotaRefresh {
+    pub last_ms: Count,
+    pub next_ms: Count,
+    pub busy: Flag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<Id>,
+}
+impl<'de> serde::Deserialize<'de> for QuotaRefresh {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            last_ms: Count,
+            next_ms: Count,
+            busy: Flag,
+            #[serde(default, deserialize_with = "present")]
+            failed: Option<Id>,
+        }
+        let wire: Wire = object(d)?;
+        if !(0..=9007199254740991).contains(&wire.last_ms) {
+            return Err(serde::de::Error::custom(format!(
+                "QuotaRefresh.last_ms: expected 0..=9007199254740991, got {:?}",
+                wire.last_ms
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.next_ms) {
+            return Err(serde::de::Error::custom(format!(
+                "QuotaRefresh.next_ms: expected 0..=9007199254740991, got {:?}",
+                wire.next_ms
+            )));
+        }
+
+        for value in wire.failed.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "QuotaRefresh.failed: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            last_ms: wire.last_ms,
+            next_ms: wire.next_ms,
+            busy: wire.busy,
+            failed: wire.failed,
         })
     }
 }

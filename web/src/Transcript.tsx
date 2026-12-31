@@ -467,7 +467,7 @@ export function Transcript({
             />
           </TranscriptScaleContext.Provider>
         </Box>
-        {initialSkeleton && (
+        {initialSkeleton && hist.visibleItemCount === 0 && optimisticMsgs.length === 0 && (
           <Box sx={{
             position: "absolute", inset: 0, zIndex: 2, overflow: "hidden",
             display: "flex", flexDirection: "column-reverse",

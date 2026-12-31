@@ -603,11 +603,11 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
         frames.borrow_mut().push(serde_json::to_value(f).unwrap());
         true
     };
-    // Every press is later than the minute of the one before.
+    // Every press is later than the interval of the one before.
     let clock = std::cell::Cell::new(now());
     let press = |send: &SendFrame| {
-        clock.set(clock.get() + 100_000);
-        let reserve = |at| crate::join::quota::reserve_limits(&db, "scope", at);
+        clock.set(clock.get() + 400_000);
+        let reserve = |at| crate::join::quota::reserve_limits(&db, "scope", at, false);
         login.read_limits(clock.get(), &reserve, send)
     };
     assert!(press(&|_| panic!("not signed in")).is_err());
@@ -635,7 +635,7 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
         )
     };
 
-    // The minute belongs to a question that went out. Without it Google is not asked.
+    // The interval belongs to a question that went out. Without it Google is not asked.
     assert!(
         login
             .read_limits(1, &|_| panic!("reserved without a Machine"), &|_| false)
@@ -732,8 +732,104 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
     Ok(())
 }
 
+// The timer and two open pages share one question. A lost answer keeps the old
+// figures, says so, and is asked again after the interval, also by a new start.
+#[tokio::test]
+async fn limits_are_read_at_start_and_again_after_a_lost_answer() -> Result<()> {
+    use super::super::dashboard::quotas::{Answer as Read, Quotas};
+    use crate::account_contract::Quota;
+    use std::sync::Mutex;
+    let root = tempfile::tempdir()?;
+    let (route, db) = provider_fixture(root.path(), "antigravity")?;
+    db.write_with(crate::join::quota::install)?;
+    let mut proof = profile(&route);
+    proof["provider_id"] = json!("antigravity");
+    proof["method"] = json!("google-subscription");
+    op(&route, begin(), &|_| true)?;
+    event(
+        &route,
+        json!({"event":"native_profile_completed","profile":proof}),
+    )?;
+    let routes = std::collections::BTreeMap::from([("scope".to_owned(), route)]);
+    let open = Arc::new(Mutex::new(Vec::new()));
+    let start = || {
+        let open = open.clone();
+        Quotas::with(
+            &routes,
+            db.clone(),
+            Box::new(move |_, at, reserve| {
+                if !reserve(at)? {
+                    return Ok(None);
+                }
+                let (answer, result) = tokio::sync::oneshot::channel();
+                open.lock().unwrap().push(answer);
+                Ok(Some(result))
+            }),
+            Box::new(|_, _, _| panic!("no Codex account")),
+        )
+    };
+    let asked = || async {
+        for _ in 0..500 {
+            if let Some(answer) = open.lock().unwrap().pop() {
+                return answer;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("nobody asked")
+    };
+    let quota: Quota = serde_json::from_value(
+        json!({"read_ms":5,"limits":[{"id":"a","name":"Gemini Models","used":37,"minutes":10080}]}),
+    )?;
+    crate::join::quota::record_limits(&db, "scope", 1, &quota)?;
+
+    let quotas = start();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let timer = tokio::spawn(quotas.clone().run(stopped));
+    let answer = asked().await;
+    assert!(quotas.state("scope")?.unwrap().busy);
+    // Two pages press while the question of the timer is open.
+    let (one, two) = tokio::join!(quotas.refresh("scope"), quotas.refresh("scope"));
+    assert_eq!((one, two), (Read::NotDue, Read::NotDue));
+    assert!(open.lock().unwrap().is_empty());
+    drop(answer);
+    for _ in 0..500 {
+        if !quotas.state("scope")?.unwrap().busy {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let state = quotas.state("scope")?.unwrap();
+    assert_eq!(state.failed.as_deref(), Some("no_reading"));
+    assert_eq!(state.next_ms, state.last_ms + 300_000);
+    let kept = db.read_with(|tx| crate::join::quota::latest(tx, "scope", 1))?;
+    assert_eq!(kept.unwrap().read_ms, 5);
+    stop.send(true)?;
+    timer.await?;
+
+    // A new start keeps the interval and then asks once.
+    let quotas = start();
+    assert_eq!(quotas.refresh("scope").await, Read::NotDue);
+    db.write_with(|tx| {
+        tx.execute("UPDATE settings_quota SET attempted=attempted-300000", [])?;
+        Ok(())
+    })?;
+    let press = tokio::spawn({
+        let quotas = quotas.clone();
+        async move { quotas.refresh("scope").await }
+    });
+    let mut fresh = quota;
+    fresh.read_ms = now();
+    asked().await.send(Ok(fresh)).unwrap();
+    assert_eq!(press.await?, Read::Read);
+    assert_eq!(quotas.state("scope")?.unwrap().failed, None);
+    let kept = db.read_with(|tx| crate::join::quota::latest(tx, "scope", 1))?;
+    assert!(kept.unwrap().read_ms > 5);
+    assert_eq!(quotas.refresh("scope").await, Read::NotDue);
+    Ok(())
+}
+
 // The profile may take its time. A hold that arrives meanwhile still counts,
-// and the minute runs from the question to Google, not from the press.
+// and the interval runs from the question to Google, not from the press.
 #[test]
 fn google_is_not_asked_once_the_account_is_held() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -753,7 +849,7 @@ fn google_is_not_asked_once_the_account_is_held() -> Result<()> {
         frames.borrow_mut().push(serde_json::to_value(f).unwrap());
         true
     };
-    let reserve = |at| crate::join::quota::reserve_limits(&db, "scope", at);
+    let reserve = |at| crate::join::quota::reserve_limits(&db, "scope", at, false);
     let collected = || {
         let frames = frames.borrow();
         let ours = |f: &&Value| f["command"] == "collect_native_usage";
@@ -767,7 +863,7 @@ fn google_is_not_asked_once_the_account_is_held() -> Result<()> {
         };
         login.receive(&route, &event, &raw, &send)
     };
-    let pressed = now() - 200_000;
+    let pressed = now() - 700_000;
     let mut answer = login.read_limits(pressed, &reserve, &send)?.unwrap();
     let signal = ac::Signal {
         name: "rate_limited".into(),
@@ -786,13 +882,13 @@ fn google_is_not_asked_once_the_account_is_held() -> Result<()> {
             .release("scope", hold.id, ac::By::Person)
             .unwrap();
     }
-    let pressed = pressed + 100_000;
+    let pressed = pressed + 400_000;
     let _answer = login.read_limits(pressed, &reserve, &send)?.unwrap();
     observed()?;
     assert_eq!(collected(), 1);
-    // More than a minute after the press, less than one after the question.
-    assert!(!reserve(pressed + 100_500)?);
-    assert!(reserve(now() + 61_000)?);
+    // More than the interval after the press, less than one after the question.
+    assert!(!reserve(pressed + 300_500)?);
+    assert!(reserve(now() + 301_000)?);
     Ok(())
 }
 

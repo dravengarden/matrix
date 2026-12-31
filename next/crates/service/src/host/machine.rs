@@ -233,7 +233,7 @@ impl Machines {
         })
     }
     /// Ask the Machine of a Google account for its limits, once. `None` says
-    /// that the minute of this account is not over.
+    /// that the interval of this account is not over.
     pub(super) fn read_limits(
         &self,
         route: &Route,
