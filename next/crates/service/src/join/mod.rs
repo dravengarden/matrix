@@ -617,7 +617,7 @@ impl Joined {
             let provider = self.catalog.pin(&c.provider)?;
             registration = Some(Registration {
                 delegation: match control.as_ref().and_then(|o| o.place.as_ref()) {
-                    Some(control::create::Place::Delegate(task)) => Some(task.clone()),
+                    Some(control::create::Place::Delegate(task, _)) => Some(task.clone()),
                     _ => None,
                 },
                 scope: self.create_scope(c)?,

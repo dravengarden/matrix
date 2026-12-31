@@ -44,21 +44,7 @@ impl Joined {
             (parent, reg.project().unwrap_or(&reg.provider)),
             |row| row.get(0),
         )?;
-        let mut query = tx.prepare(
-            "WITH RECURSIVE tree(id) AS (
-              SELECT ?1
-              UNION SELECT a.child FROM agent_calls a JOIN tree t ON a.caller=t.id
-                WHERE NOT EXISTS(SELECT 1 FROM service_trash WHERE session=a.child)
-              UNION SELECT f.session FROM service_forks f JOIN tree t ON f.source=t.id
-                WHERE NOT EXISTS(SELECT 1 FROM service_trash WHERE session=f.session)
-                  AND NOT EXISTS(SELECT 1 FROM service_detached WHERE session=f.session)
-                  AND NOT EXISTS(SELECT 1 FROM service_places WHERE session=f.session AND folder<>?2)
-                  AND NOT EXISTS(SELECT 1 FROM agent_calls WHERE child=f.session)
-            ) SELECT id FROM tree ORDER BY id",
-        )?;
-        let group = query
-            .query_map((parent, folder), |r| r.get(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()?;
+        let group = family(tx, parent, &folder)?;
         ensure!(group.len() <= 1000, "not accepted: too many child sessions");
         for child in group {
             let s = child.as_str();
@@ -101,5 +87,67 @@ pub(super) fn restore(tx: &Transaction<'_>, who: &Principal, parent: &str, now: 
         tx.execute("DELETE FROM service_trash WHERE session=?", [&s])?;
         purge::back(tx, &s, now)?;
     }
+    Ok(())
+}
+
+fn family(tx: &Transaction<'_>, parent: &str, folder: &str) -> Result<Vec<String>> {
+    let mut query = tx.prepare(
+            "WITH RECURSIVE links(session,source) AS (
+              SELECT session,source FROM service_forks
+              UNION ALL SELECT session,json_extract(CAST(registration AS TEXT),'$.delegation.planner')
+                FROM service_sessions
+            ), tree(id) AS (
+              SELECT ?1
+              UNION SELECT a.child FROM agent_calls a JOIN tree t ON a.caller=t.id
+                WHERE NOT EXISTS(SELECT 1 FROM service_trash WHERE session=a.child)
+              UNION SELECT f.session FROM links f JOIN tree t ON f.source=t.id
+                WHERE NOT EXISTS(SELECT 1 FROM service_trash WHERE session=f.session)
+                  AND NOT EXISTS(SELECT 1 FROM service_detached WHERE session=f.session)
+                  AND NOT EXISTS(SELECT 1 FROM service_places WHERE session=f.session AND folder<>?2)
+                  AND NOT EXISTS(SELECT 1 FROM agent_calls WHERE child=f.session)
+            ) SELECT id FROM tree ORDER BY id",
+        )?;
+    let group = query
+        .query_map((parent, folder), |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+
+    Ok(group)
+}
+
+#[test]
+fn delegation_follows_the_same_folder_and_detach_rules_as_a_fork() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE service_sessions(session,registration);
+        CREATE TABLE service_forks(session,source);
+        CREATE TABLE agent_calls(child,caller);
+        CREATE TABLE service_trash(session);
+        CREATE TABLE service_detached(session);
+        CREATE TABLE service_places(session,folder);
+        INSERT INTO service_forks VALUES('fork','parent');
+        INSERT INTO agent_calls VALUES('call','parent');
+        INSERT INTO service_places VALUES('moved','other');
+        INSERT INTO service_detached VALUES('detached');
+        INSERT INTO service_trash VALUES('gone');",
+    )?;
+    for child in ["delegate", "nested", "moved", "detached", "gone"] {
+        let planner = if child == "nested" {
+            "delegate"
+        } else {
+            "parent"
+        };
+        tx.execute(
+            "INSERT INTO service_sessions VALUES(?,?)",
+            (
+                child,
+                serde_json::to_vec(&serde_json::json!({"delegation":{"planner":planner}}))?,
+            ),
+        )?;
+    }
+    assert_eq!(
+        family(&tx, "parent", "home")?,
+        ["call", "delegate", "fork", "nested", "parent"]
+    );
     Ok(())
 }

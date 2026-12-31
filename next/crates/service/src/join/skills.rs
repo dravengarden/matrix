@@ -114,7 +114,15 @@ fn valid(c: &Configs) -> bool {
             && v.iter()
                 .all(|t| !blocked.iter().any(|b| b.provider == t.provider))
     };
-    check(&r.explicit_only, true)
+    d.codex.as_ref().is_none_or(|v| {
+        matches!(
+            v.web_search.as_deref(),
+            None | Some("live" | "cached" | "disabled")
+        ) && matches!(
+            v.service_tier.as_deref(),
+            None | Some("default" | "fast" | "flex")
+        ) && !(v.fast_mode == Some(true) && v.service_tier.as_deref() == Some("flex"))
+    }) && check(&r.explicit_only, true)
         && check(&d.explicit_only, true)
         && [
             &r.tiers.routine,
@@ -286,6 +294,48 @@ mod tests {
             None
         );
     }
+    #[test]
+    fn codex_defaults_require_confirmation_and_survive_the_owner_read() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        install(&tx)?;
+        let page = snapshot(&tx, "owner")?;
+        let mut d = page.configs.delegation;
+        d.codex = Some(serde_json::from_value(
+            json!({"goal_token_budget":100000,"web_search":"cached"}),
+        )?);
+        let mut q = SkillWrite {
+            dataset: page.dataset,
+            operation: "budget".into(),
+            expected_revision: 0,
+            changes: SkillPatch {
+                review: None,
+                delegation: Some(d.clone()),
+            },
+        };
+        assert_eq!(
+            write(&tx, "owner", q.clone(), false)?,
+            Some("step_up_required")
+        );
+        q.changes
+            .delegation
+            .as_mut()
+            .unwrap()
+            .codex
+            .as_mut()
+            .unwrap()
+            .web_search = Some("bad".into());
+        assert_eq!(
+            write(&tx, "owner", q.clone(), true)?,
+            Some("invalid_skill_config")
+        );
+        q.changes.delegation = Some(d.clone());
+        assert_eq!(write(&tx, "owner", q, true)?, None);
+        assert_eq!(read(&tx, "owner")?.1.delegation, d);
+        assert!(read(&tx, "other")?.1.delegation.codex.is_none());
+        Ok(())
+    }
+
     #[test]
     fn skill_changes_are_owner_bound_and_replay_safe() -> Result<()> {
         let mut db = rusqlite::Connection::open_in_memory()?;

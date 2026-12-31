@@ -603,6 +603,8 @@ pub type BlockResults = Vec<BlockResult>;
 
 pub type BlockSessions = Vec<Id>;
 
+pub type Budget = u64;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CallDefaults {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -779,6 +781,86 @@ impl<'de> serde::Deserialize<'de> for Candidate {
 pub type Candidates = Vec<Candidate>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CodexDefaults {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_recall: Option<Flag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast_mode: Option<Flag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal_token_budget: Option<Budget>,
+}
+impl<'de> serde::Deserialize<'de> for CodexDefaults {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            memory_recall: Option<Flag>,
+            #[serde(default, deserialize_with = "present")]
+            web_search: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            fast_mode: Option<Flag>,
+            #[serde(default, deserialize_with = "present")]
+            service_tier: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            goal_token_budget: Option<Budget>,
+        }
+        let wire: Wire = object(d)?;
+
+        for value in wire.web_search.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "CodexDefaults.web_search: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+
+        for value in wire.service_tier.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "CodexDefaults.service_tier: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.goal_token_budget.as_slice() {
+            if !(1..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "CodexDefaults.goal_token_budget: expected 1..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            memory_recall: wire.memory_recall,
+            web_search: wire.web_search,
+            fast_mode: wire.fast_mode,
+            service_tier: wire.service_tier,
+            goal_token_budget: wire.goal_token_budget,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Configs {
     pub review: Review,
     pub delegation: Delegation,
@@ -850,6 +932,8 @@ pub type Count = u64;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Delegation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex: Option<CodexDefaults>,
     pub executors: Executors,
     pub explicit_only: Candidates,
     pub keep_in_planner: Slugs,
@@ -863,6 +947,8 @@ impl<'de> serde::Deserialize<'de> for Delegation {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            codex: Option<CodexDefaults>,
             executors: Executors,
             explicit_only: Candidates,
             keep_in_planner: Slugs,
@@ -938,6 +1024,7 @@ impl<'de> serde::Deserialize<'de> for Delegation {
             )));
         }
         Ok(Self {
+            codex: wire.codex,
             executors: wire.executors,
             explicit_only: wire.explicit_only,
             keep_in_planner: wire.keep_in_planner,
