@@ -287,7 +287,7 @@ pub(super) fn consume(
             response,
         } => {
             if let Some(calls) = config.execution.calls() {
-                calls.reply(&request_id, response);
+                calls.reply_on(events, &request_id, response);
             }
         }
         MachineCommand::MemoryRelayReply {
