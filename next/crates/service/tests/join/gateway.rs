@@ -2433,6 +2433,16 @@ async fn managed_call_cannot_be_forked() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn long_gateway_wait_returns_the_running_child_instead_of_unknown() -> Result<()> {
+    wait_for_running_child(false).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn shutdown_answers_a_pending_wait_before_closing_the_line() -> Result<()> {
+    wait_for_running_child(true).await
+}
+
+async fn wait_for_running_child(stopping: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let (host, mut ws, grant) = parent(root.path(), "tasks").await?;
     let started = ask(&mut ws, &grant, invoke("calls.start", task())).await?;
@@ -2440,17 +2450,36 @@ async fn long_gateway_wait_returns_the_running_child_instead_of_unknown() -> Res
     let action = invoke("calls.wait", json!({"call_id":id,"timeout_ms":50000}));
     let frame = json!({"type":"event","event":{"event":"managed_call","request_id":"wait","grant":grant,"action":action}});
     ws.send(Message::Text(frame.to_string().into())).await?;
-    let answer = timeout(Duration::from_secs(10), async {
-        loop {
-            let text = ws.next().await.context("closed")??;
-            let frame: Value = serde_json::from_str(text.to_text()?)?;
-            if frame["command"]["request_id"] == "wait" {
-                return Ok::<_, anyhow::Error>(frame["command"]["response"].clone());
+    let answer = timeout(
+        if stopping {
+            Duration::from_secs(3)
+        } else {
+            Duration::from_secs(10)
+        },
+        async {
+            loop {
+                let text = ws.next().await.context("closed")??;
+                let frame: Value = serde_json::from_str(text.to_text()?)?;
+                if frame["command"]["request_id"] == "wait" {
+                    return Ok::<_, anyhow::Error>(frame["command"]["response"].clone());
+                }
             }
-        }
-    })
-    .await??;
+        },
+    );
+    let answer = if stopping {
+        let shutdown = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            host.stop().await
+        };
+        let (response, status) = tokio::join!(answer, shutdown);
+        status?;
+        response??
+    } else {
+        let value = answer.await??;
+        host.stop().await?;
+        value
+    };
     assert_eq!(answer["value"]["call_id"], id, "{answer}");
     assert_eq!(answer["value"]["state"], "running", "{answer}");
-    host.stop().await
+    Ok(())
 }

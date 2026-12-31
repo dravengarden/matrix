@@ -189,6 +189,9 @@ async fn enter(mut door: Door, raw: Value) -> Value {
     {
         return no("provider_refused");
     }
+    if door.peers.upgrade().is_some_and(|p| p.stopping()) {
+        return no("busy");
+    }
     if raw["kind"] == "start" {
         return no("use_calls.start_with_commit_and_base");
     }
