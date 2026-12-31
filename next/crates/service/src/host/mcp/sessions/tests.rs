@@ -46,6 +46,7 @@ pub(in crate::host::mcp) fn fixture_of(holder: &str) -> Result<(tempfile::TempDi
             },
             binding: worker,
             peers: Default::default(),
+            sources: Default::default(),
             machine: "fixture".into(),
             programs: false,
             docs: false,

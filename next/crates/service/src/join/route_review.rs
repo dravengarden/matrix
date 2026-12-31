@@ -191,6 +191,73 @@ pub(super) fn preview(root: &Joined, session: &str, reg: &Registration) -> Resul
     })
 }
 
+impl Joined {
+    pub(crate) fn call_policy(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        owner: &str,
+        caller: &str,
+        open: u32,
+    ) -> Result<Value> {
+        let mut settings = agent_defaults::effective(tx, owner, caller, open.min(3))?;
+        session_tools::narrow(tx, session, caller, &mut settings["calls"])?;
+        Ok(settings["calls"].take())
+    }
+    // Preview through the very same owner and session preset selection as a call.
+    pub(crate) fn forecast_binding(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        owner: &str,
+        caller: &str,
+        policy: &Value,
+        q: &CallStart,
+    ) -> Result<Value> {
+        let available = |p: &str| {
+            matches!(p, "codex" | "antigravity")
+                && !self.person_only_account(p)
+                && self.members.values().any(|(provider, _)| provider == p)
+                && policy["targets"]
+                    .as_array()
+                    .is_some_and(|ts| ts.iter().any(|t| t["agent"] == p))
+        };
+        let (target, review) = if self.review_routing && q.purpose == CallPurpose::Review {
+            let defaults = agent_defaults::read(tx, owner, caller)?;
+            let (_, config) = skills::read(tx, owner)?;
+            let (target, preset) = choose(
+                &config.review,
+                defaults.settings.as_ref(),
+                q,
+                caller,
+                available,
+            )?;
+            (target.to_owned(), Some(preset))
+        } else {
+            let target = if q.provider == "auto" {
+                policy["default"]
+                    .as_str()
+                    .filter(|p| *p != "auto")
+                    .unwrap_or(caller)
+            } else {
+                &q.provider
+            };
+            ensure!(available(target), "provider unavailable");
+            (target.to_owned(), None)
+        };
+        let preset = call_presets::Policy {
+            review,
+            tiers: self.session_tiers,
+            options: self.session_options,
+        }
+        .requested(tx, session, owner, caller, &target, q.preset.as_deref())?
+        .context("preset unavailable")?;
+        Ok(
+            json!({"provider":target,"preset":preset.id,"model":preset.model,"effort":preset.effort}),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::call_presets::{HELIUM, LOW, Policy};

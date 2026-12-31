@@ -96,6 +96,17 @@ async fn a_scripted_program_gets_reads_and_never_an_effect() -> Result<()> {
         ),
         ("widgets.list", json!({})),
         ("query.batch", json!({"queries":[]})),
+        (
+            "configuration.read",
+            json!({"scope":"session","path":"/session_id"}),
+        ),
+        ("machines.list", json!({})),
+        (
+            "configuration.read",
+            json!({"scope":"session","session_id":"n-foreign"}),
+        ),
+        ("accounts.list", json!({})),
+        ("configuration.schema", json!({"scope":"service"})),
     ];
     let calls: Vec<_> = (asked.iter().enumerate())
         .map(|(i, (op, args))| json!({"call":i,"operation":op,"arguments":args}))
@@ -123,6 +134,12 @@ async fn a_scripted_program_gets_reads_and_never_an_effect() -> Result<()> {
     assert_eq!(answers[1]["error"]["code"], "unknown_operation");
     assert_eq!(answers[2]["error"]["code"], "capability_disabled");
     assert_eq!(answers[3]["error"]["code"], "unknown_operation");
+    assert!(read_list.contains(&json!("configuration.read")));
+    assert_eq!(answers[4]["ok"]["page"]["data"], "n-a", "{answers:?}");
+    assert_eq!(answers[5]["ok"]["machines"][0]["connected"], true);
+    assert_eq!(answers[6]["error"]["code"], "not_found");
+    assert!(answers[7]["ok"].is_object(), "{answers:?}");
+    assert_eq!(answers[8]["error"]["code"], "capability_disabled");
     let done = json!({"frame":{"done":true,"value":{"x":1},"logs":"hello\n"}});
     said(&mut ws, poll.unwrap(), json!({"calls":[],"done":done})).await?;
     let Seen::Reply(r) = seen(&mut ws).await? else {

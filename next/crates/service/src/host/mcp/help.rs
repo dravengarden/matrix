@@ -241,13 +241,6 @@ const NO_PROGRAMS: &str =
     "// General read programs are unavailable. Use help and matrix_execute.\n";
 const EXAMPLE: &str =
     "return (await matrix.sessions.list({query:'review'})).map(s=>({id:s.id,status:s.status}));";
-// load returns fewer fields than the old one.
-const SKILLS: &str = r#"export type SkillId="review"|"prepare-delegation"|"dispatch-plan"|"perf"|"upgrade";
-export type SkillLoad={id:SkillId;uri:string;digest:string;skill_md:string;config_revision:number;migrated:boolean;routing_source:"skills";config:unknown};
-// matrix_read({code:'return await matrix.skills.load("review");'}) -> SkillLoad.
-// Explicit invocation only. load returns immutable skill text and live owner config together; reuse it.
-"#;
-
 type Card = (&'static str, fn(&Door) -> String);
 
 /// One topic of the help, declared by the family that answers its operations.
@@ -266,20 +259,19 @@ pub(super) struct Topic {
 const TOPICS: &[Topic] = &[
     own::TOPIC,
     sessions::TOPIC,
+    super::reads::documents::TOPIC,
+    super::reads::preferences::TOPIC,
+    super::reads::configuration::TOPIC,
+    super::reads::usage::TOPIC,
+    super::reads::models::TOPIC,
+    super::reads::skills::TOPIC,
+    super::reads::accounts::TOPIC,
+    super::reads::machines::TOPIC,
     calls::TOPIC,
     review::TOPIC,
     documents::TOPIC,
-    SKILLS_TOPIC,
     control::TOPIC,
 ];
-
-const SKILLS_TOPIC: Topic = Topic {
-    name: "skills",
-    open: |door| door.root.settings_integration && door.policy.mode != Mode::List,
-    value: |_| json!({"types":SKILLS}),
-    actions: |_| String::new(),
-    cards: &[],
-};
 
 /// The operations that work for this session.
 fn operations(door: &Door) -> Vec<&'static str> {
@@ -392,13 +384,10 @@ pub(super) fn topic(door: &Door, name: &str) -> Value {
 }
 
 pub(super) fn skill(door: &Door, id: &str) -> Value {
-    if !(SKILLS_TOPIC.open)(door) {
+    if !(super::reads::skills::TOPIC.open)(door) {
         return missing("skills.load");
     }
-    match door.root.load_skill(&door.binding.launch.session_id, id) {
-        Ok(data) => ok(data),
-        Err(_) => no("skill_unavailable"),
-    }
+    super::reads::skills::load(door, id)
 }
 
 fn help(door: &Door, topic: &str) -> Result<Value, Value> {
@@ -462,7 +451,7 @@ fn open(door: &Door) -> impl Iterator<Item = &'static Topic> {
 }
 
 fn index(door: &Door) -> Value {
-    let skills = (SKILLS_TOPIC.open)(door).then_some("skills.load");
+    let skills = (super::reads::skills::TOPIC.open)(door).then_some("skills.load");
     let help: Vec<_> = open(door)
         .map(|topic| topic.name)
         .chain(["read", "actions"])
@@ -508,9 +497,14 @@ fn actions(door: &Door) -> String {
 
 /// The SDK of the operations that work, in one piece as in the old Matrix.
 fn read_types(door: &Door) -> String {
-    let skills = (SKILLS_TOPIC.open)(door);
+    let skills = (super::reads::skills::TOPIC.open)(door);
     if !door.programs {
-        return NO_PROGRAMS.to_owned() + if skills { SKILLS } else { "" };
+        return NO_PROGRAMS.to_owned()
+            + if skills {
+                super::reads::skills::SDK
+            } else {
+                ""
+            };
     }
     let mut text = String::from(SDK_HEADER);
     let topics: Vec<_> = open(door)
