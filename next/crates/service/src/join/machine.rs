@@ -646,7 +646,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             && v.binding.worker.as_deref() == Some(worker.as_str())
             && !self
                 .db()
-                .read_with(|tx| super::end::suspended(tx, &self.service.scope))
+                .read_with(|tx| super::end::suspended(tx, &self.service.account_scope()))
                 .map_err(storage)?
         {
             self.service

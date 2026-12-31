@@ -532,7 +532,7 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                     // Do not enqueue behind another turn. Its completion might
                     // spend the last point or advance a person’s waiting text.
                     ensure!(link.is_some() || start.is_some(),"notice waiting for idle parent");
-                    n.save(tx,&service.scope,session)?;
+                    n.save(tx,session)?;
                     ensure!(!Joined::confirmed_idle(tx,session)? || start.is_some(),"idle restart not admitted");
                 }
                 service.direct_send(tx,session,i,link.as_ref())?;

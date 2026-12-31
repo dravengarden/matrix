@@ -115,7 +115,8 @@ fn one_sign_in_serves_every_machine_and_only_one_refresh_wins() {
 
     // Both refresh generation 13. The second offer never replaces the first.
     let won = account.refresh(&codex(), &token("two"), 13).unwrap();
-    assert!(matches!(won, Refresh::Updated(status) if status.generation == 14));
+    assert!(matches!(won, Refresh::Updated(status)
+        if (status.generation, status.sign_in) == (14, 13)));
     let lost = account.refresh(&codex(), &token("three"), 13).unwrap();
     assert_eq!(lost, Refresh::Stale { current: 14 });
     // The line broke before the winner had its answer: it offers it again.
@@ -125,7 +126,7 @@ fn one_sign_in_serves_every_machine_and_only_one_refresh_wins() {
 
     // A later sign-in stays above the lineage, not only above the floor.
     let later = account.commit(&codex(), &token("four"), None, 12).unwrap();
-    assert_eq!(later.generation, 15);
+    assert_eq!((later.generation, later.sign_in), (15, 15));
     assert!(
         account
             .commit(&codex(), &token("five"), Some(14), 0)

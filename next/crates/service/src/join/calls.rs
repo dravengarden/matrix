@@ -60,8 +60,9 @@ fn call_id(caller: &str, op: &str) -> Result<String> {
 // Never take the authority lock inside a ledger transaction. Fence the
 // admission snapshot against intervening authority and login writes.
 #[derive(Clone, PartialEq)]
-pub(super) struct Fence(Option<Vec<u8>>, Option<(u64, String)>);
+pub(super) struct Fence(String, Option<Vec<u8>>, Option<(u64, String)>);
 impl Fence {
+    /// `scope` is the name under which the account is kept.
     pub(super) fn read(tx: &Transaction<'_>, scope: &str) -> Result<Self> {
         let state = tx
             .query_row("SELECT state FROM snapshots WHERE scope=?", [scope], |r| {
@@ -69,11 +70,14 @@ impl Fence {
             })
             .optional()?;
         let login = if tx.table_exists(None, "native_logins")? {
-            tx.query_row("SELECT generation,state FROM native_logins WHERE scope=? ORDER BY generation DESC LIMIT 1",[scope],|r|Ok((r.get(0)?,r.get(1)?))).optional()?
+            tx.query_row("SELECT generation,state FROM native_logins WHERE scope IN (?1,'one:'||?1) ORDER BY generation DESC LIMIT 1",[scope],|r|Ok((r.get(0)?,r.get(1)?))).optional()?
         } else {
             None
         };
-        Ok(Self(state, login))
+        Ok(Self(scope.into(), state, login))
+    }
+    pub(super) fn holds(&self, tx: &Transaction<'_>) -> Result<bool> {
+        Ok(*self == Self::read(tx, &self.0)?)
     }
 }
 
@@ -98,23 +102,15 @@ pub(super) struct Record {
 }
 #[derive(Clone)]
 enum Authority {
-    Agent {
-        hosted: bool,
-        scope: String,
-        fence: Fence,
-    },
+    Agent { hosted: bool, fence: Fence },
     PersonStop(Principal),
 }
 
 impl Authority {
     fn check(&self, tx: &Transaction<'_>, parent: &str) -> Result<()> {
         match self {
-            Self::Agent {
-                hosted,
-                scope,
-                fence,
-            } => {
-                ensure!(*fence == Fence::read(tx, scope)?, "caller changed");
+            Self::Agent { hosted, fence } => {
+                ensure!(fence.holds(tx)?, "caller changed");
                 live(tx, parent, *hosted)
             }
             Self::PersonStop(person) => {
@@ -186,7 +182,7 @@ impl Record {
             }
         }
         ensure!(
-            self.fence.as_ref() == Some(&Fence::read(tx, scope)?),
+            self.fence.as_ref().context("no account")?.holds(tx)?,
             "account changed"
         );
         ensure!(
@@ -509,11 +505,12 @@ async fn invoke_as(
         Principal::Agent(session) if session == &parent => {
             let source = route(root, &reg)?;
             source.check_provider(&reg)?;
-            let fence = root.db.read_with(|tx| Fence::read(tx, &source.scope))?;
+            let fence = root
+                .db
+                .read_with(|tx| Fence::read(tx, &source.account_scope()))?;
             allowed(source, &parent)?;
             Authority::Agent {
                 hosted: source.recovered.is_some(),
-                scope: source.scope.clone(),
                 fence,
             }
         }
@@ -720,7 +717,10 @@ async fn invoke_as(
         .select_account(&request)?;
     ensure!(account.is_none_or(|a| a == target.scope), "wrong account");
     let fence = if cancel.is_none() {
-        Some(root.db.read_with(|tx| Fence::read(tx, &target.scope))?)
+        Some(
+            root.db
+                .read_with(|tx| Fence::read(tx, &target.account_scope()))?,
+        )
     } else {
         None
     };

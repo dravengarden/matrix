@@ -54,6 +54,8 @@ pub enum State {
 pub struct Status {
     pub provider: String,
     pub generation: u64,
+    /// The generation of the sign-in that this one was refreshed from.
+    pub sign_in: u64,
     pub state: State,
 }
 
@@ -74,6 +76,7 @@ struct Stored {
     provider: String,
     account: ProviderAccountId,
     generation: u64,
+    sign_in: u64,
     state: State,
     fingerprint: String,
     portable_schema: String,
@@ -88,13 +91,17 @@ impl Stored {
         Status {
             provider: self.provider.clone(),
             generation: self.generation,
+            sign_in: self.sign_in,
             state: self.state,
         }
     }
 
     fn validate(&self) -> Result<()> {
         ensure!(self.schema == SCHEMA, "unsupported vault schema");
-        ensure!(self.generation > 0, "invalid vault generation");
+        ensure!(
+            (1..=self.generation).contains(&self.sign_in),
+            "invalid vault generation"
+        );
         bundle::admit(
             &self.provider,
             &self.fingerprint,
@@ -108,10 +115,11 @@ impl Stored {
     fn aad(&self) -> String {
         let signed_out = self.state == State::SignedOut;
         format!(
-            "{DOMAIN}\n{}\n{}\n{}\n{}\n{}\n{}\n{signed_out}\n",
+            "{DOMAIN}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{signed_out}\n",
             self.provider,
             self.account.as_str(),
             self.generation,
+            self.sign_in,
             self.fingerprint,
             self.portable_schema,
             self.projection_schema,
@@ -281,7 +289,7 @@ impl Account {
             expected.is_none_or(|expected| expected == current),
             "account generation changed; sign in again"
         );
-        self.store(&mut providers, contract, bundle, current.max(floor))
+        self.store(&mut providers, contract, bundle, current.max(floor), None)
     }
 
     /// A Machine offers what its provider program made of `generation`. Only
@@ -320,7 +328,8 @@ impl Account {
         if held.materially_equals(bundle) {
             return Ok(Refresh::Unchanged(current.status()));
         }
-        self.store(&mut providers, contract, bundle, generation)
+        let sign_in = Some(current.sign_in);
+        self.store(&mut providers, contract, bundle, generation, sign_in)
             .map(Refresh::Updated)
     }
 
@@ -407,14 +416,17 @@ impl Account {
         contract: &Contract,
         bundle: &Bundle,
         after: u64,
+        sign_in: Option<u64>,
     ) -> Result<Status> {
         let plain = Zeroizing::new(serde_json::to_vec(bundle)?);
         ensure!(plain.len() <= MAX_BUNDLE, "credential too large");
+        let generation = next(after)?;
         let mut stored = Stored {
             schema: SCHEMA,
             provider: contract.provider.clone(),
             account: self.id.clone(),
-            generation: next(after)?,
+            generation,
+            sign_in: sign_in.unwrap_or(generation),
             state: State::Ready,
             fingerprint: contract.fingerprint.clone(),
             portable_schema: contract.portable_schema.clone(),

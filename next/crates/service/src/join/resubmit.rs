@@ -18,7 +18,7 @@ impl Joined {
                 || machine_link::vendor(&reg.provider) == Some(machine_link::Vendor::Anthropic))
                 && !manage::resting(tx, session)?
                 && pausing::mark(tx, session)?.is_none()
-                && end::hold_reasons(tx, &self.scope)?.is_empty(),
+                && end::hold_reasons(tx, &self.account_scope())?.is_empty(),
             "not accepted: manual retry required"
         );
         let generation: Vec<u8> = tx.query_row(

@@ -93,6 +93,11 @@ impl Joined {
 
     /// Read the current confirmed login for this placement, including after
     /// a new login while the service is running.
+    /// The name under which the authority keeps the account of this scope.
+    pub(super) fn account_scope(&self) -> String {
+        self.db.account(&self.scope)
+    }
+
     pub fn with_login_generation(
         mut self,
         current: impl Fn() -> Option<u64> + Send + Sync + 'static,
