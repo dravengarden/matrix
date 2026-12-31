@@ -481,6 +481,9 @@ pub(super) fn one_sign_in(cfg: &Config) -> Result<()> {
         ensure!(
             cfg.account_vault.as_ref().is_some_and(|p| p.is_absolute())
                 && (a.provider == "codex"
+                    || (a.provider == "antigravity"
+                        && cfg.shared_provider_machines.contains(&a.place.machine)
+                        && cfg.floors.contains_key(&a.place.machine))
                     || (matches!(
                         a.provider.as_str(),
                         "grok"

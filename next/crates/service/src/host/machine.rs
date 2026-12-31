@@ -266,7 +266,19 @@ impl Machines {
                 account.wipe(machine, state.recipient.as_deref(), &send)
             } else {
                 places.try_for_each(|(route, login)| {
-                    let sent = login.deliver(&send);
+                    let sent = login.deliver(&|command| {
+                        // Revocation must never obstruct the wipe.
+                        if login.google()
+                            && let machine_wire::MachineCommand::ApplyProviderAuth {
+                                envelope, ..
+                            } = &command
+                            && envelope.action == machine_wire::ProviderAuthAction::Apply
+                            && !super::storage::login::google_ready(route)
+                        {
+                            return false;
+                        }
+                        send(command)
+                    });
                     if login.released() {
                         route.wake();
                     }
