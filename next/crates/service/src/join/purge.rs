@@ -734,7 +734,17 @@ fn add(tx: &Transaction<'_>, sql: &str, of: &str, found: &mut Vec<String>) -> Re
     Ok(())
 }
 
-/// Everything in Trash that is tied to it by calls, up and down. Their time is
+// Only the original batch counts. A restored fork, or a fork moved separately
+// later, no longer shares a deadline with its former parent.
+const SAME_MOVE: &str = "WITH batch(root,child) AS NOT MATERIALIZED (
+    SELECT p.session,c.session FROM service_trash_children b
+    JOIN service_trash_moves p ON p.version=b.root_version
+    JOIN service_trash pt ON pt.session=p.session AND pt.since=p.since
+    JOIN service_trash_moves c ON c.session=b.session AND c.version=b.child_version
+    JOIN service_trash ct ON ct.session=c.session AND ct.since=c.since
+) SELECT child FROM batch WHERE root=?1 UNION ALL SELECT root FROM batch WHERE child=?1";
+
+/// Everything in Trash tied by calls or moved together, up and down. Their time is
 /// over together, when the last one of them waited long enough.
 pub(super) fn circle(tx: &Transaction<'_>, s: &str) -> Result<Vec<String>> {
     let mut found = vec![s.to_owned()];
@@ -744,6 +754,7 @@ pub(super) fn circle(tx: &Transaction<'_>, s: &str) -> Result<Vec<String>> {
         for sql in [
             "SELECT DISTINCT child FROM agent_calls JOIN service_trash_moves ON session=child WHERE caller=? ORDER BY child",
             "SELECT DISTINCT caller FROM agent_calls JOIN service_trash_moves ON session=caller WHERE child=? ORDER BY caller",
+            SAME_MOVE,
         ] {
             add(tx, sql, &one, &mut found)?;
         }
@@ -2778,6 +2789,82 @@ pub(crate) mod tests {
         assert_eq!(there()?, theirs);
         restore("right", theirs)?;
         assert_eq!(there()?, None);
+        Ok(())
+    }
+
+    fn trashed_fork(queue: Value) -> Result<Shelf> {
+        let mut shelf = Shelf::new()?;
+        shelf.joined.offers.trash_children = true;
+        shelf.add("parent", &queue, &json!([]))?;
+        shelf.add("fork", &json!([]), &json!([]))?;
+        shelf.lift("parent")?;
+        shelf.lift("fork")?;
+        shelf.run(
+            "INSERT INTO service_forks VALUES('fork','parent',x'00','thread',NULL,'tree',1)",
+        )?;
+        let q = serde_json::from_value(
+            json!({"tag":"trash","session":"parent","operation":"away","children":true}),
+        )?;
+        shelf.joined.trash(&Principal::Person("owner".into()), &q)?;
+        assert_eq!(shelf.count("service_trash_children")?, 1);
+        Ok(shelf)
+    }
+
+    #[test]
+    fn fork_expiry_keeps_the_child_of_a_kept_parent() -> Result<()> {
+        let shelf = trashed_fork(json!([{"id":"waiting"}]))?;
+        for s in ["parent", "fork"] {
+            shelf.waited(s, 30)?;
+        }
+        for _ in 0..4 {
+            assert!(shelf.look()?.is_empty());
+        }
+        assert_eq!(shelf.left()?, ["fork", "parent"]);
+        Ok(())
+    }
+
+    #[test]
+    fn fork_expiry_checks_both_moves_at_commit_and_uses_the_later_deadline() -> Result<()> {
+        for (first, last) in [("parent", "fork"), ("fork", "parent")] {
+            let shelf = trashed_fork(json!([]))?;
+            shelf.waited(first, 30)?;
+            shelf.waited(last, 12)?;
+            let part = shelf.joined.db.read_with(|tx| lying(tx, 30 * DAY_MS))?;
+            assert_eq!(part.len(), 1);
+            assert!(
+                shelf
+                    .joined
+                    .erase_all(None, &part, &[], None, &Swept::default())?
+                    .is_err()
+            );
+            assert_eq!(shelf.shown(first)?, Some(12));
+            shelf.waited(last, 30)?;
+            assert!(shelf.look()?.is_empty());
+            assert!(shelf.look()?.is_empty());
+            assert_eq!(shelf.look()?, ["fork", "parent"]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fork_expiry_does_not_bind_a_new_move_to_the_old_batch() -> Result<()> {
+        let shelf = trashed_fork(json!([{"id":"waiting"}]))?;
+        let old =
+            shelf.texts("SELECT child_version||','||root_version FROM service_trash_children")?;
+        shelf.lift("fork")?;
+        let q =
+            serde_json::from_value(json!({"tag":"trash","session":"fork","operation":"separate"}))?;
+        shelf.joined.trash(&Principal::Person("owner".into()), &q)?;
+        // An obsolete link cannot bind the new move, even with the same timestamp.
+        shelf.run(&format!(
+            "INSERT INTO service_trash_children VALUES('fork',{})",
+            old[0]
+        ))?;
+        shelf.waited("fork", 30)?;
+        assert!(shelf.look()?.is_empty());
+        assert!(shelf.look()?.is_empty());
+        assert_eq!(shelf.look()?, ["fork"]);
+        assert_eq!(shelf.left()?, ["parent"]);
         Ok(())
     }
 
