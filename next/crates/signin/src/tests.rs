@@ -576,7 +576,7 @@ async fn a_refused_sign_in_returns_to_the_app() {
     assert_eq!(word(cancelled).await, "/?sign-in=cancelled");
     let again = w.come_back(&back, &started.cookie).await;
     assert_eq!(word(again).await, "/?sign-in=expired");
-    for _ in 0..3 {
+    for _ in 0..2 {
         w.start().await;
     }
     let full = call(w.signin.routes(), Method::GET, SIGN_IN, Ask::default()).await;
@@ -731,6 +731,7 @@ async fn only_the_present_keys_of_the_issuer_count() {
     assert_eq!(new_key.status(), StatusCode::SEE_OTHER);
 
     // A right answer under a status that says otherwise.
+    w.pass(WINDOW);
     let started = w.start().await;
     let new = Token {
         key: 11,
@@ -752,25 +753,91 @@ async fn a_flood_of_starts_never_reaches_the_limit_of_the_issuer() {
     for _ in 0..50 {
         assert_eq!(begin().await.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
-    assert_eq!(seen(), 4);
+    assert_eq!(seen(), 3);
     *w.issuer.down.lock().unwrap() = false;
     w.pass(WINDOW - 1);
     assert_eq!(begin().await.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(seen(), 4);
+    assert_eq!(seen(), 3);
     w.pass(1);
 
     let first = w.start().await;
-    for _ in 0..3 {
+    for _ in 0..2 {
         w.start().await;
     }
     for _ in 0..50 {
         assert_eq!(begin().await.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
-    assert_eq!(seen(), 8);
+    assert_eq!(seen(), 6);
     // Nobody pushes out a sign-in that is under way.
     let back = w.approve(&first, Token::default());
     let done = w.come_back(&back, &first.cookie).await;
     assert_eq!(done.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn only_a_person_who_opens_the_address_starts_a_sign_in() {
+    let w = World::new();
+    let from = |site: &'static str, mode: &'static str, dest: &'static str| {
+        [("site", site), ("mode", mode), ("dest", dest)]
+            .into_iter()
+            .fold(Ask::default(), |ask, (name, value)| {
+                let name = format!("sec-fetch-{name}").parse().unwrap();
+                ask.with(name, value)
+            })
+    };
+    for (site, mode, dest) in [
+        ("cross-site", "no-cors", "image"),
+        ("cross-site", "navigate", "document"),
+        ("cross-site", "navigate", "iframe"),
+        ("same-site", "no-cors", "image"),
+        ("same-site", "navigate", "iframe"),
+        ("same-origin", "cors", "empty"),
+    ] {
+        let ask = from(site, mode, dest);
+        let answer = call(w.signin.routes(), Method::GET, SIGN_IN, ask).await;
+        assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{site} {mode}");
+    }
+    assert_eq!(w.issuer.seen.lock().unwrap().len(), 0);
+    // The page itself, a typed address, the launcher of the issuer, and a
+    // browser that sends none of them. No refused start took a place.
+    for site in ["same-origin", "none", "same-site"] {
+        w.start_at(from(site, "navigate", "document")).await;
+        w.pass(WINDOW);
+    }
+    let started = w.start().await;
+    // The way back from the issuer stays open to every kind of navigation.
+    let back = w.approve(&started, Token::default());
+    let ask = from("cross-site", "navigate", "document")
+        .with(header::COOKIE, format!("__Host-sign-in={}", started.cookie));
+    let done = call(w.signin.routes(), Method::GET, &back, ask).await;
+    assert!(cookie_of(&done, SESSION_COOKIE).is_some());
+}
+
+#[tokio::test]
+async fn strangers_leave_a_start_to_a_signed_in_browser_and_to_other_devices() {
+    let w = World::new();
+    let token = w.sign_in().await;
+    w.pass(WINDOW);
+    let begin = |ask| call(w.signin.routes(), Method::GET, SIGN_IN, ask);
+    let at = |from: &str| Ask::default().with("x-forwarded-for".parse().unwrap(), from);
+    let busy = StatusCode::SERVICE_UNAVAILABLE;
+    // The edge writes the last address; what a caller put before it is nothing.
+    w.start_at(at("100.64.0.9")).await;
+    w.start_at(at("1.2.3.4, 100.64.0.9")).await;
+    for from in ["100.64.0.9", "5.6.7.8, 100.64.0.9"] {
+        assert_eq!(begin(at(from)).await.status(), busy);
+    }
+    w.start_at(at("100.64.0.7")).await;
+    // Neither a new address nor a made-up session gets the last one.
+    assert_eq!(begin(at("100.64.0.5")).await.status(), busy);
+    assert_eq!(begin(Ask::default()).await.status(), busy);
+    let made_up = Ask::default().session(&"x".repeat(token.len()));
+    assert_eq!(begin(made_up).await.status(), busy);
+    w.start_at(at("100.64.0.9").session(&token)).await;
+    // The issuer has five. Nobody gets more than four of them.
+    for _ in 0..5 {
+        assert_eq!(begin(Ask::default().session(&token)).await.status(), busy);
+    }
 }
 
 #[tokio::test]

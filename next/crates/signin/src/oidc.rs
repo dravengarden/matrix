@@ -18,6 +18,7 @@ use serde::Deserialize;
 use std::{
     collections::HashMap,
     io,
+    net::IpAddr,
     sync::{Arc, Mutex, PoisonError},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -30,6 +31,11 @@ const PENDING_SECONDS: u64 = 300;
 /// five for this service and locks the service out if we ask for more again and
 /// again, so we stop before that.
 const MAX_STARTS: usize = 4;
+/// The last place is for a browser with a session. A new sign-in is its only
+/// way to "sign out everywhere".
+const SIGNED_IN_STARTS: usize = 1;
+/// So one device cannot take what the others need.
+const STARTS_PER_SOURCE: usize = 2;
 const TOO_MANY: &str = "too many started, wait five minutes";
 /// A little longer than the issuer counts, because clocks differ.
 const START_WINDOW: u64 = 320;
@@ -52,7 +58,7 @@ struct Starts {
     approvals: HashMap<String, u64>,
     /// By digest of the browser's cookie. Lost in a restart: start again.
     pending: HashMap<String, Pending>,
-    recent: Vec<u64>,
+    recent: Vec<(u64, Option<IpAddr>)>,
     push: std::collections::HashSet<String>,
 }
 
@@ -115,17 +121,31 @@ impl Inner {
         self.starts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn begin(&self, origin: &str) -> Result<Response, Refusal> {
+    async fn begin(
+        &self,
+        origin: &str,
+        signed_in: bool,
+        source: Option<IpAddr>,
+    ) -> Result<Response, Refusal> {
         let now = (self.clock)();
         {
             let mut starts = self.starts();
             starts.pending.retain(|_, p| p.expires > now);
-            starts.recent.retain(|at| now.abs_diff(*at) < START_WINDOW);
-            if starts.recent.len() >= MAX_STARTS {
+            starts
+                .recent
+                .retain(|(at, _)| now.abs_diff(*at) < START_WINDOW);
+            let same = starts.recent.iter().filter(|(_, from)| *from == source);
+            let full = if signed_in {
+                starts.recent.len() >= MAX_STARTS
+            } else {
+                starts.recent.len() >= MAX_STARTS - SIGNED_IN_STARTS
+                    || source.is_some() && same.count() >= STARTS_PER_SOURCE
+            };
+            if full {
                 return Err(Refusal::Unavailable(TOO_MANY));
             }
             // Counted before the issuer is asked, and also if that fails.
-            starts.recent.push(now);
+            starts.recent.push((now, source));
         }
         let (address, started) = self.issuer.push(now, origin).await?;
         let secret = Secret::random().map_err(|_| Refusal::Unavailable("random numbers"))?;
@@ -273,11 +293,36 @@ async fn me(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Response
     Ok(private(axum::Json(view).into_response()))
 }
 
+/// Only a person who opens the address starts a sign-in: no picture, script or
+/// frame of any page, and no page of another site. The issuer is of our site
+/// and links here. A browser without these headers (Safari before 16.4) passes.
+fn opened(headers: &HeaderMap) -> bool {
+    let all = |name: &str, good: fn(&[u8]) -> bool| {
+        headers.get_all(name).iter().all(|v| good(v.as_bytes()))
+    };
+    all("sec-fetch-site", |v| v != b"cross-site")
+        && all("sec-fetch-mode", |v| v == b"navigate")
+        && all("sec-fetch-dest", |v| v == b"document")
+}
+
+/// The address the edge saw, as in the old Matrix: the last one, because the
+/// edge writes it. A program on this host can go past the edge and invent one.
+/// So it only makes a limit smaller; the total holds for everybody.
+fn source(headers: &HeaderMap) -> Option<IpAddr> {
+    let last = headers.get_all("x-forwarded-for").iter().next_back()?;
+    last.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
+}
+
 async fn begin(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Response, Refusal> {
     signin.origin(&headers)?;
+    if !opened(&headers) {
+        return Ok(page(Refusal::WrongOrigin));
+    }
+    let person = signin.identify(&axum::http::Method::GET, &headers);
+    let signed_in = matches!(person, Ok(crate::Who::Person { .. }));
     Ok(signin
         .0
-        .begin(signin.address(&headers)?)
+        .begin(signin.address(&headers)?, signed_in, source(&headers))
         .await
         .unwrap_or_else(page))
 }
