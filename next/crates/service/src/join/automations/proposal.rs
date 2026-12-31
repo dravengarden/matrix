@@ -30,7 +30,7 @@ pub(super) fn stage(
     pin: &str,
 ) -> Result<()> {
     let revision = next(tx, owner, id, current)?;
-    tx.execute_batch("CREATE TABLE IF NOT EXISTS automation_proposals(owner TEXT NOT NULL,id TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(owner,id),FOREIGN KEY(owner,id,revision) REFERENCES automation_revisions(owner,id,revision)) STRICT;")?;
+    tx.execute_batch(include_str!("proposals.sql"))?;
     tx.execute(
         "INSERT INTO automation_revisions VALUES(?,?,?,?,?)",
         (owner, id, revision, serde_json::to_vec(plan)?, pin),
