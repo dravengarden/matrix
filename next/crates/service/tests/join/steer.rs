@@ -118,6 +118,11 @@ async fn claim_isolation_wrap_revision() -> Result<()> {
 }
 #[tokio::test]
 #[ignore = "staged session"]
+async fn claim_isolation_changed_at_write() -> Result<()> {
+    scenario("changed-at-write").await
+}
+#[tokio::test]
+#[ignore = "staged session"]
 async fn claim_isolation_storage_cuts() -> Result<()> {
     scenario("failed-write").await
 }
@@ -468,10 +473,16 @@ async fn run(whole: &str) -> Result<()> {
         assert!(blocks_return(&path)?);
         return Ok(());
     }
-    if matches!(case, "changed-mode" | "failed-write") {
+    if matches!(case, "changed-mode" | "failed-write" | "changed-at-write") {
         service.recover(5).await?;
         let early = service.reserve("n-a")?.unwrap();
-        if case == "failed-write" {
+        if case == "changed-at-write" {
+            // Model a conditional update matching no rows after the final preview.
+            rusqlite::Connection::open(path.join("ledger.sqlite"))?.execute_batch(
+                "CREATE TRIGGER skip_claim BEFORE UPDATE OF state ON service_steers
+                 WHEN NEW.state='sending' BEGIN SELECT RAISE(IGNORE); END;",
+            )?;
+        } else if case == "failed-write" {
             rusqlite::Connection::open(path.join("ledger.sqlite"))?.execute_batch(
                 "CREATE TRIGGER fail_claim BEFORE UPDATE OF state ON service_steers
                  WHEN NEW.state='sending' BEGIN SELECT RAISE(ABORT,'write failed'); END;",
@@ -489,6 +500,10 @@ async fn run(whole: &str) -> Result<()> {
             assert!(matches!(ping, Err(machine_link::Error::Closed)));
         } else {
             ping.unwrap();
+            if case == "changed-at-write" {
+                assert_eq!(state().await?, "waiting");
+                return Ok(());
+            }
             assert!(service.reserve("n-a")?.is_none());
             service.recover(6).await?;
             assert_eq!(state().await?, "not_delivered");

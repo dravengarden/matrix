@@ -42,7 +42,8 @@ pub(super) fn claim(tx: &Transaction<'_>, req: &Delivery) -> Result<()> {
                     "UPDATE side_questions SET state='pending'
                      WHERE effect=?1 AND session=?2 AND worker=?3 AND question=?4 AND epoch=?5
                      AND state='waiting' AND NOT EXISTS(SELECT 1 FROM service_ends
-                         WHERE session=?2 AND epoch=?5 AND worker=?3)",
+                         WHERE session=?2 AND epoch=?5 AND worker=?3
+                         AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect))",
                     (&a.attempt_id, &a.session, worker, question, a.epoch)
                 )? == 1,
             machine::Changed("question no longer available")

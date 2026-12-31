@@ -18,11 +18,11 @@ fn fixture() -> Result<(tempfile::TempDir, Joined)> {
     let dir = tempfile::tempdir()?;
     let db = Journal::create(&dir.path().join("ledger"), &dir.path().join("stamp"))?;
     Joined::install_events(&db)?;
-    db.write_with(|tx|{
-  let reg=serde_json::to_vec(&json!({"owner":{"Person":"owner"},"provider":"codex","digest":"digest","creation":"one"}))?;
-  tx.execute("INSERT INTO service_sessions VALUES('n-a',?1),('n-b',?1)",[reg])?;
-  Ok(())
- })?;
+    db.write_with(|tx| {
+        let reg = serde_json::to_vec(&json!({"owner":{"Person":"owner"},"provider":"codex","digest":"digest","creation":"one"}))?;
+        tx.execute("INSERT INTO service_sessions VALUES('n-a',?1),('n-b',?1)",[reg])?;
+        Ok(())
+    })?;
     Ok((
         dir,
         Joined::new(db, Arc::default(), "one".into())
@@ -39,16 +39,23 @@ fn side_question_held_between_selection_and_send() -> Result<()> {
         question: "keep me".into(),
         history: vec![],
     });
-    svc.db.write_with(|tx|{
-    tx.execute("INSERT INTO side_questions VALUES('n-a','ask','one',1,'w','aside:n-a:1','keep me',1,'waiting',NULL)",[])?;
-    Ok(())
- })?;
+    svc.db.write_with(|tx| {
+        tx.execute("INSERT INTO side_questions VALUES('n-a','ask','one',1,'w','aside:n-a:1','keep me',1,'waiting',NULL)",[])?;
+        Ok(())
+    })?;
     assert!(svc.reservation_for(&req)?.is_some());
     let held = svc.with_admission(|_| StartGate::AccountHold);
     let error = held.reservation_for(&req).err().unwrap();
     assert!(matches!(storage(error), Error::Busy));
-    held.db
-        .write_with(|tx| side::refused(tx, &req.attempt.attempt_id))?;
+    held.db.write_with(|tx| {
+        tx.execute("INSERT INTO service_trash VALUES('n-a',1)", [])?;
+        assert!(matches!(
+            storage(side::claim(tx, &req).unwrap_err()),
+            Error::Busy
+        ));
+        tx.execute("DELETE FROM service_trash WHERE session='n-a'", [])?;
+        side::refused(tx, &req.attempt.attempt_id)
+    })?;
     let reply = held.side_read(
         &SideRead {
             session: "n-a".into(),
@@ -86,13 +93,13 @@ fn paused_automation_rejected_at_preview_and_claim() -> Result<()> {
     let reg = serde_json::from_value(
         json!({"owner":{"Automation":{"run":"n-a","approver":"owner"}},"provider":"codex","digest":"digest","creation":"a","scope":"project/one/demo"}),
     )?;
-    svc.db.write_with(|tx|{
-    let plan=serde_json::to_vec(&json!({"title":"task","account":"one","project":"demo","machine":"local","text":"report","every_ms":3600000,"window_ms":0}))?;
-    tx.execute("INSERT INTO automations(owner,id,title,revision,state,account,plan,every_ms,window_ms,binding) VALUES('owner','job','task',1,'active','one',?,3600000,0,'pin')",[&plan])?;
-    tx.execute("INSERT INTO automation_runs(owner,id,session,title,account,revision,created,state,plan,binding) VALUES('owner','job','n-a','task','one',1,0,'starting',?,'pin')",[&plan])?;
-    tx.execute("UPDATE automations SET state='paused'",[])?;
-    Ok(())
- })?;
+    svc.db.write_with(|tx| {
+        let plan = serde_json::to_vec(&json!({"title":"task","account":"one","project":"demo","machine":"local","text":"report","every_ms":3600000,"window_ms":0}))?;
+        tx.execute("INSERT INTO automations(owner,id,title,revision,state,account,plan,every_ms,window_ms,binding) VALUES('owner','job','task',1,'active','one',?,3600000,0,'pin')",[&plan])?;
+        tx.execute("INSERT INTO automation_runs(owner,id,session,title,account,revision,created,state,plan,binding) VALUES('owner','job','n-a','task','one',1,0,'starting',?,'pin')",[&plan])?;
+        tx.execute("UPDATE automations SET state='paused'",[])?;
+        Ok(())
+    })?;
     let req = request(Action::Start);
     let error = svc
         .automation_input("n-a", &reg, "command:a", &req.action)

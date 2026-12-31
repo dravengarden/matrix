@@ -485,7 +485,7 @@ pub(super) fn claim(
     if request.attempt.attempt_id.starts_with(UNUSED) {
         ensure!(
             matches!(request.action, Action::Hibernate) && service.offers.automations,
-            machine::Changed("invalid cleanup")
+            "invalid cleanup"
         );
         return unused::claim(tx, reg, binding, &request.attempt.attempt_id);
     }
