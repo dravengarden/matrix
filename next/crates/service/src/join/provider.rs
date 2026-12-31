@@ -279,28 +279,6 @@ impl Joined {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::Joined;
-
-    #[test]
-    fn matching_registration_cannot_admit_a_protected_launch() {
-        assert!(Joined::permits_launch("fixture", "fixture"));
-        assert_eq!(
-            Joined::permits_launch("claude-code", "claude-code"),
-            cfg!(feature = "claude-open")
-        );
-        for name in [
-            "claude-code.anthropic",
-            "claude-code.anthropic.subscription",
-            "matrix-pi.anthropic",
-            "matrix-pi-anthropic",
-        ] {
-            assert!(!Joined::permits_launch(name, name));
-        }
-    }
-}
-
-#[cfg(test)]
 impl Joined {
     pub(crate) fn check_gateway_prompt(self, current: &str, older: &str) -> Result<()> {
         let service = self.with_provider_kinds([
@@ -335,5 +313,27 @@ impl Joined {
             assert!(!service.permits_session_launch(&reg, &reg.provider));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Joined;
+
+    #[test]
+    fn matching_registration_cannot_admit_a_protected_launch() {
+        assert!(Joined::permits_launch("fixture", "fixture"));
+        assert_eq!(
+            Joined::permits_launch("claude-code", "claude-code"),
+            cfg!(feature = "claude-open")
+        );
+        for name in [
+            "claude-code.anthropic",
+            "claude-code.anthropic.subscription",
+            "matrix-pi.anthropic",
+            "matrix-pi-anthropic",
+        ] {
+            assert!(!Joined::permits_launch(name, name));
+        }
     }
 }

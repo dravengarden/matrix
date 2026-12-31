@@ -1182,3 +1182,97 @@ fn a_changed_codex_fingerprint_keeps_the_confirmed_place() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_confirmed_gateway_passes_start_and_first_prompt_and_keeps_the_bound_launch() -> Result<()> {
+    use crate::join::{MachineRoute, ProviderKind};
+    use machine_link::{Action, Prompt, Request, View};
+    let dir = tempfile::tempdir()?;
+    let w = World::provider(dir.path(), "claude-deepseek")?;
+    w.op(begin())?;
+    w.op(code())?;
+    w.settle(NEAR)?;
+    let mut route = w.routes[NEAR].clone();
+    let a = route.account.as_ref().unwrap();
+    route.service = route
+        .service
+        .with_gateway_account(a.gateway_account())
+        .with_provider_kinds([(OLDER.into(), ProviderKind::DeepSeek)]);
+    let db = route.service.journal();
+    Joined::install_events(db)?;
+    let mut request = Request {
+        attempt: actor_contract::Attempt {
+            attempt_id: "first".into(),
+            session: "n-paid".into(),
+            epoch: 1,
+            number: 1,
+        },
+        action: Action::Start,
+    };
+    let mut binding = a.binding("scope", &request);
+    binding.launch.provider_version = "previous".into();
+    binding.launch.provider_generation_digest = OLDER.into();
+    let view = View::new(binding.clone()).unwrap();
+    db.write_with(|tx|{
+        let reg=json!({"scope":"scope","owner":{"Person":"owner"},"provider":"claude-deepseek","digest":OLDER,"creation":"first"});
+        tx.execute("INSERT INTO service_sessions VALUES(?,?)",("n-paid",serde_json::to_vec(&reg)?))?;
+        tx.execute("INSERT INTO link_views VALUES(?,?)",("n-paid",serde_json::to_vec(&view)?))?;
+        Ok(())
+    })?;
+    assert!(route.guard(&request).is_ok());
+    let admitted = |launch: &machine_wire::StartSession| {
+        a.gateway_launch(&route.machine, launch, || {
+            route.service.retained_gateway(launch)
+        })
+    };
+    assert!(admitted(&binding.launch));
+    binding.launch.provider_version = "unconfirmed".into();
+    assert!(!admitted(&binding.launch));
+    request.action = Action::Prompt(Prompt::new("first".into(), vec![]));
+    request.attempt.number = 2;
+    request.attempt.attempt_id = "prompt".into();
+    // A worker can still report exit for one second after key delivery.
+    if matches!(route.guard(&request), Err(machine_link::Error::Busy)) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !w.login(NEAR).released() {
+            assert!(std::time::Instant::now() < end, "prompt never released");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    assert!(route.guard(&request).is_ok());
+    route.authority.hold("scope", "pause").unwrap();
+    assert!(route.guard(&request).is_err());
+    Ok(())
+}
+
+#[test]
+fn wipe_of_removed_key_place_also_advances_the_native_number() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let w = World::provider(root.path(), "codex-deepseek")?;
+    w.op(begin())?;
+    w.op(code())?;
+    w.settle(NEAR)?;
+    w.settle(FAR)?;
+    w.routes[FAR].service.journal().write_with(|tx| {
+        tx.execute_batch(crate::host::storage::ROUTES_SCHEMA)?;
+        tx.execute(
+            "INSERT INTO service_routes VALUES('scope-far','codex-deepseek',?,'far')",
+            [format!("{UUID}@far")],
+        )?;
+        Ok(())
+    })?;
+    drop(w);
+    let w = World::placed(root.path(), "codex-deepseek", &["node"])?;
+    let wipe = wipe(&w, "far", None)?.unwrap();
+    drop(w);
+    let w = World::provider(root.path(), "codex-deepseek")?;
+    let login = w.login(FAR);
+    assert!(
+        login
+            .records
+            .reserve("back", "person:owner", &login.binding, 0, None)?
+            .generation
+            > wipe
+    );
+    Ok(())
+}
