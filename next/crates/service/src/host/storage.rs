@@ -8,6 +8,7 @@ mod layout;
 pub(crate) mod login;
 #[path = "protected.rs"]
 mod protected;
+use super::everyday::Everyday;
 use super::{Config, machine::Machines, now};
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
 use account_authority::{self as ac, Clock};
@@ -32,6 +33,8 @@ pub(super) struct Account {
     provider_policy: std::path::PathBuf,
     auth_contract_fingerprint: String,
     #[serde(skip)]
+    everyday: Everyday,
+    #[serde(skip)]
     native: Option<Arc<login::Login>>,
     admitted: bool,
     /// The one handover this operator approval is for.
@@ -49,6 +52,17 @@ const END_WORKERS: &str = "end_account_workers";
 impl Account {
     pub(super) fn uses_relay(&self, target: &crate::execution::Target) -> bool {
         target.routes(&self.place.machine, &self.provider)
+    }
+    /// The Claude policy has to equal its reviewed file.
+    fn extras(&self) -> Vec<ac::Extra> {
+        let own = !protected::covers(&self.provider);
+        own.then(|| self.everyday.account()).into_iter().collect()
+    }
+    /// The policy that the authority applies now.
+    fn current(&self) -> ac::Policy {
+        self.extras()
+            .iter()
+            .fold(self.policy.clone(), |policy, extra| policy.with(extra))
     }
     pub(super) fn uuid(&self) -> &str {
         self.provider_account_id.as_str()
@@ -275,7 +289,7 @@ impl MachineRoute for Route {
         &self.machine
     }
     fn policy(&self) -> Option<(ac::Policy, ac::Now)> {
-        Some((self.account.as_ref()?.policy.clone(), self.time.now()))
+        Some((self.account.as_ref()?.current(), self.time.now()))
     }
     fn guard(&self, r: &Request) -> Result<Guard, Error> {
         let a = self.account.as_ref().ok_or(Error::Account)?;
@@ -421,6 +435,7 @@ fn choices(
     let routing = cfg.review_routing;
     let agent_profiles = cfg.agent_profiles && !db.needs_review();
     let agent_settings = agents::settings(cfg, routes);
+    let live = cfg.everyday.clone();
     if cfg.tools_enabled() {
         list["session_tools"] = json!(true);
         if cfg.session_tiers {
@@ -734,7 +749,7 @@ fn choices(
                     }
                     list["settings_agents"] = json!(true);
                     list["agent_catalog"] = settings
-                        .catalog(&db, &subject)
+                        .catalog(&live, &db, &subject)
                         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
                 }
                 Ok(Json(list))
@@ -780,12 +795,14 @@ pub(super) fn connect(
     // Worker and code connections must share one router, including on a
     // Machine with no local account routes.
     let mut execution = None;
-    for (scope, a) in configured {
+    let limits = cfg.everyday.account().limits;
+    for (scope, mut a) in configured {
+        a.everyday = cfg.everyday.clone();
         let provider = a.provider.clone();
         let machine = a.place.machine.clone();
         let account = if a.native.is_some()
             && authority
-                .open(&scope, a.policy.clone(), &[], db.older(&scope)?)
+                .open(&scope, a.policy.clone(), &a.extras(), db.older(&scope)?)
                 .is_ok()
             && authority.admission(&scope, Some(a.admitted)).is_ok()
         {
@@ -831,6 +848,7 @@ pub(super) fn connect(
             .with_projects(&cfg.projects, &machine)
             .with_idle_plugins(cfg.provider_kinds().map(|(digest, _)| digest))
             .with_idle_delay(cfg.idle_hibernate_ms)
+            .with_everyday(cfg.everyday.handle())
             .with_options(cfg.session_options)
             .with_modes(cfg.access_modes)
             .with_offers(cfg.offers())
@@ -839,12 +857,13 @@ pub(super) fn connect(
             .with_clock(now)
             .hosted(&cfg.scope)
             .with_notice_gate(move |session| {
-                preview(session)
-                    .is_some_and(|(a, state, now, turn)| state.notice_fits(&a.policy, &now, &turn))
+                preview(session).is_some_and(|(a, state, now, turn)| {
+                    state.notice_fits(&a.current(), &now, &turn)
+                })
             })
             .with_notice_places(move |session| {
                 let (a, state, now, turn) = places(session).ok_or(ac::Reason::NotOpen)?;
-                state.notice_waits_for(&a.policy, &now, &turn)
+                state.notice_waits_for(&a.current(), &now, &turn)
             })
             .with_admission(move |session| {
                 let Some(a) = &configured else {
@@ -1031,6 +1050,12 @@ pub(super) fn connect(
         machines.clone(),
     ));
     let mut tasks = Vec::new();
+    tokio::spawn(follow_limits(
+        cfg.everyday.clone(),
+        limits,
+        routes.values().cloned().collect(),
+        stop.clone(),
+    ));
     for (scope, route) in routes {
         if !cfg.projects.is_empty() || scope != cfg.scope || !cfg.accounts.is_empty() {
             controls = controls.nest(
@@ -1096,6 +1121,39 @@ pub(super) fn connect(
     });
     Ok((service, machines, controls))
 }
+/// An edit of the everyday file reaches the authority without a restart.
+async fn follow_limits(
+    everyday: Everyday,
+    mut applied: Option<ac::Limits>,
+    routes: Vec<Route>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut edits = everyday.handle().subscribe_live_changes();
+    let mut again = false;
+    loop {
+        let limits = everyday.account().limits;
+        if again || limits != applied {
+            again = false;
+            for route in routes.iter().filter(|r| r.account.is_some()) {
+                let r = route.clone();
+                let done = tokio::task::spawn_blocking(move || {
+                    let a = r.account.as_ref()?;
+                    r.authority.configure(&r.scope, &a.extras()).ok()
+                });
+                // Until it is stored the account is closed, so try again.
+                again |= !matches!(done.await, Ok(Some(())));
+                route.wake();
+            }
+            applied = limits;
+        }
+        tokio::select! {
+            _ = stop.changed() => return,
+            _ = tokio::time::sleep(Duration::from_secs(1)), if again => {},
+            edit = edits.changed() => if edit.is_err() { return },
+        }
+    }
+}
+
 fn prepare(
     a: &mut Account,
     scope: &str,

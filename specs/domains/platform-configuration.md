@@ -20,12 +20,12 @@ behavioral environment variable.
 - Missing files yield defaults. Invalid schema, syntax, names, bounds or
   units produce diagnostics instead of silently accepting the candidate.
 
-Source: `src/config.rs`, `src/config/schema.rs`, `src/config/compat.rs`.
+Source: `components/config/src/lib.rs`, `components/config/src/schema.rs`, `src/config/compat.rs`.
 
-- Verified-by: `test:src/config/tests.rs::every_typed_key_matches_a_declared_field_of_its_kind`
-- Verified-by: `test:src/config/tests.rs::checked_in_examples_match_the_schema`
-- Verified-by: `test:src/config/tests.rs::missing_file_yields_defaults_and_valid_values_override_them`
-- Verified-by: `test:src/config/tests.rs::ranges_units_schema_and_syntax_are_enforced`
+- Verified-by: `test:components/config/src/tests.rs::every_typed_key_matches_a_declared_field_of_its_kind`
+- Verified-by: `test:components/config/src/tests.rs::checked_in_examples_match_the_schema`
+- Verified-by: `test:components/config/src/tests.rs::missing_file_yields_defaults_and_valid_values_override_them`
+- Verified-by: `test:components/config/src/tests.rs::ranges_units_schema_and_syntax_are_enforced`
 
 ### req-4p2k7e: Validated reload and serialized writes
 
@@ -41,12 +41,12 @@ values stay effective at their startup values until restart.
   API, or document a concrete exception; a writable policy is not implied
   by its discoverability.
 
-Source: `src/config/handle.rs`, `src/config/cli.rs`.
+Source: `components/config/src/handle.rs`, `components/config/src/cli.rs`.
 
-- Verified-by: `test:src/config/tests.rs::reload_applies_live_fields_and_holds_restart_fields`
-- Verified-by: `test:src/config/tests.rs::install_validates_keeps_history_and_rejects_unsafe_files`
-- Verified-by: `test:src/config/tests.rs::agent_patch_compares_persisted_revision_and_serializes_competing_writers`
-- Verified-by: `test:src/config/tests.rs::patch_rechecks_original_authority_after_waiting_for_the_shared_writer`
+- Verified-by: `test:components/config/src/tests.rs::reload_applies_live_fields_and_holds_restart_fields`
+- Verified-by: `test:components/config/src/tests.rs::install_validates_keeps_history_and_rejects_unsafe_files`
+- Verified-by: `test:components/config/src/tests.rs::agent_patch_compares_persisted_revision_and_serializes_competing_writers`
+- Verified-by: `test:components/config/src/tests.rs::patch_rechecks_original_authority_after_waiting_for_the_shared_writer`
 
 ### req-cf3w93: Service admission and browser settings require a person
 
@@ -69,7 +69,7 @@ independently refuse non-person writes. A missing pin authorizes no use.
 
 - Verified-by: `test:components/server-agent-api/src/server/agent_api/control_tests.rs::claude_placement_writes_refused_at_both_layers`
 - Verified-by: `test:components/server-accounts/src/server/routes.rs::claude_pin_survives_direct_http_writes`
-- Verified-by: `test:src/config/tests.rs::patch_rechecks_original_authority_after_waiting_for_the_shared_writer`
+- Verified-by: `test:components/config/src/tests.rs::patch_rechecks_original_authority_after_waiting_for_the_shared_writer`
 - Verified-by: `test:components/server-agent-api/src/server/agent_api/control_tests.rs::service_person_key_matrix`
 
 ### req-v2c010: Classify every configuration and resource surface
@@ -99,7 +99,7 @@ Require four independent checks in `just check`, failing on omissions,
 duplicates, stale entries or unmapped additions.
 
 1. Compare Rust registry sets in both directions against SERVICE_FIELDS and
-   DEVICE_FIELDS in `src/config/schema.rs`, enumerable scopes behind
+   DEVICE_FIELDS in `components/config/src/schema.rs`, enumerable scopes behind
    `preferences::defaults()` in `components/store/src/store/preferences.rs`
    including nested and empty-default schemas, constants and prefixes in
    `components/store/src/model/settings_keys.rs` and generated Card fields.

@@ -132,6 +132,18 @@ schema = 1
 # Disabling refuses new opens and closes viewer streams; snapshots are kept.
 # boolean (true or false); applies live.
 # machine_browser = false
+# New Service only: sessions of one account that hold a worker at the same time.
+# The reviewed limit of an account applies when it is lower. Claude is not affected.
+# integer from 1 to 1024; applies live.
+# max_sessions_per_account = 1024
+# New Service only: turns of one account that run at the same time.
+# The reviewed limit of an account applies when it is lower. Claude is not affected.
+# integer from 1 to 1024; applies live.
+# max_turns_per_account = 1024
+# New Service only: workers that one account may start in an hour.
+# The reviewed limit of an account applies when it is lower. Claude is not affected.
+# integer from 1 to 1024; applies live.
+# max_starts_per_hour_per_account = 1024
 # Delay between bounded recovery pages of existing account revocation intents.
 # Does not start login, probe Providers, or declare upstream logout complete.
 # duration string such as "6h", from 30s to 1d; applies live.
@@ -232,6 +244,10 @@ schema = 1
 # are never chosen.
 # duration string such as "6h", from 5m to 7d; applies live.
 # memory_reclaim_min_idle = "15m"
+# New Service only: hibernate every session after this long without work, even
+# while places are free. 0s hibernates only when another session needs the place.
+# duration string such as "6h", from 0s to 7d; applies live.
+# hibernate_after = "0s"
 # Live session configuration options known to preserve the Provider prompt
 # prefix cache when changed mid-session. Selectors are `<provider>:<option_id>`
 # or `<provider>:<option_id>@<model_glob>`, for example
@@ -259,6 +275,24 @@ schema = 1
 # Owner delivery.
 # boolean (true or false); applies live.
 # wrap_up_steering = true
+
+[calls]
+# New Service only: agent calls of one session that run at the same time.
+# The reviewed limit of the release applies when it is lower.
+# integer from 1 to 3; applies live.
+# max_active_per_parent = 3
+# New Service only: different sessions that one session may call.
+# The reviewed limit of the release applies when it is lower.
+# integer from 1 to 1024; applies live.
+# max_children_per_parent = 1024
+# New Service only: agent calls that one session may start in an hour.
+# The reviewed limit of the release applies when it is lower.
+# integer from 1 to 1024; applies live.
+# max_per_hour_per_parent = 1024
+# New Service only: agent calls that all sessions together may start in an hour.
+# The reviewed limit of the release applies when it is lower.
+# integer from 1 to 1024; applies live.
+# max_per_hour = 1024
 
 [automations]
 # Enable scheduled and manual Matrix Automations dispatch (docs/automations.md).

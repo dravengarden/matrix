@@ -845,10 +845,16 @@ claude-remote-relay:
 
 # The session rules are a Cargo workspace of their own (their README says why).
 # This run also proves that they build without the Controller around them.
-session-rules-check:
+session-rules-check: config-crate-check
     cargo fmt --manifest-path components/session-rules/Cargo.toml -- --check
     cargo clippy --locked --manifest-path components/session-rules/Cargo.toml --all-targets -- -D warnings
     cargo test --locked --manifest-path components/session-rules/Cargo.toml
+
+# The configuration framework, built without the old programs around it.
+config-crate-check:
+    cargo fmt --manifest-path components/config/Cargo.toml -- --check
+    cargo clippy --locked --manifest-path components/config/Cargo.toml --all-targets -- -D warnings
+    cargo test --locked --manifest-path components/config/Cargo.toml
 
 antigravity-remote-relay:
     cargo fmt --manifest-path plugins/antigravity/relay/Cargo.toml -- --check
@@ -1018,6 +1024,7 @@ fmt-write:
     cd plugins/claude-code/relay && cargo fmt
     cd plugins/antigravity/relay && cargo fmt
     cd components/session-rules && cargo fmt
+    cd components/config && cargo fmt
 
 lint: clippy zed-lint lint-plugins
 
@@ -1075,6 +1082,7 @@ dependencies:
     (cd plugins/claude-code/relay && cargo deny check && cargo machete --with-metadata)
     (cd plugins/antigravity/relay && cargo deny check && cargo machete --with-metadata)
     (cd components/session-rules && cargo deny check && cargo machete --with-metadata)
+    (cd components/config && cargo deny check && cargo machete --with-metadata)
 
 typecheck:
     cd web && bun run typecheck
