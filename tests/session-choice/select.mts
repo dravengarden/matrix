@@ -7045,6 +7045,7 @@ const cases: Readonly<
     assert.equal(await remove.getAttribute("aria-disabled"), null);
     await remove.click();
     await page.getByText(/^Delete “?"?Title n-second”?"? permanently\?$/).waitFor();
+    await page.getByText(/Backups may keep a copy for up to 30 days.*only by manually opening a backup/).waitFor({timeout:3000});
     assert.equal(sent(), 0, "a second question comes first");
     // On the desktop this key belongs to the page's own menu of keys, also here.
     if (!phone) {
@@ -7186,6 +7187,38 @@ const cases: Readonly<
     assert.equal(commands.filter((c) => c["tag"] === "erase").length, 3);
     if (results !== undefined) await page.screenshot({ path: join(results, `oneFolder-${phone ? "phone" : "desktop"}.png`) });
   },
+  async shorterTrash(context, url, phone) {
+    const page = await opened(context, url, phone, ["trash", "delete_permanently", "empty_trash"]);
+    const now = Date.now();
+    sessions.set("n-kept", []);
+    move("n-second", now - 16 * 86_400_000);
+    move("n-third", now - 10 * 86_400_000);
+    move("n-kept", now - 20 * 86_400_000);
+    kept.set("n-kept", "an outcome is unknown, review it first");
+    for (const id of trashed.keys())
+      for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await openTrash(page, phone);
+    await rowOf(page, "trash:session:n-third").waitFor();
+    await page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true }).click();
+    const choose = async () => {
+      await page.getByRole("combobox", { name: "Keep deleted items for" }).click();
+      await page.getByRole("option", { name: "14 days", exact: true }).click();
+    };
+    const writes = () => commands.filter((row) => row["tag"] === "keep_for");
+    await choose();
+    await page.getByText(/1 item could be deleted at the next cleanup/).waitFor({ timeout: 4000 });
+    await page.getByText(/1 more item within the next 7 days/).waitFor();
+    assert.equal(writes().length, 0);
+    await shot(page, "shorter-trash", phone);
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.equal(retention.days, 30);
+    await choose();
+    await page.getByRole("button", { name: "Keep for 14 days" }).click();
+    await until("shorter retention", () => retention.days === 14);
+    assert.equal(writes().length, 1);
+    assert.equal(erased.size, 0);
+  },
   async empties(context, url, phone) {
     const page = await opened(context, url, phone, ["trash", "delete_permanently", "empty_trash"]);
     const asks = (tag: string) => commands.filter((row) => row["tag"] === tag);
@@ -7203,11 +7236,13 @@ const cases: Readonly<
     await actions.click();
     await page.getByRole("combobox", { name: "Keep deleted items for" }).click();
     await page.getByRole("option", { name: /^7 days/ }).click();
+    await page.getByRole("button", { name: "Keep for 7 days" }).click();
     await until("waiting time", () => retention.days === 7);
     commands = [];
     const empty = page.getByRole("button", { name: /^Empty Trash/ });
     await empty.click();
     await page.getByText(/^1 sessions, 0 drafts, .*1 kept sessions/).waitFor();
+    await page.getByText(/Backups may keep a copy for up to 30 days.*only by manually opening a backup/).waitFor({timeout:3000});
     assert.equal(asks("erase").length, 0, "a second question comes first");
     await page.getByRole("button", { name: /^Delete permanently/ }).click();
     await row("n-second").waitFor({ state: "detached" });

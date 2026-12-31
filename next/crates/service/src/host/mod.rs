@@ -288,7 +288,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(service.linked_routes(cfg.create_context))
         .merge(service.handoff_routes(!blocked))
         .merge(service.pin_routes(cfg.message_pins))
-        .merge(service.artifact_routes(widgets))
+        .merge(service.artifact_routes(widgets || !cfg.image_generations.is_empty()))
         .merge(service.widget_routes(widgets))
         .merge(service.lease_routes(cfg.queue_lease))
         .merge(service.delivery_policy_routes(cfg.delivery_policy))

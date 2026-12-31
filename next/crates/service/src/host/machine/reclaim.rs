@@ -3,6 +3,7 @@
 //! Every step can be repeated, so a restart simply begins again.
 use super::*;
 use crate::join::{Joined, Remains};
+use machine_wire::execution as ex;
 
 use std::time::Instant;
 
@@ -16,12 +17,13 @@ enum Step {
     Asked(String, Instant, Connection, bool),
     /// It knows, and the checkout can be asked for.
     Told,
+    Closing(String, Instant, Connection),
     /// It was asked to remove what was there then.
     Wait(Instant),
 }
 impl Step {
     fn open(&self) -> bool {
-        matches!(self, Self::Asked(_, at,..) if at.elapsed() < ANSWER)
+        matches!(self, Self::Asked(_, at,..) | Self::Closing(_,at,_) if at.elapsed() < ANSWER)
     }
 }
 #[derive(Default)]
@@ -78,13 +80,50 @@ impl Machines {
             return Ok(());
         }
         let left = service.remains()?;
+        let images = service.image_debts()?;
         {
             let mut work = self.reclaims.lock().unwrap();
-            let open = |s: &String| left.iter().any(|r| r.session == *s);
+            let open = |s: &String| {
+                left.iter().any(|r| r.session == *s) || images.iter().any(|(child, _)| child == s)
+            };
             work.steps.retain(|s, _| open(s));
             work.reasons.retain(|s, _| open(s));
             work.owner = Some(service.clone());
             work.completed.retain(|(_, _, at)| at.elapsed() < SOON);
+        }
+        for (child, machine) in images {
+            let Some(peer) = self.peers.get(&machine) else {
+                continue;
+            };
+            let state = peer.presence.lock().unwrap();
+            let Some(conn) = state.active.filter(|_| state.away.is_none()) else {
+                continue;
+            };
+            let mut work = self.reclaims.lock().unwrap();
+            if work.steps.values().filter(|s| s.open()).count() >= TOGETHER {
+                break;
+            }
+            match work.steps.get(&child) {
+                Some(Step::Closing(_, at, line)) if *line == conn && at.elapsed() < ANSWER => {
+                    continue;
+                }
+                Some(Step::Closing(..)) => {
+                    work.steps
+                        .insert(child, Step::Wait(Instant::now() + Duration::from_secs(5)));
+                    continue;
+                }
+                Some(Step::Wait(at)) if *at > Instant::now() => continue,
+                _ => {}
+            }
+            let Some(id) = random() else { continue };
+            if peer
+                .link
+                .close_image(conn, &self.service_id, id.clone(), &child)
+                .is_ok()
+            {
+                work.steps
+                    .insert(child, Step::Closing(id, Instant::now(), conn));
+            }
         }
         for item in left {
             let Some(peer) = self.peers.get(&item.machine) else {
@@ -181,6 +220,50 @@ impl Machines {
     ) -> Result<bool, Error> {
         if !text.contains(machine_link::CLEANUP_PREFIX) {
             return Ok(false);
+        }
+        if let Ok(ex::Frame::Event {
+            event:
+                ex::Event::ExecutionResponse {
+                    request_id,
+                    response,
+                },
+        }) = ex::Frame::decode(machine_wire::FromPeer::Machine, text)
+            && request_id.starts_with(machine_link::CLEANUP_PREFIX)
+        {
+            let mut work = self.reclaims.lock().unwrap();
+            let Some(child) = work.steps.iter().find_map(|(child, step)| {
+                matches!(step,Step::Closing(id,_,line) if *id==request_id && *line==conn)
+                    .then(|| child.clone())
+            }) else {
+                return Ok(false);
+            };
+            let Some(service) = work.owner.clone() else {
+                return Ok(true);
+            };
+            let Some((_, machine)) = service
+                .image_debts()
+                .map_err(|_| Error::Storage)?
+                .into_iter()
+                .find(|(id, _)| id == &child)
+            else {
+                return Ok(true);
+            };
+            if !self
+                .peers
+                .get(&machine)
+                .is_some_and(|p| std::ptr::eq(p.as_ref(), peer))
+            {
+                return Ok(true);
+            }
+            if matches!(*response, ex::Response::Closed) {
+                service
+                    .image_closed(&child, &machine)
+                    .map_err(|_| Error::Storage)?;
+                work.steps.remove(&child);
+            } else {
+                work.steps.insert(child, Step::Wait(Instant::now() + SOON));
+            }
+            return Ok(true);
         }
         let (id, ack, accepted, payload) = match machine_wire::decode(text) {
             Ok(MachineFrame::Runtime {

@@ -1,5 +1,6 @@
 //! Native call receipts for the gateway and authenticated review requests.
 use super::*;
+pub(crate) mod images;
 pub(crate) mod managed;
 pub(crate) mod selection;
 
@@ -89,6 +90,7 @@ impl Fence {
 
 #[derive(Clone)]
 pub(super) struct Record {
+    image: Option<images::Pin>,
     review: Option<route_review::Selection>,
     policy: call_presets::Policy,
     requested_preset: Option<String>,
@@ -256,6 +258,15 @@ impl Record {
         let id = call_id(caller, &self.operation)?;
         tx.execute("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?1,?8,?9)",
             (&id,caller,&self.operation,&self.input_digest,&self.purpose,scope,child,&self.text_digest,now))?;
+        if let Some(pin) = &self.image {
+            ensure!(create, "image continuation unavailable");
+            images::save(tx, pin, scope, caller, child, &id)?;
+        } else if !create {
+            ensure!(
+                !image_child(tx, child)?,
+                "image child cannot change profiles"
+            );
+        }
         if create {
             tx.execute(
                 "INSERT INTO agent_call_models(session,preset) VALUES(?,?)",
@@ -792,6 +803,7 @@ async fn invoke_as(
         None
     };
     let record = Record {
+        image: managed.as_ref().and_then(|q| q.image.clone()),
         mode,
         policy,
         requested_preset,

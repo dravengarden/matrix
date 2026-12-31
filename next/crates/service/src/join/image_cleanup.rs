@@ -1,0 +1,101 @@
+//! The Machine may have accepted a preparation even if the reply never
+//! arrived. Remember its exact location before asking, through permanent
+//! deletion and until this same Machine confirms CloseManagedChild.
+use super::*;
+use rusqlite::Transaction;
+
+fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(include_str!("image_cleanup.sql"))?;
+    Ok(())
+}
+
+pub(super) fn remember(
+    tx: &Transaction<'_>,
+    parent: &str,
+    child: &str,
+    machine: &str,
+) -> Result<()> {
+    install(tx)?;
+    ensure!(
+        !purge::deleted(tx, child)?
+            && !tx
+                .prepare("SELECT 1 FROM service_sessions WHERE session=?")?
+                .exists([child])?,
+        "child unavailable"
+    );
+    tx.execute(
+        "INSERT OR IGNORE INTO service_image_cleanup VALUES(?,?,?,0)",
+        (child, machine, parent),
+    )?;
+    ensure!(tx.prepare("SELECT 1 FROM service_image_cleanup WHERE child=? AND machine=? AND parent=? AND retired=0")?.exists((child,machine,parent))?,"image placement changed");
+    Ok(())
+}
+
+pub(super) fn retire(tx: &Transaction<'_>, s: &str) -> Result<()> {
+    // A round admitted before this cleanup reader can still have its pin.
+    if tx.table_exists(None, "agent_image_rounds")? {
+        let mut query=tx.prepare("SELECT child,caller,binding FROM agent_image_rounds JOIN agent_calls USING(call) WHERE caller=?1 OR child=?1")?;
+        let mut rows = query.query([s])?;
+        while let Some(r) = rows.next()? {
+            let child = r.get_ref(0)?.as_str()?;
+            let parent = r.get_ref(1)?.as_str()?;
+            let pin: calls::images::Pin = serde_json::from_slice(r.get_ref(2)?.as_blob()?)?;
+            let b = pin.binding;
+            ensure!(
+                b.parent_session_id == parent && b.accepts(child, &b.machine_id, &b.cwd),
+                "invalid managed location"
+            );
+            install(tx)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO service_image_cleanup VALUES(?,?,?,0)",
+                (child, &b.machine_id, parent),
+            )?;
+            ensure!(
+                tx.prepare("SELECT 1 FROM service_image_cleanup WHERE child=? AND machine=?")?
+                    .exists((child, &b.machine_id))?,
+                "image placement changed"
+            );
+        }
+    }
+    if tx.table_exists(None, "service_image_cleanup")? {
+        tx.execute(
+            "UPDATE service_image_cleanup SET retired=1,parent=NULL WHERE child=?1 OR parent=?1",
+            [s],
+        )?;
+    }
+    Ok(())
+}
+
+// A purge on the reader release leaves the original parent ID behind.
+// Trash keeps its session row. Check both placement guards again at acknowledgement.
+const READY: &str = "(c.retired=1 OR NOT EXISTS(
+    SELECT 1 FROM service_sessions WHERE session=c.parent))
+    AND NOT EXISTS(SELECT 1 FROM service_sessions WHERE session=c.child)
+    AND NOT EXISTS(SELECT 1 FROM service_deletions WHERE session=c.child AND cleaned=0)";
+
+impl Joined {
+    pub(crate) fn image_debts(&self) -> Result<Vec<(String, String)>> {
+        self.db.read_with(|tx| {
+            if !tx.table_exists(None, "service_image_cleanup")? {
+                return Ok(vec![]);
+            }
+            let mut query = tx.prepare(&format!(
+                "SELECT child,machine FROM service_image_cleanup c WHERE {READY} ORDER BY child"
+            ))?;
+            Ok(query
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+    pub(crate) fn image_closed(&self, child: &str, machine: &str) -> Result<()> {
+        self.db.write_with(|tx| {
+            tx.execute(
+                &format!(
+                    "DELETE FROM service_image_cleanup AS c WHERE child=? AND machine=? AND {READY}"
+                ),
+                (child, machine),
+            )?;
+            Ok(())
+        })
+    }
+}

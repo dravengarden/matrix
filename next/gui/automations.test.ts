@@ -165,3 +165,21 @@ test("a definition stopped after repeated failures says so and offers the old wa
   const resume = path + "intents/resume_circuit-3";
   expect((await automationRequest(get(""), resume, offered, read))?.ok).toBe(true);
 });
+
+test("a pending replacement has its own approval and keeps the active plan visible", async () => {
+  const active = { ...row, state: "active", revision: 2, proposal: 3 };
+  const read = async () => Response.json({
+    ...fixture, rows: [active], proposed_plan: { ...plan, text: "new" },
+  });
+  const detail = await automationRequest(get(""), path.slice(0, -1), offered, read);
+  expect(await detail?.json()).toMatchObject({
+    active_revision: { id: "2", prompt_text: "check" },
+    pending_revision: { id: "3", prompt_text: "new" },
+  });
+  for (const action of ["approve", "reject"]) {
+    const url = path + "intents/" + action + "-";
+    expect((await automationRequest(get(""), url + "2", offered, read))?.ok).toBe(false);
+    const intent = await automationRequest(get(""), url + "3", offered, read);
+    expect(await intent?.json()).toMatchObject({ revision: { id: "3", prompt_text: "new" } });
+  }
+});
