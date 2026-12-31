@@ -1,7 +1,7 @@
 use super::*;
 family!(
     "usage",
-    ["usage.list", "usage.read", "usage.diagnostics"],
+    ["usage.list", "usage.read"],
     |d: &Door| d.sources.usage,
     r#"
 export type UsageAccount = {account:string;label:string;status:string;source:string|null;observed_at_ms:number|null;refresh:{last_attempt_at_ms:number;manual_refresh_after_ms:number;next_auto_refresh_at_ms:number;stale:boolean}|null;refreshing:boolean;error:string|null};
@@ -22,6 +22,30 @@ export interface Cowboy {
 // rateLimits: usedPercent is USED; resetsAt epoch seconds; windowDurationMins minutes.
 // Activity is not quota. Select paths before returning data."#
 );
+pub(in crate::host::mcp) const DIAGNOSTICS: Family = Family {
+    operations: &["usage.diagnostics"],
+    open: |d| (FAMILY.open)(d) && d.sources.resources,
+    ..FAMILY
+};
+pub(in crate::host::mcp) const OFFERED: Topic = Topic {
+    value: |d| {
+        let mut data = (TOPIC.value)(d);
+        if !(DIAGNOSTICS.open)(d) {
+            data["types"] = json!(
+                data["types"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|l| !l.contains("diagnostics("))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    + "\n"
+            );
+        }
+        data
+    },
+    ..TOPIC
+};
 fn observation(r: &Reader, id: &str) -> Result<(Value, Value, Value), String> {
     let a = r.door.sources.accounts.get(id).ok_or("not_found")?;
     let generation = a

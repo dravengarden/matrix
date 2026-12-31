@@ -264,7 +264,7 @@ const TOPICS: &[Topic] = &[
     super::resources::DOCUMENT_TOPIC,
     super::reads::preferences::TOPIC,
     super::reads::configuration::TOPIC,
-    super::reads::usage::TOPIC,
+    super::reads::usage::OFFERED,
     super::reads::models::TOPIC,
     super::reads::skills::TOPIC,
     super::reads::accounts::TOPIC,

@@ -84,6 +84,7 @@ const FAMILIES: &[Family] = &[
     reads::preferences::FAMILY,
     reads::configuration::FAMILY,
     reads::usage::FAMILY,
+    reads::usage::DIAGNOSTICS,
     reads::models::FAMILY,
     reads::skills::FAMILY,
     reads::accounts::FAMILY,
