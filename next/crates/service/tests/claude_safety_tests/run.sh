@@ -17,19 +17,21 @@ export SESSION_FIXTURE
 
 # expect COMMAND... -- TEST...: the command succeeds and each test ran.
 expect() {
-  local command=() name
+  local command=() name status=0
   while [ "$1" != -- ]; do command+=("$1"); shift; done
   shift
-  "${command[@]}" 2>&1 | tee "$work/log"
+  "${command[@]}" 2>&1 | tee "$work/log" || status=$?
   for name in "$@"; do
     grep -qE "^test (.*::)?$name \.\.\. ok$|^\(pass\) $name( \[|$)" "$work/log" ||
-      { echo "claude_safety_tests: $name did not run" >&2; exit 1; }
+      { echo "claude_safety_tests: $name did not run" >&2; status=1; }
   done
+  return "$status"
 }
 service() { cargo test --locked -p service --features claude-open "$@"; }
 
 # The page asks a side question once.
-expect bun test gui/wireReplies.test.ts -t claude_safety_tests -- \
+# Bun suppresses individual pass lines in agent sessions. Require the names here.
+expect env -u CLAUDECODE -u AI_AGENT bun test gui/wireReplies.test.ts -t claude_safety_tests -- \
   'claude_safety_tests: losing a side answer permits only a receipt read'
 expect cargo test --locked -p account-authority --test rules claude_safety_tests -- \
   claude_safety_tests_restored_settings_do_not_reopen_an_import
