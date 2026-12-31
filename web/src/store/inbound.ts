@@ -18,6 +18,8 @@ import { announceProductAuthSession } from "../productAuthEvents";
 import { productSyncPrincipal } from "../productSyncIdentity";
 import { observePromptSuggestion } from "../promptSuggestions";
 import { type Envelope, type Outbound, type SessionMeta } from "../protocol";
+import { knownRowsChanged } from "../lastKnownRows";
+import { knownRows } from "./knownRows";
 import { reconcileProviderCatalog } from "../providerCatalogRegistry";
 import { clearSessionRemoved } from "../removedSessionFence";
 import { decodeSidebarUnavailable } from "../sidebarUnavailable";
@@ -48,7 +50,7 @@ function syncSessionDelta(next: SessionMeta[], removed: boolean): void {
   }
   commitSessions();
   rt.ops.reportRetainedClosures(rt.rawSessions);
-  replica.recordSessions(rt.rawSessions);
+  replica.recordSessions(rt.rawSessions, knownRows);
   const machines = projectMachineOccupancy(rt.state.machines, rt.rawSessions);
   if (machines !== rt.state.machines) setState({ ...rt.state, machines });
 }
@@ -321,7 +323,7 @@ function handleSessionsMessage(msg: Extract<Outbound, { type: "sessions" }>): vo
       }
       commitSessions();
       rt.ops.reportRetainedClosures(msg.sessions);
-      replica.recordSessions(msg.sessions);
+      replica.recordSessions(msg.sessions, knownRows);
       schedulePrefetch();
       const machines = projectMachineOccupancy(rt.state.machines, msg.sessions);
       if (machines !== rt.state.machines) setState({ ...rt.state, machines });
@@ -653,6 +655,7 @@ export function handle(msg: Outbound): void {
       next.set(msg.session_id, projectConfigOptions(msg.options));
       setState({ ...rt.state, configOptions: next });
       scheduleReplicaTail(msg.session_id, false);
+      knownRowsChanged();
       break;
     }
     case "sync_patch": {

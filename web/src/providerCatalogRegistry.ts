@@ -10,6 +10,7 @@ import {
   type ProviderCompatibilityTarget,
   validateProviderCatalog,
 } from "@cowboy/provider-ui";
+import { knownRowsChanged } from "./lastKnownRows";
 import { webPluginHosts } from "./pluginHost/inventory";
 import { applyOccupancyHostPlugins } from "./occupancyHostMap";
 import { applyVisualHostPlugins } from "./visualHostMap";
@@ -62,6 +63,7 @@ export async function loadProviderCatalog(
       cached = catalog;
       cachedCacheImpactPolicy = parseOptionCacheImpactPolicy(payload.cache_impact_policy);
       notifyCatalog();
+      knownRowsChanged();
       return catalog;
     })
     .finally(() => {

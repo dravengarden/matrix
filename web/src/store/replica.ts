@@ -10,6 +10,7 @@ import { draftsDurable, getDraft } from "../draftStore";
 import { createPrefetchRunner, prefetchCandidates } from "../hydrationScheduler";
 import { projectMachineOccupancy } from "../machineState";
 import { type NativeDeliveryState, nativeDeliveryReason } from "../nativeDeliveryState";
+import { restoreKnownRows } from "../lastKnownRows";
 import { reportClientLog } from "../observability";
 import { pendingEditsDurable } from "../pendingEditStore";
 import { type ProductSyncScope, productSyncDatabase as syncDatabase } from "../productSyncDatabase";
@@ -55,6 +56,7 @@ export async function hydrateReplica(layoutRestored: Promise<unknown>): Promise<
     rt.state.sessionsSource === "none"
   ) {
     rt.rawSessions = [...sessionsResult.value.sessions];
+    restoreKnownRows(sessionsResult.value.known);
     setState({
       ...rt.state,
       sessionsLoaded: true,

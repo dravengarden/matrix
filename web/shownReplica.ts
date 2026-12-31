@@ -32,7 +32,7 @@ export const createReplica: typeof replica.createReplica = (...args) => {
       const saved = await made.loadSessions();
       return saved && { ...saved, sessions: saved.sessions.filter(row => mine(row.id, row)) };
     },
-    recordSessions: (rows) => made.recordSessions(rows.map(stamp)),
+    recordSessions: (rows, known) => made.recordSessions(rows.map(stamp), known),
     session: (id) => {
       const one = made.session(id);
       return {
