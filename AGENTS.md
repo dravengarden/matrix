@@ -7,6 +7,14 @@ Host names, addresses, accounts and release records of a deployment belong in
 its own private repository, never here (`just public-names-check`).
 Frontend specifics live in `web/AGENTS.md`; this is the cross-cutting layer.
 
+## Two systems on this main
+
+Outside `next/` this is the old Matrix, in use and repaired here as always.
+The new one is `next/` and the files that `next/overlay` lays over this tree.
+Read `next/overlay/README.md` before working on the new system, and
+never change a file outside `next/` for it. `next/overlay/check` names the
+side and the products a change reaches.
+
 ## Specifications (Vasco SDD)
 
 - [Living Specs](specs/README.md) in `specs/` are the normative contracts.
