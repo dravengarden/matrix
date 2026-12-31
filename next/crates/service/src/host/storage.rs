@@ -428,9 +428,14 @@ impl MachineRoute for Route {
                 .or(a.generation())
                 .ok_or(Error::Account)?,
             first: self
-                .first_login()
-                .or(a.generation())
-                .ok_or(Error::Account)?,
+                .service
+                .first_for(
+                    &r.attempt.session,
+                    self.first_login()
+                        .or(a.generation())
+                        .ok_or(Error::Account)?,
+                )
+                .map_err(|_| Error::Storage)?,
             credential: a.generation().ok_or(Error::Account)?,
             by: ticket.by(),
             groups: self.groups(a, &r.attempt.session),
