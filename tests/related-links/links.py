@@ -17,6 +17,7 @@ from functools import lru_cache
 import gzip
 import json
 from pathlib import Path
+from posixpath import normpath
 import re
 import subprocess
 
@@ -104,6 +105,18 @@ def load(path=None):
     return Store(data["revision"], data["cases"], files, data["facts"])
 
 
+def outer(rows):
+    """Leave out a block that exactly the cases of its surroundings execute."""
+    kept, open_rows = [], []
+    for row in sorted(rows, key=lambda r: (r[0], -r[1])):
+        while open_rows and open_rows[-1][1] < row[0]:
+            open_rows.pop()
+        if not open_rows or open_rows[-1][2] != row[2]:
+            kept.append(row)
+            open_rows.append(row)
+    return kept
+
+
 def build(args):
     cases, facts, hits = [], {}, defaultdict(lambda: defaultdict(set))
     known, names = defaultdict(set), {}
@@ -118,13 +131,13 @@ def build(args):
     functions = json.loads(args.functions.read_text())
     assert functions["revision"] == args.revision, "functions of another revision"
     table = [(path, first, last, name) for path, name, first, last in functions["functions"]]
-    reached = {table[i][0] for folder in (args.browser, args.bun) if folder for file in folder.glob("*.json")
+    reached = {table[i][0] for folder in (*args.browser, args.bun) if folder for file in folder.glob("*.json")
                for i in json.loads(file.read_text()).get("hits", [])}
     for path, first, last, name in table:
         if path in reached:
             names[path, first, last] = name
             known[path].add((first, last))
-    for file in sorted(args.browser.glob("*.json")):
+    for file in sorted(file for folder in args.browser for file in folder.glob("*.json")):
         row = json.loads(file.read_text())
         layout, name = row["label"].split()
         case = number(f"stand:{name}@{layout}")
@@ -136,20 +149,23 @@ def build(args):
                 for n in range(a, b + 1):
                     lines["tests/session-choice/" + name][n].add(case)
         facts[cases[case]] = dict(seconds=round(row["seconds"], 1), requests=[r for r in row["requests"] if "/assets/" not in r], offers=row["offers"], worker=row["worker"])
+    units = {}
     if args.bun:
         for file in sorted(args.bun.glob("*.json")):
             row = json.loads(file.read_text())
-            case = number(f"bun:{row['file']}#{row['test']}")
+            # The thousands of small tests under web/ run by file.
+            name = f"bun:{row['file']}" + ("" if row["file"].startswith("web/") else f"#{row['test']}")
+            case = units[name] if name in units else units.setdefault(name, number(name))
             for i in row["hits"]:
                 path, first, last, _ = table[i]
                 hits[path][first, last].add(case)
-    nested = {path: [(a, b, frozenset(hits[path].get((a, b), ())), names[path, a, b]) for a, b in sorted(spans, key=lambda s: (s[0], -s[1]))]
+    nested = {path: outer((a, b, frozenset(hits[path].get((a, b), ())), names[path, a, b]) for a, b in spans)
               for path, spans in known.items()}
 
     # Equal neighbours are one row.
     for file in sorted(args.rust.glob("known-*")):
         for path, spans in json.loads(file.read_text()).items():
-            instrumented[path].update(n for a, b in spans for n in range(a, b + 1))
+            instrumented[normpath(path)].update(n for a, b in spans for n in range(a, b + 1))
     for file in sorted(args.rust.glob("*.json")):
         row = json.loads(file.read_text())
         case = number(f"{row['suite']}:{row['binary']}:{row['test']}")
@@ -157,7 +173,7 @@ def build(args):
         for path, spans in row["lines"].items():
             for a, b in spans:
                 for n in range(a, b + 1):
-                    lines[path][n].add(case)
+                    lines[normpath(path)][n].add(case)
     for path in sorted(instrumented.keys() | lines.keys()):
         every = instrumented[path]
         rows = []
@@ -410,33 +426,48 @@ def merge(args):
     keep = {i: c for i, c in enumerate(old.cases) if c not in replaced}
     cases = [*keep.values(), *fresh.cases]
     index = {c: i for i, c in enumerate(cases)}
-    rows = defaultdict(lambda: [set(), ""])
-    for name, listed in old.files.items():
-        if text(head, name) is None:
+    left, right = defaultdict(dict), defaultdict(dict)
+    for side, store, rename in ((left, old, {i: index[c] for i, c in keep.items()}),
+                                (right, fresh, {i: index[c] for i, c in enumerate(fresh.cases)})):
+        for name, listed in store.files.items():
+            if text(head, name) is None:
+                continue
+            for first, last, hit, title in listed:
+                # Rows without a name are single lines, named rows can nest.
+                for x, y in [(first, last)] if title else [(n, n) for n in range(first, last + 1)]:
+                    a, b = (moved(store.revision, head, name, n) for n in (x, y))
+                    if a and b:
+                        side[name][a, b] = {rename[i] for i in hit if i in rename}, title
+    files = {}
+    for name in sorted(left.keys() | right.keys()):
+        merged = []
+        spans = left[name].keys() | right[name].keys()
+        for a, b in spans:
+            hit, title = set(), ""
+            for side, rev in ((left[name], old.revision), (right[name], head)):
+                own = (a, b) if (a, b) in side else None
+                # outer() left this block out: it has the cases of its surroundings.
+                # A block that is new since the old store has no case there.
+                if not own and any(t for _, t in side.values()) and moved(head, rev, name, a) and moved(head, rev, name, b):
+                    own = min((s for s in side if s[0] <= a and b <= s[1]), key=lambda s: s[1] - s[0], default=None)
+                if own:
+                    hit |= side[own][0]
+                    title = title or side[own][1]
+            merged.append((a, b, frozenset(hit), title))
+        if any(row[3] for row in merged):
+            files[name] = outer(merged)
             continue
-        for first, last, hit, title in listed:
-            left = {index[old.cases[i]] for i in hit if i in keep}
-            # Rows without a name are single lines, named rows can nest.
-            for x, y in [(first, last)] if title else [(n, n) for n in range(first, last + 1)]:
-                a, b = moved(old.revision, head, name, x), moved(old.revision, head, name, y)
-                if a and b:
-                    rows[name, a, b][0] |= left
-                    rows[name, a, b][1] = title
-    for name, listed in fresh.files.items():
-        for first, last, hit, title in listed:
-            for x, y in [(first, last)] if title else [(n, n) for n in range(first, last + 1)]:
-                rows[name, x, y][0] |= {index[fresh.cases[i]] for i in hit}
-                rows[name, x, y][1] = title
-    files = defaultdict(list)
-    for (name, first, last), (hit, title) in sorted(rows.items(), key=lambda x: (x[0][0], x[0][1], -x[0][2])):
-        before = files[name][-1] if files[name] else None
-        if before and not title and not before[3] and before[1] == first - 1 and before[2] == hit:
-            files[name][-1] = (before[0], last, before[2], "")
-        else:
-            files[name].append((first, last, frozenset(hit), title))
+        files[name] = []
+        for row in sorted(merged):
+            before = files[name][-1] if files[name] else None
+            if before and before[1] == row[0] - 1 and before[2] == row[2]:
+                files[name][-1] = (before[0], row[1], row[2], "")
+            else:
+                files[name].append(row)
     facts = {c: (fresh if c in replaced else old).facts.get(c) for c in cases}
     Store(head, cases, files, facts).save(args.out)
-    print(f"{len(keep)} kept, {len(fresh.cases)} fresh")
+    stale = set(choose(old, old.revision, head).why) - replaced
+    print(f"{len(keep)} kept, {len(fresh.cases)} fresh, {len(stale)} still to record again", *sorted(stale), sep="\n")
 
 
 def main():
@@ -444,8 +475,9 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     one = sub.add_parser("build")
     one.add_argument("--revision", required=True)
-    for name in ("functions", "browser", "rust", "out"):
+    for name in ("functions", "rust", "out"):
         one.add_argument("--" + name, type=Path, required=True)
+    one.add_argument("--browser", type=Path, required=True, nargs="+")
     one.add_argument("--bun", type=Path)
     two = sub.add_parser("select")
     two.add_argument("base")

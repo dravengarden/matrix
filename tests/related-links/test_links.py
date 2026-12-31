@@ -74,7 +74,8 @@ class Links(unittest.TestCase):
         merged = links.load("new.gz")
         named = {row[:2]: {merged.cases[i] for i in row[2]} for row in merged.files["web/a.ts"]}
         self.assertEqual(len(named[3, 8]), 5)
-        self.assertEqual(named[4, 6], set())
+        # The fresh store left out 4-6 because its case ran both blocks alike.
+        self.assertEqual(named[4, 6], {"stand:two@chromium-phone"})
         self.assertEqual(merged.revision, head)
 
     def test_packed_sets(self):

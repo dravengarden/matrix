@@ -1,6 +1,7 @@
 // Preload for `bun test` in a checkout instrumented with --tests.
 // LINKS_OUT=dir bun test --preload /absolute/unit.ts ./next/gui
-// A failed test leaves no link. What runs between tests belongs to the file.
+// A failed test keeps its links too: a test that reads page sources as text fails
+// on instrumented sources. What runs between tests belongs to the file.
 import { afterAll, beforeAll, beforeEach, expect } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";

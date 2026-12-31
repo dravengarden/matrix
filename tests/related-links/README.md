@@ -14,7 +14,9 @@ Selection code imports `links.py`: `load()`, then `choose(store, base, head)`. T
 
 * Page: `instrument.mjs` puts a counter at the entry of every function and block of the page sources in a disposable checkout. The ordinary build follows unchanged. Lines keep their numbers. `cases.mjs` is a preload for the harness. It keeps the counters of all tabs, the executed harness lines, the endpoints that the stand-in or the edge answered and the offers a case switched on.
 * Rust: LLVM counters for workspace members (`cov-rustc`), one profile set per test. Counters live in a mapped file, so a killed service child keeps its lines.
-* Unit tests of the page: `unit.ts` as a Bun preload in a checkout instrumented with `--tests`.
+* Unit tests of the page: `unit.ts` as a Bun preload in a checkout instrumented with `--tests`. Tests of `next/gui` are kept one by one, those of `web/` by file.
+
+The first store holds every browser case on Chromium desktop and phone, and a sample of 14 cases on WebKit (every twentieth name, plus `lostProcess`). `build --browser` takes several folders.
 
 ## Refresh after a change
 
@@ -29,7 +31,7 @@ python3 -B .../links.py build --revision HEAD --functions ... --browser ... --ru
 python3 -B .../links.py merge HEAD --fresh fresh.json.gz --out tests/related-links/recorded/HEAD.json.gz
 ```
 
-`merge` keeps all other cases and moves their lines to the new head. New cases have no link before their first recording, name them yourself.
+`merge` keeps all other cases, moves their lines to the new head and names the stale cases that the fresh store lacks. Keep only one store in `recorded/`: `load()` takes the last name. New cases have no link before their first recording, name them yourself.
 
 ## What it cannot see
 
@@ -37,4 +39,6 @@ python3 -B .../links.py merge HEAD --fresh fresh.json.gz --out tests/related-lin
 * The staged Pack runs as Wasm and JavaScript outside LLVM. Its sources reach every test that opens `SESSION_FIXTURE`.
 * Code of a module outside functions (constants, tables) reaches the executed lines that name it. Types are left to the type check.
 * Shell, Python, Nix, the worker of the main workspace and guest tests are not recorded. They appear as gaps.
+* Unit tests that read page sources as text (at least 71 files under `web/`) depend on those sources without executing them. They have no link to them.
+* WebKit runs a few blocks that Chromium does not. Outside the sample they have no link.
 * An executed line does not prove an assertion about it.
