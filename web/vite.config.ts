@@ -5,7 +5,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { splashLoadingCss } from "../components/app-shell/loading";
 import { EDITOR_PLUGIN_SANDBOX_BOOT, EDITOR_PLUGIN_SANDBOX_BOOT_ID } from "./src/editorPlugins/sandboxBoot";
-import { checkedBootAssets, looseStylesheets, readingAssetPaths, repeatedReads } from "./bootAssets";
+import { checkedBootAssets, commonLanguages, looseStylesheets, readingAssetPaths, repeatedReads } from "./bootAssets";
 import { productName } from "./productName";
 
 const webRoot = dirname(fileURLToPath(import.meta.url));
@@ -40,6 +40,52 @@ const presses = [
 ] as const;
 const listOrdering = resolve(webRoot, "src/sessions/useSessionListOrdering.ts");
 const sidebarArrivals = resolve(webRoot, "sidebarArrivals.ts");
+const fuzzyScore = resolve(webRoot, "src/ui/workbench/fuzzyScore.ts");
+const pinyinLater = resolve(webRoot, "pinyinLater.ts");
+const laterParts = [
+  [fuzzyScore, "./fuzzyPinyin", pinyinLater],
+  [resolve(webRoot, "src/app/AppDialogsHost.tsx"), "../SettingsShell", resolve(webRoot, "settingsLater.tsx")],
+] as const;
+const usesPinyin = `import { usePinyin } from ${JSON.stringify(pinyinLater)};\n`;
+const notesPinyin = `import { searchNote } from ${JSON.stringify(pinyinLater)};\n`;
+const laterChanges = new Map<string, readonly (readonly [string, string])[]>([
+  [resolve(webRoot, "src/mobile/review/MobileReviewPage.tsx"), [
+    ['import { openMobileProduct }', `import { review } from ${JSON.stringify(resolve(webRoot, "reviewLater.ts"))};\nimport { openMobileProduct }`],
+    ['  const module = await import("./ReviewApp");', "  const module = await review.here();"],
+    ["  return (\n    <MobileReviewBoundary>", "  if (props.active) review.want();\n  return (\n    <MobileReviewBoundary>"],
+  ]],
+  // An answer without the dictionary is not kept.
+  [fuzzyScore, [
+    ['import { pinyinFields } from "./fuzzyPinyin";', 'import { pinyinFields, pinyinHere } from "./fuzzyPinyin";'],
+    ["  field.pinyin = prepared;", "  if (pinyinHere()) field.pinyin = prepared;"],
+  ]],
+  [resolve(webRoot, "src/ui/workbench/FuzzyPicker.tsx"), [
+    ['import { type FuzzyRankableItem,', usesPinyin + 'import { type FuzzyRankableItem,'],
+    ["  const search = useMemo(\n", "  const pinyin = usePinyin();\n  const search = useMemo(\n"],
+    ["    [items, now],\n  );\n  const state =", "    [items, now, pinyin],\n  );\n  const state ="],
+  ]],
+  [resolve(webRoot, "src/desktop/commands/usePaletteNavigation.ts"), [
+    ["function usePaletteSearch(", usesPinyin + "function usePaletteSearch("],
+    ["  const search = useMemo(\n", "  const pinyin = usePinyin();\n  const search = useMemo(\n"],
+    ["    [items, openedAt, frecency],", "    [items, openedAt, frecency, pinyin],"],
+  ]],
+  [resolve(webRoot, "src/ui/workbench/FuzzyPickerViews.tsx"), [
+    ['import { formatRecentAge } from "./fuzzyScore";', notesPinyin + 'import { formatRecentAge } from "./fuzzyScore";'],
+    ["            Try fewer words, another scope (Tab), or remove a filter\n", '            {searchNote("Try fewer words, another scope (Tab), or remove a filter")}\n'],
+  ]],
+  [resolve(webRoot, "src/ui/workbench/FuzzyPickerCompactRows.tsx"), [
+    ['import type { FuzzySearchResult } from "./fuzzyScore";', notesPinyin + 'import type { FuzzySearchResult } from "./fuzzyScore";'],
+    ["            Try fewer words or another scope.\n", '            {searchNote("Try fewer words or another scope.")}\n'],
+  ]],
+]);
+const readingFonts = resolve(webRoot, "src/fonts.ts");
+/** Names the file of a font's stylesheet that nearly every text needs. */
+function fontFile(css: string): string {
+  const [, folder, name, sheet] = /^((?:@[\w-]+\/)([\w-]+))\/([\w-]+)\.css$/.exec(css) ?? [];
+  if (!sheet) throw new Error("Unknown reading font: " + css);
+  const part = sheet.startsWith("chinese-") ? sheet : `latin-${sheet}`;
+  return `${folder}/files/${name}-${part}-normal.woff2?url`;
+}
 const workbenchEditor = "/ui/workbench/DraftEditor.tsx";
 const shellEntries = [
   ["auth/passkeyExternalPage.ts", "shared-auth"],
@@ -76,9 +122,12 @@ export default defineConfig({
           includeDependenciesRecursively: false,
           groups: [
             { name: "react-vendor", priority: 10, test: /\/node_modules\/(react|react-dom|scheduler)\// },
-            { name: "preload", priority: 10, test: /vite\/preload-helper|\/web\/lazyParts\.ts$/ },
+            { name: "preload", priority: 10, test: /vite\/preload-helper|\/web\/lazyParts\.ts$|\.woff2\?url$/ },
             { name: "babel-runtime", priority: 10, test: /\/node_modules\/@babel\/runtime\// },
             { name: "mui", test: /\/node_modules\/(@mui|@emotion)\// },
+            // Shell and JSON are part of every conversation (cowboyShellGrammar.ts).
+            { name: "languages", priority: 7, test: commonLanguages },
+            { name: "languages-rare", priority: 6, test: /\/node_modules\/refractor\/lang\/(?!(bash|json)\.js)/ },
             { name: "highlighter", priority: 5, includeDependenciesRecursively: true, test: /\/node_modules\/(react-syntax-highlighter|refractor|highlight\.js|prismjs)\// },
             // Markdown embeds HTML, CSS and JS parsers. Keep their static dependencies
             // together with Lezer to prevent a parser ↔ editor initialization cycle.
@@ -251,6 +300,47 @@ export default defineConfig({
           .replace(open, "subscribeDraftRestore(sessionId, (restored, allowCleanup = true) => {")
           .replace(cleanup, "if (allowCleanup && !restoredIds.has(token.id)")
           .replace(close, "editorRef.current?.refreshImages();\n      }, seed.attachments, attachmentsRef.current),");
+      },
+    },
+    {
+      // What the first conversation does not need (later.ts).
+      name: "matrix-later",
+      enforce: "pre",
+      resolveId(source, importer) {
+        return laterParts.find(([from, name]) => importer === from && source === name)?.[2] ?? null;
+      },
+      transform(code, id) {
+        if (id === readingFonts) {
+          const files: string[] = [];
+          code = code.replace(/import\("(@fontsource[^"]+)"\)/g, (load, css: string) =>
+            `readingFont(() => ${load}, fontFile${String(files.push(fontFile(css)))})`);
+          if (files.length !== 11) this.error("The reading fonts have changed");
+          return [
+            `import { readingFont } from ${JSON.stringify(resolve(webRoot, "fontsLater.ts"))};`,
+            ...files.map((file, index) => `import fontFile${String(index + 1)} from ${JSON.stringify(file)};`),
+            code,
+          ].join("\n");
+        }
+        const changes = laterChanges.get(id);
+        if (!changes) return null;
+        for (const [text, changed] of changes) {
+          if (code.split(text).length !== 2) this.error("A later part has lost its place: " + text);
+          code = code.replace(text, () => changed);
+        }
+        return code;
+      },
+      generateBundle() {
+        for (const [from, name, later] of laterParts) {
+          const imports = this.getModuleInfo(from)?.importedIds;
+          if (imports && !imports.includes(later)) this.error("A later part is back in the start: " + name);
+        }
+      },
+    },
+    {
+      name: "matrix-highlighter",
+      enforce: "pre",
+      resolveId(source) {
+        return source === "react-syntax-highlighter" ? resolve(webRoot, "highlighter.ts") : null;
       },
     },
     {

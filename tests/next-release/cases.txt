@@ -142,6 +142,8 @@ lateApproval
 lateFrozen
 lateLedgerFile
 lateSignedOut
+laterFonts
+laterTap
 legacyCreate
 legacyFolder
 legacyFork

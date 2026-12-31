@@ -20,6 +20,34 @@ const QUIET_MS = 45_000;
 const LOOK_MS = 1000;
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+let quiet = false;
+let storing: ((files: readonly string[]) => void) | undefined;
+/** Reads the files of a view without taking the line from anything else. The
+ *  worker knows such a read by its address and asks for the file only once. */
+export function inBackground<T>(load: () => T): T {
+  quiet = true;
+  try {
+    return load();
+  } finally {
+    quiet = false;
+  }
+}
+/** Reads the files of a view and leaves the view itself alone. */
+export async function inAdvance(load: Load): Promise<readonly string[]> {
+  let files: readonly string[] = [];
+  storing = (read) => { files = read; };
+  let done: Promise<unknown>;
+  try {
+    done = inBackground(load);
+  } finally {
+    storing = undefined;
+  }
+  await done;
+  return files;
+}
+const readLater = (path: string): Promise<void> =>
+  readWhole(navigator.serviceWorker?.controller ? `${path}?later` : path);
+
 /** Rejects when nothing was heard for a while: a cut line can stay silent. */
 export async function readWhole(path: string, quietMs = QUIET_MS): Promise<void> {
   const stop = new AbortController();
@@ -75,18 +103,18 @@ export interface LazyPartsOptions {
 }
 
 export function lazyParts(preload: Preload, {
-  read = readWhole,
+  read,
   stored = storedParts,
   pause = wait,
   offline = () => navigator.onLine === false,
   now = Date.now,
 }: LazyPartsOptions = {}): Preload {
   const here = new Map<string, Promise<void>>();
-  const whole = async (path: string): Promise<void> => {
+  const whole = async (path: string, later: boolean): Promise<void> => {
     const began = now();
     for (let attempt = 1; ; attempt++) {
       try {
-        return await read(path);
+        return await (read ?? (later ? readLater : readWhole))(path);
       } catch {
         // The words of the browsers, which the app takes for a missing part.
         if ((attempt >= TRIES && now() - began >= PATIENCE_MS) || offline()) throw new Error(`Failed to fetch dynamically imported module: ${path}`);
@@ -94,21 +122,24 @@ export function lazyParts(preload: Preload, {
       }
     }
   };
-  const once = (path: string): Promise<void> => {
+  const once = (path: string, later: boolean): Promise<void> => {
     let part = here.get(path);
     if (!part) {
-      part = whole(path);
+      part = whole(path, later);
       here.set(path, part);
       part.catch(() => here.delete(path));
     }
     return part;
   };
   return async (load, paths = [], importer) => {
+    const later = quiet;
+    const only = storing;
     const own = ownPart(load);
     const files = new Set([...paths.map((path) => `/${path}`), ...(own ? [own] : [])]);
     for (let attempt = 1; ; attempt++) {
       const kept = attempt > 1 || [...files].every((path) => here.has(path)) ? undefined : await stored();
-      await Promise.all([...files].filter((path) => !kept?.has(path)).map(once));
+      await Promise.all([...files].filter((path) => !kept?.has(path)).map((path) => once(path, later)));
+      if (only) return only([...files]);
       try {
         return await preload(load, paths, importer);
       } catch (error) {

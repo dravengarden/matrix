@@ -940,6 +940,7 @@ async function afterOpening(): Promise<void> {
   await priority.idle();
 }
 
+let openConversation = "";
 function conversation(session: string, req: Request): Promise<Response> {
   const generation = signOutGeneration;
   const read = async (cancel: AbortSignal) => {
@@ -963,17 +964,24 @@ function conversation(session: string, req: Request): Promise<Response> {
   if (selected && selected !== session && active?.connected())
     return priority.background(signal => read(AbortSignal.any([signal, req.signal]))).catch(() => no(away("new")));
   const notify = (busy: boolean) => {
+    // The page reads what this conversation does not need after it (web/later.ts).
+    (globalThis as { matrixOpening?: boolean }).matrixOpening = busy;
     try { navigator.serviceWorker?.controller?.postMessage({ type: "matrix.opening", busy }); }
     catch { /* A worker changing hands cannot block the conversation. */ }
   };
-  notify(true);
+  // The page reads the open conversation again from time to time. Nobody waits
+  // for that, and it cuts no file that is on its way.
+  if (session !== openConversation) notify(true);
   // The page needs the answer to render. Release background reads only
   // after it has had a chance to paint, never hold the answer itself.
   const answer = Promise.withResolvers<Response>();
   void priority.open(session, async signal => {
     const response = await read(signal);
     answer.resolve(response);
-    if (response.ok) await conversationPaint(session, signal);
+    if (response.ok) {
+      openConversation = session;
+      await conversationPaint(session, signal);
+    }
   }).catch(() => answer.resolve(no(away("new")))).finally(() => {
     if (!priority.busy) notify(false);
   });
