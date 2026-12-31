@@ -1,6 +1,7 @@
 """Publish only immutable application files, then verify the public deployment."""
 import argparse
 import base64
+import gzip
 import hashlib
 import json
 import os
@@ -31,6 +32,8 @@ TYPES = {
 # The other fonts are packed already.
 PACKABLE = (".js", ".css", ".ttf")
 PACKED = "packed"
+# What today's browsers ask for.
+BROWSER = "gzip, deflate, br, zstd"
 
 
 def origin(value):
@@ -138,13 +141,17 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def verify(remote, site, hashes, packed):
-    def check(path, coding="identity"):
+    def check(path, asked="identity"):
+        # The edge may pack a plain file for an older browser, never a packed one.
+        allowed = {BROWSER: ("br",), "gzip": ("gzip", "identity")}.get(asked, ("identity",))
         request = Request(f"{remote}/{path}", headers={
             "User-Agent": USER_AGENT, "Origin": site, "Cache-Control": "no-cache",
-            "Accept-Encoding": coding,
+            "Accept-Encoding": asked,
         })
         with build_opener(NoRedirect).open(request, timeout=20) as response:
             headers = response.headers
+            coding = headers.get("Content-Encoding", "identity")
+            body = response.read(LIMIT + 1)
             exposed = {name.strip().lower() for name in
                        headers.get("Access-Control-Expose-Headers", "").split(",")}
             required = {"access-control-allow-origin", "cross-origin-resource-policy", "x-content-type-options"}
@@ -153,13 +160,28 @@ def verify(remote, site, hashes, packed):
                     or headers.get("Cross-Origin-Resource-Policy") != "cross-origin"
                     or headers.get("X-Content-Type-Options") != "nosniff"
                     or "immutable" not in headers.get("Cache-Control", "")
-                    or headers.get("Content-Encoding", "identity") != coding
-                    or hashlib.sha256(response.read(LIMIT + 1)).hexdigest() != (packed if coding == "br" else hashes)[path]):
+                    or coding not in allowed
+                    or hashlib.sha256(gzip.decompress(body) if coding == "gzip" else body).hexdigest()
+                    != (packed if coding == "br" else hashes)[path]):
                 raise ValueError(f"public verification failed for {path}")
+
+    def absent(path):
+        try:
+            build_opener(NoRedirect).open(Request(f"{remote}/{path}", headers={
+                "User-Agent": USER_AGENT, "Accept-Encoding": BROWSER}), timeout=20).close()
+        except HTTPError as error:
+            error.close()
+            if error.code == 404:
+                return
+        raise ValueError(f"public verification failed: {path} is not a public path")
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(check, hashes))
-        list(pool.map(lambda path: check(path, "br"), packed))
+        list(pool.map(lambda path: check(path, BROWSER), packed))
+        list(pool.map(lambda path: check(path, "gzip"), list(packed)[:20]))
+    for name in list(packed)[:1]:
+        absent(f"{PACKED}/{name.removeprefix('assets/')}.br")
+    absent(f"{PACKED}/hashes.json")
 
 
 def check_profile(root, env):
@@ -303,7 +325,7 @@ def main():
             ) if key in os.environ}
             deploy(root, env, args.remote.removeprefix("https://"), args.allow_existing)
         verify(args.remote, args.site, hashes, packed)
-        print(f"Verified {len(hashes)} public files")
+        print(f"Verified {len(hashes)} public files, {len(packed)} of them also packed")
 
 
 if __name__ == "__main__":

@@ -94,7 +94,9 @@ these names because the checks and Wrangler deploy are separate operations.
 The command stages only hashed assets, their packed forms and `host.js`, writes
 `SHA256SUMS` outside that tree, deploys and checks every public file. A zero
 exit is required before installing the service. On an uncertain deploy, keep
-the previous service running and repeat with `--verify-only`. To disable,
+the previous service running and repeat with `--verify-only`: it asks for every
+file plain and as a browser does, for some as a browser without Brotli, and for
+the packed folder, which must stay unknown. To disable,
 assemble a higher generation without the switch. Keep the public files for
 clients still running the earlier release.
 

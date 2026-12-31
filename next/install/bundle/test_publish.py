@@ -1,5 +1,6 @@
 """Exercise the command without an account, network access or real Wrangler."""
 import base64
+import gzip
 import hashlib
 import io
 import json
@@ -9,9 +10,10 @@ import sys
 import tempfile
 import unittest
 from contextlib import chdir
-from copy import copy
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from email.message import Message
 
@@ -253,14 +255,24 @@ cp public/assets/main-12345678.js "$HOME/copied"
                     patch.object(sys, "argv", args), patch.object(publish, "build_opener") as opener:
                 queries = []
                 coding = ["br"]
+                shown = []
                 def respond(request, timeout):
                     self.assertEqual(request.get_header("User-agent"), "Static-Asset-Verifier/1.0")
                     if request.host == "files.test":
                         self.assertIsNone(request.get_header("Authorization"))
-                        if request.get_header("Accept-encoding") != "br":
+                        if "/packed/" in request.full_url:
+                            if shown:
+                                return Public(SMALL)
+                            raise HTTPError(request.full_url, 404, "", Message(), io.BytesIO())
+                        if request.get_header("Accept-encoding") == "gzip":
+                            answer = Public(gzip.compress(out.read_bytes()))
+                            answer.headers = deepcopy(Public.headers)
+                            answer.headers["Content-Encoding"] = "gzip"
+                            return answer
+                        if request.get_header("Accept-encoding") != publish.BROWSER:
                             return Public(out.read_bytes())
                         answer = Public(SMALL)
-                        answer.headers = copy(Public.headers)
+                        answer.headers = deepcopy(Public.headers)
                         answer.headers["Content-Encoding"] = coding[0]
                         return answer
                     if request.host in ("dns.google", "cloudflare-dns.com"):
@@ -290,6 +302,11 @@ cp public/assets/main-12345678.js "$HOME/copied"
                 ])
                 self.assertIn("assets/main-12345678.js", Path("SHA256SUMS").read_text())
                 args.append("--verify-only")
+                shown.append("packed")
+                with self.assertRaisesRegex(ValueError, "not a public path"):
+                    publish.main()
+                shown.clear()
+                publish.main()
                 # Packed twice, or by the host itself.
                 coding[0] = "gzip"
                 with self.assertRaisesRegex(ValueError, "verification"):
