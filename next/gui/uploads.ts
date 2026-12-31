@@ -72,7 +72,7 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
     total += bytes.length;
     if (bytes.length === 0) throw new PromptProblem("An attachment is empty.");
     if (total > limit)
-      throw new PromptProblem("附件编码后超过 16 MiB。");
+      throw new PromptProblem("Attachments exceed 16 MiB when encoded.");
     const name =
       !image && typeof uri === "string"
         ? decodeURIComponent(uri.slice("attachment:///".length))
@@ -88,7 +88,7 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
   // The current composer emits text segments as well as the original
   // text. Only the original crosses the API. Verify every inline slot.
   if (total > 8 * 1024 * 1024 && new TextEncoder().encode(JSON.stringify(content)).length > limit)
-    throw new PromptProblem("附件编码后超过 16 MiB。");
+    throw new PromptProblem("Attachments exceed 16 MiB when encoded.");
   if (result.length > 8) throw new PromptProblem("Choose at most eight attachments.");
   if (inline.length > result.length)
     throw new PromptProblem("Incomplete prompt. An attachment is missing. Remove its chip or attach the file again.");
