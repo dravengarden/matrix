@@ -60,7 +60,7 @@ close_pages() { # release.py stops the edge first, and the edge waits about 5 s 
 no_closer() { [ -z "$CLOSER" ] || { kill "$CLOSER"; wait "$CLOSER"; } 2>/dev/null; true; }
 activate() { # activate ID: release.py itself, unchanged; and the page streams closed at once. For the first answer it gets 60 tries instead of 30, but a
   # service that has ended three times by itself is red at once: no load does that. The version before, started then, is never judged this way.
-  local rc; close_pages; python3 -I - "$HERE" "$1" "${2:-}" <<'P'
+  local rc; close_pages; python3 -I - "$HERE" "$1" "${2:-}" "$MARK" <<'P'
 import sys
 sys.path.insert(0, sys.argv[1])
 sys.dont_write_bytecode = True
@@ -93,7 +93,8 @@ def answers(settings, path):
 release.answers = answers
 if sys.argv[3] == "--rolling":
     import rolling
-    rolling.prepare(release)
+    from pathlib import Path
+    rolling.prepare(release, Path(sys.argv[4]))
 try:
     release.main(["activate", sys.argv[2], "--apply"])
 except release.Refused as refusal:
@@ -126,7 +127,7 @@ settled_ledger() { # on the stopped ledger: may the version before go on with it
   read -r direction from to rest < "$MARK" || return 1
   case $direction in
     back) current=$from; config=$E/service.of-$from.json ;;
-    switch) current=$to; config=$E/service.to-$to.json ;;
+    switch|rolling) current=$to; config=$E/service.to-$to.json ;;
     *) return 1 ;;
   esac
   runuser -u matrix-next -- python3 -I "$HERE/pair.py" "$LEDGER" || return 1
@@ -151,4 +152,33 @@ preflight() { # preflight ID CONFIGURATION [UNIT]: the units and the edge are th
 check_config() {
   local d="$H/releases/$1" file=$2
   systemd-run --quiet --pipe --wait --collect -p User=matrix-next -p PrivateNetwork=yes -p ProtectSystem=strict -p "LoadCredential=probe:$file" --expand-environment=no "$(command -v sh)" -ec 'exec "$1" --check-config "$CREDENTIALS_DIRECTORY/probe"' check "$d/service/bin/service" || no "candidate configuration rejected"
+}
+
+# Do not accept a process change between the edge probe and the replay check.
+resumed() {
+  local was
+  # Check as soon as work returns. An approval can legitimately be
+  # answered during the following twelve-second crash-loop probe.
+  health && was=$(same_run) && [ -n "$was" ] && [ "$(readlink "$H/current")" = "releases/$1" ] &&
+    python3 -IB "$HERE/rolling.py" restored "$MARK" "$1" && steady && [ "$(same_run)" = "$was" ]
+}
+rolling_return() {
+  local old=$1 previous=$2
+  # bring uses BETWEEN with both ledger readers, and cannot bounce forward
+  # into a failed release if the old one fails too.
+  if [ "$(readlink "$H/current")" != "releases/$old" ]; then
+    NO_CLOSE=1 bring "$old" || exit 3
+  fi
+  before_link "$previous" || exit 3
+  # The ledger readers ran in BETWEEN. Missing work can be reported, but
+  # must never keep a healthy predecessor down or send it forward again.
+  if [ "$(readlink "$H/current")" = "releases/$old" ] && steady; then
+    python3 -IB "$HERE/rolling.py" restored "$MARK" "$old" ||
+      echo "Old service healthy; some prior work not confirmed, inspect the report" >&2
+    finish || exit 3
+    echo "RETURNED to $old, service healthy"
+    return 0
+  fi
+  echo "Recovery incomplete on $old, stopping with the marker intact"
+  exit 3
 }
