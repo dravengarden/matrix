@@ -13,9 +13,14 @@ const NO_SLEEP: &str = "not accepted: the session does not sleep, its worker was
 impl Joined {
     /// The service of the account of this session.
     pub(super) fn lane(&self, session: &str) -> Result<Self> {
-        self.select_account(&Request::Hibernate(serde_json::from_value(
-            json!({"tag":"hibernate","operation":"lane","session":session}),
-        )?))
+        self.select_account(&Request::Hibernate(Hibernate {
+            tag: HibernateTag::Hibernate,
+            automatic: None,
+            update: None,
+            reload: None,
+            operation: "lane".into(),
+            session: session.into(),
+        }))
     }
 
     /// Asks for the end of the turn that runs now. The queue goes on after it.
@@ -122,7 +127,7 @@ impl Joined {
                 tag: TrashTag::Trash,
                 operation: id.into(),
                 session: session.clone(),
-                children: Some(serde_json::from_value(json!(true))?),
+                children: Some(true),
             };
             moves.push((service, q, revision, state));
         }
