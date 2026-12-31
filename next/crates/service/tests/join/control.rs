@@ -101,6 +101,9 @@ impl Rig {
     async fn restart_as(&mut self, binary: &Path, between: &str) -> Result<()> {
         self.host.child.kill().await?;
         self.ledger(between)?;
+        if binary != Path::new(BIN) {
+            self.forget_new_settings()?;
+        }
         self.host = Process::start_with(&self.cfg, binary).await?;
         self.join(&["n-a", TARGET]).await?;
         if binary != Path::new(BIN) {
@@ -108,8 +111,18 @@ impl Rig {
         }
         self.granted().await
     }
+    /// The way back takes out what the release before does not know.
+    fn forget_new_settings(&self) -> Result<()> {
+        let mut v: Value = serde_json::from_slice(&fs::read(&self.cfg)?)?;
+        v.as_object_mut()
+            .context("no settings")?
+            .remove("agent_messages");
+        fs::write(&self.cfg, v.to_string())?;
+        Ok(())
+    }
     /// The program answers whether it can take this ledger over.
     fn check_return(&self, binary: &Path) -> Result<()> {
+        self.forget_new_settings()?;
         let root = self.cfg.parent().context("no folder")?;
         // The check marks the ledger it reads, so it gets a copy.
         let copy = tempfile::tempdir()?;
