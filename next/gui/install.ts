@@ -29,7 +29,7 @@ import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
 import { documents, documentRequest } from "./documents.ts";
 import { SessionTools } from "./sessionTools.ts";
-import { translationRequest } from "./translation.ts";
+import { Reader } from "./blocks.ts";
 import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
 import { resources } from "./resources.ts";
@@ -188,6 +188,7 @@ const earlier = new EarlierText({
   tell: (message) => active?.tell(message),
 });
 const library = new Library(call);
+let docReader = new Reader();
 const checkoutReport = new CheckoutReport(call);
 Object.assign(globalThis, { matrixCheckoutReport: checkoutReport });
 const trashClock = new TrashClock();
@@ -268,6 +269,7 @@ function forgetPage(): void {
 
 function publish(next: Access, finishReply = false): void {
   if (next === "signed-out") {
+    docReader = new Reader();
     trashClock.clear();
     if (!migrating) forgetPage();
   }
@@ -568,11 +570,8 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     const login = await sessionLogin(req,choice,descriptor,call,sessionStorage,showLoginSteps);
     if (login) return path === "/api/provider-accounts" ? withBrowsers(choice, login, call) : login;
   }
-  // A document can open before the first list.
-  if (path.startsWith("/api/doc-translation/") && choice === undefined)
-    await readChoice(req.signal).catch(() => false);
-  const translation = await translationRequest(req, path, choice, call, descriptor);
-  if (translation) return translation;
+  const translation = await docReader.request(req, path, () => choice, readChoice, call, descriptor);
+  if (translation !== undefined) return translation;
   const skill = await skillRequest(req, path, choice, call);
   if (skill) return skill;
   const before = choice;
@@ -1090,8 +1089,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     await waitForList(req.signal);
     if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
   }
-  const document = await documentRequest(req,call,choice,active?.connected()?.replies);
-  if (document) return document;
+  const document = await docReader.document(choice, documentRequest(req,call,choice,active?.connected()?.replies));
+  if (document !== undefined) return document;
   // A file name in a text to translate can look like a session of ours.
   if (!migrating && url.pathname.startsWith("/api/doc-translation/documents")) return old(req);
   const allowLinks = !migrating && linksOffered(choice);
@@ -1158,7 +1157,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return projectChecks(req, read.session, choice, call);
       }
       if (read !== undefined) {
-        return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
+        return docReader.document(choice, matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal }), read.session);
       }
       if (dismissPath(path)) return clearOffered ? dismissCalls(call, req) : no("Call dismissal unavailable", 409);
       if (called !== undefined && clearOffered)
