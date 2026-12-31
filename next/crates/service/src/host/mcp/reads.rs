@@ -72,6 +72,8 @@ pub(super) struct Sources {
     names: Value,
     pins: bool,
     pub(super) resources: bool,
+    pub(super) layout_write: bool,
+    layout_accounts: Vec<String>,
     pub(super) drafts: bool,
     about: bool,
     code: bool,
@@ -115,6 +117,24 @@ impl Sources {
                 })
                 .collect(),
             resources: cfg.agent_resources,
+            layout_write: cfg.agent_resources
+                && cfg.agent_layout
+                && cfg.settings_about
+                && cfg.settings_layout,
+            layout_accounts: cfg
+                .accounts
+                .iter()
+                .chain(cfg.account.iter().map(|a| (&cfg.scope, a)))
+                .filter(|(id, a)| {
+                    !a.another_place(id)
+                        && match a.public_state().0 {
+                            "codex" => true,
+                            "antigravity" => cfg.settings_usage && cfg.settings_quota,
+                            _ => false,
+                        }
+                })
+                .map(|(id, _)| id.clone())
+                .collect(),
             drafts: cfg.draft_library,
             pins: cfg.message_pins,
             about: cfg.settings_about && cfg.settings_layout,
