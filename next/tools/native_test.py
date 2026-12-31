@@ -33,6 +33,25 @@ class Native(unittest.TestCase):
                      "next/Cargo.lock", "rust-toolchain.toml", "next/contract/contract.tsp"]:
             self.assertEqual(len(pick(path)), 4)
 
+    def test_desk_scope(self):
+        help_file = native.HOST + "mcp/help.rs"
+        page = native.HOST + "page.rs"
+        for files, change, scope in [
+                ([help_file], "+topic", "mcp"), ([page], "-cache", "host"),
+                ([help_file, page], "+topic", "host"),
+                ([help_file], "+CREATE TABLE new", None),
+                ([help_file], '-#[cfg(feature = "other")]', None),
+                ([help_file, "next/crates/service/src/join/mod.rs"], "", None),
+                ([native.HOST + "translation/erase.rs"], "", None),
+                ([native.HOST + "login/schema.sql"], "", None)]:
+            with patch.object(native, "git", side_effect=["\0".join(files), change]):
+                self.assertEqual(native.host_scope(set(files), "base"), scope)
+        with patch.object(native, "git", return_value=""):
+            self.assertIsNone(native.host_scope({help_file}, "base"))
+        for scope in ["host", "mcp"]:
+            for name in native.SOURCE:
+                self.assertIn(name, native.host_tests(scope))
+
     def test_receipt(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_CACHE_HOME=tmp), \
                 patch.object(native, "output", return_value="pinned"):

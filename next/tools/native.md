@@ -24,3 +24,11 @@ at test completion, compiled_s sums Cargo unit times including Clippy,
 test_s sums parallel test durations by package, and cache counts come from
 the invocation's private sccache servers. Missing measurements stay absent
 or null. A null tree identifies a dirty checkout. No test text is retained.
+
+Desk edits confined to existing host Rust files select host units, browser
+assembly and service integration binaries. MCP-only edits select MCP units,
+top-level host tests, call types and joined tests. Both retain the three
+source readers and the tag check. Changes to shared definitions, schema,
+features or file layout and mixed host edits fall back to the package graph.
+These filters do not run staged Pack tests or replace reverse dependencies
+at landing. Formatting and Clippy still cover whole selected crates.
