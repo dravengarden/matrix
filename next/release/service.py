@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Release only the service program of the new Matrix (lane 2). Run on Hawk inside `nix develop`.
+
+  service.py build REV [--read FILE...]   build and pack it (--read: a file with a name of lane 3 that you have read)
+  service.py live ID                      stage, rehearse on a copy of the ledger, switch, check; goes back when a check is red
+
+`page.py back` is the way back for this too. Page, Pack, settings, Machine and workers stay.
+"""
+import argparse
+import json
+from pathlib import Path
+import re
+import time
+
+import page
+from page import KEEP, KIT, asked, no, remote, run, step
+
+HERE = Path(__file__).resolve().parent
+HOME = "/opt/matrix-next"
+SERVICE = re.compile(r"next/crates/service/(src|tests)/|(tests|docs|next/release)/|.*\.md$")
+CAREFUL = re.compile(r"log-?in|sign|account|claude|auth|access|trust|trash|purge|erase|deliver|dispatch|queue|steer|link|push|migrat|schema|restored", re.I)
+
+
+def outside(paths, read=()):
+    """The changed files that make this more than a release of the service program."""
+    return [p for p in paths if not SERVICE.match(p) or (p.startswith("next/crates/service/src/") and CAREFUL.search(p) and p not in read)]
+
+
+def moved(config, old, new):
+    """The same settings with the Packs of another installation. The page and all else stay."""
+    config = json.loads(json.dumps(config))
+    for plugin in config["plugins"]:
+        for key in ("directory", "replay"):
+            if key in plugin:
+                if not plugin[key].startswith(old + "/"):
+                    no(f"{plugin[key]} is not from the release that runs")
+                plugin[key] = new + plugin[key][len(old):]
+    return config
+
+
+def live_config():
+    return json.loads(asked("sudo cat /etc/matrix-next/service.json"))
+
+
+def put(config, name):
+    asked(f"sudo install -m 600 /dev/stdin /etc/matrix-next/{name}", json.dumps(config, indent=1) + "\n")
+
+
+def manifest(label):
+    return json.loads(asked(f"cat {HOME}/releases/{label}/manifest.json"))
+
+
+def current():
+    return Path(asked(f"readlink {HOME}/current")).name
+
+
+def build(rev, read):
+    rev = run("git", "rev-parse", rev + "^{commit}")
+    base = page.released()["commit"]
+    run("git", "merge-base", "--is-ancestor", base, rev)
+    changed = run("git", "diff", "--name-only", "--no-renames", base, rev).splitlines()
+    if bad := outside(changed, read):
+        no("more than the service program changed: " + " ".join(bad))
+    step(f"{len(changed)} files changed since {base[:12]}")
+    out = KEEP / f"service-{rev[:12]}"
+    out.mkdir(parents=True)
+    run("scp", "-q", HERE / "package.nix", "falcon:/tmp/matrix-next-package.nix")
+    nix = "nix build --impure --no-link --print-out-paths --argstr rev " + rev
+    package = run("ssh", "falcon", f"cd columbus/matrix && git fetch -q origin && {nix} -f /tmp/matrix-next-package.nix package")
+    run("nix-store", "-r", package, "--add-root", out / "package")
+    step("program " + package)
+    old = current()
+    was = manifest(old)
+    installation = run(*nix.replace("--no-link", "").split(), "--out-link", out / "installation", "--argstr", "service", package,
+                       "--argstr", "before", was["service"], "-f", HERE / "package.nix", "installation")
+    # Packed with the tool and the edge files of the release that runs, so only the program differs.
+    tool = out / "tool"
+    tool.mkdir()
+    for name in ("release.py", "host/Caddyfile", "host/matrix-next-edge.service", "host/matrix-next.sysusers"):
+        (tool / Path(name).name).write_text(asked(f"cat {HOME}/releases/{old}/{name}") + "\n")
+    (out / "present").write_text("\n".join(Path(p).name for p in was["paths"]))
+    print(run("python3", "-B", tool / "release.py", "pack", "--service", installation, "--edge", was["edge"],
+              "--ledger-format", was["ledger_format"], "--present", out / "present", "--output", out / "pack"))
+    label = json.loads((out / "pack/manifest.json").read_text())["id"]
+    (out / "from.json").write_text(json.dumps({"commit": rev, "old": old, "base": base}))
+    (KEEP / label).symlink_to(out.name)
+    step(f"packed: service.py live {label}")
+
+
+def live(label, minutes):
+    out = KEEP / label
+    made = json.loads((out / "from.json").read_text())
+    old, pack = made["old"], f"/var/tmp/matrix-next-{label}"
+    if current() != old or page.released()["commit"] != made["base"]:
+        no("something else was released since this was built")
+    if remote(f"test -d {HOME}/releases/{label}")[0]:
+        run("rsync", "-r", f"{out}/pack/", f"ovh:{pack}/")
+        print(asked(f"sudo nice -n 15 ionice -c3 python3 {pack}/release.py stage {pack} --apply"))
+        step("staged")
+    # The tool of this release drives the switch, as before.
+    asked(f"sudo install -m 644 {HOME}/releases/{label}/release.py {KIT}/release.py")
+    old_home, new_home = manifest(old)["service"], manifest(label)["service"]
+    put(moved(live_config(), old_home, new_home), f"service.to-{label}.json")
+    before = page.counts()
+    print(asked(f"sudo python3 -IB {KIT}/rehearse.py {label} {old} /etc/matrix-next/service.to-{label}.json /etc/matrix-next/service.json"))
+    step("rehearsed forward and back, waiting for a moment without a running turn")
+
+    def switch():
+        put(moved(live_config(), old_home, new_home), f"service.to-{label}.json")
+        code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/switch.sh {old} {label}")
+        print(text)
+        return code
+    page.when_quiet(switch, minutes)
+    page.remember({"commit": made["commit"], "kind": "service", "new": label, "old": old, "before": made["base"]})
+    page.check_or_back(page.local(live_config()["page"]), before)
+    remote(f"rm -r {pack}")      # this run's own upload; the release is staged and healthy
+
+
+def back(state):
+    old, new = state["old"], state["new"]
+    if current() != new:
+        no(f"{new} is not the release that runs")
+    put(moved(live_config(), manifest(new)["service"], manifest(old)["service"]), f"service.of-{old}.json")
+    code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/back.sh {old} {new} --busy")
+    print(text)
+    if code:
+        no(f"back.sh ended with {code}; 9 means an upload is near, repeat in three minutes")
+    page.remember({"commit": state["before"]})
+    step("BACK on " + old)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    does = parser.add_subparsers(dest="do", required=True)
+    one = does.add_parser("build")
+    one.add_argument("rev")
+    one.add_argument("--read", nargs="*", default=[])
+    two = does.add_parser("live")
+    two.add_argument("id")
+    two.add_argument("--wait", type=int, default=15, help="minutes")
+    a = parser.parse_args()
+    if a.do == "build":
+        build(a.rev, a.read)
+    else:
+        with page.locked(f"service release {a.id}"):
+            live(a.id, a.wait)

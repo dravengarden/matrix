@@ -1,4 +1,5 @@
 """python3 next/release/test_page.py: what is refused, and that the undo changes the page alone."""
+import json
 import sys
 import tempfile
 import unittest
@@ -7,6 +8,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import page
+import service
 
 
 class Test(unittest.TestCase):
@@ -19,9 +21,15 @@ class Test(unittest.TestCase):
 
     def test_back_names_the_previous_page_and_keeps_later_settings(self):
         host = {"page": page.PAGES + "/b/page", "places": 8}
-        sent = {}
+        sent, state = {}, {"commit": "b", "kind": "page", "before": "a"}
 
         def remote(command, stdin=None):
+            if command.startswith("cat " + page.STATE):
+                return 0, json.dumps(state)
+            if page.STATE in command:
+                state.clear()
+                state.update(json.loads(stdin))
+                return 0, ""
             if "jq -er .page" in command:
                 return 0, host["page"]
             if command.startswith("sudo cat"):
@@ -38,14 +46,29 @@ class Test(unittest.TestCase):
         with patch.object(page, "remote", remote):
             page.back()
         self.assertEqual(host, {"page": page.PAGES + "/a/page", "places": 8})
+        self.assertEqual(state, {"commit": "a"})
+        with patch.object(page, "remote", remote), self.assertRaises(SystemExit):
+            page.back()
+
+    def test_the_service_lane(self):
+        self.assertEqual(service.outside(["next/crates/service/src/host/mcp/help.rs", "next/crates/service/tests/join/gateway.rs"]), [])
+        for path in ("next/gui/line.ts", "next/crates/machine-link/src/lib.rs", "next/crates/service/src/host/login.rs", "next/Cargo.lock"):
+            self.assertEqual(service.outside([path]), [path])
+        queue = "next/crates/service/src/host/mcp/control/queue.rs"
+        self.assertEqual((service.outside([queue]), service.outside([queue], [queue])), ([queue], []))
+        now = {"page": "/p/page", "places": 8, "plugins": [{"directory": "/a/session", "replay": "/a/replay", "digest": "d"}]}
+        new = service.moved(now, "/a", "/b")
+        self.assertEqual(new, {"page": "/p/page", "places": 8, "plugins": [{"directory": "/b/session", "replay": "/b/replay", "digest": "d"}]})
+        self.assertEqual(service.moved(new, "/b", "/a"), now)
 
     def test_a_check_that_cannot_be_made_goes_back(self):
         with tempfile.TemporaryDirectory() as home:
             out = Path(home) / "b"
             (out / "page").mkdir(parents=True)
             (out / "tried").touch()
+            (out / "commit").write_text("b")
             (out / "was").write_text("/opt/a/page")
-            with patch.multiple(page, KEEP=Path(home), publish=Mock(), run=Mock(), counts=Mock(), live_page=lambda: "/opt/a/page",
+            with patch.multiple(page, KEEP=Path(home), publish=Mock(), run=Mock(), counts=Mock(), released=lambda: {"commit": "a"}, remember=Mock(), live_page=lambda: "/opt/a/page",
                                 remote=lambda *_: (0, "next timer in 3000 s"), switch=lambda *_: 0,
                                 healthy=Mock(side_effect=ValueError), back=Mock()), self.assertRaises(SystemExit):
                 try:
@@ -54,7 +77,7 @@ class Test(unittest.TestCase):
                     page.back.assert_called_once()
 
     def test_no_way_back_from_a_full_release(self):
-        with patch.object(page, "remote", lambda *_: (0, "/nix/store/x/share/matrix-next/page")), self.assertRaises(SystemExit):
+        with patch.object(page, "remote", lambda command, *_: (1, "") if page.STATE in command else (0, "/nix/store/x/share/matrix-next/page")), self.assertRaises(SystemExit):
             page.back()
 
 

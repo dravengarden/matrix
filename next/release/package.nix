@@ -1,0 +1,14 @@
+# The service program and the installation around it, from one commit. `rev` decides everything but the page and the Pack.
+{ rev, repo ? "/home/draven/columbus/matrix", service ? null, before ? null }:
+let
+  flake = builtins.getFlake "git+file://${repo}?rev=${rev}&allRefs=1";
+  pkgs = import flake.inputs.nixpkgs { system = "x86_64-linux"; overlays = [ flake.inputs.rust-overlay.overlays.default ]; };
+  rust = pkgs.rust-bin.fromRustupToolchainFile (flake.outPath + "/rust-toolchain.toml");
+  share = builtins.storePath before + "/share/matrix-next";
+in {
+  package = pkgs.callPackage (flake.outPath + "/next") { rustPlatform = pkgs.makeRustPlatform { cargo = rust; rustc = rust; }; };
+  # The page inside is that of the release before. service.json names the page that is shown.
+  installation = pkgs.callPackage (flake.outPath + "/next/install") {
+    package = builtins.storePath service; page = share + "/page"; session = share + "/session";
+  };
+}

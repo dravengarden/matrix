@@ -9,6 +9,7 @@ The service keeps its program, its release and its Machine. Only the field `page
 installed setting.sh: it locks, checks the file it replaces, restarts and restores the old file if the service is not healthy.
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -24,7 +25,9 @@ HERE = Path(__file__).resolve().parent
 INSTALL = HERE.parent / "install"
 KEEP = Path.home() / ".local/state/matrix-next-pages"
 PAGES = "/opt/matrix-next/pages"
-KIT = "/var/tmp/matrix-next-sixteenth-tools"
+KIT = "/opt/matrix-next/kit"
+STATE = "/opt/matrix-next/released.json"
+LOCK = Path("/srv/storage/fast0/agent/tmp/new-service/live-lock")
 SITE, BUNDLE, LOCAL = "https://next.stormbird.xyz", "https://matrix-app.stormbird.xyz", "https://localhost:34871"
 SMOKE = ["chromium-desktop releaseSmoke", "chromium-phone releaseSmoke", "chromium-phone longAway", "chromium-phone typeAfterSend", "chromium-phone switched"]
 # The web build and the adapter read nothing else. Generated contracts belong to the service, so they are not here.
@@ -67,6 +70,39 @@ def live_page():
     return asked("sudo jq -er .page /etc/matrix-next/service.json")
 
 
+def released():
+    """The commit that is live, and what the last release changed."""
+    code, text = remote(f"cat {STATE}")
+    if code == 0:
+        return json.loads(text)
+    page = live_page()
+    return {"commit": beside(page, "commit"), "kind": "page"}
+
+
+def remember(state):
+    asked(f"sudo install -m 644 /dev/stdin {STATE}", json.dumps(state) + "\n")
+
+
+@contextmanager
+def locked(what):
+    """One change on live at a time (fast-lane.md). Somebody else's lock is never removed."""
+    while True:
+        try:
+            LOCK.mkdir()
+            break
+        except FileExistsError:
+            who = (LOCK / "who").read_text().strip() if (LOCK / "who").exists() else "unknown"
+            step(f"waiting for the live lock of: {who}")
+            time.sleep(60)
+    try:
+        (LOCK / "who").write_text(f"release tool, {what}, since {time.strftime('%FT%TZ', time.gmtime())}\n")
+        run("rsync", "-rc", "--delete", "--exclude=release.py", "--exclude=__pycache__", "--chmod=D755,F644", "--chown=root:root",
+            "--rsync-path=sudo rsync", f"{HERE}/kit/", f"ovh:{KIT}/")
+        yield
+    finally:
+        shutil.rmtree(LOCK)
+
+
 def beside(page, name):
     """What `live` wrote next to a page. A page inside a full release has nothing."""
     return asked(f"sudo cat {Path(page).parent}/{name}") if page.startswith(PAGES + "/") else None
@@ -79,7 +115,7 @@ def local(page):
 def build(rev, base):
     rev = run("git", "rev-parse", rev + "^{commit}")
     was = live_page()
-    base = beside(was, "commit") or base or no("the live page comes from a full release, name its commit with --base")
+    base = released()["commit"] or base or no("the live page comes from a full release, name its commit with --base")
     run("git", "merge-base", "--is-ancestor", base, rev)
     changed = run("git", "diff", "--name-only", "--no-renames", base, rev).splitlines()
     if bad := outside(changed):
@@ -191,6 +227,7 @@ def live(name, minutes):
     was = (out / "was").read_text().strip()
     if live_page() != was:
         no("another page is live than the one this was built on")
+    base = released()["commit"]
     publish(out, local(was))
     there = f"{PAGES}/{name}"
     asked(f"sudo mkdir -p {there}")
@@ -201,22 +238,30 @@ def live(name, minutes):
     asked(f"cd {there} && sudo sha256sum -c --quiet -", sums)
     before = counts()
     step("page is on the host, waiting for a moment without a running turn")
+    when_quiet(lambda: switch(f"{there}/page", f"page-{name}-{time.strftime('%H%M%S')}"), minutes)
+    remember({"commit": (out / "commit").read_text().strip(), "kind": "page", "before": base})
+    check_or_back(out / "page", before)
+
+
+def when_quiet(change, minutes):
+    """Do it as soon as nobody works and the hourly upload leaves room for a way back."""
     end = time.time() + minutes * 60
     while True:
         code, text = remote(f"sudo python3 -IB {KIT}/window.py")
-        # Leave room before the hourly upload for a way back.
         if code == 0 and int(text.split()[-2]) > 600 and remote(f"sudo bash {KIT}/look.sh")[0] == 0:
-            code = switch(f"{there}/page", f"page-{name}-{time.strftime('%H%M%S')}")
+            code = change()
             if code == 0:
-                break
+                return step("LIVE, checking")
             if code not in (2, 9):
-                no(f"setting.sh ended with {code}, see its last line for what is live")
+                no(f"the switch ended with {code}, see its last line for what is live")
         if time.time() > end:
             no("no quiet moment, nothing was switched")
         time.sleep(15)
-    step("LIVE, checking")
+
+
+def check_or_back(page, before):
     try:
-        bad = healthy(out / "page", before)
+        bad = healthy(page, before)
     except (Exception, SystemExit) as error:      # a check that cannot be made is red too
         bad = [f"check failed: {error!r}"]
     if bad:
@@ -227,12 +272,19 @@ def live(name, minutes):
 
 
 def back():
+    state = released()
+    if state.get("kind") == "service":
+        import service
+        return service.back(state)
+    if state.get("kind") != "page":
+        no("the last release was taken back already")
     page = live_page()
     was = beside(page, "was") or no("the live page comes from a full release, use its own way back")
     if code := switch(was, "back-" + time.strftime("%m%d%H%M%S"), busy=True):
         no(f"setting.sh ended with {code}; 9 means an upload is near, repeat in three minutes")
     if live_page() != was:
         no("the host names another page")
+    remember({"commit": state.get("before") or beside(was, "commit")})
     step("BACK on " + was)
 
 
@@ -247,4 +299,8 @@ if __name__ == "__main__":
     two.add_argument("--wait", type=int, default=15, help="minutes")
     does.add_parser("back")
     a = parser.parse_args()
-    build(a.rev, a.base) if a.do == "build" else live(a.id, a.wait) if a.do == "live" else back()
+    if a.do == "build":
+        build(a.rev, a.base)
+    else:
+        with locked(a.do + " page"):
+            live(a.id, a.wait) if a.do == "live" else back()
