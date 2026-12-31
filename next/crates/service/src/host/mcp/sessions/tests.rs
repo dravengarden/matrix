@@ -100,6 +100,18 @@ async fn binding_and_owner_gate_every_target_before_reading() -> Result<()> {
     }
     let page = invoke(&door, "sessions.list", json!({"limit":1})).await;
     assert_eq!(page["value"]["next"], "mine", "{page}");
+    // Muting silences the devices. It hides neither the target nor the caller.
+    door.root.journal().write_with(|tx| {
+        tx.execute("INSERT INTO service_muted VALUES('mine'),('n-parent')", [])?;
+        Ok(())
+    })?;
+    let page = invoke(&door, "sessions.list", json!({})).await;
+    let ids: Vec<_> = (page["value"]["sessions"].as_array().unwrap().iter())
+        .map(|session| &session["id"])
+        .collect();
+    assert_eq!(ids, ["mine", "n-parent"], "{page}");
+    let muted = invoke(&door, "sessions.history", json!({"session_id":"mine"})).await;
+    assert_eq!(muted["state"], "ok", "{muted}");
     door.root.journal().write_with(|tx| {
         tx.execute("INSERT INTO service_trash VALUES('mine',1)", [])?;
         Ok(())
