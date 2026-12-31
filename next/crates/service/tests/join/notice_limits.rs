@@ -11,6 +11,7 @@ struct Rig {
     prompts: Vec<(String, String, String)>, // session, text, id
     /// The last prompt as the worker got it.
     blocks: Value,
+    trace: Value,
     replies: BTreeMap<String, Value>,
     other: Vec<String>,
     n: u64,
@@ -70,6 +71,7 @@ impl Rig {
             seq: Default::default(),
             prompts: vec![],
             blocks: Value::Null,
+            trace: Value::Null,
             replies: Default::default(),
             other: vec![],
             n: 0,
@@ -205,6 +207,7 @@ impl Rig {
                             self.refusal(&s, &id, reason).await?;
                             continue;
                         }
+                        self.trace = c["trace"].clone();
                         self.blocks = c["content"].clone();
                         self.prompts.push((s.clone(), text.to_owned(), id.clone()));
                         if self.lag > 0 {
@@ -686,3 +689,60 @@ mod upgrade;
 
 #[path = "control.rs"]
 mod control;
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn worker_timings_follow_the_bound_prompt_without_text() -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("collector");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let mut r = ready(root.path(), |v| v["timings"] = json!(path)).await?;
+    let mut context = r.trace["context"].clone();
+    let parent = context["traceparent"]
+        .as_str()
+        .context("missing prompt trace")?
+        .to_owned();
+    let trace = &parent[3..35];
+    context["traceparent"] = json!(format!("00-{trace}-123456789abcdef0-01"));
+    let record = json!({"context":context,"parent_span_id":&parent[36..52],"stage":"worker_first_output",
+        "started_ns":1_000_000,"duration_ns":3_000_000,"outcome":"ok"});
+    let s = "n-a";
+    let seq = r.seq[s] + 1;
+    let epoch = r.ep(s);
+    let event = json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"private output"}}});
+    send(&mut r.ws,json!({"type":"worker_event","session_id":s,"worker_epoch":epoch,"runtime_seq":seq,"event":event,
+        "diagnostics":[record,record]})).await?;
+    let mut reports = String::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !reports.contains("cowboy.worker.first_output") {
+            let (mut socket, _) = listener.accept().await?;
+            let mut buf = Vec::new();
+            loop {
+                ensure!(socket.read_buf(&mut buf).await? > 0);
+                if let Some((_, body)) = String::from_utf8_lossy(&buf).split_once("\r\n\r\n")
+                    && serde_json::from_str::<Value>(body).is_ok()
+                {
+                    reports.push_str(body);
+                    break;
+                }
+            }
+            socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    for name in [
+        "cowboy.machine.connect",
+        "cowboy.controller.bind",
+        "cowboy.worker.start",
+        "cowboy.controller.delivery",
+        "cowboy.controller.queue",
+        trace,
+    ] {
+        ensure!(reports.contains(name), "missing {name}");
+    }
+    ensure!(reports.matches("cowboy.worker.first_output").count() == 1);
+    ensure!(!reports.contains("private output") && !reports.contains("keep"));
+    r.host.stop().await
+}
