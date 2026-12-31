@@ -64,7 +64,7 @@ def assemble(base, adapter, output, generation, guard=None, earlier=(), bundle=N
             'if (!("serviceWorker" in navigator)) return;'
             'const add = () => navigator.serviceWorker.register("/sw.js")'
             '.catch(() => console.warn("Service worker registration failed"));'
-            'if (navigator.serviceWorker.controller) return void add();'
+            'if (navigator.serviceWorker.controller) return;'
             'const wait = setInterval(() => {'
             'if (document.getElementById("app-splash")) return;'
             'clearInterval(wait); void add();'
@@ -76,7 +76,11 @@ def assemble(base, adapter, output, generation, guard=None, earlier=(), bundle=N
         fresh = 'fetch("/", { cache: "no-store", credentials: "same-origin" })'
         if worker.count(fresh) != 1:
             raise ValueError("expected one question for the deployed page")
-        worker = worker.replace(fresh, fresh.replace("no-store", "no-cache"))
+        cached = "event.waitUntil(refreshShell());"
+        if worker.count(cached) != 2:
+            raise ValueError("expected a cached navigation and a network fallback")
+        worker = worker.replace(fresh, "conditionalShell()")
+        worker = worker.replace(cached, "event.waitUntil(refreshAfterOpening());", 1)
         worker = guard.read_text() + "\n" + worker
     assets.extend([main, path])
     html = html.replace(module, startup).replace(manifest, json.dumps(list(dict.fromkeys(assets)), separators=(",", ":")))
