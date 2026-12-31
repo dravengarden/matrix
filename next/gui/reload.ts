@@ -86,10 +86,14 @@ const FORCE = "worker:force:";
 const RETURNED = "worker:returned:";
 
 /** Reload is only the entry point. Each action requires a separate decision. */
-export function launchAction(row: Summary): "End" | "End again" | "End anyway" | "Resume" | undefined {
+export function launchAction(row: Summary): "End" | "End again" | "End anyway" | "Resume" | "新建工作目录" | "重试准备" | undefined {
   if (row.trashed_ms !== undefined || isTruthy(row.holds?.length) ||
       (row.provider !== "codex" && row.provider !== "antigravity")) return;
   const key: string | undefined = row.issue?.input_id;
+  if (row.issue?.state === "held" && key?.startsWith("worktree-") === true && row.worker == null) {
+    if (row.issue.reason.startsWith("The worktree existed already")) return row.provider === "antigravity" ? "重试准备" : "新建工作目录";
+    if (row.issue.reason.startsWith("Worktree preparation failed.") || row.issue.reason.startsWith("Checkout attestation failed.")) return "重试准备";
+  }
   if (row.start.tag === "unknown" && row.again === "offered" && row.worker == null && (key == null || key === ""))
     return "Resume";
   if ((row.again != null) || (key == null || key === "") || row.worker == null) return;
@@ -113,6 +117,26 @@ export async function recoverLaunch(
   const action = launchAction(row);
   if ((action == null)) return conflict("Check the worker before continuing.");
   const { session, issue, start, worker } = row;
+  if ((action === "新建工作目录" || action === "重试准备") && issue != null) {
+    const fresh = action === "新建工作目录";
+    const ticket = issue.input_id;
+    if (await globalThis.matrixLaunchAsk?.({
+      session, title: action + " · " + (nonEmpty(row.title) ?? session),
+      text: fresh ? "原目录可能不完整。保留原目录，在新目录中继续处理等待的消息。" :
+        issue.reason.startsWith("The worktree existed already") ? "请先在机器上移走并保留原目录。重试会在原位置准备新目录，继续处理等待的消息。"
+          : "修复原因后再试。准备好工作目录后，会继续处理等待的消息。",
+      confirm: action, cancel: "取消", signal,
+    }) !== true) return conflict("已取消，没有改动。");
+    const { summary: now } = await history();
+    if (signal.aborted || now.session !== session || now.issue?.input_id !== ticket || launchAction(now) !== action)
+      return conflict("会话状态已变化，请重新查看。");
+    const operation = "c-" + crypto.randomUUID();
+    const result = await service.command({ tag: "reevaluate", session, operation, input_id: (fresh ? "fresh:" : "retry:") + ticket });
+    if (result.tag === "refused") return conflict(result.reason);
+    return result.tag === "ok" && result.response.tag === "accepted" &&
+      result.response.session === session && result.response.operation === operation
+      ? new Response(null, { status: 202 }) : new Response("尚未确认，请先查看会话。", { status: 503 });
+  }
   const text = action === "End anyway"
     ? "Check that the original process has stopped. Its exit is unconfirmed and it may still be running. End anyway releases its place. The saved message needs a separate Resume."
     : action === "Resume"

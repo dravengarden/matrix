@@ -407,7 +407,12 @@ export abstract class LineState {
     // The page adds what to do.
     else if (reload) reasons.add("The agent stopped");
     const recovery = this.reloadEnabled && launchAction(summary);
-    if (isTruthy(recovery)) reasons.add("Choose Reload to review " + recovery + ".");
+    if (recovery === "新建工作目录" || recovery === "重试准备") {
+      if (summary.issue != null) reasons.delete(summary.issue.reason);
+      reasons.add(recovery === "新建工作目录" ? "无法确认原工作目录是否完整。点“重新加载”可保留原目录并新建工作目录。" :
+        summary.issue?.reason.startsWith("The worktree existed already") === true ? "请先在机器上移走并保留原工作目录，再点“重新加载”重试。 " + (summary.issue.reason.split("issue ID. ")[1] ?? "") :
+        "工作目录准备失败。点“重新加载”可重试。 " + (summary.issue?.reason.split("issue ID. ")[1] ?? ""));
+    } else if (isTruthy(recovery)) reasons.add("Choose Reload to review " + recovery + ".");
     // A start under way is progress. The page says so itself, beside a spinner.
     else if (start.tag !== "ready" && start.tag !== "starting") reasons.add(start.reason ?? "Start unconfirmed.");
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
