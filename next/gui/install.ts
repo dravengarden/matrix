@@ -387,6 +387,7 @@ function drawn(): Drawn[] {
 }
 const priority = new OpenFirst();
 if (!migrating) Object.assign(globalThis, {
+  matrixUploadProgress: (session: string, operation: string) => active?.reading()?.uploadProgress(session, operation),
   matrixWeakLine: () => active?.reading()?.weak === true,
 });
 const READABLE = "matrix-readable";
