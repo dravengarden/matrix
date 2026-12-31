@@ -71,6 +71,7 @@ const rows = PROVIDERS.map((name) => {
     },
     activity: p.activity,
     transcript: p.host.transcript,
+    presets: name === "codex" || name === "antigravity" ? p.configuration_presets : [],
     shown: shown(name),
     // A plugin source leaves these empty, the page wants a digest.
     compatibility: {
