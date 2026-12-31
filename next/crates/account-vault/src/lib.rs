@@ -9,11 +9,13 @@
 mod bundle;
 mod deliveries;
 mod files;
+mod refusals;
 #[cfg(test)]
 mod tests;
 
 pub use bundle::{Bundle, Contract};
 pub use deliveries::{Delivery, Distribution, Observed, Recipient};
+pub use refusals::Refused;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -62,8 +64,10 @@ pub struct Status {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refresh {
     /// Another writer was first. Its credential must go back to this Machine.
+    /// Not `lost`: the offer is the current credential, sent once more.
     Stale {
         current: u64,
+        lost: bool,
     },
     Unchanged(Status),
     Updated(Status),
@@ -195,6 +199,7 @@ pub struct Account {
     key: Zeroizing<[u8; 32]>,
     providers: RwLock<BTreeMap<String, Stored>>,
     deliveries: Mutex<deliveries::Deliveries>,
+    refusals: Mutex<refusals::Refusals>,
     _owner: files::Owner,
 }
 
@@ -223,12 +228,14 @@ impl Account {
             providers.insert(stored.provider.clone(), stored);
         }
         let deliveries = deliveries::Deliveries::load(&root);
+        let refusals = refusals::Refusals::load(&root);
         let account = Self {
             root,
             id,
             key,
             providers: RwLock::new(providers),
             deliveries: Mutex::new(deliveries),
+            refusals: Mutex::new(refusals),
             _owner: owner,
         };
         for stored in account.providers.read().unwrap().values() {
@@ -308,6 +315,8 @@ impl Account {
         if current.generation != generation {
             return Ok(Refresh::Stale {
                 current: current.generation,
+                lost: current.state == State::SignedOut
+                    || !bundle::decode(&self.decrypt(current)?)?.materially_equals(bundle),
             });
         }
         ensure!(

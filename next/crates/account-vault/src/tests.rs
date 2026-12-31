@@ -118,10 +118,13 @@ fn one_sign_in_serves_every_machine_and_only_one_refresh_wins() {
     assert!(matches!(won, Refresh::Updated(status)
         if (status.generation, status.sign_in) == (14, 13)));
     let lost = account.refresh(&codex(), &token("three"), 13).unwrap();
-    assert_eq!(lost, Refresh::Stale { current: 14 });
+    let stale = |lost| Refresh::Stale { current: 14, lost };
+    assert_eq!(lost, stale(true));
+    assert!(account.refresh_refused("codex", "falcon", 13).unwrap());
+    assert!(!account.refresh_refused("codex", "falcon", 13).unwrap());
     // The line broke before the winner had its answer: it offers it again.
     let again = account.refresh(&codex(), &token("two"), 13).unwrap();
-    assert_eq!(again, Refresh::Stale { current: 14 });
+    assert_eq!(again, stale(false));
     assert_eq!(held(&account), token("two"));
 
     // A later sign-in stays above the lineage, not only above the floor.
@@ -159,7 +162,14 @@ fn concurrent_refreshes_of_one_generation_have_one_winner() {
         .position(|result| matches!(result, Refresh::Updated(_)))
         .unwrap();
     for (n, result) in results.iter().enumerate() {
-        assert!(n == winner || *result == Refresh::Stale { current: 2 });
+        assert!(
+            n == winner
+                || *result
+                    == Refresh::Stale {
+                        current: 2,
+                        lost: true
+                    }
+        );
     }
     assert_eq!(held(&account), token(&winner.to_string()));
 }
@@ -240,7 +250,10 @@ fn a_sign_out_reaches_a_machine_that_was_away() {
     // It comes back with a refresh of the old generation: too late.
     assert_eq!(
         account.refresh(&codex(), &token("late"), 1).unwrap(),
-        Refresh::Stale { current: 2 }
+        Refresh::Stale {
+            current: 2,
+            lost: true
+        }
     );
     assert!(account.refresh(&codex(), &token("late"), 2).is_err());
     let secret = StaticSecret::from([3; 32]);
