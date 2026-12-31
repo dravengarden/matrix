@@ -44,6 +44,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
          CREATE INDEX IF NOT EXISTS agent_watch_open ON agent_watches(created_ms) WHERE state='open';
          CREATE INDEX IF NOT EXISTS agent_watch_caller ON agent_watches(caller,child);
          CREATE INDEX IF NOT EXISTS agent_watch_child ON agent_watches(child);
+         CREATE INDEX IF NOT EXISTS agent_past ON agent_operations(caller) WHERE json_extract(receipt,'$.past') IS NOT NULL;
          CREATE INDEX IF NOT EXISTS agent_watch_due ON agent_watches(notice) WHERE notice='owed';",
     )?;
     Ok(())
@@ -53,6 +54,10 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 pub(super) fn park(tx: &Transaction<'_>, _: u64) -> Result<()> {
     tx.execute(
         "UPDATE agent_watches SET state='ended',notice='dropped' WHERE state='open' OR notice='owed'",
+        [],
+    )?;
+    tx.execute(
+        "UPDATE agent_operations SET receipt=json_remove(receipt,'$.past') WHERE json_extract(receipt,'$.past') IS NOT NULL",
         [],
     )?;
     Ok(())
@@ -462,6 +467,9 @@ impl Joined {
                 return Ok(None);
             };
             let mut receipt: Value = serde_json::from_str(&raw)?;
+            if let Some(receipt) = receipt.as_object_mut() {
+                receipt.remove("past");
+            }
             if receipt["status"] == "pending" && receipt["delivery"] != "interrupt" {
                 // An addition to a turn is settled by the worker, later.
                 let state: Option<String> = tx
@@ -550,7 +558,8 @@ impl Joined {
         }
         let (front, past) = match way {
             Way::Past(turn) => {
-                let before = self.before(session, turn.as_ref())?;
+                let before = self.before(session, prompt, turn.as_ref())?;
+                order.receipt["past"] = serde_json::to_value(&before)?;
                 order.turn = turn;
                 (true, Some(before))
             }
@@ -574,8 +583,8 @@ impl Joined {
                 return Err(error);
             }
         };
-        if let Some(turn) = past {
-            service.push(session, prompt, turn.as_deref()).await;
+        if let Some(past) = past {
+            service.push(&order.caller, &order.operation, &past).await;
         }
         Ok(())
     }
