@@ -640,3 +640,138 @@ async fn a_start_its_machine_replaced_at_once_goes_on_with_its_message() -> Resu
     assert_eq!(prompt["content"][0]["text"], "text");
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn named_codex_blocks_go_only_to_the_selected_replica() -> Result<()> {
+    block_case(true).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn named_codex_blocks_can_move_only_before_start() -> Result<()> {
+    block_case(false).await
+}
+
+async fn block_case(pinned: bool) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["translation_blocks"] = json!({"account_id":UUID,"machine_id":pinned.then_some("second"),"machine_order":["fixture"]});
+    fs::write(&path, cfg.to_string())?;
+    for dir in [root.path().to_owned(), root.path().join("other")] {
+        let mut release: Value = serde_json::from_slice(&fs::read(dir.join("release.json"))?)?;
+        let r = &mut release["release"];
+        let bundle = serde_json::to_vec(
+            &json!({"schema":"dravengarden.cowboy.plugin-hostbundle/v1","plugin_id":"codex","plugin_version":r["plugin_version"],"package_digest":r["package_digest"],"files":{"collector/portable-account.json":r#"{"schema":1,"token_refresh":"request","token_refresh_guard":"refresh_endpoint_refused","translation":"ephemeral_turn"}"#}}),
+        )?;
+        r["host_bundle_digest"] = json!(format!("sha256:{:x}", Sha256::digest(&bundle)));
+        release["host_bundle_base64"] = json!(STANDARD.encode(bundle));
+        let bytes = serde_json::to_vec(&release)?;
+        fs::write(dir.join("release.json"), &bytes)?;
+        let mut grant: Value = serde_json::from_slice(&fs::read(dir.join("grant"))?)?;
+        grant["release_sha256"] = json!(format!("sha256:{:x}", Sha256::digest(&bytes)));
+        fs::write(dir.join("grant"), grant.to_string())?;
+    }
+    let host = Process::start(&path).await?;
+    let mut view = page(&host, "/v1/settings/translation-blocks").await?;
+    assert_eq!(view["account_id"], UUID);
+    assert_eq!(view["values"]["enabled"], false);
+    host.stop().await?;
+    // Simulate an already approved setting. HTTP proof checks are covered separately.
+    view["values"]["enabled"] = json!(true);
+    let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;
+    db.write_with(|tx| {
+        tx.execute(
+            "INSERT INTO reader_settings VALUES(?,1,?)",
+            (
+                view["dataset"].as_str().unwrap(),
+                serde_json::to_vec(&view["values"])?,
+            ),
+        )?;
+        Ok(())
+    })?;
+    drop(db);
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    let mut far = second_line(&host, root.path()).await?;
+    installed(&mut near).await?;
+    installed(&mut far).await?;
+    create(&host, &mut near, "fixture", "n-source").await?;
+    sign_in(&host, &mut near, "all", "one").await?;
+    applied(&mut near).await?;
+    let generation = applied(&mut far).await?;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let list = page(&host, "/v1/projects").await?;
+            if list["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["scope"] == "other" && r["ready"] == true)
+            {
+                return Ok::<(), anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    let body=json!({"target_lang":"zh-CN","blocks":[{"id":"b1","sessions":["n-source"],"block_hash":format!("{:x}",Sha256::digest(b"Example")),"en_markdown":"Example"}]}).to_string();
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let ask = || host.request("/v1/translation/blocks", Some(&body), &headers);
+    let answer = async {
+        if !pinned {
+            let c = asked(&mut near, "translate_portable_blocks").await?;
+            say(&mut near,json!({"event":"plugin_host_response","request_id":c["request_id"],"accepted":false,"started":false,"detail":"account_busy"})).await?;
+        }
+        let c = asked(&mut far, "translate_portable_blocks").await?;
+        assert_eq!(c["request"]["account_id"], UUID);
+        assert_eq!(c["request"]["auth_generation"], generation);
+        assert_eq!(c["request"]["blocks"][0]["en_markdown"], "Example");
+        say(&mut far,json!({"event":"plugin_host_response","request_id":c["request_id"],"accepted":true,"started":true,"payload":{"translations":{"b1":"示例"},"tokens_used":9}})).await
+    };
+    let check = async {
+        let pair = ask().await?;
+        ensure!(
+            pair.0 == 200
+                && serde_json::from_str::<Value>(&pair.1)?["results"][0]["translated_md"] == "示例",
+            "response: {pair:?}"
+        );
+        Ok::<_, anyhow::Error>(pair)
+    };
+    let ((status, text), ()) = tokio::try_join!(check, answer)?;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&text)?["results"][0]["translated_md"],
+        "示例"
+    );
+    assert_eq!(
+        page(&host, "/v1/settings/translation-blocks").await?["daily_tokens_used"],
+        9
+    );
+    // A refusal on the first Machine holds the account on the second too.
+    send(&mut near,json!({"type":"command_ack","session_id":"n-source","command_id":"ensure:n-source","accepted":false,
+        "reason":r#"Internal error: {"codexErrorInfo":"usageLimitExceeded"}"#})).await?;
+    wait_holds(&host).await?;
+    let held = body.replace("Example", "Next").replace(
+        &format!("{:x}", Sha256::digest(b"Example")),
+        &format!("{:x}", Sha256::digest(b"Next")),
+    );
+    let (status, text) = timeout(
+        Duration::from_secs(4),
+        host.request("/v1/translation/blocks", Some(&held), &headers),
+    )
+    .await??;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&text)?["degraded_reason"],
+        "account_unavailable"
+    );
+    let cached = ask().await?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&cached.1)?["results"][0]["translated_md"],
+        "示例"
+    );
+    host.stop().await
+}

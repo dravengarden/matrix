@@ -613,6 +613,16 @@ impl<S: Store, C: Clock> Authority<S, C> {
     /// # Errors
     /// The account is not open.
     pub fn unheld<T>(&self, account: &str, send: impl FnOnce() -> T) -> Result<Option<T>, Refusal> {
+        self.observe_unheld(account, |_| send())
+    }
+
+    /// As unheld, but also expose admission and login state under the same lock.
+    /// The callback must not wait or re-enter the authority.
+    pub fn observe_unheld<T>(
+        &self,
+        account: &str,
+        send: impl FnOnce(&State) -> T,
+    ) -> Result<Option<T>, Refusal> {
         let account = self.account(account)?;
         let now = self.clock.now();
         let inner = lock(&account.inner);
@@ -620,7 +630,7 @@ impl<S: Store, C: Clock> Authority<S, C> {
         let over = over(&state, &now);
         // A change that is being stored may be a hold.
         let held = inner.changing || state.holds.iter().any(|hold| !over.contains(&hold.id));
-        Ok((!held).then(send))
+        Ok((!held).then(|| send(&state)))
     }
 }
 

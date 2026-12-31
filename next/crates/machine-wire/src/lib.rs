@@ -12,8 +12,8 @@ pub use memory::*;
 mod plugin;
 pub mod removal;
 mod runtime;
-mod usage;
 pub mod translation;
+mod usage;
 pub use codec::*;
 pub use connection::*;
 pub use plugin::*;
@@ -66,6 +66,10 @@ pub enum MachineFrame {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineCommand {
+    TranslatePortableBlocks {
+        request_id: String,
+        request: Box<translation::PortableTranslationRequest>,
+    },
     Browser {
         request_id: String,
         browser: browser::Command,
