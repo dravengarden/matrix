@@ -54,3 +54,35 @@ test("a worker arriving during the probe cooldown is discovered without another 
   expect(side.capabilities("n-a")).toMatchObject({ supported: true });
   side.reset(false);
 });
+
+test("history, progress and cancellation belong to one advertised worker and question", async () => {
+  const history = [{ question: "Before?", answer: "Yes" }];
+  const writes: unknown[] = [];
+  const events: Json[] = [];
+  let stopped = false;
+  const questions = new SideQuestions(async (path, init) => {
+    const body: Json = JSON.parse(String(init.body));
+    if (path === "/v1/side/read") {
+      if (!body["operation"]) return Response.json({ state: "ready", worker: "w", multi_turn: true, streaming: true, cancel: true });
+      return Response.json({ question: request.question, operation: request.request_id,
+        ...(stopped ? { state: "refused", cancelled: true } : { state: "pending", partial: "part" }) });
+    }
+    writes.push(body);
+    if (path === "/v1/side/control") stopped = true;
+    return new Response(null, { status: 202 });
+  });
+  questions.reset(true, () => true);
+  await questions.probe("n-a", () => {});
+  await questions.ask("n-a", { ...request, history }, e => {
+    events.push(e);
+    if ((e["event"] as Json)["kind"] === "delta") {
+      questions.cancel("n-a", { ...request, request_id: "other" });
+      questions.cancel("n-a", request);
+    }
+  });
+  expect(writes).toEqual([
+    { session: "n-a", operation: "op-one", worker: "w", question: "Why?", history },
+    { session: "n-a", operation: "op-one", worker: "w", discard: false },
+  ]);
+  expect(events.map(e => e["event"])).toEqual([{ kind: "delta", text: "part" }, { kind: "cancelled" }]);
+});

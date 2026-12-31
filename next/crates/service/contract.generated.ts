@@ -251,11 +251,40 @@ export function decodeSelectionRequest(raw: unknown): T_SelectionRequest | Refus
   return { ...(v_task === undefined ? {} : { task: v_task }), ...(v_root === undefined ? {} : { root: v_root }), ...(v_base === undefined ? {} : { base: v_base }), files: v_files, ...(v_focus === undefined ? {} : { focus: v_focus }), ...(v_provider === undefined ? {} : { provider: v_provider }), ...(v_notify === undefined ? {} : { notify: v_notify }), ...(v_risk === undefined ? {} : { risk: v_risk }), ...(v_title === undefined ? {} : { title: v_title }) };
 }
 
-export type T_SideAsk = { readonly session: T_Id; readonly operation: T_Id; readonly worker: T_Detail; readonly question: T_AnswerInput };
+export type T_SideExchange = { readonly question: T_AnswerInput; readonly answer: T_PromptText };
+
+export function decodeSideExchange(raw: unknown): T_SideExchange | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["question", "answer"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "question")) return new Refusal("question", "required");
+  const v_question = decodeAnswerInput(raw["question"]);
+  if (v_question instanceof Refusal) return v_question.at("question");
+  if (!Object.hasOwn(raw, "answer")) return new Refusal("answer", "required");
+  const v_answer = decodePromptText(raw["answer"]);
+  if (v_answer instanceof Refusal) return v_answer.at("answer");
+  return { question: v_question, answer: v_answer };
+}
+
+export type T_SideHistory = readonly T_SideExchange[];
+
+export function decodeSideHistory(raw: unknown): T_SideHistory | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 64) return new Refusal("", "length <= 64", raw.length);
+  const values = new Array<T_SideExchange>();
+  for (const item of raw) {
+    const value = decodeSideExchange(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_SideAsk = { readonly session: T_Id; readonly operation: T_Id; readonly worker: T_Detail; readonly question: T_AnswerInput; readonly history?: T_SideHistory };
 
 export function decodeSideAsk(raw: unknown): T_SideAsk | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "operation", "worker", "question"];
+  const keys: readonly string[] = ["session", "operation", "worker", "question", "history"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
   const v_session = decodeId(raw["session"]);
@@ -269,7 +298,30 @@ export function decodeSideAsk(raw: unknown): T_SideAsk | Refusal {
   if (!Object.hasOwn(raw, "question")) return new Refusal("question", "required");
   const v_question = decodeAnswerInput(raw["question"]);
   if (v_question instanceof Refusal) return v_question.at("question");
-  return { session: v_session, operation: v_operation, worker: v_worker, question: v_question };
+  const v_history = Object.hasOwn(raw, "history") ? decodeSideHistory(raw["history"]) : undefined;
+  if (v_history instanceof Refusal) return v_history.at("history");
+  return { session: v_session, operation: v_operation, worker: v_worker, question: v_question, ...(v_history === undefined ? {} : { history: v_history }) };
+}
+
+export type T_SideControl = { readonly session: T_Id; readonly operation: T_Id; readonly worker: T_Detail; readonly discard: T_CallFlag };
+
+export function decodeSideControl(raw: unknown): T_SideControl | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "operation", "worker", "discard"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "worker")) return new Refusal("worker", "required");
+  const v_worker = decodeDetail(raw["worker"]);
+  if (v_worker instanceof Refusal) return v_worker.at("worker");
+  if (!Object.hasOwn(raw, "discard")) return new Refusal("discard", "required");
+  const v_discard = decodeCallFlag(raw["discard"]);
+  if (v_discard instanceof Refusal) return v_discard.at("discard");
+  return { session: v_session, operation: v_operation, worker: v_worker, discard: v_discard };
 }
 
 export type T_SideRead = { readonly session: T_Id; readonly operation?: T_Id };
@@ -292,11 +344,11 @@ export function decodeSideState(raw: unknown): T_SideState | Refusal {
   return raw === "ready" || raw === "pending" || raw === "answered" || raw === "refused" || raw === "unclear" ? raw : new Refusal("", "ready | pending | answered | refused | unclear", raw);
 }
 
-export type T_SideReply = { readonly state: T_SideState; readonly worker?: T_Detail; readonly operation?: T_Id; readonly question?: T_AnswerInput; readonly answer?: T_PromptText };
+export type T_SideReply = { readonly state: T_SideState; readonly worker?: T_Detail; readonly operation?: T_Id; readonly question?: T_AnswerInput; readonly answer?: T_PromptText; readonly streaming?: T_CallFlag; readonly multi_turn?: T_CallFlag; readonly cancel?: T_CallFlag; readonly status?: T_Detail; readonly partial?: T_PromptText; readonly cancelled?: T_CallFlag; readonly synthetic?: T_CallFlag };
 
 export function decodeSideReply(raw: unknown): T_SideReply | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["state", "worker", "operation", "question", "answer"];
+  const keys: readonly string[] = ["state", "worker", "operation", "question", "answer", "streaming", "multi_turn", "cancel", "status", "partial", "cancelled", "synthetic"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "state")) return new Refusal("state", "required");
   const v_state = decodeSideState(raw["state"]);
@@ -309,7 +361,21 @@ export function decodeSideReply(raw: unknown): T_SideReply | Refusal {
   if (v_question instanceof Refusal) return v_question.at("question");
   const v_answer = Object.hasOwn(raw, "answer") ? decodePromptText(raw["answer"]) : undefined;
   if (v_answer instanceof Refusal) return v_answer.at("answer");
-  return { state: v_state, ...(v_worker === undefined ? {} : { worker: v_worker }), ...(v_operation === undefined ? {} : { operation: v_operation }), ...(v_question === undefined ? {} : { question: v_question }), ...(v_answer === undefined ? {} : { answer: v_answer }) };
+  const v_streaming = Object.hasOwn(raw, "streaming") ? decodeCallFlag(raw["streaming"]) : undefined;
+  if (v_streaming instanceof Refusal) return v_streaming.at("streaming");
+  const v_multi_turn = Object.hasOwn(raw, "multi_turn") ? decodeCallFlag(raw["multi_turn"]) : undefined;
+  if (v_multi_turn instanceof Refusal) return v_multi_turn.at("multi_turn");
+  const v_cancel = Object.hasOwn(raw, "cancel") ? decodeCallFlag(raw["cancel"]) : undefined;
+  if (v_cancel instanceof Refusal) return v_cancel.at("cancel");
+  const v_status = Object.hasOwn(raw, "status") ? decodeDetail(raw["status"]) : undefined;
+  if (v_status instanceof Refusal) return v_status.at("status");
+  const v_partial = Object.hasOwn(raw, "partial") ? decodePromptText(raw["partial"]) : undefined;
+  if (v_partial instanceof Refusal) return v_partial.at("partial");
+  const v_cancelled = Object.hasOwn(raw, "cancelled") ? decodeCallFlag(raw["cancelled"]) : undefined;
+  if (v_cancelled instanceof Refusal) return v_cancelled.at("cancelled");
+  const v_synthetic = Object.hasOwn(raw, "synthetic") ? decodeCallFlag(raw["synthetic"]) : undefined;
+  if (v_synthetic instanceof Refusal) return v_synthetic.at("synthetic");
+  return { state: v_state, ...(v_worker === undefined ? {} : { worker: v_worker }), ...(v_operation === undefined ? {} : { operation: v_operation }), ...(v_question === undefined ? {} : { question: v_question }), ...(v_answer === undefined ? {} : { answer: v_answer }), ...(v_streaming === undefined ? {} : { streaming: v_streaming }), ...(v_multi_turn === undefined ? {} : { multi_turn: v_multi_turn }), ...(v_cancel === undefined ? {} : { cancel: v_cancel }), ...(v_status === undefined ? {} : { status: v_status }), ...(v_partial === undefined ? {} : { partial: v_partial }), ...(v_cancelled === undefined ? {} : { cancelled: v_cancelled }), ...(v_synthetic === undefined ? {} : { synthetic: v_synthetic }) };
 }
 
 export type T_TimeDraft = { readonly operation: T_Id; readonly session: T_Id; readonly draft?: T_DraftMark; readonly text?: T_PromptText; readonly content?: T_Attachments; readonly schedule?: T_DraftSchedule };
