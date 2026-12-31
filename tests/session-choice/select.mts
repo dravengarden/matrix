@@ -3211,7 +3211,8 @@ const cases: Readonly<
     await toggle.or(panel.getByText(/Could not load prompt-cache/)).first().waitFor({state:"attached"});
     assert(!/Could not load prompt-cache/.test(await panel.innerText()));
     assert.equal(await toggle.isChecked(), false);
-    await toggle.click();
+    assert.equal(await toggle.isDisabled(), true);
+    assert.equal(await panel.getByRole("button", { name: /reset defaults/i }).count(), 0);
     await panel.getByText("This service does not renew prompt caches.").waitFor();
     assert.equal(await toggle.isChecked(), false);
   },
