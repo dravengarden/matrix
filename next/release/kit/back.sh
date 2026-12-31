@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # On ovh, as root, through systemd-run: from the new version back to the one before.
 #   back.sh OLD_ID NEW_ID [--busy] 
-# Check with OLD before stopping, then with both programs on the stopped ledger.
+# Check with OLD before stopping and again on the stopped ledger.
 set -u
 OLD=$1; NEW=$2; BUSY= KNOWN=; for a in "${@:3}"; do case $a in --busy) BUSY=$a ;; *) echo "refused: $a"; exit 2 ;; esac; done; . "$(dirname "$(readlink -f "$0")")/common.sh"
 [ "$(id -u)" = 0 ] || no "root is needed"

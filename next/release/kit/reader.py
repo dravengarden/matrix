@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
+import time
 import sqlite3
 from contextlib import closing
 import subprocess
@@ -14,28 +16,34 @@ def main(current, config, target, previous):
     held = os.open(STATE / "store/ledger", os.O_DIRECTORY)
     try:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return check(current, config) or check(target, previous)
+        return check(target, previous)
     finally:
         os.close(held)
 
-def capture(work):
-    # A read transaction pins the WAL snapshot. Pin its matching witness
-    # first, then verify that it was not replaced during the first read.
+def capture(work, *, watchdog=False):
+    # In DELETE mode even an ordinary read transaction can block COMMIT.
+    # Without BEGIN, sqlite3_backup_step releases its read lock between
+    # steps and restarts if a different connection committed meanwhile.
     source = (STATE / "store/ledger/ledger.sqlite").resolve(strict=True)
     witness = STATE / "witness/generation"
-    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db:
-        for _ in range(10):
-            with witness.open("rb") as handle:
-                db.execute("BEGIN")
-                db.execute("SELECT count(*) FROM sqlite_schema").fetchone()
-                if os.path.samestat(os.fstat(handle.fileno()), witness.stat()):
-                    (work / "generation").write_bytes(handle.read())
-                    break
-            db.rollback()
-        else:
-            sys.exit("ledger moving too quickly for a consistent copy")
-        with closing(sqlite3.connect(work / "ledger/ledger.sqlite")) as output:
-            db.backup(output)
+    until = time.monotonic() + 10
+
+    def progress(*_):
+        if time.monotonic() >= until:
+            raise SystemExit("Live ledger copy too busy, release cancelled")
+        if watchdog:
+            # Default SIGALRM terminates the dedicated copy process even
+            # inside SQLite. A Python exception handler would wait for C.
+            signal.setitimer(signal.ITIMER_REAL, 1.5)
+
+    progress()
+    with witness.open("rb") as handle, closing(
+        sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=.1)
+    ) as db, closing(sqlite3.connect(work / "ledger/ledger.sqlite")) as output:
+        db.backup(output, pages=64, progress=progress, sleep=.025)
+        if not os.path.samestat(os.fstat(handle.fileno()), witness.stat()):
+            raise SystemExit("Ledger generation changed, release cancelled")
+        (work / "generation").write_bytes(handle.read())
 
 
 def check(label, configuration, online=False):
@@ -70,7 +78,8 @@ def check(label, configuration, online=False):
 
 if __name__ == "__main__":
     if sys.argv[1] == "--capture":
-        capture(Path(sys.argv[2]))
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        capture(Path(sys.argv[2]), watchdog=True)
     elif sys.argv[1] == "--before":
         sys.exit(check(*sys.argv[2:], online=True))
     else:

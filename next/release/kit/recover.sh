@@ -9,7 +9,9 @@ KNOWN=; [ "$#" = 0 ] || exit 2
 [ "$(id -u)" = 0 ] || no "root is needed"
 lock
 if page_pending; then exec python3 -IB "$HERE/page_host.py"; fi
-[ -s "$MARK" ] || no "no step was cut"
+if [ ! -e "$MARK" ]; then echo "No pending recovery"; exit 0; fi
+[ -s "$MARK" ] || exit 3
+watch_timers
 read -r KIND A B PREVIOUS < "$MARK"; echo "cut: $KIND $A ${B:-}"; current=$(readlink $H/current); current=${current#releases/}
 case $KIND in
 preparing)

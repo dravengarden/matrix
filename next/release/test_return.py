@@ -48,6 +48,8 @@ class Return(unittest.TestCase):
 E=$ROOT H=$ROOT MARK=$ROOT/step
 id() { echo 0; }
 lock() { :; }
+systemctl() { :; }
+unit_state() { echo inactive; }
 page_pending() { return 1; }
 window() { :; }
 quiet() { :; }
