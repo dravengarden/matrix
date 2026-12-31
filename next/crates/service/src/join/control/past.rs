@@ -64,9 +64,10 @@ impl Joined {
             .unwrap_or_default()
             .to_owned();
         let id = command(&prompt);
-        let service = self.select_account(&Request::Info(serde_json::from_value(
-            json!({"tag":"info","session":target}),
-        )?))?;
+        let service = self.select_account(&Request::Info(Info {
+            tag: InfoTag::Info,
+            session: target.clone(),
+        }))?;
         let (stored, dropped, steered, held) = self.db.read_with(|tx| {
             let exists = |table: &str| -> Result<bool> {
                 Ok(tx

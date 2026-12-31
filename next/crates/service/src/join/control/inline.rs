@@ -45,9 +45,10 @@ impl Joined {
                 },
             )?)
         })?;
-        let service = self.select_account(&Request::Info(serde_json::from_value(
-            json!({"tag":"info","session":w.child}),
-        )?))?;
+        let service = self.select_account(&Request::Info(Info {
+            tag: InfoTag::Info,
+            session: w.child.clone(),
+        }))?;
         let Some(outcome) = service.outcome_of(&w)? else {
             return Ok(None);
         };
