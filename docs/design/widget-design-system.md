@@ -27,7 +27,7 @@ amendment.
 Out of scope, because they have their own contracts: product confirmations on
 `ConfirmSheet` (`PriorSendDecisionSheet`, delete, stop, reload); Layer N
 toasts; `PlanDock` (progress, not a decision); `ui/workbench/Decision.tsx`
-(a Storybook specimen with no product mount); Mobile sheet footers
+(a story specimen with no product mount); Mobile sheet footers
 (`MobileDecisionActions`).
 
 ## 2. Audit at base `5b309c69e`

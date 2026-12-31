@@ -276,7 +276,11 @@ impl Joined {
                             },
                             "unbound start"
                         );
-                        sender.by()
+                        if control::by_session(&turn.input_id) {
+                            account_authority::By::Program
+                        } else {
+                            sender.by()
+                        }
                     };
                     // Never upgrade an unasked start because someone joined
                     // the queue. A repeat of a refused person wake is also

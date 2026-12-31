@@ -198,7 +198,24 @@ async fn lost_second_line_does_not_recover_first_account() -> Result<()> {
     })
     .await?;
     assert!(host.health().await?["machine_away_since_ms"]["fixture"].is_null());
-    start(&host, &mut first, "n-a", true, UUID).await?;
+    timeout(Duration::from_secs(10), async {
+        let running = start(&host, &mut first, "n-a", true, UUID).await?;
+        send(
+            &mut first,
+            json!({"type":"snapshot","worker":snapshot(&running)}),
+        )
+        .await?;
+        event(&mut first, 1, json!({"event":"ready"})).await?;
+        api(
+            &host,
+            &json!({"tag":"prompt","session":"n-a","operation":"ask","text":"still here"}),
+        )
+        .await?;
+        let prompt = workers::next(&mut first, "prompt").await?;
+        assert_eq!(prompt["session_id"], "n-a");
+        anyhow::Ok(())
+    })
+    .await??;
     host.stop().await
 }
 

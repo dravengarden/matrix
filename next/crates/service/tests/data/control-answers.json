@@ -1,0 +1,474 @@
+{
+  "list": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "domains": {
+        "accounts": 7,
+        "admission": 5,
+        "agents": 2,
+        "cache": 1,
+        "configuration": 2,
+        "diagnostics": 10,
+        "documents": 3,
+        "drafts": 10,
+        "evals": 7,
+        "experiments": 11,
+        "folders": 4,
+        "machines": 5,
+        "operations": 1,
+        "plugins": 11,
+        "projects": 6,
+        "queue": 12,
+        "sessions": 45,
+        "sync": 2,
+        "tools": 10,
+        "usage": 10
+      },
+      "next": "control.list(domain), then control.describe(name)",
+      "exceptions": {
+        "identity": "Interactive login, passkeys, credential export and granting authority stay with their identity owner.",
+        "host": "Device-local config, binary deployment and host enrollment use their owning CLI; no host credential is inherited by a session.",
+        "native": "Filesystem/code editing and native agent execution retain the runtime's native tools.",
+        "machine_scope": "A parent executing outside the Controller host cannot write to other Machines or shared state (machine_scope_denied).",
+        "streams": "UI subscriptions, telemetry ingestion and browser leases retain their protocol owners."
+      },
+      "writes_available": true
+    }
+  },
+  "list-queue": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "operations": [
+        {
+          "name": "queue.options",
+          "write": false,
+          "available": true
+        },
+        {
+          "name": "queue.policy_set",
+          "write": true,
+          "available": true
+        },
+        {
+          "name": "queue.release_hold",
+          "write": true,
+          "available": true
+        },
+        {
+          "name": "queue.submit",
+          "write": true,
+          "available": true
+        },
+        {
+          "name": "queue.edit",
+          "write": true,
+          "available": true
+        },
+        {
+          "name": "queue.delivery_receipt",
+          "write": false,
+          "available": true
+        },
+        {
+          "name": "queue.remove",
+          "write": true,
+          "available": true
+        },
+        {
+          "name": "queue.clear",
+          "write": true,
+          "available": true
+        },
+        {
+          "name": "queue.send",
+          "write": true,
+          "available": true
+        },
+        {
+          "name": "queue.force_send",
+          "write": true,
+          "available": true
+        },
+        {
+          "name": "queue.to_draft",
+          "write": true,
+          "available": true
+        },
+        {
+          "name": "queue.reorder",
+          "write": true,
+          "available": true
+        }
+      ],
+      "writes_available": true
+    }
+  },
+  "list-surplus": {
+    "schema": 1,
+    "state": "error",
+    "error": {
+      "code": "invalid_argument",
+      "message": "control.list: invalid_argument: area is not accepted; options are domain; received {\"area\":\"queue\"}; see matrix_read({help:\"control\"})"
+    }
+  },
+  "describe": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "name": "queue.submit",
+      "write": true,
+      "input": "{session_id:string,text:string,content?:unknown[],delivery?:'next_turn'|'current_turn'|'next_checkpoint'|'interrupt'|'session_default',target?:{worker_epoch:string,turn_id:string},front?:boolean,force?:boolean,notify?:boolean,wait_ms_before_async?:integer}; omitted delivery is next_turn. notify:true (next_turn, another session) queues one [Matrix] notice into this session when that prompt's turn ends (and a no-activity reminder; approval, question and Machine offline alerts go to the owner): end your turn instead of polling; the receipt's prompt id works with `matrix session wait` (legacy `cowboy session wait`), and its next says what to do. wait_ms_before_async requires notify:true; eligible callers can receive the result inline before the watch falls back to its notice. Read queue.options for exact target and native controls. next_checkpoint consumes after foreground tools or at turn end. interrupt requires target, cancels that turn and sends once while preserving Pause/other rows. session_default resolves before self-steer checks. Observe pending/unknown receipts; never retry with a new operation. To correct a running target use the delivery queue.options recommends (Claude next_checkpoint, Codex current_turn); a not_delivered receipt means its turn already ended, so resubmit as next_turn with notify:true",
+      "invoke": "matrix_execute({action:'control.apply',operation,arguments:{name,input}})",
+      "receipt": "matrix_receipt({domain:'control',operation}); accepted is submission, not completion. Pending/unknown is not safe to replay under a new id.",
+      "available": true
+    }
+  },
+  "describe-receipt": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "name": "operations.receipt",
+      "write": false,
+      "input": "{operation:string}; full durable result for this parent; select/paginate large results",
+      "invoke": "matrix.control.read(name,input,{path?,offset?,limit?,chars?,describe?})",
+      "receipt": null,
+      "available": true
+    }
+  },
+  "describe-unknown": {
+    "schema": 1,
+    "state": "error",
+    "error": {
+      "code": "unknown_operation",
+      "message": "control.describe: unknown_operation; discover SDK methods with matrix_read({help:\"index\"}) or control names with matrix.control.list(domain)"
+    }
+  },
+  "read-write": {
+    "schema": 1,
+    "state": "error",
+    "error": {
+      "code": "read_only",
+      "message": "control.read: read_only; read-only operations use matrix.control.read; effects must use matrix_execute, if authorized"
+    }
+  },
+  "read-unknown": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "revision": "sha256:a8e0ba654ce651dc312b81ee49fe54ecc3d8f326dcb8086581341823c2ed4139",
+      "page": {
+        "path": "",
+        "kind": "object",
+        "describe": true,
+        "data": {
+          "status": {
+            "type": "string",
+            "bytes": 7
+          }
+        },
+        "range": {
+          "offset": 0,
+          "next": null,
+          "total": 1
+        }
+      }
+    }
+  },
+  "send": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "accepted",
+      "completion": "observe domain state",
+      "prompt": "agent-505047cf89e7db26d01df6a307cce33b8d93ed7ac05d7fd5b35125a68d5f379e",
+      "target": "PEER",
+      "next": "To act on its result, send with notify:true and end your turn, or run: for i in $(seq 11); do r=$(cowboy api GET '/api/sessions/PEER/prompts/agent-505047cf89e7db26d01df6a307cce33b8d93ed7ac05d7fd5b35125a68d5f379e?wait_ms=50000') || break; case \"$r\" in *'\"state\":\"queued\"'*|*'\"state\":\"running\"'*) ;; *) break;; esac; done; echo \"$r\"",
+      "domain_operation": "agent-505047cf89e7db26d01df6a307cce33b8d93ed7ac05d7fd5b35125a68d5f379e"
+    }
+  },
+  "send-again": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "accepted",
+      "completion": "observe domain state",
+      "prompt": "agent-505047cf89e7db26d01df6a307cce33b8d93ed7ac05d7fd5b35125a68d5f379e",
+      "target": "PEER",
+      "next": "To act on its result, send with notify:true and end your turn, or run: for i in $(seq 11); do r=$(cowboy api GET '/api/sessions/PEER/prompts/agent-505047cf89e7db26d01df6a307cce33b8d93ed7ac05d7fd5b35125a68d5f379e?wait_ms=50000') || break; case \"$r\" in *'\"state\":\"queued\"'*|*'\"state\":\"running\"'*) ;; *) break;; esac; done; echo \"$r\"",
+      "domain_operation": "agent-505047cf89e7db26d01df6a307cce33b8d93ed7ac05d7fd5b35125a68d5f379e"
+    }
+  },
+  "send-changed": {
+    "schema": 1,
+    "state": "error",
+    "error": {
+      "code": "operation_conflict",
+      "message": "the operation is already bound to different input; inspect matrix_receipt or replay only the original identical input; see matrix_read({help:\"control\"})"
+    }
+  },
+  "receipt": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "accepted",
+      "completion": "observe domain state",
+      "prompt": "agent-505047cf89e7db26d01df6a307cce33b8d93ed7ac05d7fd5b35125a68d5f379e",
+      "target": "PEER",
+      "next": "To act on its result, send with notify:true and end your turn, or run: for i in $(seq 11); do r=$(cowboy api GET '/api/sessions/PEER/prompts/agent-505047cf89e7db26d01df6a307cce33b8d93ed7ac05d7fd5b35125a68d5f379e?wait_ms=50000') || break; case \"$r\" in *'\"state\":\"queued\"'*|*'\"state\":\"running\"'*) ;; *) break;; esac; done; echo \"$r\"",
+      "domain_operation": "agent-505047cf89e7db26d01df6a307cce33b8d93ed7ac05d7fd5b35125a68d5f379e"
+    }
+  },
+  "receipt-unknown": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "unknown"
+    }
+  },
+  "read-receipt": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "revision": "sha256:72294df85e6b91d9e465fa5da11543d216158ce3b75a970e3bbf462914197aba",
+      "page": {
+        "path": "/status",
+        "kind": "string",
+        "data": "accepted",
+        "range": {
+          "offset": 0,
+          "next": null,
+          "total": 8
+        }
+      }
+    }
+  },
+  "read-nowhere": {
+    "schema": 1,
+    "state": "error",
+    "error": {
+      "code": "not_found",
+      "message": "control.read: not_found: JSON pointer \"/nowhere\" does not exist; nearest existing ancestor \"\"; pass {describe:true} at that path to discover its shape; keys (up to 8): [\"completion\", \"domain_operation\", \"next\", \"prompt\", \"status\", \"target\"]; received {\"name\":\"operations.receipt\",\"input\":{\"operation\":\"send\"},\"selection\":{\"path\":\"nowhere\"}}; see matrix_read({help:\"control\"})"
+    }
+  },
+  "watch": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "accepted",
+      "completion": "observe domain state",
+      "prompt": "agent-2fb2dca2061a50ab696750dacfac459f79500de62f2b491430246504f79df310",
+      "target": "PEER",
+      "next": "End your turn; Matrix posts a notice into this session when that turn ends.",
+      "notify": true,
+      "watch": "df2468af-4d8e-4cca-8527-7fd55a78e39e",
+      "domain_operation": "agent-2fb2dca2061a50ab696750dacfac459f79500de62f2b491430246504f79df310"
+    }
+  },
+  "watch-waits": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "accepted",
+      "completion": "observe domain state",
+      "prompt": "agent-2fb2dca2061a50ab696750dacfac459f79500de62f2b491430246504f79df310",
+      "target": "PEER",
+      "next": "End your turn; Matrix posts a notice into this session when that turn ends.",
+      "notify": true,
+      "watch": "df2468af-4d8e-4cca-8527-7fd55a78e39e",
+      "domain_operation": "agent-2fb2dca2061a50ab696750dacfac459f79500de62f2b491430246504f79df310"
+    }
+  },
+  "own": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "accepted",
+      "completion": "observe domain state",
+      "prompt": "agent-f7d0ad2f8f0d64fcf7b20684559862a15bf8dd8b89ddd0166fe652796d9af14b",
+      "target": "ME",
+      "next": "This prompt runs after you end this turn.",
+      "domain_operation": "agent-f7d0ad2f8f0d64fcf7b20684559862a15bf8dd8b89ddd0166fe652796d9af14b"
+    }
+  },
+  "own-notify": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "rejected",
+      "error": "notify_requires_another_session",
+      "next": "A prompt to this session runs after you end this turn.",
+      "domain_operation": "agent-8b3055ccdad6f2915342c49a4714a991aa17b1239cffeecbf118b84df69045e7",
+      "message": "inspect the current state and the operation contract before retrying; reconcile any uncertain effect with matrix_receipt; see matrix_read({help:\"control\"})"
+    }
+  },
+  "own-turn": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "unknown",
+      "error": "would_interrupt_caller",
+      "message": "do not interrupt, reset or remove the currently executing session; arrange the change after its turn; see matrix_read({help:\"actions\"}); resolve the original control operation with matrix_receipt before any new effect",
+      "domain_operation": "agent-ad1c959e73b20621e0460834ac04083a8e27f59c172902833bbe9b9c32afee13"
+    }
+  },
+  "notify-turn": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "rejected",
+      "error": "notify_requires_next_turn",
+      "next": "Send with next_turn delivery to be notified.",
+      "domain_operation": "agent-11e5826be1f600f6434ba22bad1dd9cb556e5da3a9564312df6d36ae77cea921",
+      "message": "inspect the current state and the operation contract before retrying; reconcile any uncertain effect with matrix_receipt; see matrix_read({help:\"control\"})"
+    }
+  },
+  "notify-text": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "rejected",
+      "error": "invalid_argument",
+      "next": "notify is a boolean.",
+      "domain_operation": "agent-8dc7262bc03ed8051eaece82bb90670b571a2b8b460b87bcdcd0ba8b302f93c4",
+      "message": "check the write input contract with matrix.control.describe(name); see matrix_read({help:\"control\"})"
+    }
+  },
+  "wait-alone": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "rejected",
+      "error": "invalid_argument",
+      "next": "wait_ms_before_async requires a non-negative integer and notify:true.",
+      "domain_operation": "agent-a1cdcb7a555aa4322a60f86142f00364254a3ea813adc8441e6b36c9c37bf7f8",
+      "message": "check the write input contract with matrix.control.describe(name); see matrix_read({help:\"control\"})"
+    }
+  },
+  "notify-empty": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "rejected",
+      "error": "notify_unavailable",
+      "next": "This prompt cannot run as its own turn of that session.",
+      "domain_operation": "agent-356229db4da9127da6d1fb37c3e4acd62766c95fc44dca7526b693a311602286",
+      "message": "inspect the current state and the operation contract before retrying; reconcile any uncertain effect with matrix_receipt; see matrix_read({help:\"control\"})"
+    }
+  },
+  "missing": {
+    "schema": 1,
+    "state": "error",
+    "error": {
+      "code": "not_found",
+      "message": "discover current visible IDs or operations; an inaccessible target is also reported as not found; see matrix_read({help:\"control\"})"
+    }
+  },
+  "id-number": {
+    "schema": 1,
+    "state": "error",
+    "error": {
+      "code": "invalid_argument",
+      "message": "session_id must be an id string; check the write input contract with matrix.control.describe(name); see matrix_read({help:\"control\"})"
+    }
+  },
+  "read-only": {
+    "schema": 1,
+    "state": "error",
+    "error": {
+      "code": "read_only",
+      "message": "use matrix.control.read for read-only control operations; discover their contracts with matrix.control.describe; see matrix_read({help:\"control\"})"
+    }
+  },
+  "unknown": {
+    "schema": 1,
+    "state": "error",
+    "error": {
+      "code": "unknown_operation",
+      "message": "discover action names with matrix_read({help:\"actions\"}) and control names with matrix.control.list(domain); see matrix_read({help:\"control\"})"
+    }
+  },
+  "agents": {
+    "schema": 1,
+    "state": "error",
+    "error": {
+      "code": "owner_only_preference",
+      "message": "only the person with authority over this change may make it directly. An agent cannot retry it on their behalf; see matrix_read({help:\"control\"})"
+    }
+  },
+  "no-input": {
+    "schema": 1,
+    "state": "error",
+    "error": {
+      "code": "invalid_argument",
+      "message": "input is required; check the write input contract with matrix.control.describe(name); see matrix_read({help:\"control\"})"
+    }
+  },
+  "surplus": {
+    "schema": 1,
+    "state": "error",
+    "error": {
+      "code": "invalid_argument",
+      "message": "extra is not accepted; check the write input contract with matrix.control.describe(name); see matrix_read({help:\"control\"})"
+    }
+  },
+  "no-operation": {
+    "schema": 1,
+    "state": "error",
+    "error": {
+      "code": "invalid_operation",
+      "message": "supply a stable operation ID (1–128 letters, digits, dots, underscores or hyphens) for writes; see matrix_read({help:\"control\"})"
+    }
+  },
+  "bad-delivery": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "unknown",
+      "error": "invalid_argument: check required fields, argument types and accepted enum options",
+      "message": "check the declared argument names, types and bounds; see matrix_read({help:\"actions\"}); resolve the original control operation with matrix_receipt before any new effect",
+      "domain_operation": "agent-4e572f95a47e32c8d5560373f9d65fe6ef6b39c04f5ee7557199eece220b841c"
+    }
+  },
+  "surplus-input": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "unknown",
+      "error": "invalid_argument: extra is not accepted; options are session_id, text, content, front, force, delivery",
+      "message": "check the declared argument names, types and bounds; see matrix_read({help:\"actions\"}); resolve the original control operation with matrix_receipt before any new effect",
+      "domain_operation": "agent-13524461a58f3572cb2d9a440b3cb4c6d3b69d9e8bdf30d969561ab45e231556"
+    }
+  },
+  "front-turn": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "unknown",
+      "error": "current_turn has no queue position",
+      "message": "inspect the current state and the operation contract before retrying; reconcile any uncertain effect with matrix_receipt; see matrix_read({help:\"actions\"}); resolve the original control operation with matrix_receipt before any new effect",
+      "domain_operation": "agent-ed6d6dcabd27505cada317cf395547fa30a3c369936440cccafbb07a84e4e319"
+    }
+  },
+  "wrap-up": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "unknown",
+      "error": "invalid_argument: this command route takes queued delivery; consult queue.options for supported delivery modes",
+      "message": "check the declared argument names, types and bounds; see matrix_read({help:\"actions\"}); resolve the original control operation with matrix_receipt before any new effect",
+      "domain_operation": "agent-727df04622bd8069eaecce2600f1851468a7865d27f251ed174913b686ca2b56"
+    }
+  },
+  "late-turn": {
+    "schema": 1,
+    "state": "ok",
+    "value": {
+      "status": "unknown",
+      "error": "This session ran on a retired legacy default account; continue it in a new agent on a named account",
+      "message": "inspect the current state and the operation contract before retrying; reconcile any uncertain effect with matrix_receipt; see matrix_read({help:\"actions\"}); resolve the original control operation with matrix_receipt before any new effect",
+      "domain_operation": "agent-ded75d4ab5ae71dd1faf0d30a83de2d1474b36fcef21899a9f275a6fdd17f00e"
+    }
+  }
+}

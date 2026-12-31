@@ -104,6 +104,9 @@ async fn a_loop_of_five_crashes_starts_no_more_than_the_first_one_may() {
         let now = uptime("a", crash * 20);
         controller = start(directory, &machine, now, LONG).await;
         drive(tokio::time::sleep(ONE_START)).await;
+        // The first start may still wait for the disk of a busy host.
+        let first = drive(machine.wait_for(1)).await;
+        assert!(first, "crash {crash}: {}", controller.explain().await);
         let sent = drive(machine.settled()).await.len();
         assert_eq!(sent, 1, "crash {crash}: {}", controller.explain().await);
         assert_eq!(

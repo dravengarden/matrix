@@ -1,4 +1,4 @@
-// Entry point of `just visual-test`: build the Web app on the Storybook mock
+// Entry point of `just visual-test`: build the Web app on the stories' mock
 // server, then render it in the browsers and fonts pinned by the Nix dev shell.
 //
 //   bun tools/visual-test.ts                       compare with the baselines

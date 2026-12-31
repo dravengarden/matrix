@@ -155,7 +155,7 @@ afterthought.
 6. **Unified scrollbars and pure design surfaces**: Every scrollable pane,
    sidebar, editor, code block, and modal shares one token-derived thin pill
    scrollbar (`buildUnifiedScrollbarStyles` in `web/src/ui/tokens/`). Interactive
-   Storybook prototypes must never embed non-production demo switchers, fake
+   Story prototypes must never embed non-production demo switchers, fake
    trigger buttons, or stacked multi-provider showcase strips inside real app
    surfaces; route prototype-only inspection controls exclusively through a
    draggable, translucent, edge-snapping Lab overlay (`PrototypeDevWidget`).

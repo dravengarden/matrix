@@ -65,6 +65,8 @@ pub(crate) struct Offers {
     pub repository: BTreeSet<String>,
     pub worktrees: BTreeSet<String>,
     pub selection: BTreeSet<String>,
+    /// Machines whose sessions may write to sessions on every Machine.
+    pub reach: BTreeSet<String>,
 }
 
 pub(crate) struct Place {
