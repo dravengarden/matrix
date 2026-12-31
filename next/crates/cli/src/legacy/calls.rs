@@ -287,6 +287,22 @@ impl Review {
                 .map_err(|_| "invalid commit")?
                 .trim()
                 .to_owned();
+            let status = std::process::Command::new("git")
+                .current_dir(&root)
+                .args([
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=normal",
+                    "--ignore-submodules=none",
+                ])
+                .output()
+                .map_err(|_| "cannot check working tree")?;
+            if !status.status.success() {
+                return Err("cannot check working tree".into());
+            }
+            if !status.stdout.is_empty() {
+                return Err("Review covers committed changes only. Commit or set aside uncommitted changes first.".into());
+            }
             let kind = if self.design {
                 "Design review"
             } else {
