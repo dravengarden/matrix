@@ -921,8 +921,9 @@ async fn stored_messages_survive_a_return_to_the_release_before() -> Result<()> 
     r.host.stop().await
 }
 
-/// The release before does not know the Stop that is still owed. It lets the
-/// turn end and sends the message once. The way forward stops no later turn.
+/// A Stop is still owed. The release before gives it once, or does not know it
+/// and lets the turn end. The message goes once, and the way forward stops no
+/// later turn.
 #[tokio::test]
 #[ignore = "staged service"]
 async fn an_open_interrupt_survives_a_return_to_the_release_before() -> Result<()> {
@@ -956,7 +957,12 @@ async fn an_open_interrupt_survives_a_return_to_the_release_before() -> Result<(
     r.check_return(&before)?;
     r.restart_as(&before, "").await?;
     r.pump(1500).await?;
-    ensure!(r.other.is_empty(), "{:?}", r.other);
+    let stops = r.other.len();
+    ensure!(
+        stops <= 1 && r.other.iter().all(|c| c.starts_with("cancel_turn ")),
+        "{:?}",
+        r.other
+    );
     ensure!(r.texts(TARGET) == ["keep"]);
     r.finish(TARGET, "EndTurn").await?;
     r.until("the message did not run", |r| r.texts(TARGET).len() == 2)
@@ -966,8 +972,14 @@ async fn an_open_interrupt_survives_a_return_to_the_release_before() -> Result<(
     r.host = Process::start_with(&r.cfg, Path::new(BIN)).await?;
     r.join(&["n-a", TARGET]).await?;
     r.pump(3000).await?;
-    ensure!(r.other.is_empty(), "stopped a later turn: {:?}", r.other);
-    ensure!(r.texts(TARGET) == ["keep", "now"] && r.acts(TARGET)?.is_empty());
+    ensure!(
+        r.other.len() == stops,
+        "stopped a later turn: {:?}",
+        r.other
+    );
+    ensure!(r.texts(TARGET) == ["keep", "now"], "{:?}", r.texts(TARGET));
+    // The act is written with its Stop, and no more than that one.
+    ensure!(r.acts(TARGET)?.len() == stops, "{:?}", r.acts(TARGET)?);
     r.host.stop().await
 }
 
