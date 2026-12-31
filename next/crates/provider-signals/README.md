@@ -18,8 +18,11 @@ that account. The library has no effects and returns no input strings.
 
 Matrix references below use 68e580ad7a unless specified. Account names come
 from `next/plugins/{codex,antigravity}/account.json` at c4c190622b.
-Both policies hold unlisted signals for a person. Unknown or malformed
-error endings become `unknown_refusal`. An Antigravity rate limit carries no
+Both policies hold unlisted account signals for a person. As in
+`components/store/src/account_controls.rs::signal_transition`, an ordinary
+unclassified turn failure on Codex or Antigravity, including the proxy's
+matched `unknown_refusal`, affects the turn alone. Conflicting evidence,
+malformed refusal envelopes and authentication failures still require review. An Antigravity rate limit carries no
 proven reset time. Its `rate_limited` rule holds the usage group of the
 turn for a person and leaves the other group open.
 Never retry the failed prompt.
@@ -43,7 +46,7 @@ nothing. The join must report each distinct failure once.
 | --- | --- | --- |
 | [Codex v2 error names](https://github.com/openai/codex/blob/fbf7d781f43bb9753df3ea7713efb1c5b10f6741/codex-rs/app-server-protocol/schema/typescript/v2/CodexErrorInfo.ts) | contextWindowExceeded, sessionBudgetExceeded, badRequest, threadRollbackFailed, activeTurnNotSteerable, sandboxError | usageLimitExceeded and serverOverloaded retain their names. flexUnavailable maps to serverOverloaded. misalignmentPolicyViolation maps to policy_violation and stops workers. See the connection rules above. Other service, policy, authentication and spend errors need a person. |
 | [Codex protocol enum](https://github.com/openai/codex/blob/fbf7d781f43bb9753df3ea7713efb1c5b10f6741/codex-rs/protocol/src/protocol.rs) | | invalidPrompt can include a [content policy violation](https://github.com/openai/codex/blob/fbf7d781f43bb9753df3ea7713efb1c5b10f6741/codex-rs/protocol/src/error.rs#L656). |
-| `components/provider-runtime/packages/antigravity-acp/proxy.mjs`, `evidence.test.mjs`, `components/store/src/account_controls.rs` | image_answer, invalid_argument_400, not_found_404, provider_model_not_found | verification_required, location_unsupported, rate_limited, suspended, policy_violation, unknown_refusal. provider_auth_failed takes the unlisted hold. |
+| `components/provider-runtime/packages/antigravity-acp/proxy.mjs`, `evidence.test.mjs`, `components/store/src/account_controls.rs` | image_answer, invalid_argument_400, not_found_404, provider_model_not_found, matched unknown_refusal | verification_required, location_unsupported, rate_limited, suspended, policy_violation. provider_auth_failed takes the unlisted hold. |
 | `plugins/{codex,antigravity}/provider.json` error rules | | provider-overloaded and the antigravity- prefixed verification-required, location-unsupported, suspended, policy-violation and unknown-refusal classifications map to their configured names. |
 
 The join adapter at 20383fafd4 (`next/crates/service/tests/joined.rs`,

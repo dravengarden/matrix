@@ -64,6 +64,7 @@ pub(super) struct Active {
     toolchain: Option<Result<Arc<Toolchain>>>,
     /// With the host's tools, the script that sets the project's variables.
     variables: Option<Result<PathBuf>>,
+    #[cfg(target_os = "linux")]
     isolated: bool,
 }
 
@@ -185,6 +186,7 @@ impl Enforced {
             enforced: self,
             toolchain,
             variables,
+            #[cfg(target_os = "linux")]
             isolated: view.is_some(),
         }
     }

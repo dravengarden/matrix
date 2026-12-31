@@ -29,7 +29,11 @@ impl Reservation {
     ) -> Result<Outcome> {
         let attempt = self.request.attempt;
         let result = match self.request.action {
-            Action::Aside { worker, question } => link.aside(&attempt, worker, question).await,
+            Action::Aside {
+                worker,
+                question,
+                history,
+            } => link.aside(&attempt, worker, question, history).await,
             Action::Start => link.start(&attempt).await,
             Action::Prompt(text) => link.write_prompt(&attempt, text).await,
             Action::Wrap { worker, turn } => link.wrap_hint(&attempt, worker, turn).await,
@@ -276,7 +280,11 @@ impl Joined {
                             },
                             "unbound start"
                         );
-                        sender.by()
+                        if control::by_session(&turn.input_id) {
+                            account_authority::By::Program
+                        } else {
+                            sender.by()
+                        }
                     };
                     // Never upgrade an unasked start because someone joined
                     // the queue. A repeat of a refused person wake is also

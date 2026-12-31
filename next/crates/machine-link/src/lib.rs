@@ -303,8 +303,22 @@ impl<L: Ledger> Link<L> {
     pub fn hibernate(&self, attempt: &Attempt) -> Outcome {
         self.perform(attempt, Action::Hibernate)
     }
-    pub async fn aside(&self, a: &Attempt, worker: String, question: String) -> Outcome {
-        self.deliver(a, Action::Aside { worker, question }).await
+    pub async fn aside(
+        &self,
+        a: &Attempt,
+        worker: String,
+        question: String,
+        history: Vec<machine_wire::SideExchange>,
+    ) -> Outcome {
+        self.deliver(
+            a,
+            Action::Aside {
+                worker,
+                question,
+                history,
+            },
+        )
+        .await
     }
     pub async fn wrap_hint(&self, a: &Attempt, worker: String, turn: String) -> Outcome {
         self.deliver(a, Action::Wrap { worker, turn }).await

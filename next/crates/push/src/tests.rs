@@ -249,3 +249,32 @@ fn a_device_gets_only_what_it_chose_and_nothing_of_a_muted_session() -> Result<(
     assert_eq!(read(&p)?["completed"], true);
     Ok(())
 }
+
+#[test]
+fn presence_defers_only_completion_and_failure_until_last_device_leaves() -> Result<()> {
+    let (_root, db, cfg) = fixture()?;
+    let p = Push::open(db, &cfg, "owner")?;
+    edit(&p, subscription())?;
+    assert!(p.presence("bad id".into(), Some("n-test".into())).is_err());
+    for name in ["desktop", "phone"] {
+        p.presence(name.into(), Some("n-test".into()))?;
+    }
+    record(&p, "a", None)?;
+    p.db.write_with(|tx| p.record(tx, "n-test", "b", None, Kind::Failed, false))?;
+    record(&p, "c", Some("approval"))?;
+    p.db.write_with(|tx| p.record(tx, "n-test", "d", Some("q"), Kind::Question, false))?;
+    p.db.write_with(|tx| p.record(tx, "n-other", "e", None, Kind::Finished, false))?;
+    assert_eq!(p.take()?.unwrap().notice.kind, Kind::Approval);
+    assert_eq!(p.take()?.unwrap().notice.kind, Kind::Question);
+    assert_eq!(p.take()?.unwrap().notice.session, "n-other");
+    p.presence("desktop".into(), None)?;
+    assert!(p.take()?.is_none());
+    p.presence("phone".into(), Some("n-other".into()))?;
+    assert_eq!(p.take()?.unwrap().notice.kind, Kind::Finished);
+    p.presence("phone".into(), Some("n-test".into()))?;
+    assert!(p.take()?.is_none());
+    p.leases.lock().unwrap().get_mut("phone").unwrap().1 = Instant::now();
+    assert_eq!(p.take()?.unwrap().notice.kind, Kind::Failed);
+    assert!(p.take()?.is_none());
+    Ok(())
+}

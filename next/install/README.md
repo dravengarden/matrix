@@ -228,7 +228,44 @@ space can leave `blocked=true` and 503. Free space and restart the service.
 This case needs no restore review. If the block persists or the cause is
 unclear, keep sends blocked and investigate before any release.
 
+## Permanent deletion and Empty Trash
+
+Both are off by default. Use a service that groups forks moved together
+for expiry. Earlier builds could delete a fork while showing its parent
+and children as kept. For a standalone installation with Trash already on,
+prepare a private candidate from the current configuration. Have an independent
+reader check the deletion paths before release. Use a fresh output file.
+
+```sh
+umask 077
+jq -f next/install/enable-trash-deletion.jq service.json >candidate.json
+"$installation/bin/service" --check-config candidate.json
+```
+
+This also starts automatic expiry. Check the retention shown in Trash before
+switching. It defaults to 30 days and accepts 1 through 365 days. Existing
+items can be due already. No manual confirmation appears for expiry.
+For manual deletion, check the second question on both a single session
+and Empty Trash. A change to the confirmed set must leave it intact.
+Test on a disposable copy with a kept session and a second tab changing
+the proposed items. Never test deletion on a person's data.
+
+Returning to the previous configuration stops future deletion after restart.
+It cannot recover anything already deleted.
+
 ## Translation
+
+Before carrying translation forward, identify the previous translator and
+the store holding its results. The old Matrix `doc_translation` preference
+alone is insufficient. Its block API can use a named account or a provider
+endpoint and cache verified blocks in the Matrix Store or Home. Enabling
+Torres would send the document to a different service in that case. Leave
+`settings_translation` absent. No block cache is imported by this setting.
+
+For an existing Torres installation, retain the original service ID, owner,
+Torres address and client identity. Changing the address does not carry
+over a person's consent. Torres retains the results. The local ledger stores
+the preference, receipts and references used for erasure.
 
 Off unless `service.json` has `settings_translation`. English text of an
 opened document then goes to the [Torres](https://github.com/dravengarden/torres)

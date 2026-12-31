@@ -311,3 +311,16 @@ export class Subscription {
     if (told) localStorage.removeItem(LEAVING);
   }
 }
+
+/** Keep the original page's lease, including DELETE on blur/pagehide. */
+export async function presence(call: Call, req: Request): Promise<Response> {
+  const value: unknown = await req.json().catch(() => undefined);
+  if (!record(value) || typeof value["device_id"] !== "string" ||
+      (req.method === "PUT" ? typeof value["session_id"] !== "string" :
+        req.method !== "DELETE" || "session_id" in value))
+    return new Response(null, { status: 400 });
+  return call("/v1/push/presence", {
+    ...init(), method: "POST", keepalive: true,
+    headers: { "content-type": "application/json" }, body: JSON.stringify(value),
+  });
+}

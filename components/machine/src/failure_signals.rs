@@ -43,6 +43,7 @@ pub(crate) fn observe_io<T>(result: std::io::Result<T>, code: SignalCode, phase:
 
 /// Runner-only: record the bounded cause in the configured Machine store
 /// without initializing capture in the single-threaded PID init helper.
+#[cfg(target_os = "linux")]
 pub(crate) fn report_standalone(
     directory: &std::path::Path,
     code: SignalCode,
@@ -67,6 +68,7 @@ pub(crate) fn report_standalone(
     }
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn observed_standalone<T>(
     result: anyhow::Result<T>,
     code: SignalCode,
@@ -75,6 +77,7 @@ pub(crate) fn observed_standalone<T>(
 ) -> anyhow::Result<T> {
     result.inspect_err(|error| report_standalone(directory, code, phase, &cause(error)))
 }
+#[cfg(target_os = "linux")]
 pub(crate) fn observe_standalone<T>(
     result: anyhow::Result<T>,
     code: SignalCode,

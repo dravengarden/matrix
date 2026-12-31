@@ -6,7 +6,7 @@ const install = `${repo}tests/visual/app/install.ts`;
 
 /**
  * The production Web build with one change: `main.tsx` first installs the
- * Storybook mock server, so every screen is the real application.
+ * mock server of the stories, so every screen is the real application.
  */
 export default {
   ...base,

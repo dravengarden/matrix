@@ -26,7 +26,7 @@ const KNOWN_READ = "../web/src/protocol.ts";
 
 const FOLDERS: readonly [prefix: string, extensions: readonly string[]][] = [
   ["web/src/", ["ts", "tsx", "css", "md"]],
-  ["storybook/src/", ["ts", "tsx", "css", "md"]],
+  ["stories/src/", ["ts", "tsx", "css", "md"]],
   ["tests/visual/", ["ts", "tsx", "css", "png"]],
 ];
 
@@ -200,7 +200,7 @@ function decide(cwd: string, folder: string): string {
   const named = grep(["-l", "-F", ...paths.flatMap((path) => ["-e", path])]);
   const reader = named.find((file) => !NAMES_OWNERS.includes(file));
   if (reader) return `full: ${reader} names a changed file`;
-  const includes = "include(_str|_bytes|_dir)?!.*(web/|storybook/|tests/visual/)";
+  const includes = "include(_str|_bytes|_dir)?!.*(web/|stories/|tests/visual/)";
   for (const line of grep(["-E", includes])) {
     if (!(line.startsWith(`${KNOWN_READER}:`) && line.includes(`"${KNOWN_READ}"`))) {
       return `full: ${line.split(":")[0]} compiles in a client file`;

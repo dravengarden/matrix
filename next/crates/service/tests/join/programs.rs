@@ -134,7 +134,7 @@ async fn a_scripted_program_gets_reads_and_never_an_effect() -> Result<()> {
     let read_list = answers[0]["ok"]["read"].as_array().unwrap();
     assert!(read_list.contains(&json!("api.help")) && answers[0]["ok"].get("note").is_none());
     assert_eq!(answers[1]["error"]["code"], "unknown_operation");
-    assert_eq!(answers[2]["error"]["code"], "capability_disabled");
+    assert_eq!(answers[2]["ok"]["widgets"], json!([]));
     assert_eq!(answers[3]["error"]["code"], "unknown_operation");
     assert!(read_list.contains(&json!("configuration.read")));
     assert_eq!(answers[4]["ok"]["page"]["data"], "n-a", "{answers:?}");
@@ -251,7 +251,7 @@ async fn sandboxed_program_of_an_agent() -> Result<()> {
     };
     let r = ask(json!({"code":r#"
         const [index, again] = await Promise.all([matrix.api.help("index"), cowboy.api.help({topic:"index"})]);
-        let missing: string = ""; try { await matrix.widgets.list(); } catch (e: any) { missing = e.code; }
+        const missing = (await matrix.widgets.list()).widgets;
         let typo = ""; try { await (matrix as any).calls.status("x"); } catch (e: any) { typo = e.message; }
         // The broker is reachable below the SDK; the service must hold the line.
         let raw: unknown = "none";
@@ -268,7 +268,7 @@ async fn sandboxed_program_of_an_agent() -> Result<()> {
     let value = &r["value"];
     assert_eq!(r["logs"], "seen\n", "{r}");
     assert_eq!(value["same"], true, "{r}");
-    assert_eq!(value["missing"], "capability_disabled");
+    assert_eq!(value["missing"], json!([]));
     assert!(
         value["typo"]
             .as_str()

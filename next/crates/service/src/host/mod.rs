@@ -187,7 +187,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let service = service.with_storage(move || full.low());
     let device = push.clone();
     let notifications = if let Some(sender) = push {
-        let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone());
+        let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone())
+            .merge(push::presence(sender.clone(), service.clone(), cfg.signin.owner.clone()));
         tokio::spawn(sender.run(stop.clone()));
         routes
     } else {
@@ -259,6 +260,10 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(service.linked_routes(cfg.create_context))
         .merge(service.handoff_routes(!blocked))
         .merge(service.pin_routes(cfg.message_pins))
+        .merge(
+            service.artifact_routes(cfg.agent_calls.is_some_and(|p| p.mode != calls::Mode::List)),
+        )
+        .merge(service.widget_routes(cfg.agent_calls.is_some_and(|p| p.mode != calls::Mode::List)))
         .merge(service.lease_routes(cfg.queue_lease))
         .merge(service.delivery_policy_routes(cfg.delivery_policy))
         .merge(service.draft_order_routes(cfg.drafts && cfg.draft_order))
@@ -327,7 +332,10 @@ fn requests(
                 || matches!(path, "/v1/commands/retry" | "/v1/drafts/time")
             {
                 crate::http::COMMAND_LIMIT
-            } else if path == "/v1/drafts/library/mutations" {
+            } else if matches!(
+                path,
+                "/v1/drafts/library/mutations" | "/v1/drafts/library/session/change"
+            ) {
                 16 * 1024 * 1024
             } else if path == "/v1/drafts/library/purge" {
                 256 * 1024

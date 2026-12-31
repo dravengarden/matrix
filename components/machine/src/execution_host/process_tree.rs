@@ -128,6 +128,7 @@ pub fn enter_and_exec(args: &[std::ffi::OsString]) -> (i32, std::io::Error) {
 
 struct Entry {
     id: u64,
+    #[cfg(target_os = "linux")]
     name: String,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     inode: u64,
@@ -164,6 +165,7 @@ pub(super) struct Trees {
     entries: Vec<Entry>,
     /// Native start request id to its tree id.
     starts: HashMap<u64, u64>,
+    #[cfg(target_os = "linux")]
     next: u64,
     /// Out-of-memory kills of removed trees, by process; only nonzero ones.
     out_of_memory: HashMap<String, u64>,
@@ -254,6 +256,7 @@ impl Trees {
             scope: None,
             entries: Vec::new(),
             starts: HashMap::new(),
+            #[cfg(target_os = "linux")]
             next: 1,
             out_of_memory: HashMap::new(),
             shared: None,

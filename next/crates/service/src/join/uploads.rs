@@ -13,6 +13,10 @@ use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
 pub(crate) const LIMIT: usize = 8 * 1024 * 1024;
+// The old browser sent the content array inside one WebSocket frame
+// (16 MiB by default). Keep reading existing escaped text up to the
+// previous encoded bound, including drafts restored from an older copy.
+const FRAME: usize = 16 * 1024 * 1024;
 const PREFIX: &str = "prompt-sha256:";
 fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
@@ -31,18 +35,48 @@ fn media_ok(media: &str) -> bool {
             })
         })
 }
-fn read(tx: &Transaction<'_>, id: &str) -> Result<(String, Vec<u8>)> {
+pub(super) fn read(tx: &Transaction<'_>, id: &str) -> Result<(String, Vec<u8>)> {
     let (media, bytes): (String, Vec<u8>) = tx.query_row(
         "SELECT media,data FROM service_uploads WHERE digest=?",
         [id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     ensure!(
-        media_ok(&media) && !bytes.is_empty() && bytes.len() <= LIMIT && digest(&bytes) == id,
+        media_ok(&media) && !bytes.is_empty() && bytes.len() <= FRAME && digest(&bytes) == id,
         "invalid upload"
     );
     Ok((media, bytes))
 }
+/// A file of a message between sessions, which no page uploaded. Also whether
+/// the session did not have it before.
+pub(super) fn keep(
+    tx: &Transaction<'_>,
+    scope: Option<&transfer::Scope>,
+    media: &str,
+    data: &[u8],
+) -> Result<(String, bool)> {
+    ensure!(
+        media_ok(media) && !data.is_empty() && data.len() <= LIMIT,
+        "not accepted: invalid or oversized attachment"
+    );
+    let id = digest(data);
+    tx.execute(
+        "INSERT OR IGNORE INTO service_uploads(digest,media,data) VALUES(?,?,?)",
+        (&id, media, data),
+    )?;
+    ensure!(
+        read(tx, &id)?.0 == media,
+        "not accepted: this file is known with another media type"
+    );
+    let mut new = false;
+    if let Some(scope) = scope {
+        scope.open(tx)?;
+        new = !scope.bound(tx, &id)?;
+        scope.bind(tx, &id, data.len() as u64)?;
+    }
+    Ok((id, new))
+}
+
 async fn put(
     State(service): State<Joined>,
     identity: Option<Extension<Caller>>,
@@ -187,7 +221,18 @@ impl More {
         Ok(())
     }
     fn blocks(&self, tx: &Transaction<'_>) -> Result<Vec<Value>> {
-        let mut left = LIMIT;
+        self.content_blocks(tx, false, FRAME)
+    }
+    pub(super) fn preview_blocks(&self, tx: &Transaction<'_>) -> Result<Vec<Value>> {
+        self.content_blocks(tx, true, FRAME)
+    }
+    fn content_blocks(
+        &self,
+        tx: &Transaction<'_>,
+        preview: bool,
+        limit: usize,
+    ) -> Result<Vec<Value>> {
+        let mut left = limit;
         let mut result = Vec::new();
         for part in self.content.iter().flatten() {
             let (media, bytes) = read(tx, &part.digest)?;
@@ -217,14 +262,18 @@ impl More {
                     let mut uri = String::from("attachment:///");
                     for b in name.bytes() {
                         use std::fmt::Write;
-                        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                        if b.is_ascii_alphanumeric()
+                            || b"-._~".contains(&b)
+                            || (preview && b"!'()*".contains(&b))
+                        {
                             uri.push(char::from(b))
                         } else {
                             write!(uri, "%{b:02X}")?;
                         }
                     }
                     let mut r = json!({"uri":uri,"mimeType":media});
-                    if media.starts_with("text/")
+                    if !preview
+                        && media.starts_with("text/")
                         && let Ok(text) = std::str::from_utf8(&bytes)
                     {
                         r["text"] = json!(text)
@@ -236,8 +285,10 @@ impl More {
             };
             result.push(block);
         }
+        let encoded = serde_json::to_vec(&result)?.len();
         ensure!(
-            serde_json::to_vec(&result)?.len() < 24 * 1024 * 1024,
+            encoded < 24 * 1024 * 1024
+                && (preview || limit - left <= 8 * 1024 * 1024 || encoded <= FRAME),
             "encoded attachments too large"
         );
         Ok(result)
@@ -301,7 +352,7 @@ impl Joined {
                         scope.require(tx, &part.digest)?;
                     }
                 }
-                more.blocks(tx)
+                more.content_blocks(tx, false, LIMIT)
             })
             .context("not accepted: invalid, missing or oversized attachment")?;
         Ok(Some(more))

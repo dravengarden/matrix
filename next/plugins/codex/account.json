@@ -2,7 +2,7 @@
   "limits": {
     "sessions_at_once": 2,
     "turns_at_once": 2,
-    "starts_per_hour": 12,
+    "starts_per_hour": 1000,
     "sessions_kept": 200
   },
   "admission_needed": false,

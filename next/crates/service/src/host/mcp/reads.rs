@@ -67,7 +67,7 @@ fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Valu
 }
 #[derive(Default)]
 pub(super) struct Sources {
-    owner: String,
+    pub(super) owner: String,
     names: Value,
     pins: bool,
     drafts: bool,
@@ -173,7 +173,7 @@ fn registration(tx: &Transaction<'_>, id: &str) -> anyhow::Result<Option<Value>>
     Ok(raw.map(|b| serde_json::from_slice(&b)).transpose()?)
 }
 
-fn caller(tx: &Transaction<'_>, worker: &Session) -> anyhow::Result<Option<String>> {
+pub(super) fn caller(tx: &Transaction<'_>, worker: &Session) -> anyhow::Result<Option<String>> {
     let id = &worker.launch.session_id;
     let Some(v) = binding(tx, id)? else {
         return Ok(None);

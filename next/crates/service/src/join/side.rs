@@ -31,7 +31,10 @@ pub(super) fn offline(
     Ok(())
 }
 pub(super) fn claim(tx: &Transaction<'_>, req: &Delivery) -> Result<()> {
-    if let Action::Aside { worker, question } = &req.action {
+    if let Action::Aside {
+        worker, question, ..
+    } = &req.action
+    {
         ensure!(tx.execute("UPDATE side_questions SET state='pending' WHERE effect=? AND session=? AND worker=? AND question=? AND state='waiting'",
             (&req.attempt.attempt_id,&req.attempt.session,worker,question))?==1,"question no longer available");
     }
@@ -112,20 +115,29 @@ impl Joined {
         Ok(())
     }
     pub(crate) fn reservation_for(&self, req: &Delivery) -> Result<Option<Reservation>> {
-        if matches!(req.action, Action::Aside { .. }) {
+        if let Action::Aside { history, .. } = &req.action {
             return self
-                .side_ticket(&req.attempt.session, &req.attempt.attempt_id)
+                .side_ticket(
+                    &req.attempt.session,
+                    &req.attempt.attempt_id,
+                    history.clone(),
+                )
                 .map(Some);
         }
         self.reserve(&req.attempt.session)
     }
-    fn side_ticket(&self, s: &str, id: &str) -> Result<Reservation> {
+    fn side_ticket(
+        &self,
+        s: &str,
+        id: &str,
+        history: Vec<machine_wire::SideExchange>,
+    ) -> Result<Reservation> {
         self.check_side(s)?;
         self.db.read_with(|tx|{
             let (epoch,worker,question,item)=tx.query_row("SELECT epoch,worker,question,operation FROM side_questions WHERE session=? AND scope=? AND effect=? AND state='waiting'",(s,&self.scope,id),|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,String>(3)?)))?;
             let number=tx.query_row("SELECT max(coalesce(max(number),0),(SELECT coalesce(max(floor),0) FROM reviews))+1 FROM attempts WHERE scope=?",[&self.scope],|r|r.get(0))?;
             Ok(Reservation{first_byte:None,actor:format!("aside:{s}"),item:command(&item),target:None,by:By::Person,scope:self.scope.clone(),db:self.db.clone(),
-                request:Delivery{attempt:a::Attempt{session:s.into(),epoch,attempt_id:id.into(),number},action:Action::Aside{worker,question}}})
+                request:Delivery{attempt:a::Attempt{session:s.into(),epoch,attempt_id:id.into(),number},action:Action::Aside{worker,question,history}}})
         })
     }
     pub(crate) async fn ask_side(
@@ -137,7 +149,13 @@ impl Joined {
         self.db.read_with(|tx| shelved::open(tx, s))?;
         self.check_side(s)?;
         ensure!(
-            !q.question.trim().is_empty() && q.question.chars().count() <= 2048,
+            !q.question.trim().is_empty()
+                && q.question.len() <= 65536
+                && q.history.as_ref().is_none_or(|h| h.len() <= 64
+                    && h.iter()
+                        .map(|e| e.question.len() + e.answer.len())
+                        .sum::<usize>()
+                        <= 1024 * 1024),
             "invalid question"
         );
         let now = (self.now)();
@@ -147,7 +165,27 @@ impl Joined {
             .read(&actor, None)?
             .map_or(0, |t| t.expected_rev + 1);
         let effect = format!("{actor}:{}", rev + 1);
-        let input = serde_json::to_string(q)?;
+        // The order and effect keep the old receipt shape. History belongs
+        // to this one send and never goes into a queued or retried action.
+        let mut row = q.clone();
+        let history = row
+            .history
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| machine_wire::SideExchange {
+                question: e.question,
+                answer: e.answer,
+            })
+            .collect();
+        let mut input = serde_json::to_string(&row)?;
+        if input.chars().count() > 65536 {
+            // The full original question remains in side_questions. The actor
+            // never executes this payload. Keep its correlation key in budget.
+            use sha2::{Digest, Sha256};
+            row.question = format!("sha256:{:x}", Sha256::digest(row.question.as_bytes()));
+            input = serde_json::to_string(&row)?;
+        }
         let turn = serde_json::from_value(
             json!({"actor":actor,"expected_rev":rev,"source_pos":rev+1,"input_id":command(&q.operation),
             "proposal":{"state":"{}","log":[],"messages":[],"timers":[],"answer":{"tag":"accepted"},"effects":[{"effect_id":effect,"kind":"aside","class":"never_repeat","payload":input}]}}),
@@ -161,7 +199,7 @@ impl Joined {
             Ok(())
         })?;
         ensure!(outcome == a::Commit::Committed, "operation already exists");
-        if let Ok(ticket) = self.side_ticket(s, &effect) {
+        if let Ok(ticket) = self.side_ticket(s, &effect, history) {
             let _ = ticket.send(link).await;
         }
         self.db.write_with(|tx| {
@@ -172,19 +210,28 @@ impl Joined {
             Ok(())
         })
     }
+    pub(crate) fn side_effect(
+        &self,
+        s: &str,
+        op: &str,
+        worker: &str,
+        pending: bool,
+    ) -> Result<Option<String>> {
+        self.db.read_with(|tx|Ok(tx.query_row("SELECT effect FROM side_questions WHERE session=? AND operation=? AND worker=? AND scope=? AND (NOT ? OR state='pending')",(s,op,worker,&self.scope,pending),|r|r.get(0)).optional()?))
+    }
     pub(crate) fn side_read(&self, q: &SideRead, worker: Option<String>) -> Result<SideReply> {
         self.db.read_with(|tx|{
             let row=tx.query_row("SELECT operation,question,state,answer,created FROM side_questions WHERE session=? AND (?2 IS NULL OR operation=?2) ORDER BY rowid DESC LIMIT 1",(&q.session,&q.operation),|r|Ok((r.get(0)?,r.get(1)?,r.get::<_,String>(2)?,r.get(3)?,r.get::<_,u64>(4)?))).optional()?;
             let Some((operation,question,status,answer,created))=row else {
                 ensure!(q.operation.is_none(),"missing operation");
-                return Ok(SideReply{state:SideState::Ready,worker,operation:None,question:None,answer:None})
+                return Ok(SideReply{status:None,partial:None,streaming:None,cancel:None,multi_turn:None,cancelled:None,synthetic:None,state:SideState::Ready,worker,operation:None,question:None,answer:None})
             };
             let state=match status.as_str(){
                 "answered"=>SideState::Answered,"refused"=>SideState::Refused,
                 "waiting"|"pending" if (self.now)().saturating_sub(created)<120000=>SideState::Pending,
                 _=>SideState::Unclear,
             };
-            Ok(SideReply{state,worker,operation:Some(operation),question:Some(question),answer})
+            Ok(SideReply{status:None,partial:None,streaming:None,cancel:None,multi_turn:None,cancelled:None,synthetic:None,state,worker,operation:Some(operation),question:Some(question),answer})
         })
     }
 }

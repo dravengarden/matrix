@@ -1,3 +1,4 @@
+import { record } from "../crates/service/contract.generated.ts";
 import type { UiLogs } from "./uiLogs.ts";
 import { decodeBrowserInventory, Refusal as InvalidGrant } from "../crates/signin/contract.generated.ts";
 import { evaluateSessions } from "./evals.ts";
@@ -72,7 +73,9 @@ async function readReport(request: Request, call: Call, list?: () => Promise<rea
     if ((await read("observability")).about === undefined) throw new Error("Unavailable");
     const sessions = await list?.();
     if (sessions === undefined) throw new Error("Disconnected");
-    return diagnostics(url, sessions, Date.now(), logs);
+    const history = logs && path.startsWith("/api/observability/") && record(choice) && choice["ui_history"] === true
+      ? await logs.history(call, request.signal) : logs;
+    return diagnostics(url, sessions, Date.now(), history);
   }
   if (path === "/api/session-maintenance" || path === "/api/telemetry/binding") {
     const data = await read("maintenance");

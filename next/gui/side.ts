@@ -1,5 +1,6 @@
 import {
   decodeSideAsk,
+  decodeSideControl,
   decodeSideRead,
   decodeSideReply,
   fromService,
@@ -13,7 +14,7 @@ export function side(call: Call, supports: (session: string) => boolean) {
     if (body instanceof Refusal) throw new Error("Invalid question");
     return call(path, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "matrix-reads": "side" },
       signal: AbortSignal.timeout(15000),
       body: JSON.stringify(body),
     });
@@ -33,6 +34,9 @@ export function side(call: Call, supports: (session: string) => boolean) {
       if (answer instanceof Refusal) throw new Error("Invalid side answer");
       return answer;
     },
+    async control(input: unknown): Promise<boolean> {
+      return (await post("/v1/side/control", decodeSideControl(input))).status === 202;
+    },
     async ask(input: unknown): Promise<boolean> {
       const response = await post("/v1/side", decodeSideAsk(input));
       if (response.status === 202) return true;
@@ -50,10 +54,11 @@ const unavailable = "Question unavailable. Check the live worker and side questi
 
 export class SideQuestions {
   readonly #api: ReturnType<typeof side>;
+  readonly #caps = new Map<string, Json>();
   readonly #workers = new Map<string, string>();
   readonly #checking = new Map<string, number>();
   readonly #again = new Map<string, ReturnType<typeof setTimeout>>();
-  readonly #pending = new Map<string, { operation: string; interrupt: () => void }>();
+  readonly #pending = new Map<string, { operation: string; interrupt: () => void; stop: (discard: boolean) => void }>();
   #generation = 0;
   #enabled = false;
   #supports: (session: string) => boolean = () => false;
@@ -68,6 +73,7 @@ export class SideQuestions {
     for (const request of this.#pending.values()) request.interrupt();
     this.#enabled = enabled;
     this.#workers.clear();
+    this.#caps.clear();
     this.#checking.clear();
     for (const timer of this.#again.values()) clearTimeout(timer);
     this.#again.clear();
@@ -77,7 +83,7 @@ export class SideQuestions {
     return this.#enabled ? { btw: this.capabilities(session) } : {};
   }
   capabilities(session: string): Json {
-    return { supported: this.#workers.has(session), streaming: false, cancel: false, multi_turn: false, promote_native: false };
+    return { supported: this.#workers.has(session), streaming: false, cancel: false, multi_turn: false, promote_native: false, ...this.#caps.get(session) };
   }
   // Probe only opened conversations. Optional worker reads never delay the transcript.
   async probe(session: string, changed: () => void): Promise<void> {
@@ -105,10 +111,22 @@ export class SideQuestions {
     const before = this.#workers.get(session);
     if (result?.worker) this.#workers.set(session, result.worker);
     else this.#workers.delete(session);
-    if (before !== result?.worker) changed();
+    const prior = this.#caps.get(session);
+    const caps = result?.worker ? { streaming: result.streaming === true, cancel: result.cancel === true, multi_turn: result.multi_turn === true } : undefined;
+    if (caps) this.#caps.set(session, caps);
+    else this.#caps.delete(session);
+    if (before !== result?.worker || JSON.stringify(prior) !== JSON.stringify(caps)) changed();
   }
   discard(session: string, conversation: unknown): void {
-    if (typeof conversation === "string") this.#pending.delete(JSON.stringify([session, conversation]));
+    if (typeof conversation !== "string") return;
+    const key = JSON.stringify([session, conversation]);
+    this.#pending.get(key)?.stop(true);
+    this.#pending.delete(key);
+  }
+  cancel(session: string, message: Json): void {
+    const pending = this.#pending.get(JSON.stringify([session, message["conversation_id"]]));
+    if (pending && pending.operation === message["request_id"] && this.#caps.get(session)?.["cancel"])
+      pending.stop(false);
   }
   async ask(session: string, message: Json, send: (event: Json) => void): Promise<void> {
     const { request_id: operation, conversation_id: conversation, question, history } = message;
@@ -116,25 +134,46 @@ export class SideQuestions {
     const emit = (event: Json) => send({ type: "btw_event", session_id: session, conversation_id: conversation, request_id: operation, event });
     const fail = (message: string) => emit({ kind: "error", message });
     if (!worker || typeof operation !== "string" || typeof conversation !== "string" ||
-        typeof question !== "string" || !question.trim() || question.length > 2048 ||
-        (history !== undefined && (!array(history) || history.length !== 0))) return fail(unavailable);
+        typeof question !== "string" || !question.trim() || new TextEncoder().encode(question).length > 65536 ||
+        (history !== undefined && (!array(history) || (history.length !== 0 && !this.#caps.get(session)?.["multi_turn"])))) return fail(unavailable);
     const key = JSON.stringify([session, conversation]);
     if (this.#pending.get(key)?.operation === operation) return;
     if (this.#pending.has(key) || this.#pending.size >= 32) return fail(unavailable);
-    const request = { operation, interrupt: () => fail(uncertain) };
+    const submitted = this.#api.ask({ session, operation, worker, question,
+      ...(array(history) && history.length ? { history } : {}),
+    }).catch(() => undefined);
+    const stop = (discard: boolean) => {
+      void submitted.then(accepted => {
+        if (accepted !== false && (discard || current()))
+          return this.#api.control({ session, operation, worker, discard });
+        return false;
+      }).catch(() => false);
+    };
+    const request = { operation, interrupt: () => fail(uncertain), stop };
     this.#pending.set(key, request);
     const current = () => this.#pending.get(key) === request;
     try {
       // A lost submission response permits only a read of the same operation.
-      const accepted = await this.#api.ask({ session, operation, worker, question }).catch(() => undefined);
+      const accepted = await submitted;
+      let partial = "";
+      let status: string | undefined;
       if (!current()) return;
       if (accepted === false) return fail(unavailable);
       for (let i = 0; i < 120 && current(); i++) {
         const reply = await this.#api.read(session, operation);
         if (!current()) return;
         if (reply.operation !== operation || reply.question !== question) return fail(uncertain);
+        if (reply.cancelled) return emit({ kind: "cancelled" });
+        if (reply.status && reply.status !== status) {
+          status = reply.status;
+          emit({ kind: "status", status });
+        }
+        if (reply.partial && reply.partial.startsWith(partial) && reply.partial.length > partial.length) {
+          emit({ kind: "delta", text: reply.partial.slice(partial.length) });
+          partial = reply.partial;
+        }
         if (reply.state === "answered" && reply.answer !== undefined)
-          return emit({ kind: "completed", answer: reply.answer, synthetic: false });
+          return emit({ kind: "completed", answer: reply.answer, synthetic: reply.synthetic === true });
         if (reply.state !== "pending") return fail(reply.state === "refused" ? unavailable : uncertain);
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }

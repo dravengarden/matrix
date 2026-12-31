@@ -1968,3 +1968,701 @@ impl<'de> serde::Deserialize<'de> for TurnReading {
         })
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UiBatch {
+    pub digest: UiDigest,
+    pub surface: UiSurface,
+    pub build: UiBuild,
+    pub items: UiFailures,
+}
+impl<'de> serde::Deserialize<'de> for UiBatch {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            digest: UiDigest,
+            surface: UiSurface,
+            build: UiBuild,
+            items: UiFailures,
+        }
+        let wire: Wire = object(d)?;
+        if wire.digest.len() > 64
+            || !wire
+                .digest
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .digest
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "UiBatch.digest: expected UiDigest token up to 64, got {:?}",
+                wire.digest
+            )));
+        }
+
+        if wire.build.len() > 128
+            || !wire.build.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:+-".contains(c)
+            })
+            || !wire.build.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:+-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "UiBatch.build: expected UiBuild token up to 128, got {:?}",
+                wire.build
+            )));
+        }
+        if wire.items.len() > 64 {
+            return Err(serde::de::Error::custom(format!(
+                "UiBatch.items: expected length <= 64, got {:?}",
+                wire.items.len()
+            )));
+        }
+        Ok(Self {
+            digest: wire.digest,
+            surface: wire.surface,
+            build: wire.build,
+            items: wire.items,
+        })
+    }
+}
+
+pub type UiBuild = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum UiCode {
+    #[serde(rename = "delivery_dot_anomaly_dot_current_turn_failed")]
+    DeliveryDotAnomalyDotCurrentTurnFailed,
+    #[serde(rename = "delivery_dot_anomaly_dot_delayed")]
+    DeliveryDotAnomalyDotDelayed,
+    #[serde(rename = "delivery_dot_anomaly_dot_failed")]
+    DeliveryDotAnomalyDotFailed,
+    #[serde(rename = "delivery_dot_anomaly_dot_outbox_persist_failed")]
+    DeliveryDotAnomalyDotOutboxPersistFailed,
+    #[serde(rename = "delivery_dot_anomaly_dot_parked")]
+    DeliveryDotAnomalyDotParked,
+    #[serde(rename = "delivery_dot_anomaly_dot_send_error")]
+    DeliveryDotAnomalyDotSendError,
+    #[serde(rename = "delivery_dot_anomaly_dot_settle_skipped")]
+    DeliveryDotAnomalyDotSettleSkipped,
+    #[serde(rename = "delivery_dot_anomaly_dot_timeout")]
+    DeliveryDotAnomalyDotTimeout,
+    #[serde(rename = "delivery_dot_current_turn")]
+    DeliveryDotCurrentTurn,
+    #[serde(rename = "delivery_dot_echo_dot_reconcile")]
+    DeliveryDotEchoDotReconcile,
+    #[serde(rename = "delivery_dot_outbox_dot_persist")]
+    DeliveryDotOutboxDotPersist,
+    #[serde(rename = "delivery_dot_send_dot_attempt")]
+    DeliveryDotSendDotAttempt,
+    #[serde(rename = "delivery_dot_send_dot_blocked")]
+    DeliveryDotSendDotBlocked,
+    #[serde(rename = "delivery_dot_send_dot_captured")]
+    DeliveryDotSendDotCaptured,
+    #[serde(rename = "delivery_dot_settle")]
+    DeliveryDotSettle,
+    #[serde(rename = "delivery_dot_ws_dot_dispatch")]
+    DeliveryDotWsDotDispatch,
+    #[serde(rename = "draft_dot_anomaly_dot_idb_write_failed")]
+    DraftDotAnomalyDotIdbWriteFailed,
+    #[serde(rename = "draft_dot_anomaly_dot_restore_orphan_refs")]
+    DraftDotAnomalyDotRestoreOrphanRefs,
+    #[serde(rename = "draft_dot_anomaly_dot_server_action_failed")]
+    DraftDotAnomalyDotServerActionFailed,
+    #[serde(rename = "draft_dot_anomaly_dot_source_vanished")]
+    DraftDotAnomalyDotSourceVanished,
+    #[serde(rename = "draft_dot_anomaly_dot_storage_quota_fallback")]
+    DraftDotAnomalyDotStorageQuotaFallback,
+    #[serde(rename = "draft_dot_buffer_dot_transition")]
+    DraftDotBufferDotTransition,
+    #[serde(rename = "draft_dot_local_dot_clear")]
+    DraftDotLocalDotClear,
+    #[serde(rename = "draft_dot_local_dot_discard")]
+    DraftDotLocalDotDiscard,
+    #[serde(rename = "draft_dot_local_dot_persist")]
+    DraftDotLocalDotPersist,
+    #[serde(rename = "draft_dot_local_dot_restore")]
+    DraftDotLocalDotRestore,
+    #[serde(rename = "draft_dot_server_dot_action")]
+    DraftDotServerDotAction,
+    #[serde(rename = "network_dot_anomaly_dot_bootstrap_failed")]
+    NetworkDotAnomalyDotBootstrapFailed,
+    #[serde(rename = "network_dot_anomaly_dot_bootstrap_slow")]
+    NetworkDotAnomalyDotBootstrapSlow,
+    #[serde(rename = "network_dot_anomaly_dot_bootstrap_timeout")]
+    NetworkDotAnomalyDotBootstrapTimeout,
+    #[serde(rename = "network_dot_anomaly_dot_delivery_options_failed")]
+    NetworkDotAnomalyDotDeliveryOptionsFailed,
+    #[serde(rename = "network_dot_anomaly_dot_half_open_recovery")]
+    NetworkDotAnomalyDotHalfOpenRecovery,
+    #[serde(rename = "network_dot_anomaly_dot_history_page_failed")]
+    NetworkDotAnomalyDotHistoryPageFailed,
+    #[serde(rename = "network_dot_anomaly_dot_history_page_slow")]
+    NetworkDotAnomalyDotHistoryPageSlow,
+    #[serde(rename = "network_dot_anomaly_dot_image_load_failed")]
+    NetworkDotAnomalyDotImageLoadFailed,
+    #[serde(rename = "network_dot_anomaly_dot_image_load_slow")]
+    NetworkDotAnomalyDotImageLoadSlow,
+    #[serde(rename = "network_dot_anomaly_dot_replica_failed")]
+    NetworkDotAnomalyDotReplicaFailed,
+    #[serde(rename = "network_dot_anomaly_dot_review_read_failed")]
+    NetworkDotAnomalyDotReviewReadFailed,
+    #[serde(rename = "network_dot_anomaly_dot_ws_bootstrap_timeout")]
+    NetworkDotAnomalyDotWsBootstrapTimeout,
+    #[serde(rename = "network_dot_anomaly_dot_ws_close_abnormal")]
+    NetworkDotAnomalyDotWsCloseAbnormal,
+    #[serde(rename = "network_dot_anomaly_dot_ws_connect_timeout")]
+    NetworkDotAnomalyDotWsConnectTimeout,
+    #[serde(rename = "network_dot_anomaly_dot_ws_error")]
+    NetworkDotAnomalyDotWsError,
+    #[serde(rename = "network_dot_anomaly_dot_ws_probe_timeout")]
+    NetworkDotAnomalyDotWsProbeTimeout,
+    #[serde(rename = "network_dot_connectivity")]
+    NetworkDotConnectivity,
+    #[serde(rename = "network_dot_http_completed")]
+    NetworkDotHttpCompleted,
+    #[serde(rename = "network_dot_http_failed")]
+    NetworkDotHttpFailed,
+    #[serde(rename = "network_dot_load_dot_bootstrap")]
+    NetworkDotLoadDotBootstrap,
+    #[serde(rename = "network_dot_load_dot_delivery_options")]
+    NetworkDotLoadDotDeliveryOptions,
+    #[serde(rename = "network_dot_load_dot_history_page")]
+    NetworkDotLoadDotHistoryPage,
+    #[serde(rename = "network_dot_load_dot_image")]
+    NetworkDotLoadDotImage,
+    #[serde(rename = "network_dot_load_dot_replica")]
+    NetworkDotLoadDotReplica,
+    #[serde(rename = "network_dot_load_dot_review")]
+    NetworkDotLoadDotReview,
+    #[serde(rename = "network_dot_ws_dot_lifecycle")]
+    NetworkDotWsDotLifecycle,
+    #[serde(rename = "queue_dot_anomaly_dot_edit_hold_lost")]
+    QueueDotAnomalyDotEditHoldLost,
+    #[serde(rename = "queue_dot_anomaly_dot_hydrate_failed")]
+    QueueDotAnomalyDotHydrateFailed,
+    #[serde(rename = "queue_dot_anomaly_dot_mutation_failed")]
+    QueueDotAnomalyDotMutationFailed,
+    #[serde(rename = "queue_dot_anomaly_dot_orphan_rescued")]
+    QueueDotAnomalyDotOrphanRescued,
+    #[serde(rename = "queue_dot_anomaly_dot_parked_stale_edit")]
+    QueueDotAnomalyDotParkedStaleEdit,
+    #[serde(rename = "queue_dot_anomaly_dot_resync_stale")]
+    QueueDotAnomalyDotResyncStale,
+    #[serde(rename = "queue_dot_edit_hold")]
+    QueueDotEditHold,
+    #[serde(rename = "queue_dot_mutation")]
+    QueueDotMutation,
+    #[serde(rename = "queue_dot_outbox_dot_hydrate")]
+    QueueDotOutboxDotHydrate,
+    #[serde(rename = "queue_dot_sync_patch")]
+    QueueDotSyncPatch,
+    #[serde(rename = "richtext_dot_anomaly_dot_caret_repair")]
+    RichtextDotAnomalyDotCaretRepair,
+    #[serde(rename = "richtext_dot_anomaly_dot_caret_zero_after_paste")]
+    RichtextDotAnomalyDotCaretZeroAfterPaste,
+    #[serde(rename = "richtext_dot_anomaly_dot_caret_zero_after_swap")]
+    RichtextDotAnomalyDotCaretZeroAfterSwap,
+    #[serde(rename = "richtext_dot_anomaly_dot_caret_zero_unexpected")]
+    RichtextDotAnomalyDotCaretZeroUnexpected,
+    #[serde(rename = "richtext_dot_anomaly_dot_cursor_missing")]
+    RichtextDotAnomalyDotCursorMissing,
+    #[serde(rename = "richtext_dot_anomaly_dot_focus_lost_after_swap")]
+    RichtextDotAnomalyDotFocusLostAfterSwap,
+    #[serde(rename = "richtext_dot_anomaly_dot_ime_session")]
+    RichtextDotAnomalyDotImeSession,
+    #[serde(rename = "richtext_dot_anomaly_dot_mdlive_error")]
+    RichtextDotAnomalyDotMdliveError,
+    #[serde(rename = "richtext_dot_anomaly_dot_mdlive_slow")]
+    RichtextDotAnomalyDotMdliveSlow,
+    #[serde(rename = "richtext_dot_anomaly_dot_slow_update")]
+    RichtextDotAnomalyDotSlowUpdate,
+    #[serde(rename = "richtext_dot_cm6_dot_activity")]
+    RichtextDotCm6DotActivity,
+    #[serde(rename = "richtext_dot_cm6_dot_focus")]
+    RichtextDotCm6DotFocus,
+    #[serde(rename = "richtext_dot_cm6_dot_step")]
+    RichtextDotCm6DotStep,
+    #[serde(rename = "richtext_dot_cm6_dot_transaction")]
+    RichtextDotCm6DotTransaction,
+    #[serde(rename = "richtext_dot_command")]
+    RichtextDotCommand,
+    #[serde(rename = "richtext_dot_host_swap")]
+    RichtextDotHostSwap,
+    #[serde(rename = "richtext_dot_ime_dot_session")]
+    RichtextDotImeDotSession,
+    #[serde(rename = "richtext_dot_mdlive_dot_composing_defer")]
+    RichtextDotMdliveDotComposingDefer,
+    #[serde(rename = "richtext_dot_mdlive_dot_composing_resume")]
+    RichtextDotMdliveDotComposingResume,
+    #[serde(rename = "richtext_dot_mdlive_dot_rebuild")]
+    RichtextDotMdliveDotRebuild,
+    #[serde(rename = "richtext_dot_mdlive_dot_summary")]
+    RichtextDotMdliveDotSummary,
+    #[serde(rename = "richtext_dot_mode_dot_source")]
+    RichtextDotModeDotSource,
+    #[serde(rename = "richtext_dot_paste")]
+    RichtextDotPaste,
+    #[serde(rename = "richtext_dot_remote_sync")]
+    RichtextDotRemoteSync,
+    #[serde(rename = "richtext_dot_vim_dot_mode")]
+    RichtextDotVimDotMode,
+    #[serde(rename = "signals_dot_action_completed")]
+    SignalsDotActionCompleted,
+    #[serde(rename = "signals_dot_action_failed")]
+    SignalsDotActionFailed,
+    #[serde(rename = "signals_dot_client_dropped")]
+    SignalsDotClientDropped,
+    #[serde(rename = "signals_dot_continuity_dot_blank_page")]
+    SignalsDotContinuityDotBlankPage,
+    #[serde(rename = "signals_dot_continuity_dot_layout_jump")]
+    SignalsDotContinuityDotLayoutJump,
+    #[serde(rename = "signals_dot_continuity_dot_placeholder_flash")]
+    SignalsDotContinuityDotPlaceholderFlash,
+    #[serde(rename = "signals_dot_continuity_dot_placeholder_reentry")]
+    SignalsDotContinuityDotPlaceholderReentry,
+    #[serde(rename = "signals_dot_spool_unavailable")]
+    SignalsDotSpoolUnavailable,
+    #[serde(rename = "signals_dot_unknown_code")]
+    SignalsDotUnknownCode,
+    #[serde(rename = "transcript_dot_scroll_dot_anchor")]
+    TranscriptDotScrollDotAnchor,
+    #[serde(rename = "transcript_dot_scroll_dot_anomaly_dot_detach_snapback")]
+    TranscriptDotScrollDotAnomalyDotDetachSnapback,
+    #[serde(rename = "transcript_dot_scroll_dot_anomaly_dot_follow_drift")]
+    TranscriptDotScrollDotAnomalyDotFollowDrift,
+    #[serde(rename = "transcript_dot_scroll_dot_anomaly_dot_prepend_jump_recovered")]
+    TranscriptDotScrollDotAnomalyDotPrependJumpRecovered,
+    #[serde(rename = "transcript_dot_scroll_dot_anomaly_dot_render_pause_stuck")]
+    TranscriptDotScrollDotAnomalyDotRenderPauseStuck,
+    #[serde(rename = "transcript_dot_scroll_dot_anomaly_dot_restore_timeout")]
+    TranscriptDotScrollDotAnomalyDotRestoreTimeout,
+    #[serde(rename = "transcript_dot_scroll_dot_anomaly_dot_scrollback_failed")]
+    TranscriptDotScrollDotAnomalyDotScrollbackFailed,
+    #[serde(rename = "transcript_dot_scroll_dot_anomaly_dot_stalled_swipe")]
+    TranscriptDotScrollDotAnomalyDotStalledSwipe,
+    #[serde(rename = "transcript_dot_scroll_dot_anomaly_dot_unexpected_jump")]
+    TranscriptDotScrollDotAnomalyDotUnexpectedJump,
+    #[serde(rename = "transcript_dot_scroll_dot_follow")]
+    TranscriptDotScrollDotFollow,
+    #[serde(rename = "transcript_dot_scroll_dot_gesture")]
+    TranscriptDotScrollDotGesture,
+    #[serde(rename = "transcript_dot_scroll_dot_gesture_start")]
+    TranscriptDotScrollDotGestureStart,
+    #[serde(rename = "transcript_dot_scroll_dot_live_window")]
+    TranscriptDotScrollDotLiveWindow,
+    #[serde(rename = "transcript_dot_scroll_dot_scrollback")]
+    TranscriptDotScrollDotScrollback,
+    #[serde(rename = "transcript_dot_scroll_dot_viewport_restore")]
+    TranscriptDotScrollDotViewportRestore,
+    #[serde(rename = "transcript_dot_viewport_restore_dot_offset_fallback")]
+    TranscriptDotViewportRestoreDotOffsetFallback,
+    #[serde(rename = "transcript_dot_viewport_restore_dot_timeout")]
+    TranscriptDotViewportRestoreDotTimeout,
+}
+impl TryFrom<String> for UiCode {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "delivery_dot_anomaly_dot_current_turn_failed" => {
+                Ok(Self::DeliveryDotAnomalyDotCurrentTurnFailed)
+            }
+            "delivery_dot_anomaly_dot_delayed" => Ok(Self::DeliveryDotAnomalyDotDelayed),
+            "delivery_dot_anomaly_dot_failed" => Ok(Self::DeliveryDotAnomalyDotFailed),
+            "delivery_dot_anomaly_dot_outbox_persist_failed" => {
+                Ok(Self::DeliveryDotAnomalyDotOutboxPersistFailed)
+            }
+            "delivery_dot_anomaly_dot_parked" => Ok(Self::DeliveryDotAnomalyDotParked),
+            "delivery_dot_anomaly_dot_send_error" => Ok(Self::DeliveryDotAnomalyDotSendError),
+            "delivery_dot_anomaly_dot_settle_skipped" => {
+                Ok(Self::DeliveryDotAnomalyDotSettleSkipped)
+            }
+            "delivery_dot_anomaly_dot_timeout" => Ok(Self::DeliveryDotAnomalyDotTimeout),
+            "delivery_dot_current_turn" => Ok(Self::DeliveryDotCurrentTurn),
+            "delivery_dot_echo_dot_reconcile" => Ok(Self::DeliveryDotEchoDotReconcile),
+            "delivery_dot_outbox_dot_persist" => Ok(Self::DeliveryDotOutboxDotPersist),
+            "delivery_dot_send_dot_attempt" => Ok(Self::DeliveryDotSendDotAttempt),
+            "delivery_dot_send_dot_blocked" => Ok(Self::DeliveryDotSendDotBlocked),
+            "delivery_dot_send_dot_captured" => Ok(Self::DeliveryDotSendDotCaptured),
+            "delivery_dot_settle" => Ok(Self::DeliveryDotSettle),
+            "delivery_dot_ws_dot_dispatch" => Ok(Self::DeliveryDotWsDotDispatch),
+            "draft_dot_anomaly_dot_idb_write_failed" => Ok(Self::DraftDotAnomalyDotIdbWriteFailed),
+            "draft_dot_anomaly_dot_restore_orphan_refs" => {
+                Ok(Self::DraftDotAnomalyDotRestoreOrphanRefs)
+            }
+            "draft_dot_anomaly_dot_server_action_failed" => {
+                Ok(Self::DraftDotAnomalyDotServerActionFailed)
+            }
+            "draft_dot_anomaly_dot_source_vanished" => Ok(Self::DraftDotAnomalyDotSourceVanished),
+            "draft_dot_anomaly_dot_storage_quota_fallback" => {
+                Ok(Self::DraftDotAnomalyDotStorageQuotaFallback)
+            }
+            "draft_dot_buffer_dot_transition" => Ok(Self::DraftDotBufferDotTransition),
+            "draft_dot_local_dot_clear" => Ok(Self::DraftDotLocalDotClear),
+            "draft_dot_local_dot_discard" => Ok(Self::DraftDotLocalDotDiscard),
+            "draft_dot_local_dot_persist" => Ok(Self::DraftDotLocalDotPersist),
+            "draft_dot_local_dot_restore" => Ok(Self::DraftDotLocalDotRestore),
+            "draft_dot_server_dot_action" => Ok(Self::DraftDotServerDotAction),
+            "network_dot_anomaly_dot_bootstrap_failed" => {
+                Ok(Self::NetworkDotAnomalyDotBootstrapFailed)
+            }
+            "network_dot_anomaly_dot_bootstrap_slow" => Ok(Self::NetworkDotAnomalyDotBootstrapSlow),
+            "network_dot_anomaly_dot_bootstrap_timeout" => {
+                Ok(Self::NetworkDotAnomalyDotBootstrapTimeout)
+            }
+            "network_dot_anomaly_dot_delivery_options_failed" => {
+                Ok(Self::NetworkDotAnomalyDotDeliveryOptionsFailed)
+            }
+            "network_dot_anomaly_dot_half_open_recovery" => {
+                Ok(Self::NetworkDotAnomalyDotHalfOpenRecovery)
+            }
+            "network_dot_anomaly_dot_history_page_failed" => {
+                Ok(Self::NetworkDotAnomalyDotHistoryPageFailed)
+            }
+            "network_dot_anomaly_dot_history_page_slow" => {
+                Ok(Self::NetworkDotAnomalyDotHistoryPageSlow)
+            }
+            "network_dot_anomaly_dot_image_load_failed" => {
+                Ok(Self::NetworkDotAnomalyDotImageLoadFailed)
+            }
+            "network_dot_anomaly_dot_image_load_slow" => {
+                Ok(Self::NetworkDotAnomalyDotImageLoadSlow)
+            }
+            "network_dot_anomaly_dot_replica_failed" => Ok(Self::NetworkDotAnomalyDotReplicaFailed),
+            "network_dot_anomaly_dot_review_read_failed" => {
+                Ok(Self::NetworkDotAnomalyDotReviewReadFailed)
+            }
+            "network_dot_anomaly_dot_ws_bootstrap_timeout" => {
+                Ok(Self::NetworkDotAnomalyDotWsBootstrapTimeout)
+            }
+            "network_dot_anomaly_dot_ws_close_abnormal" => {
+                Ok(Self::NetworkDotAnomalyDotWsCloseAbnormal)
+            }
+            "network_dot_anomaly_dot_ws_connect_timeout" => {
+                Ok(Self::NetworkDotAnomalyDotWsConnectTimeout)
+            }
+            "network_dot_anomaly_dot_ws_error" => Ok(Self::NetworkDotAnomalyDotWsError),
+            "network_dot_anomaly_dot_ws_probe_timeout" => {
+                Ok(Self::NetworkDotAnomalyDotWsProbeTimeout)
+            }
+            "network_dot_connectivity" => Ok(Self::NetworkDotConnectivity),
+            "network_dot_http_completed" => Ok(Self::NetworkDotHttpCompleted),
+            "network_dot_http_failed" => Ok(Self::NetworkDotHttpFailed),
+            "network_dot_load_dot_bootstrap" => Ok(Self::NetworkDotLoadDotBootstrap),
+            "network_dot_load_dot_delivery_options" => Ok(Self::NetworkDotLoadDotDeliveryOptions),
+            "network_dot_load_dot_history_page" => Ok(Self::NetworkDotLoadDotHistoryPage),
+            "network_dot_load_dot_image" => Ok(Self::NetworkDotLoadDotImage),
+            "network_dot_load_dot_replica" => Ok(Self::NetworkDotLoadDotReplica),
+            "network_dot_load_dot_review" => Ok(Self::NetworkDotLoadDotReview),
+            "network_dot_ws_dot_lifecycle" => Ok(Self::NetworkDotWsDotLifecycle),
+            "queue_dot_anomaly_dot_edit_hold_lost" => Ok(Self::QueueDotAnomalyDotEditHoldLost),
+            "queue_dot_anomaly_dot_hydrate_failed" => Ok(Self::QueueDotAnomalyDotHydrateFailed),
+            "queue_dot_anomaly_dot_mutation_failed" => Ok(Self::QueueDotAnomalyDotMutationFailed),
+            "queue_dot_anomaly_dot_orphan_rescued" => Ok(Self::QueueDotAnomalyDotOrphanRescued),
+            "queue_dot_anomaly_dot_parked_stale_edit" => {
+                Ok(Self::QueueDotAnomalyDotParkedStaleEdit)
+            }
+            "queue_dot_anomaly_dot_resync_stale" => Ok(Self::QueueDotAnomalyDotResyncStale),
+            "queue_dot_edit_hold" => Ok(Self::QueueDotEditHold),
+            "queue_dot_mutation" => Ok(Self::QueueDotMutation),
+            "queue_dot_outbox_dot_hydrate" => Ok(Self::QueueDotOutboxDotHydrate),
+            "queue_dot_sync_patch" => Ok(Self::QueueDotSyncPatch),
+            "richtext_dot_anomaly_dot_caret_repair" => Ok(Self::RichtextDotAnomalyDotCaretRepair),
+            "richtext_dot_anomaly_dot_caret_zero_after_paste" => {
+                Ok(Self::RichtextDotAnomalyDotCaretZeroAfterPaste)
+            }
+            "richtext_dot_anomaly_dot_caret_zero_after_swap" => {
+                Ok(Self::RichtextDotAnomalyDotCaretZeroAfterSwap)
+            }
+            "richtext_dot_anomaly_dot_caret_zero_unexpected" => {
+                Ok(Self::RichtextDotAnomalyDotCaretZeroUnexpected)
+            }
+            "richtext_dot_anomaly_dot_cursor_missing" => {
+                Ok(Self::RichtextDotAnomalyDotCursorMissing)
+            }
+            "richtext_dot_anomaly_dot_focus_lost_after_swap" => {
+                Ok(Self::RichtextDotAnomalyDotFocusLostAfterSwap)
+            }
+            "richtext_dot_anomaly_dot_ime_session" => Ok(Self::RichtextDotAnomalyDotImeSession),
+            "richtext_dot_anomaly_dot_mdlive_error" => Ok(Self::RichtextDotAnomalyDotMdliveError),
+            "richtext_dot_anomaly_dot_mdlive_slow" => Ok(Self::RichtextDotAnomalyDotMdliveSlow),
+            "richtext_dot_anomaly_dot_slow_update" => Ok(Self::RichtextDotAnomalyDotSlowUpdate),
+            "richtext_dot_cm6_dot_activity" => Ok(Self::RichtextDotCm6DotActivity),
+            "richtext_dot_cm6_dot_focus" => Ok(Self::RichtextDotCm6DotFocus),
+            "richtext_dot_cm6_dot_step" => Ok(Self::RichtextDotCm6DotStep),
+            "richtext_dot_cm6_dot_transaction" => Ok(Self::RichtextDotCm6DotTransaction),
+            "richtext_dot_command" => Ok(Self::RichtextDotCommand),
+            "richtext_dot_host_swap" => Ok(Self::RichtextDotHostSwap),
+            "richtext_dot_ime_dot_session" => Ok(Self::RichtextDotImeDotSession),
+            "richtext_dot_mdlive_dot_composing_defer" => {
+                Ok(Self::RichtextDotMdliveDotComposingDefer)
+            }
+            "richtext_dot_mdlive_dot_composing_resume" => {
+                Ok(Self::RichtextDotMdliveDotComposingResume)
+            }
+            "richtext_dot_mdlive_dot_rebuild" => Ok(Self::RichtextDotMdliveDotRebuild),
+            "richtext_dot_mdlive_dot_summary" => Ok(Self::RichtextDotMdliveDotSummary),
+            "richtext_dot_mode_dot_source" => Ok(Self::RichtextDotModeDotSource),
+            "richtext_dot_paste" => Ok(Self::RichtextDotPaste),
+            "richtext_dot_remote_sync" => Ok(Self::RichtextDotRemoteSync),
+            "richtext_dot_vim_dot_mode" => Ok(Self::RichtextDotVimDotMode),
+            "signals_dot_action_completed" => Ok(Self::SignalsDotActionCompleted),
+            "signals_dot_action_failed" => Ok(Self::SignalsDotActionFailed),
+            "signals_dot_client_dropped" => Ok(Self::SignalsDotClientDropped),
+            "signals_dot_continuity_dot_blank_page" => Ok(Self::SignalsDotContinuityDotBlankPage),
+            "signals_dot_continuity_dot_layout_jump" => Ok(Self::SignalsDotContinuityDotLayoutJump),
+            "signals_dot_continuity_dot_placeholder_flash" => {
+                Ok(Self::SignalsDotContinuityDotPlaceholderFlash)
+            }
+            "signals_dot_continuity_dot_placeholder_reentry" => {
+                Ok(Self::SignalsDotContinuityDotPlaceholderReentry)
+            }
+            "signals_dot_spool_unavailable" => Ok(Self::SignalsDotSpoolUnavailable),
+            "signals_dot_unknown_code" => Ok(Self::SignalsDotUnknownCode),
+            "transcript_dot_scroll_dot_anchor" => Ok(Self::TranscriptDotScrollDotAnchor),
+            "transcript_dot_scroll_dot_anomaly_dot_detach_snapback" => {
+                Ok(Self::TranscriptDotScrollDotAnomalyDotDetachSnapback)
+            }
+            "transcript_dot_scroll_dot_anomaly_dot_follow_drift" => {
+                Ok(Self::TranscriptDotScrollDotAnomalyDotFollowDrift)
+            }
+            "transcript_dot_scroll_dot_anomaly_dot_prepend_jump_recovered" => {
+                Ok(Self::TranscriptDotScrollDotAnomalyDotPrependJumpRecovered)
+            }
+            "transcript_dot_scroll_dot_anomaly_dot_render_pause_stuck" => {
+                Ok(Self::TranscriptDotScrollDotAnomalyDotRenderPauseStuck)
+            }
+            "transcript_dot_scroll_dot_anomaly_dot_restore_timeout" => {
+                Ok(Self::TranscriptDotScrollDotAnomalyDotRestoreTimeout)
+            }
+            "transcript_dot_scroll_dot_anomaly_dot_scrollback_failed" => {
+                Ok(Self::TranscriptDotScrollDotAnomalyDotScrollbackFailed)
+            }
+            "transcript_dot_scroll_dot_anomaly_dot_stalled_swipe" => {
+                Ok(Self::TranscriptDotScrollDotAnomalyDotStalledSwipe)
+            }
+            "transcript_dot_scroll_dot_anomaly_dot_unexpected_jump" => {
+                Ok(Self::TranscriptDotScrollDotAnomalyDotUnexpectedJump)
+            }
+            "transcript_dot_scroll_dot_follow" => Ok(Self::TranscriptDotScrollDotFollow),
+            "transcript_dot_scroll_dot_gesture" => Ok(Self::TranscriptDotScrollDotGesture),
+            "transcript_dot_scroll_dot_gesture_start" => {
+                Ok(Self::TranscriptDotScrollDotGestureStart)
+            }
+            "transcript_dot_scroll_dot_live_window" => Ok(Self::TranscriptDotScrollDotLiveWindow),
+            "transcript_dot_scroll_dot_scrollback" => Ok(Self::TranscriptDotScrollDotScrollback),
+            "transcript_dot_scroll_dot_viewport_restore" => {
+                Ok(Self::TranscriptDotScrollDotViewportRestore)
+            }
+            "transcript_dot_viewport_restore_dot_offset_fallback" => {
+                Ok(Self::TranscriptDotViewportRestoreDotOffsetFallback)
+            }
+            "transcript_dot_viewport_restore_dot_timeout" => {
+                Ok(Self::TranscriptDotViewportRestoreDotTimeout)
+            }
+            _ => Err(format!("expected UiCode, got {:?}", value)),
+        }
+    }
+}
+
+pub type UiDigest = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UiFailure {
+    pub index: UiIndex,
+    pub ts_ms: Count,
+    pub code: UiCode,
+    pub level: UiLevel,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<UiDigest>,
+}
+impl<'de> serde::Deserialize<'de> for UiFailure {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            index: UiIndex,
+            ts_ms: Count,
+            code: UiCode,
+            level: UiLevel,
+            #[serde(default, deserialize_with = "present")]
+            trace_id: Option<UiDigest>,
+        }
+        let wire: Wire = object(d)?;
+        if !(0..=63).contains(&wire.index) {
+            return Err(serde::de::Error::custom(format!(
+                "UiFailure.index: expected 0..=63, got {:?}",
+                wire.index
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.ts_ms) {
+            return Err(serde::de::Error::custom(format!(
+                "UiFailure.ts_ms: expected 0..=9007199254740991, got {:?}",
+                wire.ts_ms
+            )));
+        }
+
+        for value in wire.trace_id.as_slice() {
+            if value.len() > 64
+                || !value.starts_with(|c: char| "0123456789abcdef".contains(c))
+                || !value
+                    .chars()
+                    .skip(1)
+                    .all(|c| "0123456789abcdef".contains(c))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "UiFailure.trace_id: expected UiDigest token up to 64, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            index: wire.index,
+            ts_ms: wire.ts_ms,
+            code: wire.code,
+            level: wire.level,
+            trace_id: wire.trace_id,
+        })
+    }
+}
+
+pub type UiFailures = Vec<UiFailure>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UiHistory {
+    pub items: UiRecords,
+    pub truncated: Flag,
+}
+impl<'de> serde::Deserialize<'de> for UiHistory {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            items: UiRecords,
+            truncated: Flag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.items.len() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "UiHistory.items: expected length <= 1024, got {:?}",
+                wire.items.len()
+            )));
+        }
+        Ok(Self {
+            items: wire.items,
+            truncated: wire.truncated,
+        })
+    }
+}
+
+pub type UiIndex = u64;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum UiLevel {
+    #[serde(rename = "warning")]
+    Warning,
+    #[serde(rename = "error")]
+    Error,
+    #[serde(rename = "critical")]
+    Critical,
+}
+impl TryFrom<String> for UiLevel {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "warning" => Ok(Self::Warning),
+            "error" => Ok(Self::Error),
+            "critical" => Ok(Self::Critical),
+            _ => Err(format!("expected UiLevel, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UiRecord {
+    pub digest: UiDigest,
+    pub surface: UiSurface,
+    pub build: UiBuild,
+    pub item: UiFailure,
+}
+impl<'de> serde::Deserialize<'de> for UiRecord {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            digest: UiDigest,
+            surface: UiSurface,
+            build: UiBuild,
+            item: UiFailure,
+        }
+        let wire: Wire = object(d)?;
+        if wire.digest.len() > 64
+            || !wire
+                .digest
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .digest
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "UiRecord.digest: expected UiDigest token up to 64, got {:?}",
+                wire.digest
+            )));
+        }
+
+        if wire.build.len() > 128
+            || !wire.build.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:+-".contains(c)
+            })
+            || !wire.build.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:+-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "UiRecord.build: expected UiBuild token up to 128, got {:?}",
+                wire.build
+            )));
+        }
+        Ok(Self {
+            digest: wire.digest,
+            surface: wire.surface,
+            build: wire.build,
+            item: wire.item,
+        })
+    }
+}
+
+pub type UiRecords = Vec<UiRecord>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum UiSurface {
+    #[serde(rename = "desktop")]
+    Desktop,
+    #[serde(rename = "mobile")]
+    Mobile,
+    #[serde(rename = "tablet")]
+    Tablet,
+    #[serde(rename = "other")]
+    Other,
+}
+impl TryFrom<String> for UiSurface {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "desktop" => Ok(Self::Desktop),
+            "mobile" => Ok(Self::Mobile),
+            "tablet" => Ok(Self::Tablet),
+            "other" => Ok(Self::Other),
+            _ => Err(format!("expected UiSurface, got {:?}", value)),
+        }
+    }
+}

@@ -407,7 +407,7 @@ export function scanUiBoundaries(rootDir: string): UiBoundaryScan {
   }
 
   const draftFiles: string[] = [];
-  collectAnyFiles(rootDir, "storybook/src/stories/Drafts", draftFiles);
+  collectAnyFiles(rootDir, "stories/src/stories/Drafts", draftFiles);
   draftFiles.sort();
 
   return {

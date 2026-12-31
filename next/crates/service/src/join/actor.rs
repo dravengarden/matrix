@@ -528,12 +528,18 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 {
                     tx.execute("DELETE FROM service_idle_queue WHERE session=?",[session])?;
                 }
+                if let Some(c)=&i.widget{c.commit(tx,session,(service.now)())?;}
                 if let Some(n)=&i.notice{
                     // Do not enqueue behind another turn. Its completion might
                     // spend the last point or advance a person’s waiting text.
                     ensure!(link.is_some() || start.is_some(),"notice waiting for idle parent");
                     n.save(tx,&service.scope,session)?;
                     ensure!(!Joined::confirmed_idle(tx,session)? || start.is_some(),"idle restart not admitted");
+                }
+                if let Some(order) = &i.control {
+                    order.still_asleep(tx, session, i.restart.as_ref())?;
+                    let prompt = i.id.strip_prefix("command:").context("invalid command")?;
+                    order.save(tx, &service, session, prompt, self.now)?;
                 }
                 service.direct_send(tx,session,i,link.as_ref())?;
                 reload::guard(tx,session,&i.id)?;
