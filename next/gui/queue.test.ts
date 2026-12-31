@@ -1002,3 +1002,29 @@ test("cancel submitted only withdraws its editable owner row, resume_turn never 
   expect(sent[0]?.["operation"]).not.toBe("a");
   expect(messages.filter(m=>m["type"]==="error")).toEqual([]);
 });
+
+test("activate all takes only shown ordinary drafts in order and stops at a lost answer", async () => {
+  const sent: Json[] = [];
+  const rows = ["one","recovery-held","two","three"].map(id => ({id,text:id,revision:1}));
+  const current = {...summary,drafts:4};
+  const line = new Matrix(new Service(async (path, init) => {
+    if (path === "/v1/transcript") return Response.json({events:[],first:0,last:0});
+    const q: unknown = JSON.parse(String(init.body));
+    if (!record(q)) throw new Error("fixture");
+    if (q["tag"] === "list") return Response.json({tag:"listing",sessions:[current]});
+    if (q["tag"] === "history") return Response.json({tag:"record",summary:current,items:[kept("gone")],queue:{prompts:[]}});
+    if (q["tag"] === "drafts") return Response.json({tag:"drafts",session,items:rows});
+    sent.push(q);
+    if (sent.length === 2) throw new Error("lost");
+    return accept(q);
+  }));
+  const messages: Json[] = [];
+  await line.connect(m=>messages.push(m),{drafts:true});
+  await line.changed(session);
+  await line.receive({type:"activate_all_drafts",session_id:session});
+  expect(sent).toMatchObject([
+    {tag:"prompt",draft:{id:"one",revision:1},text:"one"},
+    {tag:"prompt",draft:{id:"two",revision:1},text:"two"},
+  ]);
+  expect(messages.some(m=>m["type"]==="error")).toBe(true);
+});
