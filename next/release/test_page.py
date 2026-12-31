@@ -14,9 +14,11 @@ import service
 class Test(unittest.TestCase):
     def test_refuses_everything_but_the_page(self):
         self.assertEqual(page.outside(["next/gui/line.ts", "web/shown.ts", "web/src/App.tsx", "next/install/phone-guard.ts",
-                                       "tests/session-choice/select.mts", "next/release/page.py"]), [])
+                                       "tests/session-choice/select.mts", "next/release/page.py",
+                                       # Only assemble.py imports it, and only to put a page together.
+                                       "next/install/bundle/release.py", "next/install/test_bundle.py"]), [])
         for path in ("next/crates/service/src/http.rs", "next/contract/commands.generated.ts", "next/install/matrix-next.service",
-                     "next/install/login-guard.ts", "next/gui/signIn.ts", "components/server/src/a.rs", "flake.nix", "next/Cargo.lock"):
+                     "next/install/login-guard.ts", "next/install/bundle/publish.py", "next/install/bundle/history.py", "next/gui/signIn.ts", "components/server/src/a.rs", "flake.nix", "next/Cargo.lock"):
             self.assertEqual(page.outside([path]), [path])
 
     def test_back_names_the_previous_page_and_keeps_later_settings(self):
