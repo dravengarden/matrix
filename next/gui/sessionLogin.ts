@@ -126,6 +126,7 @@ export async function sessionLogin(req: Request, raw: unknown, dataset: Json, ca
         const machine = url.searchParams.get("machine_id");
         const ok = enabled && machine === p.machine;
         return json({ account_id:account(p), provider_id:p.provider, machine_id:machine,
+          ...(p.provider === "codex" && row.sign_out !== undefined ? { shared_sign_in:true } : {}),
           available:ok, reason:ok ? null : "Sign-in is unavailable on this Machine.",
           release:ok ? release : null, methods:ok ? [{id:method(p),available:true,reason:null}] : [],
           ...(row.signed_in && (row.generation !== 0 && !Number.isNaN(row.generation)) && machine === p.machine ? {native_profile:{generation:row.generation}} : {}) });
