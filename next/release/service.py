@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Release only the service program of the new Matrix (lane 2). Run on Hawk inside `nix develop`.
 
-  service.py build REV [--read FILE...]   build and pack it, and test the same commit beside it (--read: another file, or one with
+  service.py build REV [--plain] [--read FILE...]   build and pack it, and test the same commit beside it (--read: another file, or one with
                                           a name of lane 3, that you have read; --full: every native test, for the careful lane)
+    --plain builds the program without the release dependency layer.
   service.py test ID [--full]             the tests alone once more
   service.py repack ID                    built before the release under it was live: pack it again on that one, the tests stay good
   service.py live ID                      stage, rehearse on a copy of the ledger, switch, check; goes back when a check is red
@@ -88,7 +89,7 @@ def tested(out, rev, base):
         no(f"no green tests are recorded for {rev[:12]} since {base[:12]}")
 
 
-def build(rev, read, base=None, full=False, thin=False, upload=None):
+def build(rev, read, base=None, full=False, thin=False, upload=None, plain=False):
     rev = run("git", "rev-parse", rev + "^{commit}")
     base = run("git", "rev-parse", base + "^{commit}") if base else page.released()["commit"]
     run("git", "merge-base", "--is-ancestor", base, rev)
@@ -100,7 +101,7 @@ def build(rev, read, base=None, full=False, thin=False, upload=None):
     out.mkdir(parents=True)
     tests = testing(out, rev, base, full)
     try:
-        pack(out, rev, base, thin, upload)
+        pack(out, rev, base, thin, upload, plain)
     except BaseException:
         tests.terminate()
         raise
@@ -143,10 +144,11 @@ def repack(label):
     pack(out, made["commit"], made["base"], made.get("thin", False), made.get("upload"))
 
 
-def pack(out, rev, base, thin=False, upload=None):
+def pack(out, rev, base, thin=False, upload=None, plain=False):
     run("scp", "-q", HERE / "package.nix", "falcon:/tmp/matrix-next-package.nix")
     nix = "nix build --impure --no-link --print-out-paths --argstr rev " + rev
-    package = run("ssh", "falcon", f"cd columbus/matrix && flock .git/release-fetch git fetch -q origin && {nix} -f /tmp/matrix-next-package.nix package")
+    program = nix + " --max-jobs 1 --cores 8" + (" --arg plain true" if plain else "")
+    package = run("ssh", "falcon", f"cd columbus/matrix && flock .git/release-fetch git fetch -q origin && {program} -f /tmp/matrix-next-package.nix package")
     run("nix-store", "-r", package, "--add-root", out / "package")
     step("program " + package)
     old = current()
@@ -343,6 +345,7 @@ if __name__ == "__main__":
     does = parser.add_subparsers(dest="do", required=True)
     one = does.add_parser("build")
     one.add_argument("rev")
+    one.add_argument("--plain", action="store_true", help="build without the release dependency layer")
     one.add_argument("--thin", action="store_true")
     one.add_argument("--upload", help="pinned standalone uploader store output")
     one.add_argument("--base", metavar="REV", help="the page that goes live before this, so that both can be built at once")
@@ -366,7 +369,7 @@ if __name__ == "__main__":
     two.add_argument("--unit", choices=["matrix-next-upload.service"], help="this unit differs from the one that runs, and you have read the difference")
     a = parser.parse_args()
     if a.do == "build":
-        build(a.rev, a.read, a.base, a.full, a.thin, a.upload)
+        build(a.rev, a.read, a.base, a.full, a.thin, a.upload, a.plain)
     elif a.do == "back":
         with page.locked("back to the service before"):
             back(under())
