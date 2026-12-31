@@ -138,6 +138,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     // Definitions, operation deduplication and spent slots belong to the schedule.
     ("automations", Not),
     ("automation_ops", Not),
+    ("automation_proposals", Not),
     ("automation_revisions", Not),
     ("automation_spent", Not),
     ("draft_timer_ops", SESSION),

@@ -254,6 +254,7 @@ fn read(
     let mut rows = stmt
         .query_map((owner, id), |r| {
             Ok(AutomationInfo {
+                proposal: None,
                 id: r.get(0)?,
                 title: r.get(1)?,
                 revision: r.get(2)?,
@@ -271,6 +272,8 @@ fn read(
         }
     }
     let mut result = AutomationResult {
+        proposed_plan: None,
+        proposed_digest: None,
         rows,
         runs: vec![],
         token: None,
