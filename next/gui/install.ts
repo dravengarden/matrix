@@ -6,7 +6,7 @@ import { BrowserJournal, Delivery, ledger, type Decision, type SlowMessage } fro
 import { showLoginSteps } from "../install/login-guard.ts";
 import { catalog } from "./providerMarks.ts";
 import { labelled } from "./names.ts";
-import { phoneEdit, phonePin } from "../install/phone-guard.ts";
+import { guardSheetOpening, phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
 import { linkTarget, transcriptLink } from "./fileLinks.ts";
@@ -1663,6 +1663,7 @@ if (!migrating) {
     // Before the page reads them.
     earlier.start();
     const enabled = (key: string) => state === "ready" && !!active?.connected() && record(choice) && choice[key] === true;
+    guardSheetOpening();
     phoneEdit(() => enabled("queue_control"));
     findInConversation(() => record(choice) && choice["transcript_search"] === true ? active?.connected() : undefined);
     if (!ended) phonePin(() => enabled("message_pins"));

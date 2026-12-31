@@ -2460,6 +2460,25 @@ const cases: Readonly<
     assert.equal(settled.wait, undefined);
     assert.equal(prompts().length, 0);
   },
+  async stopRace(context, url, phone) {
+    if (!phone) return;
+    const page = context.pages()[0] ?? await context.newPage();
+    for (let tap = 0; tap < 4; tap++) {
+      start(["liveTurn"]);
+      running = "n-first";
+      await page.goto(url + "?session=n-first");
+      await destination(page, phone, running);
+      await pause(1500);
+      await page.getByRole("button", { name: /^cancel$/i }).and(page.locator(":enabled"))
+        .filter({ visible: true }).first().tap();
+      const stop = page.getByRole("dialog").getByRole("button", { name: /^Stop$/i });
+      await pause(700);
+      assert(await stop.first().isVisible(), "opening tap dismissed the Stop sheet");
+      await page.touchscreen.tap(10, 30);
+      await stop.first().waitFor({ state: "hidden", timeout: 2000 });
+      assert(!commands.some(row => row["tag"] === "stop"), "dismissing must not stop the turn");
+    }
+  },
   async finishedDialog(context, url, phone) {
     start(["liveTurn"]);
     running = "n-first";
