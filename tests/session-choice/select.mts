@@ -50,6 +50,7 @@ let unpinned = false;
 let addOnConnect = false;
 let busyTail: "saved" | "question" | undefined;
 let extended = false;
+let awayEnd = 0;
 let tailGate: PromiseWithResolvers<void> | undefined;
 let listGate: PromiseWithResolvers<void> | undefined;
 let projectsGate: PromiseWithResolvers<void> | undefined;
@@ -245,7 +246,7 @@ function summary(id: string): Json {
     } : {}),
     ...later(),
     ...(busyTail && id === "n-second" ? {
-      last: extended ? 27 : 22, approvals: extended && busyTail === "question" ? 1 : 0,
+      last: extended ? (awayEnd || 27) : 22, approvals: extended && busyTail === "question" ? 1 : 0,
     } : {}),
   };
 }
@@ -278,12 +279,12 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
   if (id === failedStart?.id) return { events, first: 0, last: 0 };
   if (busyTail && id === "n-second") {
     put(say("agent_message_chunk", history(id)));
-    while (events.length < (extended ? 27 : 22)) {
+    while (events.length < (extended ? (awayEnd || 27) : 22)) {
       const n = events.length + 1;
       if (n === 24 && busyTail === "question") {
         put({ event: "permission_request", request_id: "review", tool_call: { toolCallId: "t1", title: "cargo test", kind: "execute" },
           options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }, { optionId: "deny", name: "Reject", kind: "reject_once" }] });
-      } else put(say("agent_message_chunk", `\n\nCHUNK${n}. ` + "visible ".repeat(n > 22 ? 500 : 4)));
+      } else put(say("agent_message_chunk", `\n\nCHUNK${n}. ` + "visible ".repeat(awayEnd ? 60 : n > 22 ? 500 : 4)));
     }
     const end = Math.min(events.length, before - 1);
     return { events: after ? events.slice(after, after + limit) : events.slice(Math.max(0, end - limit), end),
@@ -1021,7 +1022,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     extended = true;
     if (path === "/v1/transcript") await tailGate?.promise;
   }
-  if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity)));
+  if (path === "/v1/transcript") {
+    const answer = transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity));
+    if (awayEnd && busyTail === "saved" && asked["session"] === "n-second")
+      await pause(1000 + Buffer.byteLength(JSON.stringify(answer)) / 35);
+    return json(answer);
+  }
   if (path === "/v1/trash") {
     commands.push(asked);
     if (createArrival && asked["tag"] === "create") await createArrival.promise;
@@ -2487,6 +2493,72 @@ const cases: Readonly<
     assert.equal(settled.wait, undefined);
     assert.equal(prompts().length, 0);
   },
+  async longAway(context, url, phone) {
+    start([]);
+    busyTail = "saved";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-second");
+    await page.waitForFunction(() => document.body.innerText.includes("CHUNK22"));
+    await pause(2500);
+    awayEnd = 22 + Number(process.env["AWAY_MESSAGES"] ?? 878);
+    if (process.env["AWAY_IDLE"]) extended = true;
+    else running = "n-second";
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, "n-first");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    const row = rowOf(page, "n-second");
+    await row.waitFor();
+    const tap = Date.now();
+    await row.click();
+    const text = page.locator('[data-transcript-session="n-second"]').filter({ visible: true }).first();
+    await text.waitFor();
+    await until("newest text while the old history is slow", async () =>
+      (await text.innerText()).includes("CHUNK" + awayEnd), 5000);
+    console.log("tap to newest", awayEnd - 22, Date.now() - tap, "ms");
+    if (awayEnd - 22 <= 40) await until("one page joins the saved prefix", async () => (await text.innerText()).includes("CHUNK2."));
+    const chunks = (await text.innerText()).match(/CHUNK\d+/g)?.map(x => Number(x.slice(5))) ?? [];
+    assert(chunks.length);
+    assert.deepEqual(chunks, Array.from({ length: chunks.length }, (_, i) => awayEnd - chunks.length + i + 1));
+  },
+  async farQuestion(context, url, phone) {
+    start([]);
+    busyTail = "question";
+    awayEnd = 1200; // Even eight full 128-frame pages cannot reach question 24.
+    running = "n-second";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, "n-first");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await rowOf(page, "n-second").click();
+    const text = page.locator('[data-transcript-session="n-second"]').filter({ visible: true }).first();
+    await until("latest reply", async () => (await text.innerText()).includes("CHUNK1200"));
+    const go = page.getByRole("button", { name: "Go to the question", exact: true }).filter({ visible: true });
+    await go.waitFor({ timeout: 4000 });
+    const marker = () => text.evaluate(el => {
+      const nodes = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+        const offset = node.textContent?.indexOf("CHUNK1200") ?? -1;
+        if (offset < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, offset);
+        range.setEnd(node, offset + 9);
+        return range.getBoundingClientRect().top;
+      }
+      throw Error("newest text disappeared during search");
+    });
+    await pause(350);
+    const top = await marker();
+    await pause(1200);
+    const end = await marker();
+    assert(Math.abs(end - top) < 2, "background search moved text " + top + " to " + end);
+    if (process.env["QUESTION_PICTURES"]) await page.screenshot({ path: process.env["QUESTION_PICTURES"] + (phone ? "-phone.png" : "-desktop.png") });
+    await go.click({ timeout: 4000 });
+    const panel = page.locator('[data-approval-session="n-second"]:not([data-approval-target="unavailable"])').filter({ visible: true }).first();
+    await panel.waitFor({timeout: 15000});
+    assert((await panel.innerText()).includes("cargo test"));
+    assert(await panel.evaluate(el => el.getBoundingClientRect().bottom > 0 && el.getBoundingClientRect().top < innerHeight));
+    assert.equal(await go.count(), 0);
+  },
   async shortTail(context, url, phone) {
     start([]);
     busyTail = "question";
@@ -2497,7 +2569,7 @@ const cases: Readonly<
     if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
     await rowOf(page, "n-second").click();
     await page.waitForFunction(() => document.body.innerText.includes("CHUNK27"));
-    const panel = page.locator('[data-approval-session="n-second"]').filter({ visible: true }).first();
+    const panel = page.locator('[data-approval-session="n-second"]:not([data-approval-target="unavailable"])').filter({ visible: true }).first();
     await panel.waitFor({timeout: 4000});
     assert(await panel.evaluate(el => {
       const r = el.getBoundingClientRect();
@@ -8220,6 +8292,7 @@ function start(offered: readonly string[]): void {
   commandFailure = undefined;
   clearInterval(beats);
   addOnConnect = false;
+  awayEnd = 0;
   busyTail = undefined;
   extended = false;
   tailGate?.resolve();

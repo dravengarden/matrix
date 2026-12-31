@@ -154,6 +154,7 @@ if (!migrating && main !== undefined)
     matrixShown: (session: string, hold: unknown) => presses.see(session, hold),
     // The copies the page keeps by itself.
     matrixLedger: page,
+    matrixCanSeek: (session: string) => active?.reading()?.canSeek(session) === true,
   });
 const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"], () => outgoing?.mark);
 if (targetScreen) targetScreen.kept = () => {
@@ -893,8 +894,8 @@ function conversation(session: string, req: Request): Promise<Response> {
     if (!reader || cancel.aborted || req.signal.aborted || generation !== signOutGeneration)
       return no(away("new"));
     const since = Number(new URL(req.url).searchParams.get("since_seq"));
-    const tail = () => since > 0 ? Promise.resolve(since) : page.savedPosition?.(session).catch(() => undefined);
-    const body = await reader.bootstrap(session, req.signal, cancel, tail);
+    const cached = since > 0 || page.hasTail?.(session) === true;
+    const body = await reader.bootstrap(session, req.signal, cancel, cached);
     if (cancel.aborted || generation !== signOutGeneration || reader !== active?.reading())
       return no(away("new"));
     return body === undefined ? no("Conversation unavailable.", 404) : Response.json(body);
