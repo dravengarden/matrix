@@ -4,6 +4,19 @@ use crate::join::{profiles, skills};
 
 pub(super) fn collect(h: &Reader<'_>, kinds: &BTreeSet<&str>) -> Result<Vec<Value>> {
     let sources = &h.door.sources;
+    collect_with(h, kinds, |account, runtime| {
+        sources.accounts.get(account).is_some_and(|a| {
+            a.provider == runtime && reads::accounts::state(sources, account, a).2
+        })
+    })
+}
+
+fn collect_with(
+    h: &Reader<'_>,
+    kinds: &BTreeSet<&str>,
+    ready: impl Fn(&str, &str) -> bool,
+) -> Result<Vec<Value>> {
+    let sources = &h.door.sources;
     let mut rows = Vec::new();
     if kinds.contains("service") {
         rows.push(card(
@@ -58,11 +71,8 @@ pub(super) fn collect(h: &Reader<'_>, kinds: &BTreeSet<&str>) -> Result<Vec<Valu
             let p = json!(p);
             let id = p["id"].as_str().ok_or(UNAVAILABLE)?;
             let account = p["account_id"].as_str().ok_or(UNAVAILABLE)?;
-            let usable = p["archived"] == false
-                && sources.accounts.get(account).is_some_and(|a| {
-                    a.provider == p["runtime"] && reads::accounts::state(sources, account, a).2
-                });
             let runtime = p["runtime"].as_str().ok_or(UNAVAILABLE)?;
+            let usable = p["archived"] == false && ready(account, runtime);
             if !safe(runtime) || !safe(id) {
                 continue;
             }
@@ -133,4 +143,27 @@ pub(super) fn collect(h: &Reader<'_>, kinds: &BTreeSet<&str>) -> Result<Vec<Valu
         return Err(EXPENSIVE);
     }
     Ok(rows)
+}
+
+#[test]
+fn a_ready_person_only_account_is_not_available_to_agents() -> anyhow::Result<()> {
+    let (_dir, door) = sessions::tests::fixture_of("mine")?;
+    let reader = Reader { door: &door, owner: "me".into() };
+    let accounts = [("codex".into(), "one".into()), ("grok".into(), "two".into())].into();
+    door.root.journal().write_with(|tx| profiles::seed(tx, "me", &accounts))?;
+    let rows = collect_with(&reader, &["runtime", "agent"].into(), |id, runtime| {
+        accounts.contains(&(runtime.to_owned(), id.to_owned()))
+    })
+    .map_err(anyhow::Error::msg)?;
+    assert_eq!(rows.len(), 4);
+    for (runtime, available) in [("codex", true), ("grok", false)] {
+        let name = format!("runtime:{runtime}");
+        let card = rows.iter().find(|row| row["ref"] == name).unwrap();
+        assert_eq!(card["facts"]["available"], available, "{card}");
+        assert_eq!(card["state"], state(available));
+        let profile = rows.iter().find(|row| row["facts"]["runtime"] == runtime).unwrap();
+        assert_eq!(profile["facts"]["usable"], available, "{profile}");
+        assert_eq!(profile["state"], state(available));
+    }
+    Ok(())
 }
