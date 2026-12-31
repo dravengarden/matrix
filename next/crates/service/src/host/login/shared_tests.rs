@@ -1347,9 +1347,10 @@ fn a_failed_delivery_after_a_late_refresh_never_wipes_a_machine_that_works() -> 
 }
 
 /// A Codex package with another portable contract. Nobody can use the sign-in
-/// of before, no Machine is wiped, and one new sign-in serves all of them.
+/// of before, and one new sign-in serves all Machines. Each of them drops the
+/// old files first: with those it refuses the new credential.
 #[test]
-fn another_portable_contract_needs_one_new_sign_in_and_wipes_nothing() -> Result<()> {
+fn another_portable_contract_needs_one_new_sign_in_for_every_machine() -> Result<()> {
     let root = tempfile::tempdir()?;
     let world = World::open(root.path())?;
     // Signed out once: from here on a Machine can have a wipe behind it.
@@ -1390,13 +1391,49 @@ fn another_portable_contract_needs_one_new_sign_in_and_wipes_nothing() -> Result
     let world = World::contract(root.path(), "codex", &TWO, "changed")?;
     world.sign_in("third", "three")?;
     let new = world.generation();
+    let contract = json!(fs::read_to_string(root.path().join("pin"))?);
     for at in [NEAR, FAR] {
+        assert_eq!(world.login(at).current(), None);
+        let frame = world.deliver(at)?.unwrap();
+        assert_eq!(frame["envelope"]["action"], "wipe");
+        assert_eq!(frame["envelope"]["auth_contract_fingerprint"], contract);
+        world.answer(at, &frame, "not_installed")?;
+        assert_eq!(world.login(at).current(), None);
         let frame = world.deliver(at)?.unwrap();
         assert_eq!(frame["envelope"]["action"], "apply");
         world.answer(at, &frame, "current")?;
-        assert_eq!(world.login(at).current(), Some(new));
-        assert_eq!(world.routes[at].first_login(), Some(new));
+        let current = world.login(at).current();
+        assert!(current >= Some(new));
+        assert_eq!(world.routes[at].first_login(), current);
     }
+    world.settle(NEAR)?;
+    assert_eq!(world.settle(NEAR)?, None);
+    assert_eq!(world.settle(FAR)?, None);
+    Ok(())
+}
+
+/// Signed out after such a package and before the new sign-in: the wipe names
+/// the contract of the package that runs, or its Machine refuses it.
+#[test]
+fn a_sign_out_after_another_contract_reaches_every_machine() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    world.sign_in("first", "one")?;
+    world.settle(NEAR)?;
+    world.settle(FAR)?;
+    drop(world);
+    let pin = format!("sha256:{}", "c".repeat(64));
+    fs::write(root.path().join("pin"), &pin)?;
+    let world = World::contract(root.path(), "codex", &TWO, "changed")?;
+    world.sign_out("person:owner", 0)?;
+    for at in [NEAR, FAR] {
+        let frame = world.deliver(at)?.unwrap();
+        assert_eq!(frame["envelope"]["action"], "wipe");
+        assert_eq!(frame["envelope"]["auth_contract_fingerprint"], json!(pin));
+        world.answer(at, &frame, "not_installed")?;
+        assert!(world.deliver(at)?.is_none());
+    }
+    assert_eq!(world.waiting(), Some(vec![]));
     Ok(())
 }
 
@@ -1610,13 +1647,22 @@ fn a_replacement_key_requires_confirmation_on_each_machine() -> Result<()> {
         assert!(new > first);
         for at in [NEAR, FAR] {
             assert_eq!(w.login(at).current(), None);
-            assert_eq!(w.settle(at)?, Some(new));
-            assert_eq!(w.login(at).current(), Some(new));
+            // The files of the other contract go first.
+            if at == NEAR {
+                let frame = w.deliver(at)?.unwrap();
+                assert_eq!(frame["envelope"]["action"], "wipe", "{provider}");
+                w.answer(at, &frame, "not_installed")?;
+                assert_eq!(w.login(at).current(), None);
+            }
+            let got = w.settle(at)?;
+            assert!(got >= Some(new), "{provider}");
+            assert_eq!(w.login(at).current(), got);
         }
+        let new = w.generation();
         drop(w);
         let w = World::contract(dir.path(), provider, &TWO, &changed)?;
         for at in [NEAR, FAR] {
-            assert_eq!(w.login(at).current(), Some(new));
+            assert_eq!(w.login(at).current(), Some(new), "{provider}");
             assert!(w.deliver(at)?.is_none());
         }
     }
