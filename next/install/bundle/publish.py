@@ -28,6 +28,9 @@ TYPES = {
     ".woff2": ("font/woff2",),
     ".ttf": ("font/ttf",),
 }
+# The other fonts are packed already.
+PACKABLE = (".js", ".css", ".ttf")
+PACKED = "packed"
 
 
 def origin(value):
@@ -64,17 +67,35 @@ def release_hashes(page, remote):
     return kept
 
 
+def packed_files(page, hashes):
+    """The packed form of a file of this release, bound to the page's own list.
+    The browser checks what it holds after unpacking, as for the plain file."""
+    folder = page / PACKED
+    if not folder.exists():
+        return
+    listed = json.loads((folder / "hashes.json").read_text())
+    for name, expected in sorted(listed.items()):
+        file = folder / name
+        data = file.read_bytes()
+        if (file.is_symlink() or not name.endswith(".br") or f"assets/{name[:-3]}" not in hashes
+                or Path(name[:-3]).suffix not in PACKABLE or not 0 < len(data) <= LIMIT
+                or base64.b64encode(hashlib.sha256(data).digest()).decode() != expected):
+            raise ValueError(f"unexpected packed file: {file}")
+        yield name, data
+
+
 def stage(root, pages, remote, site):
     # The assembled service page already includes all retained generations.
     # An extra input cannot authorize a new public path, even a hashed name.
     allowed = release_hashes(pages[0], remote)
     config = json.loads((HERE / "wrangler.jsonc").read_text())
     config["routes"] = [{"pattern": remote.removeprefix("https://"), "custom_domain": True}]
+    config["vars"] = {"PAGE_ORIGIN": site}
     (root / "wrangler.jsonc").write_text(json.dumps(config))
+    (root / "host.js").write_bytes((HERE / "host.js").read_bytes())
     public = root / "public"
     (public / "assets").mkdir(parents=True)
-    headers = (HERE / "_headers").read_text().replace("PAGE_ORIGIN", site)
-    (public / "_headers").write_text(headers)
+    (public / PACKED).mkdir()
     hashes = {}
     for page in pages[:31]:
         for file in files(page):
@@ -92,7 +113,13 @@ def stage(root, pages, remote, site):
         raise ValueError("empty release")
     if len(hashes) != len(allowed):
         raise ValueError("incomplete release")
-    return hashes
+    packed = {}
+    for name, data in packed_files(pages[0], hashes):
+        (public / PACKED / name).write_bytes(data)
+        packed["assets/" + name[:-3]] = hashlib.sha256(data).hexdigest()
+    if len(hashes) + len(packed) > COUNT:
+        raise ValueError("too many assets")
+    return hashes, packed
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -100,10 +127,11 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def verify(remote, site, hashes):
-    def check(path):
+def verify(remote, site, hashes, packed):
+    def check(path, coding="identity"):
         request = Request(f"{remote}/{path}", headers={
             "User-Agent": USER_AGENT, "Origin": site, "Cache-Control": "no-cache",
+            "Accept-Encoding": coding,
         })
         with build_opener(NoRedirect).open(request, timeout=20) as response:
             headers = response.headers
@@ -115,11 +143,13 @@ def verify(remote, site, hashes):
                     or headers.get("Cross-Origin-Resource-Policy") != "cross-origin"
                     or headers.get("X-Content-Type-Options") != "nosniff"
                     or "immutable" not in headers.get("Cache-Control", "")
-                    or hashlib.sha256(response.read(LIMIT + 1)).hexdigest() != hashes[path]):
+                    or headers.get("Content-Encoding", "identity") != coding
+                    or hashlib.sha256(response.read(LIMIT + 1)).hexdigest() != (packed if coding == "br" else hashes)[path]):
                 raise ValueError(f"public verification failed for {path}")
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(check, hashes))
+        list(pool.map(lambda path: check(path, "br"), packed))
 
 
 def check_profile(root, env):
@@ -251,7 +281,7 @@ def main():
         parser.error("expected a separate custom domain without a port")
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        hashes = stage(root, args.pages, args.remote, args.site)
+        hashes, packed = stage(root, args.pages, args.remote, args.site)
         Path("SHA256SUMS").write_text("".join(f"{v}  {k}\n" for k, v in sorted(hashes.items())))
         if not args.verify_only:
             # The publishing profile is independent of service deployment.
@@ -261,7 +291,7 @@ def main():
                 "WRANGLER_SEND_METRICS", "SSL_CERT_FILE", "LANG",
             ) if key in os.environ}
             deploy(root, env, args.remote.removeprefix("https://"), args.allow_existing)
-        verify(args.remote, args.site, hashes)
+        verify(args.remote, args.site, hashes, packed)
         print(f"Verified {len(hashes)} public files")
 
 

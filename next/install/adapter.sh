@@ -39,4 +39,4 @@ mkdir -p "$stage/crates/service/preferences"
 cp "$next"/crates/service/preferences/*generated.ts "$stage/crates/service/preferences/"
 cp "$next"/crates/push/*generated.ts "$stage/crates/push/"
 output=$(realpath -m "$2")
-(cd "$stage" && bun build gui/install.ts --target browser --format iife --outfile "$output")
+(cd "$stage" && bun build gui/install.ts --target browser --format iife --minify --outfile "$output")

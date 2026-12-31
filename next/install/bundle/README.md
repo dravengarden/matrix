@@ -14,6 +14,17 @@ names those of all kept releases: the service checks every file against it, and
 the worker reads it only when a tab of an earlier release asks for a file that
 no stored page names. The worker itself carries no digests.
 
+Script and style files are packed once with Brotli at its highest level, into
+`packed/` beside the page. The service and the asset host send these bytes to a
+browser that reads them. `packed/hashes.json` names their digests: the service
+checks them at each read and sends the plain file if one differs. The browser
+still checks the unpacked bytes against the page. Later releases take the packed
+files of earlier ones over, so only new files cost time.
+
+The asset host needs its own small script (`host.js`) for this. Cloudflare packs
+by itself, but about a quarter larger, and a header rule alone would pack the
+packed file a second time. Each file asked for now counts as one Worker request.
+
 The service still serves the complete page. The browser requests local URLs,
 so relative imports, fonts, styles and cache keys never move. The service
 worker requests only paths in the service manifest from the second origin,
@@ -77,7 +88,7 @@ explicit `--allow-existing` after checking ownership. That flag does not
 claim the names for subsequent runs. Serialize publishes and changes to
 these names because the checks and Wrangler deploy are separate operations.
 
-The command stages only hashed assets and the header rules, writes
+The command stages only hashed assets, their packed forms and `host.js`, writes
 `SHA256SUMS` outside that tree, deploys and checks every public file. A zero
 exit is required before installing the service. On an uncertain deploy, keep
 the previous service running and repeat with `--verify-only`. To disable,
@@ -88,6 +99,7 @@ clients still running the earlier release.
 
 ```sh
 python3 -B next/install/bundle/test_publish.py
+python3 -B next/install/bundle/test_host.py
 python3 -B next/install/test_bundle.py
 ```
 

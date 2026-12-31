@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import chdir
+from copy import copy
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -36,6 +37,10 @@ def release(page):
     (page / "index.html").write_text(
         '<meta name="matrix-bundle" content="https://files.test">'
         f'<script type="application/json" id="bundle-hashes">{manifest}</script>')
+    (page / "packed").mkdir()
+    (page / "packed/main-12345678.js.br").write_bytes(b"small")
+    (page / "packed/hashes.json").write_text(json.dumps({
+        "main-12345678.js.br": base64.b64encode(hashlib.sha256(b"small").digest()).decode()}))
 
 
 def negative(request):
@@ -192,7 +197,9 @@ if test "$1" = auth; then echo '{"token":"fixture"}'; exit; fi
 test "$1" = deploy
 grep -q 11111111111111111111111111111111 wrangler.jsonc
 test "$(find public -type f | wc -l)" = 2
-grep -q https://page.test public/_headers
+test "$(cat public/packed/main-12345678.js.br)" = small
+test -s host.js
+grep -q https://page.test wrangler.jsonc
 grep -q files.test wrangler.jsonc
 test -z "${SSH_AUTH_SOCK-}${SERVICE_TOKEN-}${OUT-}"
 test "$CLOUDFLARE_AUTH_PROFILE" = fixture
@@ -206,11 +213,17 @@ cp public/assets/main-12345678.js "$HOME/copied"
                             CLOUDFLARE_AUTH_PROFILE="fixture"), \
                     patch.object(sys, "argv", args), patch.object(publish, "build_opener") as opener:
                 queries = []
+                coding = ["br"]
                 def respond(request, timeout):
                     self.assertEqual(request.get_header("User-agent"), "Static-Asset-Verifier/1.0")
                     if request.host == "files.test":
                         self.assertIsNone(request.get_header("Authorization"))
-                        return Public(out.read_bytes())
+                        if request.get_header("Accept-encoding") != "br":
+                            return Public(out.read_bytes())
+                        answer = Public(b"small")
+                        answer.headers = copy(Public.headers)
+                        answer.headers["Content-Encoding"] = coding[0]
+                        return answer
                     if request.host in ("dns.google", "cloudflare-dns.com"):
                         self.assertIsNone(request.get_header("Authorization"))
                         self.assertEqual(request.get_header("Accept"), "application/dns-json")
@@ -238,6 +251,15 @@ cp public/assets/main-12345678.js "$HOME/copied"
                 ])
                 self.assertIn("assets/main-12345678.js", Path("SHA256SUMS").read_text())
                 args.append("--verify-only")
+                # Packed twice, or by the host itself.
+                coding[0] = "gzip"
+                with self.assertRaisesRegex(ValueError, "verification"):
+                    publish.main()
+                coding[0] = "br"
+                Path("one/packed/main-12345678.js.br").write_bytes(b"other")
+                with self.assertRaisesRegex(ValueError, "unexpected packed"):
+                    publish.main()
+                Path("one/packed/main-12345678.js.br").write_bytes(b"small")
                 out.write_bytes(b"bad")
                 with self.assertRaisesRegex(ValueError, "verification"):
                     publish.main()
