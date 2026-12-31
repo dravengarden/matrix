@@ -1,5 +1,7 @@
 """Machine-only release primitive. The gate owns the lock, pins and durable start fence."""
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -28,6 +30,8 @@ class Evidence:
     barrier: str
     link: str
     workers: tuple[Worker, ...]
+    # Service receipts: session, epoch, collection, item, contiguous event number.
+    completed: tuple = ()
 
 
 def require(ok, reason):
@@ -42,18 +46,25 @@ def inventory(snapshot, accepted):
     for row in snapshot.workers:
         require(row.session and row.session not in rows and row.epoch and row.generation in accepted
                 and row.pid > 1 and row.invocation and row.sequence >= 0, "unexpected worker")
+        require(not row.commands, "wait for outstanding commands")
         rows[row.session] = row
     return rows
 
 
-def compare(before, after, accepted):
+def compare(before, after, accepted, *, unchanged=False):
     old = inventory(before, accepted)
     new = inventory(after, accepted)
-    require(before.link != after.link and
-            replace(before, workers=after.workers, link=after.link) == after, "wrong reconnect")
+    require((unchanged or before.link != after.link) and
+            replace(before, workers=after.workers, link=after.link, completed=after.completed) == after, "wrong reconnect")
     require(old.keys() == new.keys(), "inventory changed")
     for session, row in old.items():
         current = new[session]
+        for field in ("questions", "tasks"):
+            keep = tuple(item for item in getattr(row, field) if not any(
+                (sid, epoch, kind, value) == (session, row.epoch, field, item)
+                and row.sequence < number <= current.sequence
+                for sid, epoch, kind, value, number in after.completed))
+            row = replace(row, **{field: keep})
         require(current.sequence >= row.sequence and replace(row, sequence=current.sequence) == current,
                 "worker identity, replay or outstanding work changed")
 
@@ -79,44 +90,138 @@ def point(link, target):
         staged = Path(tmp) / "next"
         staged.symlink_to(target)
         os.replace(staged, link)
-    directory = os.open(link.parent, os.O_DIRECTORY)
+    sync(link.parent)
+
+
+def sync(folder):
+    directory = os.open(folder, os.O_DIRECTORY)
     try:
         os.fsync(directory)
     finally:
         os.close(directory)
 
 
-def switch(root, previous, candidate, accepted, observe):
-    """Observe must prove the same durable fence and authenticated, replayed inventory.
-    The caller journals this pair and keeps both GC roots until reconciliation.
-    """
-    link = root / "pins/machine"
-    require(previous != candidate and link.readlink() == previous, "stale machine selection")
+
+def journal(path, record):
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / "intent"
+        with staged.open("xb") as out:
+            os.fchmod(out.fileno(), 0o600)
+            out.write(json.dumps(record).encode())
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(staged, path)
+    sync(path.parent)
+
+
+def finish(path):
+    path.unlink()
+    sync(path.parent)
+
+
+def fingerprint(command):
+    return hashlib.sha256(command).hexdigest()
+
+
+def baseline(before):
+    return fingerprint(json.dumps(asdict(before), sort_keys=True).encode())
+
+
+def observed(invocation, observe):
+    try:
+        return observe(invocation)
+    except (TimeoutError, subprocess.TimeoutExpired):
+        # Lost transport is inconclusive. A dead unit or a replacement is not.
+        state = dict(line.split("=", 1) for line in ctl(
+            "show", "-p", "ActiveState,InvocationID,SubState").splitlines())
+        require(state["ActiveState"] not in ("failed", "inactive")
+                and state["SubState"] != "auto-restart"
+                and state["InvocationID"] == invocation, "resident died during observation")
+        raise
+
+
+def restart(returning=False):
+    if returning:
+        ctl("reset-failed")
+    ctl("restart")
+    current = ctl("show", "-p", "InvocationID", "--value")
+    require(current, "no new invocation")
+    return current
+
+
+def pair(previous, candidate, accepted, before):
+    require(previous != candidate, "same program")
     for program in (previous, candidate):
         require(program.parent == Path("/nix/store") and program.resolve(strict=True) == program
                 and os.access(program / "bin/next-machine-copy", os.X_OK)
                 and os.access(program / "bin/.next-machine-copy-wrapped", os.X_OK), "bad program")
-    invocation, command = running(previous)
-    before = observe(invocation)
     inventory(before, accepted)
-    require(link.readlink() == previous and running(previous) == (invocation, command), "stale baseline")
+    return [str(previous), str(candidate), sorted(accepted), before.machine, before.config, before.barrier, baseline(before)]
 
-    def activate(program):
-        point(link, program)
-        ctl("restart")
-        current = ctl("show", "-p", "InvocationID", "--value")
-        require(current and current != invocation, "no new invocation")
-        after = observe(current)
-        compare(before, after, accepted)
-        require(link.readlink() == program and running(program) == (current, command),
+
+def enrolled(command):
+    require(not any(a.split(b"=", 1)[0] == b"--enrollment-token-file" for a in command.split(b"\0")),
+            "ordinary restart required after enrollment")
+
+
+def switch(root, previous, candidate, accepted, observe):
+    """The gate saves the exact baseline under its barrier before observe returns."""
+    link = root / "pins/machine"
+    path = link.with_name("resident.pending")
+    require(not path.exists() and not link.with_name("worker.pending").exists(), "recover first")
+    invocation, command = running(previous)
+    enrolled(command)
+    before = observe(invocation)
+    record = dict(pair=pair(previous, candidate, accepted, before), invocation=invocation,
+                  command=fingerprint(command), returning=False)
+    require(link.readlink() == previous and running(previous) == (invocation, command), "stale baseline")
+    journal(path, record)
+    point(link, candidate)
+    return _settle(root, previous, candidate, accepted, observe, before, start=True)
+
+
+def reconcile(root, previous, candidate, accepted, observe, before):
+    return _settle(root, previous, candidate, accepted, observe, before, start=False)
+
+
+def _settle(root, previous, candidate, accepted, observe, before, *, start):
+    """Under the original lock and fence. Recovery calls omit start and never retry the candidate."""
+    link = root / "pins/machine"
+    path = link.with_name("resident.pending")
+    record = json.loads(path.read_bytes())
+    require(record["pair"] == pair(previous, candidate, accepted, before)
+            and link.readlink() in (previous, candidate), "different release or fence")
+
+    def prove(program, current):
+        after = observed(current, observe)
+        compare(before, after, accepted, unchanged=program == previous and current == record["invocation"])
+        inv, args = running(program)
+        require(link.readlink() == program and inv == current and fingerprint(args) == record["command"],
                 "unstable resident or changed arguments")
         return after
 
+    rejection = None
+    if link.readlink() == candidate and not record["returning"]:
+        try:
+            current = restart() if start else running(candidate)[0]
+            require(current != record["invocation"], "unchanged invocation")
+            result = prove(candidate, current)
+        except (ValueError, subprocess.CalledProcessError, ProcessLookupError, FileNotFoundError) as error:
+            rejection = error
+        else:
+            finish(path)
+            return result
+    if not record["returning"]:
+        journal(path, dict(record, returning=True))
+    if link.readlink() != previous:
+        point(link, previous)
+    # A cut can leave the predecessor already running. Never restart it twice.
     try:
-        return activate(candidate)
-    except (ValueError, subprocess.CalledProcessError):
-        # A manager timeout or lost observation has an unknown outcome. The
-        # caller reconciles under the fence instead of issuing another restart.
-        require(link.readlink() == candidate, "selection changed during update")
-        activate(previous)
-        raise
+        current = running(previous)[0]
+    except (ValueError, ProcessLookupError, FileNotFoundError):
+        current = restart(returning=True)
+    result = prove(previous, current)
+    finish(path)
+    if rejection:
+        raise rejection
+    return result
