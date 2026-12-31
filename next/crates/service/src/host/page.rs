@@ -264,7 +264,9 @@ fn bind_digests(root: &Path, files: &mut Files) -> Result<()> {
         let all: BTreeMap<String, String> =
             serde_json::from_slice(&list.read(&root.join(BUNDLE_LIST))?)?;
         ensure!(
-            hashes.iter().all(|(name, digest)| all.get(name) == Some(digest)),
+            hashes
+                .iter()
+                .all(|(name, digest)| all.get(name) == Some(digest)),
             "the page and its bundle list differ"
         );
         hashes = all;
