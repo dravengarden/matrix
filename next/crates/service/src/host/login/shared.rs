@@ -315,7 +315,13 @@ impl Shared {
             && !self.sign_ins.read(None)?.is_some_and(|r| r.open()))
     }
     /// Send the wipe to a Machine that has no place for this account any more.
-    pub fn wipe(&self, machine: &str, recipient: Option<&str>, send: &SendFrame) -> Result<()> {
+    pub fn wipe(
+        &self,
+        machine: &str,
+        plugins: &[machine_wire::PluginInventory],
+        recipient: Option<&str>,
+        send: &SendFrame,
+    ) -> Result<()> {
         if !self
             .waiting()
             .is_some_and(|w| w.iter().any(|m| m == machine))
@@ -340,7 +346,14 @@ impl Shared {
         if !due(&self.backoff.lock().unwrap()) {
             return Ok(());
         }
-        let envelope = vault.seal_wipe(&self.contract, machine, recipient, &self.signer)?;
+        // Nobody updates a Machine for an account that it has no place for.
+        let installed = plugins.iter().any(|p| {
+            p.state == machine_wire::PluginInstallationState::Active
+                && p.plugin_id == *provider
+                && p.generation_digest == self.binding.generation_digest
+        });
+        let contract = (&self.contract, installed);
+        let envelope = vault.seal_wipe(contract, machine, recipient, &self.signer)?;
         let (id, generation) = (nonce()?, envelope.auth_generation);
         self.sent.above(&self.binding, generation)?;
         self.sent
@@ -1158,7 +1171,7 @@ impl Login {
             return Ok(());
         }
         let envelope = if wipe {
-            vault.seal_wipe(&shared.contract, machine, recipient, &shared.signer)?
+            vault.seal_wipe((&shared.contract, true), machine, recipient, &shared.signer)?
         } else {
             vault.offered(provider, (machine, &enrolment))?;
             vault.seal(provider, recipient, &shared.signer)?
