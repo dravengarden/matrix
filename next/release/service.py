@@ -213,7 +213,7 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False):
     else:
         page.when_quiet(switch, minutes)
     page.remember({"commit": made["commit"], "kind": "service", "new": label, "old": old, "before": made["base"], **({"values": were} if were else {})})
-    page.check_or_back(page.local(live_config()["page"]), before)
+    page.check_or_back(page.local(live_config()["page"]), before, rolling=rolling)
     remote(f"rm -r {pack}")      # this run's own upload; the release is staged and healthy
 
 

@@ -217,7 +217,16 @@ def counts():
     return {k: int(v) for k, v in (r.rsplit(" ", 1) for r in rows if r.startswith(GROWS))}
 
 
-def healthy(page, before):
+def rolling_ready(health):
+    # switch.sh has verified the original work. Do not undo that decision
+    # solely for a sleeping laptop or an absent secondary Machine.
+    rows = health.get("machine_away_since_ms")
+    return (health.get("blocked") is False and isinstance(rows, dict)
+            and all(since is None or type(since) is int and since > 0 for since in rows.values())
+            and any(since is None and name != "portable" for name, since in rows.items()))
+
+
+def healthy(page, before, *, rolling=False):
     """What a person would notice. Returns the faults."""
     curl = lambda path: subprocess.run(["curl", "-sS", "-m", "20", "--compressed", SITE + path], capture_output=True).stdout
     bad = [f"{path} is another file" for path, file in (("/", "index.html"), ("/sw.js", "sw.js")) if curl(path) != (page / file).read_bytes()]
@@ -225,7 +234,7 @@ def healthy(page, before):
     rows = health.get("machine_away_since_ms")
     if isinstance(rows, dict):
         health["machine_away_since_ms"] = {name: since for name, since in rows.items() if name not in SPARE}
-    if not ready(health):
+    if not (rolling_ready(health) if rolling else ready(health)):
         bad.append(f"health {health}")
     after = counts()
     bad += [f"{k}: {v} before, {after.get(k)} now" for k, v in before.items() if after.get(k, 0) < v]
@@ -281,9 +290,9 @@ def when_quiet(change, minutes):
         time.sleep(15)
 
 
-def check_or_back(page, before):
+def check_or_back(page, before, *, rolling=False):
     try:
-        bad = healthy(page, before)
+        bad = healthy(page, before, rolling=rolling)
     except (Exception, SystemExit) as error:      # a check that cannot be made is red too
         bad = [f"check failed: {error!r}"]
     if bad:

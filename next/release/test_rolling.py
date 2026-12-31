@@ -59,6 +59,17 @@ class Switch(unittest.TestCase):
             rolling.ready()
         pause.assert_called_once_with(.5)
 
+    def test_final_page_check_does_not_reverse_a_healthy_service_switch(self):
+        import page
+        rows = {"first":None, "second":123, "portable":456}
+        health = dict(blocked=False, machine_away_since_ms=rows)
+        self.assertTrue(page.rolling_ready(health))
+        self.assertFalse(page.ready(health))
+        self.assertFalse(page.rolling_ready(dict(health,blocked=True)))
+        rows["first"]=1
+        rows["portable"]=None
+        self.assertFalse(page.rolling_ready(health))
+
     def test_settings_and_units_are_separate(self):
         import service
         for args in [dict(values={"some":True}),dict(hidden="second"),dict(unit="changed")]:
