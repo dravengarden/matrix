@@ -2423,6 +2423,11 @@ export class Matrix {
       return { state: "unclear", reason: "Could not confirm Steer. Keep the text." };
     }
   }
+  /** An undelivered prompt of the history, shown among the drafts but not saved as one. */
+  undelivered(session: string, id: string): boolean {
+    const { drafts, record } = this.#known(session);
+    return !drafts.items.some(d => d.id === id) && record?.items.some(item => item.prompt === id && kept(item)) === true;
+  }
   /** Reads the queue again whatever the answer was: it shows what is true. */
   // Undo can arrive after a reload, before this session has been opened.
   async undoCopy(session: string, id: string, body: unknown): Promise<Response> {
