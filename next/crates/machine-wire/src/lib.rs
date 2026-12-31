@@ -372,6 +372,37 @@ pub enum AdapterPayload {
     Retire(RetireCheckout),
     Files(FileSearch),
     View(CheckoutView),
+    Program(ProgramRequest),
+}
+
+/// A read program of one session, in the sandbox of the Machine.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProgramRequest {
+    Program { session: String, step: ProgramStep },
+}
+
+/// The service starts a run and answers the operations its program asks for.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProgramStep {
+    Start {
+        source: String,
+        typescript: bool,
+        timeout_ms: u64,
+        sdk: String,
+    },
+    Poll {
+        run: String,
+    },
+    Reply {
+        run: String,
+        call: u64,
+        reply: serde_json::Value,
+    },
+    Cancel {
+        run: String,
+    },
 }
 
 /// No prepare fields. An older workspace adapter must refuse this.

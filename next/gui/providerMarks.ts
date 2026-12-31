@@ -1,5 +1,5 @@
 import { array, record } from "../crates/service/contract.generated.ts";
-import { contextProviders } from "./contextDisplay.ts";
+import { contextProviders, presets } from "./contextDisplay.ts";
 import { MARKS } from "./providerMarks.generated.ts";
 
 type Listed = (typeof MARKS)[number];
@@ -25,7 +25,7 @@ function indicator({ activity: { indicator: given } }: Mark, loading: string): u
   }
 }
 
-function entry(p: Mark): unknown {
+function entry(p: Mark, choice: unknown): unknown {
   const asset = (role: string) => p.id + "-" + role;
   const empty = { component: "stack", direction: "column", gap: "sm", children: [] };
   return {
@@ -72,7 +72,7 @@ function entry(p: Mark): unknown {
         },
       },
       logic: { schema_version: 1, state: [], messages: [], reducers: [], effects: [] },
-      configuration: { schema_version: 1, presets: [], options: [] },
+      configuration: { schema_version: 1, presets: presets(p.id, choice), options: [] },
       authentication: { schema_version: 1, required: false, methods: [] },
       host: {
         schema_version: 2,
@@ -95,25 +95,54 @@ export interface Drawn {
   readonly digest?: string;
 }
 
+/** The display of each provider that the present server sends beside the catalog.
+ *  Without it the page has no quota strip, no name of a limit and no order. */
+export function hosts(choice: unknown, sessions: readonly Drawn[] = []): readonly unknown[] {
+  const releases = MARKS.filter((mark) => used(choice, sessions).has(mark.id)).flatMap((mark) => [
+    { mark, version: String(mark.version), digest: String(mark.source), first: true },
+    ...sessions.flatMap(({ provider, version, digest }) =>
+      provider === mark.id && version !== undefined && digest !== undefined && digest !== mark.source
+        ? [{ mark, version, digest, first: false }]
+        : [],
+    ),
+  ]);
+  return [...new Map(releases.map((row) => [row.mark.id + row.version + row.digest, row])).values()]
+    .map(({ mark, version, digest, first }) => ({
+      id: mark.id,
+      plugin_version: version,
+      artifact_digest: digest,
+      generation: digest.replace(/^sha256:/, ""),
+      default_for_id: first,
+      slots: "usage" in mark.shown ? ["provider.usage"] : [],
+      ui: { schema_version: 1, renderers: "usage" in mark.shown ? { "provider.usage": "provider-usage-v1" } : {} },
+      ...mark.shown,
+    }));
+}
+
+function used(choice: unknown, sessions: readonly Drawn[]): ReadonlySet<unknown> {
+  const ids = new Set<unknown>(sessions.map((row) => row.provider));
+  if (record(choice) && array(choice["accounts"]))
+    for (const row of choice["accounts"]) if (record(row)) ids.add(row["provider"]);
+  return ids;
+}
+
 /** What the page draws for the accounts of this service and its sessions. */
 export function catalog(choice: unknown, sessions: readonly Drawn[] = []): readonly unknown[] {
   const checked = contextProviders(choice);
   const known = new Set(checked.filter(record).map((row) => row["provider_id"]));
-  const used = new Set<unknown>(sessions.map((row) => row.provider));
-  if (record(choice) && array(choice["accounts"]))
-    for (const row of choice["accounts"]) if (record(row)) used.add(row["provider"]);
+  const drawn = used(choice, sessions);
   // The page reads the name of a pinned session from exactly its release.
   const pinned = new Map(
     sessions.flatMap(({ provider, version, digest }) => {
       const mark = MARKS.find((p) => p.id === provider);
       return mark && version !== undefined && digest !== undefined
-        ? [[provider + digest, entry({ ...mark, version, source: digest })] as const]
+        ? [[provider + digest, entry({ ...mark, version, source: digest }, choice)] as const]
         : [];
     }),
   );
   return [
     ...checked,
-    ...MARKS.filter((p) => used.has(p.id) && !known.has(p.id)).map(entry),
+    ...MARKS.filter((p) => drawn.has(p.id) && !known.has(p.id)).map(p => entry(p, choice)),
     ...pinned.values(),
   ];
 }

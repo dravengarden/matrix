@@ -80,7 +80,7 @@ fn setup(root: &Path) -> Result<PathBuf> {
     let secret = root.join("client");
     fs::write(&secret, include_bytes!("../../signin/testdata/client.json"))?;
     fs::set_permissions(&secret, fs::Permissions::from_mode(0o600))?;
-    let config = root.join("config");
+    let config = root.join("settings.json");
     fs::write(&config,json!({
         "listen":SocketAddr::from((Ipv4Addr::LOCALHOST,0)),"public_name":NAME,"service_id":SERVICE_ID,"scope":"fixture",
         "signin":{"issuer":"https://issuer.test/oauth2/v4","client_id":"AQEBAQEBAQEBAQEBAQEBAQ","owner":"person",
@@ -1044,7 +1044,7 @@ async fn removal_never_reopens_a_spent_token() -> Result<()> {
     assert_eq!(host.http(path, Some(&body)).await?.0, 200);
     fs::write(root.join("witness.machines"), "{}")?;
     host.stop().await?;
-    let next = Process::start(&root.join("config")).await?;
+    let next = Process::start(&root.join("settings.json")).await?;
     assert_eq!(next.http(path, Some(&body)).await?.0, 403);
     next.stop().await
 }
@@ -1307,7 +1307,7 @@ async fn component_selection_precedes_recovery_and_survives_boot() -> Result<()>
     let initial = fresh(root).await?;
     assert!(!root.join("component.sock").exists());
     initial.stop().await?;
-    let cfg = root.join("config");
+    let cfg = root.join("settings.json");
     let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     let updates = root.join("updates");
     settings["component_updates"] = json!(updates);

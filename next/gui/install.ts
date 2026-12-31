@@ -1,11 +1,15 @@
+import { forgetTail } from "./tail.ts";
+import { artifactPath, widgetPath, widgetRequest } from "./widgets.ts";
+import { UiLogs } from "./uiLogs.ts";
+import { OpenFirst } from "./openFirst.ts";
 import { keepApproval, offerApproval } from "./approvalRecovery.ts";
 import {guardPending} from "../install/prompt-guard.ts";
 import {submitKey} from "./reviewSubmit.ts";
 import { BrowserJournal, Delivery, ledger, type Decision, type SlowMessage } from "./dispatch.ts";
 import { showLoginSteps } from "../install/login-guard.ts";
-import { catalog } from "./providerMarks.ts";
+import { catalog, type Drawn, hosts } from "./providerMarks.ts";
 import { labelled } from "./names.ts";
-import { phoneEdit, phonePin } from "../install/phone-guard.ts";
+import { guardSheetOpening, phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
 import { linkTarget, transcriptLink } from "./fileLinks.ts";
@@ -19,7 +23,7 @@ import { located } from "./maintenance.ts";
 let allBrowsers = false;
 import { CheckoutReport } from "./checkouts.ts";
 import { TrashClock } from "./trashClock.ts";
-import { Library } from "./library.ts";
+import { Library, sessionDraftRequest } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
 import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
@@ -57,10 +61,10 @@ import type { Json } from "./wire.ts";
 
 import { agents, duplicateOptions, accountProvider, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
-import { Subscription } from "./push.ts";
+import { Subscription, presence } from "./push.ts";
 import { creationOpen, creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
-import { screen } from "../install/prompt-guard.ts";
-import { PromptTarget } from "./promptTarget.ts";
+import { conversationPaint, screen } from "../install/prompt-guard.ts";
+import { openingSession, PromptTarget } from "./promptTarget.ts";
 import { Presses, withoutHolds } from "./pressed.ts";
 import { untilOffered } from "./offers.ts";
 import { dropCopies, dropScreen, PageLedger } from "./pageLedger.ts";
@@ -76,13 +80,15 @@ const migrating = document.currentScript?.dataset["old"] !== "off";
 const main = document.currentScript?.dataset["main"];
 const integrity = document.currentScript?.dataset["integrity"];
 let descriptor: Json | undefined;
+let uiLogs = new UiLogs();
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
 import { movedAccounts } from "../install/claude-guard.ts";
 const network = globalThis.fetch.bind(globalThis);
 const Native = globalThis.WebSocket;
 /** The conversation of the address. The page takes it out before its line starts. */
-let asked = globalThis.location?.search ? new URLSearchParams(location.search).get("session") ?? undefined : undefined;
+const asked = !migrating && main && globalThis.location ? openingSession(new URL(location.href)) :
+  globalThis.location?.search ? new URLSearchParams(location.search).get("session") ?? undefined : undefined;
 
 // Plain text, like the refusals of the old server. The page shows it as it is.
 const no = (error: string, status = 503): Response => new Response(error, { status });
@@ -153,6 +159,7 @@ if (!migrating && main !== undefined)
     matrixShown: (session: string, hold: unknown) => presses.see(session, hold),
     // The copies the page keeps by itself.
     matrixLedger: page,
+    matrixCanSeek: (session: string) => active?.reading()?.canSeek(session) === true,
   });
 const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"], () => outgoing?.mark);
 if (targetScreen) targetScreen.kept = () => {
@@ -231,13 +238,16 @@ function signedOut(): void {
   clearTimeout(timer);
   expires = 0;
   descriptor = undefined;
+  uiLogs = new UiLogs();
   sessionTools = new SessionTools();
   publish("signed-out");
 }
 /** Invalidate outstanding reads before another tab or a late reply can
  * reopen this screen. A successful explicit logout reloads in the page. */
 function forgetPage(): void {
+  forgetTail();
   signOutGeneration++;
+  priority.cancel();
   // Asked for by the page that ends here.
   providers = undefined;
   listings = new Map();
@@ -296,6 +306,12 @@ function person(): Json | undefined {
 
 // The cached name opens device storage only. It never advances the service
 // deadline or authorizes a network request.
+function tailScope(): string | undefined {
+  try {
+    const user = principal();
+    return !migrating && user && !page.left ? JSON.stringify([user, page.mark]) : undefined;
+  } catch { return undefined; }
+}
 function principal(): string | undefined {
   const raw: unknown = JSON.parse(localStorage.getItem(IDENTITY) ?? "null");
   if (!record(raw) || !record(raw["me"])) return undefined;
@@ -346,14 +362,29 @@ function saved(): Saved {
  *  projects follows every reading. */
 let choice: unknown;
 let chosenAt = 0;
+/** Who waits for it. The line reads it before the long list of sessions. */
+const choiceReads = new Set<() => void>();
 function offerRead(list: unknown): void {
   movedAccounts(list, call);
   choice = list;
+  if (list !== undefined) for (const go of choiceReads) go();
   checkoutReport.enable(timingTrash());
   chosenAt = list === undefined ? 0 : Date.now();
 }
-async function waitForList(signal: AbortSignal): Promise<void> {
-  if (!signal.aborted && active?.connected() === undefined)
+/** The sessions the page draws. Before the first list these are the saved ones,
+ *  and the page reads the catalog again as soon as it is connected. */
+function drawn(): Drawn[] {
+  return active?.connected()?.providers() ?? (page.shelf.read("new") ?? []).flatMap(row =>
+    typeof row["provider"] === "string" ? [{ provider: row["provider"] }] : []);
+}
+const priority = new OpenFirst();
+if (!migrating) Object.assign(globalThis, {
+  matrixWeakLine: () => active?.reading()?.weak === true,
+});
+const READABLE = "matrix-readable";
+async function waitForList(signal: AbortSignal, conversation = false): Promise<void> {
+  const readyLine = () => conversation ? active?.reading() : active?.connected();
+  if (!signal.aborted && !readyLine())
     await new Promise<void>((resolve) => {
       const idle = new AbortController();
       const end = AbortSignal.any([signal, idle.signal]);
@@ -367,16 +398,20 @@ async function waitForList(signal: AbortSignal): Promise<void> {
       end.addEventListener("abort", () => { clearTimeout(wait); resolve(); }, { once: true });
       // A superseded line can finish its list while its replacement is opening.
       const ready = (): void => {
-        if (!active?.connected()) return;
+        if (!readyLine()) return;
         idle.abort();
         globalThis.removeEventListener(CONNECTED, ready);
         resolve();
       };
       globalThis.addEventListener(CONNECTED, ready, { signal: end });
+      if (conversation) globalThis.addEventListener(READABLE, ready, { signal: end });
     });
 }
 async function readChoice(signal: AbortSignal): Promise<boolean> {
-  await waitForList(signal);
+  const read = new AbortController();
+  const go = (): void => read.abort();
+  choiceReads.add(go);
+  await waitForList(AbortSignal.any([signal, read.signal])).finally(() => choiceReads.delete(go));
   // The line has just read them.
   if (Date.now() < chosenAt + KEPT_MS) return true;
   const reply = await call("/v1/projects", { signal: AbortSignal.timeout(ANSWER_MS) });
@@ -445,10 +480,14 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
     return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
+  const image = artifactPath.exec(path);
+  if (image && req.method === "GET") return call("/v1/images/" + image[1], { signal: req.signal });
+  const interaction = widgetRequest(req, path, call);
+  if (interaction) return interaction;
   if (path === "/api/plugins" && req.method === "GET" && choice === undefined)
     await readChoice(req.signal).catch(() => false);
   if (record(choice) && choice["settings_extension_management"] === true) {
-    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines }), catalog(choice, active?.connected()?.providers())).catch(() => no("Extension status unavailable."));
+    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines }), catalog(choice, active?.connected()?.providers()), hosts(choice, active?.connected()?.providers())).catch(() => no("Extension status unavailable."));
     if (reply !== undefined) return reply;
   }
   if (req.method === "GET")
@@ -462,10 +501,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
         return Response.json(descriptor);
       case "/api/plugins":
         return Response.json({
-          providers: catalog(choice, active?.connected()?.providers()),
+          providers: catalog(choice, drawn()),
           authentications: [],
           authentication_executors: [],
-          platform: { hosts: [] },
+          platform: { hosts: hosts(choice, drawn()) },
         });
     }
   if (dashboardPath(path)) {
@@ -495,8 +534,15 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     const translated = await automationRequest(req.clone(), path, choice, call);
     if (translated) return translated;
   }
-  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice), choice).catch(() => no("Settings could not be read."));
-  if (report !== undefined) return report;
+  const reader = descriptor;
+  const diagnosticsCall = path.startsWith("/api/observability/") ? call : network;
+  const report = await operationalRead(req, diagnosticsCall,
+    () => active?.connected() === undefined ? undefined : located(call, choice), choice, uiLogs)
+    .catch(() => no("Settings could not be read."));
+  if (report !== undefined) {
+    if (reader !== descriptor || state !== "ready" || Date.now() >= expires) return no(away("new"));
+    return report;
+  }
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
     if (choice === undefined) await readChoice(req.signal);
     if (!timingTrash()) return library.request(req, choice);
@@ -688,12 +734,25 @@ async function call(path: string, init: RequestInit): Promise<Response> {
     await wait;
     if (generation !== signOutGeneration || page.left) throw new Error("Sign in again.");
   }
-  if (path !== "/v1/settings/providers" || (init.method ?? "GET") !== "GET")
-    return checked(path, init);
+  // Only idempotent background queries can be stopped and tried again.
+  const auxiliary = path === "/v1/pins/list" || ((init.method ?? "GET") === "GET" &&
+    /^\/v1\/(settings\/|drafts\/library|folders|pins)/.test(path));
+  if (migrating || !auxiliary) return checked(path, init);
+  const generation = signOutGeneration;
+  const read = () => priority.background(async signal => {
+    if (generation !== signOutGeneration || page.left) throw new Error("Sign in again.");
+    const reply = await checked(path, { ...init, signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal });
+    // Keep responsibility for the transfer until its body is in. A switch
+    // after the headers must not leave the settings reader with half a reply.
+    await reply.clone().arrayBuffer();
+    if (generation !== signOutGeneration || page.left) throw new Error("Sign in again.");
+    return reply;
+  });
+  if (path !== "/v1/settings/providers") return read();
   // The account menu and usage strip open together. Never retain a result
   // after either the read or the signed-in session ends.
   const owner = identity;
-  const reading: Promise<Response> = providers ??= checked(path, init).finally(() => {
+  const reading: Promise<Response> = providers ??= read().finally(() => {
     if (providers === reading) providers = undefined;
   });
   const reply = await reading;
@@ -858,13 +917,70 @@ globalThis.addEventListener("beforeunload", () => {
   });
 });
 let sessionTools = new SessionTools();
+async function afterOpening(): Promise<void> {
+  if (firstSession && !active?.connected()) await waitForList(AbortSignal.timeout(ANSWER_MS));
+  await priority.idle();
+}
+
+function conversation(session: string, req: Request): Promise<Response> {
+  const generation = signOutGeneration;
+  const read = async (cancel: AbortSignal) => {
+    // A restored selection already paints from this device. Defer its
+    // revalidation until sign-in so it never competes with an actual tap.
+    if (asked || session !== firstSession || !returning) active?.prepare(session, cancel);
+    await waitForList(AbortSignal.any([req.signal, cancel]), true);
+    const reader = active?.reading();
+    if (!reader || cancel.aborted || req.signal.aborted || generation !== signOutGeneration)
+      return no(away("new"));
+    const since = Number(new URL(req.url).searchParams.get("since_seq"));
+    const cached = since > 0 || page.hasTail?.(session) === true;
+    const body = await reader.bootstrap(session, req.signal, cancel, cached);
+    if (cancel.aborted || generation !== signOutGeneration || reader !== active?.reading())
+      return no(away("new"));
+    return body === undefined ? no("Conversation unavailable.", 404) : Response.json(body);
+  };
+  // Once live, open_session distinguishes the selected conversation from
+  // background hydrations issued by the same page for other tabs.
+  const selected = active?.selected;
+  if (selected && selected !== session && active?.connected())
+    return priority.background(signal => read(AbortSignal.any([signal, req.signal]))).catch(() => no(away("new")));
+  const notify = (busy: boolean) => {
+    try { navigator.serviceWorker?.controller?.postMessage({ type: "matrix.opening", busy }); }
+    catch { /* A worker changing hands cannot block the conversation. */ }
+  };
+  notify(true);
+  // The page needs the answer to render. Release background reads only
+  // after it has had a chance to paint, never hold the answer itself.
+  const answer = Promise.withResolvers<Response>();
+  void priority.open(session, async signal => {
+    const response = await read(signal);
+    answer.resolve(response);
+    if (response.ok) await conversationPaint(session, signal);
+  }).catch(() => answer.resolve(no(away("new")))).finally(() => {
+    if (!priority.busy) notify(false);
+  });
+  return answer.promise;
+}
+
 async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : input, location.href);
+  if (!migrating && url.origin === location.origin && (url.pathname === "/sw.js" ||
+      url.pathname === "/version" || url.searchParams.has("cowboy-bundle-probe"))) {
+    await afterOpening();
+  }
   if (url.origin === location.origin && url.pathname === "/" && url.searchParams.has("cowboy-bundle-probe")) {
     if (leaving) await leaving;
     // A timestamp would discard the static shell's validator on each check.
     if (!migrating && !(input instanceof Request) && (init?.method ?? "GET") === "GET")
-      return network("/", {...init, cache: "no-cache"});
+      return priority.background(async signal => {
+        const cached = await globalThis.caches?.match("/").catch(() => undefined);
+        const tag = cached?.headers.get("etag");
+        const headers = new Headers(init?.headers);
+        if (tag) headers.set("If-None-Match", tag);
+        const reply = await network("/", { ...init, headers, cache: "no-cache",
+          signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
+        return cached && tag && reply.status === 304 ? cached : reply;
+      });
   }
   // Only its version is read. Asked with what is held, that is a few bytes.
   if (!migrating && url.origin === location.origin && url.pathname === "/sw.js" && init?.cache === "no-store")
@@ -872,10 +988,26 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
+  if (!migrating && !url.search && (widgetPath.test(url.pathname) || artifactPath.test(url.pathname))) return old(req);
   // Run addresses contain a new session ID. Only this local handler may
   // consume them, and only in the shell with no legacy server.
   if (!migrating && !url.search && /^\/api\/automations\/[\w-]+\/runs\/n-[\w-]+(?:\/(?:seen|continue))?$/.test(url.pathname))
     return old(req);
+  // The spool may contain a session reference in a discarded field. Only
+  // the signed-in, content-free projection may cross this boundary.
+  if (!migrating && !url.search && url.pathname === "/api/telemetry/ui-logs" && req.method === "POST") {
+    const signed = descriptor;
+    if (state !== "ready" || !signed || Date.now() >= expires || choice === undefined)
+      return new Response(null, { status: 503 });
+    if (!record(choice) || choice["settings_observability"] !== true)
+      return new Response(null, { status: 404 });
+    const save: typeof call = async (target, init) => {
+      if (descriptor !== signed || req.signal.aborted) return new Response(null, {status: 403});
+      return call(target, { ...init, keepalive: req.keepalive });
+    };
+    return uiLogs.submit(req, signed["user_id"], signed["dataset_id"],
+      choice["ui_history"] === true ? save : undefined);
+  }
   if (!migrating && !url.search && url.pathname === "/api/web-push/subscription") {
     if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
     const answer = await notices.existing(req);
@@ -885,8 +1017,24 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (!migrating && !url.search && url.pathname === "/api/notifications/presence" &&
       (req.method === "PUT" || req.method === "DELETE")) {
     // Never waits for the browser to list its notices.
+    if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
     waiting.show().catch(() => undefined);
+    if (record(choice) && choice["notification_presence"] === true) return presence(call, req);
     return new Response(null, { status: 204 });
+  }
+  // The legacy archive and its Undo belong to the same signed-in dataset.
+  const draftMove = migrating ? undefined : sessionDraftRequest(url, req.method);
+  if (draftMove) {
+    const matrix = active?.connected();
+    if (!matrix) return no(away("new"));
+    // "Trash all" stops at the first refusal. This row stays, the drafts after it move.
+    if (draftMove.session && matrix.undelivered(draftMove.session, draftMove.id)) {
+      active?.tell("An undelivered message is part of the conversation and stays here.");
+      return Response.json({ archived: false, removed: false });
+    }
+    return library.request(req, choice, session => {
+      if (matrix === active?.connected()) void matrix.changed(session).catch(() => undefined);
+    });
   }
   const folderOnly = /^\/api\/folders\/([A-Za-z0-9_.:-]+)\/(undo-)?trash-only$/.exec(url.pathname);
   if (!migrating && folderOnly && !url.search && req.method === "POST") {
@@ -955,7 +1103,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const older = /^\/api\/history\/n-[\w.:-]+$/.test(path);
       if (req.method === "GET" && (bootstrap || older || called || taskMethod(path) || path.split("/")[4] === "lineage" || pageRequest(path, url.searchParams))) {
         const generation = signOutGeneration;
-        if (bootstrap && !migrating) active?.prepare(path.split("/")[3] ?? "");
+        if (bootstrap && !migrating) return conversation(path.split("/")[3] ?? "", req);
         await waitForList(req.signal);
         if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
       }
@@ -990,6 +1138,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
       if (parts[2] === "trash") return matrix.purge(trashClock.original(await req.json()));
+      if (parts[4] === "draft-copies")
+        return matrix.undoCopy(session, parts[5] ?? "", await req.json());
       if (parts[4] === "hibernate") {
         if (!record(choice) || choice["hibernate"] !== true) return no(LATER, 409);
         const result = await matrix.manage(session, { kind: "hibernate" });
@@ -1101,7 +1251,7 @@ class Line extends EventTarget {
       this.#same(reply);
       if (reply.ok) this.#answered();
       return reply;
-    }, uploads, (reply) => this.#same(reply), listings, firstSession),
+    }, uploads, (reply) => this.#same(reply), listings, firstSession, migrating ? undefined : priority, tailScope),
     undefined, undefined, undefined, reviewState, undefined, presses,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
@@ -1116,6 +1266,11 @@ class Line extends EventTarget {
   #same(reply: Response): void {
     try { same(reply); } catch (error) { this.#finish(1012, false); throw error; }
   }
+  #readable = false;
+  reading(): Matrix | undefined {
+    return this.#readable && !this.#end.signal.aborted && state === "ready" &&
+      Date.now() < expires && !page.left ? this.#matrix : undefined;
+  }
   connected(): Matrix | undefined {
     return this.#both.up.has("new") && state === "ready" && !page.left ? this.#matrix : undefined;
   }
@@ -1128,6 +1283,10 @@ class Line extends EventTarget {
     super();
     activate(this);
     if (!migrating) {
+      this.#matrix.readable = () => {
+        this.#readable = true;
+        globalThis.dispatchEvent(new Event(READABLE));
+      };
       this.#matrix.navigation = () => leaving;
       this.#matrix.progress = () => {
         if (active === this && !this.#end.signal.aborted) listProgress = Date.now();
@@ -1209,16 +1368,22 @@ class Line extends EventTarget {
     if (!migrating) notices.renew().catch(() => undefined);
   }
 
-  /** The GUI asks when it comes back from the background or the network has
-   *  changed. A stream cut by the phone still looks open, so only the service
-   *  can answer, and its answer is the list of now. The page waits 8 seconds
-   *  and opens a new line after that, so the open conversations are read later. */
+  /** Only a fresh service answer proves a phone's line after sleep.
+   * The list and folders yield to the conversation, which may need more
+   * than the page's eight seconds. Never put them on the probe's path. */
   #probe(message: Json): void {
     if (migrating || !this.#both.up.has("new")) return this.#emit(message);
     if (Date.now() > this.#heard + QUIET_MS) return this.#finish(1012, false);
-    this.#matrix
-      .refresh(this.#end.signal, () => this.#emit(message))
-      .catch(() => this.#finish(1012, false));
+    const signal = this.#end.signal;
+    void check(signal).then(ok => {
+      if (signal.aborted || active !== this) return;
+      if (!ok || !this.connected()) return this.#finish(1012, false);
+      // This proof belongs only to the open line, never its replacement.
+      confirmed = 0;
+      this.#emit(message);
+      // As before, simultaneous returns may share a pending refresh.
+      return this.#matrix.refresh(signal, () => {});
+    }).catch(() => this.#finish(1012, false));
   }
 
   #emit(message: Json): void {
@@ -1291,11 +1456,9 @@ class Line extends EventTarget {
         // The service checks the sign-in of each of these. Nobody takes an
         // answer before the page has confirmed it as well. A line that broke
         // is proved first, see above.
-        if (!watchFirst) {
+        if (!watchFirst && !firstSession) {
           this.#matrix.early(network, prepared);
           prepared = undefined;
-          if (asked) this.#matrix.earlyConversation(asked, network);
-          asked = undefined;
         }
       }
       const first = watchFirst && state === "ready" && Date.now() < expires
@@ -1303,16 +1466,7 @@ class Line extends EventTarget {
       if (first?.done || this.#end.signal.aborted) return this.#lost("new");
       if (first) {
         this.#answered();
-        // Proved, so the rest need not wait for each other.
-        this.#matrix.early(network);
-        // The page reads the open conversation anew over a new line.
-        // Asking early is only a gain of time and must never cost the line.
-        try {
-          const shown = screen();
-          if (shown) this.#matrix.earlyConversation(shown, network);
-        } catch {
-          /* There is no page to look at. */
-        }
+        if (!firstSession) this.#matrix.early(network);
       }
       // Normally both checks run in parallel. In either order the list
       // and the outbox still wait for both answers.
@@ -1336,20 +1490,17 @@ class Line extends EventTarget {
           offerRead(list);
           return list;
         });
-      const [greeting, ready] = await Promise.all([
-        first ?? watch.next(),
-        signed.then((ok) => {
-          if (migrating || !ok) return ok;
-          if (this.#end.signal.aborted || state !== "ready") return false;
-          this.#answered();
-          this.#remember();
-          this.#both.deviceOnly(deviceRows(saved().read("old") ?? []));
-          return true;
-        }),
-      ]);
-      if (!ready) return this.#lost("new");
-      // The first line proves the connection. Notices start before the list is read.
-      if (greeting.done === true) throw new Error("watch");
+      const watched = Promise.resolve(first ?? watch.next()).then(result => {
+        if (result.done || this.#end.signal.aborted) throw new Error("watch");
+      });
+      watched.catch(() => undefined);
+      if (!await signed || this.#end.signal.aborted || state !== "ready") return this.#lost("new");
+      if (migrating) await watched;
+      else {
+        this.#answered();
+        this.#remember();
+        this.#both.deviceOnly(deviceRows(saved().read("old") ?? []));
+      }
       if (!migrating && record(choice) && choice["folders"] === true) this.#matrix.earlyFolders();
       await this.#matrix.connect(
         (message) => {
@@ -1365,6 +1516,7 @@ class Line extends EventTarget {
         migrating ? undefined : message => {
           if (!this.#end.signal.aborted && state === "ready" && !page.left && !document.hidden) this.#emit(message);
         },
+        migrating ? undefined : watched,
       );
       this.#matrix.broken = () => this.#lost("new");
       this.#matrix.looking = screen;
@@ -1428,9 +1580,8 @@ class Line extends EventTarget {
     });
   }
   /** Reads the conversation the page asked for while the line still opens. */
-  prepare(session: string): void {
-    if (!this.#both.up.has("new") && state === "ready" && Date.now() < expires && !watchFirst)
-      this.#matrix.earlyConversation(session);
+  prepare(session: string, cancel: AbortSignal): void {
+    if (!this.reading() && !watchFirst) this.#matrix.earlyConversation(session, network, cancel);
   }
 
   #finish(code: number, wasClean: boolean): void {
@@ -1456,10 +1607,16 @@ class Line extends EventTarget {
     this.onclose?.(new CloseEvent("close", { code, wasClean }));
   }
 
+  selected: string | undefined;
   send(raw: string): void {
     if (this.readyState !== Line.OPEN) return;
     const message: unknown = JSON.parse(raw);
     if (!record(message)) return;
+    if (!migrating && message["type"] === "open_session" && typeof message["session_id"] === "string") {
+      this.selected = message["session_id"];
+      priority.select(this.selected);
+      this.#matrix.select(this.selected);
+    }
     if (message["type"] === "connection_probe") return this.#probe(message);
     // The page holds settings, folders and the like; the refusal is the last guard.
     if (!migrating && message["type"] === "auth_activity") return;
@@ -1526,7 +1683,8 @@ const projects = (signal: AbortSignal): Promise<Response> => {
 function prepare(): void {
   preparedProjects = projects(AbortSignal.timeout(ANSWER_MS));
   preparedProjects.catch(() => undefined);
-  prepared = new Service(network, undefined, undefined, listings, firstSession);
+  if (firstSession) return;
+  prepared = new Service(network, undefined, undefined, listings, firstSession, priority, tailScope);
   prepared.earlyList(0);
   prepared.earlyFolders();
 }
@@ -1565,12 +1723,23 @@ if (!migrating) {
       publish("signed-out");
     });
     if (returning) publish("away");
+    // The original module registers the worker and immediately checks for
+    // changes. A controlled navigation already has an installed worker.
+    const workers = navigator.serviceWorker;
+    if (workers?.controller && firstSession) {
+      const register = workers.register.bind(workers);
+      workers.register = async (url, options) => {
+        if (url === "/sw.js") await afterOpening();
+        return register(url, options);
+      };
+    }
     opening = open();
     if (!ended) prepare();
     targetScreen?.start(() => say("Check the open conversation. Nothing was sent."));
     // Before the page reads them.
     earlier.start();
     const enabled = (key: string) => state === "ready" && !!active?.connected() && record(choice) && choice[key] === true;
+    guardSheetOpening();
     phoneEdit(() => enabled("queue_control"));
     findInConversation(() => record(choice) && choice["transcript_search"] === true ? active?.connected() : undefined);
     if (!ended) phonePin(() => enabled("message_pins"));
@@ -1611,7 +1780,9 @@ if (!migrating) {
     for (const look of ["pointerover", "focusin"]) document.addEventListener(look, linkTarget, { passive: true });
     globalThis.addEventListener("online", back);
     globalThis.addEventListener("storage", () => page.check());
-    globalThis.addEventListener("pageshow", back);
+    // The first pageshow can arrive seconds after the cached app starts.
+    // Only a return from the back/forward cache is a wake-up.
+    globalThis.addEventListener("pageshow", event => { if (event instanceof PageTransitionEvent && event.persisted) back(); });
     document.addEventListener("visibilitychange", () => {
       back();
       if (active?.connected() !== undefined) waiting.show().catch(() => undefined);

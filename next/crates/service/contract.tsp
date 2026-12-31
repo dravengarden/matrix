@@ -299,10 +299,13 @@ enum HandoffAction { read, stage, send, resume }
 model Handoff { session: Id; action: HandoffAction; revision?: Count; operation?: Id; text?: PromptText; target?: ForkTarget; machine?: Id; sources?: LinkedSources; }
 model HandoffView { available: LinkedSources; revision: Count; applied: Count; target?: ForkTarget; machine?: Id; sources: LinkedSources; operation?: Id; destination?: Id; resumed: CallFlag; }
 model WorkRead { session: Id; }
-model SideAsk { session: Id; operation: Id; worker: Detail; question: Body; }
+model SideExchange { question: AnswerInput; answer: PromptText; }
+alias SideHistory = List<SideExchange, 64>;
+model SideAsk { session: Id; operation: Id; worker: Detail; question: AnswerInput; history?: SideHistory; }
+model SideControl { session: Id; operation: Id; worker: Detail; discard: CallFlag; }
 model SideRead { session: Id; operation?: Id; }
 enum SideState { ready, pending, answered, refused, unclear }
-model SideReply { state: SideState; worker?: Detail; operation?: Id; question?: Body; answer?: PromptText; }
+model SideReply { state: SideState; worker?: Detail; operation?: Id; question?: AnswerInput; answer?: PromptText; streaming?: CallFlag; multi_turn?: CallFlag; cancel?: CallFlag; status?: Detail; partial?: PromptText; cancelled?: CallFlag; synthetic?: CallFlag; }
 model WorkStop { session: Id; operation: Id; worker: Detail; position: Count; slot: Count; }
 enum WorkKind { tool, terminal, subagent }
 enum WorkStatus { queued, starting, running, waiting_input, stopping }

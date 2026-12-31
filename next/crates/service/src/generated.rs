@@ -11864,7 +11864,9 @@ pub struct SideAsk {
     pub session: Id,
     pub operation: Id,
     pub worker: Detail,
-    pub question: Body,
+    pub question: AnswerInput,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<SideHistory>,
 }
 impl<'de> serde::Deserialize<'de> for SideAsk {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -11874,7 +11876,9 @@ impl<'de> serde::Deserialize<'de> for SideAsk {
             session: Id,
             operation: Id,
             worker: Detail,
-            question: Body,
+            question: AnswerInput,
+            #[serde(default, deserialize_with = "present")]
+            history: Option<SideHistory>,
         }
         let wire: Wire = object(d)?;
         if wire.session.len() > 128
@@ -11909,20 +11913,123 @@ impl<'de> serde::Deserialize<'de> for SideAsk {
                 wire.worker.chars().count()
             )));
         }
-        if wire.question.chars().count() > 8192 {
+        if wire.question.chars().count() > 65536 {
             return Err(serde::de::Error::custom(format!(
-                "SideAsk.question: expected length <= 8192, got {:?}",
+                "SideAsk.question: expected length <= 65536, got {:?}",
                 wire.question.chars().count()
             )));
+        }
+        for value in wire.history.as_slice() {
+            if value.len() > 64 {
+                return Err(serde::de::Error::custom(format!(
+                    "SideAsk.history: expected length <= 64, got {:?}",
+                    value.len()
+                )));
+            }
         }
         Ok(Self {
             session: wire.session,
             operation: wire.operation,
             worker: wire.worker,
             question: wire.question,
+            history: wire.history,
         })
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SideControl {
+    pub session: Id,
+    pub operation: Id,
+    pub worker: Detail,
+    pub discard: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for SideControl {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            operation: Id,
+            worker: Detail,
+            discard: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SideControl.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SideControl.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.worker.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "SideControl.worker: expected length <= 512, got {:?}",
+                wire.worker.chars().count()
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            operation: wire.operation,
+            worker: wire.worker,
+            discard: wire.discard,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SideExchange {
+    pub question: AnswerInput,
+    pub answer: PromptText,
+}
+impl<'de> serde::Deserialize<'de> for SideExchange {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            question: AnswerInput,
+            answer: PromptText,
+        }
+        let wire: Wire = object(d)?;
+        if wire.question.chars().count() > 65536 {
+            return Err(serde::de::Error::custom(format!(
+                "SideExchange.question: expected length <= 65536, got {:?}",
+                wire.question.chars().count()
+            )));
+        }
+        if wire.answer.chars().count() > 262144 {
+            return Err(serde::de::Error::custom(format!(
+                "SideExchange.answer: expected length <= 262144, got {:?}",
+                wire.answer.chars().count()
+            )));
+        }
+        Ok(Self {
+            question: wire.question,
+            answer: wire.answer,
+        })
+    }
+}
+
+pub type SideHistory = Vec<SideExchange>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SideRead {
@@ -11983,9 +12090,23 @@ pub struct SideReply {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub question: Option<Body>,
+    pub question: Option<AnswerInput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answer: Option<PromptText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub streaming: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub multi_turn: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancel: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partial: Option<PromptText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancelled: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub synthetic: Option<CallFlag>,
 }
 impl<'de> serde::Deserialize<'de> for SideReply {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -11998,9 +12119,23 @@ impl<'de> serde::Deserialize<'de> for SideReply {
             #[serde(default, deserialize_with = "present")]
             operation: Option<Id>,
             #[serde(default, deserialize_with = "present")]
-            question: Option<Body>,
+            question: Option<AnswerInput>,
             #[serde(default, deserialize_with = "present")]
             answer: Option<PromptText>,
+            #[serde(default, deserialize_with = "present")]
+            streaming: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            multi_turn: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            cancel: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            status: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            partial: Option<PromptText>,
+            #[serde(default, deserialize_with = "present")]
+            cancelled: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            synthetic: Option<CallFlag>,
         }
         let wire: Wire = object(d)?;
 
@@ -12028,9 +12163,9 @@ impl<'de> serde::Deserialize<'de> for SideReply {
             }
         }
         for value in wire.question.as_slice() {
-            if value.chars().count() > 8192 {
+            if value.chars().count() > 65536 {
                 return Err(serde::de::Error::custom(format!(
-                    "SideReply.question: expected length <= 8192, got {:?}",
+                    "SideReply.question: expected length <= 65536, got {:?}",
                     value.chars().count()
                 )));
             }
@@ -12043,12 +12178,37 @@ impl<'de> serde::Deserialize<'de> for SideReply {
                 )));
             }
         }
+
+        for value in wire.status.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "SideReply.status: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.partial.as_slice() {
+            if value.chars().count() > 262144 {
+                return Err(serde::de::Error::custom(format!(
+                    "SideReply.partial: expected length <= 262144, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+
         Ok(Self {
             state: wire.state,
             worker: wire.worker,
             operation: wire.operation,
             question: wire.question,
             answer: wire.answer,
+            streaming: wire.streaming,
+            multi_turn: wire.multi_turn,
+            cancel: wire.cancel,
+            status: wire.status,
+            partial: wire.partial,
+            cancelled: wire.cancelled,
+            synthetic: wire.synthetic,
         })
     }
 }

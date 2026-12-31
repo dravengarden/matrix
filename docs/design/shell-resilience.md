@@ -6,10 +6,10 @@ Historical completed v4 implementation plan (`D-08`, `D-09`, `D-10`, `T2.1`, `T4
 Current normative ownership: [Shell continuity and performance](../../specs/ui/web/shell-continuity-and-perf.md) and
 [Desktop cockpit and keyboard ownership](../../specs/ui/web/desktop-cockpit-and-shortcuts.md), and
 [Desktop layout and control presentation](../../specs/ui/web/desktop-layout-and-controls.md).
-Storybook reference scenes:
+Reference stories:
 
-- P-01 Shell Resilience: `storybook/src/stories/Drafts/DesktopShellResilience.tsx` + `DesktopShellResilience.stories.tsx` (`Drafts/Desktop Shell Resilience`).
-- P-02 Settings 8-Section IA: `storybook/src/stories/Drafts/DesktopSettingsCenter.tsx`.
+- P-01 Shell Resilience: `stories/src/stories/Drafts/DesktopShellResilience.tsx` + `DesktopShellResilience.stories.tsx` (`Drafts/Desktop Shell Resilience`).
+- P-02 Settings 8-Section IA: `stories/src/stories/Drafts/DesktopSettingsCenter.tsx`.
 
 ---
 
@@ -36,7 +36,7 @@ Every P-01 and P-02 production component wired in Waves 2 and 4 MUST obey:
 ### State 1: Offline / Reconnecting / Stale Authority / `HOLD UNCONFIRMED` (`␣.`)
 
 Production sources: `web/src/desktop/DesktopConnectionNotice.tsx`, `ConnectionNoticeStrip.tsx`, `connectionNotice.ts`, `syncStatus.ts`, `localFirstDelivery.ts`.
-Storybook contract: `DesktopConnectionChip`, `DesktopSyncStatusSegment`, `DesktopHoldUnconfirmedNotice`.
+Story contract: `DesktopConnectionChip`, `DesktopSyncStatusSegment`, `DesktopHoldUnconfirmedNotice`.
 
 | Surface | Placement | Geometry & Tokens | Controls & Keys |
 |---|---|---|---|
@@ -54,7 +54,7 @@ Timing invariants preserved from `syncStatus.ts`:
 ### State 2: Web & Native Update Countdown Banner (`⌘R`)
 
 Production sources: `components/app-shell/connection-banner.tsx`, `web/src/ClientUpdateSettings.tsx`.
-Storybook contract: `DesktopUpdateBanner`.
+Story contract: `DesktopUpdateBanner`.
 
 - **Placement & height**: One full-width strip (`uiSize(32)`) directly under the top tab strip across the work stage (`surface.elevated`, `1px solid border.subtle` bottom border). Pushes content down cleanly; never overlaps transcript or tabs (`L19`).
 - **Tone & progress**:
@@ -77,7 +77,7 @@ Storybook contract: `DesktopUpdateBanner`.
 ### State 3: `ProductSessionGuard` Reminder & Lock State (`␣TA`)
 
 Production sources: `web/src/auth/ProductSessionGuard.tsx`, `web/src/auth/ProductRecentAuthSheet.tsx`.
-Storybook contract: `DesktopSessionGuardChip`, `DesktopSessionGuardModal`.
+Story contract: `DesktopSessionGuardChip`, `DesktopSessionGuardModal`.
 
 - **Invariant (`T2.1` / `T4.2b`)**: Production `src/auth/*` logic stays untouched; v4 mounts the reminder chip and lock surface wrapper without importing `src/store.ts` into `src/auth/*`.
 - **Phase A — Approaching deadline (reminder)**:
@@ -95,7 +95,7 @@ Storybook contract: `DesktopSessionGuardChip`, `DesktopSessionGuardModal`.
 ### State 4: Quota-Exhausted / Account Parked / Uncertain Effect Recovery
 
 Production sources: `web/src/ProviderQuotaStatus.tsx`, `ProviderQuotaStatusRow.tsx`, `SessionAccountControl.tsx`, `accountControls.ts`.
-Storybook contract: `DesktopQuotaExhaustedStrip`, `DesktopAccountParkedStrip`, `DesktopUncertainEffectModal`.
+Story contract: `DesktopQuotaExhaustedStrip`, `DesktopAccountParkedStrip`, `DesktopUncertainEffectModal`.
 
 - **Quota-exhausted register strip (`DesktopQuotaExhaustedStrip`)**:
   - Height `uiSize(30)`, `surface.subtle`, `1px solid border.subtle` bottom border. Paint-only; no heavy tint.
@@ -114,7 +114,7 @@ Storybook contract: `DesktopQuotaExhaustedStrip`, `DesktopAccountParkedStrip`, `
 ### State 5: Prior-Send Decision Modal
 
 Production sources: `web/src/PriorSendDecisionSheet.tsx`, `web/src/priorSendDecision.ts`.
-Storybook contract: `DesktopPriorSendModal`.
+Story contract: `DesktopPriorSendModal`.
 
 - **Geometry**: Centered `ModalLayer` + `Overlay intent="confirm"` (`size="compact"`), header `CloseAction` (`× Esc`), **no footer Cancel button** (`L8`, `L57`, `L79`).
 - **Title**: `"Previous message unconfirmed"` (1 row) or `"Previous messages unconfirmed"` (2+ rows); subtitle `"Ignored messages are preserved in Drafts"`.
@@ -127,7 +127,7 @@ Storybook contract: `DesktopPriorSendModal`.
 ### State 6: Empty Workspace (0 Sessions) & Read-Only System Session
 
 Production sources: `web/src/app/AppWorkspacePrimitives.tsx` (`EmptyWorkspaceState`), `web/src/app/AppMainPaneBody.tsx` (`active.system`).
-Storybook contract: `DesktopEmptyWorkspaceStage`, `DesktopReadOnlySystemSession`.
+Story contract: `DesktopEmptyWorkspaceStage`, `DesktopReadOnlySystemSession`.
 
 - **Empty workspace (0 sessions)**:
   - Sidebar keeps its `240` design px rail (`L32`) with header `Workspace` + `[+ ▾ ␣N]` (`L41`, `L68`) and centered quiet empty state (`No sessions yet` + `␣NS to start one`).

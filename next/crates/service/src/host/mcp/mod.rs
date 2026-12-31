@@ -5,12 +5,16 @@
 //! A family is one constant in its own file and one line in [`FAMILIES`].
 mod answer;
 pub(super) mod calls;
+mod commands;
 mod control;
 mod documents;
 mod help;
 mod own;
+mod programs;
+mod reads;
 mod review;
 mod sessions;
+mod widgets;
 
 use super::{Config, machine::Machines};
 use crate::join::{Joined, calls::Limits};
@@ -36,6 +40,11 @@ struct Door {
     policy: Policy,
     binding: machine_link::Session,
     peers: Weak<Machines>,
+    sources: Arc<reads::Sources>,
+    /// The Machine of the worker, whose line brought the request.
+    machine: String,
+    /// This Machine has the sandbox for read programs.
+    programs: bool,
     /// docs.present is on for this Machine.
     docs: bool,
     /// review.start is on for this session.
@@ -61,11 +70,21 @@ struct Family {
 
 const FAMILIES: &[Family] = &[
     calls::FAMILY,
+    widgets::FAMILY,
     control::FAMILY,
     documents::FAMILY,
     own::FAMILY,
     review::FAMILY,
     sessions::FAMILY,
+    reads::documents::FAMILY,
+    reads::docs::FAMILY,
+    reads::preferences::FAMILY,
+    reads::configuration::FAMILY,
+    reads::usage::FAMILY,
+    reads::models::FAMILY,
+    reads::skills::FAMILY,
+    reads::accounts::FAMILY,
+    reads::machines::FAMILY,
 ];
 
 pub(super) fn install(
@@ -73,6 +92,7 @@ pub(super) fn install(
     policy: Policy,
     machines: &Arc<Machines>,
     root: &Joined,
+    routes: &std::collections::BTreeMap<String, super::storage::Route>,
 ) -> Result<()> {
     let max = Limits::default();
     let l = policy.limits;
@@ -83,14 +103,20 @@ pub(super) fn install(
             && l.total_hourly <= max.total_hourly,
         "call limits exceed policy"
     );
+    let sources = Arc::new(reads::Sources::new(cfg, routes));
     for id in cfg.machines.keys() {
+        let sources = sources.clone();
+        let live = cfg.everyday.clone();
         let root = root.clone();
         let peers = Arc::downgrade(machines);
         let docs = cfg.message_pins && cfg.file_view.contains(id) && policy.mode != Mode::List;
         let enabled = cfg.selection_review.contains(id);
+        let programs = cfg.agent_programs.contains(id) && policy.mode != Mode::List;
+        let machine = id.clone();
         machines
             .link(id)
             .enable_calls(cfg.service_id.clone(), move |binding, action| {
+                let policy = live.calls(policy);
                 let door = Door {
                     wait_ms: None,
                     selection: enabled
@@ -98,9 +124,12 @@ pub(super) fn install(
                         && binding.launch.provider == "codex"
                         && !root.person_only_account("codex"),
                     root: root.clone(),
+                    sources: sources.clone(),
                     policy,
                     binding,
                     peers: peers.clone(),
+                    machine: machine.clone(),
+                    programs,
                     docs,
                 };
                 enter(door, action)
@@ -117,6 +146,7 @@ enum Action {
     AgentRead {
         code: String,
         language: Option<String>,
+        format: Option<String>,
         timeout_ms: Option<u64>,
     },
     AgentInvoke {
@@ -171,8 +201,21 @@ async fn enter(mut door: Door, raw: Value) -> Value {
         Action::AgentRead {
             code,
             language,
+            format,
             timeout_ms,
-        } => help::read(&door, &code, language.as_deref(), timeout_ms),
+        } => {
+            let program = programs::Program {
+                code,
+                language,
+                format,
+                timeout_ms,
+            };
+            match help::read(&door, &program) {
+                Some(answer) => answer,
+                None if door.programs => programs::read(door, program).await,
+                None => help::no_programs(),
+            }
+        }
         Action::AgentInvoke {
             action,
             arguments,
@@ -219,6 +262,7 @@ async fn dispatch(door: Door, ask: Ask) -> Value {
         None if receipt || door.policy.mode == Mode::List => {
             (calls::FAMILY.answer)(door, ask).await
         }
+        None if ask.action == "commands.start" => commands::start(&door, ask.operation.as_deref()),
         None if help::known_before(&ask.action) => help::missing(&ask.action),
         None => no("unknown_operation"),
     }

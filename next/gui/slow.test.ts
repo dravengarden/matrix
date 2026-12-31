@@ -25,6 +25,7 @@ const row = (session: string) => ({
 });
 
 let delay = 0;
+let slowConversation = false;
 let greeting = 0;
 let drop = () => {};
 let late: string | undefined;
@@ -40,7 +41,8 @@ const network = async (input: RequestInfo | URL, init?: RequestInit): Promise<Re
   if (path === "/v1/commands") commands.push(body);
   await new Promise<void>((resolve, reject) => {
     init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
-    if (path !== silent) setTimeout(resolve, path === late ? 4000 : delay);
+    const reading = path === "/v1/transcript" || body.includes('"history"');
+    if (path !== silent) setTimeout(resolve, slowConversation && reading ? 12_000 : path === late ? 4000 : delay);
   });
   if (path === "/v1/me") return Response.json({ person: "p", expires_ms: Date.now() + 1_000_000 });
   if (path === "/v1/calls/stop") return new Response(null, { status: 202 });
@@ -56,7 +58,10 @@ const network = async (input: RequestInfo | URL, init?: RequestInit): Promise<Re
         },
       }),
     );
-  const page = commands.length;
+  if (path === "/v1/transcript") return Response.json({ events: [], first: 0, last: 0 });
+  if (body.includes('"history"')) return Response.json({ tag: "record", items: [], summary: row("n-1") });
+  if (path === "/v1/folders") return Response.json({ revision: 0, folders: [], places: [], sessions: [], rows: [] });
+  const page = commands.filter(command => command.includes('"list"')).length;
   return Response.json({
     tag: "listing",
     sessions: [row("n-" + String(page))],
@@ -82,7 +87,7 @@ test("a slow answer to each request still connects, a missing one does not", asy
       addEventListener: (type: string, run: () => void) => {
         if (type === "DOMContentLoaded") start = run;
       },
-      hidden: true,
+      hidden: true, querySelector: () => null, querySelectorAll: () => [],
     },
     dispatchEvent: target.dispatchEvent.bind(target),
     addEventListener: target.addEventListener.bind(target),
@@ -101,6 +106,7 @@ test("a slow answer to each request still connects, a missing one does not", asy
   };
   for (const key of [
     ...Object.keys(globals),
+    "window",
     "matrixNewAccess",
     "matrixOnlyNew",
     "matrixQueue",
@@ -130,6 +136,8 @@ test("a slow answer to each request still connects, a missing one does not", asy
   const sent = () => commands.some((body) => !body.includes('"list"'));
   try {
     Object.assign(globalThis, globals);
+    // Another test may have left a read-only one.
+    Object.defineProperty(globalThis, "window", { value: target, configurable: true, writable: true });
     AbortSignal.timeout = (ms) => limit(ms / FASTER);
     // Another test may have loaded the joined form of the same module already.
     // @ts-expect-error The query only makes this a second copy of the module.
@@ -180,6 +188,36 @@ test("a slow answer to each request still connects, a missing one does not", asy
       if (took > 8000) expect(opened.seen[0]).toBe("ping");
       opened.line.close();
     }
+    // A return and a tap race on Apple phones. Give the conversation
+    // twelve seconds and the foreground probe only its real eight.
+    delay = 200;
+    late = undefined;
+    pages = 1;
+    const back = open();
+    while (!has(back, "bootstrap_complete")) await new Promise(resolve => wait(resolve, 5));
+    const probe = Promise.withResolvers<number>();
+    back.line.onmessage = event => {
+      const reply: unknown = JSON.parse(String(event.data));
+      if (record(reply) && reply["type"] === "connection_probe" && reply["nonce"] === 7)
+        probe.resolve(Date.now());
+    };
+    back.line.send(JSON.stringify({ type: "open_session", session_id: "n-1" }));
+    slowConversation = true;
+    const answer = fetch("https://fixture.invalid/api/sessions/n-1/bootstrap");
+    while (!asked.includes("/v1/transcript")) await new Promise(resolve => wait(resolve, 2));
+    const began = Date.now();
+    const checks = asked.filter(path => path === "/v1/me").length;
+    back.line.send(JSON.stringify({ type: "connection_probe", nonce: 7 }));
+    const response = await answer;
+    const at = await Promise.race([probe.promise, new Promise<number>(resolve => wait(() => resolve(Infinity), 100))]);
+    expect((Date.now() - began) * FASTER).toBeGreaterThan(8000);
+    expect((at - began) * FASTER).toBeLessThan(8000);
+    expect(asked.filter(path => path === "/v1/me")).toHaveLength(checks + 1);
+    expect(response.status).toBe(200);
+    expect(asked.filter(path => path === "/v1/watch")).toHaveLength(1);
+    back.line.close();
+    slowConversation = false;
+
     delay = 100;
     pages = 1;
     late = undefined;

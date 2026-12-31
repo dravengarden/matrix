@@ -40,12 +40,18 @@ let asks = new Questions();
 let commands: Json[] = [];
 const checks: Json[] = [];
 let requests: string[] = [];
+const shellBytes: number[] = [];
 let held = 0;
 // Release the list only after the attempted press, even on a slow browser.
 let createArrival: PromiseWithResolvers<void> | undefined;
 let createAnswer: PromiseWithResolvers<void> | undefined;
 let uploadRefusal: PromiseWithResolvers<void> | undefined;
 let unpinned = false;
+let addOnConnect = false;
+let busyTail: "saved" | "question" | undefined;
+let extended = false;
+let awayEnd = 0;
+let tailGate: PromiseWithResolvers<void> | undefined;
 let listGate: PromiseWithResolvers<void> | undefined;
 let projectsGate: PromiseWithResolvers<void> | undefined;
 /** The edge alone answers for the list of offers. It counts from one. */
@@ -142,6 +148,8 @@ const pages = new Set<ServerResponse>();
 let signedIn = true;
 /** Packed bytes per second for the files of the page, as over a mobile line. */
 let rate: number | undefined;
+/** Compressed bytes and answers per file on the slow line. */
+const lineBytes = new Map<string, [number, number]>();
 let free = 0;
 /** The connection is cut when the page asks for one of these files. */
 let cutAt: { readonly file: RegExp; times: number; readonly after: number; readonly returned?: Promise<void> } | undefined;
@@ -239,6 +247,9 @@ function summary(id: string): Json {
       steer: { prompt: "p-running", target: { worker_epoch: "w", turn_id: titles.has(id) ? "second" : "first" } },
     } : {}),
     ...later(),
+    ...(busyTail && id === "n-second" ? {
+      last: extended ? (awayEnd || 27) : 22, approvals: extended && busyTail === "question" ? 1 : 0,
+    } : {}),
   };
 }
 const presentation = {
@@ -268,6 +279,19 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
     update: { sessionUpdate, content: { type: "text", text } },
   });
   if (id === failedStart?.id) return { events, first: 0, last: 0 };
+  if (busyTail && id === "n-second") {
+    put(say("agent_message_chunk", history(id)));
+    while (events.length < (extended ? (awayEnd || 27) : 22)) {
+      const n = events.length + 1;
+      if (n === 24 && busyTail === "question") {
+        put({ event: "permission_request", request_id: "review", tool_call: { toolCallId: "t1", title: "cargo test", kind: "execute" },
+          options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }, { optionId: "deny", name: "Reject", kind: "reject_once" }] });
+      } else put(say("agent_message_chunk", `\n\nCHUNK${n}. ` + "visible ".repeat(awayEnd ? 60 : n > 22 ? 500 : 4)));
+    }
+    const end = Math.min(events.length, before - 1);
+    return { events: after ? events.slice(after, after + limit) : events.slice(Math.max(0, end - limit), end),
+      first: 1, last: events.length };
+  }
   if (!copies.has(id) && !offers.has("emptied:" + id)) put(say("agent_message_chunk", offers.has("replaced:" + id) ? "Another history" : history(id)));
   if (offers.has("hiddenForm") && id === "n-second") put(hiddenForm);
   if (!copies.has(id) && !offers.has("emptied:" + id) && offers.has("presented") && id === presentation.session) {
@@ -317,6 +341,7 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
   for (const { operation, text } of sessions.get(id) ?? []) {
     put({ event: "turn_started", turn_id: operation, command_id: operation });
     put(say("user_message_chunk", text), operation);
+    if (offers.has("answered")) put(say("agent_message_chunk", "Answer to " + text));
     put({ event: "turn_ended", turn_id: operation, stop_reason: "end_turn",
       ...(offers.has("pi") ? { usage: { input_tokens: 12, output_tokens: 2, total_tokens: 14, cached_input_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0 } } : {}),
     });
@@ -760,6 +785,15 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       { machine: "fixture", connected: true, since_ms: 1, version: "2.1", generation: "worker-report", maximum: 4, used: 1 },
     ] });
   }
+  if (path === "/v1/drafts/library/session/change") {
+    const asked: unknown = JSON.parse(body);
+    assert(record(asked) && asked["action"] === "trash");
+    const [id, row] = [String(asked["session"]), String(asked["id"])];
+    // Like the service, which has no draft of this name.
+    if (!drafted.get(id)?.delete(row)) return json({ error: "This draft was edited, attached, or rescheduled elsewhere; refresh and try again" }, 409);
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    return json({ archived: true, removed: true, draft: { id: "sd-" + row, title: asked["title"], revision: 1, trashed_at_ms: at } });
+  }
   if (offers.has("draft_library") && path.startsWith("/v1/drafts/library")) {
     if (path.endsWith("/mutations")) {
       const mutation: unknown = JSON.parse(body);
@@ -912,6 +946,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("pending") || offers.has("slowPause") ? { queue_control: true } : {}),
       ...(offers.has("lostPolicy") ? { delivery_policy: true } : {}),
       ...(offers.has("liveTurn") ? { send_first: true } : {}),
+      ...(busyTail ? { link_v2: { min: 0, max: 2, weak_ms: 250, fast_ms: 80, weak_bps: 150000, fast_bps: 1000000,
+        weak: { frames: 32, timeout_ms: 30000 }, ordinary: { frames: 64, timeout_ms: 20000 }, fast: { frames: 128, timeout_ms: 15000 } } } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("automations") ? { settings_automations:true } : {}),
       ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
@@ -935,6 +971,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({ digest: path.split("/").at(-1), bytes: Buffer.byteLength(body), media: "text/plain" });
   }
   if (path === "/v1/watch") {
+    // The last change before the subscription has no notice of its own.
+    if (addOnConnect) {
+      sessions.set("n-arrived", []);
+      addOnConnect = false;
+    }
     reply.writeHead(200, { "content-type": "application/x-ndjson" }).write(JSON.stringify(later()) + "\n");
     pages.add(reply);
     reply.on("close", () => pages.delete(reply));
@@ -987,7 +1028,18 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     const holds = [...moved].map((reason, n) => ({ id: String(n + 1), reason, releasable: true }));
     return json({ owner: "new", login_confirmed: true, brake_unseen: false, holds });
   }
-  if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity)));
+  // After the list snapshot, before the first record or transcript read.
+  if (busyTail && running === "n-second" && asked["session"] === running &&
+      (path === "/v1/transcript" || asked["tag"] === "history")) {
+    extended = true;
+    if (path === "/v1/transcript") await tailGate?.promise;
+  }
+  if (path === "/v1/transcript") {
+    const answer = transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity));
+    if (awayEnd && busyTail === "saved" && asked["session"] === "n-second")
+      await pause(1000 + Buffer.byteLength(JSON.stringify(answer)) / 35);
+    return json(answer);
+  }
   if (path === "/v1/trash") {
     commands.push(asked);
     if (createArrival && asked["tag"] === "create") await createArrival.promise;
@@ -1246,6 +1298,13 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   const bytes = await readFile(join(dist, file)).catch(() => undefined);
   // The service knows no such address. Before it kept earlier parts it said 401 for them.
   if (bytes === undefined) return json({}, dist !== newest && file.startsWith("/assets/") ? 401 : 404);
+  if (offers.has("shellValidator") && (file === "/index.html" || file === "/sw.js")) {
+    const tag = '"' + createHash("sha256").update(bytes).digest("hex") + '"';
+    reply.setHeader("etag", tag);
+    const held = reply.req.headers["if-none-match"] === tag;
+    if (file === "/index.html") shellBytes.push(held ? 0 : bytes.length);
+    if (held) return void reply.writeHead(304).end();
+  }
   if (gap !== undefined && gap.times > 0 && gap.file.test(path)) {
     gap.times--;
     if (gap.how === "later") {
@@ -1309,6 +1368,7 @@ async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?
   await pause(bundle ? 300 : 200);
   if (closed || reply.destroyed) return;
   const packed = gzipSync(bytes);
+  lineBytes.set(file, [lineBytes.get(file)?.[0] ?? 0, (lineBytes.get(file)?.[1] ?? 0) + 1]);
   reply.writeHead(200, headers ? { ...headers, "content-encoding": "gzip" } : {
     "content-type": types[extname(file)] ?? "application/octet-stream",
     "content-encoding": "gzip",
@@ -1319,7 +1379,10 @@ async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?
     const part = packed.subarray(at, at + 4096);
     free = Math.max(free, Date.now()) + (part.length / (rate ?? Infinity)) * 1000;
     await pause(Math.max(1, free - Date.now()));
-    if (!closed && !reply.destroyed) reply.write(part);
+    if (closed || reply.destroyed) break;
+    reply.write(part);
+    const sent = lineBytes.get(file);
+    if (sent) sent[0] += part.length;
   }
   if (!closed && !reply.destroyed) reply.end();
 }
@@ -2170,14 +2233,15 @@ async function forkAcross(context: BrowserContext, url: string, phone: boolean, 
   const id = String([...copies.keys()][0]);
   commands = [];
   if (down) unreachable = true;
+  else await page.evaluate(() => {
+    window.addEventListener("matrix-connected", () => Reflect.set(window, "reconnected", true), {once:true});
+  });
   for (const watcher of pages) watcher.end();
   if (down) {
     for (const line of lines) line.destroy();
     await pause(1500);
   } else {
-    // The first list is asked before the new line is up, the second behind it.
-    await until("replacement line", () => commands.filter(c => c["tag"] === "list").length > 1);
-    await page.waitForFunction(() => Reflect.get(window, "matrixNewAccess") === "ready");
+    await page.waitForFunction(() => Reflect.get(window, "reconnected") === true);
   }
   await page.evaluate(() => window.dispatchEvent(new Event("release-answer")));
   if (down) {
@@ -2445,6 +2509,137 @@ const cases: Readonly<
     assert.equal(settled.wait, undefined);
     assert.equal(prompts().length, 0);
   },
+  async longAway(context, url, phone) {
+    start([]);
+    busyTail = "saved";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-second");
+    await page.waitForFunction(() => document.body.innerText.includes("CHUNK22"));
+    await pause(2500);
+    awayEnd = 22 + Number(process.env["AWAY_MESSAGES"] ?? 878);
+    if (process.env["AWAY_IDLE"]) extended = true;
+    else running = "n-second";
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, "n-first");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    const row = rowOf(page, "n-second");
+    await row.waitFor();
+    const tap = Date.now();
+    await row.click();
+    const text = page.locator('[data-transcript-session="n-second"]').filter({ visible: true }).first();
+    await text.waitFor();
+    await until("newest text while the old history is slow", async () =>
+      (await text.innerText()).includes("CHUNK" + awayEnd), 5000);
+    console.log("tap to newest", awayEnd - 22, Date.now() - tap, "ms");
+    if (awayEnd - 22 <= 40) await until("one page joins the saved prefix", async () => (await text.innerText()).includes("CHUNK2."));
+    const chunks = (await text.innerText()).match(/CHUNK\d+/g)?.map(x => Number(x.slice(5))) ?? [];
+    assert(chunks.length);
+    assert.deepEqual(chunks, Array.from({ length: chunks.length }, (_, i) => awayEnd - chunks.length + i + 1));
+  },
+  async farQuestion(context, url, phone) {
+    start([]);
+    busyTail = "question";
+    awayEnd = 1200; // Even eight full 128-frame pages cannot reach question 24.
+    running = "n-second";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, "n-first");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await rowOf(page, "n-second").click();
+    const text = page.locator('[data-transcript-session="n-second"]').filter({ visible: true }).first();
+    await until("latest reply", async () => (await text.innerText()).includes("CHUNK1200"));
+    const go = page.getByRole("button", { name: "Go to the question", exact: true }).filter({ visible: true });
+    await go.waitFor({ timeout: 4000 });
+    const marker = () => text.evaluate(el => {
+      const nodes = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+        const offset = node.textContent?.indexOf("CHUNK1200") ?? -1;
+        if (offset < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, offset);
+        range.setEnd(node, offset + 9);
+        return range.getBoundingClientRect().top;
+      }
+      throw Error("newest text disappeared during search");
+    });
+    await pause(350);
+    const top = await marker();
+    await pause(1200);
+    const end = await marker();
+    assert(Math.abs(end - top) < 2, "background search moved text " + top + " to " + end);
+    if (process.env["QUESTION_PICTURES"]) await page.screenshot({ path: process.env["QUESTION_PICTURES"] + (phone ? "-phone.png" : "-desktop.png") });
+    await go.click({ timeout: 4000 });
+    const panel = page.locator('[data-approval-session="n-second"]:not([data-approval-target="unavailable"])').filter({ visible: true }).first();
+    await panel.waitFor({timeout: 15000});
+    assert((await panel.innerText()).includes("cargo test"));
+    assert(await panel.evaluate(el => el.getBoundingClientRect().bottom > 0 && el.getBoundingClientRect().top < innerHeight));
+    assert.equal(await go.count(), 0);
+  },
+  async shortTail(context, url, phone) {
+    start([]);
+    busyTail = "question";
+    running = "n-second";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, "n-first");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await rowOf(page, "n-second").click();
+    await page.waitForFunction(() => document.body.innerText.includes("CHUNK27"));
+    const panel = page.locator('[data-approval-session="n-second"]:not([data-approval-target="unavailable"])').filter({ visible: true }).first();
+    await panel.waitFor({timeout: 4000});
+    assert(await panel.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return r.bottom > 0 && r.top < innerHeight;
+    }), "the question needs scrolling");
+  },
+  async savedTail(context, url, phone) {
+    start([]);
+    busyTail = "saved";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-second");
+    await page.waitForFunction(() => document.body.innerText.includes("CHUNK22"));
+    await pause(2500);
+    tailGate = Promise.withResolvers<void>();
+    running = "n-second";
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, "n-first");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await rowOf(page, "n-second").click();
+    const text = page.locator('[data-transcript-session="n-second"]').filter({ visible: true }).first();
+    await text.waitFor();
+    try {
+      await until("the saved reply before the service answers", async () => (await text.innerText()).includes("CHUNK22"));
+    } finally {
+      tailGate.resolve();
+      tailGate = undefined;
+    }
+    await until("the saved reply and new messages together", async () => {
+      const chunks: string[] = (await text.innerText()).match(/CHUNK\d+/g) ?? [];
+      assert(chunks.includes("CHUNK22"), "saved text disappeared");
+      if (!chunks.includes("CHUNK27")) return false;
+      assert.deepEqual(chunks, Array.from({length:26}, (_, i) => "CHUNK" + (i + 2)));
+      return true;
+    });
+  },
+  async stopRace(context, url, phone) {
+    if (!phone) return;
+    const page = context.pages()[0] ?? await context.newPage();
+    for (let tap = 0; tap < 4; tap++) {
+      start(["liveTurn"]);
+      running = "n-first";
+      await page.goto(url + "?session=n-first");
+      await destination(page, phone, running);
+      await pause(1500);
+      await page.getByRole("button", { name: /^cancel$/i }).and(page.locator(":enabled"))
+        .filter({ visible: true }).first().tap();
+      const stop = page.getByRole("dialog").getByRole("button", { name: /^Stop$/i });
+      await pause(700);
+      assert(await stop.first().isVisible(), "opening tap dismissed the Stop sheet");
+      await page.touchscreen.tap(10, 30);
+      await stop.first().waitFor({ state: "hidden", timeout: 2000 });
+      assert(!commands.some(row => row["tag"] === "stop"), "dismissing must not stop the turn");
+    }
+  },
   async finishedDialog(context, url, phone) {
     start(["liveTurn"]);
     running = "n-first";
@@ -2512,6 +2707,25 @@ const cases: Readonly<
     assert.equal(await editor.inputValue(), "Edited once");
     assert(!commands.some((q) => q["tag"] === "prompt"));
   },
+  async unchangedShell(context, url, phone) {
+    const page = await opened(context, url, phone, ["shellValidator"]);
+    await until("stored validator", () => page.evaluate(async () => !!(await caches.match("/"))?.headers.get("etag")));
+    shellBytes.length = 0;
+    assert(await page.evaluate(async () => {
+      const response = await fetch("/?cowboy-bundle-probe=again", { cache: "no-store" });
+      return response.ok && (await response.text()).includes("cowboy-web-build");
+    }));
+    assert(shellBytes.length > 0);
+    const before = shellBytes.length;
+    assert(await page.evaluate(async () => {
+      const channel = new MessageChannel();
+      const done = new Promise<boolean>(resolve => { channel.port1.onmessage = e => resolve(e.data.ok); });
+      navigator.serviceWorker.controller?.postMessage({type:"matrix.refresh-shell"}, [channel.port2]);
+      return done;
+    }));
+    assert(shellBytes.length > before);
+    assert.equal(shellBytes.reduce((sum, size) => sum + size, 0), 0);
+  },
   async restoredBootstrap(context,url,phone) {
     const page=await opened(context,url,phone);
     listGate=Promise.withResolvers<void>();
@@ -2519,9 +2733,7 @@ const cases: Readonly<
       await page.reload();
       await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
       const pending=page.evaluate(async()=> (await fetch("/api/sessions/n-first/bootstrap")).status);
-      await pause(250);
-      listGate.resolve();
-      assert.equal(await pending,200);
+      assert.equal(await Promise.race([pending, pause(4000).then(() => "blocked on list")]),200);
     } finally {listGate.resolve();listGate=undefined;}
   },
   async removedDraft(context,url,phone) {
@@ -2968,6 +3180,21 @@ const cases: Readonly<
     await toggle.click();
     await panel.getByText("This service does not renew prompt caches.").waitFor();
     assert.equal(await toggle.isChecked(), false);
+  },
+  // Smoke test of a page release: the stored quota, one answered message, a reload.
+  async releaseSmoke(context, url, phone) {
+    const page = await openWorkSession(context, url, ["settings", "quota", "commands", "answered"]);
+    const quota = page.locator("[data-desktop-quota]").filter({ visible: true }).first();
+    if (!phone) await until("the stored quota", async () => (await quota.innerText()).includes("90%"));
+    assert(!requests.some(path => path.startsWith("/v1/settings/usage/")), "the bar asks no provider");
+    await type(page, phone, "release check");
+    await sendNext(page, phone);
+    const answer = page.getByText("Answer to release check").filter({ visible: true });
+    await answer.first().waitFor();
+    await page.reload();
+    await answer.first().waitFor();
+    assert.equal(await answer.count(), 1);
+    assert.deepEqual(prompts().map(row => row["text"]), ["release check"]);
   },
   async liveQuota(context, url, phone) {
     const page = await openWorkSession(context, url, ["settings", "quota", "commands"]);
@@ -3549,8 +3776,16 @@ const cases: Readonly<
     await settings(page,phone);
     const card=page.locator("[data-session-tools] [data-call-target=codex]").filter({visible:true}).first();
     await card.locator("button[aria-expanded]").click();
-    const choice = card.locator(".MuiCollapse-entered").getByRole("radio", { name: "Luna 6 · Low", exact: true });
-    await clickExpanded(choice, 4000);
+    // On both pages the expanding card can scroll the label out from under
+    // a pressed pointer. Finish revealing it before waiting for motion to end.
+    const deadline = performance.now() + 4000;
+    const label = card.locator(":scope > .MuiCollapse-entered")
+      .getByRole("radio", { name: "Luna 6 · Low", exact: true })
+      .getByText("Luna 6 · Low", { exact: true });
+    await label.scrollIntoViewIfNeeded({ timeout: 4000 });
+    const remaining = deadline - performance.now();
+    assert(remaining > 0, "Luna preset did not settle in time");
+    await clickExpanded(label, remaining);
     await until("preset policy",()=>commands.some(c=>record(c["change"])));
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{targets:["codex"],codex_preset:"luna-6-low"}]);
   },
@@ -6881,6 +7116,27 @@ const cases: Readonly<
     assert.deepEqual([...erased], ["n-second"]);
     assert.equal(asks("erase").length, 1);
   },
+  // A prompt that the worker never got stands before the drafts. It is no draft
+  // and stays. The drafts after it go to the Trash all the same.
+  async trashAllKept(context, url, phone) {
+    start(["drafts", "draft_library", "withdrawnFixture"]);
+    drafted.set("n-first", new Map([["one", "First words"], ["two", "Second words"]]));
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, "n-first");
+    const open = page.getByRole("button", { name: phone ? /^Expand drafts/ : "Drafts · saved prompts" }).first();
+    if (!phone || await open.isVisible()) await open.click();
+    await page.getByText("Second words").filter({ visible: true }).first().waitFor();
+    if (phone) {
+      await page.getByRole("button", { name: "Draft actions" }).filter({ visible: true }).first().click();
+      await page.getByRole("menuitem", { name: "Clear all" }).click();
+    } else await page.getByRole("button", { name: /^Trash all/ }).filter({ visible: true }).first().click();
+    await page.getByRole("button", { name: /^Move to Trash/ }).filter({ visible: true }).last().click();
+    await until("both drafts in Trash", () => draftTexts("n-first").length === 0);
+    await page.getByText("Second words").filter({ visible: true }).first().waitFor({ state: "detached" });
+    await page.getByText("Recoverable").filter({ visible: true }).first().waitFor();
+    await page.getByText(/undelivered message .* stays here/).filter({ visible: true }).first().waitFor();
+  },
   // Another device moved the session a moment ago, and this page writes to it.
   // Nothing is added there. The text stays here, with the reason, until a restore.
   async trashWrite(context, url, phone) {
@@ -7263,17 +7519,13 @@ const cases: Readonly<
     await page.evaluate(() => Object.assign(globalThis, { sameLoad: true }));
     offers = new Set(["mode", "rename", "trash", "options", "uploads", "steer", "later"]);
     move("n-third");
-    commands = [];
-    requests = [];
+    const watches = requests.filter(path => path === "/v1/watch").length;
+    addOnConnect = true;
     for (const watcher of pages) watcher.end();
     const control = page.getByRole("button", { name: /^Attach/i });
     await until("the new function", async () => (await control.first().getAttribute("aria-disabled")) !== "true");
     await pause(6000);
     assert.equal(await page.getByText(/cannot be reached|Can't reach Matrix/).filter({ visible: true }).count(), 0);
-    assert.equal(requests.filter((path) => path === "/v1/watch").length, 1, "one new connection");
-    // The page asks before the new line is up, to save a round trip, and once
-    // more behind it. Only the second cannot miss a change.
-    assert.equal(commands.filter((row) => row["tag"] === "list").length, 2, "the early list and the one behind the line");
     assert.equal(await read(page, phone), "typed before");
     assert.deepEqual(prompts(), [], "nothing is sent by itself");
     await send(page, phone, 5000);
@@ -7281,6 +7533,10 @@ const cases: Readonly<
     assert.deepEqual(prompts().map((row) => [row["session"], row["text"]]), [["n-second", "typed before"]]);
     const menu = await rowMenu(page, phone, "n-second");
     assert.notEqual(await menu.getByRole("menuitem", { name: /^Rename/ }).getAttribute("aria-disabled"), "true");
+    await page.keyboard.press("Escape");
+    await arrived(page, phone);
+    assert.equal(requests.filter(path => path === "/v1/watch").length, watches + 1, "reconnected once without a restart loop");
+    await rowOf(page, "n-third").waitFor({ state: "detached" });
     assert.equal(await page.evaluate(() => "sameLoad" in globalThis), true, "without a reload");
   },
   // The original Retry button also appears for an unknown start. Check
@@ -7346,6 +7602,80 @@ const cases: Readonly<
     await editorOf(page, phone).waitFor();
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     assert(await runs(page, newest));
+  },
+  // On a fast line the first reload is the deployed page.
+  async updateReload(context, url, phone) {
+    const page = await old(context, url, phone);
+    offers.add("shellValidator");
+    dist = newest;
+    await page.reload({ waitUntil: "commit" });
+    await editorOf(page, phone).waitFor();
+    // WebKit does not tell a worker that a navigation is a reload. There the
+    // stored page opens and takes the update by itself.
+    if (context.browser()?.browserType().name() === "webkit") {
+      await until("the new page", () => runs(page, newest));
+      await editorOf(page, phone).waitFor();
+    }
+    assert(await runs(page, newest));
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    await page.reload({ waitUntil: "commit" });
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    unreachable = false;
+  },
+  // On a slow line a reload shows the stored page after four seconds. More
+  // reloads and an opened conversation do not cancel the download, and the page
+  // offers the update once it is complete.
+  async updateReloadSlow(context, url, phone) {
+    const page = await old(context, url, phone);
+    offers.add("shellValidator");
+    await type(page, phone, "still typing");
+    await pause(1500);
+    rate = 35_000;
+    dist = newest;
+    lineBytes.clear();
+    const since = Date.now();
+    for (let press = 0; press < 3; press++) {
+      const pressed = Date.now();
+      await page.reload({ waitUntil: "commit" });
+      await editorOf(page, phone).waitFor();
+      const ms = Date.now() - pressed;
+      console.log("reload", press + 1, ms, "ms, new:", await runs(page, newest));
+      assert(ms < 9_000, `waited ${String(ms)} ms`);
+      await pause(1500);
+    }
+    if (!(await runs(page, newest))) {
+      await until("the bar", () => updateButton(page).isVisible(), 90_000);
+      console.log("bar after", Math.round((Date.now() - since) / 1000), "s");
+      assert(await runs(page, before ?? ""));
+      assert.equal(await read(page, phone), "still typing");
+      await updateButton(page).click();
+      await until("the new page", () => runs(page, newest));
+    }
+    await editorOf(page, phone).waitFor();
+    assert.equal(await read(page, phone), "still typing");
+    console.log("bytes", JSON.stringify([...lineBytes].filter(([path]) => !path.startsWith("/v1/"))));
+    rate = undefined;
+  },
+  // An open page hears of the release on a slow line within a minute or two
+  // checks, also when only the adapter changed, and keeps what was typed.
+  async updateSlow(context, url, phone) {
+    const page = await old(context, url, phone);
+    offers.add("shellValidator");
+    await type(page, phone, "still typing");
+    rate = 35_000;
+    dist = newest;
+    lineBytes.clear();
+    const since = Date.now();
+    await until("the bar", () => updateButton(page).isVisible(), 90_000);
+    console.log("bar after", Math.round((Date.now() - since) / 1000), "s");
+    assert(await runs(page, before ?? ""));
+    assert.equal(await read(page, phone), "still typing");
+    await updateButton(page).click();
+    await until("the new page", () => runs(page, newest));
+    await editorOf(page, phone).waitFor();
+    assert.equal(await read(page, phone), "still typing");
+    console.log("bytes", JSON.stringify([...lineBytes].filter(([path]) => !path.startsWith("/v1/"))));
   },
   async update(context, url, phone) {
     const page = await old(context, url, phone);
@@ -7795,6 +8125,12 @@ async function early(
   await seen(text).waitFor();
 }
 
+async function arrived(page: Page, phone: boolean): Promise<void> {
+  const drawer = page.getByRole("button", { name: /^Open sessions$/ });
+  if (phone && await drawer.isVisible()) await drawer.click();
+  await rowOf(page, "n-arrived").filter({ hasText: "Title n-arrived" }).waitFor();
+}
+
 async function line(
   context: BrowserContext,
   url: string,
@@ -7805,8 +8141,8 @@ async function line(
   const page = await opened(context, url, phone, ["holdMarks"]);
   listGate = Promise.withResolvers<void>();
   slow = delay;
-  commands = [];
-  requests = [];
+  const watches = requests.filter(path => path === "/v1/watch").length;
+  addOnConnect = true;
   await page.goto(url + "?session=n-second");
   // The original phone pill stays hidden for a single slow connection.
   // Open its status sheet by the same request as the Sessions drawer.
@@ -7822,14 +8158,10 @@ async function line(
   await settle(page, phone, "n-second", undefined, true);
   if (told && phone) await status();
   if (told) await page.getByText(phone ? /^Connected$/ : /^LIVE$/).filter({ visible: true }).first().waitFor();
-  // One attempt was enough. Only the list is read twice: early, to save a round
-  // trip, and once more behind the line, where no change can be missed.
-  assert.equal(commands.filter((row) => row["tag"] === "list").length, 2, "the early list and the one behind the line");
-  const count = (path: string) => requests.filter((asked) => asked === path).length;
-  assert.equal(count("/v1/watch"), 1, "one watch");
-  // The person is asked for a second time when three seconds bring no answer.
-  assert(count("/v1/me") >= 1 && count("/v1/me") <= (told ? 2 : 1), "reads of the sign-in: " + count("/v1/me"));
   assert.equal(await notice.count(), 0, "the notice goes away");
+  if (told && phone) await page.getByRole("button", { name: "Close", exact: true }).last().click();
+  await arrived(page, phone);
+  assert.equal(requests.filter(path => path === "/v1/watch").length, watches + 1, "slow progress must not restart the connection");
 }
 
 async function openTrash(page: Page, phone: boolean): Promise<void> {
@@ -8093,6 +8425,12 @@ function start(offered: readonly string[]): void {
   cuts.length = 0;
   commandFailure = undefined;
   clearInterval(beats);
+  addOnConnect = false;
+  awayEnd = 0;
+  busyTail = undefined;
+  extended = false;
+  tailGate?.resolve();
+  tailGate = undefined;
   devices = [];
   listGate?.resolve();
   listGate = undefined;

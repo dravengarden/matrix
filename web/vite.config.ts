@@ -24,6 +24,8 @@ const queueCore = resolve(webRoot, "src/store/queueCore.ts");
 // Who sends a text, what it imports and what stands between them.
 const composer = resolve(webRoot, "src/composer/useComposerDraftController.ts");
 const presses = [
+  [resolve(webRoot, "src/composer/ComposerWorkspaceStack.tsx"), "../TurnStatusOverlay", resolve(webRoot, "questionSlot.tsx")],
+  [resolve(webRoot, "src/desktop/attention/DesktopAttentionRequestCard.tsx"), "../DesktopApprovalDockView", resolve(webRoot, "questionDock.tsx")],
   [resolve(webRoot, "src/draftStore.ts"), "./draftRestore", resolve(webRoot, "draftArrival.ts")],
   [composer, "./draftHandOff", resolve(webRoot, "composerDraft.ts")],
   [composer, "../draftStore", resolve(webRoot, "composerDraft.ts")],
@@ -115,6 +117,11 @@ export default defineConfig({
   // Keep the dedupe contract explicit so future plugin-facing component entry
   // points cannot introduce a second renderer instance.
   resolve: {
+    // Keep the shared reader unchanged. Only bold Chinese serif needs
+    // Fontsource's unicode-range sheet instead of the whole 1.56 MB face.
+    alias: {
+      "@fontsource/noto-serif-sc/chinese-simplified-700.css": "@fontsource/noto-serif-sc/700.css",
+    },
     dedupe: [
       // File-linked state components share the Web owner's exact peer package.
       // Resolve runtime subpaths from web/node_modules, not a sibling checkout

@@ -228,7 +228,44 @@ space can leave `blocked=true` and 503. Free space and restart the service.
 This case needs no restore review. If the block persists or the cause is
 unclear, keep sends blocked and investigate before any release.
 
+## Permanent deletion and Empty Trash
+
+Both are off by default. Use a service that groups forks moved together
+for expiry. Earlier builds could delete a fork while showing its parent
+and children as kept. For a standalone installation with Trash already on,
+prepare a private candidate from the current configuration. Have an independent
+reader check the deletion paths before release. Use a fresh output file.
+
+```sh
+umask 077
+jq -f next/install/enable-trash-deletion.jq service.json >candidate.json
+"$installation/bin/service" --check-config candidate.json
+```
+
+This also starts automatic expiry. Check the retention shown in Trash before
+switching. It defaults to 30 days and accepts 1 through 365 days. Existing
+items can be due already. No manual confirmation appears for expiry.
+For manual deletion, check the second question on both a single session
+and Empty Trash. A change to the confirmed set must leave it intact.
+Test on a disposable copy with a kept session and a second tab changing
+the proposed items. Never test deletion on a person's data.
+
+Returning to the previous configuration stops future deletion after restart.
+It cannot recover anything already deleted.
+
 ## Translation
+
+Before carrying translation forward, identify the previous translator and
+the store holding its results. The old Matrix `doc_translation` preference
+alone is insufficient. Its block API can use a named account or a provider
+endpoint and cache verified blocks in the Matrix Store or Home. Enabling
+Torres would send the document to a different service in that case. Leave
+`settings_translation` absent. No block cache is imported by this setting.
+
+For an existing Torres installation, retain the original service ID, owner,
+Torres address and client identity. Changing the address does not carry
+over a person's consent. Torres retains the results. The local ledger stores
+the preference, receipts and references used for erasure.
 
 Off unless `service.json` has `settings_translation`. English text of an
 opened document then goes to the [Torres](https://github.com/dravengarden/torres)
@@ -562,8 +599,12 @@ and `config/resident.env` (0600). The environment file supplies `NEXT_URL`,
 and `NEXT_GENERATION`. The unit reserves its own runtime directory and sockets.
 Keep the first resident's state, shared temporary links and their targets
 visible. The default is two sessions. Set `NEXT_MAX_SESSIONS` in the private
-environment file to raise it one place at a time, up to six, after checking
+environment file to raise it, up to ten, after checking
 shared worker headroom under load. Match the service's configured places.
+`capacity.max_sessions` and `capacity.draining` in
+`state/config/matrix-device.toml` take the place of these values once the file
+sets them, from the next start of the Machine ([manual](../../docs/configuration.md)).
+The limits of an account stay in the service and hold whatever the file says.
 Regenerate the workspace list whenever project assignments change.
 
 Copy the old Machine's tool settings into that file with a `NEXT_` prefix.
@@ -582,6 +623,13 @@ checkout for the `file_view` and `change_view` lists. The unit supplies filtered
 `change_view` of the service only after that. An earlier program refuses what
 it does not know. Pin a Machine built with the file socket first: an older one refuses to start with it. Without the variable the resident
 runs as before and the page shows the function disabled.
+
+The same program runs the read programs of agents (`matrix_read` with `code`) in
+a sandbox: bubblewrap, a seccomp filter and a control group of its own under
+`blitz.slice`, without network or files. The unit supplies its tools as
+`matrix-program-*` beside it. Name this Machine in `agent_programs` of the
+service only after the Machine runs this unit; without it `matrix_read` gives
+help only.
 
 `NEXT_EXECUTION` names the execution configuration in the store. Set it only on
 the Machine that serves files and commands for a worker on another Machine. The

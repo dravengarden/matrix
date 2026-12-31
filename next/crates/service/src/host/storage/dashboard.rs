@@ -194,7 +194,7 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
                 rows.push(CapacityRow {
                     label: label.clone(),
                     machine: route.machine.clone(),
-                    maximum: a.policy.limits.sessions_at_once.into(),
+                    maximum: a.current().limits.sessions_at_once.into(),
                     holders: holders(route)?,
                 });
             }
@@ -247,7 +247,7 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
 
 // Same reservation as account-authority's sessions_at_once, including
 // uncertain starts that have no positive end evidence.
-fn holders(route: &Route) -> Result<Vec<String>> {
+pub(super) fn holders(route: &Route) -> Result<Vec<String>> {
     let state = route
         .authority
         .state(&route.scope)

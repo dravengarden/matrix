@@ -99,3 +99,27 @@ function followSheet(id: string, hash: string): void {
   const timer = setTimeout(() => observer.disconnect(), 30000);
   observer.observe(document.body, { childList: true, subtree: true });
 }
+
+/** A sheet can mount on touch release. The same tap's compatibility click
+ * may then hit its scrim, even though the press began on the page below. */
+export function guardSheetOpening(): void {
+  const scrim = "[data-obsidian-sheet-scrim]";
+  let touch: { id: number; start: Element | null; released?: number } | undefined;
+  window.addEventListener("pointerdown", event => {
+    touch = event.pointerType === "touch" && event.target instanceof Element
+      ? { id: event.pointerId, start: event.target.closest(scrim) } : undefined;
+  }, true);
+  window.addEventListener("pointercancel", () => { touch = undefined; }, true);
+  window.addEventListener("pointerup", event => {
+    if (touch && event.pointerId === touch.id) touch.released = event.timeStamp;
+  }, true);
+  window.addEventListener("click", event => {
+    if (event.detail === 0 || touch?.released === undefined) return;
+    const press = touch;
+    touch = undefined;
+    const hit = event.target instanceof Element && event.target.closest(scrim);
+    if (!hit || hit === press.start || event.timeStamp - press.released! > 700) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+}

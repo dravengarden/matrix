@@ -112,10 +112,12 @@ export function TranscriptSkeleton({
 // overflows. It therefore never adds scroll range or disturbs iOS' anchor.
 export function TranscriptLoadingFill({
   label,
+  readable = false,
   paused = false,
   onContinue,
 }: {
   label: string;
+  readable?: boolean;
   paused?: boolean;
   onContinue?: (() => void) | undefined;
 }): React.JSX.Element {
@@ -164,22 +166,24 @@ export function TranscriptLoadingFill({
           width: "100%",
         }}
       />
-      <SkeletonConversation
-        turns={CONVERSATION_SKELETON_TURNS}
-        compact
-        fadeEdge="bottom"
-        paused={paused}
-        sx={{
-          flex: 1,
-          minHeight: 0,
-          px: { xs: 2.5, sm: 4 },
-          pb: { xs: 1.5, sm: 2.5 },
-          mx: "auto",
-          width: "100%",
-          maxWidth: 760,
-          opacity: paused ? 0.48 : 0.78,
-        }}
-      />
+      {!readable && (
+        <SkeletonConversation
+          turns={CONVERSATION_SKELETON_TURNS}
+          compact
+          fadeEdge="bottom"
+          paused={paused}
+          sx={{
+            flex: 1,
+            minHeight: 0,
+            px: { xs: 2.5, sm: 4 },
+            pb: { xs: 1.5, sm: 2.5 },
+            mx: "auto",
+            width: "100%",
+            maxWidth: 760,
+            opacity: paused ? 0.48 : 0.78,
+          }}
+        />
+      )}
     </Box>
   );
 }

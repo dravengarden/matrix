@@ -8,7 +8,13 @@ use ledger::Journal;
 use rusqlite::{OptionalExtension, Transaction};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+type Leases = HashMap<String, (String, Instant)>;
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +33,7 @@ use transport::Sender;
 pub struct Push {
     db: Journal,
     sender: Arc<Sender>,
+    leases: Arc<Mutex<Leases>>,
     wake: Arc<tokio::sync::Notify>,
 }
 
@@ -54,6 +61,7 @@ impl Push {
         Ok(Self {
             db,
             sender,
+            leases: Arc::default(),
             wake: Arc::default(),
         })
     }
@@ -199,6 +207,33 @@ impl Push {
         Ok(())
     }
 
+    // Like server/notifications.rs, leases are per device, scoped to the
+    // sender's sole owner. A restart releases them, never the queued notices.
+    pub fn presence(&self, device: String, session: Option<String>) -> Result<()> {
+        ensure!(
+            !device.is_empty()
+                && device.len() <= 160
+                && device
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')),
+            "bad device"
+        );
+        let mut leases = self
+            .leases
+            .lock()
+            .map_err(|_| anyhow::anyhow!("presence unavailable"))?;
+        let now = Instant::now();
+        leases.retain(|_, (_, until)| *until > now);
+        let old = leases.remove(&device);
+        if old.as_ref().map(|(s, _)| s) != session.as_ref() && old.is_some() {
+            self.wake.notify_one();
+        }
+        if let Some(session) = session {
+            leases.insert(device, (session, now + Duration::from_secs(30)));
+        }
+        Ok(())
+    }
+
     // A crash after this commit can lose one notification. Never retry an
     // ambiguous send. No journal guard lives across a network await.
     fn take(&self) -> Result<Option<Delivery>> {
@@ -213,8 +248,17 @@ impl Push {
         {
             return Ok(None);
         }
-        self.db.write_with(|tx|{
-            let row=tx.query_row("SELECT id,endpoint,generation,keys,body FROM push_queue JOIN push_devices USING(generation) ORDER BY id LIMIT 1",[],
+        self.db.write_with(|tx| {
+            let leases = self.leases.lock().map_err(|_| anyhow::anyhow!("presence unavailable"))?;
+            let now = Instant::now();
+            let held: Vec<_> = leases.values().filter(|(_,until)| *until > now).map(|(s,_)|s).collect();
+            // Look past deferred completions. Input must never wait behind one.
+            let row = tx.query_row(
+                "SELECT id,endpoint,generation,keys,body FROM push_queue JOIN push_devices USING(generation)
+                 WHERE CASE WHEN ?1='[]' THEN 1 ELSE
+                  json_extract(CAST(body AS TEXT),'$.kind') IN ('approval','question')
+                  OR json_extract(CAST(body AS TEXT),'$.session') NOT IN (SELECT value FROM json_each(?1)) END
+                 ORDER BY id LIMIT 1", [serde_json::to_string(&held)?],
                 |r|Ok((r.get::<_,i64>(0)?,r.get(1)?,r.get(2)?,r.get::<_,Vec<u8>>(3)?,r.get::<_,Vec<u8>>(4)?))).optional()?;
             let Some((id,endpoint,generation,keys,body))=row else{return Ok(None)};
             tx.execute("DELETE FROM push_queue WHERE id=?",[id])?;

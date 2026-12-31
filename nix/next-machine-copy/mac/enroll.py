@@ -1,0 +1,140 @@
+"""Loopback-only registration in a disposable mac-matrix sandbox. No login or worker."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import platform
+import plistlib
+import queue
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+
+sys.path.insert(0, sys.argv[2])  # verified pure Python wheel
+from websockets.sync.server import serve
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+import projects
+import guest  # existing Machine guest challenge, welcome and runtime controller
+
+SERVICE = "svc-" + "3" * 32
+MACHINE = "fixture-mac"
+TOKEN = secrets.token_hex(32)
+
+
+class Register(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        assert self.path == "/api/machine/enroll"
+        size = int(self.headers["Content-Length"])
+        assert 0 < size < 8192
+        req = json.loads(self.rfile.read(size))
+        assert req["token"] == TOKEN and req["public_key"] and req["encryption_public_key"]
+        self.server.key = req["encryption_public_key"]
+        data = json.dumps(dict(service_id=SERVICE, machine_id=MACHINE, fingerprint="fixture")).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def agent(root, binary, endpoint, token):
+    template = HERE.parents[2] / "packaging/xyz.stormbird.matrix-machine.plist"
+    job = plistlib.loads(template.read_bytes())
+    job["Label"] += "." + SERVICE
+    job["ProgramArguments"] = [
+        str(binary), "--no-browser", "--spawn-mode", "direct", "--max-sessions", "1",
+        "--service-id", SERVICE, "--machine-id", MACHINE, "--controller-url", endpoint,
+        "--worker-command", "/usr/bin/false", "--desired-generation", "fixture",
+        "--workspace-config", str(root / "projects.json"),
+        "--state-dir", str(root / "state"), "--worktree-root", str(root / "worktrees"),
+        "--socket", str(root / "broker"), "--provider-usage-socket", str(root / "usage"),
+        "--enrollment-token-file", str(token),
+    ]
+    plist = root / (job["Label"] + ".plist")
+    plist.write_bytes(plistlib.dumps(job))
+    subprocess.run(["plutil", "-lint", str(plist)], check=True)
+    # Execute the rendered arguments without loading any job into launchd.
+    return plistlib.loads(plist.read_bytes())["ProgramArguments"]
+
+
+def check(root, binary):
+    for name in ("state", "worktrees", "home"):
+        (root / name).mkdir(mode=0o700)
+    home = root / "home"
+    repo = home / "repo"
+    repo.mkdir()
+    alias = home / "alias"
+    alias.symlink_to(repo)
+    old = dict(version=1, workspaces=["old=" + str(p) for p in (home, repo, alias)])
+    assert len(projects.document(old, [str(repo)], home)["workspaces"]) == 1
+    for denied in (home, alias, root):
+        try:
+            projects.document(old, [str(denied)], home)
+        except ValueError:
+            continue
+        raise AssertionError("non-project root accepted")
+    (root / "projects.json").write_text(json.dumps(projects.document(old, [], home)))
+    token = root / "enroll.once"
+    token.write_text(TOKEN)
+    guest.connections = queue.Queue()
+    with HTTPServer(("127.0.0.1", 0), Register) as http:
+        endpoint = "http://127.0.0.1:" + str(http.server_port)
+        args = agent(root, binary, endpoint, token)
+        env = dict(HOME=str(root / "home"), PATH="/usr/bin:/bin", TMPDIR=str(root))
+        proc = subprocess.Popen(args, env=env, cwd=root, stdin=subprocess.DEVNULL)
+        try:
+            http.timeout = 20
+            http.handle_request()
+            assert getattr(http, "key", None), "no enrollment"
+            with serve(guest.controller, sock=http.socket.dup(), ping_interval=None) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    info, ws, replies = guest.connections.get(timeout=20)
+                    assert info["machine_id"] == MACHINE
+                    assert info["encryption_public_key"] == http.key
+                    assert info["challenge_signature"] and info.get("browser") is None
+                    assert not info.get("workspaces")
+                    assert not token.exists() and (root / "state/machine-id").read_text().strip() == MACHINE
+                    ws.send(json.dumps(dict(type="command", command=dict(
+                        command="browser", request_id="query",
+                        browser=dict(kind="query", account_id="11111111-1111-4111-8111-111111111111")))))
+                    answer = replies.get(timeout=10)
+                    assert answer["request_id"] == "query" and answer["accepted"] is False
+                    assert answer["detail"] == "browser disabled"
+                    # A transport drop models the link loss during sleep, not a reboot.
+                    ws.close()
+                    back, second, _ = guest.connections.get(timeout=25)
+                    assert second is not ws and back["machine_id"] == MACHINE
+                    assert back["encryption_public_key"] == http.key
+                    assert back["challenge_signature"] and proc.poll() is None
+                    assert not token.exists() and not back.get("workspaces")
+                    second.close()
+                finally:
+                    server.shutdown()
+                    thread.join(timeout=5)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+
+
+if __name__ == "__main__":
+    if not __debug__ or platform.system() != "Darwin" or platform.machine() != "arm64":
+        raise SystemExit("requires an arm64 Mac sandbox with assertions")
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="mac-") as temp:
+        check(Path(temp).resolve(), Path(sys.argv[1]).resolve(strict=True))
+    print("PASS enrollment, Machine hello, consumed token and disabled browser")

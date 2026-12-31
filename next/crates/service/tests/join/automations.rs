@@ -365,7 +365,7 @@ async fn boot(ws: &mut Socket, s: &str, start: &Value) -> Result<()> {
 
 async fn next_slot(root: &Path, previous: &str, final_state: &str) -> Result<()> {
     activate(root)?;
-    let host = Process::start(&root.join("config")).await?;
+    let host = Process::start(&root.join("settings.json")).await?;
     let state = until(&host, "starting").await?;
     let runs = state["runs"].as_array().unwrap();
     assert_eq!(runs.len(), 2);
@@ -622,7 +622,7 @@ async fn unknown_prompt_releases_only_after_exit() -> Result<()> {
     pause(&host).await?;
     host.child.kill().await?;
     drop(ws);
-    let cfg = root.path().join("config");
+    let cfg = root.path().join("settings.json");
     let host = Process::start(&cfg).await?;
     let key = root.path().join("key");
     let enc = STANDARD.encode([1; 32]);

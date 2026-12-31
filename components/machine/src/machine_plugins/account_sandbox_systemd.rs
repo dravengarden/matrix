@@ -424,6 +424,7 @@ pub(super) fn confirm_cga_unit_inactive_with(env: &LegacySandboxEnv, unit: &str)
 /// Confirm no retired `cga-<key>-*` unit, queued job, or descendant process in
 /// `cowboy-accounts-<key>.slice` remains on Linux (R2-M5, R3-M1), bracketed
 /// behind the daemon fence with two `list-units` passes.
+#[cfg(any(test, target_os = "linux"))]
 pub(super) fn confirm_legacy_account_units_and_slice_gone(
     env: &LegacySandboxEnv,
     key: &str,

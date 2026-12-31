@@ -253,6 +253,13 @@ pub enum CoreCommand {
         question: String,
         history: Vec<SideExchange>,
     },
+    BtwCancel {
+        session_id: String,
+        command_id: String,
+        worker_epoch: String,
+        request_id: String,
+        conversation_id: String,
+    },
     BtwDiscard {
         session_id: String,
         command_id: String,

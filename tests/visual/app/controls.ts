@@ -1,5 +1,5 @@
 import { SUBAGENT_UPDATE } from "../../../web/src/subagents";
-import type { MockMatrixServer } from "../../../storybook/src/runtime/mockMatrixServer";
+import type { MockMatrixServer } from "../../../stories/src/runtime/mockMatrixServer";
 import type { Controls } from "./contract";
 import type { SubscriptionSnapshot } from "../../../web/src/subscriptionAccounts";
 import type { CallApproval } from "../../../web/src/callApproval";

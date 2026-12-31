@@ -82,6 +82,22 @@ fn set_pin(tx: &Transaction<'_>, doc: &mut PinMeta, unpinned: bool) -> Result<()
 }
 
 impl Joined {
+    pub(crate) fn observed_pin(tx: &Transaction<'_>, doc: &PinMeta) -> Result<String> {
+        let text = if doc.presentation.is_some() {
+            tx.query_row(
+                "SELECT content FROM presented_files WHERE session=? AND id=? AND position=?",
+                (&doc.session, &doc.id, doc.first),
+                |row| row.get::<_, String>(0),
+            )?
+        } else {
+            snapshot(tx, &doc.session, doc.first, doc.last)?
+        };
+        ensure!(
+            doc.digest == format!("{:x}", Sha256::digest(text.as_bytes())),
+            "invalid snapshot"
+        );
+        Ok(text)
+    }
     fn pin(&self, who: Caller, p: PinMessage) -> Result<PinDetail> {
         ensure!(
             self.owns_session(who, &p.session) && !self.db.needs_review(),

@@ -321,6 +321,7 @@ async fn return_with_all_offers() -> Result<()> {
         ensure!(err.to_string().contains("future_offer"), "{err}");
         db.execute_batch("ROLLBACK")?;
     }
+    fs::copy(&l.cfg, l.root().join("config"))?;
     let result = std::process::Command::new(BIN)
         .arg("--check-return")
         .arg(l.root())

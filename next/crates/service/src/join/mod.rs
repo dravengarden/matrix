@@ -108,6 +108,7 @@ mod summary;
 mod transfer;
 pub(crate) mod uploads;
 mod view;
+pub(crate) mod widgets;
 mod wrap;
 
 use crate::{
@@ -171,6 +172,7 @@ pub struct Joined {
     link_owner: Option<String>,
     pub(crate) automation_account: Option<(String, String)>,
     idle_delay: Option<std::time::Duration>,
+    everyday: matrix_config::Handle,
     person_window: std::time::Duration,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
@@ -272,6 +274,7 @@ struct Intake {
     draft: Option<DraftMark>,
     answer: Option<String>,
     call: Option<calls::Record>,
+    widget: Option<widgets::Click>,
     notice: Option<calls_notice::Notice>,
     control: Option<control::Order>,
     initial: serde_json::Map<String, Value>,
@@ -355,6 +358,9 @@ impl Joined {
             link_owner: None,
             automation_account: None,
             idle_delay: None,
+            everyday: matrix_config::Handle::new(matrix_config::Config::defaults(
+                matrix_config::Scope::Service,
+            )),
             person_window: person_send::WINDOW,
             runtime: Default::default(),
             idle_plugins: Default::default(),
@@ -926,6 +932,7 @@ impl Joined {
                 _ => None,
             },
             call,
+            widget: widgets::current(session, op),
             notice,
             control,
             initial,

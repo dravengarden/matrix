@@ -85,16 +85,13 @@ Frequent mobile controls use 44 CSS px targets (48 primary bottom navigation/wor
 Source: `web/src/ui/tokens/designTokens.ts`.
 
 
-### req-wb8a09: Storybook preview mirrors real app geometry
+### req-wb8a09: Stories use the real app geometry
 
-Safe-area custom properties, standalone mode and hover media rules have review equivalents; emulated keyboard geometry uses the app unreliable-viewport threshold. Use actual app theme and surface providers rather than separate mock styling.
+A story takes the document rules (safe areas, scroll lock, standalone and hover media rules) from the `<style>` of `web/index.html` itself, not from a copy, and fails to load without them. It renders inside the actual app theme and surface providers rather than separate mock styling; the Frame declares which surface it shows.
 
-Source: `storybook/.storybook/preview.tsx`, `web/index.html`.
+Source: `stories/.construct/preview.tsx`, `web/index.html`.
 
-- Verified-by: `test:web/src/storybookReview.test.ts::every safe-area custom property in index.html has a review counterpart`
-- Verified-by: `test:web/src/storybookReview.test.ts::every standalone rule in index.html has a review counterpart`
-- Verified-by: `test:web/src/storybookReview.test.ts::preview standalone and hover media rules are mirrored for review`
-- Verified-by: `test:web/src/storybookReview.test.ts::the review keyboard detect ratio is the app's unreliable-viewport ratio`
+- Verified-by: `manual:cd stories && bun run verify && bun run check --chromium <path> renders every story with the product document style`
 
 ### req-wb8a10: Public site catalog derives from manifest inventory
 

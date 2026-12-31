@@ -16,25 +16,34 @@ struct Installed {
     epoch: u64,
     confirmed: Option<bool>,
 }
+struct Running {
+    parent: String,
+    /// A read program. It may last a minute and must not take the place of
+    /// the other calls; the service has its own old admission for programs.
+    program: bool,
+    task: AbortHandle,
+}
+/// As many programs as that admission lets run and wait.
+const PROGRAMS: usize = 12;
 #[derive(Default)]
 pub(super) struct Calls {
     service: String,
     spawn: Option<Box<dyn Fn(Job) -> AbortHandle + Send>>,
     grants: BTreeMap<String, Installed>,
-    running: BTreeMap<String, (String, AbortHandle)>,
+    running: BTreeMap<String, Running>,
 }
 impl Calls {
     pub(super) fn reset(&mut self) {
         self.grants.clear();
-        for (_, (_, task)) in std::mem::take(&mut self.running) {
-            task.abort();
+        for (_, running) in std::mem::take(&mut self.running) {
+            running.task.abort();
         }
     }
     pub(super) fn remove(&mut self, id: &str) {
         self.grants.remove(id);
     }
 }
-fn refused(code: &str) -> Value {
+pub(super) fn refused(code: &str) -> Value {
     json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted","message":r#"When the session is connected, check matrix_read({help:"actions"}) for permitted operations."#}})
 }
 impl<L: Ledger + 'static> Link<L> {
@@ -61,6 +70,35 @@ impl<L: Ledger + 'static> Link<L> {
             Ok(())
         })
     }
+    /// Whether this exact launch may still use its gateway. A program asks
+    /// again before every operation.
+    pub fn calls_open(&self, session: &crate::Session) -> bool {
+        self.with(|i| {
+            let grant = i.calls.grants.get(&session.launch.session_id);
+            let grant = grant.map(|g| g.grant.clone());
+            Ok(grant.is_some_and(|g| {
+                i.caller(i.connection, &g)
+                    .is_some_and(|now| now.epoch == session.epoch)
+            }))
+        })
+        .unwrap_or(false)
+    }
+}
+
+/// The old budgets: a program its own time, 5 seconds to start and 5 to end.
+fn patience(action: &Value) -> Duration {
+    match action["kind"].as_str() {
+        Some("wait") => Duration::from_secs(60),
+        Some("agent_read") => {
+            let time = action["timeout_ms"].as_u64().unwrap_or(20_000).min(60_000);
+            Duration::from_millis(time + 10_000)
+        }
+        _ => {
+            // A message between sessions may wait inline for a bounded result.
+            let extra = action["peer_wait_ms"].as_u64().unwrap_or(0).min(60_000);
+            Duration::from_millis(8_000 + extra)
+        }
+    }
 }
 
 async fn answer<L: Ledger, F, Fut>(weak: std::sync::Weak<Shared<L>>, invoke: Arc<F>, job: Job)
@@ -74,11 +112,7 @@ where
     };
     drop(shared);
     let reply = if let Some(s) = session {
-        // A message between sessions may wait for its result in the answer.
-        // The Machine then waits longer by the same time.
-        let result = job.action["peer_wait_ms"].as_u64().unwrap_or(0).min(60_000);
-        let wait = if job.action["kind"] == "wait" { 60_000 } else { 8000 + result };
-        tokio::time::timeout(Duration::from_millis(wait), invoke(s, job.action))
+        tokio::time::timeout(patience(&job.action), invoke(s, job.action))
             .await
             .unwrap_or_else(|_| {
                 json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown","message":r#"Check matrix_receipt with the original operation and domain calls. Never retry under a new ID. See matrix_read({help:"actions"})."#}})
@@ -218,7 +252,7 @@ impl<L: Ledger> Inner<L> {
             && self.eligible(&v))
         .then_some(v.binding)
     }
-    fn call_reply(&mut self, request_id: String, response: Value) -> Result<(), Error> {
+    pub(super) fn call_reply(&mut self, request_id: String, response: Value) -> Result<(), Error> {
         if self.pending.is_some() && self.controls.len() >= 64 {
             // The caller times out as unknown. Never tear down a partial write for a reply.
             return Ok(());
@@ -251,15 +285,14 @@ impl<L: Ledger> Inner<L> {
         if self.calls.running.contains_key(&id) {
             return Ok(());
         }
-        if self.calls.running.len() >= 8
-            || self
-                .calls
-                .running
-                .values()
-                .filter(|(p, _)| *p == parent)
-                .count()
-                >= 2
-        {
+        let program = action["kind"] == "agent_read";
+        let same = || (self.calls.running.values()).filter(|r| r.program == program);
+        let full = if program {
+            same().count() >= PROGRAMS
+        } else {
+            same().count() >= 8 || same().filter(|r| r.parent == parent).count() >= 2
+        };
+        if full {
             return self.call_reply(id, refused("busy"));
         }
         let Some(spawn) = &self.calls.spawn else {
@@ -271,7 +304,12 @@ impl<L: Ledger> Inner<L> {
             grant,
             action,
         });
-        self.calls.running.insert(id, (parent, task));
+        let running = Running {
+            parent,
+            program,
+            task,
+        };
+        self.calls.running.insert(id, running);
         Ok(())
     }
 }
