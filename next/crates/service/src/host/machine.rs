@@ -281,7 +281,8 @@ impl Machines {
                 .filter(|(_, login)| login.stands_for() == Some(&account.scope))
                 .peekable();
             let sent = if places.peek().is_none() {
-                account.wipe(machine, state.recipient.as_deref(), &send)
+                let plugins = state.extensions.plugins();
+                account.wipe(machine, plugins, state.recipient.as_deref(), &send)
             } else {
                 places.try_for_each(|(route, login)| {
                     let sent = login.deliver(route, &|command| {

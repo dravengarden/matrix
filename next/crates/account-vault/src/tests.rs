@@ -263,7 +263,9 @@ fn a_sign_out_reaches_a_machine_that_was_away() {
     assert!(account.refresh(&codex(), &token("late"), 2).is_err());
     let secret = StaticSecret::from([3; 32]);
     let key = PublicKey::from(&secret).to_bytes();
-    let wipe = account.seal_wipe(&codex(), "falcon", key, &Fake).unwrap();
+    let wipe = account
+        .seal_wipe((&codex(), true), "falcon", key, &Fake)
+        .unwrap();
     assert_eq!(
         (wipe.action.clone(), wipe.auth_generation),
         (ProviderAuthAction::Wipe, 2)
@@ -275,7 +277,9 @@ fn a_sign_out_reaches_a_machine_that_was_away() {
     // A new sign-in continues above the wipe.
     account.commit(&codex(), &token("new"), Some(2), 0).unwrap();
     // Also then: a Machine without a place never gets it.
-    let wipe = account.seal_wipe(&codex(), "falcon", key, &Fake).unwrap();
+    let wipe = account
+        .seal_wipe((&codex(), true), "falcon", key, &Fake)
+        .unwrap();
     assert_eq!(
         (wipe.action, wipe.auth_generation),
         (ProviderAuthAction::Wipe, 4)

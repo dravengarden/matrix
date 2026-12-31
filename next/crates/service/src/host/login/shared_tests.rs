@@ -920,18 +920,18 @@ fn a_machine_without_a_place_gets_the_wipe_and_never_the_credential() -> Result<
     world.sign_in("first", "one")?;
     let near = world.settle(NEAR)?.unwrap();
     world.vault.offered("codex", ("gone", "earlier"))?;
-    shared.wipe("node", Some(&key), &send)?;
+    shared.wipe("node", &[], Some(&key), &send)?;
     assert!(sent.borrow().is_empty(), "it has a place");
     world.sign_out("person:owner", near)?;
-    shared.wipe("never", Some(&key), &send)?;
-    assert!(shared.wipe("gone", None, &send).is_err() && sent.borrow().is_empty());
-    shared.wipe("gone", Some(&key), &send)?;
-    shared.wipe("gone", Some(&key), &send)?;
+    shared.wipe("never", &[], Some(&key), &send)?;
+    assert!(shared.wipe("gone", &[], None, &send).is_err() && sent.borrow().is_empty());
+    shared.wipe("gone", &[], Some(&key), &send)?;
+    shared.wipe("gone", &[], Some(&key), &send)?;
     assert_eq!(sent.borrow().len(), 1, "one at a time");
     assert_eq!(sent.borrow()[0]["envelope"]["action"], "wipe");
     // A cut line, then a refusal, then the confirmation.
     shared.reconnected("gone");
-    shared.wipe("gone", Some(&key), &send)?;
+    shared.wipe("gone", &[], Some(&key), &send)?;
     let wipe = world.generation();
     let last = || sent.borrow().last().unwrap()["request_id"].clone();
     answer(&json!("another"), wipe, "not_installed")?;
@@ -946,14 +946,14 @@ fn a_machine_without_a_place_gets_the_wipe_and_never_the_credential() -> Result<
         assert!(world.waiting().unwrap().contains(&"gone".to_owned()));
     }
     answer(&last(), wipe, "failed")?;
-    shared.wipe("gone", Some(&key), &send)?;
+    shared.wipe("gone", &[], Some(&key), &send)?;
     assert_eq!(sent.borrow().len(), 2, "it waits before the next try");
     shared.deliver_again("gone");
-    shared.wipe("gone", Some(&key), &send)?;
+    shared.wipe("gone", &[], Some(&key), &send)?;
     assert!(world.waiting().unwrap().contains(&"gone".to_owned()));
     answer(&last(), wipe, "not_installed")?;
     assert!(!world.waiting().unwrap().contains(&"gone".to_owned()));
-    shared.wipe("gone", Some(&key), &send)?;
+    shared.wipe("gone", &[], Some(&key), &send)?;
     assert_eq!(sent.borrow().len(), 3);
     Ok(())
 }
@@ -962,7 +962,7 @@ fn a_machine_without_a_place_gets_the_wipe_and_never_the_credential() -> Result<
 fn wipe(world: &World, machine: &str, files: Option<&str>) -> Result<Option<u64>> {
     let shared = world.login(NEAR).shared().unwrap();
     let sent = RefCell::new(None);
-    shared.wipe(machine, Some(&STANDARD.encode([8; 32])), &|frame| {
+    shared.wipe(machine, &[], Some(&STANDARD.encode([8; 32])), &|frame| {
         *sent.borrow_mut() = Some(serde_json::to_value(frame).unwrap());
         true
     })?;
@@ -1409,6 +1409,48 @@ fn another_portable_contract_needs_one_new_sign_in_for_every_machine() -> Result
     world.settle(NEAR)?;
     assert_eq!(world.settle(NEAR)?, None);
     assert_eq!(world.settle(FAR)?, None);
+    Ok(())
+}
+
+/// A Machine lost its place, and then the package changed its contract. It
+/// refuses a wipe for any other contract than that of the package it has.
+#[test]
+fn a_wipe_without_a_place_names_the_contract_that_its_machine_has() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    world.sign_in("first", "one")?;
+    world.settle(NEAR)?;
+    world.settle(FAR)?;
+    drop(world);
+    let changed = format!("sha256:{}", "c".repeat(64));
+    fs::write(root.path().join("pin"), &changed)?;
+    let named = |world: &World, digest: &str| -> Result<Value> {
+        let plugins = [serde_json::from_value(
+            json!({"plugin_id":"codex","plugin_version":"1",
+            "generation_digest":digest,"contract_fingerprint":"whole","state":"active","plugin_kind":"agent_provider",
+            "active_session_leases":0,"replica_state":"current","materialization_state":"current"}),
+        )?];
+        let sent = RefCell::new(Value::Null);
+        let shared = world.login(NEAR).shared().unwrap();
+        shared.reconnected("far");
+        shared.wipe("far", &plugins, Some(&STANDARD.encode([9; 32])), &|frame| {
+            sent.replace(serde_json::to_value(frame).unwrap());
+            true
+        })?;
+        let envelope = sent.take()["envelope"].take();
+        assert_eq!(envelope["action"], "wipe");
+        Ok(envelope["auth_contract_fingerprint"].clone())
+    };
+    for signed_in_anew in [false, true, true] {
+        let world = World::contract(root.path(), "codex", &["node"], "changed")?;
+        if signed_in_anew {
+            world.sign_in(&format!("next-{}", world.generation()), "two")?;
+        }
+        let now = world.login(NEAR).binding.generation_digest.clone();
+        assert_eq!(named(&world, OLDER)?, PIN);
+        assert_eq!(named(&world, &now)?, json!(changed));
+        assert_eq!(world.waiting().unwrap(), ["far"]);
+    }
     Ok(())
 }
 

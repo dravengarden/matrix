@@ -449,11 +449,13 @@ impl Account {
 
     /// The wipe for a Machine that has no place any more, whatever the state of
     /// the account. A Machine takes only a higher number than the one it has,
-    /// so it gets one that no credential ever had or gets. It names the contract
-    /// of the package that runs now: a Machine compares it even for a wipe.
+    /// so it gets one that no credential ever had or gets. A Machine compares
+    /// the contract even for a wipe: that of its own package, which is
+    /// `contract` when it has the package that runs now, and else the one it
+    /// got its copy with.
     pub fn seal_wipe(
         &self,
-        contract: &Contract,
+        (contract, installed): (&Contract, bool),
         machine: &str,
         recipient: [u8; 32],
         signer: &impl Signer,
@@ -473,10 +475,18 @@ impl Account {
             used
         };
         let action = ProviderAuthAction::Wipe;
-        stored.fingerprint.clone_from(&contract.fingerprint);
-        stored
-            .projection_schema
-            .clone_from(&contract.projection_schema);
+        let named = if installed {
+            Some((
+                contract.fingerprint.clone(),
+                contract.projection_schema.clone(),
+            ))
+        } else {
+            self.delivery(provider, machine)
+                .and_then(|known| known.delivery.contract)
+        };
+        if let Some(named) = named {
+            (stored.fingerprint, stored.projection_schema) = named;
+        }
         self.sealed(stored, number, action, &[], recipient, signer)
     }
 
@@ -547,6 +557,10 @@ impl Account {
         ensure!(plain.len() <= MAX_BUNDLE, "credential too large");
         let before = providers.get(&contract.provider);
         let generation = next(before.map_or(0, |b| b.used).max(floor))?;
+        if let Some(before) = before.filter(|before| !before.fits(contract)) {
+            let was = (before.fingerprint.clone(), before.projection_schema.clone());
+            self.outdated(&contract.provider, &was)?;
+        }
         // Files made for another contract serve no session of this one.
         let goes_on = |before: &&Stored| before.state != State::SignedOut && before.fits(contract);
         let mut stored = Stored {

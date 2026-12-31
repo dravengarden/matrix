@@ -29,6 +29,10 @@ pub struct Delivery {
     /// gone, or may be.
     #[serde(default)]
     pub wipe: u64,
+    /// The contract and the projection of what this Machine may hold, once a
+    /// sign-in for another contract replaced it here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<(String, String)>,
 }
 impl Delivery {
     fn wiped(&self) -> bool {
@@ -175,10 +179,28 @@ impl Account {
                     generation: number,
                     enrolment: enrolment.into(),
                     wipe: number,
+                    contract: None,
                 };
             }
             newer
         })
+    }
+
+    /// Before a sign-in for another contract replaces this one: each Machine
+    /// that may hold a copy refuses a wipe that names any other contract.
+    pub(crate) fn outdated(&self, provider: &str, contract: &(String, String)) -> Result<()> {
+        let mut deliveries = self.deliveries.lock().unwrap();
+        for known in deliveries
+            .0
+            .entry(provider.into())
+            .or_default()
+            .values_mut()
+        {
+            if !known.delivery.wiped() && known.delivery.contract.is_none() {
+                known.delivery.contract = Some(contract.clone());
+            }
+        }
+        deliveries.save(&self.root)
     }
 
     fn note(
@@ -194,6 +216,7 @@ impl Account {
                 generation: 0,
                 enrolment: String::new(),
                 wipe: 0,
+                contract: None,
             },
             |known| known.delivery.clone(),
         );
@@ -212,11 +235,15 @@ impl Account {
         (machine, enrolment): (&str, &str),
         generation: u64,
     ) -> Result<()> {
+        let newest = self.status(provider).is_some_and(|s| s.since <= generation);
         self.note(provider, machine, |known| {
             let newer = known.enrolment != enrolment || known.generation <= generation;
             if newer {
                 known.generation = generation;
                 known.enrolment = enrolment.into();
+                if newest {
+                    known.contract = None;
+                }
             }
             newer
         })
