@@ -7559,6 +7559,47 @@ const cases: Readonly<
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     assert(await runs(page, newest));
   },
+  // One reload on a slow line brings the deployed page. A second one costs no
+  // more than before, and a line that is silent still opens the stored page.
+  async updateReload(context, url, phone) {
+    const page = await old(context, url, phone);
+    offers.add("shellValidator");
+    rate = 35_000;
+    dist = newest;
+    const since = Date.now();
+    await page.reload({ waitUntil: "commit", timeout: 60_000 });
+    await editorOf(page, phone).waitFor({ timeout: 60_000 });
+    assert(await runs(page, newest));
+    console.log("new page after", Math.round((Date.now() - since) / 1000), "s");
+    // Several quick presses must not lose it again.
+    for (let press = 0; press < 3; press++) {
+      const again = Date.now();
+      await page.reload({ waitUntil: "commit", timeout: 60_000 });
+      await editorOf(page, phone).waitFor({ timeout: 60_000 });
+      assert(await runs(page, newest));
+      console.log("again after", Date.now() - again, "ms");
+    }
+    rate = undefined;
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    await page.reload({ waitUntil: "commit" });
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    unreachable = false;
+  },
+  // An open page hears of the release on a slow line within a minute or two
+  // checks, also when only the adapter changed, and keeps what was typed.
+  async updateSlow(context, url, phone) {
+    const page = await old(context, url, phone);
+    offers.add("shellValidator");
+    await type(page, phone, "still typing");
+    rate = 35_000;
+    dist = newest;
+    const since = Date.now();
+    await until("the bar", () => updateButton(page).isVisible(), 90_000);
+    console.log("bar after", Math.round((Date.now() - since) / 1000), "s");
+    assert(await runs(page, before ?? ""));
+    assert.equal(await read(page, phone), "still typing");
+  },
   async update(context, url, phone) {
     const page = await old(context, url, phone);
     let loads = 0;

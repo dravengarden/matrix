@@ -379,6 +379,32 @@ function deployedIndex() {
   ]);
 }
 
+// A page has just had the deployed one stored and is about to open it.
+let updateStored = false;
+
+/** A person who reloads asks for the deployed page. Undefined when the stored
+ *  one is the same, was just fetched for an update (applying it stays
+ *  instant), or when the line does not bring the document in time. */
+async function reloadedShell(cached) {
+  const stored = updateStored;
+  updateStored = false;
+  if (stored || await rollbackAttempts() > 0) return undefined;
+  let answered = false;
+  const whole = (async () => {
+    const page = await deployedIndex();
+    answered = true;
+    if (!isShellResponse({ pathname: "/" }, page)) return undefined;
+    const tag = page.headers.get("etag");
+    if (tag && tag === cached.headers.get("etag")) return undefined;
+    // Its files are asked for as soon as it is parsed.
+    self.matrixBundle?.learn(await page.clone().text(), page);
+    return page;
+  })().catch(() => undefined);
+  // A slow line that answers gets the time for the document. A silent one does not.
+  const late = pause(8_000).then(() => answered ? pause(START_ANSWER_MS - 8_000) : undefined);
+  return Promise.race([whole, late]);
+}
+
 /** Opened without a line before the app was stored. An installed app has no
  *  button of a browser to load again, so this page brings its own. */
 function waitingPage() {
@@ -570,6 +596,7 @@ self.addEventListener("message", (event) => {
       const alive = watching && setInterval(() =>
         port.postMessage(shellProgress ?? { type: "progress", done: 0, total: 0 }), 5_000);
       const ok = await refreshDeployedShell();
+      if (watching) updateStored = ok;
       clearInterval(alive);
       if (!port) return;
       if (watching) shellProgressPorts.delete(port);
@@ -809,6 +836,11 @@ self.addEventListener("fetch", (event) => {
       if (!wantsDeployed) {
         const cached = await cachedShell();
         if (cached) {
+          const deployed = ["no-cache", "reload"].includes(request.cache) && await reloadedShell(cached);
+          if (deployed) {
+            event.waitUntil(refreshShell(deployed.clone()));
+            return deployed;
+          }
           event.waitUntil(refreshShell());
           return cached;
         }

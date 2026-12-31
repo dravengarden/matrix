@@ -312,7 +312,9 @@ updateInstalled
 updateLoads
 updateMissing
 updateNearlyFull
+updateReload
 updateSent
+updateSlow
 updateTabs
 updateTyped
 uploadRefusal
