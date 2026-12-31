@@ -1,7 +1,47 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, type T_Id, decodeId, type T_Count, decodeCount, type T_Indexes, decodeIndexes, type T_Place, decodePlace, type T_Original, decodeOriginal, type T_Flag, decodeFlag, type T_Reader, decodeReader, type T_Providers, decodeProviders, type T_Review, decodeReview, type T_Delegation, decodeDelegation, type T_Configs, decodeConfigs, type T_Directory, decodeDirectory } from "./contract.part1.generated.ts";
+import { Refusal, brand, record, refusal, type T_Flag, decodeFlag, type T_Id, decodeId, type T_Indexes, decodeIndexes, type T_Count, decodeCount, type T_Original, decodeOriginal, type T_Providers, decodeProviders, type T_Review, decodeReview, type T_Delegation, decodeDelegation, type T_Configs, decodeConfigs, type T_Directory, decodeDirectory } from "./contract.part1.generated.ts";
 
+
+export type T_Place = string & { readonly [brand]: "Preferences.Place" };
+
+export function isPlace(raw: unknown): raw is T_Place {
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 4096;
+}
+export function makePlace(raw: unknown): T_Place | Refusal {
+  return isPlace(raw) ? raw : new Refusal("", "Place", raw);
+}
+
+export function decodePlace(raw: unknown): T_Place | Refusal {
+  return makePlace(raw);
+}
+
+export type T_Reader = { readonly enabled: T_Flag; readonly default_mode: T_Id };
+
+export function decodeReader(raw: unknown): T_Reader | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["enabled", "default_mode"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "enabled")) return new Refusal("enabled", "required");
+  const v_enabled = decodeFlag(raw["enabled"]);
+  if (v_enabled instanceof Refusal) return v_enabled.at("enabled");
+  if (!Object.hasOwn(raw, "default_mode")) return new Refusal("default_mode", "required");
+  const v_default_mode = decodeId(raw["default_mode"]);
+  if (v_default_mode instanceof Refusal) return v_default_mode.at("default_mode");
+  return { enabled: v_enabled, default_mode: v_default_mode };
+}
+
+export type T_ReaderAgain = { readonly units: T_Indexes };
+
+export function decodeReaderAgain(raw: unknown): T_ReaderAgain | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["units"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "units")) return new Refusal("units", "required");
+  const v_units = decodeIndexes(raw["units"]);
+  if (v_units instanceof Refusal) return v_units.at("units");
+  return { units: v_units };
+}
 
 export type T_ReaderFocus = { readonly reader: T_Id; readonly seq: T_Count; readonly visible: T_Indexes; readonly nearby: T_Indexes };
 
