@@ -301,7 +301,9 @@ export function ContextRolloverPreferencesSection(): React.JSX.Element {
   const values = data?.preferences.values;
   const providers = useMemo(() => data?.providers ?? [], [data?.providers]);
   const sevenDayStats = useProviderSevenDayCacheStats(connected, providers);
-  const busy = saving || Boolean(pending);
+  // The neutral snapshot is also returned by older services without renewal.
+  const unavailable = data?.preferences.revision === 0 && !values?.enabled && providers.length === 0;
+  const busy = unavailable || saving || Boolean(pending);
 
   const tokenChoices = Array.from(
     new Set(
@@ -331,7 +333,7 @@ export function ContextRolloverPreferencesSection(): React.JSX.Element {
         >
           Prompt cache renewal
         </Typography>
-        {customized && (
+        {customized && !unavailable && (
           <Button
             size="small"
             disabled={busy}
@@ -345,9 +347,15 @@ export function ContextRolloverPreferencesSection(): React.JSX.Element {
       </Stack>
 
       <Typography variant="caption" color="text.secondary" sx={{ display: "block", pb: 0.5 }}>
-        When an idle session wakes after its Provider prompt cache expired, start a fresh native
-        context with a compact digest instead of paying a cold full-context write. Each session can
-        still override this in its Settings.
+        {unavailable ? (
+          "This service does not renew prompt caches."
+        ) : (
+          <>
+            When an idle session wakes after its Provider prompt cache expired, start a fresh native
+            context with a compact digest instead of paying a cold full-context write. Each session can
+            still override this in its Settings.
+          </>
+        )}
       </Typography>
 
       {error && (
