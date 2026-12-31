@@ -55,7 +55,11 @@ assert re.fullmatch(r"[a-f0-9]{40}", source.get("revision", "")), source
 print(source["revision"])
 PY
 )
-bash "$script_dir/old-matrix-source.sh" "$revision"
+git fetch -q origin
+git merge-base --is-ancestor "$revision" origin/main || {
+  echo "release revision $revision is not on origin/main" >&2
+  exit 1
+}
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 short=${revision:0:12}
 receipt=/var/lib/columbus/ovh-machine-$short-$stamp

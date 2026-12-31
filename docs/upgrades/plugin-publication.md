@@ -1,16 +1,7 @@
 # Plugin publication (S4)
 
-> Old Matrix only. Use protected `release/old-matrix` at `444e09200a`.
-> Activation, publication and convergence are frozen through retirement.
-> For new Matrix on main use `next/install/README.md`.
->
-> The old checkout lacks the publication guard. Never run its publisher.
-> The prepared guard in `tools/publish-plugin-release.ts` checks the old
-> source and the complete identities in `tools/old-matrix-releases.json`
-> before writing. Each SHA-256 covers the compact packer JSON in field
-> order except the package transport URL and signature. Binding a runtime
-> changes this identity. Keep unknown bindings closed. Existing verification
-> of signatures and artifact bytes remains required.
+> Archived after old Matrix closed. Do not execute this procedure.
+> For new Matrix releases follow `next/install/README.md`.
 
 
 Release each Plugin as an independent artifact. Keep Agent Provider transports,

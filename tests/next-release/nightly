@@ -19,7 +19,7 @@ mkdir "$TMPDIR"
 git check-ref-format "refs/heads/$LINE"
 git clone --quiet --no-checkout --single-branch -b "$LINE" "$REPO" "$root/tree"
 cd "$root/tree"
-git cat-file -e 444e09200ad6c651fee9cdd347ff187a660f1a10^{commit} || git fetch origin release/old-matrix
+git cat-file -e 444e09200ad6c651fee9cdd347ff187a660f1a10^{commit} || git fetch origin 444e09200ad6c651fee9cdd347ff187a660f1a10
 head=$(git rev-parse HEAD)
 git checkout -q --detach "$head"
 nix develop "git+file://$PWD" -c python3 -B tests/next-release/release.py "$head" "$head" --full --out "$EVIDENCE/$id"

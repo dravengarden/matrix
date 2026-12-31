@@ -1,8 +1,7 @@
 # Build & deploy
 
-> Old Matrix only. Use protected `release/old-matrix` at `444e09200a`.
-> Activation, publication and convergence are frozen through retirement.
-> For new Matrix on main use `next/install/README.md`.
+> Archived after old Matrix closed. Do not execute this procedure.
+> For new Matrix releases follow `next/install/README.md`.
 
 
 cowboy ships as three independent Nix artifacts: the HTTP/control-plane + worker
@@ -149,7 +148,8 @@ The target's machine-owned activator moves a stable Nix profile, verifies the
 running release, rolls back failure, pins the Matrix commit, and records a
 receipt. Web activation changes only the atomic `/run/cowboy-web` link;
 controller activation restarts only `cowboy.service`; Machine activation is an
-explicit maintenance transaction. Only the published old tip is eligible.
+explicit maintenance transaction. A commit may be activated before it is
+pushed, but the deploying task still owns publication or a descendant revert.
 Machine success additionally requires the controller's Machine inventory to
 report the release's active worker generation; process liveness alone is not a
 release boundary.

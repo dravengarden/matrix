@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/release/old-matrix'
+    if: github.ref == 'refs/heads/main'
     name: Build and validate
     runs-on: ubuntu-latest
     timeout-minutes: 10

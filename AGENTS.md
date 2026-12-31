@@ -103,64 +103,14 @@ reason for a complete round.
 - Main carries new Matrix. Use `next/` and `next/install/README.md` for its
   releases. Before a join, list the change, affected paths and related tests.
   Only run a complete round on an explicit order with a written reason.
-- The root application instructions below are historical. Old Matrix requires
-  protected `release/old-matrix` at `444e09200a`. Freeze old activation, Plugin
-  publication and convergence until retirement. Never deploy root outputs
-  from main or use an earlier checkout's unguarded release commands.
+- Old Matrix is closed. Do not activate the root Controller, web, Machine
+  or worker outputs, publish legacy Plugins or restart convergence.
 
 iOS Xcode 27 builds use the build-local Swift runtime export adapter described
 in `apps/native-shell/README.md`. Keep registry dependency checksums and the
 single-runtime-owner invariant; do not fork swift-rs through
 `[patch.crates-io]`. Source checks alone never prove an iOS release shipped:
 require the exact successful build receipt and App Store Connect / TestFlight upload receipt.
-- Matrix application releases use project-owned Nix artifacts rather than a
-  full NixOS generation. From a clean committed task worktree, build the
-  narrowest affected output: `.#cowboy-web-release`,
-  `.#cowboy-controller-release`, or `.#cowboy-machine-release`. Hand each
-  immutable result to the machine-owned Matrix component activator. Use only the
-  published old tip. `/etc/nixos` and Columbus stable checkouts are never
-  deployment sources.
-- Release outputs do not rerun the Rust suite (`checks.cowboy-tests` keeps it
-  hermetic). Build a release only from the exact commit whose complete gate
-  passed; after a change to `release/old-matrix`, rerun the gate on the
-  merged commit before building it.
-- Resident Machine fixes use `.#cowboy-machine-host-release` to retain the
-  separately accepted worker/Code/Zed bundle pinned by the `cowboy-workers`
-  flake input. Its source and exact generation remain in the artifact's
-  `retained-worker-source.json`; native wire/SDK/dependency source changes
-  refuse this output. Advancing that pin or using `.#cowboy-machine-release`
-  changes the pool/adapter boundary and needs separate maintenance acceptance.
-  Host releases also retain that pin's native execution runtime while using the
-  current keeper. Recovery must preserve saved executor digests; do not silently
-  advance the target executor when only upgrading the resident Machine.
-- Targets with an active schema-one Session deletion writer never take
-  `.#matrix-machine-release`: it is reader-only, so later deletions are lost on
-  restart. To advance their workers use `.#matrix-machine-writer-release`; use
-  `.#cowboy-machine-writer-host-release` for resident fixes. The latter retains the
-  same accepted worker/Code/Zed bundle and the installed writer capability.
-  Its startup admission requires the fixed root component selection, exact
-  native build and existing reader floor. Ordinary/bootstrap builds stay
-  read-only; reader-only artifacts remain compatible explicit recovery targets.
-- Host configuration that adds mandatory Machine arguments also advances its
-  cold recovery input. Use `.#cowboy-machine-host-bootstrap-release` to retain
-  the accepted worker bundle while supplying the new resident CLI; it remains
-  a read-only bootstrap and never enables the deletion writer.
-- Web releases atomically move only `/run/cowboy-web` and restart no process.
-  Controller releases restart only `cowboy.service`. Machine releases are a
-  separate explicit maintenance boundary for the resident Machine, worker
-  generation, and isolated Zed adapter. Do not use a controller or Web release
-  to recycle active sessions.
-- **A controller deployment restarts the daemon you may be driving Codex
-  through.** The machine activator runs in an independent root systemd unit that
-  survives this restart. Follow its journal and verify the component receipt,
-  `/healthz`, `/version`, the SPA version/cache headers, and Machine presence.
-  Web/bundle changes also need a PWA hard-reload (a WS reconnect keeps stale JS).
-  (memories: cowboy-switch-restarts-approval-channel, cowboy-v1-deploy)
-- Authorized Plugin upgrades may use `cowboy operator` on the Controller host
-  as its Service account after explicit host delegation is enabled. Follow
-  `docs/agent-driven-plugin-release.md`: select exact version/digest, retain one
-  operation ID, and inspect receipts after failures. Never substitute browser
-  credential copying, live database edits or installation-pointer writes.
 
 ## Review risk
 
@@ -308,10 +258,9 @@ list and the affected paths, and give a reason for `high`.
   `docs/agent-api.md` for the account preference contract.
 - The normative Provider-platform contracts are the [Living Specs](specs/README.md),
   especially [Agent Provider contracts](specs/domains/provider-contracts.md) and
-  [Plugin releases](specs/domains/plugin-releases.md). The canonical
-  dependency-audit and release workflow is the built-in
-  `/matrix:upgrade` skill and repository-owned `docs/upgrades/README.md`;
-  keep the runbooks versioned with Matrix, not in a user-home skill.
+  [Plugin releases](specs/domains/plugin-releases.md). The root upgrade skill
+  and rollout guides are historical. Use
+  `next/install/README.md` for the current release procedure.
 - **One process serves frontend + backend** → daemon-down = white screen. The
   robustness layers (SW shell cache, AppErrorBoundary, ConnectionBanner, store
   NUL-strip / skip-bad-row, parking_lot mutex) exist to catch that — keep them.

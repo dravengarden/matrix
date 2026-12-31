@@ -5,9 +5,8 @@ description: Audit, publish, converge, and roll out Matrix plugins, runtimes, an
 
 # Matrix upgrade
 
-> Old Matrix only. Use protected `release/old-matrix` at `444e09200a`.
-> Activation, publication and convergence are frozen through retirement.
-> For new Matrix on main use `next/install/README.md`.
+> Archived after old Matrix closed. Do not execute this procedure.
+> For new Matrix releases follow `next/install/README.md`.
 
 
 ## S1 — fleet audit first
@@ -87,7 +86,7 @@ drift; queued reload is not completion.
 
 ## S4–S7 — source and core maintenance
 
-Resolve checkout with `harness-cli project path matrix`, fetch origin/release/old-matrix and
+Resolve checkout with `harness-cli project path matrix`, fetch origin/main and
 prepare an isolated worktree therefrom (never edit the stable checkout).
 Read `docs/upgrades/README.md`; follow scenario runbook and gates. Non-automatic/npm components use
 authorized host `cowboy operator component reconcile` /

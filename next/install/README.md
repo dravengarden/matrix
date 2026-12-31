@@ -1,10 +1,11 @@
 # Matrix service installation
 
-Before releasing a page, fetch `origin/release/old-matrix` (reference 444e09200a) in the full checkout and run
-`nix develop -c just -f next/justfile release-gate /absolute/fresh/directory`
-from the repository root. Keep the sorted comparison and pictures with the
-release evidence. Any difference outside central action dimming blocks
-release. The package assembly check alone cannot verify browser rendering.
+Use a full checkout containing the original page at `444e09200a`. List the
+change, its reach and related checks before each release. Include a short
+walk through the main actions with the real service and page using fakes.
+Run a complete round only on explicit instruction with a written reason.
+For a requested picture comparison, keep the comparison and images with
+the release evidence.
 
 Assemble the Linux package with `pkgs.callPackage ./next/install { inherit package page session; }`.
 Use the checked Rust output for `package`, the standalone old-off GUI for `page`
