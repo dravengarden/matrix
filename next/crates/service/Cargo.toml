@@ -8,27 +8,17 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-service-wire = { path = "../service-wire" }
+service-core = { path = "../service-core", default-features = false }
+service-mcp = { path = "../service-mcp", optional = true }
 png = {version="0.18", optional=true}
-reqwest = { version = "0.12", default-features = false }
-semver = { version = "1", optional = true }
 session-push = { path = "../push", optional = true }
-provider-plugins = { path = "../provider-plugins", optional = true }
-flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
-hyper = { version = "1", features = ["server","client","http1"], optional = true }
-hyper-util = { version = "0.1", features = ["tokio","service"], optional = true }
 tokio-tungstenite = { version = "0.29", optional = true }
 signin = { path = "../signin", optional = true }
 futures-util = { version = "0.3", optional = true }
-provider-signals = { path = "../provider-signals", optional = true }
 machine-wire = { path = "../machine-wire", optional = true }
 base64 = { version = "0.22", optional = true }
 sha2 = { version = "0.10", optional = true }
-rustix = { version = "1", features = ["fs"], optional = true }
 tempfile = { version = "3", optional = true }
-hmac = { version = "0.12", optional = true }
-regex = { version = "1", optional = true }
-getrandom = { version = "0.4", optional = true }
 actor-contract = { workspace = true, optional = true }
 ledger = { path = "../ledger", optional = true }
 rusqlite = { version = "0.42", features = ["bundled","fallible_uint"], optional = true }
@@ -38,7 +28,6 @@ anyhow = { version = "1", optional = true }
 pack-host = { path = "../pack-host", optional = true }
 account-authority = { path = "../account-authority", optional = true }
 account-vault = { path = "../account-vault", optional = true }
-machine-floor = { path = "../machine-floor", optional = true }
 machine-link = { path = "../machine-link", optional = true }
 serde.workspace = true
 serde_json.workspace = true
@@ -47,15 +36,22 @@ tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "signal",
 
 clap = { version = "4", features = ["derive"], optional = true }
 matrix-config = { path = "../../../components/config", default-features = false, optional = true }
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"], optional = true }
 
 [features]
-test-fixture = ["server"]
+test-fixture = ["server", "service-core/test-fixture"]
 default = ["server"]
 # Only a reviewed release for the end of the handover, and its tests. Even
 # then the account needs a recorded handover before anything can start.
-claude-open = ["server", "machine-link/claude-open"]
-server = ["dep:png", "dep:clap", "dep:matrix-config", "dep:tracing-subscriber", "dep:semver", "dep:flate2","dep:session-push", "dep:machine-floor","dep:provider-plugins", "dep:provider-signals", "dep:hyper","dep:hyper-util","dep:tokio-tungstenite","dep:signin", "dep:futures-util", "dep:machine-wire", "dep:base64", "dep:sha2", "dep:rustix", "dep:tempfile", "dep:getrandom", "dep:hmac", "dep:regex", "dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:account-vault", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:timings", "dep:rusqlite"]
+claude-open = ["server", "service-core/claude-open", "service-mcp/claude-open"]
+server = [
+    "service-core/server", "dep:service-mcp", "dep:png", "dep:clap",
+    "dep:matrix-config", "dep:session-push", "dep:tokio-tungstenite", "dep:signin",
+    "dep:futures-util", "dep:machine-wire", "dep:base64", "dep:sha2",
+    "dep:tempfile", "dep:axum", "dep:tokio", "dep:actor-contract",
+    "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:account-vault",
+    "dep:machine-link", "dep:ledger", "dep:transcript", "dep:timings",
+    "dep:rusqlite",
+]
 
 [[bin]]
 name = "service"

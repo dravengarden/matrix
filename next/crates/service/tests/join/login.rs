@@ -201,7 +201,9 @@ async fn older_native_google_resumes_in_the_same_home() -> Result<()> {
         let (mut lab, _) = exited().await?;
         let digest = lab.cat.pin("fixture")?.digest().to_owned();
         lab.db.write_with(|tx| {
-            tx.execute_batch(include_str!("../../src/host/login/schema.sql"))?;
+            tx.execute_batch(include_str!(
+                "../../../service-core/src/host/login/schema.sql"
+            ))?;
             for number in [1, 2] {
                 tx.execute(
                     "INSERT INTO native_logins VALUES('fixture',?,?,'{}','owner',0,'completed',?)",
@@ -260,7 +262,9 @@ async fn older_native_codex_resumes_in_its_own_home_until_sign_out() -> Result<(
     for (shared, first, goes_on) in [(false, 2, false), (true, 2, true), (true, 5, false)] {
         let (mut lab, _) = exited().await?;
         lab.db.write_with(|tx| {
-            tx.execute_batch(include_str!("../../src/host/login/schema.sql"))?;
+            tx.execute_batch(include_str!(
+                "../../../service-core/src/host/login/schema.sql"
+            ))?;
             for number in [1, 2] {
                 tx.execute(
                     "INSERT INTO native_logins VALUES('fixture',?,?,'{}','owner',0,'completed',?)",

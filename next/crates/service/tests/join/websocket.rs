@@ -128,7 +128,7 @@ fn initialize_account(
     if seed {
         let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
         db.write_with(|tx|{
-            tx.execute_batch(include_str!("../../src/host/login/schema.sql"))?;
+            tx.execute_batch(include_str!("../../../service-core/src/host/login/schema.sql"))?;
             let binding=json!({"machine":"fixture","provider":provider,"account_id":UUID,"method":"chatgpt-subscription",
                 "provider_version":version,"generation_digest":digest,"fingerprint":"native"});
             tx.execute("INSERT INTO native_logins VALUES('fixture','login',1,?,'person:person',0,'completed',?)",

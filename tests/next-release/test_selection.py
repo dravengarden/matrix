@@ -20,8 +20,8 @@ import check_guards
 EXAMPLES = {
     "a": "next/gui/diagnostics.test.ts",
     "b": "next/packs/session/manifest.json",
-    "c": "next/crates/service/src/host/translation/answer.rs",
-    "d": "next/crates/service/src/join/delivery.rs",
+    "c": "next/crates/service-core/src/host/translation/answer.rs",
+    "d": "next/crates/service-core/src/join/delivery.rs",
     "e": "bun.lock",
 }
 
@@ -82,11 +82,11 @@ class Selection(unittest.TestCase):
             self.assertEqual(select([f"next/gui/{name}.ts"]).tier, "d")
         self.assertEqual(select(["web/src/SessionFolderUi.tsx"]).tier, "e")
         for name in "activity documents folder_defaults folders search".split():
-            plan = select([f"next/crates/service/src/join/{name}.rs"])
+            plan = select([f"next/crates/service-core/src/join/{name}.rs"])
             self.assertIn(plan.tier, "de")
             self.assertTrue({"rollback", "long-conversation", "pictures"} <= set(plan.checks))
-        for path in ("service/src/host/protected", "service/src/host/config", "service/src/host/account",
-                     "service/src/host/login", "service/src/join/provider", "service/src/join/person_send",
+        for path in ("service-core/src/host/protected", "service-core/src/host/config", "service-core/src/host/account",
+                     "service-core/src/host/login", "service-core/src/join/provider", "service-core/src/join/person_send",
                      "machine-link/src/connection/floor", "account-authority/src/rules"):
             self.assertEqual(select([f"next/crates/{path}.rs"]).tier, "e")
 
@@ -129,7 +129,7 @@ class Selection(unittest.TestCase):
 
     def test_delivery_dependencies(self):
         for path in ("next/gui/reviewSubmit.ts", "next/gui/line.ts", "next/gui/dispatch.ts",
-                     "next/crates/service/src/join/summary.rs", "next/crates/service/src/join/skills.rs",
+                     "next/crates/service-core/src/join/summary.rs", "next/crates/service-core/src/join/skills.rs",
                      "next/crates/account-authority/src/rules.rs", "next/crates/ledger/src/database.rs",
                      "next/crates/machine-link/src/view.rs", "next/crates/signin/src/issuer.rs",
                      "next/packs/session/session.ts", "next/plugins/claude-code/manifest.json",

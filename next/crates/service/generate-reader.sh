@@ -20,7 +20,7 @@ for (const [schema, unions] of [[session, ["Command", "NativeCommand", "Worker"]
 }
 const dirs = Bun.spawnSync(["tools/workspace-sources"]);
 if (!dirs.success) throw new Error(dirs.stderr.toString());
-const join = "crates/service/src/join";
+const join = "crates/service-core/src/join";
 for (const dir of dirs.stdout.toString().trim().split("\n")) {
   for await (const relative of new Bun.Glob("**/*.rs").scan(dir)) {
     const path = dir + "/" + relative;
@@ -35,10 +35,10 @@ for (const dir of dirs.stdout.toString().trim().split("\n")) {
     for (const [, tag] of source.matchAll(/"tag"\s*:\s*"([^"]+)"/g)) {
       // Other protocols have their own readers.
       if (path === "crates/service-wire/src/account_client.rs" ||
-          (path === "crates/service/src/host/account.rs" &&
+          (path === "crates/service-core/src/host/account.rs" &&
             ["release", "adopt", "begin_login", "login_status", "cancel_login", "submit_login_code", "login"].includes(tag)) ||
-          (path === "crates/service/src/host/storage.rs" && tag === "release") ||
-          (path === "crates/service/src/http.rs" && ["listing", "ready"].includes(tag)) ||
+          (path === "crates/service-core/src/host/storage.rs" && tag === "release") ||
+          (path === "crates/service-core/src/http.rs" && ["listing", "ready"].includes(tag)) ||
           (path === "crates/cli/src/lib.rs" && tag === "timeout") ||
           (["crates/cli/src/main.rs", "crates/signin/src/lib.rs"].includes(path) && tag === "error")) continue;
       if (!known.has(tag)) throw new Error(file + ": no return reader for " + tag);
@@ -46,7 +46,7 @@ for (const dir of dirs.stdout.toString().trim().split("\n")) {
   }
 }
 const output = rust(session);
-const path = "crates/service/src/join/return_check/generated.rs";
+const path = "crates/service-core/src/join/return_check/generated.rs";
 if (process.argv.includes("--check")) {
   if (await Bun.file(path).text() !== output) throw new Error("stale session reader");
 } else await Bun.write(path, output);

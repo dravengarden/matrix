@@ -49,7 +49,10 @@ def select(packages, files, desk):
     return changed, reached.intersection(homes)
 
 
-HOST = "next/crates/service/src/host/"
+SERVICE_LIBS = {"service-core", "service-mcp"}
+HOST = "next/crates/service-core/src/host/"
+MCP = "next/crates/service-mcp/src/host/"
+HOSTS = (HOST, MCP)
 # These files also define storage read by join, or wire the whole service.
 SHARED = {"mod.rs", "config.rs", "storage.rs", "translation/erase.rs",
           "translation/settings.rs", "blocks/cache.rs", "login/records.rs",
@@ -58,16 +61,16 @@ SHARED = {"mod.rs", "config.rs", "storage.rs", "translation/erase.rs",
 
 def host_scope(files, base):
     """Narrow only edits to existing implementation files, never a new layout."""
-    local = {f.removeprefix(HOST) for f in files if f.startswith(HOST)}
+    local = {f.removeprefix(root) for root in HOSTS for f in files if f.startswith(root)}
     if not local or len(local) != len(files) or SHARED & local or not all(
             f.endswith(".rs") for f in local):
         return None
     if set(git("diff", "--diff-filter=M", "--name-only", "-z", "--no-renames",
-               base, "--", HOST).rstrip("\0").split("\0")) != files:
+               base, "--", *HOSTS).rstrip("\0").split("\0")) != files:
         return None
-    patch = git("diff", "--unified=0", base, "--", HOST)
+    patch = git("diff", "--unified=0", base, "--", *HOSTS)
     if re.search(r"^[+-].*(?:feature\s*=|CREATE\s+(?:TABLE|INDEX)|ALTER\s+TABLE|"
-                 r"SCHEMA|include_str!|pub\s*\(crate\)|pub use )", patch, re.I | re.M):
+                 r"SCHEMA|include_str!|\bpub(?:\s|\())", patch, re.I | re.M):
         return None
     return "mcp" if all(f.startswith("mcp/") for f in local) else "host"
 
@@ -175,12 +178,14 @@ def check(mode, base, record, lines):
                                  "--no-deps", "--format-version=1"))["packages"]
     files.discard("")
     desk = mode == "desk"
-    host_edit = desk and any(f.startswith(HOST) for f in files)
+    host_edit = desk and any(f.startswith(HOSTS) for f in files)
     scope = host_scope(files, base) if host_edit else None
-    host_library = host_edit and all(f.startswith(HOST) and f.endswith(".rs") for f in files)
+    host_library = host_edit and all(f.startswith(HOSTS) and f.endswith(".rs") for f in files)
     changed, picked = select(packages, files, desk and (not host_edit or host_library))
+    # Before the split these libraries and the facade shared one test suite.
+    if picked & (SERVICE_LIBS | {"service"}):
+        picked.update(SERVICE_LIBS)
     if scope:
-        picked = {"service"}
         record["scope"] = scope
     if mode in ("staged", "full"):
         picked = {p["name"] for p in packages}
@@ -206,16 +211,17 @@ def check(mode, base, record, lines):
     if mode == "desk":
         run(lines, "bash", "crates/service/generate-reader.sh", "--check")
     # Even a page edit or receipt hit must exercise the source readers.
-    if reused or "service" not in picked:
+    if reused or "service-core" not in picked:
         # Reuse the exact Cargo feature graph that produced the success.
-        source_flags = flags if "service" in picked else ["-p", "service", "--lib"]
+        source_flags = flags if "service-core" in picked else ["-p", "service-core", "--lib"]
         run(lines, *test, *source_flags, *SOURCE)
     if not picked or reused:
         return
     if scope:
         test += [*flags, "--lib", "-E", host_tests(scope)]
-    elif (not host_edit or host_library) and desk and picked == {"service"} and all(
-            f.startswith("next/crates/service/src/") and not f.endswith("/main.rs") and "/bin/" not in f
+    elif (not host_edit or host_library) and desk and picked <= (SERVICE_LIBS | {"service"}) and all(
+            f.startswith(("next/crates/service/src/", "next/crates/service-core/src/",
+                          "next/crates/service-mcp/src/")) and not f.endswith("/main.rs") and "/bin/" not in f
             for f in files if f.startswith("next/crates/")):
         test += [*flags, "--lib"]
     else:

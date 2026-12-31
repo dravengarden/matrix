@@ -25,10 +25,15 @@ test_s sums parallel test durations by package, and cache counts come from
 the invocation's private sccache servers. Missing measurements stay absent
 or null. A null tree identifies a dirty checkout. No test text is retained.
 
-Desk edits confined to host Rust files use the service library. Ordinary
+Desk edits confined to host Rust files use both service libraries. Ordinary
 edits select host units and browser assembly. MCP-only edits select MCP units
 and top-level host tests. Each group and the three source readers must match.
 Shared definitions, schema, feature changes and new files use the whole
 library. Mixed edits retain package selection. The tag check always runs.
 Landing includes integration programs and reverse dependencies. Formatting
 and Clippy still cover whole selected crates.
+
+The facade keeps the service binary and integration targets. The former
+service library tests retain their Rust names in service-core (including
+transaction owners and source readers) or service-mcp (the gateway).
+Select both libraries together even when only the gateway changes.
