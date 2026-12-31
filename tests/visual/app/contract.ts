@@ -69,6 +69,8 @@ export interface NewServiceBoot {
   readonly queued?: number;
   /** No answer comes back when the page asks for push. */
   readonly pushLost?: boolean;
+  /** The accounts have stored quota readings. */
+  readonly quota?: boolean;
 }
 
 export interface NewServiceControls {
