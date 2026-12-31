@@ -104,6 +104,9 @@ import type { Shelved } from "./trash.ts";
 /** Held by one signed-in page through reconnects. No row is used before
  * the service confirms the same person, contents and page boundaries. */
 export type Listings = Map<string, {version:string; page:T_Listing}>;
+// A conditional list reply has no JSON body. Only its orders are new.
+type ReadBody = { reply: Response; text: string; listing?: unknown };
+
 export class Service {
   readonly children: Children;
   readonly questions: SideQuestions;
@@ -161,13 +164,13 @@ export class Service {
   }
 
   /** Answers asked for before their question is due, each for one use. */
-  #early = new Map<string, Promise<{ reply: Response; text: string }>>();
+  #early = new Map<string, Promise<ReadBody>>();
 
   /** Asks now for a read that is about to follow, so that the two do not wait
    *  for each other. `call` may be the plain network before the sign-in is
    *  known here: the service checks it for every request, and nobody takes the
    *  answer before the page knows it too. */
-  early(path: "/v1/commands" | "/v1/transcript", raw: unknown, brief = false, call: Call = this.#call, cancel?: AbortSignal): Promise<{ reply: Response; text: string }> | undefined {
+  early(path: "/v1/commands" | "/v1/transcript", raw: unknown, brief = false, call: Call = this.#call, cancel?: AbortSignal): Promise<ReadBody> | undefined {
     const request = path === "/v1/transcript" ? decodeTranscriptAsk(raw) : decodeRequest(raw);
     if (request instanceof Refusal) return undefined;
     const key = path + JSON.stringify(request);
@@ -207,10 +210,10 @@ export class Service {
     this.#walked.add(position);
     const page = listPage(position);
     const key = "/v1/commands" + JSON.stringify(decodeRequest(page));
-    void this.early("/v1/commands", page, false, call)?.then(({ reply, text }) => {
+    void this.early("/v1/commands", page, false, call)?.then(({ reply, text, listing }) => {
       // After consumption the regular walk owns the next request.
       if (!this.#early.has(key)) return;
-      const answer: unknown = reply.ok ? strictJson(text, 8_388_608, 64) : undefined;
+      const answer: unknown = reply.ok ? listing ?? strictJson(text, 8_388_608, 64) : undefined;
       const next = record(answer) && record(answer["next"]) ? answer["next"]["position"] : undefined;
       if (typeof next === "number" && next > position) this.earlyList(next, call);
     }).catch(() => undefined);
@@ -221,10 +224,19 @@ export class Service {
     this.#early = other.#early;
     this.#walked = other.#walked;
   }
+  #directory(): Promise<void> | undefined {
+    return this.#focus && newSession(this.#focus) ? this.#priority?.directory() : undefined;
+  }
+
   earlyFolders(call: Call = this.#call): void {
     if (this.#early.has("folders")) return;
-    const { method: _, body: __, ...init } = post({});
-    const answer = call("/v1/folders", init).then(async (reply) => ({ reply, text: await reply.text() }));
+    const read = async () => {
+      const { method: _, body: __, ...init } = post({});
+      const reply = await call("/v1/folders", init);
+      return { reply, text: await reply.text() };
+    };
+    const wait = this.#directory();
+    const answer = wait ? wait.then(read) : read();
     answer.catch(() => undefined);
     this.#early.set("folders", answer);
   }
@@ -255,7 +267,7 @@ export class Service {
   readonly noticed: Map<string, number> = new Map();
   /** Throws if an answer is not of the ledger of the line that takes it. */
   readonly #belongs: ((reply: Response) => void) | undefined;
-  async #take(key: string, fresh = false): Promise<{ reply: Response; text: string } | undefined> {
+  async #take(key: string, fresh = false): Promise<ReadBody | undefined> {
     const answer = this.#early.get(key);
     this.#early.delete(key);
     if (fresh) return undefined;
@@ -266,11 +278,14 @@ export class Service {
   }
 
   // Only reads feed the estimator. No command can be retried here.
-  async #readBody(path: string, request: unknown, brief = false, call = this.#call, cancel?: AbortSignal): Promise<{ reply: Response; text: string }> {
+  async #readBody(path: string, request: unknown, brief = false, call = this.#call, cancel?: AbortSignal): Promise<ReadBody> {
     const link = this.#link;
     const list = record(request) && request["tag"] === "list";
-    if (list && this.#priority !== undefined && cancel === undefined)
+    if (list && this.#priority !== undefined && cancel === undefined) {
+      const wait = this.#directory();
+      if (wait) await wait;
       return this.#priority.background(signal => this.#readBody(path, request, brief, call, signal));
+    }
     cancel?.throwIfAborted();
     const reads = brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent" : READS;
     const known = list ? this.#lists.get(JSON.stringify(request)) : undefined;
@@ -300,7 +315,9 @@ export class Service {
           const [order, changed_ms, waited] = times.split("/").map(Number);
           return { ...row, order, changed_ms, ...(waited === undefined ? {} : { trash_waited_ms: waited }) };
         });
-        return {reply, text:JSON.stringify({...known.page, sessions})};
+        // Keep the normal contract decoder, including the bounds on every
+        // new order. Avoid writing and parsing all unchanged model menus.
+        return { reply, text: "", listing: { ...known.page, sessions } };
       }
       const text = new TextDecoder().decode(data);
       if (reply.ok) link?.observe(performance.now() - start, data.byteLength);
@@ -413,7 +430,7 @@ export class Service {
       if (request.tag === "prompt" && confirmedTakeBack(reply, request.session, request.operation))
         return { tag: "refused", reason: "Taken back. It can never run.", takenBack: true };
       if (reply.status === 401) return { tag: "signed_out" };
-      const rawReply = strictJson(measured?.text ?? await reply.text(), 8_388_608, 64);
+      const rawReply = measured?.listing ?? strictJson(measured?.text ?? await reply.text(), 8_388_608, 64);
       const body = fromService(() => decodeResponse(rawReply));
       if (body instanceof Refusal) {
         const answer = decodeCommandAnswer(rawReply);
@@ -501,7 +518,7 @@ export class Service {
     }
     return { tag: "refused", status: 503, reason: "The Machine did not answer" };
   }
-  async #folders(init: RequestInit, early?: { reply: Response; text: string }): Promise<Arranged> {
+  async #folders(init: RequestInit, early?: ReadBody): Promise<Arranged> {
     try {
       const reply = early?.reply ?? await this.#call("/v1/folders", init);
       if (reply.status === 401)
@@ -646,6 +663,7 @@ export class Service {
     const reader = reply.body.getReader();
     const decoder = new TextDecoder("utf-8", { fatal: true });
     let rest = "";
+    let greeting = true;
     try {
       for (;;) {
         // A suspended phone may resume with a half-open stream. A
@@ -672,7 +690,14 @@ export class Service {
             throw new Error("Invalid notice.");
           return row;
         });
+        let previousList = false;
         for (const [index, row] of batch.entries()) {
+          const list = row.session === undefined && row.beat !== true && row.library !== true;
+          if (list && previousList) continue;
+          // The first hint opens the watch. A list prefetched before
+          // that greeting still needs the subsequent refresh.
+          previousList = list && !greeting;
+          greeting = false;
           if (row.session !== undefined && row.order !== undefined)
             this.noticed.set(row.session, Math.max(row.order, this.noticed.get(row.session) ?? 0));
           // Yield the last member so the handler sees the whole group's order.
