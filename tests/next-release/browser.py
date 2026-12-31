@@ -110,8 +110,8 @@ def browser(plan, root, logs, jobs, shards):
         raise RuntimeError(f"case inventory drift: {set(inventory) ^ CASES}")
     full = "updateInstalled" in plan.cases or any(c.startswith("bundle-") for c in plan.cases)
     package = logs / "packages" / "page"
-    if not package.is_dir() and os.environ.get("RETAINED_PAGE"):
-        package = Path(os.environ["RETAINED_PAGE"]).resolve(strict=True)
+    # RETAINED_PAGE belongs to the isolated real stand. Its external bundle
+    # origin is forbidden by the ordinary same-origin browser fixture.
     if not full and package.is_dir():
         # Run the narrow page check on the exact Nix output built above.
         (root / "current").symlink_to(package.resolve(strict=True))

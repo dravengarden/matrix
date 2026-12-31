@@ -46,3 +46,10 @@ python3 -B tests/next-release/test_selection.py
 python3 -B tests/related/test_related.py
 node tests/related/coverage.test.mjs
 ```
+
+For a stand-in fixture or summary runner correction with unchanged candidate bytes,
+use the same head with `--repair` on the failed selective receipt. The plan
+retries only failed stand-in labels and summary groups, resolving exact test
+identities against the retained passes. Other failures require a descendant.
+The ordinary stand-in uses the candidate page package or its own same-origin
+assembly. RETAINED_PAGE belongs to the real service stand.

@@ -14,7 +14,16 @@ import traceback
 from browser import browser, groups, case_passes
 from selection import HERE, git, revision
 from policy import build, SCREENS
-from focused import execute, pictures
+from focused import execute, pictures, service_test
+
+
+def dependency(name, available):
+    """Resolve only exact binary, test and flags matches, never suffixes."""
+    target = service_test(name)
+    if target is None or name in available:
+        return name
+    matches = [k for k in available if service_test(k) == target]
+    return matches[0] if len(matches) == 1 else name
 
 
 def pristine(head):
@@ -179,11 +188,13 @@ def run(plan, head, logs, work, args):
                 if name in results or name in dependencies:
                     continue
                 step(name, True)
+            available = {**args.carried, **results}
             for name, needs in dependencies.items():
                 if name in plan.checks:
+                    needs = [dependency(n, available) for n in needs]
                     results[name] = dict(
                         passed=bool(needs)
-                        and all(results.get(n, {}).get("passed") for n in needs),
+                        and all(available.get(n, {}).get("passed") for n in needs),
                         checks=needs,
                         seconds=0,
                     )
@@ -268,6 +279,7 @@ def main(argv=None):
     try:
         receipt, plan = build(args)
         args.selection = receipt["groups"]
+        args.carried = receipt["carried"]
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
     head = receipt["head"]

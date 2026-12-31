@@ -123,9 +123,13 @@ def repair_state(path, base, head):
         raise ValueError("a repair requires a release receipt, never nightly evidence")
     last = revision(prior["head"])
     original = revision(prior["release_base"])
-    if base not in (original, last) or last != prior["head"] or last == head:
+    if base not in (original, last) or last != prior["head"]:
         raise ValueError("repair must advance the tested head of this release")
     git("merge-base", "--is-ancestor", last, head)
+    if last == head and (
+        prior.get("passed") is not False or prior.get("tier") != "related"
+    ):
+        raise ValueError("same-head runner repair requires a failed selective release")
     previous = prior["results"]
     if not previous or set(previous) != set(prior["checks"]) | set(prior["carried"]):
         raise ValueError("incomplete repair receipt")
@@ -193,6 +197,24 @@ def build(args):
         components = inventory.components
         cases = CASES
     else:
+        if args.repair and base == head:
+            # A fixture or reporting repair leaves the candidate byte-identical.
+            previous = json.loads(args.repair.read_text())
+            for key, row in prior.items():
+                if row["passed"]:
+                    continue
+                if key not in previous["groups"] or not key.startswith(
+                    ("stand:", "group:")
+                ):
+                    raise ValueError(
+                        "same-head repair needs a focused fixture or summary failure: "
+                        + key
+                    )
+                reason = previous["groups"][key]
+                files[key].update(reason["files"])
+                links[key].update(reason["links"])
+                links[key].add("failed fixture or summary in " + str(args.repair))
+            gaps.update(previous.get("unknown", {}))
         for path in paths:
             one = related.select(base, head, edges, paths=[path])
             gaps.update(one.unknown)
@@ -291,6 +313,8 @@ def build(args):
         "group:stand-in fixture declarations + typecheck",
     ):
         for path in tuple(files.get(key, ())):
+            if args.repair and base == head:
+                continue
             add("check:inventory", path, "fixture registration in " + key)
             add("check:harness-types", path, "fixture declarations in " + key)
     if not args.nightly and (

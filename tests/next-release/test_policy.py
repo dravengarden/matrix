@@ -188,6 +188,76 @@ class Policy(unittest.TestCase):
             receipt.write_text(json.dumps(previous))
             self.refused(BASE, SECOND, "--repair", str(receipt))
 
+    def test_stand_in_ignores_real_stand_bundle_origin(self):
+        import browser
+        import os
+        from types import SimpleNamespace
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch.dict(os.environ, RETAINED_PAGE=tmp, MATRIX_VISUAL_FONTS="fonts"),
+            patch(
+                "browser.subprocess.check_output",
+                return_value=json.dumps(sorted(CASES)),
+            ),
+            patch("browser.assemble") as assemble,
+            patch("browser.run_groups"),
+        ):
+            root = Path(tmp)
+            browser.browser(SimpleNamespace(cases=["workArea"]), root, root, 1, 1)
+            assemble.assert_called_once_with(root, False)
+            self.assertFalse((root / "current").is_symlink())
+
+    def test_same_head_repair_reruns_only_failed_fixture_and_summary(self):
+        name = "quiet_record_preserves_notices_and_recovery_text"
+        gate = "gate:service:join::gui_read::" + name
+        summary = "group:HTTP reply + queueRows"
+        case = "stand:workArea@chromium-phone"
+        with (
+            TemporaryDirectory() as tmp,
+            patch("release.pristine"),
+            patch("release.prepare"),
+            patch("release.Path.unlink"),
+            patch("release.browser") as browser,
+            patch("release.execute") as execute,
+            redirect_stdout(StringIO()),
+        ):
+            path = Path(tmp) / "previous"
+            out = Path(tmp) / "fixed"
+            keys = [gate, "real:queueRows", "real:walk", case, summary]
+            data = dict(
+                schema=1,
+                kind="release",
+                tier="related",
+                release_base=revision(BASE),
+                head=revision(HEAD),
+                passed=False,
+                checks=keys,
+                carried={},
+                groups={k: dict(files=["fixture"], links=["recorded"]) for k in keys},
+                results={
+                    k: dict(passed=k not in (case, summary), tested_at=revision(HEAD))
+                    for k in keys
+                },
+            )
+            path.write_text(json.dumps(data))
+            args = [BASE, HEAD, "--repair", str(path)]
+            self.assertEqual(release.main([*args, "--out", str(out)]), 0)
+            done = json.loads((out / "result.json").read_text())
+            self.assertEqual(set(done["checks"]), {case, summary})
+            self.assertEqual(done["browser_results"], 1)
+            self.assertEqual(
+                done["results"][summary]["checks"], [gate, "real:queueRows"]
+            )
+            self.assertEqual(len(done["carried"]), 3)
+            execute.assert_not_called()
+            browser.assert_called_once()
+            self.refused(BASE, HEAD, "--repair", str(out / "result.json"))
+            wrong = "gate:cli::http:" + name
+            self.assertEqual(
+                release.dependency("gate:" + name, {wrong: {}}), "gate:" + name
+            )
+
     def test_dispatch_never_runs_unselected_lanes(self):
         with (
             TemporaryDirectory() as tmp,
