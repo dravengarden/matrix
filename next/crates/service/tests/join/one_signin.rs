@@ -587,6 +587,12 @@ async fn a_prompt_waits_while_its_machine_takes_a_credential() -> Result<()> {
     say(&mut near, json!({"event":"provider_auth_receipt","request_id":frame["request_id"],"provider_id":"codex",
         "account_id":UUID,"auth_generation":frame["envelope"]["auth_generation"],"replica_state":"current",
         "materialization_state":"current"})).await?;
+    // Its Machine can name the workers it ends a moment later.
+    let early = timeout(
+        Duration::from_millis(500),
+        workers::next(&mut near, "prompt"),
+    );
+    assert!(early.await.is_err(), "sent right after the receipt");
     let sent = workers::next(&mut near, "prompt").await?;
     assert_eq!(sent["content"][0]["text"], "text");
     host.stop().await

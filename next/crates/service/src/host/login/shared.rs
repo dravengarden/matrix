@@ -27,7 +27,8 @@ const ADDRESSES: [&str; 2] = [
     "https://auth.openai.com/device",
 ];
 
-const TICK: Duration = Duration::from_secs(10);
+const TICK: Duration = Duration::from_millis(TICK_MS);
+const TICK_MS: u64 = 10_000;
 const SOON: Duration = Duration::from_millis(100);
 /// An answer that did not come in this time does not come any more.
 const ANSWER: Duration = Duration::from_secs(60);
@@ -87,7 +88,7 @@ pub(super) struct Place {
 struct Order {
     /// Until then the Machine may be taking a credential.
     taking: u64,
-    /// The prompts sent since, by attempt.
+    /// When each prompt was let through, by attempt.
     prompts: BTreeMap<String, u64>,
     /// A prompt waits for the end of it.
     waits: bool,
@@ -298,13 +299,13 @@ impl Login {
         };
         let mut order = place.order.lock().unwrap();
         let now = now();
-        order.prompts.retain(|_, until| now < *until);
+        order.prompts.retain(|_, at| now < *at + TICK_MS);
         if now < order.taking {
             order.waits = true;
+            place.shared.changed.notify_one();
             return false;
         }
-        let until = now + TICK.as_millis() as u64;
-        order.prompts.entry(attempt.into()).or_insert(until);
+        order.prompts.entry(attempt.into()).or_insert(now);
         true
     }
     /// No prompt is between its claim and its turn. None is sent from now on.
@@ -312,23 +313,36 @@ impl Login {
     fn take(place: &Place) -> Result<bool> {
         let mut order = place.order.lock().unwrap();
         let now = now();
-        for (id, until) in &order.prompts {
-            if now < *until
-                && let Some((.., outcome)) = place.db.attempt(id)?
-                && matches!(outcome, None | Some(actor_contract::Outcome::Unknown(_)))
-            {
+        for (id, at) in &order.prompts {
+            let open = match place.db.attempt(id)? {
+                Some((.., None | Some(actor_contract::Outcome::Unknown(_)))) => TICK_MS,
+                Some(_) => 0,
+                // Its claim is being written, or was refused.
+                None => 1_000,
+            };
+            if now < at + open {
                 return Ok(false);
             }
         }
-        order.taking = now + TICK.as_millis() as u64;
+        order.taking = now + TICK_MS;
         Ok(true)
     }
-    /// A prompt waited, and nothing holds it any more.
+    /// A prompt waited, and nothing holds it any more. Asked again soon while
+    /// something does.
     pub(in crate::host) fn released(&self) -> bool {
         self.place.as_ref().is_some_and(|place| {
             let mut order = place.order.lock().unwrap();
-            now() >= order.taking && std::mem::take(&mut order.waits)
+            if now() < order.taking {
+                let soon = &place.shared.soon;
+                soon.fetch_or(order.waits, Ordering::AcqRel);
+                return false;
+            }
+            std::mem::take(&mut order.waits)
         })
+    }
+    /// Its workers can say a moment after the receipt that they end.
+    fn applied(place: &Place) {
+        place.order.lock().unwrap().taking = now() + 1_000;
     }
     pub(super) fn taken(&self) {
         if let Some(place) = &self.place {
@@ -828,8 +842,7 @@ impl Login {
         }) else {
             return Ok(());
         };
-        self.taken();
-        route.wake();
+        Self::applied(place);
         let wiped = vault
             .status(provider)
             .is_some_and(|s| s.state == State::SignedOut && s.generation == generation);

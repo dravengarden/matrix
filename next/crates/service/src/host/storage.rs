@@ -311,10 +311,6 @@ impl MachineRoute for Route {
         if matches!(r.action, Action::StopSession)
             || !self.guard.valid()
             || self.service.provider_id(&r.attempt.session).as_ref().ok() != Some(&a.provider)
-            || matches!(r.action, Action::Prompt(_))
-                && self
-                    .login()
-                    .is_some_and(|l| !l.may_prompt(&r.attempt.attempt_id))
         {
             return Err(Error::Busy);
         }
@@ -332,6 +328,13 @@ impl MachineRoute for Route {
                     || !protected::moved(a, &state)
             })
             && !self.service.is_denial(r).unwrap_or(false)
+        {
+            return Err(Error::Busy);
+        }
+        if matches!(r.action, Action::Prompt(_))
+            && self
+                .login()
+                .is_some_and(|l| !l.may_prompt(&r.attempt.attempt_id))
         {
             return Err(Error::Busy);
         }
