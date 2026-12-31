@@ -1811,6 +1811,35 @@ pub(crate) mod tests {
                 crate::host::install_block_schema(tx)?;
                 Ok(tx.execute_batch(session_push::SCHEMA)?)
             })?;
+            Ok(Self::from_db(dir, path, db))
+        }
+
+        pub(crate) fn close(self) -> tempfile::TempDir {
+            drop(self.joined);
+            self._dir
+        }
+
+        // Only copy a closed fixture. Each case owns its database, witness,
+        // owner counter, locks, clock and subsequent transactions.
+        pub(crate) fn copy_from(seed: &tempfile::TempDir) -> Result<Self> {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("ledger");
+            std::fs::create_dir(&path)?;
+            for entry in std::fs::read_dir(seed.path().join("ledger"))? {
+                let entry = entry?;
+                std::fs::copy(entry.path(), path.join(entry.file_name()))?;
+            }
+            for name in ["witness", "witness.lock"] {
+                std::fs::copy(seed.path().join(name), dir.path().join(name))?;
+            }
+            let db = Journal::open(&path, &dir.path().join("witness"))?;
+            ensure!(!db.needs_review(), "fixture did not reopen cleanly");
+            // The content counters and triggers live only on the connection.
+            content::install(&db)?;
+            Ok(Self::from_db(dir, path, db))
+        }
+
+        fn from_db(dir: tempfile::TempDir, path: std::path::PathBuf, db: Journal) -> Self {
             let now = Arc::new(std::sync::atomic::AtomicU64::new(DAY_MS));
             let clock = now.clone();
             let joined = Joined::new(db, Arc::new(Catalog::default()), "scope".into())
@@ -1821,13 +1850,13 @@ pub(crate) mod tests {
                     empty_trash: true,
                     ..Default::default()
                 });
-            Ok(Self {
+            Self {
                 _dir: dir,
                 path,
                 joined,
                 now,
                 steady: Default::default(),
-            })
+            }
         }
         /// A quiet session with this queue, in Trash since the first moment.
         pub(crate) fn add(&self, s: &str, queue: &Value, effects: &Value) -> Result<()> {
