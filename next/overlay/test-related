@@ -35,6 +35,9 @@ grep -q native logs/rust.log
 grep -q "^Tests passed in 1.00s" result
 ! grep -q native result
 grep -q checked next/reader-checks
+changed=$'tests/all-on-2/choice.json\ntests/all-on-2/rehearsal.test.js\ntests/all-on-2/uncovered.js'
+bash "$here/related" "$scratch" BASE "$scratch/logs" >result
+[[ $(grep '^  tests/all-on-2/' result) == "  tests/all-on-2/uncovered.js" ]]
 echo 'raise SystemExit(1)' >next/tools/native.py
 if bash "$here/related" "$scratch" BASE "$scratch/logs" >result; then
   echo 'accepted a failed source check on a docs edit' >&2
