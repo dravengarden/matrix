@@ -1181,3 +1181,45 @@ fn compare(old: &Value, new: &Value) -> Option<String> {
         .collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn agent_stages_over_an_approved_plan_through_the_gateway() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |cfg| {
+        for key in ["agent_resources", "settings_automations", "access_modes"] {
+            cfg[key] = json!(true);
+        }
+    })
+    .await?;
+    let path = "/v1/automations";
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let page = json!({"action":"stage","id":"job","operation":"initial","expected":0,
+        "plan":{"account":"fixture","machine":"fixture","title":"Daily","project":"demo",
+            "text":"approved","every_ms":3600000,"window_ms":0}});
+    let (code, body) = r.host.request(path, Some(&page.to_string()), &headers).await?;
+    assert_eq!(code, 200, "{body}");
+    // As in the staged owner test, only the stopped fixture simulates approval.
+    r.restart("UPDATE automations SET state='active',revision=2,due=4102444800000 WHERE id='job'").await?;
+    let ask = json!({"agent_id":"service:codex:fixture","prompt_text":"proposal","spec":{
+        "schema":"cowboy.automation/v1","slug":"job","title":"New",
+        "agent":{"provider":"codex","execution_profile":"read_only_offline"},
+        "trigger":{"kind":"manual"},"prompt":{"file":"task"},
+        "target":{"machine":"fixture","workspace":{"mode":"isolated_worktree","project":"demo"}}}});
+    for repeated in [false, true] {
+        let result = r.ask("n-a", "proposal", "automations.stage", ask.clone()).await?;
+        assert_eq!(result["value"]["status"], "committed", "{result}");
+        assert_eq!(result["value"]["replayed"], repeated);
+        assert_eq!(result["value"]["automation"]["proposal"], 3);
+    }
+    let show = json!({"action":"show","id":"job"}).to_string();
+    let (code, body) = r.host.request(path, Some(&show), &headers).await?;
+    assert_eq!(code, 200, "{body}");
+    let view: Value = serde_json::from_str(&body)?;
+    assert_eq!(view["rows"][0]["revision"], 2);
+    assert_eq!(view["rows"][0]["state"], "active");
+    assert_eq!(view["rows"][0]["due"], 4_102_444_800_000_u64);
+    assert_eq!(view["plan"]["text"], "approved");
+    assert_eq!(view["proposed_plan"]["text"], "proposal");
+    r.host.stop().await
+}
