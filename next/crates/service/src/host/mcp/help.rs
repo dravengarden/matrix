@@ -392,6 +392,15 @@ pub(super) fn skill(door: &Door, id: &str) -> Value {
 
 fn help(door: &Door, topic: &str) -> Result<Value, Value> {
     let parts = topics(topic).ok_or_else(|| no("invalid_help"))?;
+    if parts.iter().any(|name| {
+        name.strip_prefix("actions.")
+            .unwrap_or(name)
+            .split('.')
+            .next()
+            == Some("commands")
+    }) {
+        return Err(super::commands::refusal(door));
+    }
     let revision = revision(door);
     if parts.len() == 1 {
         return single(door, parts[0], &revision);

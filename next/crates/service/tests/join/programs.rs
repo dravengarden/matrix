@@ -107,6 +107,8 @@ async fn a_scripted_program_gets_reads_and_never_an_effect() -> Result<()> {
         ),
         ("accounts.list", json!({})),
         ("configuration.schema", json!({"scope":"service"})),
+        ("commands.list", json!({})),
+        ("commands.read", json!({"command_id":"cmd-1"})),
     ];
     let calls: Vec<_> = (asked.iter().enumerate())
         .map(|(i, (op, args))| json!({"call":i,"operation":op,"arguments":args}))
@@ -140,6 +142,14 @@ async fn a_scripted_program_gets_reads_and_never_an_effect() -> Result<()> {
     assert_eq!(answers[6]["error"]["code"], "not_found");
     assert!(answers[7]["ok"].is_object(), "{answers:?}");
     assert_eq!(answers[8]["error"]["code"], "capability_disabled");
+    for ((name, _), reply) in asked
+        .iter()
+        .zip(&answers)
+        .filter(|((name, _), _)| name.starts_with("commands."))
+    {
+        assert!(!read_list.contains(&json!(name)));
+        assert_eq!(reply["error"]["code"], "capability_disabled", "{reply}");
+    }
     let done = json!({"frame":{"done":true,"value":{"x":1},"logs":"hello\n"}});
     said(&mut ws, poll.unwrap(), json!({"calls":[],"done":done})).await?;
     let Seen::Reply(r) = seen(&mut ws).await? else {
