@@ -21,7 +21,7 @@ import { located } from "./maintenance.ts";
 let allBrowsers = false;
 import { CheckoutReport } from "./checkouts.ts";
 import { TrashClock } from "./trashClock.ts";
-import { Library } from "./library.ts";
+import { Library, sessionDraftRequest } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
 import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
@@ -59,7 +59,7 @@ import type { Json } from "./wire.ts";
 
 import { agents, duplicateOptions, accountProvider, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
-import { Subscription } from "./push.ts";
+import { Subscription, presence } from "./push.ts";
 import { creationOpen, creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
 import { conversationPaint, screen } from "../install/prompt-guard.ts";
 import { openingSession, PromptTarget } from "./promptTarget.ts";
@@ -506,11 +506,15 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     const translated = await automationRequest(req.clone(), path, choice, call);
     if (translated) return translated;
   }
-  if (path === "/api/telemetry/ui-logs" && req.method === "POST" &&
-      record(choice) && choice["settings_observability"] === true)
-    return uiLogs.submit(req, descriptor["user_id"], descriptor["dataset_id"]);
-  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice), choice, uiLogs).catch(() => no("Settings could not be read."));
-  if (report !== undefined) return report;
+  const reader = descriptor;
+  const diagnosticsCall = path.startsWith("/api/observability/") ? call : network;
+  const report = await operationalRead(req, diagnosticsCall,
+    () => active?.connected() === undefined ? undefined : located(call, choice), choice, uiLogs)
+    .catch(() => no("Settings could not be read."));
+  if (report !== undefined) {
+    if (reader !== descriptor || state !== "ready" || Date.now() >= expires) return no(away("new"));
+    return report;
+  }
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
     if (choice === undefined) await readChoice(req.signal);
     if (!timingTrash()) return library.request(req, choice);
@@ -960,6 +964,21 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   // consume them, and only in the shell with no legacy server.
   if (!migrating && !url.search && /^\/api\/automations\/[\w-]+\/runs\/n-[\w-]+(?:\/(?:seen|continue))?$/.test(url.pathname))
     return old(req);
+  // The spool may contain a session reference in a discarded field. Only
+  // the signed-in, content-free projection may cross this boundary.
+  if (!migrating && !url.search && url.pathname === "/api/telemetry/ui-logs" && req.method === "POST") {
+    const signed = descriptor;
+    if (state !== "ready" || !signed || Date.now() >= expires || choice === undefined)
+      return new Response(null, { status: 503 });
+    if (!record(choice) || choice["settings_observability"] !== true)
+      return new Response(null, { status: 404 });
+    const save: typeof call = async (target, init) => {
+      if (descriptor !== signed || req.signal.aborted) return new Response(null, {status: 403});
+      return call(target, { ...init, keepalive: req.keepalive });
+    };
+    return uiLogs.submit(req, signed["user_id"], signed["dataset_id"],
+      choice["ui_history"] === true ? save : undefined);
+  }
   if (!migrating && !url.search && url.pathname === "/api/web-push/subscription") {
     if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
     const answer = await notices.existing(req);
@@ -969,8 +988,24 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (!migrating && !url.search && url.pathname === "/api/notifications/presence" &&
       (req.method === "PUT" || req.method === "DELETE")) {
     // Never waits for the browser to list its notices.
+    if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
     waiting.show().catch(() => undefined);
+    if (record(choice) && choice["notification_presence"] === true) return presence(call, req);
     return new Response(null, { status: 204 });
+  }
+  // The legacy archive and its Undo belong to the same signed-in dataset.
+  const draftMove = migrating ? undefined : sessionDraftRequest(url, req.method);
+  if (draftMove) {
+    const matrix = active?.connected();
+    if (!matrix) return no(away("new"));
+    // "Trash all" stops at the first refusal. This row stays, the drafts after it move.
+    if (draftMove.session && matrix.undelivered(draftMove.session, draftMove.id)) {
+      active?.tell("An undelivered message is part of the conversation and stays here.");
+      return Response.json({ archived: false, removed: false });
+    }
+    return library.request(req, choice, session => {
+      if (matrix === active?.connected()) void matrix.changed(session).catch(() => undefined);
+    });
   }
   const folderOnly = /^\/api\/folders\/([A-Za-z0-9_.:-]+)\/(undo-)?trash-only$/.exec(url.pathname);
   if (!migrating && folderOnly && !url.search && req.method === "POST") {

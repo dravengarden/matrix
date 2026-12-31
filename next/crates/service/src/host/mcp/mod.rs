@@ -5,6 +5,7 @@
 //! A family is one constant in its own file and one line in [`FAMILIES`].
 mod answer;
 pub(super) mod calls;
+mod commands;
 mod control;
 mod documents;
 mod help;
@@ -242,6 +243,7 @@ async fn dispatch(door: Door, ask: Ask) -> Value {
         None if receipt || door.policy.mode == Mode::List => {
             (calls::FAMILY.answer)(door, ask).await
         }
+        None if ask.action == "commands.start" => commands::start(&door, ask.operation.as_deref()),
         None if help::known_before(&ask.action) => help::missing(&ask.action),
         None => no("unknown_operation"),
     }
