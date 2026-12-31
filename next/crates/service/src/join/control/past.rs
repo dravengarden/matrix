@@ -282,8 +282,6 @@ impl Joined {
             Ok(json!({
                 "target":running(tx, session)?.map(|(_, target)| target),
                 "wrap_up_steering":wrap.is_some(),
-                "wrap_up_queued_supported":true,
-                "wrap_up_draft_supported":true,
                 "controls":{"version":1,"next_checkpoint":steer.as_ref().is_some_and(|s| s.checkpoint == Some(true))},
                 "steer":steer.is_some_and(|s| s.target.is_some()),
                 "editing":queue_lease::current(tx, session, (self.now)())?.is_some(),
