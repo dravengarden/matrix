@@ -89,14 +89,15 @@ impl Toolchain {
         // An isolated session's view already needed the directory.
         std::fs::create_dir_all(&directory)?;
         let request = directory.join("request");
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &request,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-            0,
-        )?;
-        // Open for writing too: the pipe then never reports end of file.
+        super::placement::fifo(&request)?;
+        // Hold a separate writer on Darwin, where Tokio has no read_write mode.
+        #[cfg(not(target_os = "linux"))]
+        let (guard, first_command) = {
+            let options = tokio::net::unix::pipe::OpenOptions::new();
+            let reader = options.open_receiver(&request)?;
+            (options.open_sender(&request)?, reader)
+        };
+        #[cfg(target_os = "linux")]
         let first_command = tokio::net::unix::pipe::OpenOptions::new()
             .read_write(true)
             .open_receiver(&request)?;
@@ -112,6 +113,8 @@ impl Toolchain {
         });
         let resolving = Arc::clone(&toolchain);
         let task = tokio::spawn(async move {
+            #[cfg(not(target_os = "linux"))]
+            let _writer = guard;
             let state = match resolving.resolve(&launch, first_command).await {
                 Ok(dropped) => State::Active { dropped },
                 Err(Failure { reason, detail }) => {

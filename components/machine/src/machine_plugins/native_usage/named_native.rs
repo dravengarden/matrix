@@ -393,6 +393,7 @@ struct UsageUnitGuard {
 }
 
 impl UsageUnitGuard {
+    #[cfg(target_os = "linux")]
     fn new(unit: Option<String>) -> Self {
         Self { unit, cgroup: None }
     }
@@ -454,6 +455,8 @@ fn direct_named_native_usage_command(
     home: &Path,
     network: Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
 ) -> Result<(tokio::process::Command, UsageUnitGuard)> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = provider;
     #[cfg(target_os = "linux")]
     if let Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1) = network {
         let unit = format!("cowboy-usage-{}.service", uuid::Uuid::new_v4().simple());

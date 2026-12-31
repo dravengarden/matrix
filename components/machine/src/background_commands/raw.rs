@@ -6,12 +6,14 @@
 //! cannot occur.
 #![allow(unsafe_code)]
 
+#[cfg(target_os = "linux")]
 use std::ffi::{CStr, CString};
 use std::io;
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
 use std::path::Path;
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt as _;
 
 #[cfg(target_os = "linux")]

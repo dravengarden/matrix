@@ -8,28 +8,49 @@
 //! enforces the independent monotonic `deadline_ms` TTL, writes `results/<id>.json`
 //! atomically, and cleans up the per-job disk scratch directory.
 
+#[cfg(target_os = "linux")]
 use crate::failure_signals::{observe_standalone, observed_standalone};
+#[cfg(target_os = "linux")]
 use signal_codes::SignalCode;
+#[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read as _, Write as _};
+#[cfg(target_os = "linux")]
+use std::fs::File;
+#[cfg(target_os = "linux")]
+use std::fs::{self, OpenOptions};
+#[cfg(target_os = "linux")]
+use std::io::Read as _;
+use std::io::Write as _;
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd as _, OwnedFd};
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
+#[cfg(target_os = "linux")]
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(target_os = "linux")]
+use std::time::Instant;
+#[cfg(target_os = "linux")]
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "linux")]
 use anyhow::{Context as _, Result, ensure};
 
 #[cfg(target_os = "linux")]
 use super::init::StateMask;
+#[cfg(target_os = "linux")]
 use super::init::{BG_INIT_SUBCOMMAND, ChildExitStatus};
+#[cfg(target_os = "linux")]
 use super::storage::{
     BoundedOutput, RunnerResultV1, RunnerSpecV1, SCHEMA_VERSION, ensure_private_dir, sanitize_str,
     write_atomic_bytes, write_atomic_json,
 };
+#[cfg(target_os = "linux")]
 use super::verify::{VerifyExpectations, verify_pre_exec};
+#[cfg(target_os = "linux")]
 use crate::machine_protocol::background_command::TerminalStatus;
 
 /// Internal hidden subcommand launched inside `cowboy-bg-<id>.service`.
@@ -37,12 +58,16 @@ pub const BG_RUNNER_SUBCOMMAND: &str = "__bg-runner";
 /// Supported `--protocol` version between `Manager` and `--bg-runner`.
 pub const RUNNER_PROTOCOL_VERSION: u32 = 1;
 /// Graceful SIGTERM window before freezing and SIGKILLing `task/`.
+#[cfg(target_os = "linux")]
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// Maximum wait for host-side pre-exec readiness handshake.
+#[cfg(target_os = "linux")]
 const PRE_EXEC_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Interval for flushing live bounded output to `output/<id>.out`.
+#[cfg(target_os = "linux")]
 const OUTPUT_FLUSH_INTERVAL: Duration = Duration::from_millis(500);
 
+#[cfg(target_os = "linux")]
 fn unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -734,6 +759,7 @@ fn drain_output(out_r: OwnedFd, output_path: &Path) -> BoundedOutput {
     bounded
 }
 
+#[cfg(target_os = "linux")]
 fn write_live_output(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut opts = OpenOptions::new();
     opts.create(true).write(true).truncate(true);
@@ -779,8 +805,10 @@ fn cleanup_child(
     cgroup_ok
 }
 
+#[cfg(target_os = "linux")]
 struct ScratchDirGuard(PathBuf);
 
+#[cfg(target_os = "linux")]
 impl Drop for ScratchDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
