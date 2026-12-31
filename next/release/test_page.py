@@ -1,8 +1,9 @@
 """python3 next/release/test_page.py: what is refused, and that the undo changes the page alone."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import page
@@ -37,6 +38,20 @@ class Test(unittest.TestCase):
         with patch.object(page, "remote", remote):
             page.back()
         self.assertEqual(host, {"page": page.PAGES + "/a/page", "places": 8})
+
+    def test_a_check_that_cannot_be_made_goes_back(self):
+        with tempfile.TemporaryDirectory() as home:
+            out = Path(home) / "b"
+            (out / "page").mkdir(parents=True)
+            (out / "tried").touch()
+            (out / "was").write_text("/opt/a/page")
+            with patch.multiple(page, KEEP=Path(home), publish=Mock(), run=Mock(), counts=Mock(), live_page=lambda: "/opt/a/page",
+                                remote=lambda *_: (0, "next timer in 3000 s"), switch=lambda *_: 0,
+                                healthy=Mock(side_effect=ValueError), back=Mock()), self.assertRaises(SystemExit):
+                try:
+                    page.live("b", 1)
+                finally:
+                    page.back.assert_called_once()
 
     def test_no_way_back_from_a_full_release(self):
         with patch.object(page, "remote", lambda *_: (0, "/nix/store/x/share/matrix-next/page")), self.assertRaises(SystemExit):

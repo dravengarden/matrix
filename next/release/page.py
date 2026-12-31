@@ -215,7 +215,11 @@ def live(name, minutes):
             no("no quiet moment, nothing was switched")
         time.sleep(15)
     step("LIVE, checking")
-    if bad := healthy(out / "page", before):
+    try:
+        bad = healthy(out / "page", before)
+    except (Exception, SystemExit) as error:      # a check that cannot be made is red too
+        bad = [f"check failed: {error!r}"]
+    if bad:
         print("FAULTS", *bad, sep="\n  ")
         back()
         sys.exit(1)
