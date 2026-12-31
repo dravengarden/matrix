@@ -101,6 +101,49 @@ async fn agent_list_does_not_admit_tasks() -> Result<()> {
     assert_eq!(list["value"]["calls"], json!([]), "{list}");
     host.stop().await
 }
+/// The Machine forwards what the agent wrote. The line serves all its workers.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn arguments_beyond_the_tree_limits_refuse_only_their_request() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g) = parent(root.path(), "tasks").await?;
+    for tree in [
+        format!("{}0{}", "[".repeat(80), "]".repeat(80)),
+        format!("[{}0]", "0,".repeat(262_144)),
+    ] {
+        let action = invoke("calls.list", json!("HERE"));
+        let text = json!({"type":"event","event":{"event":"managed_call","request_id":"deep","grant":g,"action":action}})
+            .to_string()
+            .replace("\"HERE\"", &tree);
+        ws.send(Message::Text(text.into())).await?;
+        let reply = control(&mut ws).await?;
+        assert_eq!(reply["request_id"], "deep");
+        let error = &reply["response"]["error"];
+        assert_eq!(error["code"], "invalid_argument", "{reply}");
+        assert_eq!(error["admission"], "not_submitted", "{reply}");
+        // The same line answers the next request.
+        let list = ask(&mut ws, &g, invoke("calls.list", json!({}))).await?;
+        assert_eq!(list["value"]["calls"], json!([]), "{list}");
+    }
+    // The worker reports the same arguments as part of the tool call. Such an
+    // event takes its place in the session and leaves it to a person.
+    let update =
+        json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"t","rawInput":"HERE"});
+    let text = json!({"type":"runtime","frame":{"type":"worker_event","session_id":"n-a","worker_epoch":"w","runtime_seq":2,"event":{"event":"update","update":update}}})
+        .to_string()
+        .replace("\"HERE\"", &format!("{}0{}", "[".repeat(80), "]".repeat(80)));
+    ws.send(Message::Text(text.into())).await?;
+    loop {
+        let frame = &read(&mut ws).await?["frame"];
+        if frame["type"] == "ack" && frame["runtime_seq"] == 2 {
+            break;
+        }
+    }
+    ask(&mut ws, &g, invoke("calls.list", json!({}))).await?;
+    let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
+    assert!(page["summary"]["issue"].is_object(), "{page}");
+    host.stop().await
+}
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn closed_actions_have_no_receipt() -> Result<()> {
