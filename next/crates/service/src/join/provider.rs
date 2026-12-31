@@ -141,9 +141,24 @@ impl Joined {
     }
 
     /// True for an account of the vault, also while nobody is signed in.
-    pub fn with_vault(mut self, vault: bool) -> Self {
+    pub fn with_vault(mut self, vault: bool) -> Result<Self> {
+        // While sharing, new receipts go to separate scopes. Only completed
+        // local sign-ins before cutover identify the persistent Google home.
+        if vault {
+            self.native_numbers = Arc::new(self.db.read_with(|tx| {
+                if !tx.table_exists(None, "native_logins")? {
+                    return Ok(Default::default());
+                }
+                let mut rows = tx.prepare(
+                    "SELECT generation FROM native_logins WHERE scope=? AND state='completed'",
+                )?;
+                Ok(rows
+                    .query_map([&self.scope], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })?);
+        }
         self.vault = vault;
-        self
+        Ok(self)
     }
 
     /// Where one sign-in serves several Machines: the login that the account
@@ -157,8 +172,18 @@ impl Joined {
         self
     }
 
-    // Provider updates can replace the executable, but a login change
-    // selects a different home. Never look for this thread in that home.
+    // Native Google numbers share one home. Shared numbers each own a
+    // different home, including numbers between two periods of native use.
+    pub(super) fn google_home(&self, digest: &str, number: Option<u64>) -> Option<u64> {
+        if self.one_sign_in()
+            && self.provider_kinds.get(digest) == Some(&ProviderKind::Antigravity)
+            && self.native_numbers.contains(&number?)
+        {
+            return self.native_numbers.last().copied();
+        }
+        None
+    }
+
     pub(super) fn pins_login(&self, reg: &Registration) -> bool {
         self.one_sign_in()
             || self.provider_kinds.get(&reg.digest) != Some(&ProviderKind::Antigravity)
@@ -200,7 +225,8 @@ impl Joined {
         if !self.pins_login(reg) {
             return None;
         }
-        let pinned = binding.launch.provider_auth_generation;
+        let original = binding.launch.provider_auth_generation;
+        let pinned = self.google_home(&reg.digest, original).or(original);
         match (self.login_generation)() {
             current if current == pinned => None,
             Some(current)

@@ -161,7 +161,7 @@ async fn shared_google_keeps_the_thread_home_until_sign_out() -> Result<()> {
             .with_provider_kinds([(digest, service::join::ProviderKind::Antigravity)]);
         lab.service = lab
             .service
-            .with_vault(shared)
+            .with_vault(shared)?
             .with_first_login(|| Some(1))
             .with_login_generation(|| Some(2));
         let mut journal = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
@@ -190,6 +190,64 @@ async fn shared_google_keeps_the_thread_home_until_sign_out() -> Result<()> {
         .await?;
         assert_eq!(status, 409);
         assert!(matches!(answer,Response::Problem(p) if p.rule.contains("new session")));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn older_native_google_resumes_in_the_same_home() -> Result<()> {
+    for shared in [false, true] {
+        let (mut lab, _) = exited().await?;
+        let digest = lab.cat.pin("fixture")?.digest().to_owned();
+        lab.db.write_with(|tx| {
+            tx.execute_batch(include_str!("../../src/host/login/schema.sql"))?;
+            for number in [1, 2] {
+                tx.execute(
+                    "INSERT INTO native_logins VALUES('fixture',?,?,'{}','owner',0,'completed',?)",
+                    (format!("native-{number}"), number, "a".repeat(64)),
+                )?;
+            }
+            Ok(())
+        })?;
+        lab.service = lab
+            .service
+            .with_provider_kinds([(digest, service::join::ProviderKind::Antigravity)])
+            .with_vault(shared)?
+            .with_first_login(|| Some(2))
+            .with_login_generation(|| Some(2));
+        let (status, answer) = post(
+            &lab.service,
+            json!({"tag":"resume","session":SESSION,"operation":"resume"}),
+        )
+        .await?;
+        assert_eq!(status, 200, "shared={shared}: {answer:?}");
+        let journal = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+        let old = journal.view(SESSION).unwrap().unwrap();
+        assert_eq!(old.binding.launch.provider_auth_generation, Some(1));
+        let mut changed = old.binding.clone();
+        changed.epoch += 1;
+        changed.worker = None;
+        let link = lab.line();
+        let peer = lab.peer();
+        open(&link, &peer, "again", vec![]);
+        peer.allow_google();
+        if shared {
+            changed.launch.provider_auth_generation = Some(3);
+            assert!(link.bind(changed.clone()).is_err());
+        }
+        changed.launch.provider_auth_generation = Some(2);
+        link.bind(changed).unwrap();
+        let view = journal.view(SESSION).unwrap().unwrap();
+        assert_eq!(view.binding.launch.provider_auth_generation, Some(2));
+        assert_eq!(
+            view.binding.launch.agent_session_id.as_deref(),
+            Some("thread")
+        );
+        assert_eq!(
+            view.binding.launch.provider_account_id,
+            old.binding.launch.provider_account_id
+        );
     }
     Ok(())
 }
