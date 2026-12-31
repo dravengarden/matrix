@@ -293,6 +293,7 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             "sessions.drafts",
             "sessions.message",
             "configuration.read",
+            "configuration.schema",
             "models.resolve",
             "accounts.list",
             "accounts.usage",

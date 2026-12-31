@@ -62,6 +62,9 @@ impl Joined {
             let reg = Self::registration_in(tx, s)?.context("unknown session")?;
             launch.extensions = self.switches(tx, s, &reg)?;
             launch.delegation_launch = reg.delegation.and_then(|d| d.launch);
+            if let Some(home) = self.google_home(&reg.digest, launch.provider_auth_generation) {
+                launch.provider_auth_generation = Some(home);
+            }
             Ok(())
         })
     }

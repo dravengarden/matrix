@@ -945,6 +945,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("namedMachine") ? { display_names: { machines: { fixture: "Studio" } } } : {}),
       ...(offers.has("noHolds") ? {} : { prompt_holds: true }),
       ...(offers.has("blocks") ? { translation_blocks: true } : {}),
       ...(offers.has("translation") ? { settings_translation: true } : {}),
@@ -979,6 +980,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("drafts") ? { drafts: true } : {}),
     });
   if (path.startsWith("/v1/uploads/") && offers.has("uploads")) {
+    if (offers.has("stallAttachment")) {
+      if (body === "slow text" && requests.filter(r => r === path).length === 1)
+        await uploadRefusal?.promise;
+      return json({ digest: path.split("/").at(-1), bytes: Buffer.byteLength(body), media: "text/plain" });
+    }
     assert.equal(body, "sample text");
     if (offers.has("failUpload")) {
       await (uploadRefusal ? uploadRefusal.promise : pause(1600));
@@ -2471,6 +2477,44 @@ const cases: Readonly<
     assert.match(await page.locator("body").innerText(), /previous/);
     assert.doesNotMatch(await page.locator("body").innerText(), /HOLD UNCONFIRMED/i);
     uploadRefusal = undefined;
+  },
+  async uploadProgress(context, url, phone) {
+    const page = await opened(context, url, phone, ["uploads", "stallAttachment"]);
+    uploadRefusal = Promise.withResolvers<void>();
+    try {
+      await type(page, phone, "two attachments");
+      const [picker] = await Promise.all([page.waitForEvent("filechooser"),
+        page.getByRole("button", {name:/attach image or file/i}).first().click()]);
+      await picker.setFiles([
+        { name:"sample.txt", mimeType:"text/plain", buffer:Buffer.from("sample text") },
+        { name:"slow.txt", mimeType:"text/plain", buffer:Buffer.from("slow text") },
+      ]);
+      await page.getByRole("button", {name:"remove slow.txt"}).first().waitFor();
+      await send(page, phone, 4000);
+      const uploads = () => requests.filter(r => r.startsWith("/v1/uploads/"));
+      await until("two transfers", () => uploads().length >= 2);
+      await page.getByText(/sample.txt.*11 of 11 bytes confirmed/).first().waitFor({timeout:4000});
+      await page.getByText(/slow.txt.*0 of 9 bytes confirmed/).first().waitFor();
+      const retry = page.getByRole("button", { name:"Retry slow.txt", exact:true }).first();
+      await retry.waitFor({ timeout:12000 });
+      assert.equal(await page.getByRole("button", { name:"Retry sample.txt" }).count(), 0);
+      await shot(page, "stalled-file", phone);
+      assert.equal(prompts().length, 0);
+      await retry.click();
+      await until("one prompt", () => prompts().length === 1, 5000);
+      uploadRefusal.resolve();
+      await pause(500);
+      assert.equal(prompts().length, 1);
+      const content = prompts()[0]?.["content"];
+      assert(Array.isArray(content));
+      assert.deepEqual(content.map((part:Json) => part["name"]), ["sample.txt","slow.txt"]);
+      const path = (s:string) => "/v1/uploads/" + createHash("sha256").update(s).digest("hex");
+      assert.deepEqual(uploads().sort(), [path("sample text"),path("slow text"),path("slow text")].sort());
+      assert.equal(await retry.count(), 0);
+    } finally {
+      uploadRefusal.resolve();
+      uploadRefusal = undefined;
+    }
   },
   async uploadRefusal(context, url, phone) {
     const page = await opened(context, url, phone, ["uploads", "failUpload"]);
@@ -6996,7 +7040,7 @@ const cases: Readonly<
     if (!phone) await page.locator("[data-session-trash-confirm]").click();
     await pause(500);
     assert(!commands.some((row) => row["tag"] === "trash"));
-    page = await opened(context, url, phone, ["trash"]);
+    page = await opened(context, url, phone, ["trash", "namedMachine"]);
     const sent = () => commands.map((row) => row["tag"]).filter((tag) => ["stop", "trash", "restore", "restore_shown", "erase"].includes(String(tag)));
     menu = await rowMenu(page, phone, "n-second");
     commands = [];
@@ -7032,6 +7076,7 @@ const cases: Readonly<
     await close.waitFor({ state: "detached" });
     await row.click();
     await page.getByText("Kept in Trash. Deleting permanently is switched off here.").waitFor();
+    assert.match(await page.locator("body").innerText(), /demo · Studio\. It stays asleep/);
     assert.equal(await remove.count(), 0);
     assert.equal(await page.getByText(/^Deleted permanently|^\d+d$/).count(), 0);
     assert.deepEqual(sent(), []);

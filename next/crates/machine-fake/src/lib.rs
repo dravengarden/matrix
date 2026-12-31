@@ -391,6 +391,7 @@ impl Machine {
                         | "memory_relay_reply"
                         | "query_native_profile"
                         | "collect_native_usage"
+                        | "collect_portable_usage"
                         | "cancel_login_request"
                         | "submit_login_code"
                 )

@@ -132,6 +132,10 @@ pub enum MachineCommand {
         generation: u64,
         login_request_id: String,
     },
+    CollectPortableUsage {
+        request_id: String,
+        request: Box<PortableUsageRequest>,
+    },
     /// The signed usage reader of one verified login. It reads, never spends.
     CollectNativeUsage {
         request_id: String,
@@ -563,4 +567,16 @@ pub struct NativeLogoutObservation {
     pub process_trees_exited: bool,
     pub credential_cleared: Option<bool>,
     pub history_retained: Option<bool>,
+}
+
+/// Portable Google usage never asks for sidecars (empty by default on the Machine).
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableUsageRequest {
+    pub account_id: ProviderAccountId,
+    pub plugin_id: String,
+    pub plugin_version: String,
+    pub generation_digest: String,
+    pub auth_generation: u64,
+    pub payload: serde_json::Value,
 }

@@ -937,6 +937,7 @@ impl Joined {
         bind: impl Fn(&machine_link::Request) -> bool,
         outgoing: &tokio::sync::RwLock<()>,
     ) -> Result<()> {
+        let started = (self.now)();
         while !*stop.borrow() && stop.has_changed().is_ok() {
             if !self.db.needs_review() {
                 let _permit = tokio::select! {
@@ -955,7 +956,7 @@ impl Joined {
                     self.automation_tick().await?;
                 }
                 if self.offers.schedule_draft {
-                    self.fire_due().await?;
+                    self.fire_due(started).await?;
                 }
                 self.start_again().await?;
                 self.reload_ready().await?;

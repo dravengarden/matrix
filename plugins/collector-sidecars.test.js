@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import claudeCodeHost from "./claude-code/host.json" with { type: "json" };
 import { accountView, KNOWN_PLANS } from "./claude-code/collector/index.js";
 import { collectorTargets, group } from "./claude-deepseek/collector/index.js";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -692,6 +692,7 @@ test("The refresh-free declarations match the wire crate's tested copies", () =>
       token_refresh: "request",
       token_refresh_guard: "refresh_endpoint_refused",
       reset_token_refresh: "request",
+      translation_isolation: "codex_cage_v1",
       translation: "ephemeral_turn",
     },
     "codex",
@@ -825,8 +826,10 @@ test("Grok refresh-permitted poll counts CLI startup against the shared deadline
 const FAKE_CODEX = String.raw`
 import { appendFileSync } from "node:fs";
 const log = process.env.FAKE_CODEX_LOG;
-appendFileSync(log, JSON.stringify({ spawn: { argv: process.argv.slice(2), cwd: process.cwd(),
-  refresh: process.env.CODEX_REFRESH_TOKEN_URL_OVERRIDE ?? null } }) + "\n");
+const args = process.argv.slice(2);
+const split = args.indexOf("--");
+appendFileSync(log, JSON.stringify({ spawn: { argv: args.slice(split+2), cage:args.slice(0,split+2),
+  inherited: "FAKE_CODEX_LOG" in process.env || "MODE" in process.env } }) + "\n");
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 let pending = "";
 for await (const chunk of process.stdin) {
@@ -849,8 +852,8 @@ for await (const chunk of process.stdin) {
         const text = JSON.stringify({ translations: blocks.map((id) => ({ id, translated_md: "译 " + id })) });
         send({ method: "item/agentMessage/delta", params: { delta: text.slice(0, 5) } });
         send({ method: "thread/tokenUsage/updated", params: { tokenUsage: { total: { totalTokens: 321 } } } });
-        send({ method: "item/completed", params: { item: { type: "agentMessage", text } } });
-        send({ method: "turn/completed", params: { turn: { id: "u1" } } });
+        send({ method: "item/completed", params: { threadId:"t1",turnId:"u1",item: { type: "agentMessage", text } } });
+        send({ method: "turn/completed", params: { threadId:"t1",turn: { id: "u1",status:"completed" } } });
       }
     }
   }
@@ -861,8 +864,15 @@ async function runCodexTranslate(mode, request) {
   const dir = mkdtempSync(join(tmpdir(), "codex-translate-test-"));
   try {
     const fake = join(dir, "fake-codex.mjs");
-    writeFileSync(fake, FAKE_CODEX);
-    const wrapper = join(dir, "codex");
+    writeFileSync(
+      fake,
+      FAKE_CODEX.replace("process.env.MODE", JSON.stringify(mode))
+        .replace("process.env.MODE", JSON.stringify(mode))
+        .replace("process.env.FAKE_CODEX_LOG", JSON.stringify(join(dir, "log.jsonl"))),
+    );
+    // Stand in for bubblewrap here. The offline packaged CLI probe runs the real cage.
+    mkdirSync(join(dir, "codex-resources"));
+    const wrapper = join(dir, "codex-resources", "bwrap");
     writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`);
     chmodSync(wrapper, 0o755);
     const log = join(dir, "log.jsonl");
@@ -877,7 +887,7 @@ async function runCodexTranslate(mode, request) {
         env: {
           PATH: process.env.PATH ?? "",
           HOME: (await Bun.write(join(home, ".keep"), ""), home),
-          COWBOY_PLUGIN_COMMAND_CODEX: wrapper,
+          COWBOY_PLUGIN_COMMAND_CODEX: join(dir, "bin", "codex"),
           FAKE_CODEX_LOG: log,
           MODE: mode,
         },
@@ -922,22 +932,66 @@ test("Codex translate runs one ephemeral read-only turn that can reach no refres
   );
   const spawns = entries.filter((entry) => entry.spawn).map((entry) => entry.spawn);
   equal(spawns.length, 1, "one app-server");
-  equal(spawns[0].refresh, CODEX_REFRESH_REFUSED_URL, "refresh endpoint refused");
+  const cage = spawns[0].cage;
+  equal(cage.slice(-8), [
+    "--dir",
+    "/work",
+    "--chdir",
+    "/work",
+    "--remount-ro",
+    "/",
+    "--",
+    "/codex",
+  ]);
+  equal(cage.includes("--bind"), false);
+  equal(cage.includes("--proc"), false);
+  equal(cage.includes("--clearenv"), true);
   equal(
-    spawns[0].argv,
+    cage.filter((_, k) => cage[k - 2] === "--ro-bind"),
+    [
+      "/codex",
+      "/home/.codex/auth.json",
+      "/etc/ssl/certs/ca-certificates.crt",
+      "/etc/resolv.conf",
+      "/dev/null",
+      "/dev/urandom",
+    ],
+  );
+  equal(spawns[0].inherited, false);
+  equal(
+    cage[cage.indexOf("CODEX_REFRESH_TOKEN_URL_OVERRIDE") + 1],
+    CODEX_REFRESH_REFUSED_URL,
+    "refresh endpoint refused",
+  );
+  equal(
+    spawns[0].argv.slice(0, 6),
     ["app-server", "--stdio", "-c", "features.memories=false", "-c", "analytics.enabled=false"],
     "argv",
   );
-  equal(spawns[0].cwd.includes("matrix-doc-translate-"), true, "empty temporary cwd");
+
   const requests = entries.filter((entry) => entry.request).map((entry) => entry.request);
   const thread = requests.find((request) => request.method === "thread/start").params;
   equal(thread.ephemeral, true, "ephemeral");
+  equal(thread.environments, [], "no environment");
+  equal(thread.dynamicTools, [], "no dynamic tools");
+  for (const feature of [
+    "shell_tool",
+    "unified_exec",
+    "view_image",
+    "multi_agent",
+    "browser_use",
+    "plugins",
+  ]) {
+    assert.ok(spawns[0].argv.includes("features." + feature + "=false"));
+  }
   equal(thread.sandbox, "read-only", "read-only sandbox");
   equal(thread.approvalPolicy, "never", "no approvals");
   equal(thread.config.mcp_servers, {}, "no MCP servers");
   equal(thread.config["features.memories"], false, "no memories");
-  equal(thread.cwd, spawns[0].cwd, "thread cwd");
+  equal(thread.cwd, "/work", "thread cwd");
   const turn = requests.find((request) => request.method === "turn/start").params;
+  equal(turn.environments, [], "no turn environment");
+  equal(turn.sandboxPolicy, { type: "readOnly", networkAccess: false });
   equal(turn.effort, "low", "effort");
   equal(turn.outputSchema, CODEX_TRANSLATION_SCHEMA, "output schema");
   equal(turn.input[0].text.includes('<block id="b1">\nSee `auth.json`.\n</block>'), true, "prompt");
@@ -948,7 +1002,7 @@ test("Codex translate runs one ephemeral read-only turn that can reach no refres
   );
 });
 
-test("Codex translate maps a rejected or unrefreshable token to authentication required without retry", async () => {
+test("Codex collector never starts a second CLI after a rejected or unrefreshable token", async () => {
   for (const mode of ["unauthorized", "refresh"]) {
     const { stdout, stderr, code, entries } = await runCodexTranslate(mode, translateRequest);
     equal(code, 1, `${mode} exit`);
@@ -960,10 +1014,23 @@ test("Codex translate maps a rejected or unrefreshable token to authentication r
   }
 });
 
-test("Codex translation answers parse plain and fenced JSON", () => {
-  const plain = '{"translations":[{"id":"b0","translated_md":"甲"},{"id":1}]}';
-  equal(parseCodexTranslations(plain), { b0: "甲" }, "plain");
-  equal(parseCodexTranslations("```json\n" + plain + "\n```"), { b0: "甲" }, "fenced");
+test("Codex translation accepts only the requested structured output", () => {
+  const row = { id: "b0", translated_md: "甲" };
+  const plain = JSON.stringify({ translations: [row] });
+  const parse = (raw) => parseCodexTranslations(raw, translateRequest.blocks);
+  equal(parse(plain), { b0: "甲" }, "plain");
+  equal(parse("```json\n" + plain + "\n```"), { b0: "甲" }, "json fence");
+  equal(parse("  ```\n" + plain + "\n```  "), { b0: "甲" }, "plain fence");
+  for (const raw of [
+    "```json\n" + plain + "\n```extra",
+    "```json\n" + JSON.stringify({ translations: [row, row] }) + "\n```",
+    JSON.stringify({ translations: [row, row] }),
+    JSON.stringify({ translations: [row, { id: 1 }] }),
+    JSON.stringify({ translations: [{ ...row, id: "other" }] }),
+    JSON.stringify({ translations: [row], extra: true }),
+    JSON.stringify({ translations: [{ ...row, extra: true }] }),
+  ])
+    assert.throws(() => parse(raw));
 });
 
 test("Codex declares a refresh-free translation turn", () => {

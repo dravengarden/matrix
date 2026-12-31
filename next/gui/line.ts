@@ -1,3 +1,4 @@
+import { UploadProgress } from "./uploadProgress.ts";
 import { isTruthy } from "./truth.ts";
 import { NEVER_READ, pressed, pressedAt } from "./pressed.ts";
 import { submitKey } from "./reviewSubmit.ts";
@@ -311,9 +312,8 @@ export class Matrix extends Controls {
         this.submissions.delete(session);
     }
   }
-  uploadProgress(session: string, operation: string): { done: number; total: number } | undefined {
-    const progress = this.uploads.get(submitKey(session, operation));
-    return isTruthy(progress) ? { ...progress } : undefined;
+  uploadProgress(session: string, operation: string): UploadProgress["files"] | undefined {
+    return this.uploads.get(submitKey(session, operation))?.files;
   }
   protected uploadChanged(): void {
     if (typeof window !== "undefined") window.dispatchEvent(new Event("matrix-upload-progress"));
@@ -323,30 +323,30 @@ export class Matrix extends Controls {
   async #uploaded(session: string, operation: string, parts: Awaited<ReturnType<typeof prepare>>): Promise<boolean> {
     if (parts.length === 0) return true;
     const key = submitKey(session, operation);
-    const progress = { done: 0, total: parts.length };
+    const progress = new UploadProgress(parts, () => this.uploadChanged());
     this.uploads.set(key, progress);
     this.uploadChanged();
     const under = new Map<string, Promise<boolean>>();
     let next = 0;
-    let all = true;
     const lane = async (): Promise<void> => {
-      for (let part = parts[next++]; all && part !== undefined; part = parts[next++]) {
+      while (!progress.closed) {
+        const index = next++;
+        const part = parts[index];
+        if (part === undefined) return;
         const { digest } = part.part;
         // The same file twice is one row of the service.
         await under.get(digest);
-        const answer = this.service.upload(session, part);
+        if (progress.closed) return;
+        const answer = progress.transfer(this.service, session, part, index);
         under.set(digest, answer);
-        if (!(await answer)) all = false;
-        else if (this.uploads.get(key) === progress) {
-          progress.done++;
-          if (progress.done < progress.total) this.uploadChanged();
-        }
+        if (!(await answer)) progress.close();
       }
     };
     try {
       await Promise.all([lane(), lane()]);
-      return all;
+      return !progress.closed;
     } finally {
+      progress.close();
       if (this.uploads.get(key) === progress) {
         this.uploads.delete(key);
         this.uploadChanged();
@@ -439,6 +439,7 @@ export class Matrix extends Controls {
       if (error instanceof PromptProblem) problem = error.message;
       return undefined;
     });
+    if (!current()) return;
     if (parts === undefined && sent())
       return this.error(session, "Delivery unconfirmed. Check the conversation first.");
     if (parts === undefined || (!sent() && parts.length > 0 && !this.actions.uploads))

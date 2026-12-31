@@ -1085,7 +1085,7 @@ impl Login {
     }
 
     /// Send the current credential if this Machine does not have it.
-    pub(in crate::host) fn deliver(&self, send: &SendFrame) -> Result<()> {
+    pub(in crate::host) fn deliver(&self, route: &Route, send: &SendFrame) -> Result<()> {
         let Some(place) = &self.place else {
             return Ok(());
         };
@@ -1134,6 +1134,11 @@ impl Login {
             && self.current().is_none()
             && vault.owes_since_wipe(provider, machine)
             && shared.backoff.lock().unwrap().before(machine, status.made);
+        // Missing proof is not a busy connection. Leave the ordinary timer in charge.
+        // A revocation still has to reach the Machine, including a repeated wipe.
+        if !signed_out && !again && self.google() && !google_ready(route) {
+            return Ok(());
+        }
         let envelope = if again {
             vault.seal_wipe(provider, machine, recipient, &shared.signer)?
         } else {
@@ -1467,4 +1472,48 @@ fn offer(raw: &str, portable: &str) -> Result<Offer> {
         },
         expected,
     })
+}
+
+impl Login {
+    /// Quota belongs to the sign-in, independent of which replica answered.
+    pub(in crate::host) fn usage_login(&self) -> Option<u64> {
+        if !self.google() {
+            return self.current();
+        }
+        let Some(shared) = self.shared() else {
+            return self.current();
+        };
+        let status = shared.status()?;
+        (shared.fits() && status.state == State::Ready).then_some(status.sign_in)
+    }
+    pub(super) fn usage_replica(&self) -> Option<u64> {
+        let shared = self.shared()?;
+        let b = &self.binding;
+        let status = shared.status()?;
+        if !self.google()
+            || !self.installed()
+            || self.current()? < status.sign_in
+            || status.state != State::Ready
+        {
+            return None;
+        }
+        let recipient = self.live.lock().unwrap().recipient?;
+        let d = shared
+            .vault()
+            .ok()?
+            .delivery(&b.provider, &b.machine)?
+            .delivery;
+        (d.enrolment == sealed_for(&recipient)
+            && d.generation == status.generation
+            && d.wipe < status.generation)
+            .then_some(status.generation)
+    }
+    pub(super) fn while_current<T>(&self, generation: u64, send: impl FnOnce() -> T) -> Option<T> {
+        let shared = self.shared()?;
+        shared
+            .vault()
+            .ok()?
+            .with_ready("antigravity", generation, send)
+            .ok()
+    }
 }

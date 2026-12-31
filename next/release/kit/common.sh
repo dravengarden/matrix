@@ -40,7 +40,7 @@ fresh_copy() { # the service copies its ledger; then the copy is there, whatever
   before=$(last_copy)
   systemctl kill --kill-whom=main --signal=USR1 matrix-next.service || return 1
   for i in $(seq 1500); do sleep 1; [ "$(last_copy)" -gt "$before" ] && return 0; done; return 1; }
-quiet() { # $1 = --busy: running turns, questions and waiting prompts are accepted, a write under way never is
+quiet() { # $1 = --busy: running turns, questions, provider sign-ins and waiting prompts are accepted, a write under way never is
   local rc i
   for i in 1 2 3; do
     fresh_copy || no "no fresh copy of the ledger"
