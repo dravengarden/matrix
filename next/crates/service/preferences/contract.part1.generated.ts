@@ -337,6 +337,19 @@ export function decodeBlockResults(raw: unknown): T_BlockResults | Refusal {
   return values;
 }
 
+export type T_Budget = number & { readonly [brand]: "Preferences.Budget" };
+
+export function isBudget(raw: unknown): raw is T_Budget {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= 9007199254740991;
+}
+export function makeBudget(raw: unknown): T_Budget | Refusal {
+  return isBudget(raw) ? raw : new Refusal("", "Budget", raw);
+}
+
+export function decodeBudget(raw: unknown): T_Budget | Refusal {
+  return makeBudget(raw);
+}
+
 export type T_EffortName = string & { readonly [brand]: "Preferences.EffortName" };
 
 export function isEffortName(raw: unknown): raw is T_EffortName {
@@ -380,6 +393,25 @@ export function decodeCandidates(raw: unknown): T_Candidates | Refusal {
     values.push(value);
   }
   return values;
+}
+
+export type T_CodexDefaults = { readonly memory_recall?: T_Flag; readonly web_search?: T_Id; readonly fast_mode?: T_Flag; readonly service_tier?: T_Id; readonly goal_token_budget?: T_Budget };
+
+export function decodeCodexDefaults(raw: unknown): T_CodexDefaults | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["memory_recall", "web_search", "fast_mode", "service_tier", "goal_token_budget"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_memory_recall = Object.hasOwn(raw, "memory_recall") ? decodeFlag(raw["memory_recall"]) : undefined;
+  if (v_memory_recall instanceof Refusal) return v_memory_recall.at("memory_recall");
+  const v_web_search = Object.hasOwn(raw, "web_search") ? decodeId(raw["web_search"]) : undefined;
+  if (v_web_search instanceof Refusal) return v_web_search.at("web_search");
+  const v_fast_mode = Object.hasOwn(raw, "fast_mode") ? decodeFlag(raw["fast_mode"]) : undefined;
+  if (v_fast_mode instanceof Refusal) return v_fast_mode.at("fast_mode");
+  const v_service_tier = Object.hasOwn(raw, "service_tier") ? decodeId(raw["service_tier"]) : undefined;
+  if (v_service_tier instanceof Refusal) return v_service_tier.at("service_tier");
+  const v_goal_token_budget = Object.hasOwn(raw, "goal_token_budget") ? decodeBudget(raw["goal_token_budget"]) : undefined;
+  if (v_goal_token_budget instanceof Refusal) return v_goal_token_budget.at("goal_token_budget");
+  return { ...(v_memory_recall === undefined ? {} : { memory_recall: v_memory_recall }), ...(v_web_search === undefined ? {} : { web_search: v_web_search }), ...(v_fast_mode === undefined ? {} : { fast_mode: v_fast_mode }), ...(v_service_tier === undefined ? {} : { service_tier: v_service_tier }), ...(v_goal_token_budget === undefined ? {} : { goal_token_budget: v_goal_token_budget }) };
 }
 
 export type T_Tiers = { readonly routine: T_Candidates; readonly high: T_Candidates; readonly design: T_Candidates; readonly analysis: T_Candidates };
@@ -547,12 +579,14 @@ export function decodeParallel(raw: unknown): T_Parallel | Refusal {
   return makeParallel(raw);
 }
 
-export type T_Delegation = { readonly executors: T_Executors; readonly explicit_only: T_Candidates; readonly keep_in_planner: T_Slugs; readonly quota_min_remaining_percent: T_Percent; readonly default_max_parallel: T_Parallel; readonly availability_fallback: T_Id; readonly post_delivery_review: T_Id };
+export type T_Delegation = { readonly codex?: T_CodexDefaults; readonly executors: T_Executors; readonly explicit_only: T_Candidates; readonly keep_in_planner: T_Slugs; readonly quota_min_remaining_percent: T_Percent; readonly default_max_parallel: T_Parallel; readonly availability_fallback: T_Id; readonly post_delivery_review: T_Id };
 
 export function decodeDelegation(raw: unknown): T_Delegation | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["executors", "explicit_only", "keep_in_planner", "quota_min_remaining_percent", "default_max_parallel", "availability_fallback", "post_delivery_review"];
+  const keys: readonly string[] = ["codex", "executors", "explicit_only", "keep_in_planner", "quota_min_remaining_percent", "default_max_parallel", "availability_fallback", "post_delivery_review"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_codex = Object.hasOwn(raw, "codex") ? decodeCodexDefaults(raw["codex"]) : undefined;
+  if (v_codex instanceof Refusal) return v_codex.at("codex");
   if (!Object.hasOwn(raw, "executors")) return new Refusal("executors", "required");
   const v_executors = decodeExecutors(raw["executors"]);
   if (v_executors instanceof Refusal) return v_executors.at("executors");
@@ -574,7 +608,7 @@ export function decodeDelegation(raw: unknown): T_Delegation | Refusal {
   if (!Object.hasOwn(raw, "post_delivery_review")) return new Refusal("post_delivery_review", "required");
   const v_post_delivery_review = decodeId(raw["post_delivery_review"]);
   if (v_post_delivery_review instanceof Refusal) return v_post_delivery_review.at("post_delivery_review");
-  return { executors: v_executors, explicit_only: v_explicit_only, keep_in_planner: v_keep_in_planner, quota_min_remaining_percent: v_quota_min_remaining_percent, default_max_parallel: v_default_max_parallel, availability_fallback: v_availability_fallback, post_delivery_review: v_post_delivery_review };
+  return { ...(v_codex === undefined ? {} : { codex: v_codex }), executors: v_executors, explicit_only: v_explicit_only, keep_in_planner: v_keep_in_planner, quota_min_remaining_percent: v_quota_min_remaining_percent, default_max_parallel: v_default_max_parallel, availability_fallback: v_availability_fallback, post_delivery_review: v_post_delivery_review };
 }
 
 export type T_Configs = { readonly review: T_Review; readonly delegation: T_Delegation };
@@ -746,44 +780,4 @@ export function makeOriginal(raw: unknown): T_Original | Refusal {
 
 export function decodeOriginal(raw: unknown): T_Original | Refusal {
   return makeOriginal(raw);
-}
-
-export type T_Place = string & { readonly [brand]: "Preferences.Place" };
-
-export function isPlace(raw: unknown): raw is T_Place {
-  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 4096;
-}
-export function makePlace(raw: unknown): T_Place | Refusal {
-  return isPlace(raw) ? raw : new Refusal("", "Place", raw);
-}
-
-export function decodePlace(raw: unknown): T_Place | Refusal {
-  return makePlace(raw);
-}
-
-export type T_Reader = { readonly enabled: T_Flag; readonly default_mode: T_Id };
-
-export function decodeReader(raw: unknown): T_Reader | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["enabled", "default_mode"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "enabled")) return new Refusal("enabled", "required");
-  const v_enabled = decodeFlag(raw["enabled"]);
-  if (v_enabled instanceof Refusal) return v_enabled.at("enabled");
-  if (!Object.hasOwn(raw, "default_mode")) return new Refusal("default_mode", "required");
-  const v_default_mode = decodeId(raw["default_mode"]);
-  if (v_default_mode instanceof Refusal) return v_default_mode.at("default_mode");
-  return { enabled: v_enabled, default_mode: v_default_mode };
-}
-
-export type T_ReaderAgain = { readonly units: T_Indexes };
-
-export function decodeReaderAgain(raw: unknown): T_ReaderAgain | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["units"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "units")) return new Refusal("units", "required");
-  const v_units = decodeIndexes(raw["units"]);
-  if (v_units instanceof Refusal) return v_units.at("units");
-  return { units: v_units };
 }

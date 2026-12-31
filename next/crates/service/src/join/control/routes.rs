@@ -42,7 +42,13 @@ struct Overlay {
     allowed_models: Vec<String>,
 }
 
-pub(super) fn choose(tx: &Transaction<'_>, owner: &str, name: &str, w: &Wanted) -> Result<Choice> {
+pub(super) fn choose(
+    tx: &Transaction<'_>,
+    owner: &str,
+    name: &str,
+    w: &Wanted,
+    available: impl Fn(&str, &str) -> bool,
+) -> Result<Choice> {
     let role = match name {
         "@coder" => "implementer",
         "@reviewer" => "reviewer",
@@ -112,7 +118,8 @@ pub(super) fn choose(tx: &Transaction<'_>, owner: &str, name: &str, w: &Wanted) 
             {
                 continue;
             }
-            if provider != c.provider
+            if !available(&provider, &account)
+                || provider != c.provider
                 || provider.starts_with("claude")
                 || w.effort.is_some() && !p.overridable()
                 || model.as_deref().is_some_and(|m| m != preset.model)
@@ -163,10 +170,37 @@ fn named_route_is_scoped_and_pinned() -> Result<()> {
     )?;
     let key = profiles::list(&tx, "owner")?.remove(0).key();
     tx.execute("INSERT INTO service_agent_routes VALUES('owner','coder','implementer','routine',1,?,1,NULL,NULL)",[json!([key.id]).to_string()])?;
-    let select = |owner| choose(&tx, owner, "@coder", &Wanted::default());
+    let select = |owner| choose(&tx, owner, "@coder", &Wanted::default(), |_, _| true);
     assert!(select("other").is_err());
     let chosen = select("owner")?;
     assert_eq!(chosen.agent.unwrap().id, key.id);
+    profiles::seed(
+        &tx,
+        "owner",
+        &profiles::Accounts::from([("codex".into(), "two".into())]),
+    )?;
+    let other = profiles::list(&tx, "owner")?
+        .into_iter()
+        .find(|a| a.runs().1 == "two")
+        .unwrap()
+        .key();
+    tx.execute(
+        "UPDATE service_agent_routes SET agent_ids=?",
+        [json!([key.id, other.id]).to_string()],
+    )?;
+    let second = choose(
+        &tx,
+        "owner",
+        "@coder",
+        &Wanted::default(),
+        |provider, account| provider == "codex" && account == "two",
+    )?;
+    assert_eq!(second.agent.unwrap().id, other.id);
+    assert!(choose(&tx, "owner", "@coder", &Wanted::default(), |_, _| false).is_err());
+    tx.execute(
+        "UPDATE service_agent_routes SET agent_ids=?",
+        [json!([key.id]).to_string()],
+    )?;
     let pin = chosen.route.unwrap();
     pin.check(&tx)?;
     tx.execute(

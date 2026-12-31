@@ -423,3 +423,61 @@ async fn parallel_results_arrive_together() -> Result<()> {
     ensure!(r.told().len() == 1);
     r.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn blocked_delegate_reports_before_peer_and_follows_parent_to_trash() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        open(v);
+        v["uploads"] = json!(true);
+        v["trash"] = json!(true);
+        v["trash_children"] = json!(true);
+    })
+    .await?;
+    r.finish(TARGET, "EndTurn").await?;
+    let sent = r
+        .apply(
+            "go",
+            json!({"name":"sessions.delegate","input":{
+                "title":"Build","task_id":"t-1","brief":"Do it.","base":{"branch":"main"}
+            }}),
+        )
+        .await?;
+    let child = born(&sent)?;
+    r.until("no task", |r| !r.texts(&child).is_empty())
+        .await
+        .context("start delegate")?;
+    let peer = r
+        .apply("peer", submit(TARGET, "later", json!({"notify":true})))
+        .await?;
+    ensure!(peer["value"]["status"] == "accepted", "{peer}");
+    r.finish("n-a", "EndTurn").await?;
+    r.idle("n-a").await.context("parent idle")?;
+    let trash = |op: &str| json!({"tag":"trash","children":true,"session":"n-a","operation":op});
+    ensure!(r.person(trash("busy")).await.is_err());
+    ensure!(r.hist("n-a").await?["summary"]["trashed_ms"].is_null());
+    r.says(
+        &child,
+        &format!(
+            "STATUS: blocked\nQUESTION: help\nEVIDENCE: {}",
+            "x".repeat(2000)
+        ),
+    )
+    .await?;
+    r.finish(&child, "EndTurn").await?;
+    r.until("blocked reply waited for the other watch", |r| {
+        !r.told().is_empty()
+    })
+    .await?;
+    ensure!(r.told()[0].contains("STATUS: blocked"));
+    r.finish("n-a", "EndTurn").await?;
+    r.idle("n-a").await.context("parent idle")?;
+    r.idle(&child).await.context("child idle")?;
+    r.person(trash("away")).await?;
+    ensure!(r.hist(&child).await?["summary"]["trashed_ms"].is_u64());
+    r.person(json!({"tag":"restore_shown","session":"n-a","operation":"back"}))
+        .await?;
+    ensure!(r.hist(&child).await?["summary"]["trashed_ms"].is_null());
+    r.host.stop().await
+}

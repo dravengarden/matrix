@@ -682,6 +682,8 @@ const signInAddress = "https://accounts.google.com/o/oauth2/v2/auth?" + new URLS
   scope: ["one", "two", "three", "four", "five"].map((name) => `https://scope.example.invalid/auth/${name}`).join(" "),
 }).toString();
 const deviceAddress = "https://auth.openai.com/codex/device";
+let layoutRevision = 0;
+let layoutValues: Json = {};
 let libraryText = "Notes for later";
 let libraryRevision = 1;
 /** Drafts by ID, in place of the only one, for the cases of the Trash. */
@@ -832,6 +834,15 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({}, 404);
   }
   if (offers.has("settings") && path.startsWith("/v1/settings/")) {
+    if (offers.has("layout") && path === "/v1/settings/layout") {
+      if (reply.req.method === "PUT") {
+        const edit = JSON.parse(body);
+        assert.equal(edit.expected_revision, layoutRevision);
+        layoutRevision++;
+        Object.assign(layoutValues, edit.changes);
+      }
+      return json({preferences:{scope:"about",revision:layoutRevision,values:layoutValues}});
+    }
     if(path.endsWith("/security")) return json({ sessions: [{ current: true, expires_ms: at + 300000 }] });
     if(path.endsWith("/metrics")) return json({ sessions_live:1,sessions_deleted:2,events_rows:20,daemon_rss_bytes:300,db_bytes:1024 });
     const machine = "fixture", label = "fixture";
@@ -853,7 +864,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       providers: [{ label, provider: "codex", primary: true, signed_in: true, generation: 1, holds: offers.has("admitted") ? [] : ["Usage limit"], pending: false, can_login: false, can_logout: false, uncertain: false }],
       machines: [{ machine, connected: true, since_ms: at, version: "1.2.3", maximum: changing ? 5 : 4, used: changing ? 3 - asleep.size : 1 }],
       capacity: [{ machine, label, maximum: 4, holders: ["n-first"] }],
-      usage: [{ label, observed, quota, since_ms, turn: { read_ms: at, total: 125, input: 105, output: 20 } }, { label: "second", turn: { read_ms: at, total: 91, context_size: 500 } }],
+      usage: [{ label, observed, quota, since_ms, ...(offers.has("layout") ? {refresh:{last_ms:at,next_ms:at+300000,busy:false}} : {}), turn: { read_ms: at, total: 125, input: 105, output: 20 } }, { label: "second", turn: { read_ms: at, total: 91, context_size: 500 } }],
       about: "4.5.6",
     };
     const name = path.slice("/v1/settings/".length);
@@ -956,6 +967,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("automations") ? { settings_automations:true } : {}),
       ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
+      ...(offers.has("layout") ? { settings_layout:true } : {}),
       ...(offers.has("quota") ? { settings_quota:true, context_display:contextDisplay(), compact:true, slash_commands:true } : {}),
       ...(offers.has("settings") ? { settings_security:true, settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
@@ -3250,6 +3262,49 @@ const cases: Readonly<
     await answer.first().waitFor();
     assert.equal(await answer.count(), 1);
     assert.deepEqual(prompts().map(row => row["text"]), ["release check"]);
+  },
+  async quotaLayout(context, url, phone) {
+    const page = await openWorkSession(context, url, ["settings", "quota", "layout", "admitted"]);
+    async function openUsage() {
+      if (phone) {
+        await page.getByRole("button", {name:"Open sessions",exact:true}).first().tap();
+        await page.getByRole("button", {name:"Settings",exact:true}).last().click();
+        await page.locator("[data-mobile-settings-route=usage]").click();
+      } else {
+        await page.locator("[data-desktop-global-action=settings]").click();
+        await page.locator('[data-settings-section="7"]').click();
+      }
+    }
+    const strip = page.locator("[data-desktop-quota]").filter({visible:true}).first();
+    const other = phone ? undefined : await context.newPage();
+    const second = other?.locator("[data-desktop-quota]").filter({visible:true});
+    if (other && second) {
+      await other.goto(page.url());
+      await until("initial quota", async () => (await strip.innerText()).includes("90%") &&
+        (await second.allInnerTexts()).join("").includes("90%"));
+    }
+    await openUsage();
+    const row = page.locator('[data-status-bar-identity="bound-fixture"]');
+    await row.waitFor({timeout:5000});
+    await page.getByText("Next refresh in 4m", {exact:true}).first().waitFor({timeout:4000});
+    await row.getByLabel(/window order: 5h then weekly/).click();
+    await page.locator('[data-settings-choice][aria-label="Weekly then 5h"]').first().click({timeout:3000});
+    await until("weekly first", () => layoutRevision === 1);
+    const toggle = row.getByRole("checkbox");
+    await row.locator("[data-switch-track]").click({timeout:4000});
+    await until("hidden", () => layoutRevision === 2);
+    if (second) await until("live status bars", async () =>
+      !(await strip.allInnerTexts()).join("").includes("80%") &&
+      !(await second.allInnerTexts()).join("").includes("80%"), 4000);
+    await page.reload();
+    await openUsage();
+    await row.getByLabel(/window order: Weekly then 5h/).waitFor();
+    assert.equal(await toggle.isChecked(), false);
+    await row.locator("[data-switch-track]").click({timeout:4000});
+    await until("shown", () => layoutRevision === 3);
+    if (second) await until("weekly quota restored", async () =>
+      (await second.allInnerTexts()).join("").includes("90%"), 4000);
+    assert(!requests.some(path => path.startsWith("/v1/settings/usage/")));
   },
   async liveQuota(context, url, phone) {
     const page = await openWorkSession(context, url, ["settings", "quota", "commands"]);
@@ -8627,6 +8682,8 @@ async function stored(page: Page, id: string, text: string): Promise<boolean> {
 }
 /** What the service holds when a case begins. */
 function start(offered: readonly string[]): void {
+  layoutRevision = 0;
+  layoutValues = {};
   uploadRefusal = undefined;
   projectsBad = 0;
   unsent.clear();

@@ -84,7 +84,7 @@ fn no<T>(code: &'static str, detail: impl Into<String>) -> Result<T> {
 
 #[derive(Clone)]
 pub(crate) enum Place {
-    Delegate(Delegation),
+    Delegate(Delegation, Option<(String, u64)>),
     Beside,
     In(String),
 }
@@ -105,6 +105,42 @@ pub(crate) struct Delegation {
     pub provider: String,
     pub launch: Option<machine_wire::DelegationLaunch>,
     pub goal: Option<machine_wire::DelegationGoal>,
+}
+
+impl Delegation {
+    fn apply_defaults(
+        &mut self,
+        defaults: Option<crate::preferences::CodexDefaults>,
+    ) -> Result<()> {
+        let Some(defaults) = defaults else {
+            return Ok(());
+        };
+        let launch = self.launch.as_mut().ok_or(No("invalid_argument", None))?;
+        let mut cfg = launch.codex.take().unwrap_or_default();
+        let base: machine_wire::ExecutorConfig = serde_json::from_value(json!(defaults))?;
+        if let (Some(max), Some(want)) = (base.goal_token_budget, cfg.goal_token_budget)
+            && want > max
+        {
+            return no(
+                "invalid_argument",
+                "goal_token_budget exceeds the owner's limit",
+            );
+        }
+        cfg.goal_token_budget = cfg.goal_token_budget.or(base.goal_token_budget);
+        cfg.memory_recall = cfg.memory_recall.or(base.memory_recall);
+        cfg.web_search = cfg.web_search.or(base.web_search);
+        cfg.fast_mode = cfg.fast_mode.or(base.fast_mode);
+        cfg.service_tier = cfg.service_tier.or(base.service_tier);
+        if cfg.fast_mode == Some(true) && cfg.service_tier == Some(machine_wire::ServiceTier::Flex)
+        {
+            return Err(No("invalid_argument", None).into());
+        }
+        if let Some(goal) = self.goal.as_mut() {
+            goal.token_budget = cfg.goal_token_budget;
+        }
+        launch.codex = (cfg != machine_wire::ExecutorConfig::default()).then_some(cfg);
+        Ok(())
+    }
 }
 
 impl Ready {
@@ -230,7 +266,12 @@ impl Joined {
             .collect())
     }
 
-    fn chosen_agent(&self, owner: &str, w: &Wanted) -> Result<Choice> {
+    fn chosen_agent(
+        &self,
+        owner: &str,
+        w: &Wanted,
+        available: impl Fn(&str, &str) -> bool,
+    ) -> Result<Choice> {
         if let Some(name) = &w.agent {
             if w.provider.is_some() || w.account.is_some() || w.preset.is_some() {
                 return no(
@@ -242,7 +283,9 @@ impl Joined {
                 if !self.agent_profiles {
                     return Err(No("route_not_found", None).into());
                 }
-                return self.db.read_with(|tx| routes::choose(tx, owner, name, w));
+                return self
+                    .db
+                    .read_with(|tx| routes::choose(tx, owner, name, w, &available));
             }
             let found = self
                 .db
@@ -279,6 +322,46 @@ impl Joined {
         };
         choice.account = w.account.clone();
         Ok(choice)
+    }
+
+    fn choice_here(
+        &self,
+        owner: &str,
+        w: &Wanted,
+        matches_project: &impl Fn(&project::Project) -> bool,
+    ) -> Result<Choice> {
+        let eligible = |provider: &str, account: &str| {
+            let runs = |service: &Joined| {
+                service.scope == account
+                    && service
+                        .projects
+                        .as_ref()
+                        .is_some_and(|projects| projects.values().any(&matches_project))
+            };
+            if self.members.is_empty() {
+                self.catalog.pin(provider).is_ok() && runs(self)
+            } else {
+                self.members.values().any(|(p, s)| p == provider && runs(s))
+            }
+        };
+        self.chosen_agent(owner, w, eligible)
+    }
+
+    fn child_place(&self, caller: &str, owner: &str, provider: &str, w: &Wanted) -> Result<Place> {
+        Ok(match &w.delegation {
+            Some(d) if d.planner == caller && d.provider == provider => {
+                if d.provider == "codex" {
+                    let (revision, cfg) = self.db.read_with(|tx| skills::read(tx, owner))?;
+                    let mut task = d.clone();
+                    task.apply_defaults(cfg.delegation.codex)?;
+                    Place::Delegate(task, Some((owner.to_owned(), revision)))
+                } else {
+                    Place::Delegate(d.clone(), None)
+                }
+            }
+            Some(_) => return no("unavailable", "delegation target changed"),
+            None => w.folder.clone().map_or(Place::Beside, Place::In),
+        })
     }
 
     /// Decides everything before the first write. `id` is the number of the
@@ -323,7 +406,12 @@ impl Joined {
                 "an agent runs on the Machine of its checkout here; omit runtime_machine_id",
             );
         }
-        let choice = self.chosen_agent(owner, w)?;
+        let Some(cwd) = w.project.as_deref().or_else(|| reg.project()) else {
+            return no("unknown_workspace", "give cwd, the name of a project");
+        };
+        let matches_project =
+            |p: &project::Project| p.machine == machine && (p.name == cwd || p.source_path == cwd);
+        let choice = self.choice_here(owner, w, &matches_project)?;
         if choice.provider.starts_with("claude") || self.person_only_account(&choice.provider) {
             return Err(No(PERSON_ONLY, None).into());
         }
@@ -334,14 +422,10 @@ impl Joined {
             .values()
             .map(|(provider, service)| (provider.as_str(), service))
             .chain(single.then_some((choice.provider.as_str(), self)));
-        let Some(cwd) = w.project.as_deref().or_else(|| reg.project()) else {
-            return no("unknown_workspace", "give cwd, the name of a project");
-        };
         let here: Vec<_> = all
             .filter_map(|(provider, service)| {
                 let mut projects = service.projects.as_ref()?.values();
-                let project = projects
-                    .find(|p| p.machine == machine && (p.name == cwd || p.source_path == cwd))?;
+                let project = projects.find(|p| matches_project(p))?;
                 Some((provider, service, project.name.clone()))
             })
             .collect();
@@ -403,13 +487,7 @@ impl Joined {
             request,
             route: choice.route,
             account: service.scope.clone(),
-            place: match &w.delegation {
-                Some(d) if d.planner == caller && d.provider == choice.provider => {
-                    Place::Delegate(d.clone())
-                }
-                Some(_) => return no("unavailable", "delegation target changed"),
-                None => w.folder.clone().map_or(Place::Beside, Place::In),
-            },
+            place: self.child_place(caller, owner, &choice.provider, w)?,
             machine,
         })
     }
@@ -472,4 +550,43 @@ fn a_preset_is_known_retired_or_for_a_person() {
     ] {
         assert_eq!(said(provider, id), expected, "{id}");
     }
+}
+
+#[test]
+fn owner_budget_is_default_and_ceiling_for_launch_and_goal() -> Result<()> {
+    let defaults = || {
+        serde_json::from_value(json!({"goal_token_budget":100000,"memory_recall":false,"web_search":"cached","fast_mode":true,"service_tier":"fast"})).unwrap()
+    };
+    let task = |budget| Delegation {
+        planner: "parent".into(),
+        provider: "codex".into(),
+        launch: Some(machine_wire::DelegationLaunch {
+            profile: machine_wire::ExecutorProfile::ExecutorV1,
+            codex: Some(machine_wire::ExecutorConfig {
+                goal_token_budget: budget,
+                ..Default::default()
+            }),
+        }),
+        goal: Some(machine_wire::DelegationGoal {
+            objective: "task".into(),
+            token_budget: budget,
+        }),
+    };
+    assert!(
+        task(Some(5000000))
+            .apply_defaults(Some(defaults()))
+            .is_err()
+    );
+    for request in [None, Some(5000), Some(100000)] {
+        let mut d = task(request);
+        d.apply_defaults(Some(defaults()))?;
+        let cfg = d.launch.unwrap().codex.unwrap();
+        assert_eq!(cfg.goal_token_budget, request.or(Some(100000)));
+        assert_eq!(cfg.goal_token_budget, d.goal.unwrap().token_budget);
+        assert_eq!(cfg.memory_recall, Some(false));
+        assert_eq!(cfg.web_search, Some(machine_wire::WebSearch::Cached));
+        assert_eq!(cfg.fast_mode, Some(true));
+        assert_eq!(cfg.service_tier, Some(machine_wire::ServiceTier::Fast));
+    }
+    Ok(())
 }
