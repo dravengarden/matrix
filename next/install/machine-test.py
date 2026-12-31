@@ -12,7 +12,13 @@ for line in ("Restart=on-failure", "RestartSec=15s", "StartLimitBurst=6",
              "RuntimeDirectoryPreserve=no", "RuntimeDirectoryMode=0700"):
     assert line in unit, line
 
-# The code Machine differs only in its name, root and sockets.
+# The code Machine differs only in its name, root and sockets. It has no workers
+# and no limits of its own.
+limits = ["# The workers run in units of their own and outlive a restart of this one.",
+          "MemoryMax=3G", "MemorySwapMax=512M", "TasksMax=1024"]
+at = unit.index(limits[0])
+assert unit[at:at + len(limits)] == limits
+del unit[at:at + len(limits)]
 code = (here / "matrix-next-code.service").read_text().splitlines()
 assert [a for a, b in zip(unit, code, strict=True) if a != b] == [
     "Description=Separate Machine resident for the new service",
@@ -85,9 +91,9 @@ with tempfile.TemporaryDirectory() as tmp:
             return args[args.index("--max-sessions") + 1], env
 
     assert launch()[0] == "2"
-    places, env = launch(NEXT_MAX_SESSIONS="4", NEXT_TMPDIR=tmp, NEXT_XDG_CACHE_HOME=tmp,
+    places, env = launch(NEXT_MAX_SESSIONS="10", NEXT_TMPDIR=tmp, NEXT_XDG_CACHE_HOME=tmp,
                          NEXT_CARGO_BUILD_JOBS="3")
-    assert places == "4" and env["TMPDIR"] == env["XDG_CACHE_HOME"] == tmp
+    assert places == "10" and env["TMPDIR"] == env["XDG_CACHE_HOME"] == tmp
     assert env["CARGO_BUILD_JOBS"] == "3"
     # Without the file search program the resident starts as before.
     assert not any("code-adapter" in arg for args in launched for arg in args)
@@ -121,7 +127,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert error.code == 78
         else:
             raise AssertionError(floor)
-    for invalid in (dict(NEXT_MAX_SESSIONS="7"), dict(NEXT_TMPDIR="relative"),
+    for invalid in (dict(NEXT_MAX_SESSIONS="11"), dict(NEXT_TMPDIR="relative"),
                     dict(NEXT_CARGO_BUILD_JOBS="0"), dict(NEXT_FILES="relative"),
                     dict(NEXT_FILES=tmp + "/missing")):
         try:

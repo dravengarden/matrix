@@ -45,7 +45,7 @@ env = dict(HOME=home, USER=user, LOGNAME=user, LANG="C.UTF-8", PATH="/run/curren
            XDG_RUNTIME_DIR=runtime, DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/bus",
            SSL_CERT_FILE="/etc/ssl/certs/ca-certificates.crt")
 places = os.environ.get("NEXT_MAX_SESSIONS", "2")
-if places not in ("1", "2", "3", "4", "5", "6"):
+if places not in map(str, range(1, 11)):
     refuse("invalid Machine session limit")
 for name in ("TMPDIR", "XDG_CACHE_HOME", "SCCACHE_DIR", "BUN_INSTALL_CACHE_DIR",
              "NPM_CONFIG_CACHE", "PIP_CACHE_DIR", "GOCACHE", "GOMODCACHE"):

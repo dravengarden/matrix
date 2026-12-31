@@ -412,6 +412,9 @@ async fn person_passes_consecutive_notice_limit() -> Result<()> {
 #[path = "notice_wakes.rs"]
 mod wakes;
 
+#[path = "places.rs"]
+mod places;
+
 // When does the notice of a normally running child leave?
 #[tokio::test]
 #[ignore = "staged service"]

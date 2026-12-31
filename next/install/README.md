@@ -562,7 +562,7 @@ and `config/resident.env` (0600). The environment file supplies `NEXT_URL`,
 and `NEXT_GENERATION`. The unit reserves its own runtime directory and sockets.
 Keep the first resident's state, shared temporary links and their targets
 visible. The default is two sessions. Set `NEXT_MAX_SESSIONS` in the private
-environment file to raise it one place at a time, up to six, after checking
+environment file to raise it, up to ten, after checking
 shared worker headroom under load. Match the service's configured places.
 Regenerate the workspace list whenever project assignments change.
 
