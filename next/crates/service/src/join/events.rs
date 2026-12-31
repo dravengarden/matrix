@@ -55,6 +55,16 @@ tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY
             again::install(tx)?;
             side::install(tx)?;
             pins::install(tx)?;
+            // Widget state and operation receipts are passive. A confirmed
+            // interaction goes through the ordinary session prompt queue.
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS session_widgets(
+                    session TEXT NOT NULL, id TEXT NOT NULL, position INTEGER NOT NULL,
+                    body BLOB NOT NULL, PRIMARY KEY(session,id)) STRICT;
+                 CREATE TABLE IF NOT EXISTS widget_receipts(
+                    session TEXT NOT NULL, operation TEXT NOT NULL, digest TEXT NOT NULL,
+                    response BLOB NOT NULL, PRIMARY KEY(session,operation)) STRICT;",
+            )?;
             purge::install(tx)?;
             library::install(tx)?;
             timers::install(tx)?;
