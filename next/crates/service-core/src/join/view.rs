@@ -583,11 +583,12 @@ impl Joined {
                          AND worker=? AND target=? AND effect GLOB 'cancel:*')",
                         (session,v.binding.epoch,&v.binding.worker,&v.turn),|r|r.get::<_,bool>(0))?)
                     })?;
+            // A lost sign-in does not end the turn. It must stay one to stop.
             if let Some(reason) = &held
                 && !summary
                     .issue
                     .as_ref()
-                    .is_some_and(|i| i.input_id == "floor")
+                    .is_some_and(|i| i.input_id == "floor" || i.input_id.starts_with("login:"))
                 && !question_during_cancel
                 && matches!(visible, Visible::Running(_))
             {
