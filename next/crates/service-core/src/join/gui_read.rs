@@ -785,7 +785,15 @@ async fn an_open_conversation_is_sent_as_it_grows() -> Result<()> {
     assert_eq!(third.page.events[0].position, 201);
     // Only its length changed, so the state of its messages stays out.
     assert!(third.record.is_none());
-    assert!(line().await.is_err());
+    // With the real follow stream caught up, only its idle deadline
+    // should end this read. A closed stream is not a quiet one.
+    tokio::time::pause();
+    assert!(
+        line()
+            .await
+            .is_err_and(|e| e.is::<tokio::time::error::Elapsed>())
+    );
+    tokio::time::resume();
     // A missed notice ends the stream.
     for _ in 0..300 {
         s.changed("n-1");
