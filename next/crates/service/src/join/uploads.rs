@@ -343,18 +343,22 @@ impl Joined {
             .or_else(|| intake.filter(|i| i.id == id)?.more.as_ref());
         let text = self.effective_text(session, id, more.map_or(source, |m| &m.text))?;
         let mut text = text;
-        if self.command_sender(session, id, intake)?.signed_in()
-            && !intake.is_some_and(|i| i.id == id && i.notice.is_some())
-        {
+        let sender = self.command_sender(session, id, intake)?;
+        if sender.signed_in() && !intake.is_some_and(|i| i.id == id && i.notice.is_some()) {
             self.db
                 .read_with(|tx| linked::attach(tx, session, &mut text))?;
         }
-        let blocks = if let Some(m) = more {
-            ensure!(self.uploads, "uploads disabled");
-            self.db.read_with(|tx| m.blocks(tx))?
-        } else {
-            Vec::new()
-        };
+        let blocks =
+            if matches!(sender, Principal::Agent(_)) && more.is_some_and(|m| m.content.is_none()) {
+                // Validated long call text has no attachment to resolve. Do not
+                // require the upload offer or grant any access to upload bytes.
+                Vec::new()
+            } else if let Some(m) = more {
+                ensure!(self.uploads, "uploads disabled");
+                self.db.read_with(|tx| m.blocks(tx))?
+            } else {
+                Vec::new()
+            };
         Ok(machine_link::Action::Prompt(machine_link::Prompt::new(
             text, blocks,
         )))
