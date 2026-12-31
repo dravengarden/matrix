@@ -118,6 +118,12 @@ impl Gateway {
         })
     }
 
+    pub(super) fn retire(&self) -> io::Result<()> {
+        // No new clients. Existing local readers remain bounded by serve().
+        std::fs::remove_file(self.directory.join("socket"))?;
+        std::fs::remove_file(self.directory.join("context.json"))
+    }
+
     pub fn context_path(&self) -> PathBuf {
         self.directory.join("context.json")
     }

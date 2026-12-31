@@ -251,3 +251,45 @@ async fn older_native_google_resumes_in_the_same_home() -> Result<()> {
     }
     Ok(())
 }
+
+/// Codex has a home for each native sign-in. The shared one ends none of them.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn older_native_codex_resumes_in_its_own_home_until_sign_out() -> Result<()> {
+    // Whether the account is shared, what first goes on, and if it resumes.
+    for (shared, first, goes_on) in [(false, 2, false), (true, 2, true), (true, 5, false)] {
+        let (mut lab, _) = exited().await?;
+        lab.db.write_with(|tx| {
+            tx.execute_batch(include_str!("../../src/host/login/schema.sql"))?;
+            for number in [1, 2] {
+                tx.execute(
+                    "INSERT INTO native_logins VALUES('fixture',?,?,'{}','owner',0,'completed',?)",
+                    (format!("native-{number}"), number, "a".repeat(64)),
+                )?;
+            }
+            Ok(())
+        })?;
+        lab.service = lab
+            .service
+            .with_vault(shared)?
+            .with_first_login(move || Some(first))
+            .with_login_generation(|| Some(6));
+        let (status, answer) = post(
+            &lab.service,
+            json!({"tag":"resume","session":SESSION,"operation":"resume"}),
+        )
+        .await?;
+        assert_eq!(status == 200, goes_on, "{shared} {first}: {answer:?}");
+        if !goes_on {
+            assert!(matches!(answer,Response::Problem(p) if p.rule.contains("new session")));
+            continue;
+        }
+        let link = lab.line();
+        let mut next = next_epoch();
+        for (number, fits) in [(2, false), (6, false), (1, true)] {
+            next.launch.provider_auth_generation = Some(number);
+            assert_eq!(link.bind(next.clone()).is_ok(), fits, "{number}");
+        }
+    }
+    Ok(())
+}
