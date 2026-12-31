@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 import sys
-from related import REF, git, select
+from related import REF, git, load_edges, select
 
 # Separate scoring data. Never read by the selector. Alternatives are individual
 # assertions, not suite names. A Bun file import selects its declarations.
@@ -91,13 +91,15 @@ class Costs:
                         json.loads(file.read_text())["seconds"]
                     )
 
-    def cost(self, tests):
+    def cost(self, tests, durations):
         seconds = 0
         missing = []
         waits = []
         for test in tests:
             kind, _, name = test.partition(":")
-            if kind == "stand" and name in self.gaps:
+            if test in durations:
+                seconds += durations[test]
+            elif kind == "stand" and name in self.gaps:
                 waits.extend(self.gaps[name])
             elif kind == "stand" and name in self.browsers:
                 seconds += (
@@ -151,7 +153,17 @@ class Costs:
                 if kind == "stand"
                 else case in self.kinds or kind == "measure"
             )
-            return known and witness in tests
+            return known and (
+                witness in tests
+                or any(
+                    t.startswith(witness + "@")
+                    if kind == "stand"
+                    else kind in ("gate", "native", "guard")
+                    and t.startswith(("gate:", "guards:", "websocket:", "joined:"))
+                    and t.endswith("::" + case)
+                    for t in tests
+                )
+            )
         file, prefix = witness.split("#")
         path = "next/gui/" + file
         return any(t.startswith(prefix) for t in self.bun[path]) and any(
@@ -160,7 +172,8 @@ class Costs:
         )
 
 
-def run(logs, out):
+def run(logs, out, index=None):
+    edges = load_edges(index)
     model = Costs(logs)
     out.mkdir(exist_ok=True)
     cache = {}
@@ -170,9 +183,12 @@ def run(logs, out):
         if not base:
             base = git("rev-parse", rev + "^1").strip()
         if (base, rev, product) not in cache:
-            info = select(base, rev, product_only=product).as_dict()
+            info = select(base, rev, edges, product_only=product).as_dict()
             info.update(
-                model.cost(info["tests"]), base=base, head=rev, product_only=product
+                model.cost(info["tests"], edges.seconds),
+                base=base,
+                head=rev,
+                product_only=product,
             )
             cache[base, rev, product] = info
         return cache[base, rev, product]
@@ -182,7 +198,7 @@ def run(logs, out):
     table = [
         "# Last 60 commits against first parent",
         "",
-        "All rows include the real walk. B counts stand-in case names × four layouts. R counts Rust tests. J counts JS files or filtered declarations. U counts named missing links. Minutes cover priced tests only. See plans.json for each selection, reason and unpriced item.",
+        "All rows include the real walk. B counts stand-in case names, with each explicitly recorded layout counted separately. R counts Rust tests. J counts JS files or filtered declarations. U counts named missing links. Minutes cover priced tests only. See plans.json for each selection, reason and unpriced item.",
         "",
         "|Commit|Subject|B|R|J|Other selections|U|Min + unknown|",
         "|---|---|---:|---:|---:|---|---:|---:|",

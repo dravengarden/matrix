@@ -9,7 +9,7 @@ node tests/related/coverage.test.mjs
 python3 -B tests/related/replay.py "$release16/evidence/logs" "$report_directory"
 ```
 
-Use a checkout with full history. The historical run reads no production state. Its four outputs are the worked example, 60 rows, 23 witness comparisons and the per-case evidence ledger. A plan is a research result, never a green receipt. A group with no runnable probe is an explicit evidence gap. The walk and generic contract probes are specifications for future checks. The prototype does not dispatch them.
+Use a checkout with full history. The historical run reads no production state. Its four outputs are the worked example, 60 rows, 23 witness comparisons and the per-case evidence ledger. A plan is a research result, never a green receipt. A group with no runnable probe is an explicit evidence gap. The [release runner](../next-release/README.md) dispatches the real walk. Generic contract probes require focused drivers.
 
 ## Recording pilot for an isolated offline builder
 
@@ -32,7 +32,7 @@ python3 -B tests/related/related.py BASE HEAD --edges "$out/links.jsonl"
 
 Keep only successful exact labels. The preload attaches to the existing harness at runtime and emits positive module hits from executed V8 function entries whose source contents match the tree. A late tab, old generation, closed tab, missing map, service worker or unmapped function can cause missing edges. Retain warnings. Never extrapolate absence to WebKit. The next recording step for WebKit is per-context source counters in a separate instrumented test page, including workers. Compare behavior to an ordinary run first.
 
-Each JSONL edge names the exact Git revision in tree, repository-relative input, inclusive first and last lines, qualified case and proof. The planner accepts positive edges only at the matching tree end. It keeps the enclosing groups because a pilot is incomplete. Capture fixture reads, settings, consumer versions and Nix inputs separately as edges. Use the exact consuming test identity and the input's declared source span. Reject incompatible build flags, features, browser or fixture hashes before combining datasets. This prototype has no authenticated trace store or automatic invalidation across revisions.
+Each JSONL edge names the exact Git revision in tree, repository-relative input, inclusive first and last lines, qualified case and proof. The planner accepts positive edges only at the matching tree end. For the matching lines, browser records supersede inferred browser cases and native records supersede inferred Rust callers. Unrecorded ranges and the opposite tree retain independently marked source-text fallbacks. A browser profile cannot replace a Bun import, picture, package or contract check. Use an optional third argument to replay.py for a JSONL file, compact .json.gz related-links index or shard directory. A related-links index keeps its revision, case IDs, per-case times and layout suffixes. Nested JS spans select the innermost function and shared declaration boundaries. Only ranges at an exact endpoint count. The reader does not rebase a stale profile or run any recording tool. Capture fixture reads, settings, consumer versions and Nix inputs separately as edges. Use the exact consuming test identity and the input's declared source span. Reject incompatible build flags, features, browser or fixture hashes before combining datasets. This prototype has no authenticated trace store or automatic invalidation across revisions.
 
 ## Limits
 

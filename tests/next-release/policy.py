@@ -52,6 +52,8 @@ ALLOWANCE = {
 
 def estimate(name):
     kind, _, case = name.partition(":")
+    if kind == "stand":
+        case = case.split("@")[0]
     if name == WALK:
         return round(
             26.265 / 60, 3
@@ -170,11 +172,7 @@ def build(args):
         files[key].add(path)
         links[key].add(proof)
 
-    edges = (
-        [json.loads(line) for line in args.edges.read_text().splitlines()]
-        if args.edges
-        else []
-    )
+    edges = related.load_edges(args.edges)
     if args.full:
         inventory = select([], full=True)
         for name in inventory.checks:
@@ -207,7 +205,17 @@ def build(args):
             ]
             if k in links
         )
-        cases = frozenset(k[6:] for k in links if k.startswith("stand:"))
+        for key in list(links):
+            if key.startswith("stand:") and "@" in key:
+                generic, layout = key.split("@", 1)
+                if layout not in LAYOUTS:
+                    raise ValueError("invalid recorded layout " + layout)
+                if generic in links:
+                    files[generic].update(files[key])
+                    links[generic].update(links.pop(key))
+        cases = frozenset(k[6:].split("@")[0] for k in links if k.startswith("stand:"))
+        if cases - CASES:
+            raise ValueError("unregistered browser label " + str(sorted(cases - CASES)))
         if cases >= CASES:
             raise ValueError(
                 "links cover the entire browser inventory. Review the shared input before a full run"
@@ -221,7 +229,7 @@ def build(args):
         and p.endswith((".ts", ".tsx", ".js", ".css", ".html", ".woff", ".woff2"))
     ]
     picture_reason = (args.pictures_reason or "").strip()
-    if args.full and edges:
+    if args.full and (edges or edges.stores):
         for path in page:
             for key, proofs in related.select(
                 base, head, edges, paths=[path]
@@ -283,6 +291,16 @@ def build(args):
                 path,
                 "one release walk on the real page and service with a scripted Machine",
             )
+    for key in list(prior):
+        if not key.startswith("stand:"):
+            continue
+        generic = key.split("@")[0]
+        if generic in links and generic != key:
+            del prior[key]
+        elif generic == key and any(key + "@" + layout in links for layout in LAYOUTS):
+            value = prior.pop(key)
+            for layout in LAYOUTS:
+                prior[key + "@" + layout] = value
     carried = {k: v for k, v in prior.items() if k not in links}
     # Keep a passing aggregate only for the portion outside this delta.
     for name, prefix in [
@@ -302,6 +320,12 @@ def build(args):
             )
     checks = sorted(links, key=lambda n: (not n.startswith(("build:", "packages")), n))
     choices = {k: group(files[k], links[k], k) for k in checks}
+    for key, row in choices.items():
+        if key in edges.seconds:
+            row.update(
+                estimated_minutes=max(0.001, round(edges.seconds[key] / 60, 3)),
+                estimate_basis="recorded case seconds",
+            )
     omitted = sorted(set(PHASE) | {"nix:workspace", "rehearsal", WALK})
     omitted = [k for k in omitted if k not in links]
     receipt = dict(
@@ -316,6 +340,14 @@ def build(args):
         checks=checks,
         groups=choices,
         unknown=gaps,
+        evidence=dict(
+            records_loaded=len(edges)
+            + sum(len(data["cases"]) for data in edges.stores.values()),
+            compact_revisions=sorted(edges.stores),
+            compact_endpoints=sorted(set(edges.stores) & {base, head}),
+            jsonl_at_endpoints=sum(row["tree"] in (base, head) for row in edges),
+            fallback="source-text links only where no matching record exists in that domain",
+        ),
         components=components,
         cases=sorted(cases),
         layouts=LAYOUTS if cases else (),
@@ -323,6 +355,14 @@ def build(args):
         omitted=dict(
             whole_lanes=omitted,
             browser_cases=sorted(CASES - cases),
+            unselected_layouts=sorted(
+                case + "@" + layout
+                for case in cases
+                for layout in LAYOUTS
+                if not args.full
+                and "stand:" + case not in links
+                and "stand:" + case + "@" + layout not in links
+            ),
             screens=[]
             if picture_reason
             else sorted(SCREENS - {k[8:] for k in screens}),

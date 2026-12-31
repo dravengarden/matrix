@@ -120,12 +120,11 @@ def run(plan, head, logs, work, args):
             if plan.cases:
                 step("browser")
                 outcome = results.pop("browser")
-                passes = (
-                    case_passes(plan, logs) if not outcome["passed"] else plan.cases
-                )
-                if not outcome["passed"] and passes == plan.cases:
+                requested = {k[6:] for k in plan.checks if k.startswith("stand:")}
+                passes = case_passes(plan, logs) if not outcome["passed"] else requested
+                if not outcome["passed"] and passes == requested:
                     passes = set()  # Unattributed failure must stay visible.
-                for case in plan.cases:
+                for case in requested:
                     results["stand:" + case] = dict(outcome, passed=case in passes)
             compare()
             dependencies = {

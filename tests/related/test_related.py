@@ -127,6 +127,86 @@ class Related(unittest.TestCase):
         self.assertIn("group:" + plan.unknown["unseen/new.kind"], plan.links)
         self.assertEqual(len(plan.links), 2)
 
+    def test_recorded_link_replaces_only_matching_fallback(self):
+        from related import route_recorded, uncovered
+
+        path = "next/crates/service/src/http.rs"
+        source = "fn reply() {\n    run();\n}"
+        edge = dict(
+            tree=REF,
+            input=path,
+            case="native:sample",
+            first=1,
+            last=3,
+            proof="synthetic",
+        )
+        whole = Plan()
+        route_recorded(whole, path, source, [(1, 3)], [edge])
+        self.assertIn("native:sample", whole.links)
+        self.assertIn("real:queueRows", whole.links)
+        self.assertIn("build:service", whole.links)
+        self.assertFalse(whole.unknown)
+        self.assertTrue(
+            all(x.startswith("recorded ") for x in whole.links["native:sample"])
+        )
+        partial = Plan()
+        route_recorded(partial, path, source, [(1, 3)], [dict(edge, last=1)])
+        inferred = "gate:quiet_record_preserves_notices_and_recovery_text"
+        self.assertNotIn(inferred, whole.links)
+        self.assertTrue(partial.unknown)
+        self.assertTrue(
+            all(x.startswith("source-text fallback: ") for x in partial.links[inferred])
+        )
+        self.assertEqual(
+            uncovered(
+                [(1, 9)], [dict(edge, first=4, last=6), dict(edge, first=3, last=5)]
+            ),
+            [(1, 2), (7, 3)],
+        )
+
+    def test_js_profile_and_picture_are_independent(self):
+        from related import route_recorded
+
+        path = "next/gui/selection.ts"
+        edge = dict(
+            tree=REF,
+            input=path,
+            case="stand:wholeCard",
+            first=1,
+            last=1,
+            proof="synthetic",
+        )
+        for row in [edge, dict(edge, case="picture:desktop-light-approval")]:
+            plan = Plan()
+            route_recorded(plan, path, "const a = 1", [(1, 1)], [row])
+            self.assertIn(row["case"], plan.links)
+            self.assertIn("build:page", plan.links)
+            self.assertEqual(bool(plan.unknown), row["case"].startswith("picture:"))
+
+    def test_link_shards_and_invalid_data(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from related import load_edges
+
+        row = dict(
+            tree=REF,
+            input="a.rs",
+            case="native:sample",
+            first=1,
+            last=3,
+            proof="synthetic",
+        )
+        with TemporaryDirectory() as tmp:
+            index = Path(tmp)
+            with self.assertRaises(ValueError):
+                load_edges(index)
+            for name in ["one", "two"]:
+                (index / (name + ".jsonl")).write_text(json.dumps(row))
+            self.assertEqual(load_edges(index), [row, row])
+            (index / "broken.jsonl").write_text(json.dumps(dict(row, first=0)))
+            with self.assertRaises(ValueError):
+                load_edges(index)
+
     def test_positive_segments_and_revision(self):
         root = Path.cwd()
         path = "next/crates/service/src/http.rs"

@@ -264,6 +264,62 @@ class Policy(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 verify_walk("\n".join(bad), names)
 
+    def test_qualified_rust_cases_are_exact(self):
+        from focused import service_test
+
+        self.assertEqual(
+            service_test("websocket:service::host:websocket::one"),
+            ("HOST_TEST", "websocket::one", ["--ignored"]),
+        )
+        self.assertEqual(
+            service_test("joined:service::joined:one"),
+            ("JOINED_TEST", "one", ["--ignored"]),
+        )
+        self.assertEqual(
+            service_test("gate:service:join::one"),
+            ("SERVICE_LIB_TEST", "join::one", []),
+        )
+        self.assertIsNone(service_test("gate:service::host:one"))
+        self.assertIsNone(service_test("gate:service:"))
+        self.assertIsNone(service_test("websocket:service::host:--list"))
+
+    def test_compact_records_select_exact_layout(self):
+        import gzip
+
+        head = revision("3fef83f4b4")
+        name = "stand:wholeCard@webkit-phone"
+        data = dict(
+            revision=head,
+            cases=[name, "stand:legacyPrompt@chromium-desktop"],
+            sets=["x1", "2"],
+            files={"next/gui/selection.ts": [[1, 9999, 0, "sample"]]},
+            facts={name: dict(seconds=12)},
+        )
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "index.json.gz"
+            path.write_bytes(gzip.compress(json.dumps(data).encode()))
+            result = plan(head + "^", head, "--edges", str(path))
+            self.assertIn(name, result["checks"])
+            self.assertEqual(result["groups"][name]["estimated_minutes"], 0.2)
+            self.assertIn(
+                "wholeCard@webkit-desktop", result["omitted"]["unselected_layouts"]
+            )
+            self.assertEqual(result["evidence"]["compact_endpoints"], [head])
+            chosen = policy.Plan("related", (name,), {"wholeCard"}, policy.LAYOUTS, ())
+            labels = [
+                label
+                for lane in release.groups(chosen, 2)
+                for _, batch in lane
+                for label in batch
+            ]
+            self.assertEqual(labels, ["webkit-phone wholeCard"])
+            out = Path(tmp) / "webkit-phone-page-0"
+            out.mkdir()
+            (out / "result.json").write_text(
+                json.dumps(dict(passed=True, labels=labels))
+            )
+            self.assertEqual(release.case_passes(chosen, Path(tmp)), {name[6:]})
+
     def test_named_screen_only(self):
         head = revision("3fef83f4b4")
         edge = dict(

@@ -80,6 +80,16 @@ def groups(plan, shards):
     if "updateInstalled" in plan.cases:
         edge.extend((mode, [f"{layout} updateInstalled" for layout in plan.layouts])
                     for mode in ("offline", "off"))
+    exact = {k[6:] for k in plan.checks if k.startswith("stand:")}
+    if exact:
+        def selected(label):
+            layout, case = label.split()
+            return case in exact or case + "@" + layout in exact
+
+        def keep(groups):
+            return [(mode, subset) for mode, labels in groups
+                    if (subset := [label for label in labels if selected(label)])]
+        return keep(cuts), keep(pages), keep(edge)
     return cuts, pages, edge
 
 
@@ -159,6 +169,12 @@ def case_passes(plan, logs):
         row = json.loads(file.read_text())
         if row["passed"] is True:
             counts.update(row["labels"])
+    exact = {k[6:] for k in plan.checks if k.startswith("stand:")}
+    if exact:
+        return {label for label in exact
+                if all(counts[f"{layout} {label.split('@')[0]}"] ==
+                       (2 if label.split('@')[0] == "updateInstalled" else 1)
+                       for layout in ([label.split('@')[1]] if '@' in label else plan.layouts))}
     return {case for case in plan.cases
             if all(counts[f"{layout} {case}"] == (2 if case == "updateInstalled" else 1)
                    for layout in plan.layouts)}

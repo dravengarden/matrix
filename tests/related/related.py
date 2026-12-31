@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+from profiles import Profiles
 
 REF = "0b670d77b66d39459be19946c1ada50d191bc437"
 HARNESS = "tests/session-choice/select.mts"
@@ -522,6 +523,126 @@ def route(plan, path, text, changes):
         plan.gap(path, "input consumer check " + path)
 
 
+def load_edges(path=None):
+    """A single index or directory of JSONL shards. Never run a recorder."""
+    folder = Path(__file__).resolve().parent
+    index = path or folder / "links.jsonl"
+    result = Profiles()
+    if path is None:
+        shards = sorted((folder.parent / "related-links/recorded").glob("*.json.gz"))
+        if index.exists():
+            shards.append(index)
+        if not shards:
+            return result
+    elif index.is_dir():
+        shards = sorted([*index.glob("*.jsonl"), *index.glob("*.json.gz")])
+    else:
+        shards = [index]
+    for shard in shards:
+        if shard.name.endswith(".json.gz"):
+            result.load(shard)
+            continue
+        for number, line in enumerate(shard.read_text().splitlines(), 1):
+            row = json.loads(line)
+            if (
+                not isinstance(row, dict)
+                or not all(
+                    isinstance(row.get(k), str) and row[k].strip()
+                    for k in ("input", "case", "proof", "tree")
+                )
+                or not re.fullmatch("[a-f0-9]{40}", row["tree"])
+                or type(row.get("first")) is not int
+                or type(row.get("last")) is not int
+                or not 1 <= row["first"] <= row["last"]
+            ):
+                raise ValueError(f"invalid link {shard}:{number}")
+            result.append(row)
+    if not result and not result.stores:
+        raise ValueError(f"no recorded links in {index}")
+    return result
+
+
+def uncovered(ranges, records):
+    """Leave uncovered fragments of a hunk for the source fallback."""
+    remaining = ranges
+    for row in records:
+        left, right = row["first"], row["last"] + 1
+        parts = []
+        for first, count in remaining:
+            end = first + count
+            if left > first:
+                parts.append((first, min(left, end) - first))
+            if right < end:
+                parts.append((max(first, right), end - max(first, right)))
+        remaining = parts
+        if not remaining:
+            break
+    return remaining
+
+
+def route_recorded(plan, path, text, ranges, records):
+    """Replace only the inferred edges in the recorded test domain."""
+    static = Plan()
+    route(static, path, text, ranges)
+    observed = set()
+    for row in records:
+        case = row["case"]
+        observed.add(case)
+        plan.add(
+            case,
+            f"recorded {row['tree'][:12]} {path}:{row['first']}-{row['last']} {row['proof']}",
+        )
+
+    # Native coverage cannot describe a browser or build. JS profiles cannot
+    # describe Bun importers. Preserve direct edits and independent contracts.
+    native = path.endswith(".rs") and "/tests/" not in path
+    page = (
+        path.startswith((GUI, "web/"))
+        and path.endswith((".ts", ".tsx", ".js"))
+        and "/fixture/" not in path
+    )
+    prefixes = (
+        ("native:", "gate:", "guard:", "guards:", "joined:", "websocket:")
+        if native
+        else ("stand:",)
+        if page or path == HARNESS
+        else ()
+    )
+    profiles = [row for row in records if row["case"].startswith(prefixes)]
+    bun = [row for row in records if row["case"].startswith("bun:")]
+    bun_covered = page and bun and not uncovered(ranges, bun)
+    fallback = static
+    if profiles:
+        fallback = Plan()
+        route(fallback, path, text, uncovered(ranges, profiles))
+    for key, proofs in static.links.items():
+        if key in observed or key == "real:walk":
+            continue
+        if (
+            bun_covered
+            and key.startswith("bun:")
+            and not path.endswith((".test.ts", ".test.tsx"))
+        ):
+            continue
+        if profiles and key.startswith(prefixes):
+            if key not in fallback.links and not any(
+                "test body" in proof or "changed guard" in proof for proof in proofs
+            ):
+                continue
+        if key.startswith("group:"):
+            continue
+        for proof in proofs:
+            plan.add(key, "source-text fallback: " + proof)
+    for key, group in static.unknown.items():
+        if (
+            profiles
+            and key.endswith((" LLVM trace", " JS trace"))
+            and key not in fallback.unknown
+        ):
+            continue
+        plan.gap(key, group)
+
+
 def select(base, head, edges=(), product_only=False, *, paths=None):
     plan = Plan()
     paths = (
@@ -564,14 +685,18 @@ def select(base, head, edges=(), product_only=False, *, paths=None):
             if "deleted file mode" in diff and path.endswith((".test.ts", ".test.tsx")):
                 plan.gap(path + " removed tests", "review missing assertions " + path)
             else:
-                route(plan, path, text, ranges)
+                matches = [
+                    row
+                    for row in edges
+                    if row["input"] == path
+                    and row["tree"] == rev
+                    and overlaps(ranges, row["first"], row["last"])
+                ]
+                if isinstance(edges, Profiles):
+                    matches.extend(edges.matches(rev, path, ranges))
+                route_recorded(plan, path, text, ranges, matches)
             if "deleted file mode" in diff:
                 plan.gap(path + " removed", "surviving callers of " + path)
-            for edge in edges:
-                if edge["input"] != path or edge["tree"] != rev:
-                    continue
-                if overlaps(ranges, edge["first"], edge["last"]):
-                    plan.add(edge["case"], edge["proof"])
     for alias, prefix in [("@gaps", "gap-"), ("@bundle", "bundle-")]:
         evidence = plan.links.pop("stand:" + alias, set())
         if evidence:
@@ -595,9 +720,5 @@ if __name__ == "__main__":
         git("rev-parse", "--verify", "--end-of-options", r + "^{commit}").strip()
         for r in (args.base, args.head)
     ]
-    edges = (
-        [json.loads(line) for line in args.edges.read_text().splitlines()]
-        if args.edges
-        else []
-    )
+    edges = load_edges(args.edges)
     print(json.dumps(select(*revs, edges).as_dict(), indent=2))

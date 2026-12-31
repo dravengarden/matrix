@@ -92,6 +92,26 @@ def verify_walk(text, actions):
         raise RuntimeError("incomplete or failed real-service walk")
 
 
+def service_test(name):
+    for label, binary, flags in [
+        ("gate:service:", "SERVICE_LIB_TEST", []),
+        ("joined:service::joined:", "JOINED_TEST", ["--ignored"]),
+        ("websocket:service::host:", "HOST_TEST", ["--ignored"]),
+    ]:
+        if name.startswith(label):
+            test = name[len(label) :]
+            if re.fullmatch(r"\w+(?:::\w+)*", test):
+                return binary, test, flags
+    if name.startswith("gate:") and name[5:] in {
+        "states_and_notices_have_one_order",
+        "an_open_conversation_is_sent_as_it_grows",
+        "quiet_record_preserves_notices_and_recovery_text",
+        "text_work_stops_at_a_control_and_at_the_received_prefix",
+    }:
+        return "SERVICE_LIB_TEST", "join::gui_read::" + name[5:], []
+    return None
+
+
 def execute(name, env, stream, args):
     def command(*cmd):
         subprocess.run(
@@ -176,15 +196,10 @@ def execute(name, env, stream, args):
         output.check_returncode()
         if not re.search(r"^\(pass\) " + re.escape(prefix), output.stdout, re.M):
             raise RuntimeError("no named Bun pass")
-    elif name.startswith("gate:") and name[5:] in {
-        "states_and_notices_have_one_order",
-        "an_open_conversation_is_sent_as_it_grows",
-        "quiet_record_preserves_notices_and_recovery_text",
-        "text_work_stops_at_a_control_and_at_the_received_prefix",
-    }:
-        exact = "join::gui_read::" + name[5:]
+    elif (target := service_test(name)) is not None:
+        binary, exact, flags = target
         output = subprocess.run(
-            [env["SERVICE_LIB_TEST"], "--exact", exact],
+            [env[binary], *flags, "--exact", exact],
             env=env,
             cwd="next/crates/service",
             stdout=subprocess.PIPE,
