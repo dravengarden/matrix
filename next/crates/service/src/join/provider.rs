@@ -83,12 +83,23 @@ impl Joined {
     }
     pub(super) fn gateway_key(&self, reg: &Registration) -> bool {
         self.gateway_account
-            && self
-                .catalog
-                .pin(&reg.provider)
-                .is_ok_and(|pin| pin.digest() == reg.digest)
             && reg.provider == "claude-deepseek"
             && self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::DeepSeek)
+    }
+    pub(super) fn permits_session_launch(&self, reg: &Registration, launch: &str) -> bool {
+        Self::permits_launch(&reg.provider, launch)
+            || (reg.provider == launch && self.gateway_key(reg))
+    }
+    // Only a previously bound launch, never a new choice of executable.
+    pub(crate) fn retained_gateway(&self, launch: &machine_wire::StartSession) -> bool {
+        self.db
+            .read_with(|tx| {
+                Ok(Self::registration_in(tx, &launch.session_id)?
+                    .is_some_and(|r| self.gateway_key(&r))
+                    && machine::view(tx, &launch.session_id)?
+                        .is_some_and(|v| !v.exited && &v.binding.launch == launch))
+            })
+            .unwrap_or(false)
     }
     pub(super) fn check_provider(&self, reg: &Registration) -> Result<()> {
         if self.gateway_key(reg) {
@@ -286,5 +297,43 @@ mod tests {
         ] {
             assert!(!Joined::permits_launch(name, name));
         }
+    }
+}
+
+#[cfg(test)]
+impl Joined {
+    pub(crate) fn check_gateway_prompt(self, current: &str, older: &str) -> Result<()> {
+        let service = self.with_provider_kinds([
+            (current.into(), ProviderKind::DeepSeek),
+            (older.into(), ProviderKind::DeepSeek),
+            ("subscription".into(), ProviderKind::Claude),
+        ]);
+        let mut reg = Registration {
+            scope: None,
+            owner: Principal::Person("owner".into()),
+            provider: "claude-deepseek".into(),
+            digest: current.into(),
+            creation: "create".into(),
+            idle_restart: false,
+        };
+        let prompt: Request = serde_json::from_value(
+            serde_json::json!({"tag":"prompt","session":"n-paid","operation":"first","text":"hello"}),
+        )?;
+        for digest in [current, older] {
+            reg.digest = digest.into();
+            service.check_provider(&reg)?;
+            assert!(service.person_only(&reg.provider, Some(digest)));
+            assert!(service.permits_session_launch(&reg, &reg.provider));
+            assert!(!service.permits_session_launch(&reg, "claude-code"));
+            assert!(service.floor_reason(&reg).is_none());
+            assert!(!service.only_person(&reg));
+            service.check_person_send("n-paid", &reg, &prompt)?;
+        }
+        for digest in ["subscription", "unknown"] {
+            reg.digest = digest.into();
+            assert!(service.check_provider(&reg).is_err());
+            assert!(!service.permits_session_launch(&reg, &reg.provider));
+        }
+        Ok(())
     }
 }

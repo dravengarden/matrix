@@ -664,7 +664,7 @@ fn check_shared_key(provider: &str) -> Result<()> {
         provider_auth_generation: Some(generation),
         ..Default::default()
     };
-    assert!(!account.gateway_launch(&account.place.machine, &launch));
+    assert!(!account.gateway_launch(&account.place.machine, &launch, || false));
     assert!(w.sent[NEAR].borrow().is_empty());
     for at in [NEAR, FAR] {
         assert!(w.login(at).current().is_none());
@@ -677,15 +677,28 @@ fn check_shared_key(provider: &str) -> Result<()> {
         );
     }
     assert_eq!(
-        account.gateway_launch(&account.place.machine, &launch),
+        account.gateway_launch(&account.place.machine, &launch, || false),
         provider == "claude-deepseek"
     );
-    assert!(!account.gateway_launch("different-machine", &launch));
+    if provider == "claude-deepseek" {
+        let route = &w.routes[NEAR];
+        assert!(account.paid_ready());
+        assert!(protected::moved(
+            account,
+            &route.authority.state("scope").unwrap()
+        ));
+        route
+            .service
+            .clone()
+            .with_gateway_account(account.gateway_account())
+            .check_gateway_prompt(&account.provider_generation_digest, OLDER)?;
+    }
+    assert!(!account.gateway_launch("different-machine", &launch, || false));
     launch.provider = "claude-code".into();
-    assert!(!account.gateway_launch(&account.place.machine, &launch));
+    assert!(!account.gateway_launch(&account.place.machine, &launch, || false));
     launch.provider = provider.into();
     launch.provider_generation_digest = "wrong".into();
-    assert!(!account.gateway_launch(&account.place.machine, &launch));
+    assert!(!account.gateway_launch(&account.place.machine, &launch, || false));
     assert!(
         w.receive(NEAR, w.candidate("first", "other", "user"))
             .is_ok()

@@ -54,10 +54,13 @@ impl Ledger for Placed {
         else {
             return false;
         };
-        self.routes
-            .get(&scope)
-            .and_then(|route| route.account.as_deref())
-            .is_some_and(|a| a.gateway_launch(&self.machine, launch))
+        self.routes.get(&scope).is_some_and(|route| {
+            route.account.as_ref().is_some_and(|a| {
+                a.gateway_launch(&self.machine, launch, || {
+                    route.service.retained_gateway(launch)
+                })
+            })
+        })
     }
     fn one_sign_in(&self, provider: &str, account: &machine_wire::ProviderAccountId) -> bool {
         self.routes

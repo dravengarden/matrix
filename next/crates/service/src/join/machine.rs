@@ -597,9 +597,10 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .find_registration(&launch.session_id)
             .map_err(storage)?
             .ok_or(Error::Untrusted)?;
-        if !Joined::permits_launch(&reg.provider, &launch.provider)
+        if !self.service.permits_session_launch(&reg, &launch.provider)
             || !match self.service.provider_kinds.get(&reg.digest) {
                 Some(super::ProviderKind::Codex) => true,
+                Some(super::ProviderKind::DeepSeek) => self.service.gateway_key(&reg),
                 Some(super::ProviderKind::Claude) => launch.provider == "claude-code",
                 _ => false,
             }
@@ -1110,9 +1111,8 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     }
                     let registration = Joined::registration_in(tx, &a.session)?;
                     if !registration.as_ref().is_some_and(|reg| {
-                        Joined::permits_launch(&reg.provider, &v.binding.launch.provider)
-                            || (self.service.gateway_key(reg)
-                                && reg.provider == v.binding.launch.provider)
+                        self.service
+                            .permits_session_launch(reg, &v.binding.launch.provider)
                     }) {
                         refused = Some(Error::Untrusted);
                         anyhow::bail!("launch provider not admitted");

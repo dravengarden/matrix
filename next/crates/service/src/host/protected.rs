@@ -44,6 +44,7 @@ pub(super) fn imported<'a>(a: &Account, state: &'a ac::State) -> Option<&'a ac::
 pub(super) fn moved(a: &Account, state: &ac::State) -> bool {
     use ac::Step::*;
     !covers(&a.provider)
+        || a.gateway_account()
         || (state.import_gate == Some(ac::ImportGate::Open)
             && a.claude_handover == Some(state.handover)
             && matches!(

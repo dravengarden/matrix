@@ -215,17 +215,28 @@ impl Account {
     fn generation(&self) -> Option<u64> {
         self.native.as_ref()?.current()
     }
-    fn gateway_launch(&self, machine: &str, launch: &StartSession) -> bool {
+    fn gateway_account(&self) -> bool {
         self.provider == "claude-deepseek"
+            && self.one_sign_in.is_some()
+            && self.claude_handover.is_none()
+            && self.native.as_ref().is_some_and(|l| l.shared().is_some())
+    }
+    fn gateway_launch(
+        &self,
+        machine: &str,
+        launch: &StartSession,
+        retained: impl FnOnce() -> bool,
+    ) -> bool {
+        self.gateway_account()
             && self.provider == launch.provider
             && self.place.machine == machine
             && self.provider_account_id == launch.provider_account_id
-            && self.provider_version == launch.provider_version
-            && self.provider_generation_digest == launch.provider_generation_digest
+            && ((self.provider_version == launch.provider_version
+                && self.provider_generation_digest == launch.provider_generation_digest)
+                || retained())
             && launch
                 .provider_auth_generation
                 .is_some_and(|g| g > 0 && self.generation().is_some_and(|current| g <= current))
-            && self.native.as_ref().is_some_and(|l| l.shared().is_some())
     }
     fn binding(&self, scope: &str, r: &Request) -> Session {
         Session {
@@ -1055,10 +1066,7 @@ pub(super) fn connect(
                     .first(signed_in(a, &firsts.1, &firsts.2)?)
             })
             .with_provider_kinds(cfg.provider_kinds())
-            .with_gateway_account(account.as_ref().is_some_and(|a| {
-                a.provider == "claude-deepseek"
-                    && a.native.as_ref().is_some_and(|l| l.shared().is_some())
-            }))
+            .with_gateway_account(account.as_ref().is_some_and(|a| a.gateway_account()))
             .with_clock(now)
             .hosted(&cfg.scope)
             .with_notice_gate(move |session| {
