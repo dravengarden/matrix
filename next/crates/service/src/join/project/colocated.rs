@@ -106,6 +106,9 @@ impl Attestation {
         });
         db.write_with(|tx| {
             let s = &p.session_id;
+            if crate::join::purge::deleted(tx, s)? {
+                return Ok(());
+            }
             ensure!(
                 current(tx, p, &self.cwd)? && stored(tx,s)?.is_none(),
                 "stale checkout attestation"

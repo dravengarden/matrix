@@ -14,7 +14,7 @@ pub(crate) struct Project {
 
 pub(crate) enum Checkout {
     Legacy,
-    Prepare(String, String),
+    Prepare(String, String, String),
     Ready(String),
     Failed(String),
 }
@@ -159,7 +159,7 @@ impl Joined {
             return Ok(Checkout::Legacy);
         }
         tx.query_row(
-            "SELECT root,cwd,failure,name FROM service_projects JOIN service_worktrees USING(session) WHERE session=?",
+            "SELECT root,cwd,failure,name,ticket FROM service_projects JOIN service_worktrees USING(session) WHERE session=?",
             [s],
             |r| {
                 Ok(if let Some(reason) = r.get(2)? {
@@ -167,7 +167,7 @@ impl Joined {
                 } else if let Some(cwd) = r.get(1)? {
                     Checkout::Ready(cwd)
                 } else {
-                    Checkout::Prepare(r.get(0)?,r.get(3)?)
+                    Checkout::Prepare(r.get(0)?,r.get(3)?,r.get(4)?)
                 })
             },
         )
@@ -203,6 +203,12 @@ pub(crate) fn finish(
     result: Result<(String, bool), String>,
 ) -> Result<()> {
     db.write_with(|tx| {
+        // A deletion can commit while Git is working. Its reserved name
+        // cannot be used again. Ignore the late answer, including cleanup
+        // authority, without failing the journal or the other sessions.
+        if super::purge::deleted(tx, s)? {
+            return Ok(());
+        }
         if let Ok((cwd,true))=&result && name==s && let Some(proof)=proof.filter(|v| !v.is_empty() && v.len()<=8192) {
             tx.execute("INSERT INTO service_checkout_cleanup VALUES(?,?,?,?,?,NULL)",(s,machine,root,cwd,proof))?;
         }
@@ -374,6 +380,19 @@ impl Joined {
                 tx.execute(
                     "UPDATE service_worktrees SET name=?,candidate=NULL WHERE session=?",
                     (&name, s),
+                )?;
+                None
+            }
+            // Colocated workers must use the session name. Once the
+            // person has moved the old directory aside, retry that name
+            // without ever accepting the unverified existing directory.
+            ("retry", Some(_))
+                if Self::registration_in(tx, s)?
+                    .is_some_and(|reg| reg.provider == "antigravity") =>
+            {
+                tx.execute(
+                    "UPDATE service_worktrees SET candidate=NULL WHERE session=?",
+                    [s],
                 )?;
                 None
             }
