@@ -1,3 +1,4 @@
+import { savedTail } from "./tail.ts";
 import type { OpenFirst } from "./openFirst.ts";
 import { confirmedTakeBack } from "./dispatch.ts";
 import { type Hold, type Observed, validMark, receipt } from "./holds.ts";
@@ -127,7 +128,7 @@ function expandChoices(view: unknown, bytes: number): unknown {
   return view;
 }
 
-type ReadBody = { reply: Response; text: string; listing?: unknown };
+type ReadBody = { reply: Response; text: string; listing?: unknown; tail?: Awaited<ReturnType<typeof savedTail>> | undefined };
 
 export class Service {
   readonly children: Children;
@@ -167,8 +168,10 @@ export class Service {
       : restore(this.#call, item, session);
   }
   readonly #call: Call;
-  constructor(call: Call, cache: Attachments = new Attachments(), belongs?: (reply: Response) => void, lists: Listings = new Map(), focus?:string, priority?: OpenFirst) {
+  readonly tailScope: (() => string | undefined) | undefined;
+  constructor(call: Call, cache: Attachments = new Attachments(), belongs?: (reply: Response) => void, lists: Listings = new Map(), focus?:string, priority?: OpenFirst, tailScope?: () => string | undefined) {
     this.#priority = priority;
+    this.tailScope = tailScope;
     this.#focus = focus;
     this.#lists = lists;
     this.#belongs = belongs;
@@ -310,6 +313,10 @@ export class Service {
     }
     cancel?.throwIfAborted();
     const reads = brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent,choices_once" : READS;
+    const tail = this.tailScope && path === "/v1/transcript" && record(request) &&
+      request["before"] === undefined && request["after"] === undefined && typeof request["session"] === "string"
+      ? await savedTail(request["session"],this.tailScope()) : undefined;
+    cancel?.throwIfAborted();
     const known = list ? this.#lists.get(JSON.stringify(request)) : undefined;
     const start = link ? performance.now() : 0;
     try {
@@ -317,6 +324,7 @@ export class Service {
         (signal) => {
           const init = post(request, cancel ? AbortSignal.any([signal, cancel]) : signal, reads);
           const headers = new Headers(init.headers);
+          if (tail?.hint) headers.set("matrix-tail",tail.hint);
           if (known) headers.set("matrix-known", known.version);
           if (list && this.#focus && /^n-[a-zA-Z0-9_.:-]{1,126}$/.test(this.#focus))
             headers.set("matrix-focus", this.#focus);
@@ -346,7 +354,7 @@ export class Service {
       else if (reply.status >= 500) link?.failed();
       if (list && reply.ok)
         return { reply, text, listing: expandChoices(strictJson(text, 8_388_608, 64), data.byteLength) };
-      return { reply, text };
+      return { reply, text, tail };
     } catch (error) {
       if (!cancel?.aborted) link?.failed();
       throw error;
@@ -600,10 +608,11 @@ export class Service {
       (ask.after !== undefined && ask.before !== undefined)
     )
       throw new Error("Invalid transcript request.");
-    const { reply, text } = await this.#take("/v1/transcript" + JSON.stringify(ask)) ??
+    const { reply, text, tail } = await this.#take("/v1/transcript" + JSON.stringify(ask)) ??
       await this.#readBody("/v1/transcript", ask, false, this.#call, cancel);
     if (!reply.ok) throw new Error(`transcript ${String(reply.status)}`);
-    const rawPage = strictJson(text, 2 ** 27, 8);
+    const raw = strictJson(text, 2 ** 27, 8);
+    const rawPage = tail ? tail.expand(raw) : raw;
     const page = fromService(() => decodeTranscript(rawPage));
     if (
       page instanceof Refusal ||
@@ -631,6 +640,7 @@ export class Service {
         : range.after < page.last && page.events.length === 0
     )
       throw new Error("Incomplete transcript page.");
+    tail?.remember(rawPage);
     return page;
   }
 
