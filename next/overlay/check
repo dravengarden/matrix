@@ -23,7 +23,8 @@ changed() {
 }
 
 old_before=$(old_tree "$base") old_after=$(old_tree "$head")
-new_before=$(new "$base")
+# A conflict that main already holds must not stop the next repair.
+new_before=$(new "$base") || (($? == 1))
 joined=0
 new_after=$(new "$head") || joined=$?
 ((joined <= 1)) || exit "$joined"
@@ -60,13 +61,22 @@ elif [[ $sides == none ]]; then
 else
   if [[ -n $new_before ]]; then products new "$new_before" new.before; else echo '{}' >"$work/new.before"; fi & a=$!
   products new "$new_after" new.after & b=$!
-  wait $a; wait $b
-  echo "New system, products with other inputs:"
-  changed new.before new.after
-  git diff --name-only "$new_before" "$new_after" 2>/dev/null |
+  evaluated=1
+  wait $a || evaluated=0
+  wait $b || evaluated=0
+  if ((evaluated)); then
+    echo "New system, products with other inputs:"
+    changed new.before new.after
+  else
+    # Conflict marks in a manifest, for example. The old repair goes ahead.
+    echo "warning: the new system does not evaluate, so all its products count as changed"
+  fi
+  # The commit that brings the new system has no new one before it.
+  before=${new_before:-$old_before}
+  git diff --name-only "$before" "$new_after" |
     sed -n 's#^plugins/\([^/]*\)/provider.json$#  adapter and package of \1#p' | sort -u
-  if [[ $(changed new.before new.after) != "  none" ]] ||
-    ! git diff --quiet "$(old_tree "$new_before")" "$(old_tree "$new_after")" -- plugins; then
+  if ((!evaluated)) || [[ $(changed new.before new.after) != "  none" ]] ||
+    ! git diff --quiet "$(old_tree "$before")" "$(old_tree "$new_after")" -- plugins; then
     sides=both
   fi
 fi

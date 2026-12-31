@@ -7,8 +7,28 @@ head=$(git rev-parse HEAD)
 test -z "$(git status --porcelain)" || { echo "commit or remove local changes first" >&2; exit 1; }
 # With a conflict on main this is the commit that holds the marks.
 present=$(composed "$head") || (($? == 1))
+# A merge of main itself puts the old text back in every file of the overlay.
+merged=$(git merge-base --all "$head" "$new" | while read -r commit; do
+  if git cat-file -e "$commit:next/overlay" 2>/dev/null; then echo "$commit"; fi
+done)
+if [[ -n $merged ]] || git cat-file -e "$new:next/overlay" 2>/dev/null; then
+  cat >&2 <<END
+$new holds a merge of main itself. That puts the text of the old system back in
+the files of the overlay. Go back to your commit before that merge, then merge
+the composed commit in its place and split again:
+  git merge $present
+END
+  exit 1
+fi
 if ! git merge-base --is-ancestor "$present" "$new"; then
   echo "main moved on. Merge $present into your work, then split again" >&2
+  exit 1
+fi
+line=$(git show "$head:next/overlay/new")
+marked=$(git diff --no-renames --diff-filter=d --name-only -z "$line" "$new" |
+  { xargs -0r git --literal-pathspecs grep -lE '^(<{7}|>{7}) ' "$new" -- || true; } | sed "s/^$new://")
+if [[ -n $marked ]]; then
+  printf 'these files still hold conflict marks, resolve and commit them first:\n%s\n' "$marked" >&2
   exit 1
 fi
 old=$(old_tree "$head")
@@ -16,6 +36,14 @@ changed=$(old_tree "$new")
 gone=$(git diff --no-renames --diff-filter=D --name-only "$old" "$changed")
 if [[ -n $gone ]]; then
   printf 'the old system still needs these files, keep them in the new one:\n%s\n' "$gone" >&2
+  exit 1
+fi
+# Text copied from main gives no merge to see. Name what leaves the overlay.
+back=$(comm -13 <(git diff --no-renames --name-only "$old" "$changed" | sort) \
+  <(git diff --no-renames --diff-filter=MT --name-only "$old" "$(old_tree "$present")" | sort))
+if [[ -n $back && ${OVERLAY_DROP:-} != 1 ]]; then
+  printf 'these files are back at the text of the old system:\n%s\n' "$back" >&2
+  echo "If that is meant, run split again with OVERLAY_DROP=1. If not, take them from $present" >&2
   exit 1
 fi
 staged read-tree --empty

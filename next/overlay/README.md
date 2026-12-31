@@ -29,5 +29,17 @@ holds that file: `compose` joins both changes. If they conflict it fails and
 leaves the marks in the worktree. Resolve them there, commit and `split`.
 A change that only the new system needs belongs in a composed worktree.
 
+**Never run `git merge origin/main` in a worktree of the new system.** It
+succeeds and puts the old text back in every file of the overlay. To bring in
+main, run `next/overlay/compose` in a checkout of the new main and merge the
+commit it prints (the second word) into your work:
+
+```sh
+git merge "$(next/overlay/compose /absolute/new/directory | cut -d' ' -f2)"
+```
+
+`split` refuses a commit that holds main itself, files that still hold conflict
+marks, and files that went back to the old text (`OVERLAY_DROP=1` when meant).
+
 `next/overlay/check [BASE]` says which side a change touches and compares the
 derivations of the products.
