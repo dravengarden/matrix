@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io::Read, os::unix::fs::MetadataExt, path::Path};
 
 const HTML: &str = "text/html; charset=utf-8";
+/// The digests of all kept files. The page names only its own.
+const BUNDLE_LIST: &str = "bundle-hashes.json";
 
 /// Hashes of the inline scripts, in the form a policy names them. Data blocks
 /// count too: the page starts one of them as the script of a frame which
@@ -100,7 +102,7 @@ fn policy(html: &[u8]) -> Result<HeaderValue> {
 fn mime(name: &str) -> Option<&'static str> {
     if matches!(
         name,
-        "native-release.json" | ".well-known/apple-app-site-association"
+        "native-release.json" | BUNDLE_LIST | ".well-known/apple-app-site-association"
     ) {
         return Some("application/json");
     }
@@ -257,6 +259,16 @@ fn bind_digests(root: &Path, files: &mut Files) -> Result<()> {
         .map(|(json, _)| json)
         .ok_or_else(|| anyhow::anyhow!("missing bundle manifest"))?;
     let mut hashes: BTreeMap<String, String> = serde_json::from_str(block)?;
+    // Pages before this list name every file themselves.
+    if let Some(list) = files.get(BUNDLE_LIST) {
+        let all: BTreeMap<String, String> =
+            serde_json::from_slice(&list.read(&root.join(BUNDLE_LIST))?)?;
+        ensure!(
+            hashes.iter().all(|(name, digest)| all.get(name) == Some(digest)),
+            "the page and its bundle list differ"
+        );
+        hashes = all;
+    }
     for (name, file) in files {
         if name.starts_with("assets/") {
             let expected = hashes
@@ -490,6 +502,31 @@ mod tests {
             fs::write(&file, bytes)?;
             let request = Request::get("/assets/part-12345678.js").body(Body::empty())?;
             assert_eq!(router.clone().oneshot(request).await?.status(), expected);
+        }
+        // A page that names only its own files, with the list beside it.
+        fs::write(&file, "good")?;
+        fs::write(root.join("assets/kept-12345678.js"), "kept")?;
+        assert!(index(root).is_err());
+        let list = root.join(BUNDLE_LIST);
+        let kept = STANDARD.encode(Sha256::digest(b"kept"));
+        let mut all = manifest.clone();
+        all["/assets/kept-12345678.js"] = kept.into();
+        fs::write(&list, all.to_string())?;
+        let router = mount_index(Router::new(), &index(root)?)?;
+        for path in ["/assets/kept-12345678.js", "/bundle-hashes.json"] {
+            let request = Request::get(path).body(Body::empty())?;
+            assert_eq!(
+                router.clone().oneshot(request).await?.status(),
+                StatusCode::OK
+            );
+        }
+        // The two never disagree, and the list names every file.
+        for bad in [
+            serde_json::json!({"/assets/part-12345678.js": "x", "/assets/kept-12345678.js": "x"}),
+            manifest,
+        ] {
+            fs::write(&list, bad.to_string())?;
+            assert!(index(root).is_err());
         }
         Ok(())
     }
