@@ -35,6 +35,12 @@ fn action_wait_ms(action: &Action) -> u64 {
     {
         let seconds = arguments["wait_seconds"].as_u64();
         match name.as_str() {
+            "calls.wait" => {
+                return arguments["timeout_ms"]
+                    .as_u64()
+                    .unwrap_or(30_000)
+                    .min(60_000);
+            }
             "commands.read" => {
                 let wait = seconds.map_or_else(
                     || arguments["wait_ms"].as_u64().unwrap_or(0),

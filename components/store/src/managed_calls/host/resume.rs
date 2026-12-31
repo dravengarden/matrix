@@ -1,4 +1,4 @@
-//! At most one replacement line, with the same request and operation IDs.
+//! Until the original deadline, with the same request and operation IDs.
 //! The scope is not authority. The new grant and current worker are checked
 //! again by the service. Old grant formats keep their original behaviour.
 use super::*;
@@ -96,7 +96,7 @@ fn bounded(action: &Action, end: Instant) -> Action {
         }
         Action::AgentInvoke {
             action, arguments, ..
-        } if action == "calls.wait" && limit < 7000 => {
+        } if action == "calls.wait" => {
             if let Some(args) = arguments.as_object_mut()
                 && let Some(ms @ 0..=60000) =
                     args.get("timeout_ms").map_or(Some(30000), Value::as_u64)
@@ -109,26 +109,56 @@ fn bounded(action: &Action, end: Instant) -> Action {
     request
 }
 
+struct Waiting {
+    parent: String,
+    original: String,
+    _stop: oneshot::Sender<()>,
+}
+
+/// The broker can end pending reads but cannot submit calls or install grants.
+#[derive(Clone, Default)]
+pub struct ReadStops(Arc<Mutex<HashMap<String, Waiting>>>);
+
+impl ReadStops {
+    pub fn cancel(&self, parent: &str) {
+        self.0.lock().retain(|_, read| read.parent != parent);
+    }
+
+    pub(super) fn retain_active(&self, retired: &mut Vec<(String, Gateway)>) {
+        let reads = self.0.lock();
+        retired.retain(|(id, _)| reads.values().any(|read| read.original == *id));
+    }
+}
+
+// Gateway revocation can drop the forwarding future at any await.
+struct Ticket<'a>(&'a CallHost, &'a str);
+impl Drop for Ticket<'_> {
+    fn drop(&mut self) {
+        self.0.reads.0.lock().remove(self.1);
+        self.0.pending.lock().remove(self.1);
+    }
+}
+
 impl CallHost {
+    pub fn read_stops(&self) -> ReadStops {
+        self.reads.clone()
+    }
+
     async fn on_line(
         &self,
-        grant: &mut Grant,
+        grant: &Grant,
         action: &Action,
         id: &str,
         previous: Option<u64>,
         end: Instant,
     ) -> Option<(u64, oneshot::Receiver<Value>)> {
-        let until = end.min(Instant::now() + Duration::from_secs(6));
         loop {
             {
                 let installed = self.installed.lock();
                 let entry = installed.get(&grant.parent_session_id)?;
-                if Instant::now() >= until
+                if Instant::now() >= end
                     || (entry.grant_id != grant.grant_id
-                        && !entry
-                            .retired
-                            .as_ref()
-                            .is_some_and(|(id, _)| id == &grant.grant_id))
+                        && !entry.retired.iter().any(|(id, _)| id == &grant.grant_id))
                 {
                     return None;
                 }
@@ -138,13 +168,14 @@ impl CallHost {
                     && !c.events.is_closed()
                     && entry.confirmed_on == Some(c.id)
                 {
+                    let mut grant = grant.clone();
                     grant.grant_id.clone_from(&entry.grant_id);
                     let (tx, rx) = oneshot::channel();
                     self.pending.lock().insert(id.to_owned(), tx);
                     if c.events
                         .send(MachineEvent::ManagedCall {
                             request_id: id.to_owned(),
-                            grant: grant.clone(),
+                            grant,
                             action: Box::new(bounded(action, end)),
                         })
                         .is_err()
@@ -161,22 +192,57 @@ impl CallHost {
 
     pub(super) async fn read_across_cut(
         &self,
-        mut grant: Grant,
+        grant: Grant,
         action: Action,
         id: String,
         wait: Duration,
     ) -> Value {
-        let end = Instant::now() + wait;
-        let mut previous = None;
-        while let Some((line, rx)) = self.on_line(&mut grant, &action, &id, previous, end).await {
-            let result = timeout_at(end, rx).await;
-            self.pending.lock().remove(&id);
-            match result {
-                Ok(Ok(value)) if value["schema"].as_u64() == Some(1) => return value,
-                Ok(Err(_)) if previous.is_none() => previous = Some(line),
-                _ => break,
+        let end = Instant::now() + wait.min(Duration::from_secs(90));
+        let unavailable = || refusal("gateway_unavailable", "not_submitted");
+        let (stop, cancelled) = oneshot::channel();
+        {
+            let installed = self.installed.lock();
+            if !installed
+                .get(&grant.parent_session_id)
+                .is_some_and(|e| e.grant_id == grant.grant_id)
+            {
+                return unavailable();
             }
+            let mut reads = self.reads.0.lock();
+            if reads.len() >= 32
+                || reads
+                    .values()
+                    .filter(|r| r.parent == grant.parent_session_id)
+                    .count()
+                    >= 4
+            {
+                return unavailable();
+            }
+            reads.insert(
+                id.clone(),
+                Waiting {
+                    parent: grant.parent_session_id.clone(),
+                    original: grant.grant_id.clone(),
+                    _stop: stop,
+                },
+            );
         }
-        refusal("gateway_unavailable", "not_submitted")
+        let _ticket = Ticket(self, &id);
+        let read = async {
+            let mut previous = None;
+            while let Some((line, rx)) = self.on_line(&grant, &action, &id, previous, end).await {
+                match rx.await {
+                    Ok(value) if value["schema"].as_u64() == Some(1) => return value,
+                    Err(_) => previous = Some(line),
+                    _ => break,
+                }
+            }
+            unavailable()
+        };
+        tokio::select! {
+            biased;
+            _ = cancelled => unavailable(),
+            result = timeout_at(end, read) => result.unwrap_or_else(|_| unavailable()),
+        }
     }
 }

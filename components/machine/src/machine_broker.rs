@@ -480,6 +480,7 @@ struct Broker {
     /// session that was genuinely deleted while the old worker was stopping.
     resetting_sessions: Mutex<HashMap<String, String>>,
     departing_cleanup: Arc<Mutex<HashMap<String, wrap_up::DepartingCleanup>>>,
+    read_stops: crate::managed_calls::host::ReadStops,
     post_edit: Arc<post_edit::PostEditState>,
     crashed_drains: crashed_drain::State,
     replacing: Mutex<HashMap<String, String>>,
@@ -558,6 +559,7 @@ impl Broker {
             session_lifecycle_gates: Mutex::new(HashMap::new()),
             resetting_sessions: Mutex::new(HashMap::new()),
             departing_cleanup: Arc::new(Mutex::new(HashMap::new())),
+            read_stops: Default::default(),
             post_edit: Arc::new(post_edit::PostEditState::default()),
             crashed_drains: crashed_drain::State::default(),
             replacing: Mutex::new(HashMap::new()),
@@ -822,6 +824,9 @@ impl Broker {
     fn route_worker(&self, session_id: &str, command: WorkerCommand) {
         let is_drain = matches!(command, WorkerCommand::Drain);
         let terminal_stop = matches!(&command, WorkerCommand::Stop { .. });
+        if terminal_stop || matches!(command, WorkerCommand::Cancel { .. }) {
+            self.read_stops.cancel(session_id);
+        }
         match self
             .workers
             .lock()
@@ -982,6 +987,7 @@ impl Broker {
             .get(session_id)
             .is_some_and(|worker| worker.connection_id == connection_id)
         {
+            self.read_stops.cancel(session_id);
             return workers.remove(session_id);
         }
         None
@@ -2668,6 +2674,9 @@ impl Broker {
                 self.clear_terminal_exit_state(session_id);
             }
             RuntimeEvent::Status { state, detail } => {
+                if matches!(state, WorkerState::Exited | WorkerState::Crashed) {
+                    self.read_stops.cancel(session_id);
+                }
                 self.apply_broker_status_event(
                     session_id,
                     worker,
@@ -2684,6 +2693,7 @@ impl Broker {
             }
             RuntimeEvent::TurnEnded { turn_id, .. } => {
                 if worker.snapshot.current_turn_id.as_deref() == Some(turn_id) {
+                    self.read_stops.cancel(session_id);
                     worker.snapshot.current_turn_id = None;
                 }
                 self.dispatched_prompts.lock().mark_acked_by_turn(
@@ -3261,7 +3271,7 @@ pub async fn run_with_deletion_reader(
     cleanup_path: PathBuf,
     incarnation_path: PathBuf,
     owner: deletions::Owner,
-    durable_state: DurableStateView,
+    durable_state: (DurableStateView, crate::managed_calls::host::ReadStops),
 ) -> Result<()> {
     let writer_enabled =
         crate::session_deletion_admission::owner_writer::admitted(&path, &owner.machine_id)
@@ -3362,7 +3372,7 @@ async fn run_broker(
         incarnations,
         None,
         None,
-        durable_state,
+        (durable_state, Default::default()),
     )
     .await
 }
@@ -3374,13 +3384,14 @@ async fn run_broker_with_runtime_cleanup(
     incarnations: Option<incarnations::Store>,
     runtime_cleanup: Option<runtime_cleanup::RuntimeCleanup>,
     browsers: Option<Arc<crate::machine_browser::BrowserManager>>,
-    durable_state: DurableStateView,
+    (durable_state, read_stops): (DurableStateView, crate::managed_calls::host::ReadStops),
 ) -> Result<()> {
     let providers = Arc::clone(&args.provider_store);
     let account_stops = tokio::task::spawn_blocking(move || providers.account_stops())
         .await
         .context("joining account stop recovery read")??;
     let mut broker = Broker::new(args);
+    broker.read_stops = read_stops;
     broker.runtime_cleanup = runtime_cleanup;
     broker.browsers = browsers;
     let broker = Arc::new(broker);

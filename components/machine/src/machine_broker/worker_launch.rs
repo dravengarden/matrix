@@ -1914,14 +1914,19 @@ impl Broker {
             }
             _ => unreachable!("not a current-turn command"),
         };
-        eligible
+        let stopping = matches!(command, WorkerCommand::CancelTurn { .. });
+        let sent = eligible
             && worker
                 .tx
                 .send(Frame::WorkerCommand {
                     session_id: session_id.to_owned(),
                     command,
                 })
-                .is_ok()
+                .is_ok();
+        if sent && stopping {
+            self.read_stops.cancel(session_id);
+        }
+        sent
     }
 }
 

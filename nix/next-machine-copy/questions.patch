@@ -9,8 +9,8 @@
          #[serde(default, skip_serializing_if = "Option::is_none")]
 --- a/components/machine/src/machine_broker.rs
 +++ b/components/machine/src/machine_broker.rs
-@@ -2686,4 +2686,5 @@
-                 if worker.snapshot.current_turn_id.as_deref() == Some(turn_id) {
+@@ -2687,4 +2687,5 @@
+                     self.read_stops.cancel(session_id);
                      worker.snapshot.current_turn_id = None;
 +                    worker.snapshot.pending_permissions.clear();
                  }

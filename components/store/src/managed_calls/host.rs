@@ -45,12 +45,13 @@ struct Installed {
     confirmed_on: Option<u64>,
     lifetime: Arc<live_grant::Lifetime>,
     gateway: Gateway,
-    retired: Option<(String, Gateway)>,
+    retired: Vec<(String, Gateway)>,
 }
 
 mod live_grant;
 mod resume;
 pub use live_grant::LiveGrant;
+pub use resume::ReadStops;
 
 struct Connection {
     id: u64,
@@ -64,6 +65,7 @@ pub struct CallHost {
     sessions: PathBuf,
     installed: Mutex<HashMap<String, Installed>>,
     uplink: Mutex<Option<Connection>>,
+    reads: ReadStops,
     pending: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     next: AtomicU64,
     instance: String,
@@ -152,6 +154,7 @@ impl CallHost {
             sessions,
             installed: Mutex::new(HashMap::new()),
             uplink: Mutex::new(None),
+            reads: ReadStops::default(),
             pending: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
             instance,
@@ -253,7 +256,7 @@ impl CallHost {
         }
         // Revoke first: a tool must never read a context that names a socket
         // whose grant the Controller has already replaced.
-        let mut retired = None;
+        let mut retired = Vec::new();
         if let Some(old) = installed.remove(&grant.parent_session_id) {
             if confirmed_on.is_some()
                 && old.confirmed_on.is_some()
@@ -264,7 +267,11 @@ impl CallHost {
                 && resume::same_scope(&old.grant_id, &grant.grant_id)
             {
                 old.gateway.retire()?;
-                retired = Some((old.grant_id, old.gateway));
+                // Keep the original socket through successive cuts, including
+                // rollback. Only older sockets with active reads survive.
+                retired = old.retired;
+                self.reads.retain_active(&mut retired);
+                retired.push((old.grant_id, old.gateway));
             }
             let _ = std::fs::remove_file(
                 self.sessions
@@ -513,6 +520,139 @@ mod tests {
                 }
             ));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resumed_reads_keep_one_deadline_through_return() {
+        let root = tempfile::tempdir().unwrap();
+        let host = CallHost::new(root.path()).unwrap();
+        let mut grant = Grant {
+            grant_id: format!("g-{:064x}-{:032x}", 1, 2),
+            parent_session_id: "n-parent".into(),
+            agent_api: true,
+            agent_actions: true,
+            mcp: false,
+        };
+        let (first, mut incoming) = mpsc::unbounded_channel();
+        let old = host.attach(first.clone());
+        host.install_on(&grant, &first).unwrap();
+        let start = tokio::time::Instant::now();
+        let ask = tokio::spawn({
+            let host = host.clone();
+            let grant = grant.clone();
+            async move {
+                host.forward(
+                    grant,
+                    Action::AgentInvoke {
+                        action: "calls.wait".into(),
+                        arguments: json!({"call_id":"child","timeout_ms":60000}),
+                        operation: Some("original".into()),
+                        peer_wait_ms: None,
+                    },
+                )
+                .await
+            }
+        });
+        let Some(MachineEvent::ManagedCall { request_id, .. }) = incoming.recv().await else {
+            panic!()
+        };
+        drop(old);
+        tokio::task::yield_now().await;
+        for (nonce, seconds) in [(3, 40), (4, 10)] {
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+            tokio::task::yield_now().await;
+            assert!(!ask.is_finished(), "lost read before its deadline");
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let line = host.attach(tx.clone());
+            grant.grant_id = format!("g-{:064x}-{nonce:032x}", 1);
+            host.install_on(&grant, &tx).unwrap();
+            let Some(MachineEvent::ManagedCall {
+                request_id: again,
+                action,
+                ..
+            }) = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+                .await
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(again, request_id);
+            let Action::AgentInvoke {
+                operation,
+                arguments,
+                ..
+            } = *action
+            else {
+                panic!()
+            };
+            assert_eq!(operation.as_deref(), Some("original"));
+            assert!(
+                arguments["timeout_ms"].as_u64().unwrap()
+                    <= 70000 - start.elapsed().as_millis() as u64
+            );
+            drop(line);
+        }
+        assert_eq!(ask.await.unwrap()["error"]["code"], "gateway_unavailable");
+        assert_eq!(start.elapsed(), Duration::from_secs(70));
+        assert!(host.pending.lock().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resumed_reads_cancel_without_holding_other_traffic() {
+        let root = tempfile::tempdir().unwrap();
+        let host = CallHost::new(root.path()).unwrap();
+        let grant = Grant {
+            grant_id: format!("g-{:064x}-{:032x}", 1, 2),
+            parent_session_id: "n-parent".into(),
+            agent_api: true,
+            agent_actions: true,
+            mcp: false,
+        };
+        let (first, mut incoming) = mpsc::unbounded_channel();
+        let old = host.attach(first.clone());
+        host.install_on(&grant, &first).unwrap();
+        let mut tasks = Vec::new();
+        for _ in 0..4 {
+            let host = host.clone();
+            let grant = grant.clone();
+            tasks.push(tokio::spawn(async move {
+                host.forward(grant, Action::AgentStatus {}).await
+            }));
+            incoming.recv().await.unwrap();
+        }
+        assert_eq!(
+            host.forward(grant.clone(), Action::AgentStatus {}).await["state"],
+            "error"
+        );
+        let write = tokio::spawn({
+            let host = host.clone();
+            async move {
+                host.forward(
+                    grant,
+                    Action::AgentInvoke {
+                        action: "calls.start".into(),
+                        operation: Some("once".into()),
+                        peer_wait_ms: None,
+                        arguments: json!({}),
+                    },
+                )
+                .await
+            }
+        });
+        incoming.recv().await.unwrap();
+        drop(old);
+        let now = tokio::time::Instant::now();
+        host.read_stops().cancel("n-other");
+        tokio::task::yield_now().await;
+        assert!(!tasks[0].is_finished());
+        host.read_stops().cancel("n-parent");
+        for t in tasks {
+            assert_eq!(t.await.unwrap()["state"], "error");
+        }
+        assert!(now.elapsed().is_zero());
+        assert_eq!(write.await.unwrap()["error"]["code"], "outcome_unknown");
+        assert!(host.pending.lock().is_empty());
+        assert!(incoming.try_recv().is_err());
     }
 
     #[tokio::test]
