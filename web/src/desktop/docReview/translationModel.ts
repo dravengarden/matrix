@@ -202,6 +202,8 @@ export class TranslationQueue {
     private readonly units: readonly TranslationUnit[],
     private readonly dispatch: (
       blocks: readonly TranslationBlock[],
+      targetLang?: string,
+      retry?: string,
     ) => Promise<TranslationResponse>,
     private readonly publish: (view: TranslationView) => void,
     private readonly lookup?: (blocks: readonly TranslationBlock[]) => Promise<TranslationResponse>,
@@ -355,6 +357,8 @@ export class TranslationQueue {
     let tokens = 0;
     const limit = this.dispatched++ ? BATCH_TOKENS : FIRST_BATCH_TOKENS;
     for (const unit of this.queued) {
+      // A retry authorizes only the selected rows, never viewport neighbours.
+      if (batch.length && this.retries.has(unit.id) !== this.retries.has(batch[0]!.id)) break;
       const size = Math.max(1, estimatedTokens(unit.en_markdown));
       if (batch.length && (tokens + size > limit || batch.length >= BATCH_UNITS)) break;
       batch.push(unit);
@@ -369,9 +373,14 @@ export class TranslationQueue {
     const batch = this.takeBatch();
     if (!batch.length) return;
     this.inFlight = batch;
+    const retry = this.retries.has(batch[0]!.id);
     for (const unit of batch) this.retries.delete(unit.id);
     try {
-      const reply = await this.dispatch(batch.map(wireBlock));
+      const reply = await this.dispatch(
+        batch.map(wireBlock),
+        undefined,
+        retry ? crypto.randomUUID() : undefined,
+      );
       if (this.disposed) return;
       this.providerModel = reply.provider_model;
       this.degradedReason = reply.degraded_reason || null;
