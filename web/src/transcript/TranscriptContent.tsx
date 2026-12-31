@@ -504,6 +504,7 @@ function TranscriptHistoryBoundary(props: TranscriptContentProps): React.JSX.Ele
       />
       {!desktopNavigation && showHistoryLoadingFill && (
         <TranscriptLoadingFill
+          readable={props.mountedItems.length > 0 || props.optimisticMsgs.length > 0}
           label={transcriptRestoreCaption(viewportBackfillPaused ? "paused" : "backfill")}
           paused={viewportBackfillPaused}
           onContinue={viewportBackfillPaused ? onContinueViewportBackfill : undefined}
