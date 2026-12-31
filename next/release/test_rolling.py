@@ -77,6 +77,49 @@ class Switch(unittest.TestCase):
                 service.live("test",1,rolling=True,**args)
 
 class Recovery(unittest.TestCase):
+    def test_only_agents_are_eligible_even_if_no_workers_were_running(self):
+        config = dict(machines={"browser":{}, "first":{}, "portable":{}},
+                      machine_browsers={"desk":"browser"},
+                      account={"place":{"machine":"first"}},
+                      accounts={"travel":{"place":{"machine":"portable"}}})
+        self.assertEqual(rolling.agent_hosts(config), {"first"})
+
+    def test_browser_or_idle_machine_alone_cannot_prove_old_work(self):
+        before = state(online=["first","idle","browser"])
+        for name in ("idle","browser"):
+            with self.assertRaises(rolling.Refusal):
+                rolling.compare(before, state(pid=13, online=[name],workers=[]))
+
+    def test_wait_for_other_machine_then_accept_original_worker(self):
+        before = state(online=["first","second","portable"],away=[])
+        now = state(pid=13,away=["second","portable"])
+        clock = [0.]
+        def later(seconds):
+            clock[0] += seconds
+        with patch.object(rolling,"report",return_value=now), \
+                patch.object(rolling.time,"monotonic",lambda:clock[0]),patch.object(rolling.time,"sleep",later):
+            rolling.await_return(before,15)
+        self.assertEqual(clock[0],15)
+
+    def test_long_start_is_neither_missing_nor_verified(self):
+        clock = [0.]
+        def later(seconds):
+            clock[0] += seconds
+        pending = state(pid=13, workers=[],blocked=["snapshot or command pending"])
+        def progress(*args):
+            return pending if clock[0] < 22 else state(pid=13)
+        with patch.object(rolling,"report",side_effect=progress), \
+                patch.object(rolling.time,"monotonic",lambda:clock[0]),patch.object(rolling.time,"sleep",later):
+            rolling.await_return(state(),15)
+        self.assertEqual(clock[0],22)
+        with patch.object(rolling,"report",return_value=pending), \
+                patch.object(rolling.time,"monotonic",lambda:clock[0]),patch.object(rolling.time,"sleep",later), \
+                self.assertRaises(rolling.Pending):
+            rolling.await_return(state(),15)
+        with self.assertRaises(rolling.Refusal) as result:
+            rolling.compare(state(),dict(pending,workers=[dict(state()["workers"][0],worker="wrong")]))
+        self.assertNotIsInstance(result.exception, rolling.Pending)
+
     def test_every_identity_cursor_and_question_survives(self):
         before = state(online=["first","portable"], away=[])
         def current(**args):
