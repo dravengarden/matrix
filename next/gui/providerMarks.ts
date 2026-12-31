@@ -137,7 +137,7 @@ export function catalog(choice: unknown, sessions: readonly Drawn[] = []): reado
   const pinned = new Map(
     sessions.flatMap(({ provider, version, digest }) => {
       const mark = MARKS.find((p) => p.id === provider);
-      return mark && version !== undefined && digest !== undefined
+      return mark != null && version !== undefined && digest !== undefined
         ? [[provider + digest, entry({ ...mark, version, source: digest }, choice)] as const]
         : [];
     }),

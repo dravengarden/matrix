@@ -1,6 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawn } from "./process.js";
 /* Signed Codex account-usage and document-translation collector. Executes
  * outside Cowboy core. */
@@ -40,6 +38,115 @@ export function appServerOptions(refreshable) {
   return refreshable ? {} : { env: { CODEX_REFRESH_TOKEN_URL_OVERRIDE: REFRESH_REFUSED_URL } };
 }
 
+// Only translation runs without an execution environment. Usage and reset
+// retain their existing launch contract.
+const translationArgs = [
+  "approval_policy=never",
+  'sqlite_home="/state"',
+  "sandbox_mode=read-only",
+  "notify=[]",
+  "agents.enabled=false",
+  'web_search="disabled"',
+  "features.skip_host_skill_discovery=true",
+  "memories.generate_memories=false",
+  "memories.use_memories=false",
+  ...[
+    "hooks",
+    "apps",
+    "plugins",
+    "image_generation",
+    "shell_tool",
+    "unified_exec",
+    "browser_use",
+    "computer_use",
+    "in_app_browser",
+    "in_app_chat",
+    "in_app_dictation",
+    "skill_search",
+    "shell_snapshot",
+    "remote_control",
+    "code_mode",
+    "code_mode_host",
+    "view_image",
+    "goals",
+    "multi_agent",
+    "collaboration_modes",
+    "incremental_tools",
+    "incremental_tools_legacy",
+    "unbounded_connection_retries",
+  ].map((name) => "features." + name + "=false"),
+].flatMap((setting) => ["-c", setting]);
+
+// Only the packaged, static Linux CLI and its own bubblewrap. No host
+// config, shell or writable host volume. SQLite and CLI scratch live only
+// in size-limited tmpfs mounts. Only the CLI uses the Machine network.
+// The turn itself has no execution environment or network permission.
+function cage(command) {
+  if (!command.startsWith("/") || !process.env.HOME?.startsWith("/"))
+    throw new Error("missing private home");
+  return [
+    "--die-with-parent",
+    "--new-session",
+    "--unshare-all",
+    "--share-net",
+    "--unshare-user",
+    "--disable-userns",
+    "--clearenv",
+    "--setenv",
+    "HOME",
+    "/home",
+    "--setenv",
+    "CODEX_HOME",
+    "/home/.codex",
+    "--setenv",
+    "CODEX_REFRESH_TOKEN_URL_OVERRIDE",
+    REFRESH_REFUSED_URL,
+    "--setenv",
+    "SSL_CERT_FILE",
+    "/etc/ssl/certs/ca-certificates.crt",
+    "--ro-bind",
+    command,
+    "/codex",
+    "--symlink",
+    "/codex",
+    "/proc/self/exe",
+    "--size",
+    "16777216",
+    "--tmpfs",
+    "/home/.codex",
+    "--ro-bind",
+    join(process.env.HOME, ".codex/auth.json"),
+    "/home/.codex/auth.json",
+    "--ro-bind",
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/ssl/certs/ca-certificates.crt",
+    "--ro-bind",
+    "/etc/resolv.conf",
+    "/etc/resolv.conf",
+    "--ro-bind",
+    "/dev/null",
+    "/dev/null",
+    "--ro-bind",
+    "/dev/urandom",
+    "/dev/urandom",
+    "--symlink",
+    "/state",
+    "/tmp",
+    "--size",
+    "33554432",
+    "--tmpfs",
+    "/state",
+    "--dir",
+    "/work",
+    "--chdir",
+    "/work",
+    "--remount-ro",
+    "/",
+    "--",
+    "/codex",
+  ];
+}
+
 class JsonRpcLines {
   constructor(child) {
     this.child = child;
@@ -53,27 +160,30 @@ class JsonRpcLines {
    * address nothing can listen on: the app-server refreshes an expired access
    * token on its own (`proactive_expiry`, verified against 0.169.1), so the
    * flag alone could not keep the refresh token from the vendor. */
-  static async start({ refreshable = true, cwd = undefined } = {}) {
+  static async start({ refreshable = true, translation = false } = {}) {
     const command =
       process.env.COWBOY_PLUGIN_COMMAND_CODEX ??
       process.env.COWBOY_CODEX_COMMAND ??
       process.argv.slice(2)[0] ??
       "codex";
-    const child = spawn(command, {
-      args: [
-        "app-server",
-        "--stdio",
-        "-c",
-        "features.memories=false",
-        "-c",
-        "analytics.enabled=false",
-      ],
-      ...appServerOptions(refreshable),
-      ...(cwd ? { cwd } : {}),
-      stdin: "piped",
-      stdout: "piped",
-      stderr: "null",
-    });
+    const args = [
+      "app-server",
+      "--stdio",
+      "-c",
+      "features.memories=false",
+      "-c",
+      "analytics.enabled=false",
+    ];
+    const child = spawn(
+      translation ? join(dirname(command), "../codex-resources/bwrap") : command,
+      {
+        args: translation ? [...cage(command), ...args, ...translationArgs] : args,
+        ...(translation ? { clearEnv: true } : appServerOptions(refreshable)),
+        stdin: "piped",
+        stdout: "piped",
+        stderr: "null",
+      },
+    );
     const rpc = new JsonRpcLines(child);
     await rpc.request("initialize", {
       clientInfo: { name: "cowboy-usage", title: "Matrix", version: "1" },
@@ -136,9 +246,9 @@ class JsonRpcLines {
     }
   }
 
-  close() {
+  close(signal = "SIGTERM") {
     try {
-      this.child.kill("SIGTERM");
+      this.child.kill(signal);
     } catch {
       // The provider may already have exited.
     }
@@ -313,20 +423,37 @@ export const TRANSLATION_OUTPUT_SCHEMA = {
   },
 };
 
-/** The `translations` array of the turn's JSON answer (optionally fenced),
- * as `{id: markdown}`. */
-export function parseTranslations(raw) {
+export function parseTranslations(raw, blocks) {
+  if (typeof raw !== "string") throw new Error("missing translation");
   const trimmed = raw.trim();
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(trimmed);
   const parsed = JSON.parse(fenced ? fenced[1] : trimmed);
-  if (!Array.isArray(parsed?.translations)) throw new Error("missing translations array");
-  const out = {};
+  if (!Array.isArray(parsed?.translations) || Object.keys(parsed).length !== 1)
+    throw new Error("invalid translation");
+  const ids = new Set(blocks.map((b) => b.id));
+  const out = Object.create(null);
   for (const item of parsed.translations) {
-    if (typeof item?.id === "string" && typeof item?.translated_md === "string") {
-      out[item.id] = item.translated_md;
-    }
+    if (
+      typeof item?.id !== "string" ||
+      typeof item.translated_md !== "string" ||
+      Object.keys(item).length !== 2 ||
+      !ids.delete(item.id)
+    )
+      throw new Error("invalid block");
+    out[item.id] = item.translated_md;
   }
   return out;
+}
+
+// Codex may announce its answer in a separate message. Never replace a
+// structured answer with a second one, even if they agree.
+function isTranslationAnswer(text, blocks) {
+  try {
+    parseTranslations(text, blocks);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const TRANSLATION_AUTHENTICATION_REQUIRED =
@@ -353,6 +480,11 @@ export async function translate(rpc, request, cwd) {
   try {
     const thread = await rpc.request("thread/start", {
       ephemeral: true,
+      experimentalRawEvents: true,
+      environments: [],
+      runtimeWorkspaceRoots: [],
+      dynamicTools: [],
+      selectedCapabilityRoots: [],
       model: request.model,
       approvalPolicy: "never",
       sandbox: "read-only",
@@ -374,25 +506,43 @@ export async function translate(rpc, request, cwd) {
     model: request.model,
     effort: request.effort,
     approvalPolicy: "never",
+    environments: [],
+    sandboxPolicy: { type: "readOnly", networkAccess: false },
     outputSchema: TRANSLATION_OUTPUT_SCHEMA,
     input: [{ type: "text", text: formatBatchPrompt(request.target_lang, blocks) }],
   });
-  let deltas = "";
+  let turn;
   let final;
   let tokens = 0;
   for await (const message of rpc.messages()) {
+    if (message.id === turnId) turn = message.result?.turn?.id;
     if (message?.id === turnId && message.error !== undefined) {
       throw failure(new Error(`turn/start: ${JSON.stringify(message.error)}`));
     }
     const params = message?.params ?? {};
+    if (message.method && message.id != null) throw new Error("unexpected server request");
     switch (message?.method) {
-      case "item/agentMessage/delta":
-        if (typeof params.delta === "string") deltas += params.delta;
-        break;
+      case "error":
+        throw failure(new Error(JSON.stringify(params.error)));
+      case "item/started":
       case "item/completed":
-        if (params.item?.type === "agentMessage" && typeof params.item.text === "string") {
+        if (!["userMessage", "agentMessage", "reasoning"].includes(params.item?.type))
+          throw new Error("unexpected tool");
+        if (message.method === "item/completed" && params.item.type === "agentMessage") {
+          if (
+            !turn ||
+            params.threadId !== threadId ||
+            params.turnId !== turn ||
+            typeof params.item.text !== "string" ||
+            (final !== undefined && isTranslationAnswer(final, blocks))
+          )
+            throw new Error("wrong translation turn");
           final = params.item.text;
         }
+        break;
+      case "rawResponseItem/completed":
+        if (!["message", "reasoning", "additional_tools"].includes(params.item?.type))
+          throw new Error("unexpected model item");
         break;
       case "thread/tokenUsage/updated": {
         const total = params.tokenUsage?.total?.totalTokens ?? params.tokenUsage?.last?.totalTokens;
@@ -403,7 +553,14 @@ export async function translate(rpc, request, cwd) {
         if (params.turn?.error != null) {
           throw failure(new Error(`turn: ${JSON.stringify(params.turn.error)}`));
         }
-        return result(final ?? deltas, tokens, blocks);
+        if (
+          !turn ||
+          params.threadId !== threadId ||
+          params.turn?.id !== turn ||
+          params.turn.status !== "completed"
+        )
+          throw new Error("incomplete translation");
+        return result(final, tokens, blocks);
       default:
     }
   }
@@ -411,7 +568,7 @@ export async function translate(rpc, request, cwd) {
 }
 
 function result(raw, tokens, blocks) {
-  const translations = parseTranslations(raw);
+  const translations = parseTranslations(raw, blocks);
   const inBytes = blocks.reduce((sum, block) => sum + String(block.en_markdown).length, 0);
   const outBytes = Object.values(translations).reduce((sum, md) => sum + md.length, 0);
   return {
@@ -420,23 +577,15 @@ function result(raw, tokens, blocks) {
   };
 }
 
-/** The translation's empty working directory: inside the private credential
- * copy the Machine removes, else the system temporary directory. */
-function translationDirectory() {
-  return mkdtempSync(join(process.env.HOME || tmpdir(), "matrix-doc-translate-"));
-}
-
 async function main() {
   let rpc;
   let request;
-  let cwd;
+
   try {
     request = await input();
     if (request.operation === "translate") {
-      // Refresh-free unconditionally, whatever the request carries.
-      cwd = translationDirectory();
-      rpc = await JsonRpcLines.start({ refreshable: false, cwd });
-      console.log(JSON.stringify(await translate(rpc, request, cwd)));
+      rpc = await JsonRpcLines.start({ translation: true });
+      console.log(JSON.stringify(await translate(rpc, request, "/work")));
       return;
     }
     rpc = await JsonRpcLines.start({ refreshable: request.token_refresh !== false });
@@ -461,12 +610,20 @@ async function main() {
         }),
       );
     } else {
-      console.error(message);
+      console.error(
+        request?.operation === "translate"
+          ? /\b429\b|rate_limit_exceeded|usageLimitExceeded|too many requests/i.test(message)
+            ? "Codex translation rate limited (HTTP 429)"
+            : message === TRANSLATION_AUTHENTICATION_REQUIRED ||
+                isTranslationAuthenticationFailure(error)
+              ? TRANSLATION_AUTHENTICATION_REQUIRED
+              : "Invalid translation"
+          : message,
+      );
       process.exitCode = 1;
     }
   } finally {
-    rpc?.close();
-    if (cwd) rmSync(cwd, { recursive: true, force: true });
+    rpc?.close(request?.operation === "translate" ? "SIGKILL" : "SIGTERM");
   }
 }
 

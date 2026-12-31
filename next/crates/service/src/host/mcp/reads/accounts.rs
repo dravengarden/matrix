@@ -36,7 +36,7 @@ impl Reader<'_> {
             .login
             .as_ref()
             .and_then(Weak::upgrade)
-            .and_then(|l| l.current())
+            .and_then(|l| l.usage_login())
             .filter(|_| a.enabled)
         else {
             return Ok(Value::Null);

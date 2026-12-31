@@ -116,11 +116,14 @@ impl Store {
 
 impl Ledger for Store {
     fn one_sign_in(&self, provider: &str, account: &machine_wire::ProviderAccountId) -> bool {
-        provider == "codex"
-            && self
-                .0
-                .lock()
-                .unwrap()
+        let state = self.0.lock().unwrap();
+        let expected = if state.vendor == Some(machine_link::Vendor::Google) {
+            "antigravity"
+        } else {
+            "codex"
+        };
+        provider == expected
+            && state
                 .one_sign_in
                 .as_ref()
                 .is_some_and(|(shared, _)| shared == account)

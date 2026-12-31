@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { settingsOffers } from "./settings.ts";
 import { decodeSettingsSnapshot, Refusal } from "../crates/service/account/contract.generated.ts";
@@ -27,10 +28,10 @@ test("a person releases exactly the hold that the page showed", async () => {
     pending: false, uncertain: false, can_login: false, can_logout: false, holds: ["Provider refusal"], release: [hold] };
   const old = globalThis.fetch;
   const sent: unknown[] = [];
-  globalThis.fetch = (async (url: string, init: RequestInit) => {
-    sent.push([url, JSON.parse(String(init.body))]);
+  globalThis.fetch = Object.assign(async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    sent.push([url, readObject(init?.body)]);
     return Response.json({ owner: "new", login_confirmed: true, brake_unseen: false, holds: [] });
-  }) as unknown as typeof fetch;
+  }, {preconnect:globalThis.fetch.preconnect.bind(globalThis.fetch)});
   try {
     await accountActionForPerson(row, { tag: "release", id: "7", reason: "unknown_refusal" });
     await expect(accountActionForPerson(row, { tag: "release", id: "8", reason: "unknown_refusal" })).rejects.toThrow("Unavailable");

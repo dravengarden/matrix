@@ -12,8 +12,8 @@ pub use memory::*;
 mod plugin;
 pub mod removal;
 mod runtime;
-mod usage;
 pub mod translation;
+mod usage;
 pub use codec::*;
 pub use connection::*;
 pub use plugin::*;
@@ -66,6 +66,10 @@ pub enum MachineFrame {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineCommand {
+    TranslatePortableBlocks {
+        request_id: String,
+        request: Box<translation::PortableTranslationRequest>,
+    },
     Browser {
         request_id: String,
         browser: browser::Command,
@@ -127,6 +131,10 @@ pub enum MachineCommand {
         account_id: ProviderAccountId,
         generation: u64,
         login_request_id: String,
+    },
+    CollectPortableUsage {
+        request_id: String,
+        request: Box<PortableUsageRequest>,
     },
     /// The signed usage reader of one verified login. It reads, never spends.
     CollectNativeUsage {
@@ -559,4 +567,16 @@ pub struct NativeLogoutObservation {
     pub process_trees_exited: bool,
     pub credential_cleared: Option<bool>,
     pub history_retained: Option<bool>,
+}
+
+/// Portable Google usage never asks for sidecars (empty by default on the Machine).
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableUsageRequest {
+    pub account_id: ProviderAccountId,
+    pub plugin_id: String,
+    pub plugin_version: String,
+    pub generation_digest: String,
+    pub auth_generation: u64,
+    pub payload: serde_json::Value,
 }

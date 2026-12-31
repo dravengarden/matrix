@@ -646,3 +646,119 @@ async fn shared_draft_order_serializes_devices_and_preserves_content() -> Result
     assert_eq!(queue(&l).await?, json!([]));
     l.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn timer_removal_on_two_pages_survives_restart_and_reports_admission() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    async fn post(host: &Process, q: &Value) -> Result<(u16, String)> {
+        let path = if q.get("action").is_some() {
+            "/v1/drafts/library/session/change"
+        } else {
+            "/v1/drafts/time"
+        };
+        let binding = format!("{:x}", Sha256::digest("matrix.gui.off:person"));
+        host.request(path, Some(&q.to_string()), &format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nMatrix-Library: {binding}\r\n")).await
+    }
+    let plan = json!({"delivery":"back","fire_at_ms":Time.now().day_ms+2000});
+    let set = |id: &str| json!({"session":"n-a","operation":id,"text":id,"schedule":plan});
+    let trash = |id: &str| json!({"action":"trash","session":"n-a","id":id,"operation_id":format!("remove-{id}"),"expected_text":id,"expected_content":[],"expected_schedule":plan,"title":id,"attachments":[]});
+    let cancel =
+        |id: &str| json!({"session":"n-a","operation":format!("cancel-{id}"),"draft":mark(id,1)});
+    for id in ["park", "keep", "sent"] {
+        assert_eq!(post(&l.host, &set(id)).await?.0, 200);
+    }
+    let mut stale = trash("park");
+    stale["expected_schedule"]["delivery"] = json!("front");
+    assert_eq!(post(&l.host, &stale).await?.0, 409);
+    stale["expected_schedule"] = plan.clone();
+    stale["expected_schedule"]["fire_at_ms"] = json!(1);
+    assert_eq!(post(&l.host, &stale).await?.0, 409);
+    stale["expected_schedule"] = Value::Null;
+    assert_eq!(post(&l.host, &stale).await?.0, 409);
+    let remove = trash("park");
+    let (a, b) = tokio::try_join!(post(&l.host, &remove), post(&l.host, &remove))?;
+    assert_eq!(a.0, 200, "{a:?}");
+    assert_eq!(a, b);
+    let stop = cancel("keep");
+    let (a, b) = tokio::try_join!(post(&l.host, &stop), post(&l.host, &stop))?;
+    assert_eq!(a.0, 200);
+    assert_eq!(a, b);
+    // Dispatch may already have read the due revision on another connection.
+    for id in ["park", "keep"] {
+        let late = with(more(id), "draft", mark(id, 1));
+        refused(&l.host, &late, "another device").await?;
+    }
+    assert_eq!(post(&l.host, &trash("keep")).await?.0, 409);
+    kill_host(&mut l, true, 3).await?;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    assert_eq!(post(&l.host, &remove).await?.0, 200);
+    assert_eq!(post(&l.host, &stop).await?.0, 200);
+    assert_eq!(
+        drafts(&l).await?,
+        json!([{"id":"keep","revision":2,"text":"keep"}])
+    );
+    assert_eq!(queue(&l).await?.as_array().unwrap().len(), 1);
+    kill_host(&mut l, true, 3).await?;
+    for (request, code) in [(cancel("sent"), 409), (trash("sent"), 410)] {
+        let (status, reason) = post(&l.host, &request).await?;
+        assert!(
+            status == code && reason.contains("already accepted"),
+            "{status} {reason}"
+        );
+    }
+    assert_eq!(queue(&l).await?.as_array().unwrap().len(), 1);
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn overdue_drafts_keep_the_account_gap_across_restart() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    let due = Time.now().day_ms + 2000;
+    let plan = |id: &str, at: u64| {
+        json!({"session":"n-a","operation":id,"text":id,
+        "schedule":{"fire_at_ms":at,"delivery":"back"}})
+    };
+    for id in ["earlier", "later"] {
+        let q = plan(id, due);
+        assert_eq!(settings(&l, "/v1/drafts/time", q).await?.0, 200);
+    }
+    l.host.child.kill().await?;
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    let before = Time.now().day_ms;
+    l.host = Process::start(&l.cfg).await?;
+    l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 3)]).await?;
+    async fn wait_for(l: &Lab, n: usize) -> Result<Value> {
+        timeout(Duration::from_secs(20), async {
+            loop {
+                let q = queue(l).await?;
+                if q.as_array().unwrap().len() >= n {
+                    return Ok(q);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await?
+    }
+    assert_eq!(wait_for(&l, 1).await?.as_array().unwrap().len(), 1);
+    assert_eq!(drafts(&l).await?[0]["text"], "later");
+    kill_host(&mut l, true, 3).await?;
+    // A schedule arriving late while running must also wait, but a
+    // future appointment still fires on time. The waiting one can cancel.
+    let now = Time.now().day_ms;
+    for req in [plan("late", now), plan("regular", now + 800)] {
+        assert_eq!(settings(&l, "/v1/drafts/time", req).await?.0, 200);
+    }
+    let next = timeout(Duration::from_secs(5), wait_for(&l, 2)).await??;
+    assert_eq!(next.as_array().unwrap().len(), 2);
+    let cancel = json!({"session":"n-a","operation":"cancel","draft":mark("late",1)});
+    assert_eq!(settings(&l, "/v1/drafts/time", cancel).await?.0, 200);
+    assert_eq!(wait_for(&l, 3).await?.as_array().unwrap().len(), 3);
+    assert!(Time.now().day_ms >= before + 15_000);
+    assert_eq!(
+        drafts(&l).await?,
+        json!([{"id":"late","revision":2,"text":"late"}])
+    );
+    l.host.stop().await
+}

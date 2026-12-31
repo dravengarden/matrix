@@ -1,3 +1,4 @@
+import { readObject } from "./inspect.ts";
 // Local fixture. The GUI build is served unchanged, commands go to the service's
 // own in-memory fixture (cargo run -p service --features test-fixture -- --fake-person codex),
 // and a scripted worker writes the frames that the real service would have stored.
@@ -157,10 +158,10 @@ async function command(request: Request): Promise<Response> {
   const body = await request.text();
   console.log(body);
   const reply = await forward(body);
-  const asked: unknown = JSON.parse(body);
+  const asked: unknown = readObject(body);
   if (reply.ok && record(asked) && asked["tag"] === "prompt" && typeof asked["session"] === "string") {
     const session = asked["session"];
-    setTimeout(() => void work(session), 100);
+    setTimeout(() => void work(session).catch(error => globalThis.reportError(error)), 100);
   }
   return reply;
 }

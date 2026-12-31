@@ -11,9 +11,9 @@ const FAR: usize = 1;
 const THIRD: usize = 2;
 const TWO: [&str; 2] = ["node", "far"];
 
-/// The package of Codex with the right and the pin that open the vault.
-fn package(root: &Path) -> Result<(Value, String)> {
-    let made = native::package(root)?;
+/// The subscription package with the right and the pin that open the vault.
+fn package(root: &Path, provider: &str) -> Result<(Value, String)> {
+    let made = native::named(root, provider)?;
     let read =
         |name: &str| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(root.join(name))?)?) };
     let write = |name: &str, value: &Value| -> Result<String> {
@@ -51,11 +51,20 @@ impl World {
         Self::placed(root, provider, &TWO)
     }
     fn placed(root: &Path, provider: &str, machines: &[&str]) -> Result<Self> {
-        Self::contract(root, provider, machines, "native")
+        Self::contract(
+            root,
+            provider,
+            machines,
+            if matches!(provider, "codex" | "grok" | "antigravity") {
+                "native"
+            } else {
+                PIN
+            },
+        )
     }
     fn contract(root: &Path, provider: &str, machines: &[&str], fingerprint: &str) -> Result<Self> {
-        let (version, digest) = if provider == "codex" {
-            package(root)?
+        let (version, digest) = if matches!(provider, "codex" | "antigravity") {
+            package(root, provider)?
         } else {
             native::named(root, provider)?
         };
@@ -92,7 +101,7 @@ impl World {
             accounts.push(serde_json::from_value::<Account>(json!({
                 "policy":policy,"place":place,"plugin":{},"one_sign_in":"scope",
                 "service_signer":signer,"provider_policy":root.join("grant"),"provider_directory":root,
-                "auth_contract_fingerprint":if matches!(provider,"codex"|"grok") {fingerprint} else {PIN},"admitted":true,"provider":provider,
+                "auth_contract_fingerprint":fingerprint,"admitted":true,"provider":provider,
                 "provider_account_id":UUID,"provider_version":version,
                 "provider_generation_digest":digest,"generation":"build","cwd":"/"}))?);
         }
@@ -201,7 +210,7 @@ impl World {
     /// The delivery that this Machine gets now, if it is to get one.
     fn deliver(&self, at: usize) -> Result<Option<Value>> {
         let before = self.sent[at].borrow().len();
-        self.login(at).deliver(&self.send(at))?;
+        self.login(at).deliver(&self.routes[at], &self.send(at))?;
         let sent = self.sent[at].borrow();
         assert!(sent.len() <= before + 1);
         Ok(sent
@@ -1476,5 +1485,226 @@ fn an_unfinished_native_login_cannot_block_or_replace_shared_delivery() -> Resul
         "cancelled"
     );
     assert_eq!(native.records.active(&native.binding)?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_google_on_two_authorized_machines() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let w = World::provider(root.path(), "antigravity")?;
+    assert!(w.op(begin()).is_err());
+    let proof = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    for route in &w.routes {
+        let present = proof.clone();
+        assert!(
+            route
+                .service
+                .floor
+                .set(Arc::new(move |v| {
+                    if v == machine_link::Vendor::Google && present.load(Ordering::Acquire) {
+                        Ok(())
+                    } else {
+                        Err("wrong vendor".into())
+                    }
+                }))
+                .is_ok()
+        );
+    }
+    w.op(begin())?;
+    w.receive(NEAR, challenge("https://invalid.example/", now() + 60000))?;
+    assert!(w.op(code()).is_err());
+    w.receive(NEAR, challenge(GOOGLE, now() + 60000))?;
+    w.op(code())?;
+    assert!(w.op(code()).is_err());
+    let mut candidate = w.candidate("first", "unused", UUID);
+    candidate["provider_id"] = json!("antigravity");
+    candidate["auth_method"] = json!("google-subscription");
+    candidate["portable_schema"] = json!("antigravity-auth-v1");
+    candidate["native_identity"] = json!({"authority":"google","subject":UUID,"tenant":null});
+    candidate["bundle"] = json!({"oauth_token":STANDARD.encode("synthetic")});
+    w.receive(NEAR, candidate.clone())?;
+    let finish = w.sent[NEAR].borrow().last().unwrap().clone();
+    assert_eq!(finish["command"], "finalize_provider_auth_candidate");
+    w.receive(
+        NEAR,
+        json!({"event":"command_result","accepted":true,"request_id":finish["request_id"]}),
+    )?;
+    let first = w.generation();
+    w.routes[NEAR]
+        .authority
+        .admission("scope", Some(false))
+        .unwrap();
+    for _ in 0..3 {
+        assert!(w.deliver(FAR)?.is_none(), "sealed without admission");
+    }
+    w.routes[NEAR]
+        .authority
+        .admission("scope", Some(true))
+        .unwrap();
+    proof.store(false, Ordering::Release);
+    for _ in 0..3 {
+        assert!(w.deliver(FAR)?.is_none(), "sealed without Google proof");
+    }
+    proof.store(true, Ordering::Release);
+    for at in [NEAR, FAR] {
+        assert_eq!(w.settle(at)?, Some(first));
+    }
+    let read = || w.login(FAR).read_limits(now(), &|_| Ok(true), &w.send(FAR));
+    let mut answer = read()?.unwrap();
+    let ask = w.sent[FAR].borrow().last().unwrap().clone();
+    assert_eq!(ask["command"], "collect_portable_usage");
+    assert_eq!(ask["request"]["account_id"], UUID);
+    assert_eq!(ask["request"]["auth_generation"], first);
+    assert_eq!(ask["request"]["payload"]["token_refresh"], false);
+    let reply = json!({"event":"plugin_host_response","request_id":ask["request_id"],"accepted":true,
+        "started":true,"payload":{"status":"available","rate_limits":{"rateLimitsByLimitId":{
+            "models":{"limitName":"Gemini models","primary":{"usedPercent":12.5}}}}}});
+    w.receive(FAR, reply.clone())?;
+    assert_eq!(
+        serde_json::to_value(answer.try_recv()?.unwrap())?["limits"][0]["used"],
+        12
+    );
+    shared_google_pacing(&w, first).await?;
+    let mut late = read()?.unwrap();
+    let mut old_reply = reply;
+    old_reply["request_id"] = w.sent[FAR].borrow().last().unwrap()["request_id"].clone();
+    candidate["event"] = json!("provider_auth_refresh_candidate");
+    candidate["auth_method"] = json!("google-account");
+    candidate["expected_generation"] = json!(first);
+    candidate["bundle"] = json!({"oauth_token":STANDARD.encode("replacement")});
+    let mut wrong = candidate.clone();
+    wrong["native_identity"]["subject"] = json!("different");
+    assert!(w.receive(FAR, wrong).is_err());
+    assert_eq!(w.generation(), first);
+    w.routes[NEAR]
+        .authority
+        .admission("scope", Some(false))
+        .unwrap();
+    assert!(w.receive(FAR, candidate.clone()).is_err());
+    w.routes[NEAR]
+        .authority
+        .admission("scope", Some(true))
+        .unwrap();
+    w.receive(FAR, candidate.clone())?;
+    let second = w.generation();
+    assert!(second > first);
+    w.receive(FAR, old_reply)?;
+    assert_eq!(late.try_recv()?.unwrap_err(), "sign_in_changed");
+    assert!(read().is_err(), "old replica read");
+    candidate["bundle"] = json!({"oauth_token":STANDARD.encode("late")});
+    w.receive(NEAR, candidate)?;
+    assert_eq!(w.generation(), second);
+    assert_eq!(w.settle(NEAR)?, Some(second));
+    w.login(FAR).disconnected();
+    assert_eq!(w.login(NEAR).current(), Some(first));
+    w.sign_out("person:owner", first)?;
+    drop(w);
+    let w = World::provider(root.path(), "antigravity")?;
+    assert_eq!(w.waiting().unwrap(), ["far", "node"]);
+    for at in [NEAR, FAR] {
+        assert!(w.login(at).current().is_none());
+        let frame = w.deliver(at)?.unwrap();
+        assert_eq!(frame["envelope"]["action"], "wipe");
+        assert!(frame["envelope"]["auth_generation"].as_u64().unwrap() > second);
+        w.answer(at, &frame, "not_installed")?;
+        assert!(w.deliver(at)?.is_none());
+    }
+    assert!(w.waiting().unwrap().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_replacement_key_requires_confirmation_on_each_machine() -> Result<()> {
+    let changed = format!("sha256:{}", "b".repeat(64));
+    for provider in [
+        "matrix-pi-openai",
+        "codex-deepseek",
+        "claude-deepseek",
+        "deepseek-harness",
+    ] {
+        let dir = tempfile::tempdir()?;
+        let w = World::provider(dir.path(), provider)?;
+        w.op(begin())?;
+        w.op(code())?;
+        let first = w.generation();
+        assert_eq!(w.settle(NEAR)?, Some(first));
+        // The second Machine missed the old key. A package change must
+        // neither keep the first Machine ready nor deliver to the second.
+        drop(w);
+        let w = World::contract(dir.path(), provider, &TWO, &changed)?;
+        for at in [NEAR, FAR] {
+            assert_eq!(w.login(at).current(), None, "{provider}");
+            assert!(w.deliver(at)?.is_none(), "{provider}");
+        }
+        let mut next = begin();
+        next["operation"] = json!("again");
+        assert_eq!(w.op(next)?.input_required, Some(true));
+        let mut answer = code();
+        answer["request_id"] = json!("again");
+        answer["code"] = json!("synthetic-replacement");
+        w.op(answer)?;
+        let new = w.generation();
+        assert!(new > first);
+        for at in [NEAR, FAR] {
+            assert_eq!(w.login(at).current(), None);
+            // The files of the other contract go first.
+            if at == NEAR {
+                let frame = w.deliver(at)?.unwrap();
+                assert_eq!(frame["envelope"]["action"], "wipe", "{provider}");
+                w.answer(at, &frame, "not_installed")?;
+                assert_eq!(w.login(at).current(), None);
+            }
+            let got = w.settle(at)?;
+            assert!(got >= Some(new), "{provider}");
+            assert_eq!(w.login(at).current(), got);
+        }
+        let new = w.generation();
+        drop(w);
+        let w = World::contract(dir.path(), provider, &TWO, &changed)?;
+        for at in [NEAR, FAR] {
+            assert_eq!(w.login(at).current(), Some(new), "{provider}");
+            assert!(w.deliver(at)?.is_none());
+        }
+    }
+    Ok(())
+}
+
+async fn shared_google_pacing(w: &World, generation: u64) -> Result<()> {
+    use super::super::super::dashboard::quotas::{Answer, Quotas};
+    use crate::join::quota;
+    let db = w.routes[NEAR].service.journal().clone();
+    db.write_with(quota::install)?;
+    let routes = w
+        .routes
+        .iter()
+        .map(|r| (r.scope.clone(), r.clone()))
+        .collect();
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let frames = calls.clone();
+    let q = Quotas::with(
+        &routes,
+        db.clone(),
+        Box::new(move |place, at, reserve| {
+            frames.lock().unwrap().push(place.machine.clone());
+            if place.machine == "node" {
+                anyhow::bail!("away")
+            }
+            assert!(reserve(at)?);
+            let (send, rx) = tokio::sync::oneshot::channel();
+            let quota = serde_json::from_value(
+                json!({"read_ms":at,"limits":[{"id":"a","name":"Gemini Models","used":37,"minutes":10080}]}),
+            )?;
+            send.send(Ok(quota)).ok().unwrap();
+            Ok(Some(rx))
+        }),
+        Box::new(|_, _, _| panic!("unexpected Codex worker")),
+    );
+    assert_eq!(q.refresh("scope-far").await, Answer::Read);
+    assert_eq!(q.refresh("scope").await, Answer::NotDue);
+    assert_eq!(*calls.lock().unwrap(), ["node", "far"]);
+    let answer = db
+        .read_with(|tx| quota::latest(tx, "scope", generation))?
+        .unwrap();
+    assert_eq!(serde_json::to_value(answer)?["limits"][0]["used"], 37);
     Ok(())
 }

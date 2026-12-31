@@ -1,3 +1,5 @@
+import { fieldAt, readObject, objects } from "./fixture/inspect.ts";
+import { isTruthy } from "./truth.ts";
 import { expect, test } from "bun:test";
 import { Checkout, checkoutRead } from "./checkout.ts";
 import { inspect } from "./paths.ts";
@@ -8,7 +10,7 @@ const SESSION = "n-one";
 type Answer = (path: string, asked: Json) => Response | Promise<Response>;
 function reader(answer: Answer, offered = true) {
   const checkout = new Checkout(
-    new Service(async (path, init) => answer(path, JSON.parse(String(init.body)))),
+    new Service(async (path, init) => answer(path, readObject(init.body))),
     () => ({ tree: offered, changes: offered }),
     (_, query) => Promise.resolve({ files: [query + ".rs"] }),
   );
@@ -48,14 +50,14 @@ test("directories in both shapes", async () => {
       truncated: true,
     });
   });
-  const code = await (await read("tree", { path: "src" })).json();
-  expect(code.entries.map((entry: Json) => [entry["path"], entry["kind"]])).toEqual([
+  const code: unknown = await (await read("tree", { path: "src" })).json();
+  expect(objects(fieldAt(code, "entries")).map((entry: Json) => [entry["path"], entry["kind"]])).toEqual([
     ["src/bin", "directory"],
     ["src/a.rs", "file"],
   ]);
-  const artifacts = await (await read("artifacts/tree", { root: "src" })).json();
-  expect(artifacts.truncated).toBe(true);
-  expect(artifacts.entries.map((entry: Json) => entry["kind"])).toEqual(["dir", "file"]);
+  const artifacts: unknown = await (await read("artifacts/tree", { root: "src" })).json();
+  expect(fieldAt(artifacts, "truncated")).toBe(true);
+  expect(objects(fieldAt(artifacts, "entries")).map((entry: Json) => entry["kind"])).toEqual(["dir", "file"]);
 });
 
 test("text comes in pieces of one revision", async () => {
@@ -64,9 +66,9 @@ test("text comes in pieces of one revision", async () => {
     asked.push(ask);
     return ask["offset"] === undefined ? part({ text: "ab", next: 2 }) : part({ text: "cd" });
   });
-  const first = await (await read("file", { path: "a.txt" })).json();
+  const first: unknown = await (await read("file", { path: "a.txt" })).json();
   expect(first).toMatchObject({ text: "ab", truncated: true, nextCursor: "2:a-1" });
-  const second = await (await read("file", { path: "a.txt", cursor: "2:a-1" })).json();
+  const second: unknown = await (await read("file", { path: "a.txt", cursor: "2:a-1" })).json();
   expect(second).toMatchObject({ text: "cd", truncated: false });
   expect(asked[1]).toEqual({ session: SESSION, path: "a.txt", offset: 2, revision: "a-1" });
   expect(await (await read("artifacts/file", { path: "a.txt" })).json()).toMatchObject({
@@ -131,7 +133,7 @@ test("two questions at a time, and a page that left asks no more", async () => {
   left.abort();
   open[0]?.(Response.json({ entries: [], truncated: false }));
   expect((await all[0])?.status).toBe(200);
-  expect(all[2]).rejects.toThrow();
+  await expect(all[2]).rejects.toThrow();
   await Bun.sleep(1);
   expect(open).toHaveLength(2);
   open[1]?.(Response.json({ entries: [], truncated: false }));
@@ -184,7 +186,7 @@ test("repository questions stay on their session and answer the old protocol", a
   const checkout = new Checkout(
     new Service(async (path, init) => {
       requests.push(path);
-      const asked: Json = JSON.parse(String(init.body));
+      const asked: Json = readObject(init.body);
       expect(asked["session"]).toBe(SESSION);
       if (path.endsWith("/log")) return Response.json({
         head: oid, branch: "main", commits: [{ ...commit, subject: "Initial" }], truncated: false,
@@ -234,12 +236,12 @@ test("content search uses visible text only, smart case, UTF-16 and reports a pa
   const read = reader((path,ask) => {
     if (path === "/v1/tree") return Response.json({entries:[
       {name:"icon",directory:false},{name:"lib",directory:true},
-    ].filter(entry => !ask["path"] || !entry.directory).map(entry => ask["path"] ? {...entry,name:"a.txt"} : entry),truncated:false});
+    ].filter(entry => !isTruthy(ask["path"]) || !entry.directory).map(entry => isTruthy(ask["path"]) ? {...entry,name:"a.txt"} : entry),truncated:false});
     if (ask["path"] === "icon") return part({binary:true});
     expect(ask["path"]).toBe("lib/a.txt");
     return part({text:"X\n😀Foo.bar\nFooXbar",next:50});
   });
-  const search = async (q:string) => (await read("content-search",{q})).json();
+  const search = async (q:string) : Promise<unknown> => (await read("content-search",{q})).json();
   expect(await search("foo.bar")).toMatchObject({matches:[{path:"lib/a.txt",line:2,column:3}],filesScanned:1,filesSkipped:1,stopped:"bytes"});
   expect(await search("FOO")).toMatchObject({matches:[]});
   expect((await read("content-search",{q:""})).status).toBe(422);

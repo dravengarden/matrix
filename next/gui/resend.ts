@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 import {
   decodeHandoffView,
   record,
@@ -68,7 +69,7 @@ export class Resends {
       const { revision, target } = view;
       this.#staged.set(
         q["session"],
-        target?.provider && target.account
+        (target?.provider != null && target?.provider !== "") && (target.account != null && target.account !== "")
           ? { revision, provider: target.provider, account: target.account }
           : { revision },
       );
@@ -80,7 +81,7 @@ export class Resends {
     const source = typeof id === "string" ? this.session?.(id) : undefined;
     if (path === "/v1/handoff") {
       const staged = this.#staged.get(String(id));
-      if (!staged?.account || staged.revision !== q["revision"]) return {};
+      if ((staged?.account == null || staged?.account === "") || staged.revision !== q["revision"]) return {};
       return { source, staged: staged.provider, account: this.account?.(staged.account) };
     }
     const target = path === "/v1/reviews" ? q["request"] : q["target"];
@@ -89,9 +90,9 @@ export class Resends {
       headers.get("x-matrix-account"),
       record(target) ? target["account"] : undefined,
     ].filter((scope) => scope != null);
-    if (!scopes.length) return { source };
+    if (scopes.length === 0) return { source };
     const scope = scopes[0];
-    if (typeof scope !== "string" || !scope || scopes.some((s) => s !== scope))
+    if (typeof scope !== "string" || scope === "" || scopes.some((s) => s !== scope))
       return { account: undefined };
     const account = this.account?.(scope);
     return known(account) ? { source, account } : { account: undefined };
@@ -99,6 +100,7 @@ export class Resends {
 }
 
 // An unverified account must not look like an omitted account.
+function commandTag(tag:unknown):tag is T_Request["tag"] {return typeof tag==="string" && Object.hasOwn(commands,tag);}
 export function mayRepeat(path: string, q: Body, p: Providers = {}): boolean {
   const target = (t: unknown) => record(t) && known(t["provider"]) && p.account === t["provider"];
   if (path === "/v1/handoff")
@@ -113,8 +115,8 @@ export function mayRepeat(path: string, q: Body, p: Providers = {}): boolean {
   }
   const tag = q["tag"];
   if (tag === "close") return true;
-  if (typeof tag !== "string" || !Object.hasOwn(commands, tag)) return false;
-  switch (commands[tag as T_Request["tag"]]) {
+  if (!commandTag(tag)) return false;
+  switch (commands[tag]) {
     case "message":
       return true;
     case "session":
@@ -128,10 +130,10 @@ export function mayRepeat(path: string, q: Body, p: Providers = {}): boolean {
       const t = q["target"];
       const native =
         t === undefined ||
-        (record(t) && !t["linked"] && !t["provider"] && !t["account"] && !t["agent"]);
+        (record(t) && !isTruthy(t["linked"]) && !isTruthy(t["provider"]) && !isTruthy(t["account"]) && !isTruthy(t["agent"]));
       return known(p.source) && (native || target(t));
     }
-    default:
+    case "read":
       return false;
   }
 }

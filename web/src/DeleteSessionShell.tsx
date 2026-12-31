@@ -1,7 +1,7 @@
 import { Box, Typography } from "@mui/material";
 import { UI_RADIUS } from "./ui/tokens/designTokens";
 import type { SessionMeta } from "./protocol";
-import { sessionIsWorking } from "./trashModel";
+import { sessionIsWorking, TRASH_BACKUP_NOTICE } from "./trashModel";
 import { SessionActionConfirmSheet } from "./SessionActionConfirmSheet";
 import { useSessionActionProgress } from "./useSessionActionProgress";
 import type { SessionActionOwner } from "./sessionActionWait";
@@ -71,6 +71,7 @@ export function DeleteSessionShell({
           : permanent
           ? "It is still running background work, which cannot wait in Trash. Deleting it now stops that work and removes the transcript. This cannot be undone."
           : "The session moves to Trash, where it can be restored with its transcript and worktree."}
+        {permanent && ` ${TRASH_BACKUP_NOTICE}`}
         {descendantCount > 0 && (permanent
           ? ` Its ${subSessionLabel(descendantCount)} will stay live.`
           : ` Its ${subSessionLabel(descendantCount)} move with it and can be restored together. All must be idle.`)}

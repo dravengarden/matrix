@@ -90,6 +90,9 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
   };
   const timeline: Envelope[] = [];
   let socket: FixtureSocket | undefined;
+  function connectSocket(opened: FixtureSocket): void {
+    socket = opened;
+  }
   const commands: Array<Record<string, unknown>> = [];
   const check = (ok: unknown, message: string): void => {
     if (!ok) throw new Error(message);
@@ -159,7 +162,7 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
     onclose: (() => void) | null = null;
     onerror = null;
     constructor() {
-      socket = this;
+      connectSocket(this);
       setTimeout(() => {
         this.onopen?.();
         publishMachine(true);

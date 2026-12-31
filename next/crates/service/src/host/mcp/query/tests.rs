@@ -321,7 +321,20 @@ fn owner_catalog_requires_offer_and_excludes_private_configuration() -> anyhow::
         }
         Ok(())
     })?;
-    for name in ["agent", "route", "provider", "skill", "mcp_server"] {
+    let service = one(&door, json!({"ref":"service:controller"}));
+    assert_eq!(service["facts"], json!({"active":true}), "{service}");
+    let runtime = one(&door, json!({"ref":"runtime:codex"}));
+    assert_eq!(runtime["facts"], json!({"available":false}), "{runtime}");
+    assert_eq!(runtime["state"], "blocked");
+    for name in [
+        "agent",
+        "route",
+        "provider",
+        "skill",
+        "mcp_server",
+        "runtime",
+        "service",
+    ] {
         assert!(
             one(&door, json!({"describe":name})).get("error").is_none(),
             "{name}"

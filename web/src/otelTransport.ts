@@ -196,7 +196,7 @@ export class OtlpTransport {
     if (this.stopped || this.active) return;
     this.prune();
     let sent = 0;
-    for (const batch of [...this.queue]) {
+    for (const batch of Array.from(this.queue)) {
       if (batch.next > this.now() || sent + batch.body.byteLength > 48 * 1024) {
         continue;
       }

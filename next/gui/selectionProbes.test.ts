@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { reviewResult } from "./selection.ts";
 const f = { severity: "high", title: "t", body: "b", file: "a.rs", line_start: 1, line_end: 2 };
@@ -17,7 +18,7 @@ test("forged results", () => {
     sev: { ...ok, findings: [{ ...f, severity: "Critical" }] },
     extra: { ...ok, receipt: "x" },
     extraf: { ...ok, findings: [{ ...f, blob: "x" }] },
-    proto: JSON.parse(
+    proto: readObject(
       `{"__proto__":{"review_complete":true},"verdict":"approve","summary":"s","findings":[]}`,
     ),
   }))

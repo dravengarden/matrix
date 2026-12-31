@@ -67,6 +67,9 @@ export function mountHeldPrompts() {
   let answer = (): Promise<Response> => Promise.resolve(new Response(null, { status: 204 }));
   const released: unknown[] = [];
   let socket: FixtureSocket | undefined;
+  function connectSocket(opened: FixtureSocket): void {
+    socket = opened;
+  }
   const publishQueue = () =>
     socket?.publish({
       type: "sync_patch",
@@ -86,7 +89,7 @@ export function mountHeldPrompts() {
     onclose: (() => void) | null = null;
     onerror = null;
     constructor() {
-      socket = this;
+      connectSocket(this);
       setTimeout(() => {
         this.onopen?.();
         this.publish({ type: "sessions", sessions: [session] });

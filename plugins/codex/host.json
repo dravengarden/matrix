@@ -40,7 +40,7 @@
       "--quiet",
       "--no-prompt",
       "--allow-env=COWBOY_PLUGIN_COMMAND_CODEX,COWBOY_CODEX_COMMAND",
-      "--allow-run=codex,${ENV:COWBOY_PLUGIN_COMMAND_CODEX},${ENV:COWBOY_CODEX_COMMAND}",
+      "--allow-run=codex,bwrap,${ENV:COWBOY_PLUGIN_COMMAND_CODEX},${ENV:COWBOY_CODEX_COMMAND}",
       "${PLUGIN_DIR}/collector/index.js"
     ],
     "reset": "codex",

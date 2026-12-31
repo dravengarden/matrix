@@ -529,11 +529,57 @@ impl<L: Ledger> Link<L> {
         if matches!(
             command,
             machine_wire::MachineCommand::CollectNativeUsage { .. }
+                | machine_wire::MachineCommand::CollectPortableUsage { .. }
         ) {
             return Err(Error::Protocol);
         }
         self.login_when(conn, command, |i, command| {
             i.send(machine_wire::MachineFrame::Command { command })
+        })
+    }
+
+    /// A translation must not sit on a control queue past its approval.
+    /// Once a write is attempted, a transport error is not proof of non-start.
+    pub fn translate_blocks(
+        &self,
+        conn: Connection,
+        id: String,
+        request: machine_wire::translation::PortableTranslationRequest,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<bool, Error>) -> Option<Result<bool, Error>>,
+    ) -> Result<(), Error> {
+        if !request.valid()
+            || request.plugin_id != "codex"
+            || request.account_id.is_default()
+            || request.auth_generation == 0
+        {
+            return Err(Error::Protocol);
+        }
+        let account = request.account_id.clone();
+        let command = machine_wire::MachineCommand::TranslatePortableBlocks {
+            request_id: id,
+            request: Box::new(request),
+        };
+        let text = wire::encode(&machine_wire::MachineFrame::Command { command })?;
+        self.with(|i| {
+            if i.connection != conn || i.phase != Phase::Online {
+                return Err(Error::Stale);
+            }
+            if !i.ledger.one_sign_in("codex", &account) {
+                return Err(Error::Conflict);
+            }
+            if i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            let socket = i.socket.as_mut().ok_or(Error::Stale)?;
+            match gate(&mut || socket.attempt(&text)) {
+                None => Err(Error::Conflict),
+                Some(Ok(true)) => Ok(()),
+                Some(Ok(false)) => Err(Error::Busy),
+                Some(Err(_)) => {
+                    let _ = i.close();
+                    Err(Error::Closed)
+                }
+            }
         })
     }
 
@@ -552,6 +598,32 @@ impl<L: Ledger> Link<L> {
             request_id,
             profile,
         };
+        self.usage(conn, command, gate)
+    }
+
+    pub fn read_shared_limits(
+        &self,
+        conn: Connection,
+        request_id: String,
+        request: Box<machine_wire::PortableUsageRequest>,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<bool, Error>) -> Option<Result<bool, Error>>,
+    ) -> Result<(), Error> {
+        self.usage(
+            conn,
+            machine_wire::MachineCommand::CollectPortableUsage {
+                request_id,
+                request,
+            },
+            gate,
+        )
+    }
+
+    fn usage(
+        &self,
+        conn: Connection,
+        command: machine_wire::MachineCommand,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<bool, Error>) -> Option<Result<bool, Error>>,
+    ) -> Result<(), Error> {
         self.login_when(conn, command, |i, command| {
             let text = wire::encode(&machine_wire::MachineFrame::Command { command })?;
             let socket = i.socket.as_mut().ok_or(Error::Closed)?;
@@ -610,6 +682,13 @@ impl<L: Ledger> Link<L> {
                     && !account_id.is_default()
                     && *generation > 0
             }
+            CollectPortableUsage { request, .. } => {
+                vault = Some((request.plugin_id.clone(), request.account_id.clone()));
+                request.plugin_id == "antigravity"
+                    && !request.account_id.is_default()
+                    && request.auth_generation > 0
+                    && request.payload["token_refresh"] == false
+            }
             CollectNativeUsage { profile, .. } => {
                 profile.provider_id == "antigravity"
                     && profile.method == "google-subscription"
@@ -622,12 +701,14 @@ impl<L: Ledger> Link<L> {
                 auth_method,
                 ..
             } => {
-                if provider == "codex" {
+                if matches!(provider.as_str(), "codex" | "antigravity") {
                     vault = Some((provider.clone(), account_id.clone()));
                 }
                 matches!(
                     (provider.as_str(), auth_method.as_deref()),
-                    ("grok", Some("xai-subscription")) | ("codex", Some("chatgpt-subscription"))
+                    ("antigravity", Some("google-subscription"))
+                        | ("grok", Some("xai-subscription"))
+                        | ("codex", Some("chatgpt-subscription"))
                 ) && !account_id.is_default()
             }
             FinalizeProviderAuthCandidate {
@@ -636,16 +717,18 @@ impl<L: Ledger> Link<L> {
                 auth_method,
                 ..
             } => {
-                if provider_id == "codex" {
+                if matches!(provider_id.as_str(), "codex" | "antigravity") {
                     vault = Some((provider_id.clone(), account_id.clone()));
                 }
                 matches!(
                     (provider_id.as_str(), auth_method.as_str()),
-                    ("grok", "xai-subscription") | ("codex", "chatgpt-subscription")
+                    ("antigravity", "google-subscription")
+                        | ("grok", "xai-subscription")
+                        | ("codex", "chatgpt-subscription")
                 ) && !account_id.is_default()
             }
             ApplyProviderAuth { envelope, .. } => {
-                if envelope.provider_id == "codex"
+                if matches!(envelope.provider_id.as_str(), "codex" | "antigravity")
                     || (matches!(
                         envelope.provider_id.as_str(),
                         "grok"
@@ -666,6 +749,7 @@ impl<L: Ledger> Link<L> {
                         | "grok"
                         | "matrix-pi-openai"
                         | "codex"
+                        | "antigravity"
                 ) && !envelope.account_id.is_default()
                     && envelope.auth_generation > 0
                     && (vault.is_some()
@@ -684,7 +768,17 @@ impl<L: Ledger> Link<L> {
                 BeginNativeLogin { provider, .. } | QueryNativeProfile { provider, .. } => {
                     super::vendor(provider)
                 }
+                CollectPortableUsage { .. } => Some(crate::Vendor::Google),
                 CollectNativeUsage { profile, .. } => super::vendor(&profile.provider_id),
+                BeginLogin { provider, .. } if provider == "antigravity" => {
+                    Some(crate::Vendor::Google)
+                }
+                ApplyProviderAuth { envelope, .. }
+                    if envelope.provider_id == "antigravity"
+                        && envelope.action == machine_wire::ProviderAuthAction::Apply =>
+                {
+                    Some(crate::Vendor::Google)
+                }
                 SubmitLoginCode { .. } => Some(crate::Vendor::Google),
                 _ => None,
             };

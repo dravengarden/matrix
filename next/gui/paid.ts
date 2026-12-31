@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 import { offer } from "./recovery.ts";
 import type { T_Entry } from "../crates/service/contract.generated.ts";
 import { acknowledged, type Service } from "./service.ts";
@@ -27,7 +28,7 @@ export async function decide(service: Pick<Service, "command">, session: string,
     operation = base + "-" + n;
   }
   const answer = await service.command({ tag: send ? "prompt" : "save_draft", session, operation,
-    text: item.text, ...(item.content ? { content: item.content } : {}) });
+    text: item.text, ...(item.content != null ? { content: item.content } : {}) });
   if (acknowledged(answer, send ? "accepted" : "stored", session, operation))
     return send ? "Accepted." : "Saved in Drafts.";
   return answer.tag === "refused" ? answer.reason : "Result unclear. Check the conversation and Drafts.";
@@ -47,11 +48,11 @@ export class PaidReturns {
   }
 
   update(session: string, items: readonly T_Entry[]): void {
-    if (items.length) {
+    if (items.length > 0) {
       this.#rows.set(session, items);
       this.#timer ??= setInterval(() => this.#sync(), 200);
     } else this.#rows.delete(session);
-    if (!this.#rows.size) this.close();
+    if (this.#rows.size === 0) this.close();
     else this.#sync();
   }
 
@@ -65,11 +66,11 @@ export class PaidReturns {
 
   #sync() {
     const session = this.current();
-    const item = session && this.#rows.get(session)?.[0];
+    const item = isTruthy(session) ? this.#rows.get(session)?.[0] : undefined;
     if (this.#shown === item) return;
     this.#hide?.();
     this.#shown = undefined;
-    if (!item || !session) return;
+    if (item == null || session == null || session === "") return;
     this.#shown = item;
     const valid = () => this.current() === session && this.#rows.get(session)?.[0]?.prompt === item.prompt;
     this.#hide = offer("paid", {

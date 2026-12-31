@@ -12,7 +12,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint --ignore-pattern public/wasm_exec.js && cd .. && bun tools/check-structure.ts",
+    "lint": "oxlint --deny-warnings --ignore-pattern public/wasm_exec.js && cd .. && bun tools/check-structure.ts",
     "test": "bun test src && bun test ./src/storeConnection.isolated.ts"
   },
   "dependencies": {

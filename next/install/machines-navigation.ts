@@ -8,18 +8,18 @@ export function onMachinesEntry(signal: AbortSignal, refresh: () => void): void 
   const checkSelection = () => {
     const turn = ++navigation;
     requestAnimationFrame(() => {
-      if (turn === navigation && document.querySelector(selected)) refresh();
+      if (turn === navigation && document.querySelector(selected) != null) refresh();
     });
   };
   document.addEventListener("click", event => {
     if (!(event.target instanceof Element)) return;
-    if (event.target.closest('[data-mobile-settings-route="machines"],' + section)) {
+    if ((event.target.closest('[data-mobile-settings-route="machines"],' + section)) != null) {
       navigation++;
       refresh();
-    } else if (event.target.closest("[data-desktop-global-action=settings]")) checkSelection();
+    } else if (event.target.closest("[data-desktop-global-action=settings]") != null) checkSelection();
   }, { signal, capture: true });
   window.addEventListener("keydown", event => {
-    if (event.target instanceof Element && event.target.closest("[data-modal-pane]") &&
-        document.querySelector(section) && !document.querySelector(selected)) checkSelection();
+    if (event.target instanceof Element && event.target.closest("[data-modal-pane]") != null &&
+        document.querySelector(section) != null && document.querySelector(selected) == null) checkSelection();
   }, { signal, capture: true });
 }

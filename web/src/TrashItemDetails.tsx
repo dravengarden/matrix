@@ -1,4 +1,5 @@
 import { Button, Stack, Typography } from "@mui/material";
+import { sessionMachineName } from "./sessionExecution";
 import { sessionListProjectLabel } from "./sessionProject";
 import {
   describeTrashAge,
@@ -79,7 +80,7 @@ export function TrashItemDetails({
       )}
       {row.kind === "trash-session" && (
         <Typography variant="caption" color="text.secondary">
-          {sessionListProjectLabel(row.session)} · {row.session.machine_id}. It stays asleep after
+          {sessionListProjectLabel(row.session)} · {sessionMachineName(row.session)}. It stays asleep after
           restore and resumes when you send it work.
         </Typography>
       )}

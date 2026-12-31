@@ -688,6 +688,7 @@ pub(super) fn parse(action: &str, args: Value, operation: &str) -> Result<Start,
         .unwrap_or_else(|| purpose.clone());
     let reason = input.reason.as_deref().map(display_label);
     Ok(Start {
+        image: None,
         provider: input.provider,
         purpose,
         instruction,

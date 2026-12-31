@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 import {
   array,
   decodeHandoff,
@@ -44,7 +45,7 @@ export async function handoff(
     if (path === "context" && req.method === "GET") return read();
     if (path === "continue-here" && req.method === "POST") {
       const v = await read();
-      return v?.destination ? send({ session, action: "resume", revision: v.revision }) : undefined;
+      return (v?.destination != null && v?.destination !== "") ? send({ session, action: "resume", revision: v.revision }) : undefined;
     }
     const raw: unknown = await req.json().catch(() => undefined);
     if (!record(raw)) return undefined;
@@ -66,7 +67,7 @@ export async function handoff(
       return undefined;
     const { sources, next_agent: next } = raw;
     if (!linkedIds(sources)) return undefined;
-    if (next === null && !sources.length)
+    if (next === null && sources.length === 0)
       return send({ session, action: "stage", revision, sources });
     if (!record(next)) return undefined;
     const named = profiles(choice) !== undefined;
@@ -75,12 +76,12 @@ export async function handoff(
       overrides != null &&
       (!record(overrides) ||
         Object.entries(overrides).some(
-          ([k, v]) => !["model", "effort"].includes(k) || typeof v !== "string" || !v,
+          ([k, v]) => !["model", "effort"].includes(k) || typeof v !== "string" || v === "",
         ))
     )
       return undefined;
     const selected = named ? selectProfile(agents(choice), next) : next;
-    if (!selected) return undefined;
+    if (selected == null) return undefined;
     const {
       agent_revision,
       machine_id,
@@ -92,7 +93,7 @@ export async function handoff(
     } = selected;
     if (
       (agent_revision != null && agent_revision !== 1) ||
-      preset ||
+      isTruthy(preset) ||
       (runtime_machine_id != null && runtime_machine_id !== machine_id)
     )
       return undefined;
@@ -106,7 +107,7 @@ export async function handoff(
       },
       true,
     );
-    if (!target) return undefined;
+    if (!isTruthy(target)) return undefined;
     if (typeof target["account"] === "string")
       target["account"] = placeOf(choice, target["account"], machine_id);
     const agent = named ? { id: next["agent_id"], revision: next["agent_revision"] } : undefined;
@@ -116,7 +117,7 @@ export async function handoff(
       revision,
       sources,
       machine: machine_id,
-      target: agent ? { ...target, agent } : target,
+      target: agent != null ? { ...target, agent } : target,
     });
   };
   const v = await edit().catch(() => null);
@@ -124,9 +125,9 @@ export async function handoff(
     return new Response("Hand-over unconfirmed. Check the session before trying again.", {
       status: 503,
     });
-  if (!v) return unavailable();
+  if (v == null) return unavailable();
   const delivery =
-    v.operation && v.destination
+    (v.operation != null && v.operation !== "") && (v.destination != null && v.destination !== "")
       ? {
           operation: v.operation,
           session_id: v.destination,
@@ -135,23 +136,27 @@ export async function handoff(
           source_kept: "The new agent uses this session as linked context.",
         }
       : null;
-  if (path === "context/send") return delivery ? Response.json(delivery) : unavailable();
-  if (!v.revision) return linked(call, session, req.signal);
+  if (path === "context/send") return delivery != null ? Response.json(delivery) : unavailable();
+  if ((v.revision === 0 || Number.isNaN(v.revision))) return linked(call, session, req.signal);
+  return showHandoff(v,choice,delivery);
+}
+
+function showHandoff(v:Exclude<ReturnType<typeof decodeHandoffView>,Refusal>,choice:unknown,delivery:object|null):Response{
   const available = new Set(v.available);
   const t = v.target;
   // The page sends staged overrides back when a linked source changes.
   // Profile defaults are not overrides, especially on a locked profile.
   const profile =
-    t?.agent &&
+    isTruthy(t?.agent) ?
     agents(choice).find(
       (row) => row["id"] === t.agent?.id && row["revision"] === t.agent?.revision,
-    );
+    ) : undefined;
   const overrides = {
     model: profile?.["model"] === t?.model ? undefined : t?.model,
     effort: profile?.["effort"] === t?.effort ? undefined : t?.effort,
   };
   const next_agent =
-    t?.provider && t.account
+    (t?.provider != null && t?.provider !== "") && (t.account != null && t.account !== "")
       ? {
           agent_id: t.agent?.id ?? agentId(t.provider, accountOf(choice, t.account)),
           agent_revision: t.agent?.revision ?? 1,
@@ -170,7 +175,7 @@ export async function handoff(
     applied_revision: v.applied,
     sources: v.sources,
     next_agent,
-    staged_agent: t?.agent ? { ...t.agent, overrides } : null,
+    staged_agent: t?.agent != null ? { ...t.agent, overrides } : null,
     handoff_resumed: v.resumed,
     delivery,
     max_sources: 32,

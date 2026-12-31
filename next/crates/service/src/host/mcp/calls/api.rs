@@ -98,6 +98,9 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
     if mode == Mode::List && action != "calls.list" {
         return no("calls_list_only");
     }
+    if action == "calls.capabilities" && args["capability"] == "image.generate" {
+        return images::capability(&door, &args);
+    }
     let parent = &door.binding.launch.session_id;
     let root = &door.root;
     let limits = door.policy.limits;
@@ -106,6 +109,9 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
             return no("invalid_operation");
         };
 
+        if action == "calls.start" && images::requested(&args) {
+            return images::start(&door, args, op).await;
+        }
         let input = match input::parse(&action, args.clone(), &op) {
             Ok(q) => q,
             Err(err) => return err.value(),
@@ -160,6 +166,9 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
                 return ok(value);
             }
             "managed.result" => {
+                if value["state"] == "delivery_pending" {
+                    return images::deliver(&door, value).await;
+                }
                 if matches!(value["state"].as_str(), Some("running" | "waiting_input")) {
                     return json!({"schema":1,"state":"error","call_id":value["call_id"],"error":{"code":"not_ready","admission":"accepted","message":"the call is still running or queued; use calls.inspect or calls.wait, then calls.result when terminal"}});
                 }
@@ -180,6 +189,7 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
         }
         if value["state"] != "open"
             || value["approval_waiting"] == true
+            || door.peers.upgrade().is_some_and(|p| p.stopping())
             || tokio::time::Instant::now() >= deadline
         {
             return finish(&door, Ok(value));
@@ -191,7 +201,7 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
     }
 }
 
-fn finish(door: &Door, result: anyhow::Result<Value>) -> Value {
+pub(super) fn finish(door: &Door, result: anyhow::Result<Value>) -> Value {
     match result {
         Ok(v) => v["call"]
             .as_str()

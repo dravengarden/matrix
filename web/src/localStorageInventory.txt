@@ -104,6 +104,10 @@ device-cache web/src/auth/signInBrowserConformance.tsx | getItem SUBSCRIPTION_SI
 device-cache web/src/auth/signInBrowserConformance.tsx | getItem SUBSCRIPTION_SIGN_IN_RETURN
 device-cache web/src/auth/signInBrowserConformance.tsx | removeItem SUBSCRIPTION_SIGN_IN_RETURN
 device-cache web/src/auth/signInBrowserConformance.tsx | setItem SUBSCRIPTION_SIGN_IN_RETURN
+device-cache web/src/automations/reviewReturn.ts | getItem key = "matrix:automation-review"
+device-cache web/src/automations/reviewReturn.ts | key "matrix:automation-review"
+device-cache web/src/automations/reviewReturn.ts | removeItem key = "matrix:automation-review"
+device-cache web/src/automations/reviewReturn.ts | setItem key = "matrix:automation-review"
 device-cache web/src/backgroundTaskAcknowledgements.ts | key "cowboy:background-tasks:ack"
 device-cache web/src/backgroundTaskAcknowledgements.ts | key "matrix:background-tasks:ack"
 device-cache web/src/backgroundTaskAcknowledgements.ts | key "matrix:background-tasks:ack"

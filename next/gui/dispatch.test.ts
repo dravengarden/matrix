@@ -1,3 +1,4 @@
+import { fieldAt, readObject, textBody, required, invokeHook } from "./fixture/inspect.ts";
 import {expect,test} from "bun:test";
 import {BrowserJournal, confirmedTakeBack, Delivery, openWaiting, restored, type Entry, type Decision} from "./dispatch.ts";
 import {Memory,locks} from "./fixture/journal.ts";
@@ -49,9 +50,9 @@ for(const winner of ["accepted","closed"]) test("refusal vs delayed copy: "+winn
   const sent: string[]=[];
   const delivery=box(async(url,init)=>{
     expect(url).toBe(path);
-    const body = JSON.parse(String(init.body));
-    sent.push(body.tag);
-    if(body.tag==="close"){
+    const body = readObject(init.body);
+    sent.push(textBody(body["tag"]));
+    if(body["tag"]==="close"){
       expect(body).toEqual({tag:"close",...key});
       expect(new Headers(init.headers).get("matrix-ledger")).toBe(mark);
       return reply({...key,tag:winner});
@@ -94,10 +95,10 @@ test("a replacement tab takes a cut request over, in order, with Stop independen
   const gate=Promise.withResolvers<void>();
   const sent:string[]=[];
   const endpoint:Call=async(_,init)=>{
-    const q=JSON.parse(String(init.body));
-    sent.push(q.operation);
-    if(q.tag==="prompt")await gate.promise;
-    return reply({tag:q.tag==="rename"?"stored":"accepted",session,operation:q.operation});
+    const q=readObject(init.body);
+    sent.push(textBody(q["operation"]));
+    if(q["tag"]==="prompt")await gate.promise;
+    return reply({tag:q["tag"]==="rename"?"stored":"accepted",session,operation:q["operation"]});
   };
   const lock=locks();
   const tab=()=>new Delivery("me",mark,journal,endpoint,()=>true,()=>undefined,lock,wait);
@@ -127,9 +128,9 @@ test("each numbered family repeats on the service hop only",async()=>{
   const memory=new Memory();
   let attempts=0;
   const delivery=box(async()=>{
-    if(++attempts%2)throw new Error("cut");
+    if(Boolean(++attempts%2) === true)throw new Error("cut");
     const row=memory.rows[0];
-    if(row)seen.push(row);
+    if(row != null)seen.push(row);
     return reply(ok);
   },memory);
   for(const [url,tag] of [["/v1/account","begin_login"],["/v1/account/a","cancel_login"],["/v1/push","choose"],
@@ -148,9 +149,9 @@ for(const tag of ["replace","withdraw"]) test(tag+" checks the source before cha
   for(const result of ["closed","accepted"]){
     const sent:string[]=[];
     const delivery=box(async(_,init)=>{
-      const q=JSON.parse(String(init.body));
-      sent.push(q.tag+":"+q.operation);
-      return reply({session,operation:q.operation,tag:q.tag==="close"?result:"accepted"});
+      const q=readObject(init.body);
+      sent.push(q["tag"]+":"+q["operation"]);
+      return reply({session,operation:q["operation"],tag:q["tag"]==="close"?result:"accepted"});
     });
     const change=tag==="replace"?{text:"edited"}:{to_draft:true};
     const answer=await new Service((p,i)=>delivery.call(p,i)).command({...key,tag,prompt:"source",...change});
@@ -184,11 +185,11 @@ test("a definite refusal cannot block its successor or release a late first copy
   const journal=new Memory();
   const sent:string[]=[];
   const delivery=box(async(_,init)=>{
-    const q=JSON.parse(String(init.body));
-    sent.push(q.tag+":"+q.operation);
-    if(q.tag==="close")return reply({tag:"closed",session,operation:q.operation});
-    if(q.operation==="op")return fail("not accepted: unavailable");
-    return reply({...ok,operation:q.operation});
+    const q=readObject(init.body);
+    sent.push(q["tag"]+":"+q["operation"]);
+    if(q["tag"]==="close")return reply({tag:"closed",session,operation:q["operation"]});
+    if(q["operation"]==="op")return fail("not accepted: unavailable");
+    return reply({...ok,operation:q["operation"]});
   },journal);
   const [a,b]=await Promise.all([delivery.call(path,post(prompt)),delivery.call(path,post({...prompt,operation:"next"}))]);
   expect([a.status,b.status]).toEqual([409,200]);
@@ -209,8 +210,8 @@ test(action + " closes on the source before reporting a refusal", async () => {
   const path = "/v1/" + action;
   const steps:string[]=[];
   const delivery=box(async (url,init)=>{
-    const q=JSON.parse(String(init.body));
-    steps.push(url + ":" + q.session + ":" + q.operation);
+    const q=readObject(init.body);
+    steps.push(url + ":" + q["session"] + ":" + q["operation"]);
     if (url === path) return new Response("conflict",{status:409,headers:{"Matrix-Ledger":mark}});
     return reply({...key,tag:"closed"});
   });
@@ -241,7 +242,7 @@ test("a live second tab takes over on owner exit without a reload or overlapping
   await Bun.sleep(10);
   disconnect.resolve();
   await done;
-  for(let i=0; i<100 && journal.rows.length; i++) await wait();
+  for(let i=0; i<100 && journal.rows.length > 0; i++) await wait();
   expect(calls).toEqual(["first","second"]);
   expect(journal.rows).toEqual([]);
 });
@@ -250,10 +251,10 @@ test("an offline burst leaves a slot for Stop and never runs more than four requ
   const release=Promise.withResolvers<void>();
   const started:string[]=[];
   const delivery=box(async (_,init)=>{
-    const q=JSON.parse(String(init.body));
-    started.push(q.tag);
+    const q=readObject(init.body);
+    started.push(textBody(q["tag"]));
     await release.promise;
-    return reply({tag:"accepted",session:q.session,operation:q.operation});
+    return reply({tag:"accepted",session:q["session"],operation:q["operation"]});
   });
   const work=Array.from({length:8},(_,i)=>delivery.call(path,post({...prompt,session:"n-"+i})));
   await Bun.sleep(20);
@@ -283,10 +284,10 @@ test("busy update pauses twice without blocking a prompt, then closes once", asy
   const gate=Promise.withResolvers<void>(), paused=Promise.withResolvers<void>();
   const steps:string[]=[], delays:number[]=[];
   const delivery=new Delivery("me",mark,journal,async(_,init)=>{
-    const q=JSON.parse(String(init.body));
-    steps.push(q.tag);
-    if(q.tag==="prompt") return reply(ok);
-    return q.tag==="close"?reply({tag:"closed",session,operation:q.operation}):fail(busy);
+    const q=readObject(init.body);
+    steps.push(textBody(q["tag"]));
+    if(q["tag"]==="prompt") return reply(ok);
+    return q["tag"]==="close"?reply({tag:"closed",session,operation:q["operation"]}):fail(busy);
   },()=>true,()=>undefined,locks(),async ms=>{delays.push(ms);paused.resolve();await gate.promise;});
   delivery.resends.session=()=>"codex";
   const update=delivery.call(path,post({tag:"hibernate",session,operation:"update",reload:true}));
@@ -304,8 +305,8 @@ test("an unmarked answer is inconclusive, a refused write survives a lost close 
   let live=true;
   const steps:string[]=[];
   const endpoint:Call=async(_,init)=>{
-    const q=JSON.parse(String(init.body));
-    steps.push(q.tag);
+    const q=readObject(init.body);
+    steps.push(textBody(q["tag"]));
     if(steps.length===1)return Response.json(ok);
     if(steps.length===2)return fail("not accepted: session changed, retry with the same operation ID");
     if(steps.length===3){live=false;throw new Error("cut");}
@@ -320,13 +321,13 @@ test("an unmarked answer is inconclusive, a refused write survives a lost close 
 });
 
 test("large uploads get the slow-line budget",async()=>{
-  const timeout=AbortSignal.timeout;
+  const originalTimeout=required(Object.getOwnPropertyDescriptor(AbortSignal,"timeout")); const timeout=AbortSignal.timeout.bind(AbortSignal);
   let ms=0;
   try {
     AbortSignal.timeout=n=>{ms=n;return timeout(n);};
     await box(async()=>reply({})).call("/v1/uploads/"+"b".repeat(64),{method:"PUT",body:new Uint8Array(8_000_000)});
     expect(ms).toBe(350000);
-  } finally { AbortSignal.timeout=timeout; }
+  } finally { Object.defineProperty(AbortSignal,"timeout",originalTimeout); }
 });
 
 for(const again of [true,false]) test("restore decision survives reload and belongs to one tab: "+again,async()=>{
@@ -334,11 +335,11 @@ for(const again of [true,false]) test("restore decision survives reload and belo
   const fresh="e".repeat(24);
   const sent:string[]=[];
   const endpoint:Call=async(_,init)=>{
-    const q=JSON.parse(String(init.body));
+    const q=readObject(init.body);
     if(new Headers(init.headers).get("matrix-ledger")===mark)
       return reply({tag:"error",field:"ledger",rule:"restored, check first",value:""},409,fresh);
-    sent.push(String(init.body));
-    return reply({...ok,operation:q.operation},200,fresh);
+    sent.push(textBody(init.body));
+    return reply({...ok,operation:q["operation"]},200,fresh);
   };
   await box(endpoint,journal).call(path,post(prompt));
   const tab=async(owner="me")=>{
@@ -353,15 +354,15 @@ for(const again of [true,false]) test("restore decision survives reload and belo
   expect(a?.text).toBe(prompt.text);
   expect(b?.session).toBe(session);
   expect(sent).toHaveLength(0);
-  if(!a||!b)throw new Error("Missing restore choices");
+  if(a == null||b == null)throw new Error("Missing restore choices");
   await Promise.all([a.decide(again),b.decide(true)]);
   await Bun.sleep(20);
   expect(await tab()).toBeUndefined();
   expect(journal.rows).toHaveLength(0);
   expect(sent).toHaveLength(Number(again));
   if(again){
-    const q=JSON.parse(String(sent[0]));
-    expect(q.operation).not.toBe(operation);
+    const q=readObject(sent[0]);
+    expect(fieldAt(q, "operation")).not.toBe(operation);
     expect({...q,operation}).toEqual(prompt);
   }
 });
@@ -370,11 +371,11 @@ test("120 waiting sessions share three slots and reserve one for Stop",async()=>
   const journal=new Memory(), release=Promise.withResolvers<void>();
   let open=0,peak=0;
   const sender=box(async(_,init)=>{
-    const q=JSON.parse(String(init.body));
+    const q=readObject(init.body);
     peak=Math.max(peak,++open);
-    if(q.tag!=="stop")await release.promise;
+    if(q["tag"]!=="stop")await release.promise;
     open--;
-    return reply({tag:"stored",operation:q.operation,session:q.session});
+    return reply({tag:"stored",operation:q["operation"],session:q["session"]});
   },journal);
   const writing=Array.from({length:120},(_,i)=>sender.call(path,post({tag:"rename",title:"one",session:"n-"+i,operation:"edit-"+i})));
   await Bun.sleep(20);
@@ -402,7 +403,7 @@ test("a cut before the request journal commit also has a restore decision",async
     await decision?.decide(false);
     expect(journal.rows).toHaveLength(0);
   } finally {
-    if(old)Object.defineProperty(globalThis,"localStorage",old);
+    if(old != null)Object.defineProperty(globalThis,"localStorage",old);
     else Reflect.deleteProperty(globalThis,"localStorage");
   }
 });
@@ -425,10 +426,10 @@ for (const status of [507,502,413]) test("slow prompt explains "+status+" and co
   const notices:string[]=[];
   let live=true, count=0;
   const delivery=new Delivery("me",mark,journal,async(_,init)=>{
-    sent.push(String(init.body));
-    const q=JSON.parse(String(init.body));
-    if(q.session===session && ++count<=7) return reply({},status,status===413?"":mark);
-    return reply({...ok,operation:q.operation,session:q.session});
+    sent.push(textBody(init.body));
+    const q=readObject(init.body);
+    if(q["session"]===session && ++count<=7) return reply({},status,status===413?"":mark);
+    return reply({...ok,operation:q["operation"],session:q["session"]});
   },()=>live,()=>{},locks(),async ms=>{
     delays.push(ms);
     if(delays.length===7){blocked.resolve();await resume.promise;}
@@ -445,8 +446,8 @@ for (const status of [507,502,413]) test("slow prompt explains "+status+" and co
   expect(notices[0]).toContain(status===507?"Storage is full":String(status));
   expect(notices.at(-1)).toBe("clear");
   expect(delays.slice(0,7)).toEqual([125,250,500,1000,2000,4000,5000]);
-  expect(sent.slice(0,7)).toEqual(Array(7).fill(JSON.stringify(prompt)));
-  expect(sent.slice(7).map(body=>JSON.parse(body).operation)).toEqual(["op","op","second"]);
+  expect(sent.slice(0,7)).toEqual(Array.from({length:7},()=>JSON.stringify(prompt)));
+  expect(sent.slice(7).map(body=>readObject(body)["operation"])).toEqual(["op","op","second"]);
   expect(journal.rows).toEqual([]);
 });
 
@@ -457,10 +458,10 @@ test("take back persists close before reload and never retries the cancelled tex
   const posts:string[]=[];
   let active=true;
   const page=new Delivery("me",mark,journal,async(_,init)=>{
-    posts.push(JSON.parse(String(init.body)).tag);
+    posts.push(textBody(readObject(init.body)["tag"]));
     return reply({},507);
   },()=>active,()=>{},lock,()=>paused.promise,5);
-  page.onSlow=(_,item)=>{ if(item) arrived.resolve(item.stop); };
+  page.onSlow=(_,item)=>{ if(item != null) arrived.resolve(()=>item.stop()); };
   const sending=page.call(path,post(prompt));
   await (await arrived.promise)();
   active=false;
@@ -468,9 +469,9 @@ test("take back persists close before reload and never retries the cancelled tex
   await sending;
   expect(journal.rows[0]?.body).toBe(JSON.stringify(prompt));
   const second=new Delivery("me",mark,journal,async(_,init)=>{
-    const q=JSON.parse(String(init.body));
-    expect(q.operation).toBe(operation);
-    posts.push(q.tag);
+    const q=readObject(init.body);
+    expect(q["operation"]).toBe(operation);
+    posts.push(textBody(q["tag"]));
     if(posts.length===2) throw Error("lost close");
     return reply({tag:"closed",...key});
   },()=>true,t=>{ if(t.startsWith("Taken back")) resumed.resolve(); },lock,wait,5);
@@ -485,7 +486,7 @@ test("taking back a hung write never claims success when acceptance won",async()
   const entered=Promise.withResolvers<()=>Promise<void>>();
   const late=Promise.withResolvers<Response>();
   const page=new Delivery("me",mark,new Memory(),()=>late.promise,()=>true,t=>notices.push(t),locks(),wait,5);
-  page.onSlow=(_,item)=>{ if(item) entered.resolve(item.stop); };
+  page.onSlow=(_,item)=>{ if(item != null) entered.resolve(()=>item.stop()); };
   const sending=page.call(path,post(prompt));
   await (await entered.promise)();
   late.resolve(reply(ok));
@@ -496,10 +497,10 @@ test("taking back a hung write never claims success when acceptance won",async()
 test("only a matched Take back close lets the page return the composer text",async()=>{
   const requested=Promise.withResolvers<()=>Promise<void>>();
   const page=new Delivery("me",mark,new Memory(),async(_,init)=>{
-    const q=JSON.parse(String(init.body));
-    return q.tag==="close" ? reply({...key,tag:"closed"}) : reply({},507);
+    const q=readObject(init.body);
+    return q["tag"]==="close" ? reply({...key,tag:"closed"}) : reply({},507);
   },()=>true,()=>{},locks(),wait,5);
-  page.onSlow=(_,item)=>{ if(item) requested.resolve(item.stop); };
+  page.onSlow=(_,item)=>{ if(item != null) requested.resolve(()=>item.stop()); };
   const sending=new Service(async(path,init)=>{
     const response=await page.call(path,init);
     expect(confirmedTakeBack(response,session,operation)).toBe(true);
@@ -515,7 +516,7 @@ test("only a matched Take back close lets the page return the composer text",asy
 test("a database that never opens is given up, and one that opens late is closed",async()=>{
   const before=globalThis.indexedDB;
   const asked:Record<string,unknown>[]=[];
-  let answer=(_:Record<string,unknown>):void=>undefined;
+  let answer:(value:Record<string,unknown>)=>void=()=>undefined;
   Object.defineProperty(globalThis,"indexedDB",{configurable:true,value:{open:()=>{
     const request:Record<string,unknown>={}; asked.push(request); queueMicrotask(()=>answer(request)); return request;
   }}});
@@ -524,15 +525,15 @@ test("a database that never opens is given up, and one that opens late is closed
     let closed=0;
     const late=asked[0]??{};
     late["result"]={close:()=>{closed++;}};
-    (late["onsuccess"] as ()=>void)();
+    (()=>invokeHook(late["onsuccess"]))();
     expect(closed).toBe(1);
     // The first open fails, the second one brings the rows.
     answer=request=>{
-      if(asked.length===2)return (request["onerror"] as ()=>void)();
+      if(asked.length===2)return (()=>invokeHook(request["onerror"]))();
       const read={result:[]};
-      const tx:Record<string,unknown>={objectStore:()=>({index:()=>({getAll:()=>{queueMicrotask(()=>(tx["oncomplete"] as ()=>void)());return read;}})})};
+      const tx:Record<string,unknown>={objectStore:()=>({index:()=>({getAll:()=>{queueMicrotask(()=>(()=>invokeHook(tx["oncomplete"]))());return read;}})})};
       request["result"]={transaction:()=>tx,close:()=>undefined};
-      (request["onsuccess"] as ()=>void)();
+      (()=>invokeHook(request["onsuccess"]))();
     };
     expect(await new BrowserJournal().pending("owner")).toEqual([]);
     expect(asked.length).toBe(3);
@@ -550,12 +551,12 @@ test("after a way back a waiting text is confirmed once by a service without mar
   expect(journal.rows).toHaveLength(1);
   const taken=new Set<string>();
   const back=box(async(_,init)=>{
-    const q=JSON.parse(String(init.body));
-    sent.push(q.tag+":"+q.operation);
-    if(q.operation==="no")return Response.json({tag:"error",field:"operation",rule:"not accepted: unavailable",value:""},{status:409});
-    if(q.tag!=="prompt")return new Response("unknown variant",{status:422});
-    taken.add(q.operation);
-    return Response.json({tag:"accepted",session,operation:q.operation});
+    const q=readObject(init.body);
+    sent.push(q["tag"]+":"+q["operation"]);
+    if(q["operation"]==="no")return Response.json({tag:"error",field:"operation",rule:"not accepted: unavailable",value:""},{status:409});
+    if(q["tag"]!=="prompt")return new Response("unknown variant",{status:422});
+    taken.add(textBody(q["operation"]));
+    return Response.json({tag:"accepted",session,operation:q["operation"]});
   },journal);
   back.older=true;
   await back.resume();
@@ -565,7 +566,7 @@ test("after a way back a waiting text is confirmed once by a service without mar
   expect((await back.call(path,post({...prompt,operation:"next"}))).status).toBe(200);
   // It closes no number, so its refusal gives the text back at once.
   const refused=await back.call(path,post({...prompt,operation:"no"}));
-  expect([refused.status,(await refused.json()).rule]).toEqual([409,"not accepted: unavailable"]);
+  expect([refused.status,fieldAt(await refused.json(), "rule")]).toEqual([409,"not accepted: unavailable"]);
   expect(await back.close(session,"next")).toBe(false);
   expect(sent).toEqual(["prompt:op","prompt:next","prompt:no"]);
   expect(journal.rows).toHaveLength(0);
@@ -576,11 +577,11 @@ test("a service without marks never runs what was taken back, nor an unchecked R
   let live=true;
   const held={...prompt,operation:"taken"};
   await box(async()=>{live=false;throw new Error("cut");},journal,()=>live).call(path,post(held));
-  const row=journal.rows[0]!;
+  const row=required(journal.rows[0]);
   await journal.update({...row,refusal:{status:409,text:JSON.stringify({tag:"error",field:"operation",rule:"not accepted: Taken back. It can never run.",value:""})}});
   const sent:string[]=[];
   live=true;
-  const back=box(async(_,init)=>{sent.push(String(init.body));return Response.json(ok);},journal,()=>live);
+  const back=box(async(_,init)=>{sent.push(textBody(init.body));return Response.json(ok);},journal,()=>live);
   back.older=true;
   await back.resume();
   const resume=await back.call(path,post({tag:"resume",session:"n-other",operation:"r",pause_mark:"a".repeat(64)}));
@@ -588,7 +589,7 @@ test("a service without marks never runs what was taken back, nor an unchecked R
   await Bun.sleep(20);
   live=false;
   expect(sent).toEqual([]);
-  expect(journal.rows.map(r=>JSON.parse(String(r.body)).operation)).toEqual(["taken"]);
+  expect(journal.rows.map(r=>fieldAt(JSON.parse(String(r.body)), "operation"))).toEqual(["taken"]);
 });
 
 test("a frozen lock holder cannot strand the head or let the next prompt pass it", async () => {
@@ -599,9 +600,9 @@ test("a frozen lock holder cannot strand the head or let the next prompt pass it
   await journal.add({id:"sleeping",owner:"me",lane,mark,path,method:"POST",headers:[],body:JSON.stringify(prompt)});
   const seen: string[] = [];
   const delivery = new Delivery("me",mark,journal,async (_,init)=>{
-    const q = JSON.parse(String(init.body));
-    seen.push(q.operation);
-    return reply({...ok,operation:q.operation});
+    const q = readObject(init.body);
+    seen.push(textBody(q["operation"]));
+    return reply({...ok,operation:q["operation"]});
   },()=>true,()=>undefined,lock,wait,100,20);
   try {
     await Promise.race([delivery.call(path,post({...prompt,operation:"later"})),Bun.sleep(500)]);
@@ -623,12 +624,12 @@ test("a thawed sender stops when its prompt was already recovered", async () => 
   const original=first.call(path,post(prompt));
   await started.promise;
   const second=new Delivery("me",mark,journal,async(_,init)=>{
-    expect(String(init.body)).toBe(JSON.stringify(prompt));
+    expect(textBody(init.body)).toBe(JSON.stringify(prompt));
     fresh++;
     return reply(ok);
   },()=>true,()=>undefined,lock,wait,100,20);
   await second.resume();
-  for (let i=0;i<200 && !fresh;i++) await wait();
+  for (let i=0;i<200 && (fresh === 0 || Number.isNaN(fresh));i++) await wait();
   thaw.resolve();
   await original;
   expect([old,fresh]).toEqual([1,1]);

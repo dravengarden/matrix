@@ -20,7 +20,7 @@ import { clearDeliveryOptionsCache } from "../deliveryPolicy";
 import { newServiceOnly } from "../auth/probeLater";
 import { createEarlyReconnect, earlyReconnectDelay, returnDelay } from "../earlyReconnect";
 import { retryDraftRestore } from "../draftStore";
-import { legacyRecordsAnnouncement } from "../legacyRecordsNotice";
+import { inspectLegacyRecordsOnce } from "./inspectLegacyRecords";
 import { classifyReadFailure, isTransientFailure } from "../networkRecovery";
 import { reportClientLog, reportClientMetric, startClientSpan } from "../observability";
 import { retryPendingEditRestore } from "../pendingEditStore";
@@ -34,7 +34,6 @@ import { setRemovalFenceDataset } from "../removedSessionFence";
 import { type SessionActionOwner, SessionActionCancelled, waitForSessionAction } from "../sessionActionWait";
 import { boundSocketUrl } from "../sessionDelta";
 import { SOCKET_BOOTSTRAP_TIMEOUT_MS, SOCKET_UPGRADE_TIMEOUT_MS, createSocketGuards } from "../socketGuards.ts";
-import { IdbPersistenceError } from "@cowboy/state-sync-idb";
 import { type AbandonReason, FOREGROUND_PROBE_MS, type MeHandshake, PRODUCT_AUTH_LOST_EVENT, STALE_MS, type State } from "./types";
 import { adoptSocket, closeProductSync, ensurePeeked, foregroundProbe, isConnected, liveness, notify, outage, peekedSessions, qClients, reconnect, replica, replicaTails, rt, seededCreatedLineage, setState, syncClients, telemetryOperations, waitForState } from "./state";
 import { hydrateReplica, prefetch, publishSyncStatus, reportSyncStorageFailure } from "./replica";
@@ -350,34 +349,6 @@ function scheduleReconnect(delay: number, reason = "backoff"): void {
     connect();
   });
   publishSyncStatus();
-}
-
-function inspectLegacyRecordsOnce(): void {
-  if (rt.legacyRecordsInspected) return;
-  rt.legacyRecordsInspected = true;
-  void syncDatabase.legacyRecords().then((keys) => {
-    if (rt.productSessionAbandoned) return;
-    const announcement = legacyRecordsAnnouncement(keys);
-    // Logged on every load, warned on at most one: when this notice was
-    // repeating on an iPad there was no way to tell from the outside WHY, so
-    // the decision is now visible in VictoriaLogs
-    // (`event_name:legacy_records_notice`) even when nothing is shown.
-    reportClientLog("info", "legacy_records_notice", "Legacy record notice decided", {
-      reason: announcement.reason,
-      retained: announcement.count,
-      announced: announcement.announce,
-    });
-    if (announcement.announce) {
-      notify("Legacy browser records were retained separately and will not be sent. Review local recovery in Settings → Info.", "warning");
-    }
-  }).catch((error: unknown) => {
-    if (rt.productSessionAbandoned) return;
-    reportClientLog("warn", "legacy_records_inspection_failed", "Legacy record inspection failed", {
-      error_name: error instanceof Error ? error.name : typeof error,
-      error_code: error instanceof IdbPersistenceError ? error.code : "",
-    });
-    notify("Local data inspection failed. Existing browser records have not been deleted.", "warning");
-  });
 }
 
 export function connect(): void {

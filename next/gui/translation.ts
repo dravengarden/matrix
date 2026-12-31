@@ -49,7 +49,7 @@ async function reading(
   switch (req.method + " " + (id === undefined ? "new" : action)) {
     case "GET events":
     case "DELETE ":
-      if (query.size !== 1 || !reader) return unavailable();
+      if (query.size !== 1 || (reader == null || reader === "")) return unavailable();
       suffix = "?" + new URLSearchParams({ reader }).toString();
       break;
     case "POST new":
@@ -74,7 +74,7 @@ async function reading(
   if (reply.ok) return reply;
   // The page drops this body unwatched. In WebKit that fails loudly once the
   // reader is closed, so there is none.
-  void reply.body?.cancel().catch(() => undefined);
+  void ((reply.body?.cancel()) ?? Promise.resolve()).catch(() => undefined);
   return new Response(null, { status: reply.status });
 }
 
@@ -130,7 +130,8 @@ export async function translationRequest(
     )
       return unavailable();
     const { enabled, default_mode, ...rest } = { ...prefs(v).values, ...changes };
-    if (Object.entries(fixed).some(([key, value]) => rest[key as keyof typeof fixed] !== value))
+    const options:Record<string,unknown> = rest;
+    if (Object.entries(fixed).some(([key, value]) => options[key] !== value))
       return unavailable();
     const edit = decodeReaderWrite({
       dataset: req.headers.get("x-cowboy-dataset"),

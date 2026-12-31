@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { decodeResponse, Refusal } from "../crates/service/contract.generated.ts";
 import { Matrix } from "./line.ts";
@@ -47,7 +48,7 @@ function service(): Service {
     if (path === "/v1/watch") return new Response(JSON.stringify(later) + "\n");
     if (path === "/v1/transcript")
       return Response.json({ events: [event], first: 1, last: 1, ...later });
-    const asked: unknown = JSON.parse(String(init.body));
+    const asked: unknown = readObject(init.body);
     const tag = typeof asked === "object" && asked !== null && "tag" in asked ? asked.tag : "";
     return Response.json(answers[String(tag)] ?? { tag: "stored" });
   });

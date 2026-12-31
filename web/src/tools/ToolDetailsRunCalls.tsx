@@ -160,16 +160,14 @@ function ToolDetailsRunCallRow({
     >
       <Typography
         variant="caption"
-        sx={{
-          ...(desktop
+        sx={(desktop
             ? {
                 ...UI_TYPOGRAPHY_VARIANTS.mono,
                 fontSize: UI_TYPE.xs,
                 color: selected ? tokenVar("accent.fg") : tokenVar("text.muted"),
                 fontVariantNumeric: "tabular-nums",
               }
-            : { color: selected ? "primary.main" : "text.disabled", fontWeight: 700 }),
-        }}
+            : { color: selected ? "primary.main" : "text.disabled", fontWeight: 700 })}
       >
         {callIndex + 1}
       </Typography>

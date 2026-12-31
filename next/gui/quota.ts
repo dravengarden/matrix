@@ -1,9 +1,10 @@
+import { isTruthy } from "./truth.ts";
 import type { T_Meter, T_Quota, T_QuotaRefresh } from "../crates/service/account/contract.generated.ts";
 import type { Account } from "./accounts.ts";
 import type { Call } from "./service.ts";
 
 function windowReport(m: T_Meter | undefined, minutes: number) {
-  if (!m) return undefined;
+  if (m == null) return undefined;
   return { windowDurationMins: minutes, usedPercent: m.used, resetsAt: m.reset };
 }
 
@@ -17,7 +18,7 @@ const schedule = (r: T_QuotaRefresh | undefined) => r === undefined ? {} : { ref
 
 export function limits(q: T_Quota | undefined, provider = "codex", refresh?: T_QuotaRefresh): Record<string, unknown> | undefined {
   if (provider === "antigravity") {
-    if (!q?.limits?.length) return undefined;
+    if (!isTruthy(q?.limits?.length)) return undefined;
     // The shape of the old service: one named bucket per limit of Google.
     return {
       provider,
@@ -33,7 +34,7 @@ export function limits(q: T_Quota | undefined, provider = "codex", refresh?: T_Q
       },
     };
   }
-  if (!q || (!q.short && !q.week)) return undefined;
+  if (q == null || (q.short == null && q.week == null)) return undefined;
   return {
     provider: "openai",
     status: "available",
@@ -84,7 +85,7 @@ const reasons: Record<string, string> = {
 async function limitsRefusal(result: Response | undefined): Promise<string> {
   if (result?.status === 409) return "Account on hold or Machine unavailable.";
   const word = result?.status === 502 ? await result.text().catch(() => "") : "";
-  return (Object.hasOwn(reasons, word) && reasons[word]) || "No new reading confirmed.";
+  return (Object.hasOwn(reasons, word) ? reasons[word] : undefined) ?? "No new reading confirmed.";
 }
 
 // Only the two manual Refresh actions reach this function. Ordinary GETs and
@@ -101,7 +102,7 @@ export async function refreshWindows(
   const all = path === "/api/usage";
   const labels = new Map(placed.filter((a) => (a.provider === "codex" || (google && a.provider === "antigravity")) &&
     (all || path === "/api/provider-accounts/bound-" + a.scope + "/usage")).map(a => [a.scope, a.provider]));
-  if (!labels.size) return new Response("No account with readable limits is available.", { status: 409 });
+  if (labels.size === 0) return new Response("No account with readable limits is available.", { status: 409 });
   const errors: string[] = [];
   let changed = false;
   await Promise.all([...labels].map(async ([label, provider]) => {
@@ -121,6 +122,6 @@ export async function refreshWindows(
   }));
   if (changed && all && typeof window !== "undefined")
     window.dispatchEvent(new CustomEvent("cowboy:account-usage-changed", { detail: owner }));
-  if (errors.length) return new Response(errors.join("\n"), { status: 409 });
+  if (errors.length > 0) return new Response(errors.join("\n"), { status: 409 });
   return all ? Response.json(emptyUsage) : new Response(null, { status: 204 });
 }

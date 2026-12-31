@@ -114,7 +114,7 @@ afterEach(async () => {
   await settled();
   qClients.delete(sessionId);
   qRestores.delete(sessionId);
-  for (const [id, entry] of [...optTimers]) if (entry.session === sessionId) clearOptTimers(id);
+  for (const [id, entry] of Array.from(optTimers)) if (entry.session === sessionId) clearOptTimers(id);
   for (const ids of [qStatus, qFailure, qNativeReceipts]) ids.clear();
   continuedSends.clear();
   clearDeliveryOptionsCache();

@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 // Unlike a composer submit, the original page sends a fork question without
 // an outbox entry. Record it synchronously before the page can navigate.
 // Only the originating document may post. Recovery may only look up a posted question.
@@ -36,9 +37,9 @@ export class ReviewSubmit {
           localStorage.removeItem(submitKey(session, operation));
         };
         const posted = () => localStorage.getItem(submitKey(session, operation)) === "1";
-        if (!posted() && current() && await submit?.()) return finish();
+        if (!posted() && isTruthy(current()) && (await submit?.()) === true) return finish();
         const matrix = current();
-        if (!matrix) return;
+        if (!isTruthy(matrix)) return;
         // The marker is written before fetch. A replacement connection
         // must check the same operation, even if it never saw the POST.
         if (posted()) {
@@ -64,7 +65,7 @@ export class ReviewSubmit {
         }
       });
     } catch {
-      if (current()) this.#page.tell("Check the fork. Saving the question could not be confirmed.");
+      if (isTruthy(current())) this.#page.tell("Check the fork. Saving the question could not be confirmed.");
     }
   }
 
@@ -73,14 +74,14 @@ export class ReviewSubmit {
     const session = message["session_id"];
     const operation = message["cmid"];
     const text = message["text"];
-    if (!identity || typeof session !== "string" || typeof operation !== "string" || typeof text !== "string") return;
+    if ((identity == null || identity === "") || typeof session !== "string" || typeof operation !== "string" || typeof text !== "string") return;
     const key = prefix(identity) + operation;
     try {
       localStorage.setItem(key, JSON.stringify({ session, operation, text }));
     } catch {
-      void this.#page.connected()?.keepReview(session, "draft-" + operation, text).catch(() => false)
+      void (this.#page.connected()?.keepReview(session, "draft-" + operation, text).catch(() => false)
         .then(saved => this.#page.tell(saved ? "Not sent. Saved to the fork’s Drafts." :
-          "Not sent. Cannot save the fork question. Check device storage."));
+          "Not sent. Cannot save the fork question. Check device storage.")) ?? Promise.resolve()).catch(error => globalThis.reportError(error));
       return;
     }
     await this.#run(identity, key, submit);
@@ -88,10 +89,10 @@ export class ReviewSubmit {
 
   recover(): void {
     const identity = this.#page.identity();
-    if (!identity) return;
+    if ((identity == null || identity === "")) return;
     this.#noticeAfter = performance.now() + 2000;
     for (const key of Object.keys(localStorage)) {
-      if (key.startsWith(prefix(identity))) void this.#run(identity, key);
+      if (key.startsWith(prefix(identity))) void this.#run(identity, key).catch(error => globalThis.reportError(error));
     }
   }
 }

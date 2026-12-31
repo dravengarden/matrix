@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 import { placeOf } from "./names.ts";
 import { agents, agentId } from "./placements.ts";
 import { strictJson } from "../contract/strict-json.ts";
@@ -19,7 +20,7 @@ const only = (o: Record<string, unknown>, fields: string) =>
 
 function duration(value: unknown): number | undefined {
   const parts = typeof value === "string" && /^(\d+)(s|m|h|d)$/.exec(value);
-  if (!parts || !parts[1]) return undefined;
+  if (!isTruthy(parts) || (parts[1] == null || parts[1] === "")) return undefined;
   return (
     Number(parts[1]) *
     (parts[2] === "s" ? 1000 : parts[2] === "m" ? 60000 : parts[2] === "h" ? 3600000 : 86400000)
@@ -126,7 +127,7 @@ function definition(row: T_AutomationInfo) {
     slug: row.id,
     pause_epoch: row.revision,
     next_due_at_ms: row.due ?? null,
-    pending_revision_id: row.state === "pending" ? revision : null,
+    pending_revision_id: row.proposal !== undefined ? String(row.proposal) : row.state === "pending" ? revision : null,
     active_revision_id: row.state === "active" || stopped(row) ? revision : null,
     circuit_open_latched: row.state === "circuit_open",
   };
@@ -148,6 +149,7 @@ function receipt(id: string, run: T_AutomationRun) {
 
 function card(row: T_AutomationInfo) {
   const rev = String(row.revision);
+  const pending = definition(row).pending_revision_id;
   return {
     ref: "automation:" + row.id,
     name: row.title,
@@ -157,9 +159,9 @@ function card(row: T_AutomationInfo) {
     facts: {
       slug: row.id,
       revision: row.revision,
-      ...(row.state === "pending" ? {
-        approve: "/?automation=" + row.id + "&approval_intent=approve-" + rev,
-        reject: "/?automation=" + row.id + "&approval_intent=reject-" + rev,
+      ...(pending != null && pending !== "" ? {
+        approve: "/?automation=" + row.id + "&approval_intent=approve-" + pending,
+        reject: "/?automation=" + row.id + "&approval_intent=reject-" + pending,
       } : {}),
       ...(stopped(row) ? { resume: "/?automation=" + row.id + "&approval_intent=resume_circuit-" + rev } : {}),
       ...(row.state !== "archived" ? { archive: "/?automation=" + row.id + "&approval_intent=archive-" + rev } : {}),
@@ -169,15 +171,40 @@ function card(row: T_AutomationInfo) {
   };
 }
 
+function revisions(current: T_AutomationInfo, result: T_AutomationResult) {
+  const revision = {
+    id: String(current.revision),
+    definition_digest: result.digest,
+    canonical_config_json: JSON.stringify(result.plan),
+    prompt_text: result.plan?.text,
+  };
+  return {
+    pending_revision: current.proposal !== undefined && result.proposed_plan !== undefined
+      ? {
+          id: String(current.proposal),
+          definition_digest: result.proposed_digest,
+          canonical_config_json: JSON.stringify(result.proposed_plan),
+          prompt_text: result.proposed_plan.text,
+        }
+      : current.state === "pending" ? revision : null,
+    active_revision:
+      current.state === "active" || stopped(current) ? revision : null,
+  };
+}
+
 function intent(data: T_AutomationResult, row: T_AutomationInfo, key: string) {
-  const plan = data.plan;
   const action = key.split("-")[0];
+  const decision = action === "approve" || action === "reject";
+  const replacement = decision && row.proposal !== undefined;
+  const plan = replacement ? data.proposed_plan : data.plan;
+  const digest = replacement ? data.proposed_digest : data.digest;
+  const revision = replacement ? row.proposal : row.revision;
   if (
-    !plan ||
-    !((row.state === "pending" && (action === "approve" || action === "reject")) ||
+    plan === undefined || revision === undefined ||
+    !((decision && (replacement || row.state === "pending")) ||
       (stopped(row) && action === "resume_circuit") ||
       (row.state !== "archived" && action === "archive")) ||
-    key !== action + "-" + String(row.revision)
+    key !== action + "-" + String(revision)
   )
     return fail();
   return Response.json({
@@ -185,20 +212,20 @@ function intent(data: T_AutomationResult, row: T_AutomationInfo, key: string) {
     intent: {
       action,
       automation_id: row.id,
-      revision_id: String(row.revision),
+      revision_id: String(revision),
       operation_id: crypto.randomUUID(),
-      expected_definition_digest: data.digest,
-      expected_pause_epoch: row.revision,
+      expected_definition_digest: digest,
+      expected_pause_epoch: revision,
     },
     revision: {
-      id: String(row.revision),
-      revision_seq: row.revision,
-      approval_status: row.state,
+      id: String(revision),
+      revision_seq: revision,
+      approval_status: replacement ? "pending" : row.state,
       execution_profile: "Read-only",
       execution_machine_id: plan.machine,
       provider_id: "codex",
       workspace_canonical_path: plan.project,
-      definition_digest: data.digest,
+      definition_digest: digest,
       prompt_text: plan.text,
       context_files_json: JSON.stringify({ "Proposed plan": JSON.stringify(plan, null, 2) }),
     },
@@ -250,12 +277,12 @@ export async function automationRequest(
       const value = await send({
         action: "show",
         id: ref.slice(11),
-        ...(body["cursor"] ? { before: Number(body["cursor"]) } : {}),
+        ...(isTruthy(body["cursor"]) ? { before: Number(body["cursor"]) } : {}),
       });
       const row = value.rows[0];
-      if (!row) return fail();
+      if (row == null) return fail();
       const info = card(row);
-      if (!body["facet"]) return Response.json(info);
+      if (!isTruthy(body["facet"])) return Response.json(info);
       const history = body["facet"] === "history";
       const data = history
         ? value.runs.map((r) => ({ ...r, url: "/?automation=" + row.id + "&run=" + r.session }))
@@ -278,38 +305,30 @@ export async function automationRequest(
       });
     }
     const detail = /^\/api\/automations\/([\w-]+)(?:\/(runs|pause|run-now))?$/.exec(path);
-    if (detail?.[1] && detail[1] !== "triage" && detail[1] !== "push-preferences") {
+    if ((detail?.[1] != null && detail?.[1] !== "") && detail[1] !== "triage" && detail[1] !== "push-preferences") {
       const id = detail[1],
         what = detail[2];
-      if (req.method === "GET" && (!what || what === "runs")) {
+      if (req.method === "GET" && ((what == null || what === "") || what === "runs")) {
         const result = await send({ action: "show", id });
         const current = result.rows[0];
-        if (!current) return fail();
+        if (current == null) return fail();
         const runs = result.runs.map((run) => receipt(id, run));
         if (what === "runs") return Response.json({ automation_id: id, runs });
-        const revision = {
-          id: String(current.revision),
-          definition_digest: result.digest,
-          canonical_config_json: JSON.stringify(result.plan),
-          prompt_text: result.plan?.text,
-        };
         return Response.json({
           automation: definition(current),
           recent_runs: runs,
           step_up_fresh: result.fresh,
-          pending_revision: current.state === "pending" ? revision : null,
-          active_revision:
-            current.state === "active" || stopped(current) ? revision : null,
+          ...revisions(current, result),
         });
       }
       if (
         req.method === "POST" &&
-        what &&
+        (what != null && what !== "") &&
         ["pause", "run-now"].includes(what) &&
         only(body, "operation_id")
       ) {
         const current = (await send({ action: "show", id })).rows[0];
-        if (!current) return fail();
+        if (current == null) return fail();
         const result = await send({
           id,
           action: what === "run-now" ? "run" : what,
@@ -318,12 +337,12 @@ export async function automationRequest(
         });
         if (what === "run-now") {
           const run = result.runs[0];
-          return run
+          return run != null
             ? Response.json({ run_id: run.session, state: run.state, run: receipt(id, run) })
             : fail();
         }
         const row = result.rows[0];
-        return row
+        return row != null
           ? Response.json({
               automation_id: id,
               state: row.state,
@@ -334,99 +353,106 @@ export async function automationRequest(
       }
       return fail();
     }
-    const found =
-      /^\/api\/automations\/([\w-]+)\/(stage|challenges|approve|reject|resume|archive|intents|runs)(?:\/([\w-]+)(?:\/(seen|continue))?)?$/.exec(
-        path,
-      );
-    if (!found) return undefined;
-    const [, id, method, key, extra] = found;
-    if (!id) return fail();
-    if (req.method === "POST" && !key) {
-      if (method === "stage") {
-        const current = (await send({ action: "list" })).rows.find((r) => r.id === id);
-        const selected = agents(raw).find(a => a["id"] === body["agent_id"] &&
-          a["runtime"] === "codex" && a["backend"] === "codex.openai" &&
-          a["usable"] === true && !a["archived"]);
-        const scope = selected?.["account_label"];
-        if (typeof scope !== "string") return fail("Choose an available Codex subscription agent.");
-        const plan = staged(id, {...body, agent_id: agentId("codex", scope)}, current?.revision ?? 0,
-          (account, machine) => placeOf(raw, account, machine));
-        if (!plan)
-          return fail(
-            "Choose a manual or fixed interval read-only automation with one prompt and an isolated project.",
-          );
-        const result = await send(plan);
-        return Response.json({
-          automation_id: id,
-          slug: id,
-          revision_id: String(result.rows[0]?.revision),
-          approval_status: result.rows[0]?.state,
-          definition_digest: result.digest,
-          revision_seq: result.rows[0]?.revision,
-          approval_url:
-            "/?automation=" + id + "&approval_intent=approve-" + String(result.rows[0]?.revision),
-        });
-      }
-      const expected = Number(body["revision_id"]),
-        operation = body["operation_id"];
-      if (method === "challenges") {
-        const action = body["action"];
-        if (action !== "approve" && action !== "reject" && action !== "resume_circuit" && action !== "archive") return fail();
-        const result = await send({
-          action: action === "approve" ? "challenge" : action === "reject" ? "challenge_reject" : action === "resume_circuit" ? "challenge_resume" : "challenge_archive",
-          id,
-          expected,
-          operation,
-        });
-        if (!result.token) return fail();
-        return Response.json({
-          automation_id: id,
-          action,
-          revision_id: String(expected),
-          operation_id: operation,
-          expected_pause_epoch: expected,
-          expected_definition_digest: result.digest,
-          challenge_id: operation,
-          token: result.token,
-        });
-      }
-      if (
-        (method === "approve" || method === "reject" || method === "resume" || method === "archive") &&
-        body["expected_pause_epoch"] === expected &&
-        body["challenge_id"] === operation
-      ) {
-        return Response.json(
-          await send({ action: method, id, expected, operation, token: body["token"] }),
-        );
-      }
-    }
-    if (!key) return fail();
-    if (method === "intents" && !extra && req.method === "GET") {
-      const result = await send({ action: "show", id });
-      const row = result.rows[0];
-      return row ? intent(result, row, key) : fail();
-    }
-    if (method !== "runs" || req.method !== (extra ? "POST" : "GET")) return fail();
-    const result = await send(
-      extra === "seen"
-        ? { action: "seen", id, run: key, operation: crypto.randomUUID() }
-        : { action: "show", id, run: key },
-    );
-    const run = result.runs[0];
-    if (!run || run.session !== key) return fail();
-    if (extra === "continue")
-      return ["completed", "ended", "failed", "running"].includes(run.state)
-        ? Response.json({ session_id: key, url: "/?session=" + key })
-        : fail();
-    return Response.json({
-      automation: { id, slug: id, title: run.title },
-      run: receipt(id, run),
-      revision: null,
-      colocated_trusted_unattended: false,
-    });
+    return await automationAction(req,path,raw,body,send);
   } catch (reason) {
     if (reason instanceof Response && reason.status === 428)
       return Response.json({ error: { message: "Sign in again to confirm this change." } }, { status: 428 });
     return fail("Automation unavailable. Check the revision and recent sign-in before continuing.");
   }
+}
+
+async function automationAction(
+  req:Request,path:string,raw:Record<string,unknown>,body:Record<string,unknown>,
+  send:(input:unknown)=>Promise<T_AutomationResult>,
+):Promise<Response|undefined>{
+  const found =
+    /^\/api\/automations\/([\w-]+)\/(stage|challenges|approve|reject|resume|archive|intents|runs)(?:\/([\w-]+)(?:\/(seen|continue))?)?$/.exec(
+      path,
+    );
+  if (found == null) return undefined;
+  const [, id, method, key, extra] = found;
+  if ((id == null || id === "")) return fail();
+  if (req.method === "POST" && (key == null || key === "")) {
+    if (method === "stage") {
+      const current = (await send({ action: "list" })).rows.find((r) => r.id === id);
+      const selected = agents(raw).find(a => a["id"] === body["agent_id"] &&
+        a["runtime"] === "codex" && a["backend"] === "codex.openai" &&
+        a["usable"] === true && !isTruthy(a["archived"]));
+      const scope = selected?.["account_label"];
+      if (typeof scope !== "string") return fail("Choose an available Codex subscription agent.");
+      const plan = staged(id, {...body, agent_id: agentId("codex", scope)}, current?.revision ?? 0,
+        (account, machine) => placeOf(raw, account, machine));
+      if (plan == null)
+        return fail(
+          "Choose a manual or fixed interval read-only automation with one prompt and an isolated project.",
+        );
+      const result = await send(plan);
+      return Response.json({
+        automation_id: id,
+        slug: id,
+        revision_id: String(result.rows[0]?.revision),
+        approval_status: result.rows[0]?.state,
+        definition_digest: result.digest,
+        revision_seq: result.rows[0]?.revision,
+        approval_url:
+          "/?automation=" + id + "&approval_intent=approve-" + String(result.rows[0]?.revision),
+      });
+    }
+    const expected = Number(body["revision_id"]),
+      operation = body["operation_id"];
+    if (method === "challenges") {
+      const action = body["action"];
+      if (action !== "approve" && action !== "reject" && action !== "resume_circuit" && action !== "archive") return fail();
+      const result = await send({
+        action: action === "approve" ? "challenge" : action === "reject" ? "challenge_reject" : action === "resume_circuit" ? "challenge_resume" : "challenge_archive",
+        id,
+        expected,
+        operation,
+      });
+      if ((result.token == null || result.token === "")) return fail();
+      return Response.json({
+        automation_id: id,
+        action,
+        revision_id: String(expected),
+        operation_id: operation,
+        expected_pause_epoch: expected,
+        expected_definition_digest: (action === "approve" || action === "reject") ? result.proposed_digest ?? result.digest : result.digest,
+        challenge_id: operation,
+        token: result.token,
+      });
+    }
+    if (
+      (method === "approve" || method === "reject" || method === "resume" || method === "archive") &&
+      body["expected_pause_epoch"] === expected &&
+      body["challenge_id"] === operation
+    ) {
+      return Response.json(
+        await send({ action: method, id, expected, operation, token: body["token"] }),
+      );
+    }
+  }
+  if ((key == null || key === "")) return fail();
+  if (method === "intents" && (extra == null || extra === "") && req.method === "GET") {
+    const result = await send({ action: "show", id });
+    const row = result.rows[0];
+    return row != null ? intent(result, row, key) : fail();
+  }
+  if (method !== "runs" || req.method !== ((extra != null && extra !== "") ? "POST" : "GET")) return fail();
+  const result = await send(
+    extra === "seen"
+      ? { action: "seen", id, run: key, operation: crypto.randomUUID() }
+      : { action: "show", id, run: key },
+  );
+  const run = result.runs[0];
+  if (run == null || run.session !== key) return fail();
+  if (extra === "continue")
+    return ["completed", "ended", "failed", "running"].includes(run.state)
+      ? Response.json({ session_id: key, url: "/?session=" + key })
+      : fail();
+  return Response.json({
+    automation: { id, slug: id, title: run.title },
+    run: receipt(id, run),
+    revision: null,
+    colocated_trusted_unattended: false,
+  });
 }

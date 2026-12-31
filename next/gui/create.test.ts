@@ -1,3 +1,4 @@
+import { readObject, textBody } from "./fixture/inspect.ts";
 import { record } from "../crates/service/contract.generated.ts";
 import { test, expect } from "bun:test";
 import { Creation } from "./create.ts";
@@ -22,7 +23,7 @@ test("a lost creation answer is only looked up even after the policy changes", a
   const sent: string[] = [];
   const make = (ledger?:string) =>
     new Creation({
-      ...(ledger ? {ledger} : {}),
+      ...((ledger != null && ledger !== "") ? {ledger} : {}),
       read: (k) => store.get(k) ?? null,
       write: (k, v) => {
         store.set(k, v);
@@ -40,7 +41,7 @@ test("a lost creation answer is only looked up even after the policy changes", a
         expect(store.size).toBe(1);
         const q: unknown = JSON.parse(typeof init.body === "string" ? init.body : "");
         if (!record(q) || typeof q["tag"] !== "string") throw new Error("bad call");
-        sent.push(q["tag"]);
+        sent.push(textBody(q["tag"]));
         if (q["tag"] === "create") {
           expect(path).toBe("/accounts/a/v1/commands");
           expect(q["project"]).toBe("demo");
@@ -231,7 +232,7 @@ function lateService(rule: (reads: number, now: number) => string | undefined, s
   const sent: string[] = [];
   let now = 0;
   const creation = new Creation({
-    ...(stopChecking ? { stopChecking: (_: string, signal: AbortSignal) => stopChecking(signal) } : {}),
+    ...(stopChecking != null ? { stopChecking: (_: string, signal: AbortSignal) => stopChecking(signal) } : {}),
     once,
     pause: async (ms) => { now += ms; },
     read: (k) => store.get(k) ?? null,
@@ -244,7 +245,7 @@ function lateService(rule: (reads: number, now: number) => string | undefined, s
           projects: [{ name: "demo", machine: "m" }],
           accounts: [{ scope: "a", provider: "codex", machine: "m" }],
         });
-      const q: unknown = JSON.parse(String(init.body));
+      const q: unknown = readObject(init.body);
       if (!record(q)) throw new Error("bad request");
       sent.push(JSON.stringify([q["tag"], q["session"], q["operation"]]));
       if (q["tag"] === "create") throw new Error("cut");
@@ -259,7 +260,10 @@ function lateService(rule: (reads: number, now: number) => string | undefined, s
   return { creation, store, sent, now: () => now };
 }
 const createdOnce = (sent: string[]) => {
-  const [tag, session, operation]: unknown[] = JSON.parse(sent[0] ?? "[]");
+  const first:unknown=JSON.parse(sent[0] ?? "[]");
+  if(!Array.isArray(first))throw Error("Missing creation");
+  const values:unknown[]=first;
+  const [tag,session,operation]=values;
   expect([tag, operation]).toEqual(["create", "operation"]);
   for (const row of sent.slice(1)) expect(row).toBe(JSON.stringify(["lookup", session, operation]));
 };
@@ -496,16 +500,16 @@ test("the same form submitted together or after reload can only create once", as
           projects: [{ name: "demo", machine: "m" }],
           accounts: [{ scope: "a", provider: "codex", machine: "m" }],
         });
-      sent.push(String(init.body));
+      sent.push(textBody(init.body));
       throw new Error("lost reply");
     },
   });
   await Promise.all([writer.handle(post(payload)), writer.handle(post(payload))]);
   await writer.handle(post(payload.replace("first", "changed")));
   await writer.handle(post("", true));
-  expect(sent.map((s) => JSON.parse(s))).toMatchObject([
+  expect(sent.map((s) => readObject(s))).toMatchObject([
     { tag: "create", session: "n-operation", operation: "operation", first: "first", title: "Typed" },
-    ...Array(1).fill({ tag: "lookup", session: "n-operation", operation: "operation" }),
+    { tag: "lookup", session: "n-operation", operation: "operation" },
   ]);
 });
 
@@ -537,7 +541,7 @@ test("receipt recovery cannot recreate Claude or use an unverified account",asyn
       ledger,once:true,read:()=>JSON.stringify(saved),write:()=>{},side:()=>"new",
       old:async()=>{throw Error("old");},
       projects:{projects:[],accounts:[{scope:"a",provider:actual,machine:"m"}]},
-      call:async(_,init)=>{sent.push(JSON.parse(String(init.body)).tag);throw Error("cut");}
+      call:async(_,init)=>{sent.push(textBody(readObject(init.body)["tag"]));throw Error("cut");}
     });
     await creation.handle(post("",true));
     expect(sent).toEqual([provider==="antigravity"?"create":"lookup"]);

@@ -1014,7 +1014,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         != next.binding.launch.provider_auth_generation
                 {
                     let reg = Joined::registration_in(tx, &old.binding.launch.session_id)?;
-                    if reg.is_none_or(|reg| self.service.pins_login(&reg)) {
+                    if reg.is_none_or(|reg| {
+                        self.service.pins_login(&reg)
+                            && self.service.google_home(&reg.digest, old.binding.launch.provider_auth_generation)
+                                .is_none_or(|home| Some(home) != next.binding.launch.provider_auth_generation)
+                    }) {
                         return Err(transcript::Error::Conflict.into());
                     }
                 }
@@ -1143,6 +1147,12 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                             | Action::Wrap { .. }
                             | Action::Aside { .. }
                     ) {
+                        if matches!(v.binding.launch.execution_binding.as_deref(),Some(machine_wire::execution::LaunchBinding::Image(_))) {
+                            ensure!(self.service.offers.image_generations.contains(&v.binding.launch.provider_generation_digest),"image generation disabled");
+                            ensure!(matches!(request.action,Action::Start|Action::Prompt(_)) &&
+                                tx.prepare("SELECT 1 FROM agent_image_rounds JOIN agent_calls USING(call) WHERE child=? AND state='open' AND cancel_operation IS NULL")?.exists([&a.session])?,
+                                "image round unavailable");
+                        }
                         match Joined::checkout_in(tx, &a.session)? {
                             super::project::Checkout::Legacy => {}
                             super::project::Checkout::Ready(path)

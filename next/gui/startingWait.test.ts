@@ -1,3 +1,4 @@
+import { matcher, readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { Matrix } from "./line.ts";
@@ -11,7 +12,7 @@ async function session(start: Json, change: Json = {}) {
     start, ...change,
   };
   const it = new Matrix(new Service((_path, init) => {
-    const asked: unknown = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
+    const asked: unknown = typeof init.body === "string" ? readObject(init.body) : undefined;
     return Promise.resolve(record(asked) && asked["tag"] === "list"
       ? Response.json({ tag: "listing", sessions: [listed] })
       : new Response(null, { status: 404 }));
@@ -57,7 +58,7 @@ test("failure, manual recovery and mixed holds keep the warning and details", as
       { tag: "held", reason: "Preparing the session Git worktree on the Machine." },
       { issue: { input_id: "test", state: "held", reason } },
     );
-    expect(row).toMatchObject({ resource_wait: expect.stringContaining(reason) });
+    expect(row).toMatchObject({ resource_wait: matcher(expect.stringContaining(reason)) });
     expect(row).not.toHaveProperty("next_wait_step");
     expect(row).not.toHaveProperty("resource_wait_kind");
   }

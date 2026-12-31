@@ -1,3 +1,5 @@
+import { readObject, objectValue } from "./fixture/inspect.ts";
+import { isTruthy } from "./truth.ts";
 import { expect, test } from "bun:test";
 import { SideQuestions } from "./side.ts";
 import type { Json } from "./wire.ts";
@@ -9,10 +11,10 @@ for (const operation of ["op-one", "different"]) {
     const posts: unknown[] = [];
     const events: Json[] = [];
     const side = new SideQuestions(async (path, init) => {
-      const body: Json = JSON.parse(String(init.body));
+      const body: Json = readObject(init.body);
       posts.push(body);
       if (path === "/v1/side") throw new Error("lost");
-      return Response.json(body["operation"] ? { state: "answered", operation, question: "Why?", answer: "Because" }
+      return Response.json(isTruthy(body["operation"]) ? { state: "answered", operation, question: "Why?", answer: "Because" }
         : { state: "ready", worker: "epoch" });
     });
     await side.probe("n-a", () => {});
@@ -61,9 +63,9 @@ test("history, progress and cancellation belong to one advertised worker and que
   const events: Json[] = [];
   let stopped = false;
   const questions = new SideQuestions(async (path, init) => {
-    const body: Json = JSON.parse(String(init.body));
+    const body: Json = readObject(init.body);
     if (path === "/v1/side/read") {
-      if (!body["operation"]) return Response.json({ state: "ready", worker: "w", multi_turn: true, streaming: true, cancel: true });
+      if (!isTruthy(body["operation"])) return Response.json({ state: "ready", worker: "w", multi_turn: true, streaming: true, cancel: true });
       return Response.json({ question: request.question, operation: request.request_id,
         ...(stopped ? { state: "refused", cancelled: true } : { state: "pending", partial: "part" }) });
     }
@@ -75,7 +77,7 @@ test("history, progress and cancellation belong to one advertised worker and que
   await questions.probe("n-a", () => {});
   await questions.ask("n-a", { ...request, history }, e => {
     events.push(e);
-    if ((e["event"] as Json)["kind"] === "delta") {
+    if ((objectValue(e["event"]))["kind"] === "delta") {
       questions.cancel("n-a", { ...request, request_id: "other" });
       questions.cancel("n-a", request);
     }

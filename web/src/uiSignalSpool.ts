@@ -93,7 +93,7 @@ function lowRetry(state: SpoolState, maxBodyBytes: number): boolean {
     if (!Array.isArray(payload.events) || payload.events.length !== batch.count)
       throw new Error("invalid retry");
     return payload.events.every(low);
-  } catch (error) {
+  } catch {
     // Corrupt persistent state is not a high-priority observation.
     spoolDrop(state, "invalid_spool", batch.count);
     state.batch = null;

@@ -21,9 +21,7 @@ import { newEntryLatch } from "./shareRules";
 import { linkEntry, linkRequiresControllerUpgrade, linkTarget } from "./linkNavigation";
 import { restartOn } from "./useMachineBrowser";
 
-const LYNX = "aaaaaaaa-bbbb-8ccc-8ddd-eeeeeeeeeeee";
 const PIKA = "0f0f0f0f-1e1e-8d2d-ac3c-4b4b4b4b4b4b";
-const LARK = "11111111-2222-4333-8444-555555555555";
 const SHARE = "21212121-3434-4565-8787-909090909090";
 const GOOGLE = { share_id: SHARE, revision: 2, label: "Google", members: ["Lynx", "Pika", "Fox"] };
 

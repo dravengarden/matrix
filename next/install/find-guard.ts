@@ -45,21 +45,22 @@ export async function searchAll(
 }
 
 function scrollerOf(popover: Element): HTMLElement | undefined {
-  for (let at = popover.parentElement; at; at = at.parentElement) {
+  for (let at = popover.parentElement; at != null; at = at.parentElement) {
     const found = at.querySelector<HTMLElement>(SCROLLER);
-    if (found) return found;
+    if (found != null) return found;
   }
   return undefined;
 }
 
-function go(scroller: HTMLElement, action: string, request?: object): void {
+interface TranscriptScroller extends EventTarget {readonly dataset:DOMStringMap;querySelector(selector:string):object|null}
+function go(scroller: TranscriptScroller, action: string, request?: object): void {
   scroller.dispatchEvent(new CustomEvent("cowboy:desktop-transcript-nav", {
     detail: { action, ...(request === undefined ? {} : { request }) },
   }));
 }
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-export async function bring(finder: Finder, scroller: HTMLElement, hit: Hit, signal: AbortSignal): Promise<void> {
+export async function bring(finder: Finder, scroller: TranscriptScroller, hit: Hit, signal: AbortSignal): Promise<void> {
   const session = scroller.dataset["transcriptSession"] ?? "";
   const key = String(hit.position);
   const jump = async (): Promise<boolean> => {
@@ -127,7 +128,7 @@ class Panel {
     this.#list.replaceChildren();
     this.#status.textContent = "Searching the whole conversation…";
     if (!this.#root.isConnected) this.#popover.lastElementChild?.before(this.#root);
-    void wait(PAUSE_MS).then(() => this.#search(text, undefined, signal));
+    void wait(PAUSE_MS).then(() => this.#search(text, undefined, signal)).catch(error=>globalThis.reportError(error));
   }
   end(): void {
     this.#end.abort();
@@ -138,7 +139,7 @@ class Panel {
     const finder = this.#finder();
     const session = scrollerOf(this.#popover)?.dataset["transcriptSession"];
     try {
-      if (!finder || !session?.startsWith("n-")) throw new Error("offline");
+      if (finder == null || session?.startsWith("n-") !== true) throw new Error("offline");
       const { found, before: rest } = await searchAll(finder, session, text, before, signal);
       if (signal.aborted) return;
       for (const hit of found) this.#list.append(this.#row(hit, signal));
@@ -151,7 +152,7 @@ class Panel {
         more.addEventListener("click", () => {
           more.remove();
           this.#status.textContent = "Searching further back…";
-          void this.#search(text, rest, signal);
+          void this.#search(text, rest, signal).catch(error=>globalThis.reportError(error));
         });
         this.#list.append(more);
       }
@@ -163,7 +164,7 @@ class Panel {
       again.addEventListener("click", () => {
         again.remove();
         this.#status.textContent = "Searching the whole conversation…";
-        void this.#search(text, before, signal);
+        void this.#search(text, before, signal).catch(error=>globalThis.reportError(error));
       });
       this.#list.append(again);
     }
@@ -186,7 +187,7 @@ class Panel {
     row.addEventListener("click", () => {
       const finder = this.#finder();
       const scroller = scrollerOf(this.#popover);
-      if (!finder || !scroller) return;
+      if (finder == null || scroller == null) return;
       this.#status.textContent = "Loading the conversation up to this message…";
       bring(finder, scroller, hit, signal).then(
         // The page closes the field when something else is pressed.
@@ -209,8 +210,8 @@ export function findInConversation(finder: () => Finder | undefined): void {
     const field = event.target;
     if (!(field instanceof HTMLInputElement)) return;
     const popover = field.closest<HTMLElement>(POPOVER);
-    if (!popover || !finder()) return;
-    if (!style) {
+    if (popover == null || finder() == null) return;
+    if (style == null) {
       style = document.createElement("style");
       // The page's own line speaks of the loaded messages only.
       style.textContent = `${POPOVER}:has([data-whole-conversation]) [role=listbox]:not(:has([role=option])){display:none}`;

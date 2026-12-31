@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { record } from "../crates/service/contract.generated.ts";
 import { Matrix } from "./line.ts";
@@ -16,7 +17,7 @@ test("a stale permission click cannot answer the only open question with the sam
   const errors: unknown[] = [];
   const line = new Matrix(new Service(async (_, init) => {
     if (typeof init.body !== "string") throw new Error("missing request");
-    const body: unknown = JSON.parse(init.body);
+    const body: unknown = readObject(init.body);
     if (!record(body)) throw new Error("invalid request");
     if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: [summary] });
     if (body["tag"] === "history")

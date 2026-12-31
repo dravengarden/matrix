@@ -23,6 +23,7 @@ impl Link for Fake {
         Ok(["first", "second"]
             .into_iter()
             .map(|machine| Place {
+                connection: None,
                 machine: machine.into(),
                 enrolment: "enrolled".into(),
                 plugin_id: "codex".into(),

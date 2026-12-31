@@ -4,7 +4,7 @@ import { inspect } from "./paths.ts";
 import type { Envelope } from "./wire.ts";
 
 function prompt(seq: number, text: string, cmid?: string): Envelope {
-  return { session_id: "n-a", seq, kind: "update", ...(cmid ? { cmid } : {}),
+  return { session_id: "n-a", seq, kind: "update", ...((cmid != null && cmid !== "") ? { cmid } : {}),
     update: { sessionUpdate: "user_message_chunk", content: { text } } };
 }
 const end = (seq: number): Envelope => ({ session_id: "n-a", seq, kind: "turn_end", stop_reason: "end" });
@@ -14,7 +14,7 @@ async function answer(url: string) {
   expect(await inspect(request)).toBe("new");
   const { pathname, searchParams } = new URL(request.url);
   const page = pageRequest(pathname, searchParams);
-  if (!page) throw new Error("page");
+  if (page == null) throw new Error("page");
   return questionPages(page, 10, async (before) => {
     if (before === 10) return { rows: [prompt(6, "next", "p2"), end(7), prompt(8, "/compact", "p3"), end(9)], from: 6, reached: false };
     expect(before).toBe(6);
@@ -31,7 +31,7 @@ test("question directory, previous page and inherited detail use the same human 
 
 test("the detail limit excludes later turns even across history windows", async () => {
   const page = pageRequest(path + "/2", new URLSearchParams());
-  if (!page) throw new Error("page");
+  if (page == null) throw new Error("page");
   const newer = Array.from({ length: 16385 }, (_, i) => prompt(5 + i, "reply"));
   expect(await questionPages(page, undefined, async (before) => before === undefined
     ? { rows: [prompt(4, "second", "p2"), ...newer], from: 4, reached: false }

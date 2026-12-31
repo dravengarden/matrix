@@ -116,6 +116,9 @@ function durationRecorder(durations: Record<Duration, Histogram>, stopped: () =>
   };
 }
 
+// Browser SDK option omitted by the shared Node declaration.
+const browserBatchOptions = { disableAutoFlushOnDocumentHide: true };
+
 /** Explicit, instance-owned providers; no global context/DOM/console patches,
  * resource detection, ambient exporter endpoints, or provider credentials. */
 export function createClientOtel(
@@ -166,7 +169,7 @@ export function createClientOtel(
         maxExportBatchSize: 16,
         scheduledDelayMillis: 30_000,
         exportTimeoutMillis: 1000,
-        ...{ disableAutoFlushOnDocumentHide: true },
+        ...browserBatchOptions,
       }),
     ],
   });
@@ -197,7 +200,7 @@ export function createClientOtel(
         maxExportBatchSize: 16,
         scheduledDelayMillis: 30_000,
         exportTimeoutMillis: 1000,
-        ...{ disableAutoFlushOnDocumentHide: true },
+        ...browserBatchOptions,
       }),
     ],
   });

@@ -187,7 +187,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: (state: str
   const originalFetch = globalThis.fetch;
   globalThis.fetch = ((input: RequestInfo | URL) => {
     const url = String(input);
-    if (/\/api\/sessions\/s\/calls\/call-1$/.test(url)) {
+    if (url.endsWith('/api/sessions/s/calls/call-1')) {
       return Promise.resolve(Response.json({ schema: 1, call: { ...call(), request: null, result: null } }));
     }
     if (url.includes("/bootstrap")) return Promise.resolve(Response.json({ messages: [] }));

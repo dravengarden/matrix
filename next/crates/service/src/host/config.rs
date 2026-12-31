@@ -130,6 +130,9 @@ pub struct Config {
     /// Allow only cosmetic About layout changes from an authorized worker.
     #[serde(default)]
     pub(super) agent_layout: bool,
+    /// Signed Codex generations verified for the native image profile. Empty disables it.
+    #[serde(default)]
+    pub(super) image_generations: BTreeSet<String>,
     /// A session may publish widgets in its own conversation.
     #[serde(default)]
     pub(super) agent_widgets: bool,
@@ -225,6 +228,7 @@ pub struct Config {
     pub(super) settings_integration: bool,
     /// Read apart: a fault in here only turns translation off.
     pub(super) settings_translation: Option<serde_json::Value>,
+    pub(super) translation_blocks: Option<serde_json::Value>,
     #[serde(default)]
     pub(super) settings_capacity: bool,
     #[serde(default)]
@@ -309,7 +313,7 @@ pub(super) struct DisplayNames {
     #[serde(default)]
     machines: BTreeMap<String, String>,
     #[serde(default)]
-    accounts: BTreeMap<String, String>,
+    pub(super) accounts: BTreeMap<String, String>,
 }
 
 /// One short line without invisible characters or a change of direction.
@@ -455,6 +459,7 @@ impl Config {
             selection: self.selection_review.clone(),
             reach: self.agent_reach.clone(),
             agent_messages: self.agent_messages,
+            image_generations: self.image_generations.clone(),
             agent_widgets: self.agent_widgets,
             agent_sessions: self.agent_sessions,
             agent_create: self.agent_create,
@@ -471,6 +476,9 @@ impl Config {
     pub fn check(path: &Path) -> Result<()> {
         let cfg = Self::read(path)?;
         super::everyday::Everyday::read(&cfg.ledger)?;
+        if cfg.translation_blocks.is_some() {
+            super::storage::document::selection(&cfg)?;
+        }
         if let Some(raw) = &cfg.settings_translation {
             super::translation::Settings::read(raw)?;
         }

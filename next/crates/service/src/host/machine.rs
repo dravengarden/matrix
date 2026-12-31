@@ -90,6 +90,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Channel for Controls<S> {
         }
         Ok(Some(delay))
     }
+    fn queued(&self) -> bool {
+        self.socket.try_lock().map_or(true, |s| s.queued())
+    }
     fn control(&mut self, text: &str) -> Result<(), Error> {
         if let Some(sent) = self.challenge.take() {
             return if text == sent {
@@ -117,6 +120,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> account_authority::Stream for Con
     }
 }
 
+mod documents;
 pub(super) mod extensions;
 mod reclaim;
 mod search;
@@ -135,6 +139,7 @@ struct Presence {
     /// Its key from the proof, for the wipe of an account without a place here.
     recipient: Option<String>,
     programs: search::Searches,
+    translation: Option<documents::Pending>,
     active: Option<Connection>,
     away: Option<u64>,
 }
@@ -148,12 +153,14 @@ struct Peer {
 }
 pub(super) struct Machines {
     traces: Option<crate::join::traces::Traces>,
+    service_id: String,
     memory: Arc<memory::Relay>,
     memory_home: Option<String>,
     peers: BTreeMap<String, Arc<Peer>>,
     keys: Keys,
     db: Journal,
     stop: watch::Receiver<bool>,
+    draining: std::sync::atomic::AtomicBool,
     shared: Vec<Arc<Shared>>,
     reclaims: Mutex<reclaim::Reclaims>,
 }
@@ -192,6 +199,7 @@ impl Machines {
                             views: search::Searches::views(),
                             recipient: None,
                             programs: search::Searches::programs(),
+                            translation: None,
                             active: None,
                             away: Some(now()),
                         }),
@@ -201,12 +209,14 @@ impl Machines {
             .collect();
         Ok(Arc::new(Self {
             traces,
+            service_id: cfg.service_id.clone(),
             memory: Arc::default(),
             memory_home: cfg.memory_home.clone().filter(|_| cfg.session_memory),
             peers,
             keys,
             db,
             stop,
+            draining: false.into(),
             shared,
             reclaims: Default::default(),
         }))
@@ -266,7 +276,19 @@ impl Machines {
                 account.wipe(machine, state.recipient.as_deref(), &send)
             } else {
                 places.try_for_each(|(route, login)| {
-                    let sent = login.deliver(&send);
+                    let sent = login.deliver(route, &|command| {
+                        // Revocation must never obstruct the wipe.
+                        if login.google()
+                            && let machine_wire::MachineCommand::ApplyProviderAuth {
+                                envelope, ..
+                            } = &command
+                            && envelope.action == machine_wire::ProviderAuthAction::Apply
+                            && !super::storage::login::google_ready(route)
+                        {
+                            return false;
+                        }
+                        send(command)
+                    });
                     if login.released() {
                         route.wake();
                     }
@@ -292,12 +314,14 @@ impl Machines {
             .active
             .filter(|_| state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review())
             .context("Machine offline")?;
-        route
-            .login()
-            .context("login unavailable")?
-            .read_limits(reserved, reserve, &|c| {
-                route.send_login(&peer.link, active, c)
-            })
+        let login = route.login().context("login unavailable")?;
+        // Skip an ineligible replica before reserving the account interval.
+        if login.shared().is_some() && !super::storage::login::google_ready(route) {
+            anyhow::bail!("Google proof unavailable")
+        }
+        login.read_limits(reserved, reserve, &|c| {
+            route.send_login(&peer.link, active, c)
+        })
     }
     pub(super) fn inventory(&self, generation: bool) -> Vec<crate::account_contract::MachineRow> {
         self.peers
@@ -338,6 +362,24 @@ impl Machines {
             )
             .route("/api/machine/connect", get(connect))
             .with_state(self)
+    }
+
+    pub(super) fn stopping(&self) -> bool {
+        self.draining.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    // Keep authorities and dispatch alive until admitted gateway requests
+    // have sent their replies. Never wait indefinitely for a stuck program.
+    pub(super) async fn drain_gateway(&self) {
+        self.draining
+            .store(true, std::sync::atomic::Ordering::Release);
+        let until = tokio::time::Instant::now() + Duration::from_secs(1);
+        while self.peers.values().any(|p| p.link.gateway_pending()) {
+            if tokio::time::Instant::now() >= until {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     async fn serve(self: &Arc<Self>, io: Socket) -> Result<()> {
@@ -459,6 +501,7 @@ impl Machines {
             state.maximum = Some(hello.capacity.max_sessions);
             state.views.disconnected();
             state.programs.disconnected();
+            state.translation = None;
             peer.browsers.connected(id, hello.browser);
             state.active = Some(id);
             drop(state);
@@ -508,6 +551,7 @@ impl Machines {
                                 if let Ok(MachineFrame::Event{event})=&decoded {
                                     if peer.browsers.received(event) {return Ok(())}
                                     if state.extensions.receive(event) {return Ok(())}
+                                    if documents::answered(&mut state.translation,event){return Ok(())}
                                     if state.searches.answered(event) || state.views.answered(event) || state.programs.answered(event) {return Ok(())}
                                     if let Some(work)=workspace::response(&mut state.preparing,event)? {
                                         work.wake_dispatch();
@@ -580,6 +624,7 @@ impl Drop for Session {
             state.searches.disconnected();
             state.views.disconnected();
             state.programs.disconnected();
+            state.translation = None;
             state.away.get_or_insert_with(now);
         }
     }
