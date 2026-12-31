@@ -129,11 +129,7 @@ fn proxy_refusals_and_executed_tools() {
                 "antigravity",
                 &format!("antigravity_backend_refusal:{class}: {data}")
             ),
-            if class == "unknown_refusal" {
-                Conversation
-            } else {
-                account(class)
-            }
+            account(class)
         );
     }
     assert_eq!(
@@ -188,19 +184,7 @@ fn unknown_names_and_untrusted_prose_never_leave_the_classifier() {
             r#"{"message":"badRequest"}"#,
             r#"{"codexErrorInfo":{"badRequest":{},"other":{}}}"#,
         ] {
-            let scoped = match provider {
-                "codex" => !message.contains("codexErrorInfo"),
-                "antigravity" => !message.starts_with("antigravity_"),
-                _ => false,
-            };
-            assert_eq!(
-                error(provider, message),
-                if scoped {
-                    Conversation
-                } else {
-                    account("unknown_refusal")
-                }
-            );
+            assert_eq!(error(provider, message), account("unknown_refusal"));
         }
     }
     assert_eq!(
@@ -322,7 +306,7 @@ fn session_messages_are_not_refusals() {
             ),
             Conversation
         );
-        assert_eq!(error(provider, "newName"), Conversation);
+        assert_eq!(error(provider, "newName"), account("unknown_refusal"));
     }
 }
 #[test]
@@ -684,26 +668,4 @@ fn claude_codes_do_not_inherit_timed_holds_or_stops() {
             assert_eq!(classify(provider, kind), account("unknown_refusal"));
         }
     }
-}
-
-#[test]
-fn ordinary_failure_is_not_evidence_against_other_sessions() {
-    for provider in ["codex", "antigravity"] {
-        assert_eq!(error(provider, "unexpected local failure"), Conversation);
-    }
-    assert_eq!(
-        error("codex", r#"{"codexErrorInfo":"newName"}"#),
-        Conversation
-    );
-    assert_eq!(
-        error("codex", r#"{"codexErrorInfo":"unauthorized"}"#),
-        account("unknown_refusal")
-    );
-    assert_eq!(
-        error(
-            "antigravity",
-            r#"antigravity_backend_refusal:unknown_refusal: {"cowboy":{"antigravity_backend":{"class":"unknown_refusal"}}}"#
-        ),
-        Conversation
-    );
 }

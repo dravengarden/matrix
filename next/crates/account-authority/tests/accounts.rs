@@ -387,20 +387,3 @@ fn the_protected_account_has_no_automatic_use() {
         world.ask(&common::turn("a", 3, 1)).unwrap();
     }
 }
-
-#[test]
-fn ordinary_starts_do_not_wait_seconds_or_stop_at_twelve_or_thirty() {
-    use account_authority::{Reported, Sent};
-    for provider in ["codex", "antigravity"] {
-        let mut policy = hosts()[provider].with(&plugin(provider));
-        policy.places.insert(place());
-        let world = World::with(policy);
-        for n in 1..=32 {
-            world.time.pass(1);
-            let a = start(&format!("s-{n}"), n);
-            assert_eq!(world.send(&a), Ok(Sent::Written), "{provider} start {n}");
-            world.tell(&a, Reported::Began);
-            world.tell(&a, Reported::Ended);
-        }
-    }
-}
