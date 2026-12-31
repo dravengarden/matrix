@@ -1,0 +1,47 @@
+"""python3 next/release/test_page.py: what is refused, and that the undo changes the page alone."""
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).parent))
+import page
+
+
+class Test(unittest.TestCase):
+    def test_refuses_everything_but_the_page(self):
+        self.assertEqual(page.outside(["next/gui/line.ts", "web/shown.ts", "web/src/App.tsx", "next/install/phone-guard.ts",
+                                       "tests/session-choice/select.mts", "next/release/page.py"]), [])
+        for path in ("next/crates/service/src/http.rs", "next/contract/commands.generated.ts", "next/install/matrix-next.service",
+                     "next/install/login-guard.ts", "next/gui/signIn.ts", "components/server/src/a.rs", "flake.nix", "next/Cargo.lock"):
+            self.assertEqual(page.outside([path]), [path])
+
+    def test_back_names_the_previous_page_and_keeps_later_settings(self):
+        host = {"page": page.PAGES + "/b/page", "places": 8}
+        sent = {}
+
+        def remote(command, stdin=None):
+            if "jq -er .page" in command:
+                return 0, host["page"]
+            if command.startswith("sudo cat"):
+                self.assertEqual(command, f"sudo cat {page.PAGES}/b/was")
+                return 0, page.PAGES + "/a/page"
+            if "python3 -I -" in command:
+                self.assertIn("dict(json.loads(data), page=sys.argv[1])", stdin)
+                sent.update(host, page=command.split()[4])
+                return 0, "0" * 64
+            self.assertIn("setting.sh back-", command)
+            self.assertTrue(command.endswith("0 --busy"))
+            host.update(sent)
+            return 0, "SET"
+        with patch.object(page, "remote", remote):
+            page.back()
+        self.assertEqual(host, {"page": page.PAGES + "/a/page", "places": 8})
+
+    def test_no_way_back_from_a_full_release(self):
+        with patch.object(page, "remote", lambda *_: (0, "/nix/store/x/share/matrix-next/page")), self.assertRaises(SystemExit):
+            page.back()
+
+
+if __name__ == "__main__":
+    unittest.main()
