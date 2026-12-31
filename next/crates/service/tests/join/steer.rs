@@ -471,14 +471,17 @@ async fn run(whole: &str) -> Result<()> {
     if matches!(case, "changed-mode" | "failed-write") {
         service.recover(5).await?;
         let early = service.reserve("n-a")?.unwrap();
-        db.write_with(|tx| {
-            if case == "failed-write" {
-                tx.execute_batch("CREATE TRIGGER fail_claim BEFORE UPDATE OF state ON service_steers WHEN NEW.state='sending' BEGIN SELECT RAISE(ABORT,'write failed'); END;")?;
-            } else {
+        if case == "failed-write" {
+            rusqlite::Connection::open(path.join("ledger.sqlite"))?.execute_batch(
+                "CREATE TRIGGER fail_claim BEFORE UPDATE OF state ON service_steers
+                 WHEN NEW.state='sending' BEGIN SELECT RAISE(ABORT,'write failed'); END;",
+            )?;
+        } else {
+            db.write_with(|tx| {
                 tx.execute("INSERT INTO service_modes(session,name,desired,revision) VALUES('n-a','mode',?,1)",[json!("read-only").to_string()])?;
-            }
-            Ok(())
-        })?;
+                Ok(())
+            })?;
+        }
         early.send(&link).await?;
         assert_eq!(peer.commands().len(), 2);
         let ping = link.receive(c, &json!({"type":"ping"}).to_string(), 1);
