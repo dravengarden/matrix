@@ -60,7 +60,7 @@ import { agents, duplicateOptions, accountProvider, options, placement, supporte
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { creationOpen, creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
-import { screen } from "../install/prompt-guard.ts";
+import { conversationPaint, screen } from "../install/prompt-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
 import { Presses, withoutHolds } from "./pressed.ts";
 import { untilOffered } from "./offers.ts";
@@ -907,9 +907,17 @@ function conversation(session: string, req: Request): Promise<Response> {
     catch { /* A worker changing hands cannot block the conversation. */ }
   };
   notify(true);
-  return priority.open(session, read).catch(() => no(away("new"))).finally(() => {
+  // The page needs the answer to render. Release background reads only
+  // after it has had a chance to paint, never hold the answer itself.
+  const answer = Promise.withResolvers<Response>();
+  void priority.open(session, async signal => {
+    const response = await read(signal);
+    answer.resolve(response);
+    if (response.ok) await conversationPaint(session, signal);
+  }).catch(() => answer.resolve(no(away("new")))).finally(() => {
     if (!priority.busy) notify(false);
   });
+  return answer.promise;
 }
 
 async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {

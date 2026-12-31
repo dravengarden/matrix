@@ -254,3 +254,24 @@ export function guardPending(close: (session:string,id:string) => Promise<boolea
   window.addEventListener("click",capture,true);
   window.addEventListener("keydown",capture,true);
 }
+
+/** Give the page a paint after it replaces the loading view. A hidden tab
+ * or an empty, unmounted reader must never keep the list waiting. */
+export function conversationPaint(session: string, signal: AbortSignal): Promise<void> {
+  if (document.hidden || signal.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const selector = `[data-transcript-session="${CSS.escape(session)}"]`;
+    const done = () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(limit);
+      resolve();
+    };
+    const check = () => {
+      const pane = document.querySelector(selector);
+      if (signal.aborted || document.hidden) return done();
+      frame = requestAnimationFrame(pane?.querySelector("[data-transcript-loading-fill]") ? check : done);
+    };
+    const limit = setTimeout(done, 500);
+    let frame = requestAnimationFrame(check);
+  });
+}
