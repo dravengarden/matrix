@@ -316,6 +316,14 @@ impl Joined {
         Ok(view.and_then(|v| self.login_reason(reg, &v.binding)))
     }
 
+    pub(super) fn check_answer_login(&self, session: &str, reg: &Registration) -> Result<()> {
+        ensure!(
+            self.login_block(session, reg)?.is_none(),
+            "not accepted: The sign-in of this session ended or is not confirmed. Your answer was not sent. You can stop the turn."
+        );
+        Ok(())
+    }
+
     pub(super) fn check_login(&self, session: &str, reg: &Registration) -> Result<()> {
         if let Some(reason) = self.login_block(session, reg)? {
             bail!("not accepted: {reason}");
