@@ -3,7 +3,7 @@ import { assertEquals } from "../../../tools/test-assert.ts";
 import { clearTranscriptViewport, getTranscriptViewport } from "../transcriptViewportStore";
 import { isUiTelemetryBusy } from "../uiTelemetry";
 import { createScrollCoreHelpers, type ScrollMutableState } from "./transcriptScrollCore";
-import { bindScrollInteractionReset, createInputScrollHandlers, createOnScrollHandler } from "./transcriptScrollListeners";
+import { bindScrollInteractionReset, createInputScrollHandlers, createNavigationScrollHandlers, createOnScrollHandler } from "./transcriptScrollListeners";
 import type { TranscriptSharedRefs } from "./useTranscriptSharedRefs";
 
 test("dropped touch end watchdog releases render ownership and telemetry", () => {
@@ -139,6 +139,26 @@ for (const gesture of ["wheel", "touch", "pointer"] as const) {
     }
   });
 }
+
+test("switching sessions during wheel settle saves following without losing a deliberate pause", () => {
+  for (const moving of [false, true]) {
+    const f = scrollFixture();
+    const id = f.refs.sessionIdRef.current;
+    const nav = createNavigationScrollHandlers(f.el, f.refs, f.state, f.core);
+    try {
+      f.el.scrollTop = moving ? -2 : 0;
+      if (moving) {
+        f.core.markNativeScrollActive("wheel");
+        f.onScroll();
+      }
+      nav.onSaveViewport();
+      assertEquals(getTranscriptViewport(id, "history")?.following, moving);
+    } finally {
+      f.core.resetStuckInteraction();
+      clearTranscriptViewport(id);
+    }
+  }
+});
 
 test("blur during the settle delay saves the same follow decision as a completed gesture", () => {
   for (const [offset, focused, expected] of [[-2, false, true], [-200, false, false], [-2, true, false]] as const) {
