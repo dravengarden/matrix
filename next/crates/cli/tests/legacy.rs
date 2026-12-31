@@ -39,6 +39,9 @@ fn legacy_commands_share_worker_protocol_and_operation_ids() {
             let v: Value = serde_json::from_str(&line).unwrap();
             let body = &v["action"];
             assert_eq!(body["action"], action);
+            if action == "review.start" {
+                assert!(body["arguments"].get("root").is_none());
+            }
             if action == "control.apply" {
                 assert_eq!(body["operation"], "op");
                 assert_eq!(body["arguments"]["input"]["notify"], true);

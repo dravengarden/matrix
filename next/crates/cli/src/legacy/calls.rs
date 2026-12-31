@@ -114,7 +114,17 @@ async fn submit(action: &str, mut args: Value, op: &str, ms: u64) -> Reply {
         .ok_or("invalid request")?
         .retain(|_, v| !v.is_null());
     eprintln!("operation: {op}");
-    let reply = unwrap(invoke(action, args, Some(op)).await?);
+    let mut reply = unwrap(invoke(action, args, Some(op)).await?);
+    if let Some(id) = reply["call"].as_str().map(str::to_owned) {
+        reply["call_id"] = json!(id);
+        reply["state"] = json!(match reply["state"].as_str() {
+            Some("open") => "running",
+            Some("finished") => "completed",
+            Some("stopped") => "cancelled",
+            Some("failed") => "failed",
+            _ => "waiting_input",
+        });
+    }
     if ms != 0 && reply["state"] == "running" {
         let id = reply["call_id"].as_str().ok_or("outcome_unknown")?;
         eprintln!("call: {id}");
@@ -219,6 +229,7 @@ impl Review {
         } else {
             Some(input(std::io::stdin())?).filter(|s| !s.trim().is_empty())
         };
+        let explicit = self.root.is_some();
         let root = self
             .root
             .or_else(|| std::env::current_dir().ok())
@@ -247,9 +258,47 @@ impl Review {
         } else {
             None
         };
-        let args = json!({"provider":self.agent,"preset":self.preset,"reason":self.reason,"title":self.title,"design":self.design,"focus":focus,"root":root,"risk":self.risk,"notify":self.notify,"fresh":self.fresh,"task":self.task,"base":base});
+        // The normal review gateway has no arbitrary-worktree reader.
+        // For a committed range use the service's two immutable IDs.
+        let (action, args) = if let Some(base) = base {
+            let result = std::process::Command::new("git")
+                .current_dir(&root)
+                .args(["rev-parse", "--verify", "HEAD"])
+                .output()
+                .map_err(|_| "commit unavailable")?;
+            if !result.status.success() {
+                return Err("commit unavailable".into());
+            }
+            let commit = String::from_utf8(result.stdout)
+                .map_err(|_| "invalid commit")?
+                .trim()
+                .to_owned();
+            let kind = if self.design {
+                "Design review"
+            } else {
+                "Code review"
+            };
+            let text = format!(
+                "{} for {}. {}",
+                kind,
+                self.task.as_deref().unwrap_or_default(),
+                focus.as_deref().unwrap_or_default()
+            );
+            (
+                "calls.start",
+                json!({"purpose":"review","provider":self.agent,"title":self.title.as_deref().unwrap_or(kind),"text":text,"base":base,"commit":commit,"risk":self.risk,"reason":self.reason,"preset":self.preset}),
+            )
+        } else {
+            if explicit {
+                return Err("An explicit checkout needs --task and --base".into());
+            }
+            (
+                "review.start",
+                json!({"provider":self.agent,"preset":self.preset,"reason":self.reason,"title":self.title,"design":self.design,"focus":focus,"risk":self.risk,"notify":self.notify}),
+            )
+        };
         let response = submit(
-            "review.start",
+            action,
             args,
             &mint()?,
             if self.notify {
