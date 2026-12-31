@@ -7,7 +7,7 @@ import type { Json } from "./wire.ts";
 const OPEN = "matrix:tab-session";
 interface Device {
   readonly badge?: ((count: number) => Promise<void>) | undefined;
-  readonly notices: () => Promise<readonly Notification[]>;
+  readonly notices: () => Promise<readonly Pick<Notification,"data"|"close">[]>;
   /** The conversation a person is looking at. */
   readonly looking: () => string | undefined;
 }

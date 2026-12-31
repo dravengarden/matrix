@@ -50,7 +50,7 @@ test("a coalesced message row replaces its earlier copy and keeps order", () => 
     next.events.map((event) => event.seq),
     [1, 2, 3],
   );
-  assertEquals((next.events[1]?.update as { content: { text: string } }).content.text, "Hello");
+  assertEquals((next.events[1]?.update as { content: { text: string } } | undefined)?.content.text, "Hello");
   // A forward page never forgets that older rows remain.
   assertEquals(next.moreBefore, true);
   assertEquals(afterCursor(next), 3);

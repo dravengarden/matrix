@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 // A session always names the immutable scope pinned at creation, even when
 // that placement can no longer take new work. No fallback to a default.
 import { array, record } from "../crates/service/contract.generated.ts";
@@ -73,7 +74,7 @@ export function initialInventory(raw: unknown, dataset: Json): Response | undefi
   if (!record(raw) || raw["settings_providers"] !== true || started.has(dataset)) return undefined;
   started.add(dataset);
   const rows = placements(raw);
-  if (!rows.length || !array(raw["accounts"]) || rows.length !== raw["accounts"].filter(a =>
+  if (rows.length === 0 || !array(raw["accounts"]) || rows.length !== raw["accounts"].filter(a =>
     !record(a) || a["account"] === undefined || a["account"] === a["scope"]).length) return undefined;
   return json({
     dataset,
@@ -93,32 +94,32 @@ export async function sessionLogin(req: Request, raw: unknown, dataset: Json, ca
   const url = new URL(req.url);
   const path = url.pathname;
   const rows = placements(raw);
-  if (!rows.length) return undefined;
+  if (rows.length === 0) return undefined;
   if (path === "/api/provider-accounts" && req.method === "GET")
     return json({ dataset, session_admission:"named", retired_default_providers:NO_SERVICE_ACCOUNT, registry:{ revision:0, defaults:{},
       accounts:rows.map(p => ({ id:account(p), label:accountName(raw, p.scope), provider_id:p.provider, enabled:true })) } });
   const route = /^\/api\/provider-accounts\/(bound-[\w-]+)\/(login|logins)(?:\/([\w-]+))?$/.exec(path);
   const operation = /^\/api\/provider-accounts\/login-operations\/([\w-]+)$/.exec(path);
   const event = /^\/api\/providers\/(codex|antigravity|grok)\/auth\/([\w-]+)$/.exec(path);
-  if (!route && !operation && !event) return undefined;
+  if (route == null && operation == null && event == null) return undefined;
   try {
     const key = (id:string) => "matrix:login-scope:" + JSON.stringify([dataset["user_id"],dataset["dataset_id"],id]);
     const id = route?.[3] ?? operation?.[1] ?? event?.[2];
-    const name = route?.[1] ?? (id && storage.getItem(key(id)));
+    const name = route?.[1] ?? (isTruthy(id) ? storage.getItem(key(id)) : undefined);
     const p = rows.find(r => account(r) === name);
-    if (!p || (event && p.provider !== event[1])) return refusal();
+    if (p == null || (event != null && p.provider !== event[1])) return refusal();
     const bind = (request:string) => {
       const previous = storage.getItem(key(request));
       if (previous !== null && previous !== account(p)) throw new Error("Ambiguous request");
       storage.setItem(key(request),account(p));
     };
-    if (route?.[2] === "login" && !id) {
+    if (route?.[2] === "login" && (id == null || id === "")) {
       const response = await call("/v1/settings/providers", { signal:req.signal });
       if (!response.ok) return refusal();
       const snapshot = decodeSettingsSnapshot(await response.json());
       if (snapshot instanceof Refusal) return refusal();
       const row = snapshot.providers?.find(r => r.label === p.scope && r.provider === p.provider);
-      if (!row) return refusal();
+      if (row == null) return refusal();
       const release = { provider_version:p.version, generation_digest:p.digest };
       const enabled = row.can_login && !row.pending && !row.uncertain;
       if (req.method === "GET") {
@@ -127,7 +128,7 @@ export async function sessionLogin(req: Request, raw: unknown, dataset: Json, ca
         return json({ account_id:account(p), provider_id:p.provider, machine_id:machine,
           available:ok, reason:ok ? null : "Sign-in is unavailable on this Machine.",
           release:ok ? release : null, methods:ok ? [{id:method(p),available:true,reason:null}] : [],
-          ...(row.signed_in && row.generation && machine === p.machine ? {native_profile:{generation:row.generation}} : {}) });
+          ...(row.signed_in && (row.generation !== 0 && !Number.isNaN(row.generation)) && machine === p.machine ? {native_profile:{generation:row.generation}} : {}) });
       }
       if (req.method !== "POST" || !enabled) return refusal();
       const body:unknown = await req.json();
@@ -138,32 +139,32 @@ export async function sessionLogin(req: Request, raw: unknown, dataset: Json, ca
       const login = await send(call,p,{ tag:"begin_login",operation:body["operation"] });
       return login?.request_id === body["operation"] ? json(observation(p,login)) : refusal();
     }
-    if (route?.[2] === "logins" && !id && req.method === "GET") {
+    if (route?.[2] === "logins" && (id == null || id === "") && req.method === "GET") {
       const login = await send(call,p,{tag:"login_status"},true);
-      if (login) bind(login.request_id);
+      if (login != null) bind(login.request_id);
       return json({ account_id:account(p), provider_id:p.provider, next_after_machine:null,
-        logins:login ? [observation(p,login)] : [] });
+        logins:login != null ? [observation(p,login)] : [] });
     }
-    if (!id) return refusal();
-    if (event && req.method === "POST") {
+    if ((id == null || id === "")) return refusal();
+    if (event != null && req.method === "POST") {
       const data:unknown = await req.json();
       if (!record(data) || p.provider !== "antigravity") return refusal();
       const login = await send(call,p,{ tag:"submit_login_code", request_id:id, code:data["code"] });
       return login?.request_id === id ? new Response(null,{status:202}) : refusal();
     }
-    if (req.method !== "GET" && (event || req.method !== "DELETE")) return refusal();
+    if (req.method !== "GET" && (event != null || req.method !== "DELETE")) return refusal();
     const login = await send(call,p,{ tag:req.method === "DELETE" ? "cancel_login" : "login_status", request_id:id }, Boolean(event));
     if (login?.request_id !== id) return refusal();
     bind(id);
-    if (!event) return json(observation(p,login,req.method === "DELETE"));
+    if (event == null) return json(observation(p,login,req.method === "DELETE"));
     const c = challenge(p.provider,login,Date.now());
     // SubscriptionAuthorization renders user_code as text in the scoped
     // challenge. Let the page own its lifetime, including unmount and expiry.
     // Keep the device code on its own line. Never put the URL in recovery data.
     // With a Machine browser the page opens the address there itself.
-    const text = p.browser ? c?.code : c?.code ? c.url + "\nDevice code " + c.code : c?.url;
-    if (c && !p.browser) shown?.();
-    return json({ request_id:id, events:c ? [{ event:"login_challenge",request_id:id,provider:p.provider,
+    const text = p.browser ? c?.code : (c?.code != null && c?.code !== "") ? c.url + "\nDevice code " + c.code : c?.url;
+    if (c != null && !p.browser) shown?.();
+    return json({ request_id:id, events:c != null ? [{ event:"login_challenge",request_id:id,provider:p.provider,
       verification_url:c.url,user_code:text,input_required:login.input_required,expires_at_ms:c.until }] : [] });
   } catch {
     return refusal();

@@ -18,7 +18,7 @@ function manualClock() {
   };
   const advance = (ms: number): void => {
     now += ms;
-    for (const [id, timer] of [...timers]) {
+    for (const [id, timer] of Array.from(timers)) {
       if (timer.at <= now) {
         timers.delete(id);
         timer.callback();

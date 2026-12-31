@@ -1,3 +1,4 @@
+import { matcher, fieldAt, readObject, textBody } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { initialInventory, sessionLogin } from "./sessionLogin.ts";
 import type { Call } from "./service.ts";
@@ -21,7 +22,7 @@ test("an uncertain login checks only the named receipt and never repeats begin",
     if(url==="/v1/settings/providers") return Response.json({providers:[row]});
     expect(url).toBe("/v1/account/chosen");
     expect(new Headers(init.headers).get("x-matrix-provider-digest")).toBe("release");
-    commands.push(String(init.body));
+    commands.push(textBody(init.body));
     if(commands.length===1) throw new Error("lost");
     return Response.json({owner:"new",login_confirmed:false,brake_unseen:false,holds:[],
       login:{request_id:"request",state:"sent",generation:1,expires_at_ms:Date.now()+10000,verification_url:"https://fixture.invalid/invalid",user_code:"private"}});
@@ -33,7 +34,7 @@ test("an uncertain login checks only the named receipt and never repeats begin",
   expect((await read(path,start))?.ok).toBe(false);
   expect(await (await read("/api/provider-accounts/login-operations/request"))?.json()).toMatchObject({status:"active",account_id:"bound-chosen"});
   expect(await (await read("/api/providers/codex/auth/request"))?.json()).toEqual({request_id:"request",events:[]});
-  expect(commands.map(s=>JSON.parse(s))).toEqual([{tag:"begin_login",operation:"request"},...Array.from({length:2},()=>({tag:"login_status",request_id:"request"}))]);
+  expect(commands.map(s=>readObject(s))).toEqual([{tag:"begin_login",operation:"request"},...Array.from({length:2},()=>({tag:"login_status",request_id:"request"}))]);
   expect((await read("/api/providers/antigravity/auth/request",{code:"test"}))?.ok).toBe(false);
   expect(commands).toHaveLength(3);
 });
@@ -59,10 +60,10 @@ for (const provider of ["antigravity","codex","grok"] as const) {
     expect((await (await read(path+"s"))?.text())?.includes(address)).toBe(false);
     const reply = await read(events);
     expect(reply?.headers.get("cache-control")).toBe("no-store");
-    const data = await reply?.json();
-    expect(data.events[0].user_code.split("\n")[0] === address).toBe(true);
-    expect(data.events[0].input_required).toBe(google);
-    if (!google) expect(data.events[0].user_code.endsWith("\nDevice code DEMO-ONLY")).toBe(true);
+    const data: unknown = await reply?.json();
+    expect(textBody(fieldAt(data,"events",0,"user_code")).split("\n")[0] === address).toBe(true);
+    expect(fieldAt(data, "events", 0, "input_required")).toBe(google);
+    if (!google) expect(textBody(fieldAt(data, "events", 0, "user_code")).endsWith("\nDevice code DEMO-ONLY")).toBe(true);
     expect([...map.values()]).toEqual(["bound-chosen"]);
     allowed=false;
     expect((await read(events))?.ok).toBe(false);
@@ -78,7 +79,7 @@ test("Start again releases failed and cancelled receipts only, never an unresolv
   for (const state of ["failed","cancelled","sending","sent","unknown","completed"]) {
     const commands:string[]=[];
     const read=make(async (_,init)=>{
-      commands.push(JSON.parse(String(init.body)).tag);
+      commands.push(textBody(readObject(init.body)["tag"]));
       return Response.json({owner:"new",brake_unseen:false,holds:[],login_confirmed:false,
         login:{request_id:"request",state,generation:1,expires_at_ms:0}});
     });
@@ -98,7 +99,7 @@ test("first account read can label the bound account but grants no controls or d
     dataset,
     session_admission: "enabled",
     // No card for a service account, which this service does not have.
-    retired_default_providers: expect.arrayContaining(["codex", "antigravity", "claude-code"]),
+    retired_default_providers: matcher(expect.arrayContaining(["codex", "antigravity", "claude-code"])),
     registry: { revision: 0, defaults: {}, accounts: [
       { id: "bound-chosen", label: "chosen", provider_id: "codex", enabled: true },
     ] },
@@ -114,7 +115,7 @@ test("only Grok device login is interactive among the added accounts", async () 
     const read = make(async(url,init)=>{
       if(url==="/v1/settings/providers") return Response.json({providers:[{...row,provider}]});
       expect(new Headers(init.headers).get("x-matrix-provider-digest")).toBe("release");
-      commands.push(JSON.parse(String(init.body)).tag);
+      commands.push(textBody(readObject(init.body)["tag"]));
       return Response.json({owner:"new",brake_unseen:false,holds:[],login_confirmed:false,
         login:{request_id:"request",state:"sending",generation:1,expires_at_ms:0}});
     });

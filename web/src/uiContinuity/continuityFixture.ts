@@ -115,7 +115,7 @@ export function continuityPage() {
     const pending = [...frames.values()];
     frames.clear();
     for (const run of pending) run();
-    for (const watcher of [...watchers]) if (watchers.has(watcher)) watcher.check();
+    for (const watcher of Array.from(watchers)) if (watchers.has(watcher)) watcher.check();
   };
   const ports: ContinuityPorts = {
     document: document as unknown as Document,
@@ -176,7 +176,7 @@ export function continuityPage() {
       const end = now + ms;
       while (now < end) {
         now = Math.min(end, now + 16);
-        for (const [id, task] of [...tasks]) if (task.at <= now && tasks.delete(id)) task.run();
+        for (const [id, task] of Array.from(tasks)) if (task.at <= now && tasks.delete(id)) task.run();
         render();
         await Promise.resolve();
       }

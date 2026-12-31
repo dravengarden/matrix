@@ -1,3 +1,5 @@
+import { commands, command, group, message, numbered, type Write } from "./deliveryLane.ts";
+import { isTruthy } from "./truth.ts";
 import { addPrompt, openWaiting, stopKey } from "./waitingStore.ts";
 export { openWaiting } from "./waitingStore.ts";
 import { NEVER_READ, type Press } from "./pressed.ts";
@@ -12,19 +14,8 @@ import { submitKey } from "./reviewSubmit.ts";
 import { Resends, mayRepeat, type Providers } from "./resend.ts";
 import type { Call } from "./service.ts";
 
-const commands = "/v1/commands";
 const header = "matrix-ledger";
-const numbered = new Set([
-  "/v1/activity/stop", "/v1/calls/stop", "/v1/calls/dismiss", "/v1/drafts/time", "/v1/drafts/move",
-  "/v1/reviews", "/v1/handoff",
-]);
-const routes = new Set([
-  "/v1/drafts/order", "/v1/drafts/library/mutations", "/v1/folders", "/v1/pins", "/v1/queue/lease",
-  "/v1/settings/agents", "/v1/settings/skills", "/v1/settings/layout",
-]);
 const allowed = new Set(["content-type", "matrix-session", "matrix-reads", "x-matrix-account", "x-matrix-provider-digest"]);
-type Data = string | Uint8Array<ArrayBuffer>;
-type Write = { path: string; method: string; headers: [string,string][]; body: Data };
 export interface Entry extends Write {
   providers?: Providers;
   observedHold?:string;
@@ -46,23 +37,16 @@ export interface Journal {
   pending(owner: string): Promise<Entry[]>;
 }
 
-function message(body: Data) {
-  const q: unknown = typeof body === "string" ? JSON.parse(body) : {};
-  return record(q) ? q : {};
-}
-function command(path: string) {
-  return path === commands || /^\/accounts\/[\w-]+\/v1\/commands$/u.test(path);
-}
 function scope(row:Entry) {
   return JSON.stringify(["queue",row.owner,row.mark,message(row.body)["session"]]);
 }
 function holding(row:Entry) {
-  if (row.check || !command(row.path)) return false;
+  if ((row.check != null && row.check !== "") || !command(row.path)) return false;
   const q=message(row.body);
-  return (q["tag"]==="pause" && q["paused"]===true) || (q["tag"]==="stop" && !q["turn_only"]);
+  return (q["tag"]==="pause" && q["paused"]===true) || (q["tag"]==="stop" && !isTruthy(q["turn_only"]));
 }
 function releasing(row:Entry) {
-  if (row.check || !command(row.path)) return;
+  if ((row.check != null && row.check !== "") || !command(row.path)) return;
   const q=message(row.body), mark=q["pause_mark"];
   if (validMark(mark) && (q["tag"]==="resume" || (q["tag"]==="pause" && q["paused"]===false))) return mark;
   return;
@@ -70,47 +54,27 @@ function releasing(row:Entry) {
 /** Its author pressed these holds first. They settle before the text. */
 function afterOwn(row:Entry) {
   const q=message(row.body), own=q["own_holds"];
-  return !row.check && command(row.path) && q["tag"]==="prompt" && Array.isArray(own) && own.length>0;
+  return (row.check == null || row.check === "") && command(row.path) && q["tag"]==="prompt" && Array.isArray(own) && own.length>0;
 }
 function bind(row:Entry,hold:Hold) {
   const q={...message(row.body)};
   if (hold.stop) { q["tag"]="resume"; delete q["paused"]; }
   row.body=JSON.stringify({...q,pause_mark:hold.mark});
 }
-function group({ path, method, body, headers }: Write, legacy=false): string | undefined {
-  const q = message(body);
-  const tag = q["tag"];
-  const session = typeof q["session"] === "string" ? q["session"] : path;
-  if (method === "PUT" && /^\/v1\/uploads\/[a-f0-9]{64}$/u.test(path))
-    // Two files of a message are on their way at once, the same file only once.
-    return legacy ? new Headers(headers).get("matrix-session") ?? path
-      : "upload:" + (new Headers(headers).get("matrix-session") ?? "") + path;
-  if (method !== "POST" && method !== "PUT") return;
-  if (command(path)) {
-    if (tag === "close") return "close:" + session;
-    const req = decodeRequest(q);
-    if (req instanceof Refusal || !("operation" in req) || tag === "lookup") return;
-    // Pause must be able to overtake an unanswered Resume,
-    // including one owned by another tab in this browser's journal.
-    if (req.tag === "pause" && req.paused && (!legacy || req.pause_mark)) return "pause:" + session;
-    if (!legacy && tag === "hibernate") return "provider:" + session;
-    return tag === "stop" ? "stop:" + session : session;
-  }
-  if (/^\/v1\/account(?:\/[\w-]+)?$/u.test(path))
-    return tag === "begin_login" || tag === "cancel_login" ? path : undefined;
-  if (path === "/v1/delivery-policy" && q["policy"]) return legacy ? session : "policy:" + session;
-  if (path === "/v1/trash" && (tag === "erase" || tag === "keep_for")) return path;
-  if (path === "/v1/push" && tag === "choose") return path;
-  if (routes.has(path)) return session;
-  if (!numbered.has(path) || typeof q["operation"] !== "string" || (path === "/v1/handoff" && q["action"] !== "send")) return;
-  return path.endsWith("/stop") ? "stop:" + session : session;
-}
-
 export function ledger(reply: Response): string | undefined {
   const mark = reply.headers.get(header);
-  return mark && /^[a-f0-9]{24}$/u.test(mark) ? mark : undefined;
+  return (mark != null && mark !== "") && /^[a-f0-9]{24}$/u.test(mark) ? mark : undefined;
 }
 
+async function fields(response: Response): Promise<Record<string,unknown>> {
+  const data: unknown = await response.json();
+  if (!record(data)) throw Error("Invalid response");
+  return data;
+}
+async function refusalRule(response: Response): Promise<string | undefined> {
+  const rule = (await fields(response).catch(() => undefined))?.["rule"];
+  return typeof rule === "string" ? rule : undefined;
+}
 export const restored = "The service was restored. Check first.";
 const problem = (rule: string) => Response.json({tag:"error",field:"operation",rule,value:""}, {status:409});
 const later = (reply: Response) => [401,408,425,429].includes(reply.status) || reply.status >= 500;
@@ -126,21 +90,21 @@ async function send(call: Call, row: Entry, journal: Journal, older: () => boole
   headers.set(header, row.mark);
   const q = message(body);
   // Nobody could compare what this Resume may release.
-  if (older() && releasing(row)) return problem("not accepted: Check the queue and press again.");
+  if (older() && isTruthy(releasing(row))) return problem("not accepted: Check the queue and press again.");
   // A service before the marks closes no number.
   if (!closing && !older() && command(path) && (q["tag"] === "replace" || q["tag"] === "withdraw")) {
     // Editing an accepted queue entry is its own numbered change. Fence
     // the original first, even if its first copy is still on the wire.
     const prior = await send(call,{...row,body:JSON.stringify({tag:"close",session:q["session"],operation:q["prompt"]})},journal,older);
-    if (!prior?.ok) return prior;
-    if ((await prior.json()).tag !== "accepted") return problem("not accepted: Taken back. It can never run.");
+    if (prior?.ok !== true) return prior;
+    if ((await fields(prior))["tag"] !== "accepted") return problem("not accepted: Taken back. It can never run.");
   }
   const response = await call(closing ? commands : path, {
     method, headers, signal: AbortSignal.timeout(typeof body === "string" ? 15000 : transferMs(body.byteLength)),
     body: closing ? JSON.stringify({ tag:"close", session:q["session"], operation:q["operation"] }) : body,
   });
   const from = ledger(response) ?? (older() ? row.mark : undefined);
-  if (later(response) || !from) return;
+  if (later(response) || (from == null || from === "")) return;
   if (from !== row.mark) return problem(restored);
   // Consume the body before retiring the number. A cut after HTTP headers
   // is just as inconclusive as a connection failure.
@@ -149,7 +113,7 @@ async function send(call: Call, row: Entry, journal: Journal, older: () => boole
     const error: unknown = await response.clone().json().catch(() => undefined);
     const rule = record(error) ? error["rule"] : text;
     if (typeof rule === "string" && ["review required","still in progress","closure unknown, check the operation"].includes(rule)) return;
-    if (rule === "not accepted: session busy, retry with the same operation ID" && (row.busy ?? 0) < (releasing(row) ? 10 : 2)) {
+    if (rule === "not accepted: session busy, retry with the same operation ID" && (row.busy ?? 0) < (isTruthy(releasing(row)) ? 10 : 2)) {
       row.busy = (row.busy ?? 0) + 1;
       await journal.update(row);
       return;
@@ -182,7 +146,7 @@ async function refuse(call: Call, row: Entry, journal: Journal, older: () => boo
 
 async function settleRefusal(call: Call, row: Entry, journal: Journal, older: () => boolean): Promise<Response | undefined> {
   const refused = row.refusal;
-  if (!refused) return send(call,row,journal,older);
+  if (refused == null) return send(call,row,journal,older);
   // This service cannot fence a number. Its refusal stands as it did before
   // the fences. What a person took back is never sent and stays visible.
   if (older())
@@ -191,14 +155,14 @@ async function settleRefusal(call: Call, row: Entry, journal: Journal, older: ()
   // A delayed first copy can beat a refusal. Finish closing even across
   // reload. Only an accepted close permits replay for the typed receipt.
   const fence = await send(call,row,journal,older,true);
-  if (!fence) return;
+  if (fence == null) return;
   if (!fence.ok) {
-    const error = await fence.clone().json();
-    if (error.rule === "not accepted: person required")
+    const error = await fields(fence.clone());
+    if (error["rule"] === "not accepted: person required")
       return problem("Session deleted or unavailable. Check earlier delivery before sending again.");
     return fence;
   }
-  if ((await fence.json()).tag === "closed") {
+  if ((await fields(fence))["tag"] === "closed") {
     const result = new Response(refused.text,{status:refused.status,headers:{"content-type":"application/json",[header]:row.mark}});
     // send checked the ledger, session and operation on the close receipt.
     // Only this response can return text. A refusal string alone cannot.
@@ -240,7 +204,7 @@ export function journalUpdate(live: Entry, row: Entry, accepted: boolean): Entry
 // Match the message the button was shown for, even when another tab has
 // replaced its lock. Never transfer the press to a successor or a new ledger.
 export function takeBackHead(live: Entry, shown: Entry): Entry | undefined {
-  if (live.check || live.owner !== shown.owner || live.mark !== shown.mark ||
+  if ((live.check != null && live.check !== "") || live.owner !== shown.owner || live.mark !== shown.mark ||
       live.lane !== shown.lane || live.path !== shown.path || !command(live.path)) return;
   const a = message(live.body), b = message(shown.body);
   if (a["tag"] !== "prompt" || b["tag"] !== "prompt" || a["session"] !== b["session"] ||
@@ -257,7 +221,7 @@ export function confirmedTakeBack(response: Response, session: string, operation
 function delayReason(response: Response): string {
   if (response.status === 507) return "Storage is full. Sending will continue when there is room.";
   if (response.status >= 500) return `The service has not confirmed delivery (HTTP ${response.status}).`;
-  if (!ledger(response)) return `The reply could not be verified (HTTP ${response.status}).`;
+  if (!isTruthy(ledger(response))) return `The reply could not be verified (HTTP ${response.status}).`;
   return "The service has not confirmed delivery.";
 }
 
@@ -279,7 +243,7 @@ export class Delivery {
       !/^[a-f0-9]{24}$/u.test(mark) || mark===this.mark) return;
     const {owner}=this;
     const uploads=await prepare(content,text);
-    const body=JSON.stringify({...prompt,...(uploads.length?{content:uploads.map(u=>u.part)}:{})});
+    const body=JSON.stringify({...prompt,...(uploads.length > 0?{content:uploads.map(u=>u.part)}:{})});
     if (decodeRequest(JSON.parse(body)) instanceof Refusal) throw new Error("Invalid waiting message");
     const key=submitKey(session,operation);
     await this.#lock.request(key,async()=>{
@@ -296,13 +260,13 @@ export class Delivery {
     const rows = await this.#journal.pending(this.owner);
     if (!this.#active() || this.#changed) return;
     for (const row of rows) {
-      if (row.mark === this.mark && !row.check) continue;
+      if (row.mark === this.mark && (row.check == null || row.check === "")) continue;
       const {session,operation,tag,text,content} = message(row.body);
       if (!command(row.path) || tag !== "prompt" || typeof session !== "string" ||
         typeof operation !== "string" || typeof text !== "string") continue;
       this.onDecision?.({
         id:row.id,session,operation,text,files:Array.isArray(content)?content.length:0,
-        ...(row.check ? {reason:row.check}:{}),
+        ...((row.check != null && row.check !== "") ? {reason:row.check}:{}),
         restored: row.mark !== this.mark && row.mark !== NEVER_READ,
         decide: send => this.#decide(row,send),
       });
@@ -317,7 +281,7 @@ export class Delivery {
     const lane = await this.#lock.request(old.id,async()=>{
       const row = (await this.#journal.pending(this.owner)).find(r=>r.id===old.id);
       if (!this.#active() || this.#changed) throw new Error("Check sign-in first.");
-      if (!row || row.mark !== old.mark || row.body !== old.body) return;
+      if (row == null || row.mark !== old.mark || row.body !== old.body) return;
       if (!send) {
         await this.#journal.remove(old.id);
         this.#tell("Discarded the waiting copy on this device.");
@@ -340,7 +304,7 @@ export class Delivery {
       await this.#journal.update({id,owner,method,path,headers,mark:this.mark,body,lane,fromRestore:true});
       return lane;
     });
-    if (lane) void this.#recover(lane).catch(()=>this.#tell("Check device storage. Sending is waiting."));
+    if ((lane != null && lane !== "")) void this.#recover(lane).catch(()=>this.#tell("Check device storage. Sending is waiting."));
     await this.showPrevious();
   }
 
@@ -383,28 +347,28 @@ export class Delivery {
 
   async call(path: string, init: RequestInit): Promise<Response> {
     const { method, body } = init;
-    if (!method || !(typeof body === "string" || (body instanceof Uint8Array && body.buffer instanceof ArrayBuffer)))
+    if ((method == null || method === "") || !(typeof body === "string" || (body instanceof Uint8Array && body.buffer instanceof ArrayBuffer)))
       return this.#call(path,init);
     const write: Write = {path, method, body: typeof body === "string" ? body : new Uint8Array(body),
       headers: [...new Headers(init.headers)].filter(([key]) => allowed.has(key))};
     const groupId = group(write);
     const q = message(write.body);
-    if (!groupId && !(command(path) && q["tag"] === "lookup")) {
+    if ((groupId == null || groupId === "") && !(command(path) && q["tag"] === "lookup")) {
       const reply=await this.#call(path,init);
       if (path==="/v1/handoff" && ledger(reply)===this.mark)
         await this.resends.observe(q,reply).catch(()=>undefined);
       return reply;
     }
-    if (this.#changed || (q["operation"] && (await this.#previous)?.has(q["operation"]))) return problem(restored);
+    if (this.#changed || (isTruthy(q["operation"]) && ((await this.#previous)?.has(q["operation"])) === true)) return problem(restored);
     if (this.older && command(path) && q["tag"] === "close") return problem("not accepted: unavailable in this service");
-    if (!groupId) {
+    if ((groupId == null || groupId === "")) {
       // A reload can ask for a receipt before the old tab or our recovery
       // loop finishes the POST. Never turn that gap into a fresh operation.
       while (!this.#changed && this.#active()) {
         const pending = (await this.#journal.pending(this.owner)).find(row => command(row.path) &&
           message(row.body)["session"] === q["session"] && message(row.body)["operation"] === q["operation"]);
-        if (!pending) break;
-        if (pending.check || pending.mark !== this.mark) return problem(restored);
+        if (pending == null) break;
+        if ((pending.check != null && pending.check !== "") || pending.mark !== this.mark) return problem(restored);
         await this.#recover(pending.lane);
         await this.#wait(250);
       }
@@ -418,17 +382,18 @@ export class Delivery {
     const row:Entry = {...write, id:crypto.randomUUID(), lane, owner, mark};
     if (command(path) || path==="/v1/handoff" || path==="/v1/reviews")
       row.providers=this.resends.capture(path,q,new Headers(write.headers));
-    const seen=(init as Observed).observedHold;
+    const observed: Observed = init;
+    const seen = observed.observedHold;
     if (validMark(seen)) row.observedHold=seen;
     return this.#track(row.id, this.#lock.request(row.id, async () => {
       const release = releasing(row);
-      if (release || holding(row)) {
+      if ((release != null && release !== "") || holding(row)) {
         // Serialize only journal edits with hold retirement. Never hold this
         // lock over a network call or retry delay.
         const key=scope(row);
         await this.#lock.request(key,async()=>{
           const last=this.#journal.hold(key);
-          if (release && last && follows(last,release)) bind(row,last);
+          if ((release != null && release !== "") && last != null && follows(last,release)) bind(row,last);
           await this.#journal.add(row);
         });
       } else await this.#journal.add(row);
@@ -441,10 +406,10 @@ export class Delivery {
     const reading = this.#journal.pending(this.owner);
     this.#previous = reading.then(rows => new Set(rows.filter(row => row.mark !== this.mark)
       .map(row => message(row.body)["operation"])));
-    if ((await this.#previous).size) this.#tell(restored);
-    if (this.onDecision) await this.showPrevious();
+    if (((await this.#previous).size) > 0) this.#tell(restored);
+    if (this.onDecision != null) await this.showPrevious();
     const pending = await reading;
-    for (const lane of new Set(pending.filter(row => row.mark === this.mark && !row.check).map(row => row.lane)))
+    for (const lane of new Set(pending.filter(row => row.mark === this.mark && (row.check == null || row.check === "")).map(row => row.lane)))
       void this.#recover(lane).catch(() => this.#tell("Check device storage. Sending is waiting."));
   }
 
@@ -464,7 +429,7 @@ export class Delivery {
     if (!command(head.path) || message(head.body)["tag"] !== "prompt")
       return this.#lock.request(head.id, run);
     const local = this.#local.get(head.id);
-    if (local) { await local; return; }
+    if (local != null) { await local; return; }
     return this.#track(head.id,this.#acquire(head,run));
   }
 
@@ -487,14 +452,14 @@ export class Delivery {
   async #recover(lane: string, until?: string): Promise<void> {
     while (!this.#changed && this.#active()) {
       const first = await this.#journal.first(lane);
-      if (!first || first.id === until) return;
+      if (first == null || first.id === until) return;
       await this.#promptLock(first, async () => {
         // Another tab can persist Take back without changing the entry ID.
         const head = await this.#journal.first(lane);
         if (head?.id !== first.id) return;
         const answer = await this.#run(head);
         if (!answer.ok && answer.status!==503 && !this.#changed && this.#active() &&
-            (await answer.json().catch(() => undefined))?.rule !== takenBack)
+            (await refusalRule(answer)) !== takenBack)
           this.#tell("Check the session. A waiting change was refused.");
       });
     }
@@ -507,10 +472,10 @@ export class Delivery {
       const rows=await this.#journal.pending(this.owner);
       const at=rows.findIndex(r=>r.id===row.id);
       const current=rows[at];
-      if (!current) throw Error("Missing change");
+      if (current == null) throw Error("Missing change");
       const prior=rows.slice(0,at).find(r=>holding(r) && scope(r)===scope(row));
-      if (!prior) return current;
-      const earlier=rows.find(r=>r.lane===prior.lane)!;
+      if (prior == null) return current;
+      const earlier=rows.find(r=>r.lane===prior.lane) ?? prior;
       await this.#promptLock(earlier,async()=>{
         const head=await this.#journal.first(prior.lane);
         if (head?.id===earlier.id) await this.#run(head);
@@ -529,7 +494,7 @@ export class Delivery {
       // These entries cannot have been sent yet. Persist the exact body
       // before retiring their predecessor, so a cut cannot rebind a retry.
       for (const later of rows.slice(at+1)) {
-        if (!releasing(later) || scope(later)!==key) continue;
+        if (!isTruthy(releasing(later)) || scope(later)!==key) continue;
         bind(later,last);
         await this.#journal.update(later);
       }
@@ -557,10 +522,10 @@ export class Delivery {
       if (finished || this.#changed || !this.#active()) return;
       visible=true;
       this.onSlow?.(row.id,{session,operation,text,files:Array.isArray(content)?content.length:0,
-        reason,stopping:stopping || !!row.refusal,stop});
+        reason,stopping:stopping || isTruthy(row.refusal),stop});
     };
     const stop=async()=>{
-      if (finished || this.#changed || !this.#active() || row.refusal) return;
+      if (finished || this.#changed || !this.#active() || row.refusal != null) return;
       if (this.older) {
         this.#tell("This service cannot take a message back. Sending continues.");
         return;
@@ -598,7 +563,7 @@ export class Delivery {
       });
       if (stopping && this.#active() && !this.#changed) {
         if (result.ok) this.#tell("It was already accepted.");
-        else if (result.status===409 && (await result.clone().json().catch(()=>undefined))?.rule===takenBack)
+        else if (result.status===409 && (await refusalRule(result.clone()))===takenBack)
           this.#tell("Taken back. It can never run.");
         else this.#tell("Could not confirm Take back. Check the conversation before sending again.");
       }
@@ -611,7 +576,7 @@ export class Delivery {
   }
 
   async #repeat(row:Entry, call:Call, pressed=false):Promise<Response> {
-    if (releasing(row) || afterOwn(row)) row=await this.#before(row);
+    if (isTruthy(releasing(row)) || afterOwn(row)) row=await this.#before(row);
     const q = message(row.body), tag=q["tag"];
     // Only this lock owner can spend the press. Recovery has no press,
     // including when another tab died before it got the first answer.
@@ -629,7 +594,7 @@ export class Delivery {
       if (tag === "prompt") {
         const head = await this.#journal.first(row.lane);
         if (head?.id !== row.id || this.#changed || !this.#active()) return new Response(null,{status:503});
-        if (head.refusal) row.refusal = head.refusal;
+        if (head.refusal != null) row.refusal = head.refusal;
       }
       let result: Response | undefined;
       const busy=row.busy;
@@ -637,14 +602,14 @@ export class Delivery {
         this.#sending++;
         try { result = await settleRefusal(call,row,this.#journal,()=>this.older); } catch { /* Lost answer. */ }
         finally { this.#sending--; }
-        if (!repeat && !result) return unconfirmed();
+        if (!repeat && result == null) return unconfirmed();
       }
-      if (result) {
-        if (result.status === 409 && (await result.clone().json().catch(() => undefined))?.rule === restored) {
+      if (result != null) {
+        if (result.status === 409 && (await refusalRule(result.clone())) === restored) {
           this.#changed = true;
           this.#tell(restored);
           this.onRestore?.();
-        } else if (row.fromRestore && !result.ok) {
+        } else if (row.fromRestore === true && !result.ok) {
           row.check = "Could not confirm the new send. Check this session first.";
           row.lane = JSON.stringify([this.owner,this.mark,"check:"+row.id]);
           await this.#journal.update(row);
@@ -654,11 +619,11 @@ export class Delivery {
           if (result.ok && holding(row) && validMark(mark)) await this.#held(row,mark);
           else await this.#journal.remove(row.id);
         }
-        if (result.status === 409 && (await result.clone().json().catch(() => undefined))?.rule?.startsWith("Session deleted"))
+        if (result.status === 409 && isTruthy((await refusalRule(result.clone()))?.startsWith("Session deleted")))
           this.#tell("Session deleted or unavailable. Check earlier delivery before sending again.");
         return result;
       }
-      if (this.#active()) await this.#wait(row.busy !== busy && releasing(row) ? 300 : delay);
+      if (this.#active()) await this.#wait(row.busy !== busy && isTruthy(releasing(row)) ? 300 : delay);
     }
     return new Response(null,{status:503});
   }
@@ -667,9 +632,10 @@ export class Delivery {
 export class BrowserJournal implements Journal {
   hold(key:string,value?:Hold):Hold|undefined {
     try {
-      if (value) localStorage.setItem(key,JSON.stringify(value));
-      const last=JSON.parse(localStorage.getItem(key) ?? "null");
-      if (validMark(last?.mark) && Array.isArray(last.prior) && last.prior.every(validMark) && typeof last.stop==="boolean") return last;
+      if (value != null) localStorage.setItem(key,JSON.stringify(value));
+      const last: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
+      if (record(last) && validMark(last["mark"]) && Array.isArray(last["prior"]) && last["prior"].every(validMark) && typeof last["stop"] === "boolean")
+        return {mark:last["mark"],prior:last["prior"],stop:last["stop"]};
     } catch { /* A stale tab will receive a refusal. */ }
     return;
   }
@@ -694,7 +660,7 @@ export class BrowserJournal implements Journal {
       let found = false;
       scan.onsuccess = () => {
         const cursor = scan.result;
-        if (!cursor) {
+        if (cursor == null) {
           if (!found) s.put(true,stopKey(owner,mark,session,operation));
           return;
         }
@@ -740,9 +706,9 @@ export class BrowserJournal implements Journal {
       entry.onsuccess = () => {
         const cursor = entry.result;
         const live: unknown = cursor?.value;
-        if (!cursor || !valid(live)) return;
+        if (cursor == null || !valid(live)) return;
         const next = change(live);
-        if (next) {
+        if (next != null) {
           cursor.update(next);
           changed = true;
         }
@@ -754,7 +720,7 @@ export class BrowserJournal implements Journal {
   async rekey(head: Entry): Promise<void> {
     await this.#edit("lane",head.lane,live =>
       live.id === head.id && live.mark === head.mark && live.owner === head.owner &&
-      live.body === head.body && !live.check ? {...live,id:crypto.randomUUID()} : undefined);
+      live.body === head.body && (live.check == null || live.check === "") ? {...live,id:crypto.randomUUID()} : undefined);
   }
   takeBack(row: Entry): Promise<boolean> {
     return this.#edit("lane",row.lane,live => takeBackHead(live,row));
@@ -780,7 +746,7 @@ export class BrowserJournal implements Journal {
   }
 }
 
-function valid(value: unknown): value is Entry {
+export function valid(value: unknown): value is Entry {
   if (!record(value)) return false;
   const {id,lane,owner,mark,path,method,headers,body} = value;
   if (typeof id !== "string" || typeof owner !== "string" || typeof mark !== "string" ||
@@ -790,9 +756,9 @@ function valid(value: unknown): value is Entry {
       typeof h[0]==="string" && allowed.has(h[0]) && typeof h[1]==="string")) return false;
   const write = {path,method,headers,body:typeof body==="string"?body:new Uint8Array(body)};
   const name = group(write);
-  if (value["check"]) return value["fromRestore"] === true && typeof value["check"] === "string" &&
+  if (isTruthy(value["check"])) return value["fromRestore"] === true && typeof value["check"] === "string" &&
     lane === JSON.stringify([owner,mark,"check:"+id]);
-  return !!name && (lane === JSON.stringify([owner,mark,name]) ||
+  return isTruthy(name) && (lane === JSON.stringify([owner,mark,name]) ||
     lane === JSON.stringify([owner,mark,group(write,true)]) ||
     // Written by an earlier page, which sent one file after the other.
     (method === "PUT" && lane === JSON.stringify([owner,mark,"upload:"+String(group(write,true))])));

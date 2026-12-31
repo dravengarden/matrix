@@ -144,7 +144,7 @@ export function pendingPermissions(timeline: Envelope[]): PendingPermission[] {
       (env.update.status === "completed" || env.update.status === "failed")
     ) {
       const key = scopedToolKey(env.update, env.update.toolCallId ?? null);
-      for (const request of [...((key !== null ? byTool.get(key) : undefined) ?? [])])
+      for (const request of Array.from(((key !== null ? byTool.get(key) : undefined) ?? [])))
         drop(request);
     }
   }

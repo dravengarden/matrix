@@ -467,7 +467,7 @@ test("an edit another tab retired while its bytes loaded is not written back", a
   second.attachPendingEditDatabase(database as never);
   await settle();
   // The other tab saved or discarded the edit; its storage event is late.
-  for (const key of [...storage.records.keys()]) {
+  for (const key of Array.from(storage.records.keys())) {
     if (key.startsWith(PREFIX)) storage.records.delete(key);
   }
   database.ready = true;

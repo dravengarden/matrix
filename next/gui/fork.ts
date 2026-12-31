@@ -24,10 +24,10 @@ export async function fork(service: Service, source: string, body: unknown, link
   const { operation, message_id: message, agent_id, ...rest } = body;
   // Native copies inherit the source's saved revision in the service. Never
   // resolve its id against a newer catalog or drop a different target.
-  const inherit = !linked && pinned && agent_id === pinned.id;
-  if (inherit && (rest["provider"] != null || rest["provider_account_id"] != null))
+  const inherit = !linked && pinned != null && agent_id === pinned.id;
+  if (inherit === true && (rest["provider"] != null || rest["provider_account_id"] != null))
     return refused("Conflicting fork target.");
-  const target = forkTarget(inherit ? rest : { ...rest, agent_id }, linked);
+  const target = forkTarget(inherit === true ? rest : { ...rest, agent_id }, linked);
   if (target === false || (message != null && (linked || typeof message !== "string")))
     return refused("This fork target or workspace copy is unavailable. Nothing was sent.");
   if (typeof target?.["account"] === "string")
@@ -35,7 +35,7 @@ export async function fork(service: Service, source: string, body: unknown, link
   const session = await copyId(source, operation);
   const request = {
     tag: "fork",
-    ...(target ? {target} : {}),
+    ...(target != null ? {target} : {}),
     operation,
     session,
     source,
@@ -55,7 +55,7 @@ export async function fork(service: Service, source: string, body: unknown, link
 }
 
 /** Why this session cannot be copied, as the service would say. */
-export function notForkable({ provider, call, project }: T_Summary): string | undefined {
+export function notForkable({ provider, call, project }: {provider?:string;call?:unknown;project?:unknown}): string | undefined {
   if (provider !== "codex") return "Only Codex sessions can be forked in the new Matrix";
   if (call !== undefined) return "A managed call cannot be forked";
   return project === undefined ? "Only a session with its own worktree can be forked" : undefined;

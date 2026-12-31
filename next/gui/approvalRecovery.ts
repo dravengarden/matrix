@@ -7,22 +7,22 @@ let showing: (() => void) | undefined;
 export function keepApproval(owner: string | undefined): void {
   showing?.();
   showing = undefined;
-  if (!owner) return;
+  if ((owner == null || owner === "")) return;
   const text: string[] = [];
   window.dispatchEvent(new CustomEvent("matrix-keep-approval", { detail: text }));
-  if (!text.length) return;
+  if (text.length === 0) return;
   const name = key(owner);
   try {
     const previous = sessionStorage.getItem(name);
-    sessionStorage.setItem(name, [...new Set([...(previous ? [previous] : []), ...text])].join("\n\n"));
+    sessionStorage.setItem(name, [...new Set([...((previous != null && previous !== "") ? [previous] : []), ...text])].join("\n\n"));
   } catch { /* Unavailable storage must never block sign-out. */ }
 }
 
 export function offerApproval(owner: string): void {
-  if (showing) return;
+  if (showing != null) return;
   let text: string | null;
   try { text = sessionStorage.getItem(key(owner)); } catch { return; }
-  if (!text) return;
+  if ((text == null || text === "")) return;
   const hide = offer("approval", {
     text,
     close(dismiss) {

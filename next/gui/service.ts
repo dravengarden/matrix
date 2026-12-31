@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 import { savedTail } from "./tail.ts";
 import type { OpenFirst } from "./openFirst.ts";
 import { confirmedTakeBack } from "./dispatch.ts";
@@ -116,7 +117,7 @@ function expandChoices(view: unknown, bytes: number): unknown {
     if ("options_ref" in row) {
       const ref = row["options_ref"];
       const menu = typeof ref === "number" && menus.get(ref);
-      if (!menu || "options" in row || (bytes += menu.bytes) > 8_388_608)
+      if (!isTruthy(menu) || "options" in row || (bytes += menu.bytes) > 8_388_608)
         throw new Error("Invalid list menu reference");
       const {options_ref: _, ...literal} = row;
       view["sessions"][i] = {...literal, options: structuredClone(menu.value)};
@@ -156,7 +157,7 @@ export class Service {
     return this.#link !== undefined;
   }
   upload(session: string, item: Parameters<typeof put>[1], refused?: (status: number) => void): ReturnType<typeof put> {
-    if (!this.#link) return put(this.#call, item, undefined, undefined, refused);
+    if (this.#link == null) return put(this.#call, item, undefined, undefined, refused);
     return this.#cache.run(async () => {
       const accepted = await put(this.#call, item, session, this.#cache, refused);
       if (accepted) this.#cache.remember(session, item);
@@ -164,7 +165,7 @@ export class Service {
     });
   }
   attachment(session: string, item: Parameters<typeof restore>[1]): ReturnType<typeof restore> {
-    return this.#link
+    return this.#link != null
       ? this.#cache.fetch(session, item.digest, () => restore(this.#call, item, session, this.#cache, this.progress))
       : restore(this.#call, item, session);
   }
@@ -225,7 +226,7 @@ export class Service {
       return await read();
     } finally {
       const next = this.#waiting.shift();
-      if (next) next();
+      if (next != null) next();
       else this.#reading--;
     }
   }
@@ -236,13 +237,13 @@ export class Service {
     this.#walked.add(position);
     const page = listPage(position);
     const key = "/v1/commands" + JSON.stringify(decodeRequest(page));
-    void this.early("/v1/commands", page, false, call)?.then(({ reply, text, listing }) => {
+    void ((this.early("/v1/commands", page, false, call)?.then(({ reply, text, listing }) => {
       // After consumption the regular walk owns the next request.
       if (!this.#early.has(key)) return;
       const answer: unknown = reply.ok ? listing ?? strictJson(text, 8_388_608, 64) : undefined;
       const next = record(answer) && record(answer["next"]) ? answer["next"]["position"] : undefined;
       if (typeof next === "number" && next > position) this.earlyList(next, call);
-    }).catch(() => undefined);
+    })) ?? Promise.resolve()).catch(() => undefined);
   }
   /** What another one asked for before this one was there, and still asks. */
   adopt(other: Service): void {
@@ -251,7 +252,7 @@ export class Service {
     this.#walked = other.#walked;
   }
   #directory(): Promise<void> | undefined {
-    return this.#focus && newSession(this.#focus) ? this.#priority?.directory() : undefined;
+    return isTruthy(this.#focus) && newSession(this.#focus) ? this.#priority?.directory() : undefined;
   }
 
   earlyFolders(call: Call = this.#call): void {
@@ -262,7 +263,7 @@ export class Service {
       return { reply, text: await reply.text() };
     };
     const wait = this.#directory();
-    const answer = wait ? wait.then(read) : read();
+    const answer = wait != null ? wait.then(read) : read();
     answer.catch(() => undefined);
     this.#early.set("folders", answer);
   }
@@ -299,8 +300,8 @@ export class Service {
     if (fresh) return undefined;
     const found = await answer?.catch(() => undefined);
     // It may have been asked before there was a line, of another ledger even.
-    if (found) this.#belongs?.(found.reply);
-    return found?.reply.ok ? found : undefined;
+    if (found != null) this.#belongs?.(found.reply);
+    return found?.reply.ok === true ? found : undefined;
   }
 
   // Only reads feed the estimator. No command can be retried here.
@@ -309,25 +310,25 @@ export class Service {
     const list = record(request) && request["tag"] === "list";
     if (list && this.#priority !== undefined && cancel === undefined) {
       const wait = this.#directory();
-      if (wait) await wait;
+      if (wait != null) await wait;
       return this.#priority.background(signal => this.#readBody(path, request, brief, call, signal));
     }
     cancel?.throwIfAborted();
     const reads = brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent,choices_once" : READS;
-    const tail = this.tailScope && path === "/v1/transcript" && record(request) &&
+    const tail = this.tailScope != null && path === "/v1/transcript" && record(request) &&
       request["before"] === undefined && request["after"] === undefined && typeof request["session"] === "string"
       ? await savedTail(request["session"],this.tailScope()) : undefined;
     cancel?.throwIfAborted();
     const known = list ? this.#lists.get(JSON.stringify(request)) : undefined;
-    const start = link ? performance.now() : 0;
+    const start = link != null ? performance.now() : 0;
     try {
       const { reply, data } = await download(
         (signal) => {
-          const init = post(request, cancel ? AbortSignal.any([signal, cancel]) : signal, reads);
+          const init = post(request, cancel != null ? AbortSignal.any([signal, cancel]) : signal, reads);
           const headers = new Headers(init.headers);
-          if (tail?.hint) headers.set("matrix-tail",tail.hint);
-          if (known) headers.set("matrix-known", known.version);
-          if (list && this.#focus && /^n-[a-zA-Z0-9_.:-]{1,126}$/.test(this.#focus))
+          if ((tail?.hint != null && tail?.hint !== "")) headers.set("matrix-tail",tail.hint);
+          if (known != null) headers.set("matrix-known", known.version);
+          if (list && isTruthy(this.#focus) && /^n-[a-zA-Z0-9_.:-]{1,126}$/.test(this.#focus))
             headers.set("matrix-focus", this.#focus);
           return call(path, { ...init, headers });
         },
@@ -336,13 +337,13 @@ export class Service {
         this.#heard,
         list,
       );
-      if (known && reply.status === 204 && reply.headers.get("matrix-version") === known.version) {
+      if (known != null && reply.status === 204 && reply.headers.get("matrix-version") === known.version) {
         const raw = reply.headers.get("matrix-orders");
-        const orders = raw ? raw.split(",") : [];
+        const orders = (raw != null && raw !== "") ? raw.split(",") : [];
         if (orders.length !== known.page.sessions.length) throw new Error("Missing list orders");
-        const sessions = known.page.sessions.map(({trash_waited_ms: _, ...row}, i) => {
+        const sessions = known.page.sessions.map(({trash_waited_ms: _waited, ...row}, i) => {
           const times = orders[i];
-          if (!times || !/^\d+\/\d+(?:\/\d+)?$/.test(times)) throw new Error("Invalid list orders");
+          if ((times == null || times === "") || !/^\d+\/\d+(?:\/\d+)?$/.test(times)) throw new Error("Invalid list orders");
           const [order, changed_ms, waited] = times.split("/").map(Number);
           return { ...row, order, changed_ms, ...(waited === undefined ? {} : { trash_waited_ms: waited }) };
         });
@@ -357,7 +358,7 @@ export class Service {
         return { reply, text, listing: expandChoices(strictJson(text, 8_388_608, 64), data.byteLength) };
       return { reply, text, tail };
     } catch (error) {
-      if (!cancel?.aborted) link?.failed();
+      if (cancel?.aborted !== true) link?.failed();
       throw error;
     }
   }
@@ -434,7 +435,7 @@ export class Service {
     if (request.tag !== "list") return this.#command(request, seen, brief, fresh, cancel);
     const key = JSON.stringify(request);
     const active = this.#listing.get(key);
-    if (active) return active;
+    if (active != null) return active;
     const reading = this.#command(request, seen, brief, fresh).finally(() => this.#listing.delete(key));
     this.#listing.set(key, reading);
     return reading;
@@ -445,13 +446,13 @@ export class Service {
       const reading = request.tag === "history" || request.tag === "list" || request.tag === "drafts" || request.tag === "lookup";
       const measured = !reading ? undefined :
         await this.#take("/v1/commands" + JSON.stringify(request), fresh || (request.tag === "history" && !brief)) ??
-        (this.#link || brief || request.tag === "list" ? await this.#readBody("/v1/commands", request, brief, this.#call, cancel) : undefined);
+        (this.#link != null || brief || request.tag === "list" ? await this.#readBody("/v1/commands", request, brief, this.#call, cancel) : undefined);
       const init:Observed = post(request);
-      const hold = (request.tag==="pause" && request.paused) || (request.tag==="stop" && !request.turn_only);
+      const hold = (request.tag==="pause" && request.paused) || (request.tag==="stop" && request.turn_only !== true);
       if (hold) this.onHold?.(request.session, request.operation);
-      if (hold && seen) init.observedHold = seen;
+      if (hold && (seen != null && seen !== "")) init.observedHold = seen;
       const sending = measured?.reply ?? this.#call("/v1/commands", init);
-      if (hold && seen) {
+      if (hold && (seen != null && seen !== "")) {
         const previous = this.#holds.get(request.session);
         this.#holds.set(request.session, Promise.resolve(sending).then(async response=>{
           const mark=response.headers.get("matrix-pause-mark");
@@ -477,7 +478,7 @@ export class Service {
         return { tag: "unknown" };
       }
       const version = reply.headers.get("matrix-version");
-      if (reply.ok && version && /^[a-f0-9]{64}$/.test(version)) {
+      if (reply.ok && (version != null && version !== "") && /^[a-f0-9]{64}$/.test(version)) {
         if (body.tag === "listing" && request.tag === "list") {
           if (this.#lists.size >= 128 && !this.#lists.has(JSON.stringify(request))) {
             const oldest = this.#lists.keys().next().value;
@@ -613,7 +614,7 @@ export class Service {
       await this.#readBody("/v1/transcript", ask, false, this.#call, cancel);
     if (!reply.ok) throw new Error(`transcript ${String(reply.status)}`);
     const raw = strictJson(text, 2 ** 27, 8);
-    const rawPage = tail ? tail.expand(raw) : raw;
+    const rawPage = tail != null ? tail.expand(raw) : raw;
     const page = fromService(() => decodeTranscript(rawPage));
     if (
       page instanceof Refusal ||
@@ -664,7 +665,7 @@ export class Service {
     if (ask instanceof Refusal) throw new Error("Invalid request.");
     const init = post(ask, signal, READS + ",brief,queue_only");
     const headers = new Headers(init.headers);
-    if (version) headers.set("matrix-known", version);
+    if ((version != null && version !== "")) headers.set("matrix-known", version);
     const reply = await this.#call("/v1/transcript/follow", {...init, headers});
     if (!reply.ok || reply.body === null) throw new Error(`follow ${String(reply.status)}`);
     const reader = reply.body.getReader();
@@ -692,7 +693,7 @@ export class Service {
   }
 
   /** Names of sessions, `library`, `beat` for a sign of life, null for the rest. */
-  async *watch(signal: AbortSignal): AsyncGenerator<string | null> {
+  async *watch(signal: AbortSignal): AsyncGenerator<string | null,void> {
     const reply = await this.#call("/v1/watch", post({}, signal, READS + ",beat"));
     if (!reply.ok || reply.body === null) throw new Error(`watch ${String(reply.status)}`);
     const reader = reply.body.getReader();
@@ -736,7 +737,7 @@ export class Service {
           if (row.session !== undefined && row.order !== undefined)
             this.noticed.set(row.session, Math.max(row.order, this.noticed.get(row.session) ?? 0));
           // Yield the last member so the handler sees the whole group's order.
-          if (this.#link && row.session !== undefined && batch[index + 1]?.session === row.session) continue;
+          if (this.#link != null && row.session !== undefined && batch[index + 1]?.session === row.session) continue;
           if (row.beat === true) {
             yield "beat";
             continue;

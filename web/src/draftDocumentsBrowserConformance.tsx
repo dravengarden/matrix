@@ -190,6 +190,9 @@ export async function runDraftDocumentsBrowserConformance(
   const originalProof = device.proof;
   device.proof = () => Promise.resolve("isolated-fixture");
   let socket: FixtureSocket | undefined;
+  function connectSocket(opened: FixtureSocket): void {
+    socket = opened;
+  }
   let sharedFolder = "";
   let copied: (QueuedMessage & { content: unknown })[] = [];
   let queueVersion = 0;
@@ -204,7 +207,7 @@ export async function runDraftDocumentsBrowserConformance(
     onclose: (() => void) | null = null;
     onerror = null;
     constructor() {
-      socket = this;
+      connectSocket(this);
       setTimeout(() => {
         this.onopen?.();
         this.publish({

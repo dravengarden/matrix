@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 // Legacy delivery endpoints. A POST accepts an instruction. Only the
 // worker's receipt can say it was injected into the target turn.
 import { array, record, type T_Draft, type T_Editing, type T_RecordPage, type T_SteerSource, type T_Summary } from "../crates/service/contract.generated.ts";
@@ -30,16 +31,16 @@ interface Saved {
 }
 
 function sourceOf(saved: Saved | undefined, raw: unknown, text: unknown): T_SteerSource | undefined {
-  if (!saved || !record(raw) || typeof raw["id"] !== "string") return;
+  if (saved == null || !record(raw) || typeof raw["id"] !== "string") return;
   const id = raw["id"];
   if (raw["kind"] === "queued") {
     const row = saved.history?.items.find((item) => item.prompt === id);
-    if (row && row.text === text && !row.origin && !row.content?.length && saved.history?.queue?.prompts.includes(row.prompt))
+    if (row != null && row.text === text && row.origin == null && !isTruthy(row.content?.length) && saved.history?.queue?.prompts.includes(row.prompt) === true)
       return { kind: "queued", id: row.prompt };
   }
   if (raw["kind"] === "draft") {
     const row = saved.drafts.find((item) => item.id === id);
-    if (row && row.text === text && !row.content?.length)
+    if (row != null && row.text === text && !isTruthy(row.content?.length))
       return { kind: "draft", id: row.id, revision: row.revision };
   }
   return;
@@ -66,14 +67,14 @@ export async function delivery(
     if (saved instanceof Response) return saved;
     return Response.json({
       target: target ?? row.wrap ?? null, wrap_up_steering: Boolean(row.wrap), steer: Boolean(target), controls: { version: 1, next_checkpoint: row.steer?.checkpoint === true },
-      editing: !!editing, editing_id: editing?.id ?? null, editing_token: editing?.token ?? null,
+      editing: isTruthy(editing), editing_id: editing?.id ?? null, editing_token: editing?.token ?? null,
       status: status(row), paused: row.paused === true, hold,
       policy: saved ?? { mode: "next_turn", revision: 0 },
     });
   }
   const body: unknown = await req.json().catch(() => undefined);
   const reject = () => {
-    if (record(body) && typeof body["operation"] === "string" && body["operation"])
+    if (record(body) && typeof body["operation"] === "string" && body["operation"] !== "")
       refused?.add(body["operation"]);
     return Response.json({ status: "not_delivered" });
   };
@@ -86,7 +87,7 @@ export async function delivery(
     // Check before checking the current turn. A replay can arrive after it ended.
     if (posted.has(key) || storage?.getItem(key) === "1") return receipt(service, row.session, operation);
     if (canSubmit?.(row.session) === false || hold !== null || typeof text !== "string" || text.trim() === "" || text.trimStart().startsWith("/") ||
-        (body["consume_source"] !== undefined && !consume) || !array(content) || content.length > 1 ||
+        (body["consume_source"] !== undefined && consume == null) || !array(content) || content.length > 1 ||
         content.some((part) => !record(part) || part["type"] !== "text" || part["text"] !== text))
       return reject();
     // The old page interprets turn_unavailable as permission to enqueue.
@@ -104,7 +105,7 @@ export async function delivery(
   }
   const checkpoint = body["delivery"] === "next_checkpoint";
   const answer = await service.command({
-    tag: "steer", ...(consume ? { consume_source: consume } : {}), ...(checkpoint ? { checkpoint } : {}), session: row.session, prompt: row.steer.prompt, target, operation, text,
+    tag: "steer", ...(consume != null ? { consume_source: consume } : {}), ...(checkpoint ? { checkpoint } : {}), session: row.session, prompt: row.steer.prompt, target, operation, text,
   });
   if (answer.tag === "refused") return reject();
   return answer.tag === "ok" && answer.response.tag === "accepted" &&

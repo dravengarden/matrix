@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Run from the composed root, in the pinned shell. Use the same gate at
+# landing and in the release rehearsal, even for an adapter-only change.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+bun install --frozen-lockfile
+(cd next && just setup)
+mkdir -p tests/session-choice/node_modules
+ln -sfn "${MATRIX_VISUAL_PLAYWRIGHT:?}/playwright" tests/session-choice/node_modules/playwright
+node_modules/.bin/tsc --noEmit -p tests/session-choice
+(cd web && bun run typecheck && bun run lint)
+next/node_modules/.bin/oxlint --deny-warnings tests/session-choice/*.mts tools/provider-marks.ts next/install/*.js next/install/bundle/*.js
+cd next
+node_modules/.bin/tsc -p gui
+node_modules/.bin/tsc --noEmit -p gui/worker
+node_modules/.bin/oxlint --deny-warnings --disable-nested-config --type-aware --tsconfig gui/tsconfig.json -c oxlint.json gui install/*.ts

@@ -1,3 +1,4 @@
+import { nonEmpty } from "./truth.ts";
 // Same projection as src/ui_logs/read.rs. The adapter has no Vela store.
 // Forward only catalogued anomalies. An older service keeps page-local reports.
 import { decodeUiBatch, decodeUiHistory, Refusal } from "../crates/service/account/contract.generated.ts";
@@ -57,7 +58,7 @@ export class UiLogs {
     for (const { digest, surface, build, item } of history.items) {
       const code = item.code.replaceAll("_dot_", ".");
       const row = project({ ...item, code }, surface, build, Date.now());
-      if (!row) throw new Error("无法识别界面异常记录。");
+      if (row == null) throw new Error("无法识别界面异常记录。");
       result.#items.set(digest + ":" + item.index, row);
     }
     return result;
@@ -77,7 +78,7 @@ export class UiLogs {
     if (!record(batch)) return status(400);
     if (typeof owner !== "string" || (batch["principal"] !== undefined && batch["principal"] !== owner)) return status(403);
     const events = batch["events"], id = batch["batch_id"] ?? crypto.randomUUID();
-    if (!array(events) || !events.length || events.length > 64 || typeof id !== "string" ||
+    if (!array(events) || events.length === 0 || events.length > 64 || typeof id !== "string" ||
         !/^[a-zA-Z0-9_.:-]{1,128}$/.test(id)) return status(400);
     const surface = batch["surface"], build = batch["build"];
     const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", body)),
@@ -86,17 +87,17 @@ export class UiLogs {
     const version = typeof build === "string" && /^[a-zA-Z0-9_.:+-]{1,128}$/.test(build) ? build : "unknown";
     const items = events.flatMap((item, index) => {
       const row = project(item, screen, version, Date.now());
-      if (!row) return [];
+      if (row == null) return [];
       this.#items.set(digest + ":" + index, row);
       const {ts_ms, level, code, trace_id} = row;
-      return [{index, ts_ms, level, code:code.replaceAll(".", "_dot_"), ...(trace_id ? {trace_id} : {})}];
+      return [{index, ts_ms, level, code:code.replaceAll(".", "_dot_"), ...((trace_id != null && trace_id !== "") ? {trace_id} : {})}];
     });
     for (const key of this.#items.keys()) {
       if (this.#items.size <= 1024) break;
       this.#limited = true;
       this.#items.delete(key);
     }
-    if (save && items.length) {
+    if (save != null && items.length > 0) {
       const packet = decodeUiBatch({digest, surface:screen, build:version, items});
       if (packet instanceof Refusal) return status(400);
       const written = await save(path, {method:"POST", cache:"no-store", redirect:"error",
@@ -119,11 +120,11 @@ export class UiLogs {
     for (const {domain,code,level,ts_ms} of rows) {
       const key = code + ":" + level;
       const count = counts.get(key);
-      if (count) count.count++;
+      if (count != null) count.count++;
       else counts.set(key, { domain, code, level, latest_ms:ts_ms, count:1 });
     }
-    const filtered = rows.filter(row => (["domain","level","surface","build","code","trace_id"] as const)
-      .every(k => !query.has(k) || query.get(k)?.split(",").includes(row[k] ?? "")) &&
+    const filtered = rows.filter(row => ((["domain","level","surface","build","code","trace_id"] as const)
+      .every(k => !query.has(k) || query.get(k)?.split(",").includes(row[k] ?? "") === true)) &&
       row.code.startsWith(query.get("code_prefix") ?? ""));
     const limit = Number(query.get("limit") ?? 50);
     return {
@@ -131,7 +132,7 @@ export class UiLogs {
       coverage: { oldest_record_ms: all.at(-1)?.ts_ms ?? null, retention_limited: true,
         truncated: this.#limited, issues: [this.#shared ? "最多保留最近七天的 1024 条界面异常。" : "仅包括本页本次登录期间记录的界面异常。"] },
       items: filtered.slice(0, limit), omitted: Math.max(0, filtered.length - limit),
-      rollups: [...counts.values()].sort((a,b) => b.count-a.count || b.latest_ms-a.latest_ms),
+      rollups: [...counts.values()].sort((a,b) => nonEmpty(b.count-a.count) ?? b.latest_ms-a.latest_ms),
     };
   }
 }

@@ -79,7 +79,7 @@ export async function download(
     arm();
     const stream = reply.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, output) {
-        if (!chunk.length) return;
+        if (chunk.length === 0) return;
         received += chunk.length;
         if (received > limit) throw new Error("Transfer too large");
         arm();
@@ -92,7 +92,7 @@ export async function download(
     ended?.(received);
     return { reply, data };
   } catch (error) {
-    const { reason } = controller.signal;
+    const reason: unknown = controller.signal.reason;
     ended?.(received, reason instanceof Error ? reason.message : "cut");
     throw error;
   } finally {

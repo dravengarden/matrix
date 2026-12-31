@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 import type { T_Summary } from "../crates/service/contract.generated.ts";
 
 // Only a known automatic step may replace the warning. In particular a missing
@@ -5,10 +6,10 @@ import type { T_Summary } from "../crates/service/contract.generated.ts";
 // unconfirmed effects must keep their original explanations and actions.
 export function waitStep(row: T_Summary, reasons: ReadonlySet<string>): string | undefined {
   const { start, issue } = row;
-  if (reasons.size > 1 || row.holds?.length || row.again === "held" ||
+  if (reasons.size > 1 || isTruthy(row.holds?.length) || row.again === "held" ||
       start.tag === "unknown" || start.tag === "refused") return;
   const [reason] = reasons;
-  if (!reason) {
+  if ((reason == null || reason === "")) {
     if (start.tag === "starting") return row.again === "going" ? "Resuming the agent" : "Starting the agent";
     return;
   }

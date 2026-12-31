@@ -45,7 +45,7 @@ export class CheckoutReport {
     if (this.#listeners.size === 1) this.refresh();
     return () => {
       this.#listeners.delete(listener);
-      if (!this.#listeners.size) this.#clear();
+      if (this.#listeners.size === 0) this.#clear();
     };
   };
 
@@ -71,14 +71,14 @@ export class CheckoutReport {
   refresh(): void {
     clearTimeout(this.#timer);
     const at = ++this.#request;
-    if (!this.#enabled || !this.#listeners.size) return;
+    if (!this.#enabled || this.#listeners.size === 0) return;
     void this.#call("/v1/trash/checkouts", {signal:AbortSignal.timeout(5000)})
-      .then(async r => r.ok ? await r.json() : undefined).catch(() => undefined)
+      .then(async (r):Promise<unknown> => r.ok ? await r.json() : undefined).catch(() => undefined)
       .then(data => {
         if (at !== this.#request) return;
         const text = pending(data);
         this.#update(text);
         this.#timer = setTimeout(() => this.refresh(), text.includes("Waiting") ? 2400 : 30000);
-      });
+      }).catch(error => globalThis.reportError(error));
   }
 }

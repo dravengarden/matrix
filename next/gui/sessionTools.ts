@@ -33,12 +33,12 @@ function translate(body: unknown): Json | undefined {
 
 function view(row:T_SessionPolicy, raw:unknown):Response {
   const list=agentTools(raw);
-  if (!list || !array(list["agents"]) || !record(raw) || !record(raw["agent_catalog"])) return conflict();
+  if (list == null || !array(list["agents"]) || !record(raw) || !record(raw["agent_catalog"])) return conflict();
   const policies=raw["agent_catalog"]["policies"];
   if (!array(policies) || !policies.filter(record).some(p=>p["provider"]===row.provider && p["revision"]===row.base)) return conflict();
   const base=list["agents"].filter(record).find(a=>a["agent"]===row.provider);
   const defaults=base?.["settings"];
-  if (!base || !record(defaults) || !record(defaults["calls"])) return conflict();
+  if (base == null || !record(defaults) || !record(defaults["calls"])) return conflict();
   const calls=defaults["calls"];
   if (!array(calls["targets"]) || typeof calls["max_per_turn"]!=="number") return conflict();
   const rule=row.rules;
@@ -62,7 +62,7 @@ function view(row:T_SessionPolicy, raw:unknown):Response {
     self_calls:targets.some(t=>t["agent"]===row.provider),
     max_per_turn:Math.min(calls["max_per_turn"],rule?.per_turn??Infinity)};
   return Response.json({session_id:row.session,agent:row.provider,defaults:sessionDefaults,defaults_customized:base["customized"],
-    catalog,effective:{...defaults,memory:{tools:rule?.memory_tools??memory["tools"],recall:rule?.memory_recall??memory["recall"]},calls:effective},override:{schema:1,memory:overrideMemory,...(rule?{calls:{
+    catalog,effective:{...defaults,memory:{tools:rule?.memory_tools??memory["tools"],recall:rule?.memory_recall??memory["recall"]},calls:effective},override:{schema:1,memory:overrideMemory,...(rule != null?{calls:{
       enabled:rule.enabled,targets:rule.targets?.map(target),default:rule.preferred,
       self_calls:rule.self_calls,max_per_turn:rule.per_turn}}:{})}});
 }
@@ -76,15 +76,15 @@ export class SessionTools {
       const before=this.#saved.get(session);
       const update=req.method==="PUT";
       const fields=update ? translate(await req.json()) : undefined;
-      if (update && (!fields || !before)) return conflict();
-      if(update && fields && record(fields["rules"]) && (fields["rules"]["memory_tools"]===true || fields["rules"]["memory_recall"]===true) && !this.#memory) return conflict();
-      const change=update && before ? {session,revision:before.revision,base:before.base,provider:before.provider,...fields}:undefined;
+      if (update && (fields == null || before == null)) return conflict();
+      if(update && fields != null && record(fields["rules"]) && (fields["rules"]["memory_tools"]===true || fields["rules"]["memory_recall"]===true) && !this.#memory) return conflict();
+      const change=update && before != null ? {session,revision:before.revision,base:before.base,provider:before.provider,...fields}:undefined;
       const reply=await call("/v1/session-tools",{method:"POST",signal:req.signal,
         headers:{"content-type":"application/json"},body:JSON.stringify({session,change})});
       if(!reply.ok) return update && (reply.status===409 || reply.status===428) ? await refused("Tools",reply,req.signal) : reply;
       const row=decodeSessionPolicy(await reply.json());
-      if(row instanceof Refusal || row.session!==session || (before && row.revision<before.revision) ||
-        (change && row.revision!==change.revision+1)) return conflict();
+      if(row instanceof Refusal || row.session!==session || (before != null && row.revision<before.revision) ||
+        (change != null && row.revision!==change.revision+1)) return conflict();
       const projects=await call("/v1/projects",{signal:req.signal});
       if(!projects.ok) return conflict();
       const raw:unknown=await projects.json();

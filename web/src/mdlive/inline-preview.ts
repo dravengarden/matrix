@@ -10,13 +10,11 @@ import {
   StateField,
   type Extension,
   type Range,
-  type Text,
 } from '@codemirror/state';
 import {
   Decoration,
   EditorView,
   ViewPlugin,
-  WidgetType,
   type DecorationSet,
   type ViewUpdate,
 } from '@codemirror/view';
@@ -165,7 +163,7 @@ const freezeMousePlugin = ViewPlugin.fromClass(
       window.addEventListener('pointercancel', this.onUp);
     }
 
-    update(_: ViewUpdate) {
+    update() {
       // No-op — we don't drive freeze off doc changes.
     }
 

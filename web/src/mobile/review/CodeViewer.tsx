@@ -484,7 +484,7 @@ export default function CodeViewer({
               12,
             ).map((
               {
-                containsTap: _,
+                containsTap: _containsTap,
                 horizontalDistance: __,
                 verticalDistance: ___,
                 rowDistance: ____,

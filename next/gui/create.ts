@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 import { selectProfile } from "./profiles.ts";
 import { mayRepeat } from "./resend.ts";
 import { agents, accountProvider } from "./placements.ts";
@@ -108,7 +109,7 @@ export class Creation {
   async #resolve(raw: Json, signal:AbortSignal):Promise<Json|undefined> {
     if(typeof raw["agent_id"]!=="string"||!raw["agent_id"].startsWith("agt_"))return wanted(raw);
     const picked=selectProfile(agents(await this.#projects(signal)),raw);
-    if(!picked)return undefined;
+    if(picked == null)return undefined;
     return {...wanted(picked),profile:{id:raw["agent_id"],revision:raw["agent_revision"]}};
   }
 
@@ -119,17 +120,17 @@ export class Creation {
     const read = req.headers.get("matrix-receipt-only") === "1";
     const key = "create:" + operation;
     const saved = this.#ports.read(key);
-    const form = this.#ports.alone && this.#ports.title !== undefined && !read;
+    const form = this.#ports.alone === true && this.#ports.title !== undefined && !read;
     const text = supplied ?? await req.clone().text();
     // A fresh form accepts receipt reads only on reuse. No digest task
     // (which may never run after reload) or saved copy of the raw form.
-    const hash = form ? undefined : await digest(
+    const hash = form === true ? undefined : await digest(
       JSON.stringify([new URL(req.url).pathname, req.headers.get("matrix-provider"), text]),
     );
     if (saved !== null) {
       const entry: unknown = JSON.parse(saved);
       if (!record(entry) || entry["operation"] !== operation) return pending();
-      if (!read && (form || entry["hash"] === undefined)) return pending();
+      if (!read && (form === true || entry["hash"] === undefined)) return pending();
       if (!read && hash !== entry["hash"])
         return refuse("This operation already belongs to another request.");
       if (entry["side"] === "old") {
@@ -158,7 +159,7 @@ export class Creation {
           entry["refusal"] !== "No creation was found for this request. Check Sessions before creating another.")
         return refuse(entry["refusal"]);
       const request = decodeRequest(entry["request"]);
-      const resume = !!this.#ports.ledger && entry["ledger"] === this.#ports.ledger &&
+      const resume = isTruthy(this.#ports.ledger) && entry["ledger"] === this.#ports.ledger &&
         !(request instanceof Refusal) && request.tag === "create" && request.operation === operation && request.session === session &&
         mayRepeat("/v1/commands", request, {
           account: accountProvider(await this.#projects(req.signal).catch(() => undefined), entry["account"]),
@@ -176,7 +177,7 @@ export class Creation {
     const raw = strictJson(text, 8_388_608, 64);
     if (!record(raw)) return refuse("Invalid session request.");
     const body = await this.#resolve(raw,req.signal);
-    if (!body) return refuse("Agent unavailable or changed. Check the selection.");
+    if (body == null) return refuse("Agent unavailable or changed. Check the selection.");
     const provider = await providerOf(body, req, this.#ports).catch(() => undefined);
     if (provider === undefined) return refuse("Cannot verify this agent. Check the selection.");
     const side = this.#ports.side(provider);
@@ -193,11 +194,11 @@ export class Creation {
       return this.#ports.old(new Request(req, { headers }));
     }
     const sources = body["context_sources"];
-    if (sources !== undefined && (!linkedIds(sources) || (sources.length > 0 && !this.#ports.alone)))
+    if (sources !== undefined && (!linkedIds(sources) || (sources.length > 0 && this.#ports.alone !== true)))
       return refuse(
         "Context sources are unavailable for a new session here. Remove them before creating it.",
       );
-    if (form) return this.#place(req, body, provider, key, operation, hash);
+    if (form === true) return this.#place(req, body, provider, key, operation, hash);
     // A navigation to sign in may interrupt even the placement read.
     // This phase proves no Create was attempted. A receipt read cannot advance it.
     try {
@@ -222,7 +223,7 @@ export class Creation {
     if (offer === undefined)
       return refuse("Cannot load projects. Check your sign-in and connection.");
     const sources = body["context_sources"] ?? [];
-    if (!linkedIds(sources) || (sources.length && (!this.#ports.alone || !linksOffered(offer))))
+    if (!linkedIds(sources) || (sources.length > 0 && (this.#ports.alone !== true || !linksOffered(offer))))
       return refuse("Linked sessions are unavailable. Check the selection.");
     const enabled = record(offer) && offer["session_options"] === true;
     if (!enabled && (body["model"] !== undefined || body["effort"] !== undefined))
@@ -249,12 +250,12 @@ export class Creation {
     const title = this.#ports.title;
     const request = decodeRequest({
       tag: "create",
-      ...(title && this.#ports.alone && record(offer) && offer["rename"] === true ? { title } : {}),
+      ...((title != null && title !== "") && this.#ports.alone === true && record(offer) && offer["rename"] === true ? { title } : {}),
       session,
       operation,
       provider,
       project: placement.project,
-      ...(sources.length ? { sources } : {}),
+      ...(sources.length > 0 ? { sources } : {}),
       ...(body["profile"]===undefined?{}:{agent:body["profile"]}),
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
@@ -289,7 +290,7 @@ export class Creation {
     if (typeof account !== "string" || !/^[A-Za-z0-9_-]{1,48}$/.test(account)) return pending();
     const service = new Service((path, init) =>
       this.#ports.call(read ? path : "/accounts/" + account + path,
-        !read && this.#ports.alone && typeof init.body === "string" && new Blob([init.body]).size <= 65536
+        !read && this.#ports.alone === true && typeof init.body === "string" && new Blob([init.body]).size <= 65536
           ? { ...init, keepalive: true } : init),
     );
     const lookup = { tag: "lookup", session, operation };
@@ -335,10 +336,10 @@ export class Creation {
         const answer = await service.command(lookup);
         const missing = (answer.tag === "refused" && answer.reason === "never accepted") ||
           (answer.tag === "unknown" && answer.canStopChecking === true);
-        if (this.#ports.once || signal.aborted || (!missing && answer.tag !== "unknown")) return answer;
+        if (this.#ports.once === true || signal.aborted || (!missing && answer.tag !== "unknown")) return answer;
         if (choice === "stop") return "stopped";
         if (choice !== "open" && waited >= (missing ? limit : LATE_MS)) return answer;
-        if (missing && waited >= LATE_MS && choice === undefined && this.#ports.stopChecking) {
+        if (missing && waited >= LATE_MS && choice === undefined && this.#ports.stopChecking != null) {
           choice = "open";
           const end = waited + CHECK_MS - LATE_MS;
           question = this.#ports.stopChecking(session, either).catch(() => false).then((yes) => {
@@ -346,7 +347,7 @@ export class Creation {
             limit = end;
           });
         }
-        await Promise.race([wait(ms, either), ...(choice === "open" && question ? [question] : [])]);
+        await Promise.race([wait(ms, either), ...(choice === "open" && question != null ? [question] : [])]);
         waited += ms;
       }
     } finally {

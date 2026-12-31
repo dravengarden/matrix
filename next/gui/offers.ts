@@ -46,7 +46,7 @@ export async function untilOffered(
     ask.began?.(limit);
     const reply = await read(AbortSignal.any([ask.end, AbortSignal.timeout(limit)])).catch(() => undefined);
     if (ask.end.aborted) return;
-    if (reply) {
+    if (reply != null) {
       if (ask.ends(reply)) return;
       const list: unknown = reply.ok ? await reply.json().catch(() => undefined) : undefined;
       if (ask.end.aborted) return;

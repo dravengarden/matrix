@@ -1,3 +1,4 @@
+import { requestBody, matcher, fieldAt, required, readCommand } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { Delivery } from "./dispatch.ts";
 import { Memory, locks } from "./fixture/journal.ts";
@@ -29,15 +30,16 @@ function device(answer: (q: Asked) => Response | undefined) {
   const summary = () => ({ session, title: "t", created_ms: 1, changed_ms: 1, last: 3, activity: "idle", approvals: 0,
     questions: 0, queued: 0, start: { tag: "ready" }, provider: "codex", paused: paused || undefined });
   const call: Call = async (_path, init) => {
-    const q = JSON.parse(String(init.body)) as Asked;
+    const query = requestBody(init.body);
     await Bun.sleep(1);
-    if (q.tag === "list") return reply({ tag: "listing", sessions: [summary()] });
-    if (q.tag === "info") return reply({}, 404);
-    if (q.tag === "history") return reply({ tag: "record", summary: summary(), items: [], queue: { prompts: [] }, pause_mark: now });
+    if (query.tag === "list") return reply({ tag: "listing", sessions: [summary()] });
+    if (query.tag === "info") return reply({}, 404);
+    if (query.tag === "history") return reply({ tag: "record", summary: summary(), items: [], queue: { prompts: [] }, pause_mark: now });
+    const q = readCommand(init.body);
     asked.push(q);
     const own = answer(q);
-    if (own) return own;
-    if (q.tag === "pause") paused = q.paused === true;
+    if (own != null) return own;
+    if (q.tag === "pause") paused = q["paused"] === true;
     return reply({ tag: q.tag === "pause" ? "stored" : q.tag === "close" ? "closed" : "accepted", session, operation: q.operation });
   };
   const open = async () => {
@@ -50,8 +52,9 @@ function device(answer: (q: Asked) => Response | undefined) {
     line.ledger = () => ledger;
     // The page takes a row over and says so.
     await line.connect(message => {
-      const row = message["session"] as { matrix_hold?: string } | undefined;
-      if (message["type"] === "session_updated" && row?.matrix_hold) presses.see(session, row.matrix_hold);
+      if(message["type"] !== "session_updated")return;
+      const hold=fieldAt(message,"session","matrix_hold");
+      if (typeof hold === "string" && hold !== "") presses.see(session, hold);
     }, { queue_control: true });
     await line.changed(session);
     return { line, presses, service, delivery, close: () => { live = false; line.close(); } };
@@ -80,7 +83,7 @@ test("a text of Send & pause that never left stays one on the next line", async 
 test("a repeat after a busy refusal carries what the first copy did", async () => {
   let busy = 2;
   const it = device(q => {
-    if (q.tag !== "prompt" || !busy) return;
+    if (q.tag !== "prompt" || (busy === 0 || Number.isNaN(busy))) return;
     busy--;
     // Another device stops the turn before the next copy, and this page reads it.
     it.hold(5);
@@ -105,7 +108,7 @@ test("an ordinary text never belongs to a pause before it", async () => {
   const pause = it.asked.find(q => q.tag === "pause");
   expect(it.prompts()).toHaveLength(1);
   expect(it.prompts()[0]?.held).toBeUndefined();
-  expect(it.prompts()[0]?.own_holds).toEqual([pause!.operation]);
+  expect(it.prompts()[0]?.own_holds).toEqual([required(pause).operation]);
   page.close();
 });
 
@@ -116,8 +119,8 @@ test("the own Stop settles before a text pressed after it", async () => {
     return undefined;
   });
   const page = await it.open();
-  void page.service.command({ tag: "stop", session, operation: "halt", prompt: "a" });
-  void page.line.receive(it.submit("later", { ...page.presses.press(session), ledger }));
+  void page.service.command({ tag: "stop", session, operation: "halt", prompt: "a" }).catch(error => globalThis.reportError(error));
+  void page.line.receive(it.submit("later", { ...page.presses.press(session), ledger })).catch(error => globalThis.reportError(error));
   await settle(() => it.prompts().length > 0);
   expect(it.asked.map(q => q.tag).filter(tag => tag !== "close")).toEqual(["stop", "stop", "stop", "stop", "prompt"]);
   expect(it.prompts()[0]?.own_holds).toEqual(["halt"]);
@@ -145,7 +148,7 @@ test("Resume without a known hold shows the present state first", async () => {
     it.hold(2);
     const resume = () => way === "queue" ? page.line.edit(session, { kind: "pause", paused: false }) : page.line.manage(session, { kind: "resume" });
     const sent = () => it.asked.filter(q => q.tag === "pause" || q.tag === "resume");
-    expect(await resume()).toMatchObject({ state: "refused", reason: expect.stringContaining("present state") });
+    expect(await resume()).toMatchObject({ state: "refused", reason: matcher(expect.stringContaining("present state")) });
     expect(sent()).toEqual([]);
     expect(page.presses.seen(session)).toBe(mark(2));
     await resume();
@@ -170,7 +173,7 @@ test("a text leaves by itself only for the ledger it was written to", async () =
   for (const [n, one] of cases.entries()) {
     const it = device(() => undefined), page = await it.open(), kept: [string, unknown][] = [];
     page.line.keepPrevious = async (from, prompt) => void kept.push([from, prompt["operation"]]);
-    if (one.receipt) it.receipts.setItem(submitKey(session, "t" + n), one.receipt);
+    if ((one.receipt != null && one.receipt !== "")) it.receipts.setItem(submitKey(session, "t" + n), one.receipt);
     await page.line.receive(it.submit("t" + n, one.press));
     expect(kept).toEqual(one.kept === undefined ? [] : [[one.kept, "t" + n]]);
     expect(it.prompts()).toHaveLength(one.kept === undefined ? 1 : 0);
@@ -189,7 +192,7 @@ test("a turn-only Stop is no hold", async () => {
 test("a text kept through a restore is pressed again by the decision", async () => {
   const journal = new Memory(), sent: Asked[] = [];
   const delivery = new Delivery("p", ledger, journal, async (_path, init) => {
-    sent.push(JSON.parse(String(init.body)) as Asked);
+    sent.push(readCommand(init.body));
     return new Response(null, { status: 503 });
   }, () => true, () => undefined, locks(), () => Bun.sleep(5));
   delivery.press = () => ({ pause_mark: mark(9) });
@@ -197,7 +200,7 @@ test("a text kept through a restore is pressed again by the decision", async () 
     path: "/v1/commands", method: "POST", headers: [["content-type", "application/json"]],
     body: JSON.stringify({ tag: "prompt", session, operation: "old", text: "x", held: true, pause_mark: mark(1), own_holds: ["h"] }) });
   const asked = Promise.withResolvers<void>();
-  delivery.onDecision = decision => { if (decision) void decision.decide(true).then(asked.resolve); };
+  delivery.onDecision = decision => { if (decision != null) void decision.decide(true).then(asked.resolve).catch(error => globalThis.reportError(error)); };
   await delivery.showPrevious();
   await asked.promise;
   await settle(() => sent.length > 0);

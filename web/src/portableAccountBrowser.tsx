@@ -35,7 +35,7 @@ export async function portableAccountBrowser(observe?: (surface: string, stage: 
       credential={credential} disabled={false} expanded onChange={() => { ++changes; }} />
   </BrowserProductTheme>));
   const input = () => container.querySelector<HTMLInputElement>("input[data-subscription-api-key]")!;
-  const save = () => [...container.querySelectorAll("button")].find((node) => /key$/.test(node.textContent ?? ""))!;
+  const save = () => [...container.querySelectorAll("button")].find((node) => node.textContent?.endsWith("key"))!;
   const type = (value: string) => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
     input().dispatchEvent(new Event("input", { bubbles: true }));

@@ -8,11 +8,11 @@ test("the icon counts what waits, and settled or read notices go away", async ()
   let badge = -1;
   let looking: string | undefined;
   const open = new Set(["n-asks", "n-done", "n-gone"]);
-  const notice = (sessionId: string, waits: boolean): Notification =>
+  const notice = (sessionId: string, waits: boolean) =>
     ({
       data: { sessionId, waits },
       close: () => open.delete(sessionId),
-    }) as unknown as Notification;
+    });
   const waiting = new Waiting({
     badge: async (count) => void (badge = count),
     notices: async () => [notice("n-asks", true), notice("n-done", false), notice("n-gone", true)],

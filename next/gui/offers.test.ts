@@ -1,3 +1,4 @@
+import { required } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { type Ask, rest, untilOffered } from "./offers.ts";
 
@@ -24,7 +25,7 @@ test("a refusal, a cut, half a body and a page of the edge are asked again with 
   ];
   const { ask, pauses } = asking();
   let asked = 0;
-  const good = await untilOffered(async () => answers[asked++]!(), ask);
+  const good = await untilOffered(async () => required(answers[asked++])(), ask);
   expect(good?.list).toEqual(list);
   expect(asked).toBe(7);
   expect(pauses).toEqual([500, 1000, 2000, 4000, 8000, 15000]);

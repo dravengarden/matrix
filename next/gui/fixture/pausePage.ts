@@ -1,3 +1,5 @@
+import { readObject } from "./inspect.ts";
+import { isTruthy } from "../truth.ts";
 // The host fixture supplies the synthetic person and a loopback service.
 import { Matrix } from "../line.ts";
 import { Service } from "../service.ts";
@@ -5,7 +7,7 @@ import { strict as assert } from "node:assert";
 import { record } from "../../crates/service/contract.generated.ts";
 
 const addr = process.argv[2];
-assert(addr && /^127\.0\.0\.1:\d+$/u.test(addr));
+assert((addr != null && addr !== "") && /^127\.0\.0\.1:\d+$/u.test(addr));
 
 async function send(path: string, init: RequestInit): Promise<Response> {
   const headers = new Headers(init.headers);
@@ -21,10 +23,10 @@ let injected = false;
 let pauses = 0;
 const page = new Matrix(new Service(async (path, init) => {
   assert(typeof init.body === "string");
-  const q: unknown = JSON.parse(init.body);
+  const q: unknown = readObject(init.body);
   assert(record(q));
-  if (q["tag"] === "pause" && q["paused"]) pauses++;
-  if (q["tag"] === "pause" && !q["paused"] && !injected) {
+  if (q["tag"] === "pause" && isTruthy(q["paused"])) pauses++;
+  if (q["tag"] === "pause" && !isTruthy(q["paused"]) && !injected) {
     injected = true;
     busy.resolve();
     return Response.json({tag:"error", field:"session", value:session,
@@ -53,14 +55,14 @@ const notices: unknown[] = [];
 let refused = false;
 const tab = async () => {
   const line = new Matrix(new Service(async (path, init) => {
-    const q: unknown = JSON.parse(String(init.body));
+    const q: unknown = readObject(init.body);
     assert(record(q));
-    if (q["tag"] === "pause" && !q["paused"]) {
+    if (q["tag"] === "pause" && !isTruthy(q["paused"])) {
       arrived.resolve();
       await late.promise;
     }
     const response = await send(path, init);
-    if (q["tag"] === "pause" && !q["paused"])
+    if (q["tag"] === "pause" && !isTruthy(q["paused"]))
       refused = response.status === 409 && (await response.clone().text()).includes("paused again");
     return response;
   }));

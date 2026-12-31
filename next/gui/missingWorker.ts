@@ -1,12 +1,13 @@
+import { isTruthy, nonEmpty } from "./truth.ts";
 import { offer } from "./recovery.ts";
 import type { T_Summary } from "../crates/service/contract.generated.ts";
 import { acknowledged, type Service } from "./service.ts";
 
 const marker = "worker:missing:confirm:";
 export function missingEnd(row?: {provider:string; issue?:{state:string;input_id:string} | undefined}): string | undefined {
-  if (!row || !["grok","deepseek-harness", "claude-deepseek","codex-deepseek","matrix-pi-openai"].includes(row.provider) ||
+  if (row == null || !["grok","deepseek-harness", "claude-deepseek","codex-deepseek","matrix-pi-openai"].includes(row.provider) ||
       row.issue?.state !== "held" || !row.issue.input_id.startsWith(marker)) return;
-  return row.issue.input_id.slice(marker.length) || undefined;
+  return nonEmpty(row.issue.input_id.slice(marker.length)) ?? undefined;
 }
 
 export function watchMissingWorker(
@@ -21,12 +22,12 @@ export function watchMissingWorker(
   let shown: string | undefined;
   const timer = setInterval(() => {
     const session = current();
-    const end = session && missingEnd(read(session));
+    const end = isTruthy(session) ? missingEnd(read(session)) : undefined;
     const key = JSON.stringify([session, end]);
     if (key === shown) return;
     shown = key;
     hide?.();
-    if (!session || !end) return;
+    if ((session == null || session === "") || (end == null || end === "")) return;
     let busy = false;
     const valid = () => live && shown === key && current() === session && missingEnd(read(session)) === end;
     hide = offer("missing", { key, valid, async end() {

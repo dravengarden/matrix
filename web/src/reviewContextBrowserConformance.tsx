@@ -161,6 +161,9 @@ export function renderReviewContextPreview(dense = false, deferDefaults = false,
   const mutations: string[] = [];
   const submits: string[] = [];
   let socket: FixtureSocket | undefined;
+  function connectSocket(opened: FixtureSocket): void {
+    socket = opened;
+  }
   class FixtureSocket {
     static OPEN = 1;
     static CONNECTING = 0;
@@ -172,7 +175,7 @@ export function renderReviewContextPreview(dense = false, deferDefaults = false,
     onclose: (() => void) | null = null;
     onerror = null;
     constructor() {
-      socket = this;
+      connectSocket(this);
       setTimeout(() => {
         this.onopen?.();
         this.publish({

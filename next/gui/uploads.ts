@@ -152,7 +152,7 @@ export class Attachments {
   async fetch<T>(session: string, digest: string, work: () => Promise<T>): Promise<T> {
     const key = JSON.stringify([session, digest]);
     const previous = this.#reads.get(key);
-    const result = previous ? previous.then(() => this.run(work)) : this.run(work);
+    const result = previous != null ? previous.then(() => this.run(work)) : this.run(work);
     const done = result.then(() => {}, () => {});
     this.#reads.set(key, done);
     try {

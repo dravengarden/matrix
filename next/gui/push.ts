@@ -186,7 +186,7 @@ export class Subscription {
     if (req.method !== "PUT" && req.method !== "DELETE") return failed();
     try {
       const body = strictJson(await req.text(), 1048576, 8);
-      if (!record(body) || await this.read() !== "on" || !this.#sub ||
+      if (!record(body) || await this.read() !== "on" || this.#sub == null ||
           body["endpoint"] !== this.#sub.endpoint || req.signal.aborted) return failed();
       const endpoint = this.#sub.endpoint;
       if (req.method === "DELETE") {
@@ -208,13 +208,13 @@ export class Subscription {
   }
 
   async preferences(): Promise<T_Choices | undefined> {
-    if (this.#sub && this.#key && sameSender(this.#sub, this.#key))
+    if (this.#sub != null && this.#key != null && sameSender(this.#sub, this.#key))
       return choices(this.#call, this.#sub.endpoint);
     return undefined;
   }
 
   async select(wish: T_Choices): Promise<boolean> {
-    if (this.#sub && this.#key && sameSender(this.#sub, this.#key))
+    if (this.#sub != null && this.#key != null && sameSender(this.#sub, this.#key))
       return choose(this.#call, this.#sub.endpoint, wish);
     return false;
   }
@@ -276,7 +276,7 @@ export class Subscription {
    *  same step. The browser is not asked: a sign-out never waits for it. */
   leaving(): string | undefined {
     const endpoint = this.#sub?.endpoint ?? localStorage.getItem(ADDRESS);
-    if (!endpoint) return undefined;
+    if ((endpoint == null || endpoint === "")) return undefined;
     const request = decodeRequest({ tag: "remove", operation: crypto.randomUUID(), endpoint });
     return request instanceof Refusal ? undefined : JSON.stringify(request);
   }
@@ -307,7 +307,7 @@ export class Subscription {
       (await navigator.serviceWorker?.getRegistration())?.pushManager?.getSubscription())(), this.#browserMs);
     // The browser may answer after another sign-in and a new wish.
     if (localStorage.getItem(LEAVING) === null) return;
-    if (sub && !(await sub.unsubscribe())) return;
+    if (sub != null && !(await sub.unsubscribe())) return;
     if (told) localStorage.removeItem(LEAVING);
   }
 }

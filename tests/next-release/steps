@@ -17,11 +17,7 @@ one(){
   grep -Fq "test $name ... ok" "$work/test"
 }
 case "$step" in
-  types)
-    node_modules/.bin/tsc -p gui/tsconfig.json
-    cd ..
-    node_modules/.bin/tsc --noEmit -p tests/session-choice/tsconfig.json
-    just typecheck ;;
+  types) cd ..; next/tools/check-page ;;
   web) cd ..; just test-web ;;
   parity) cd ..; just parity-sources ;;
   adapter) bun test ./gui ;;

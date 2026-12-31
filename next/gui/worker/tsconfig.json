@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "composite": true, "noEmit": false, "emitDeclarationOnly": true,
+    "rootDir": "..", "outDir": "../../node_modules/.cache/gui-worker",
+    "types": [],
+    "lib": ["ESNext", "WebWorker", "WebWorker.Iterable"],
+    "allowJs": true,
+    "checkJs": true,
+    "isolatedDeclarations": false
+  },
+  "include": ["../*.js", "../worker.d.cts"]
+}

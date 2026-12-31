@@ -1,8 +1,8 @@
+import { matcher, readObject, textBody, objectValue, objects, readSummary } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { inspect } from "./paths.ts";
 import { change, offered } from "./manage.ts";
 import { Actions } from "./actions.ts";
-import type { T_Summary, T_RecordPage } from "../crates/service/contract.generated.ts";
 import { launchAction, recoverLaunch } from "./reload.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
@@ -31,7 +31,7 @@ function service(replies: ((asked: Json) => Response)[], row: () => Json = () =>
   const it = new Service((path, init) => {
     if (path === "/v1/transcript")
       return Promise.resolve(Response.json({ events: [], first: 0, last: 0 }));
-    const body: Json = JSON.parse(String(init.body));
+    const body: Json = readObject(init.body);
     if (body["tag"] === "list")
       return Promise.resolve(Response.json({ tag: "listing", sessions: [row()] }));
     if (body["tag"] === "history")
@@ -125,7 +125,7 @@ test("a session moves to Trash and back under its own receipts", async () => {
   expect(asked[0]).toEqual({ tag: "trash", session: SESSION, operation: asked[0]?.["operation"] });
   expect(shown()).toMatchObject({ trashed_at_ms: 9 });
   expect((await line.manage(SESSION, { kind: "trash" })).state).toBe("refused");
-  question.restores(`${summary["title"]} Restore`);
+  question.restores(`${textBody(summary["title"])} Restore`);
   expect(await line.manage(SESSION, { kind: "restore" })).toEqual({ state: "done" });
   expect(shown()).not.toHaveProperty("trashed_at_ms");
 });
@@ -251,7 +251,7 @@ function conversation(events: Json[], extra: () => Json, reply?: (asked: Json) =
   const asked: Json[] = [];
   const row = (): Json => ({ ...summary, last: events.length, ...extra() });
   const it = new Service((path, init) => {
-    const body: Json = JSON.parse(String(init.body));
+    const body: Json = readObject(init.body);
     if (path === "/v1/transcript") {
       const after = typeof body["after"] === "number" ? body["after"] : 0;
       return Promise.resolve(
@@ -268,7 +268,7 @@ function conversation(events: Json[], extra: () => Json, reply?: (asked: Json) =
   const sent: Json[] = [];
   const line = new Matrix(it);
   const rows = (): Json[] =>
-    sent.flatMap((m) => (m["type"] === "session_updated" ? [m["session"] as Json] : []));
+    sent.flatMap((m) => (m["type"] === "session_updated" ? [objectValue(m["session"])] : []));
   return { line, sent, asked, rows, start: () => line.connect((m) => sent.push(m), { compact: true }) };
 }
 
@@ -300,7 +300,7 @@ test("clear asks once, and a page opened later shows the same", async () => {
   const boot = await later.line.bootstrap(SESSION);
   expect(JSON.stringify(boot)).not.toContain('"old"');
   expect(JSON.stringify(boot)).toContain('"new"');
-  expect((boot?.["messages"] as Json[])[0]).toMatchObject({ reached_start: true });
+  expect((objects(boot?.["messages"]))[0]).toMatchObject({ reached_start: true });
 });
 
 test("a refused clear says why and is not repeated", async () => {
@@ -326,9 +326,9 @@ test("figures from before a compaction are marked until the next report", async 
   const c = conversation(events, () => ({ context: { used: 70, size: 100 } }));
   await c.start();
   const boot = await c.line.bootstrap(SESSION);
-  const row = (boot?.["messages"] as Json[]).at(-1)?.["session"] as Json;
+  const row = objectValue(objects(boot?.["messages"]).at(-1)?.["session"]);
   expect(row).toMatchObject({ context_used: 70, usage: { used: 70, observed_at_ms: 5 } });
-  expect(typeof (row["usage"] as Json)["compacted_at_ms"]).toBe("number");
+  expect(typeof (objectValue(row["usage"]))["compacted_at_ms"]).toBe("number");
   events.push(usage(4, 9));
   await c.line.changed(SESSION);
   expect(c.rows().at(-1)?.["usage"]).not.toHaveProperty("compacted_at_ms");
@@ -336,7 +336,7 @@ test("figures from before a compaction are marked until the next report", async 
 
 test("compact follows the commands of the worker", () => {
   const actions = new Actions(new Service(() => Promise.reject(new Error("cut"))));
-  const row = { ...summary } as unknown as T_Summary;
+  const row = readSummary(summary);
   const list = [{ name: "compact", description: "" }];
   expect(actions.conversation(row, list)).toEqual({});
   actions.reset({ compact: true });
@@ -399,7 +399,7 @@ test("title sync uses the mutation id and settles from the stored row", async ()
   expect(sent.at(-1)).toMatchObject({ type: "sync_patch", state: "title", confirmed: ["m-one"] });
   await line.receive({ ...message, args: { session_id: "old", title: "bad" } });
   expect(asked).toHaveLength(1);
-  expect(sent).toContainEqual(expect.objectContaining({ type: "command_result", outcome: "rejected", cmid: "m-one" }));
+  expect(sent).toContainEqual(matcher(expect.objectContaining({ type: "command_result", outcome: "rejected", cmid: "m-one" })));
 });
 
 test("Trash and Undo validate the whole selection before changing any session", async () => {
@@ -417,7 +417,7 @@ test("Trash and Undo validate the whole selection before changing any session", 
   await line.receive(message);
   await line.receive({ ...message, type: "restore_items" });
   expect(sent.at(-1)).toMatchObject({ type: "error" });
-  question.restores(`${summary["title"]} Restore`);
+  question.restores(`${textBody(summary["title"])} Restore`);
   await line.receive({ ...message, type: "restore_items" });
   expect(asked.map((q) => q["tag"])).toEqual(["trash", "restore_shown"]);
 });
@@ -653,7 +653,7 @@ test("Reload after the worker returns targets End again, never Stop or Resume", 
       const req = new Request("https://example.invalid/api/sessions/"+SESSION+"/reload?confirm_active_turn=true",{method:"POST"});
       expect((await line.reload(SESSION,"POST",true,req)).status).toBe(202);
       expect(choices).toEqual(["End again"]);
-      expect(asked).toEqual([expect.objectContaining({tag:"end_worker",attempt_id:attempt})]);
+      expect(asked).toEqual([matcher(expect.objectContaining({tag:"end_worker",attempt_id:attempt}))]);
       line.close();
       choices.length = 0;
     }
@@ -669,13 +669,13 @@ test("Reload rechecks each condition after confirmation", async () => {
   const worker = {state:"unknown",attempt_id};
   const issue = {state:"held", input_id:"worker:returned:end:"+SESSION+":1", reason:"Worker returned."};
   const row = {...summary, worker, issue};
-  const resume = {...summary, start:{tag:"unknown",attempt_id},again:"offered"};
-  const action = (r: Json) => launchAction(r as unknown as T_Summary);
+  const resume = {...summary, start:{tag:"unknown",link:"/",attempt_id},again:"offered"};
+  const action = (r: Json) => launchAction(readSummary(r));
   for (const state of ["ended","ending"])
     expect(action({...row,worker:{...worker,state}})).toBeUndefined();
   expect(action({...row,holds:["account"]})).toBeUndefined();
-  expect(action({...row,start:{tag:"unknown",attempt_id:"b"},
-    issue:{...issue,input_id:"b"}})).toBeUndefined();
+  expect(action({...row,start:{tag:"unknown",link:"/",attempt_id:"b".repeat(64)},
+    issue:{...issue,input_id:"b".repeat(64)}})).toBeUndefined();
   try {
     async function stale(before: Json, after: Json, abort = false) {
       const controller = new AbortController();
@@ -685,8 +685,8 @@ test("Reload rechecks each condition after confirmation", async () => {
         if (abort) controller.abort();
         return true;
       };
-      const response = await recoverLaunch(it, before as unknown as T_Summary,
-        async () => ({summary:after} as unknown as T_RecordPage),
+      const response = await recoverLaunch(it, readSummary(before),
+        async () => ({summary:readSummary(after)}),
         async () => { throw Error("unexpected Resume"); }, controller.signal);
       expect(confirmed).toBeTrue();
       expect(response.status).toBe(409);
@@ -694,8 +694,8 @@ test("Reload rechecks each condition after confirmation", async () => {
     await stale(row,row,true);
     await stale(row,{...row,worker:{...worker,state:"ending"}});
     await stale(row,{...row,issue:{...issue,input_id:issue.input_id+"2"}});
-    await stale(row,{...row,worker:{...worker,attempt_id:"b"}});
-    await stale(resume,{...resume,start:{tag:"unknown",attempt_id:"b"}});
+    await stale(row,{...row,worker:{...worker,attempt_id:"b".repeat(64)}});
+    await stale(resume,{...resume,start:{tag:"unknown",link:"/",attempt_id:"b".repeat(64)}});
     await stale(resume,{...resume,session:"n-other"});
     expect(asked).toEqual([]);
   } finally {
