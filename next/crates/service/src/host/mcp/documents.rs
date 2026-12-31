@@ -2,6 +2,7 @@
 use super::{
     Ask, Door, Family,
     answer::{no, refused},
+    help::Topic,
 };
 use crate::{generated::FilePart, host::machine::Machines, join::Joined};
 use anyhow::Result;
@@ -13,6 +14,23 @@ pub(super) const FAMILY: Family = Family {
     open: |door| door.docs,
     answer: |door, ask| Box::pin(answer(door, ask)),
 };
+
+pub(super) const TOPIC: Topic = Topic {
+    name: "docs",
+    open: FAMILY.open,
+    value: |_| json!({"types":DOCS_ACTION}),
+    actions: |_| "// docs.present: help(\"docs\").\n".into(),
+    cards: &[],
+};
+
+// The old text without the sources, fields and card states that are missing here.
+const DOCS_ACTION: &str = r#"// Present reviewable workspace documents or Markdown plans via docs.present instead of copying into standalone Drafts.
+// matrix_execute({action:"docs.present",operation,arguments:{source:{kind:"workspace_file",path,revision_label?},title?,summary?,request_feedback?:boolean}}).
+// workspace_file: relative path in this session's readable checkout. Presents an immutable snapshot with Open Review and Bilingual.
+// Set request_feedback:true when waiting on human review/approval.
+// Receipt: matrix_receipt({domain:"docs",operation}).
+// Replay identical operation/input; a pending receipt never authorizes a second presentation.
+"#;
 
 async fn answer(door: Door, ask: Ask) -> Value {
     let Ask {

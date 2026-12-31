@@ -5,6 +5,7 @@ mod arguments;
 use super::{
     Action, Ask, Door, Family, Reply,
     answer::{NO, no, ok, refused, uncertain},
+    help::Topic,
 };
 use crate::{
     generated::CallPurpose,
@@ -47,10 +48,44 @@ pub(super) const FAMILY: Family = Family {
     answer: |door, ask| Box::pin(answer(door, ask)),
 };
 
+pub(super) const TOPIC: Topic = Topic {
+    name: "calls",
+    open: |_| true,
+    value: |door| json!({"types":text(door)}),
+    actions: |door| format!("// {}\n", text(door)),
+    cards: &[],
+};
+
 pub(super) const HELP: &str = "Use matrix_execute with action, arguments and a stable operation ID for each invocation. calls.list {after?}, calls.get {call}, calls.result {call,offset?,chars?}, calls.start {provider,account?,project?,purpose,title,text,preset?,commit?,base?}, calls.continue {call,text}, calls.cancel {call}. purpose is exactly task or review, never free text; put the work itself in title and text. provider is codex or antigravity. commit and base belong to reviews only. Use preset for the exact owner-selected model and effort. Omit it only for the owner default. Never substitute another preset for a refused choice. After an unclear answer use matrix_receipt with domain calls and the original operation. Never repeat with a new ID. calls.result gives the final answer. chars may be 1 to 12000, a page may hold less, and next other than 0 is the offset of the rest. With a state other than finished it may be partial. earlier counts messages before the answer that it leaves out.";
 pub(super) const LIST_HELP: &str =
     "Only matrix_status, help and matrix_execute with action calls.list {after?} are available.";
 pub(super) const ROUTING: &str = " For purpose review provide two full commit IDs. Routing supports provider auto and risk routine or high (give a reason for high). The owner selects the review tier.";
+
+/// What the calls accept now, with the choices of the owner.
+pub(super) fn text(door: &Door) -> String {
+    if door.policy.mode == Mode::List {
+        return LIST_HELP.into();
+    }
+    let root = &door.root;
+    let session = &door.binding.launch.session_id;
+    let mut text = String::from(HELP);
+    if root.settings_agents {
+        if let Ok(Some(provider)) = root.preferred_target(session) {
+            text.push_str(&format!(" Preferred provider is {provider}."));
+        }
+        if root.session_tiers
+            && let Ok(pins) = root.task_presets(session)
+        {
+            text.push_str(&format!(" Owner-selected task presets are {pins}."));
+        }
+    }
+    text.push_str(match door.policy.mode {
+        Mode::Reviews if root.review_routing => ROUTING,
+        Mode::Reviews => " For purpose review provide two full commit IDs without a preset.",
+        _ => " Reviews are disabled.",
+    });
+    text
+}
 
 async fn answer(door: Door, ask: Ask) -> Value {
     if (ask.action == "receipts.get") != ask.operation.is_none() {
