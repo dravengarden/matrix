@@ -8,28 +8,46 @@
 //! enforces the independent monotonic `deadline_ms` TTL, writes `results/<id>.json`
 //! atomically, and cleans up the per-job disk scratch directory.
 
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(target_os = "linux")]
 use crate::failure_signals::{observe_standalone, observed_standalone};
+#[cfg(target_os = "linux")]
 use signal_codes::SignalCode;
+#[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read as _, Write as _};
+#[cfg(target_os = "linux")]
+use std::fs::File;
+#[cfg(target_os = "linux")]
+use std::io::Read as _;
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
+#[cfg(target_os = "linux")]
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
+#[cfg(target_os = "linux")]
 use anyhow::{Context as _, Result, ensure};
 
 #[cfg(target_os = "linux")]
 use super::init::StateMask;
+#[cfg(target_os = "linux")]
 use super::init::{BG_INIT_SUBCOMMAND, ChildExitStatus};
+#[cfg(target_os = "linux")]
 use super::storage::{
     BoundedOutput, RunnerResultV1, RunnerSpecV1, SCHEMA_VERSION, ensure_private_dir, sanitize_str,
     write_atomic_bytes, write_atomic_json,
 };
+#[cfg(target_os = "linux")]
 use super::verify::{VerifyExpectations, verify_pre_exec};
+#[cfg(target_os = "linux")]
 use crate::machine_protocol::background_command::TerminalStatus;
 
 /// Internal hidden subcommand launched inside `cowboy-bg-<id>.service`.
