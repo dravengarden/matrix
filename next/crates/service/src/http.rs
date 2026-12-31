@@ -603,6 +603,9 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
         _ => return,
     };
     for row in rows {
+        if row.call.is_none() && !reads("planner") {
+            row.parent = None;
+        }
         if !reads("review_model") {
             row.review_model = None;
             if let Some(call) = &mut row.call {

@@ -320,7 +320,7 @@ pub(super) fn beside(tx: &Transaction<'_>, source: &str, copy: &str) -> Result<(
 }
 
 /// The folder in which the list shows this session, empty for the top level.
-fn home(tx: &Transaction<'_>, session: &str) -> Result<String> {
+pub(super) fn home(tx: &Transaction<'_>, session: &str) -> Result<String> {
     let reg = Joined::registration_in(tx, session)?.context("unknown session")?;
     Ok(tx.query_row(
         "SELECT coalesce((SELECT folder FROM service_places WHERE session=?1),

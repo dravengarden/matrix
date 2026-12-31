@@ -113,7 +113,11 @@ async fn a_task_is_delegated_once_when_the_service_dies() -> Result<()> {
         ),
         ("no2", json!({"task_id":"a b"}), "invalid_task_id"),
         ("no3", json!({"notify":true}), "invalid_argument"),
-        ("no4", json!({"goal_mode":true}), "invalid_argument"),
+        (
+            "no4",
+            json!({"goal_mode":false,"goal_token_budget":2}),
+            "invalid_argument",
+        ),
     ] {
         let no = r.apply(op, task(more)).await?;
         assert_eq!(no["error"]["code"], code, "{no}");
@@ -123,7 +127,8 @@ async fn a_task_is_delegated_once_when_the_service_dies() -> Result<()> {
     ensure!(claude["value"]["status"] != "accepted", "{claude}");
     ensure!(r.launched().len() == 2);
     // Without a preset it is the first of the owner's choice that runs here.
-    let sent = r.apply("go", task(json!({}))).await?;
+    let ask = task(json!({"goal_token_budget":5000,"web_search":"cached","memory_recall":false}));
+    let sent = r.apply("go", ask.clone()).await?;
     let child = born(&sent)?;
     let receipt = &sent["value"];
     assert_eq!(receipt["task_id"], "t-1", "{receipt}");
@@ -131,9 +136,16 @@ async fn a_task_is_delegated_once_when_the_service_dies() -> Result<()> {
     assert_eq!(receipt["result"]["provider"], "codex", "{receipt}");
     r.until("the task did not arrive", |r| !r.texts(&child).is_empty())
         .await?;
+    assert_eq!(
+        r.blocks[0]["_meta"]["cowboyDelegationGoal"]["tokenBudget"],
+        5000
+    );
+    let cfg = &r.starts.last().unwrap()["session"]["delegation_launch"]["codex"];
+    assert_eq!(cfg["web_search"], "cached", "{cfg}");
+    assert_eq!(cfg["memory_recall"], false);
     let text = r.texts(&child)[0].to_owned();
     ensure!(
-        text.starts_with("Deliver, in one turn: implement, test,"),
+        text.starts_with("Complete this delegated task autonomously"),
         "{text}"
     );
     ensure!(
@@ -148,13 +160,55 @@ async fn a_task_is_delegated_once_when_the_service_dies() -> Result<()> {
     r.host = Process::start_with(&r.cfg, Path::new(BIN)).await?;
     r.join(&["n-a", TARGET, &child]).await?;
     r.granted().await?;
-    assert_eq!(r.apply("go", task(json!({}))).await?, sent);
+    assert_eq!(r.apply("go", ask).await?, sent);
+    let list = api_reading(&r.host, &json!({"tag":"list"}), "planner").await?;
+    let executor = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session"] == child)
+        .unwrap();
+    assert_eq!(executor["parent"], "n-a", "{list}");
+    assert!(executor["call"].is_null());
+    assert!(r.hist(&child).await?["summary"]["parent"].is_null());
     r.pump(500).await?;
     ensure!(r.launched().len() == 3 && r.texts(&child).len() == 1);
+    let update = |meta: Value| json!({"event":"update","update":{"sessionUpdate":"cowboy_goal_update","_meta":meta}});
+    r.ev(&child, update(json!({"cowboyGoal":{"status":"active"}})))
+        .await?;
     r.finish(&child, "EndTurn").await?;
     r.finish("n-a", "EndTurn").await?;
+    r.pump(1500).await?;
+    ensure!(r.told().is_empty(), "intermediate turn notified planner");
+    r.ev(
+        &child,
+        update(json!({"cowboyGoalTurn":{"turnId":"second","phase":"started"}})),
+    )
+    .await?;
+    r.says(&child, "final report\nSTATUS: done").await?;
+    r.ev(
+        &child,
+        update(json!({"cowboyGoalTurn":{"turnId":"second","phase":"completed"}})),
+    )
+    .await?;
     r.until("the caller was not told", |r| r.told().len() == 1)
         .await?;
+    ensure!(r.told()[0].contains("final report"));
+    // The first release reads the next one's records with creation off.
+    r.host.child.kill().await?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&r.cfg)?)?;
+    cfg["agent_create"] = json!(false);
+    fs::write(&r.cfg, cfg.to_string())?;
+    r.host = Process::start_with(&r.cfg, Path::new(BIN)).await?;
+    let list = api_reading(&r.host, &json!({"tag":"list"}), "planner").await?;
+    ensure!(
+        list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["session"] == child && s["parent"] == "n-a"),
+        "{list}"
+    );
     r.host.stop().await
 }
 
@@ -259,7 +313,7 @@ async fn a_creation_stays_within_what_the_caller_may_do() -> Result<()> {
             json!({}),
             "unavailable",
         ),
-        (json!({"agent":"@review"}), json!({}), "agent_not_found"),
+        (json!({"agent":"@review"}), json!({}), "route_not_found"),
     ]
     .into_iter()
     .enumerate()
@@ -289,9 +343,14 @@ async fn a_creation_stays_within_what_the_caller_may_do() -> Result<()> {
 #[ignore = "staged service"]
 async fn a_created_session_is_filed_behind_its_creator() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mut r = pair(root.path(), open).await?;
+    let mut r = pair(root.path(), |v| {
+        open(v);
+        v["folder_defaults"] = json!(true);
+    })
+    .await?;
     for (n, change) in [
-        json!({"tag":"create","id":"f-a","name":"One"}),
+        json!({"tag":"create","id":"f-a","name":"One","defaults":[{"field":"preset","value":"codex/astra-6-3-medium"}]}),
+        json!({"tag":"create","id":"f-sub","name":"Sub","parent":"f-a"}),
         json!({"tag":"file","sessions":["n-a"],"folder":"f-a"}),
         json!({"tag":"sort_sessions","order":["n-a",TARGET]}),
     ]
@@ -307,6 +366,10 @@ async fn a_created_session_is_filed_behind_its_creator() -> Result<()> {
         }
         make(body, json!({}))
     };
+    let inherited = born(
+        &r.apply("nested", make(json!({"folder_id":"f-sub"}), json!({})))
+            .await?,
+    )?;
     let one = born(&r.apply("one", plain(None)).await?)?;
     let two = born(&r.apply("two", plain(None)).await?)?;
     let top = born(&r.apply("top", plain(Some(""))).await?)?;
@@ -319,8 +382,44 @@ async fn a_created_session_is_filed_behind_its_creator() -> Result<()> {
         let place = places.iter().find(|p| p["session"] == s)?;
         Some(place["folder"].as_str().unwrap_or_default().to_owned())
     };
+    assert_eq!(filed(&inherited).as_deref(), Some("f-sub"), "{now}");
     assert_eq!(filed(&one).as_deref(), Some("f-a"), "{now}");
     assert_eq!(filed(&two).as_deref(), Some("f-a"), "{now}");
     ensure!(filed(&top).is_none_or(|folder| folder.is_empty()), "{now}");
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn parallel_results_arrive_together() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), open).await?;
+    for msg in ["a", "b"] {
+        let sent = r
+            .apply(msg, submit(TARGET, msg, json!({"notify":true})))
+            .await?;
+        ensure!(sent["value"]["status"] == "accepted", "{sent}");
+    }
+    r.finish("n-a", "EndTurn").await?;
+    r.finish(TARGET, "EndTurn").await?;
+    for (n, text) in [(2, "first answer"), (3, "next answer")] {
+        r.until("missing work", |r| r.texts(TARGET).len() == n)
+            .await?;
+        r.pump(800).await?;
+        ensure!(r.told().is_empty(), "premature notification");
+        r.says(TARGET, text).await?;
+        r.finish(TARGET, "EndTurn").await?;
+    }
+    r.until("missing result", |r| !r.told().is_empty()).await?;
+    let text = &r.told()[0];
+    ensure!(
+        text.starts_with("[Matrix] 2 watched sessions finished:")
+            && text.contains("first answer")
+            && text.contains("next answer"),
+        "{text}"
+    );
+    r.finish("n-a", "EndTurn").await?;
+    r.pump(1000).await?;
+    ensure!(r.told().len() == 1);
     r.host.stop().await
 }

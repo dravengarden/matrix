@@ -205,6 +205,9 @@ impl Rig {
                             self.refusal(&s, &id, reason).await?;
                             continue;
                         }
+                        if c["content"][0]["_meta"]["cowboyDelegationGoal"].is_object() {
+                            assert_eq!(c["cmid"], format!("initial:{s}"));
+                        }
                         self.blocks = c["content"].clone();
                         self.prompts.push((s.clone(), text.to_owned(), id.clone()));
                         if self.lag > 0 {

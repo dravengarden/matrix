@@ -188,6 +188,9 @@ pub(super) fn find(tx: &Transaction<'_>, owner: &str, name: &str) -> Result<Opti
         .find(|p| !p.archived && (p.id == name || p.slug == name)))
 }
 impl Profile {
+    pub(super) fn archived(&self) -> bool {
+        self.archived
+    }
     pub(super) fn key(&self) -> AgentRef {
         AgentRef {
             id: self.id.clone(),

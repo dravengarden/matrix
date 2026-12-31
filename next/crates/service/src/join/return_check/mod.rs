@@ -48,6 +48,7 @@ pub(super) fn reference() -> Result<(tempfile::TempDir, Connection)> {
     Joined::install_events(&fresh)?;
     // The host installs these lazily when their offers are configured.
     // Install them only on this disposable reference ledger.
+    fresh.write_with(super::control::routes::install)?;
     fresh.write_with(super::transfer::install)?;
     fresh.write_with(super::project::install_cleanup)?;
     fresh.write_with(crate::host::install_reader_schema)?;

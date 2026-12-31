@@ -84,6 +84,17 @@ impl Joined {
             }
             merge(&mut rules, from)?;
         }
+        // An executor can turn recall off, never lift an inherited restriction.
+        if i.registration
+            .delegation
+            .as_ref()
+            .and_then(|d| d.launch.as_ref())
+            .and_then(|l| l.codex.as_ref())
+            .and_then(|c| c.memory_recall)
+            == Some(false)
+        {
+            rules.memory_recall = Some(false);
+        }
         save_rules(
             tx,
             session,

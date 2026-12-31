@@ -602,6 +602,7 @@ fn execution_offline_is_visible() -> Result<()> {
     };
     assert!(network.place("worker", &mut launch).is_err());
     let reg = Registration {
+        delegation: None,
         scope: None,
         owner: Principal::Person("owner".into()),
         provider: "fixture".into(),
@@ -636,6 +637,7 @@ async fn only_a_person_can_dismiss_the_exact_unknown_tool_result() -> Result<()>
     let person = Principal::Person("owner".into());
     let agent = Principal::Agent("n-other".into());
     let reg = Registration {
+        delegation: None,
         scope: None,
         owner: person.clone(),
         provider: "fixture".into(),

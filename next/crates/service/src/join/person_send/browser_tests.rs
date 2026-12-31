@@ -206,6 +206,7 @@ async fn claude_safety_tests_no_background_authority_or_substitution() -> Result
     let p = Pending::new().await?;
     let mut service = p.service;
     let reg = Registration {
+        delegation: None,
         scope: None,
         owner: Principal::Person("person".into()),
         provider: "claude-code".into(),

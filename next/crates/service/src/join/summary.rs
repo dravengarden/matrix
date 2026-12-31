@@ -113,6 +113,12 @@ impl Joined {
     ) -> Result<()> {
         self.db.read_with(|tx| {
             calls::describe(tx, row)?;
+            if let Some(task) = &reg.delegation
+                && row.call.is_none()
+                && Self::registration_in(tx, &task.planner)?.is_some_and(|p| p.owner == reg.owner)
+            {
+                row.parent = Some(task.planner.clone());
+            }
             if let (Some(parent), Some(call)) = (&row.parent, &mut row.call)
                 && matches!(call.notice, CallNotice::Owed | CallNotice::Queued)
             {
