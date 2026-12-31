@@ -11,10 +11,6 @@ lock
 if page_pending; then exec python3 -IB "$HERE/page_host.py"; fi
 [ -s "$MARK" ] || no "no step was cut"
 read -r KIND A B PREVIOUS < "$MARK"; echo "cut: $KIND $A ${B:-}"; current=$(readlink $H/current); current=${current#releases/}
-to() { # to ID CONFIGURATION: this version with this file, whatever half is done
-  put "$2" $E/service.json || { echo "no copy of $2"; exit 3; }
-  [ "$1" = "$A" ] && before_link "$PREVIOUS"
-  bring "$1" && steady; }
 case $KIND in
 preparing)
   # The stop cannot precede the atomic change to "rolling".
@@ -40,16 +36,33 @@ setting)
   if steady; then finish; machine_back; echo "UNCHANGED, the service answers with the configuration it had"; exit 0; fi ;;
 switch)
   if [ "$current" = "$B" ]; then
-    if to "$B" "$E/service.to-$B.json"; then finish; machine_back; echo "SWITCHED to $B"; exit 0; fi
-    # It may have run for a while: the version before gets the ledger only if both checks say yes.
-    systemctl stop matrix-next.service; settled_ledger "$A" "$E/service.of-$A.json" || { systemctl start matrix-next.service; echo "$B is not healthy and $A may not take over, needs a person"; exit 3; }
+    put "$E/service.to-$B.json" "$E/service.json" || exit 3
+    if { runs && answers || bring "$B"; } && steady; then
+      finish; machine_back; echo "SWITCHED to $B"; exit 0
+    fi
+  elif [ "$current" = "$A" ]; then
+    put "$E/service.of-$A.json" "$E/service.json" || exit 3
+  else exit 3; fi
+  if { [ "$current" = "$A" ] && runs && answers || bring "$A"; } && steady; then
+    before_link "$PREVIOUS" && finish || exit 3
+    machine_back; echo "RETURNED to $A, it answers"; exit 0
   fi
-  if to "$A" "$E/service.of-$A.json"; then finish; machine_back; echo "RETURNED to $A, it answers"; exit 0; fi ;;
+  keep_new "$B" "$E/service.to-$B.json" ;;
 back)
   if [ "$current" = "$B" ]; then
-    if to "$B" "$E/service.of-$B.json"; then finish; machine_back; echo "BACK on $B"; exit 0; fi
+    put "$E/service.of-$B.json" "$E/service.json" || exit 3
+    if { runs && answers || bring "$B"; } && steady; then
+      before_link "releases/$A" && finish || exit 3
+      machine_back; echo "BACK on $B"; exit 0
+    fi
+    keep_new "$A" "$E/service.of-$A.json"
   fi
-  if to "$A" "$E/service.of-$A.json"; then finish; machine_back; echo "STAYED on $A, started again"; exit 0; fi ;;
+  [ "$current" = "$A" ] || exit 3
+  put "$E/service.of-$A.json" "$E/service.json" || exit 3
+  if { runs && answers || bring "$A"; } && steady; then
+    before_link "$PREVIOUS" && finish || exit 3
+    machine_back; echo "STAYED on $A, started again"; exit 0
+  fi ;;
 *) echo "an unknown mark"; exit 3 ;;
 esac
 echo "IT DOES NOT ANSWER, needs a person"; exit 3
