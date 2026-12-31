@@ -6,7 +6,7 @@ scratch=$(mktemp -d)
 trap 'rm -r "$scratch"' EXIT
 mkdir -p "$scratch/next/tools" "$scratch/next/crates/service"
 echo 'echo checked >>reader-checks' >"$scratch/next/crates/service/generate-reader.sh"
-echo 'print("native")' >"$scratch/next/tools/native.py"
+echo 'print("native"); print("Tests passed in 1.00s")' >"$scratch/next/tools/native.py"
 cd "$scratch"
 printf '%s\n' '#!/bin/sh' 'echo checked >>page-checks' 'exit 1' >next/tools/check-page
 printf '%s\n' '#!/bin/sh' 'exit 0' >next/tools/check-isolation
@@ -32,6 +32,8 @@ changed=notes.md
 bash "$here/related" "$scratch" BASE "$scratch/logs" >result
 [[ ! -s page-checks ]]
 grep -q native logs/rust.log
+grep -q "^Tests passed in 1.00s" result
+! grep -q native result
 grep -q checked next/reader-checks
 echo 'raise SystemExit(1)' >next/tools/native.py
 if bash "$here/related" "$scratch" BASE "$scratch/logs" >result; then
