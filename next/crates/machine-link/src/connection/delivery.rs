@@ -647,14 +647,23 @@ impl<L: Ledger> Link<L> {
                 if envelope.provider_id == "codex"
                     || (matches!(
                         envelope.provider_id.as_str(),
-                        "grok" | "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness"
+                        "grok"
+                            | "matrix-pi-openai"
+                            | "codex-deepseek"
+                            | "deepseek-harness"
+                            | "claude-deepseek"
                     ) && envelope.action != machine_wire::ProviderAuthAction::Apply)
                 {
                     vault = Some((envelope.provider_id.clone(), envelope.account_id.clone()));
                 }
                 matches!(
                     envelope.provider_id.as_str(),
-                    "codex-deepseek" | "deepseek-harness" | "grok" | "matrix-pi-openai" | "codex"
+                    "codex-deepseek"
+                        | "deepseek-harness"
+                        | "claude-deepseek"
+                        | "grok"
+                        | "matrix-pi-openai"
+                        | "codex"
                 ) && !envelope.account_id.is_default()
                     && envelope.auth_generation > 0
                     && (vault.is_some()

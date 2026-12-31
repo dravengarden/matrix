@@ -157,6 +157,7 @@ pub struct Joined {
     pub(crate) settings_integration: bool,
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
+    gateway_account: bool,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
     person_prompts: bool,
     session_options: bool,
@@ -330,6 +331,7 @@ impl Joined {
             settings_integration: false,
             roots: Default::default(),
             projects: None,
+            gateway_account: false,
             provider_kinds: Arc::default(),
             person_prompts: false,
             session_options: false,
@@ -556,7 +558,9 @@ impl Joined {
                 caller.signed_in() || !self.person_only(&c.provider, None),
                 "person required"
             );
-            Self::check_name(&c.provider)?;
+            if !(self.gateway_account && c.provider == "claude-deepseek") {
+                Self::check_name(&c.provider)?;
+            }
             let provider = self.catalog.pin(&c.provider)?;
             registration = Some(Registration {
                 scope: self.create_scope(c)?,

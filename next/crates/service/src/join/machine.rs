@@ -571,7 +571,8 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         match self.service.checkout(&launch.session_id).map_err(storage)? {
             // The protected provider never runs beside the project it edits.
             _ if self.service.execution.is_none()
-                && super::provider::protected(&launch.provider) =>
+                && super::provider::protected(&launch.provider)
+                && !(launch.provider == "claude-deepseek" && self.service.gateway_account) =>
             {
                 return Err(Error::Untrusted);
             }
@@ -1095,6 +1096,8 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     let registration = Joined::registration_in(tx, &a.session)?;
                     if !registration.as_ref().is_some_and(|reg| {
                         Joined::permits_launch(&reg.provider, &v.binding.launch.provider)
+                            || (self.service.gateway_key(reg)
+                                && reg.provider == v.binding.launch.provider)
                     }) {
                         refused = Some(Error::Untrusted);
                         anyhow::bail!("launch provider not admitted");

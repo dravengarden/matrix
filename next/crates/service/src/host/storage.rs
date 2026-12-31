@@ -126,7 +126,14 @@ impl Account {
         Ok(policy)
     }
     pub fn validate(&self, cfg: &Config) -> Result<()> {
-        if machine_link::vendor(&self.provider) == Some(machine_link::Vendor::Anthropic) {
+        if self.provider == "claude-deepseek" {
+            ensure!(
+                self.one_sign_in.is_some()
+                    && self.claude_handover.is_none()
+                    && cfg.shared_provider_machines.contains(&self.place.machine),
+                "DeepSeek requires a dedicated key placement"
+            );
+        } else if machine_link::vendor(&self.provider) == Some(machine_link::Vendor::Anthropic) {
             ensure!(
                 super::config::anthropic_machine(&cfg.floors)? == Some(self.place.machine.as_str()),
                 "Anthropic Machine mismatch"
@@ -153,6 +160,7 @@ impl Account {
                     "matrix-pi-openai"
                         | "codex-deepseek"
                         | "deepseek-harness"
+                        | "claude-deepseek"
                         | "grok"
                         | "codex"
                         | "antigravity"
@@ -176,7 +184,7 @@ impl Account {
         }
         join::models::session_group(db, session).map(|group| [group.into()].into())
     }
-    fn pi_ready(&self) -> bool {
+    fn paid_ready(&self) -> bool {
         self.admitted
             && self
                 .native
@@ -185,6 +193,18 @@ impl Account {
     }
     fn generation(&self) -> Option<u64> {
         self.native.as_ref()?.current()
+    }
+    fn gateway_launch(&self, machine: &str, launch: &StartSession) -> bool {
+        self.provider == "claude-deepseek"
+            && self.provider == launch.provider
+            && self.place.machine == machine
+            && self.provider_account_id == launch.provider_account_id
+            && self.provider_version == launch.provider_version
+            && self.provider_generation_digest == launch.provider_generation_digest
+            && launch
+                .provider_auth_generation
+                .is_some_and(|g| g > 0 && self.generation().is_some_and(|current| g <= current))
+            && self.native.as_ref().is_some_and(|l| l.shared().is_some())
     }
     fn binding(&self, scope: &str, r: &Request) -> Session {
         Session {
@@ -203,7 +223,7 @@ impl Account {
                 // omitted. Pin it at launch so snapshot equality stays exact.
                 cache_protection: matches!(
                     self.provider.as_str(),
-                    "codex-deepseek" | "deepseek-harness"
+                    "codex-deepseek" | "deepseek-harness" | "claude-deepseek"
                 )
                 .then_some(false),
                 cwd: self.cwd.clone(),
@@ -343,8 +363,8 @@ impl MachineRoute for Route {
             .ok_or(Error::Unclaimed)?;
         if matches!(
             a.provider.as_str(),
-            "matrix-pi-openai" | "matrix-pi-anthropic"
-        ) && (!matches!(ticket.by(), ac::By::Person) || !a.pi_ready())
+            "matrix-pi-openai" | "matrix-pi-anthropic" | "claude-deepseek"
+        ) && (!matches!(ticket.by(), ac::By::Person) || !a.paid_ready())
         {
             return Err(Error::Account);
         }
@@ -412,7 +432,11 @@ pub(super) fn one_sign_in(cfg: &Config) -> Result<()> {
                 && (a.provider == "codex"
                     || (matches!(
                         a.provider.as_str(),
-                        "grok" | "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness"
+                        "grok"
+                            | "matrix-pi-openai"
+                            | "codex-deepseek"
+                            | "deepseek-harness"
+                            | "claude-deepseek"
                     ) && cfg.shared_provider_machines.contains(&a.place.machine)))
                 && a.service_signer.is_some()
                 && machines.insert((name, &a.place.machine))
@@ -474,7 +498,8 @@ fn choices(
                 portable.push((
                     r.scope.clone(),
                     login.clone(),
-                    a.provider != "matrix-pi-openai" || a.admitted,
+                    !matches!(a.provider.as_str(), "matrix-pi-openai" | "claude-deepseek")
+                        || a.admitted,
                     (a.provider == "matrix-pi-openai").then(|| r.service.clone()),
                 ));
             }
@@ -964,6 +989,10 @@ pub(super) fn connect(
             .with_login_generation(move || logins.as_ref()?.generation())
             .with_first_login(move || first_login(firsts.0.as_ref()?, &firsts.1, &firsts.2))
             .with_provider_kinds(cfg.provider_kinds())
+            .with_gateway_account(account.as_ref().is_some_and(|a| {
+                a.provider == "claude-deepseek"
+                    && a.native.as_ref().is_some_and(|l| l.shared().is_some())
+            }))
             .with_clock(now)
             .hosted(&cfg.scope)
             .with_notice_gate(move |session| {
@@ -983,7 +1012,8 @@ pub(super) fn connect(
                 };
                 if !gate.valid()
                     || !a.admitted
-                    || (a.provider == "matrix-pi-openai" && !a.pi_ready())
+                    || (matches!(a.provider.as_str(), "matrix-pi-openai" | "claude-deepseek")
+                        && !a.paid_ready())
                     || state.admitted == Some(false)
                     || state.owner != ac::Owner::New
                     || !protected::moved(a, &state)
@@ -1264,7 +1294,10 @@ fn prepare(
         join::ProviderKind::PiAnthropic
     } else if a.provider == "matrix-pi-openai" {
         join::ProviderKind::PiOpenAi
-    } else if matches!(a.provider.as_str(), "codex-deepseek" | "deepseek-harness") {
+    } else if matches!(
+        a.provider.as_str(),
+        "codex-deepseek" | "deepseek-harness" | "claude-deepseek"
+    ) {
         join::ProviderKind::DeepSeek
     } else if matches!(a.provider.as_str(), "grok") {
         join::ProviderKind::Grok
@@ -1591,7 +1624,7 @@ fn pi_limits_require_a_person() -> Result<()> {
         "generation":"build","cwd":"/"
     }))?;
     a.effective()?;
-    assert!(!a.pi_ready());
+    assert!(!a.paid_ready());
     a.policy.alone.restarts = 1;
     assert!(a.effective().is_err());
     a.policy.alone.restarts = 0;

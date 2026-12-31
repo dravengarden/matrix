@@ -48,6 +48,16 @@ impl Placed {
     }
 }
 impl Ledger for Placed {
+    fn deepseek_gateway(&self, launch: &StartSession) -> bool {
+        let Ok(Some(scope)) = Joined::account_of(&self.db, &launch.session_id, &self.original)
+        else {
+            return false;
+        };
+        self.routes
+            .get(&scope)
+            .and_then(|route| route.account.as_deref())
+            .is_some_and(|a| a.gateway_launch(&self.machine, launch))
+    }
     fn one_sign_in(&self, provider: &str, account: &machine_wire::ProviderAccountId) -> bool {
         self.routes
             .values()

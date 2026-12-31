@@ -14,7 +14,7 @@ import type { Call } from "./service.ts";
 
 export interface Account {
   readonly scope: string;
-  readonly provider: "matrix-pi-openai" | "grok" | "codex-deepseek" | "deepseek-harness" | "codex" | "antigravity" | "claude-code";
+  readonly provider: "matrix-pi-openai" | "grok" | "codex-deepseek" | "deepseek-harness" | "claude-deepseek" | "codex" | "antigravity" | "claude-code";
   readonly machine: string;
 }
 export type Outcome =
@@ -27,6 +27,7 @@ export const NAMES = {
   "matrix-pi-openai": "Matrix Pi · OpenAI",
   "codex-deepseek": "Codex · DeepSeek",
   "deepseek-harness": "DeepSeek Harness",
+  "claude-deepseek": "Claude Code · DeepSeek",
   codex: "Codex",
   antigravity: "Antigravity",
 } as const;
@@ -43,7 +44,7 @@ export function accounts(raw: unknown): Account[] {
       /^[A-Za-z0-9_-]{1,48}$/.test(scope) &&
       (provider === "grok" || provider === "matrix-pi-openai" ||
         provider === "codex-deepseek" ||
-        provider === "deepseek-harness" ||
+        provider === "deepseek-harness" || provider === "claude-deepseek" ||
         provider === "codex" ||
         provider === "antigravity" || provider === "claude-code") &&
       typeof machine === "string"
@@ -90,6 +91,7 @@ const ADDRESS = {
   "matrix-pi-openai": /^https:\/\/platform\.openai\.com\/api-keys$/,
   "codex-deepseek": /^https:\/\/platform\.deepseek\.com\/api_keys$/,
   "deepseek-harness": /^https:\/\/platform\.deepseek\.com\/api_keys$/,
+  "claude-deepseek": /^https:\/\/platform\.deepseek\.com\/api_keys$/,
   codex: /^https:\/\/auth\.openai\.com\/(codex\/)?device$/,
   antigravity: /^https:\/\/accounts\.google\.com\/o\/oauth2\/(v2\/)?auth\?[!-~]+$/,
 } as const;

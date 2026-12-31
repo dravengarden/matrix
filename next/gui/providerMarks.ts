@@ -1,6 +1,8 @@
 import { array, record } from "../crates/service/contract.generated.ts";
 import { contextProviders } from "./contextDisplay.ts";
-import { MARKS } from "./providerMarks.generated.ts";
+import { MARKS as base } from "./providerMarks.generated.ts";
+import { MARKS as gateway } from "./gatewayMark.ts";
+const MARKS = [...base,...gateway] as const;
 
 type Listed = (typeof MARKS)[number];
 type Mark = Omit<Listed, "version" | "source"> & {

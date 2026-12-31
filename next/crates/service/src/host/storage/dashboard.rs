@@ -181,6 +181,7 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
                                     | "grok"
                                     | "codex-deepseek"
                                     | "deepseek-harness"
+                                    | "claude-deepseek"
                                     | "matrix-pi-openai"
                             )
                     })

@@ -32,7 +32,11 @@ impl Binding {
                 "xai-account"
             } else if matches!(
                 a.provider.as_str(),
-                "matrix-pi-anthropic" | "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness"
+                "matrix-pi-anthropic"
+                    | "matrix-pi-openai"
+                    | "codex-deepseek"
+                    | "deepseek-harness"
+                    | "claude-deepseek"
             ) {
                 "api-key"
             } else if a.provider == "antigravity" {

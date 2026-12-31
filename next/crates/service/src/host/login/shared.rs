@@ -121,6 +121,7 @@ impl Shared {
                     | ("grok", "xai-account")
                     | ("matrix-pi-openai", "api-key")
                     | ("deepseek-harness", "api-key")
+                    | ("claude-deepseek", "api-key")
                     | ("codex-deepseek", "api-key")
             ) && login.package.allows("service_login"),
             "no portable sign-in"
@@ -252,8 +253,10 @@ impl Login {
         send: &SendFrame,
     ) -> Result<Option<LoginView>> {
         ensure!(
-            who.strip_prefix("person:")
-                .is_some_and(|s| !s.trim().is_empty()),
+            (who == "local" && self.binding.method == "api-key")
+                || who
+                    .strip_prefix("person:")
+                    .is_some_and(|s| !s.trim().is_empty()),
             "person required"
         );
         ensure!(self.signs_in(place, route), "sign in at the account");

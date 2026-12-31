@@ -561,6 +561,17 @@ fn grok_shares_only_the_verified_subscription() -> Result<()> {
 fn check_shared_key(provider: &str) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let w = World::provider(dir.path(), provider)?;
+    let request = |who: &str, cmd: Value| {
+        w.login(NEAR).operate(
+            &w.routes[NEAR],
+            serde_json::from_value(cmd)?,
+            who,
+            true,
+            &w.send(NEAR),
+        )
+    };
+    assert!(request("agent:fake", begin()).is_err());
+    assert!(request("local", json!({"tag":"login_status"})).is_ok());
     assert!(w.op(code()).is_err());
     assert_eq!(w.op(begin())?.input_required, Some(true));
     assert!(
@@ -568,9 +579,21 @@ fn check_shared_key(provider: &str) -> Result<()> {
             .is_err()
     );
     assert!(w.sent[NEAR].borrow().is_empty());
+    assert!(request("local", code()).is_err());
     w.op(code())?;
     assert!(w.op(code()).is_err());
     let generation = w.generation();
+    let account = w.routes[NEAR].account.as_ref().unwrap();
+    let mut launch = machine_wire::StartSession {
+        session_id: "n-paid".into(),
+        provider: provider.into(),
+        provider_account_id: account.provider_account_id.clone(),
+        provider_version: account.provider_version.clone(),
+        provider_generation_digest: account.provider_generation_digest.clone(),
+        provider_auth_generation: Some(generation),
+        ..Default::default()
+    };
+    assert!(!account.gateway_launch(&account.place.machine, &launch));
     assert!(w.sent[NEAR].borrow().is_empty());
     for at in [NEAR, FAR] {
         assert!(w.login(at).current().is_none());
@@ -582,6 +605,16 @@ fn check_shared_key(provider: &str) -> Result<()> {
                 && !text.contains(&STANDARD.encode("synthetic-answer"))
         );
     }
+    assert_eq!(
+        account.gateway_launch(&account.place.machine, &launch),
+        provider == "claude-deepseek"
+    );
+    assert!(!account.gateway_launch("different-machine", &launch));
+    launch.provider = "claude-code".into();
+    assert!(!account.gateway_launch(&account.place.machine, &launch));
+    launch.provider = provider.into();
+    launch.provider_generation_digest = "wrong".into();
+    assert!(!account.gateway_launch(&account.place.machine, &launch));
     assert!(
         w.receive(NEAR, w.candidate("first", "other", "user"))
             .is_ok()
@@ -602,4 +635,14 @@ fn codex_deepseek_uses_only_a_persons_key() -> Result<()> {
 #[test]
 fn deepseek_harness_uses_only_a_persons_key() -> Result<()> {
     check_shared_key("deepseek-harness")
+}
+
+#[test]
+fn claude_deepseek_uses_only_a_persons_key() -> Result<()> {
+    check_shared_key("claude-deepseek")?;
+    for provider in ["claude-code", "matrix-pi-anthropic"] {
+        let root = tempfile::tempdir()?;
+        assert!(World::provider(root.path(), provider).is_err());
+    }
+    Ok(())
 }

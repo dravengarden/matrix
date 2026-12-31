@@ -75,7 +75,25 @@ impl Joined {
         provider == launch && Self::check_name(launch).is_ok()
     }
 
+    // Set only by the host after checking the signed gateway package and the
+    // named key account. A provider name, catalog entry or digest alone never suffices.
+    pub(crate) fn with_gateway_account(mut self, checked: bool) -> Self {
+        self.gateway_account = checked;
+        self
+    }
+    pub(super) fn gateway_key(&self, reg: &Registration) -> bool {
+        self.gateway_account
+            && self
+                .catalog
+                .pin(&reg.provider)
+                .is_ok_and(|pin| pin.digest() == reg.digest)
+            && reg.provider == "claude-deepseek"
+            && self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::DeepSeek)
+    }
     pub(super) fn check_provider(&self, reg: &Registration) -> Result<()> {
+        if self.gateway_key(reg) {
+            return Ok(());
+        }
         Self::check_name(&reg.provider)?;
         let kind = self.provider_kinds.get(&reg.digest);
         ensure!(
@@ -138,6 +156,9 @@ impl Joined {
         }
     }
     pub(super) fn floor_reason(&self, reg: &Registration) -> Option<String> {
+        if self.gateway_key(reg) {
+            return None;
+        }
         let named = machine_link::vendor(&reg.provider);
         let pinned = self.plugin_vendor(reg);
         if named.is_some() && pinned.is_some() && named != pinned {

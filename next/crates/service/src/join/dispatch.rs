@@ -434,7 +434,11 @@ impl Joined {
             if effect.kind != "write_prompt"
                 || !matches!(
                     provider,
-                    "grok" | "codex-deepseek" | "deepseek-harness" | "matrix-pi-openai"
+                    "grok"
+                        | "codex-deepseek"
+                        | "deepseek-harness"
+                        | "claude-deepseek"
+                        | "matrix-pi-openai"
                 )
             {
                 return machine::person_command(tx, session, item);

@@ -75,7 +75,10 @@ impl Route {
         match cmd {
             Command::AccountStatus(_) => {}
             Command::OpenAccount(q) => {
-                if protected::covers(&a.provider) {
+                if protected::covers(&a.provider)
+                    && !(a.provider == "claude-deepseek"
+                        && a.native.as_ref().is_some_and(|l| l.shared().is_some()))
+                {
                     return Err(Code::FORBIDDEN);
                 }
                 checked(auth.handover(

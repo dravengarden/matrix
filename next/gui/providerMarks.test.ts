@@ -74,3 +74,10 @@ test("the status bar can show the quota of an account, and of a session on anoth
   expect(rows[1]).toMatchObject({ plugin_version: "1.2.3", artifact_digest: digest });
   expect(hosts(undefined)).toEqual([]);
 });
+
+test("the isolated DeepSeek client needs its own account or session", () => {
+  expect(drawn({accounts: []}).has("claude-deepseek")).toBe(false);
+  const ids = drawn({accounts: [{provider:"claude-deepseek", machine:"work",scope:"paid"}]});
+  expect(ids.has("claude-deepseek")).toBe(true);
+  expect(ids.has("claude-code")).toBe(false);
+});
