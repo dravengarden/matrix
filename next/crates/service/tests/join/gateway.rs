@@ -1623,3 +1623,88 @@ async fn managed_calls_use_the_grant_and_one_receipt() -> Result<()> {
         Ok(())
     })
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn docs_present_vasco_by_id_and_path() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["agent_calls"] = json!({"mode":"tasks"});
+    data["file_view"] = json!(["fixture"]);
+    data["message_pins"] = json!(true);
+    fs::write(&cfg, data.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let id = request(&mut ws, "n-a").await?;
+    reply(&mut ws, id, "/worktrees/n-a", true).await?;
+    let g = grant(&mut ws).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    workers::ready(&mut ws, &start, "w").await?;
+    let present = |a: &Value| {
+        Message::Text(json!({"type":"event","event":{"event":"managed_call","request_id":"spec","grant":g,"action":a}}).to_string().into())
+    };
+    let path = "specs/changes/chg-01abcd-example/spec.md";
+    let file = json!({"type":"file","root":"/worktrees/n-a","path":path,"offset":0});
+    let tree = json!({"type":"tree","root":"/worktrees/n-a","path":"specs/changes"});
+    let mut action = invoke(
+        "docs.present",
+        json!({"source":{"kind":"vasco_spec","change_id":"chg-01abcd"},"request_feedback":true}),
+    );
+    let mut wrong = action.clone();
+    wrong["arguments"]["source"]["path"] = json!("specs/changes/chg-01abce-other/spec.md");
+    assert_eq!(
+        ask(&mut ws, &g, wrong).await?["error"]["message"],
+        "Vasco path and change ID do not match"
+    );
+    for count in [0, 2, 1] {
+        ws.send(present(&action)).await?;
+        let id = files::asked_for(&mut ws, tree.clone()).await?;
+        let entries = [
+            json!({"name":"chg-01abcd-example","directory":true}),
+            json!({"name":"chg-01abcd-other","directory":true}),
+        ];
+        files::answer(
+            &mut ws,
+            &id,
+            true,
+            json!({"entries":&entries[..count],"truncated":false}),
+        )
+        .await?;
+        if count != 1 {
+            let err = control(&mut ws).await?;
+            assert_eq!(
+                err["response"]["error"]["code"],
+                if count == 0 {
+                    "not_found"
+                } else {
+                    "revision_conflict"
+                },
+                "{err}"
+            );
+        }
+    }
+    for direct in [false, true] {
+        if direct {
+            action["operation"] = json!("path");
+            action["arguments"]["source"] = json!({"kind":"vasco_spec","path":path});
+            ws.send(present(&action)).await?;
+        }
+        let id = files::asked_for(&mut ws, file.clone()).await?;
+        files::answer(
+            &mut ws,
+            &id,
+            true,
+            json!({"size":6,"revision":"v1","text":"# Spec"}),
+        )
+        .await?;
+        let done = control(&mut ws).await?["response"].clone();
+        assert_eq!(done["state"], "ok", "{done}");
+        assert_eq!(ask(&mut ws, &g, action.clone()).await?, done);
+        let receipt = json!({"kind":"agent_invoke","action":"receipts.get","arguments":{"domain":"docs","operation":action["operation"]}});
+        assert_eq!(ask(&mut ws, &g, receipt).await?["value"]["result"], done);
+    }
+    host.stop().await
+}

@@ -33,6 +33,9 @@ async fn answer(door: Door, ask: Ask) -> Value {
     present(door.root, door.peers, door.binding, op, args)
         .await
         .unwrap_or_else(|error| {
+            if let Some(crate::join::present::Failure(code,message))=error.downcast_ref(){
+                return json!({"schema":1,"state":"error","error":{"code":code,"message":message}});
+            }
             if error.is::<crate::join::present::NoRoom>() {
                 return refused(
                     "storage_full",
@@ -57,7 +60,7 @@ async fn present(
     use anyhow::ensure;
     let session = binding.launch.session_id.clone();
     let reader = root.clone();
-    let capture =
+    let mut capture =
         match tokio::task::spawn_blocking(move || reader.prepare_document(binding, op, args))
             .await??
         {
@@ -65,11 +68,28 @@ async fn present(
             Prepared::Read(c) => c,
         };
     let peers = peers.upgrade().ok_or_else(|| anyhow::anyhow!("offline"))?;
+    // A prior receipt was checked before any Machine read. An id is
+    // resolved only in the granted worker's actual checkout.
+    if capture.path().is_none() {
+        let view = machine_wire::CheckoutView::Tree {
+            root: capture.place.root.clone(),
+            path: "specs/changes".into(),
+        };
+        let raw = peers
+            .clone()
+            .view(capture.place.machine.clone(), session.clone(), view)
+            .await
+            .map_err(|_| anyhow::anyhow!("directory unavailable"))?;
+        capture.resolve_change(serde_json::from_value(raw)?)?;
+    }
     let mut text = String::new();
     let mut revision = None;
     for _ in 0..32 {
         let view = machine_wire::CheckoutView::File {
-            path: capture.path.clone(),
+            path: capture
+                .path()
+                .ok_or_else(|| anyhow::anyhow!("missing path"))?
+                .into(),
             root: capture.place.root.clone(),
             offset: text.len() as u64,
             revision: revision.clone(),

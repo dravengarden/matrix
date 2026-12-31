@@ -96,7 +96,7 @@ pub(super) fn read(
     text.push_str(reviews);
     text.push_str(" General read programs are unavailable. Use skills/list for enabled skills.");
     if door.docs {
-        text.push_str(" docs.present takes {source:{kind:workspace_file,path,revision_label?},title?,summary?,request_feedback?}. Use a relative path in this session's readable checkout. Presents an immutable snapshot with Open Review and Bilingual. Check matrix_receipt with domain docs and the same operation.");
+        text.push_str(" docs.present takes {source:{kind:workspace_file,path,revision_label?},title?,summary?,request_feedback?}. Legacy kind=vasco_spec accepts path or change_id. Use a relative path in this session's readable checkout. Presents an immutable snapshot with Open Review and Bilingual. Check matrix_receipt with domain docs and the same operation.");
     } else {
         text.push_str(" docs.present is unavailable.");
     }
