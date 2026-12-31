@@ -6,6 +6,10 @@ use super::*;
 /// What the caller asked for, in the words of the old Matrix.
 #[derive(Clone, Default)]
 pub(crate) struct Wanted {
+    pub delegation: Option<Delegation>,
+    pub role: Option<String>,
+    pub route_preset: Option<String>,
+    pub risk: Option<String>,
     pub agent: Option<String>,
     pub effort: Option<String>,
     pub provider: Option<String>,
@@ -19,6 +23,48 @@ pub(crate) struct Wanted {
     pub title: Option<String>,
     pub sources: Option<Vec<String>>,
     pub first: Option<String>,
+}
+
+impl Wanted {
+    // A present but empty field stops inheritance at that folder. Admission
+    // below checks inherited values just like an explicit request.
+    fn in_folder(&self, tx: &Transaction<'_>, folder: &str) -> Result<Self> {
+        let mut fields = Vec::new();
+        let mut next = Some(folder.to_owned());
+        let mut seen = BTreeSet::new();
+        while let Some(id) = next {
+            ensure!(seen.insert(id.clone()), "cycle in folder defaults");
+            next=tx.query_row("SELECT parent FROM service_folders WHERE id=? AND id NOT IN (SELECT folder FROM service_folder_trash)",[&id],|r|r.get(0)).optional()?.flatten();
+            fields.extend(folder_defaults::read(tx, &id)?.unwrap_or_default());
+        }
+        let default = |field| {
+            fields
+                .iter()
+                .find(|v| v.field == field)
+                .and_then(|v| v.value.clone())
+        };
+        let mut w = self.clone();
+        w.machine = w.machine.or_else(|| default(DefaultField::Machine));
+        w.runtime = w.runtime.or_else(|| default(DefaultField::RuntimeMachine));
+        w.project = w.project.or_else(|| default(DefaultField::Project));
+        if w.agent.is_none() && w.preset.is_none() {
+            if w.provider.is_none() && w.account.is_none() {
+                w.agent = default(DefaultField::DefaultAgentId);
+            }
+            if w.agent.is_none() {
+                w.provider = w.provider.or_else(|| default(DefaultField::Provider));
+                w.preset = default(DefaultField::Preset).filter(|id| {
+                    self.provider
+                        .as_ref()
+                        .is_none_or(|p| id.split_once('/').is_some_and(|(owner, _)| owner == p))
+                });
+            }
+        }
+        if w.agent.as_deref().is_some_and(|a| a.starts_with('@')) {
+            w.route_preset = default(DefaultField::Preset);
+        }
+        Ok(w)
+    }
 }
 
 /// Nothing was stored. A code of the old Matrix, and what is wrong here.
@@ -38,6 +84,7 @@ fn no<T>(code: &'static str, detail: impl Into<String>) -> Result<T> {
 
 #[derive(Clone)]
 pub(crate) enum Place {
+    Delegate(Delegation),
     Beside,
     In(String),
 }
@@ -45,12 +92,26 @@ pub(crate) enum Place {
 #[derive(Clone)]
 pub(crate) struct Ready {
     request: Create,
+    route: Option<routes::Pin>,
     account: String,
     place: Place,
     machine: String,
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Delegation {
+    pub planner: String,
+    pub provider: String,
+    pub launch: Option<machine_wire::DelegationLaunch>,
+    pub goal: Option<machine_wire::DelegationGoal>,
+}
+
 impl Ready {
+    pub(crate) fn provider(&self) -> &str {
+        &self.request.provider
+    }
+
     /// The result in the receipt.
     pub(crate) fn result(&self) -> Value {
         let c = &self.request;
@@ -62,12 +123,13 @@ impl Ready {
 
 /// The worker and what it runs with.
 #[derive(Default)]
-struct Choice {
-    provider: String,
-    account: Option<String>,
-    model: Option<String>,
-    effort: Option<String>,
-    agent: Option<AgentRef>,
+pub(super) struct Choice {
+    pub(super) provider: String,
+    pub(super) route: Option<routes::Pin>,
+    pub(super) account: Option<String>,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
+    pub(super) agent: Option<AgentRef>,
 }
 
 /// Astra efforts that never need the approval of a person.
@@ -177,10 +239,10 @@ impl Joined {
                 );
             }
             if name.starts_with('@') {
-                return no(
-                    "agent_not_found",
-                    "automatic routes are not available here; name an agent, or a preset",
-                );
+                if !self.agent_profiles {
+                    return Err(No("route_not_found", None).into());
+                }
+                return self.db.read_with(|tx| routes::choose(tx, owner, name, w));
             }
             let found = self
                 .db
@@ -195,6 +257,7 @@ impl Joined {
             let (provider, account, model, effort) = p.runs();
             return Ok(Choice {
                 provider,
+                route: None,
                 account: Some(account),
                 model,
                 effort: w.effort.clone().or(effort),
@@ -224,6 +287,25 @@ impl Joined {
         let reg = self.registration(caller)?;
         let Principal::Person(owner) = &reg.owner else {
             return Err(No("permission_denied", None).into());
+        };
+        let mut resolved;
+        let w = if self.offers.folder_defaults
+            && w.folder.is_none()
+            && w.agent.as_deref().is_some_and(|a| a.starts_with('@'))
+        {
+            resolved = w.clone();
+            resolved.route_preset = self.db.read_with(|tx| {
+                let home = folders::home(tx, caller)?;
+                Ok(w.in_folder(tx, &home)?.route_preset)
+            })?;
+            &resolved
+        } else if self.offers.folder_defaults
+            && let Some(folder) = w.folder.as_deref().filter(|id| !id.is_empty())
+        {
+            resolved = self.db.read_with(|tx| w.in_folder(tx, folder))?;
+            &resolved
+        } else {
+            w
         };
         let own = self.db.read_with(|tx| placed(tx, caller))?;
         let machine = w.machine.clone().or_else(|| own.clone());
@@ -319,8 +401,15 @@ impl Joined {
         }
         Ok(Ready {
             request,
+            route: choice.route,
             account: service.scope.clone(),
-            place: w.folder.clone().map_or(Place::Beside, Place::In),
+            place: match &w.delegation {
+                Some(d) if d.planner == caller && d.provider == choice.provider => {
+                    Place::Delegate(d.clone())
+                }
+                Some(_) => return no("unavailable", "delegation target changed"),
+                None => w.folder.clone().map_or(Place::Beside, Place::In),
+            },
             machine,
         })
     }
@@ -331,6 +420,7 @@ impl Joined {
         ensure!(!(self.full)(), present::NoRoom);
         let order = Order {
             place: Some(ready.place.clone()),
+            route: ready.route.clone(),
             ..order.clone()
         };
         let by = Principal::Agent(order.caller.clone());

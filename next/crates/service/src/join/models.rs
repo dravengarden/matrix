@@ -184,6 +184,7 @@ fn same_account(reg: &Registration, scope: &str, provider: &str) -> bool {
 fn project_models_belong_to_the_named_provider_account() {
     for provider in ["grok", "codex-deepseek", "deepseek-harness"] {
         let mut reg = Registration {
+            delegation: None,
             scope: Some("project/paid/demo".into()),
             owner: Principal::Person("owner".into()),
             provider: provider.into(),

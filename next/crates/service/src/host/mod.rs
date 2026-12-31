@@ -159,6 +159,9 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     if !db.needs_review() {
         Joined::install_events(&db)?;
         let offers = cfg.offers();
+        if offers.agent_create {
+            db.write_with(crate::join::control::routes::install)?;
+        }
         if offers.delete_permanently || offers.empty_trash {
             db.write_with(crate::join::project::install_cleanup)?;
         }

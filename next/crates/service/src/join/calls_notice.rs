@@ -728,6 +728,7 @@ impl Joined {
     }
 
     async fn queue_owed(&self, table: &str, before: &BTreeMap<String, &'static str>) -> Result<()> {
+        let mut groups = BTreeMap::new();
         let mut after = 0u64;
         loop {
             let rows=self.db.read_with(|tx|{
@@ -741,6 +742,14 @@ impl Joined {
                 after = pos;
                 if !self.owns(&parent)? {
                     continue;
+                }
+                if table == "agent_watches" && self.offers.agent_create {
+                    if !groups.contains_key(&parent) {
+                        groups.insert(parent.clone(), self.group_notices(&parent, (self.now)())?);
+                    }
+                    if groups[&parent].contains(&id) {
+                        continue;
+                    }
                 }
                 let fence = self
                     .db

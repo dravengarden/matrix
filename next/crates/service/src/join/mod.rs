@@ -202,6 +202,8 @@ pub struct Joined {
 #[serde(deny_unknown_fields)]
 struct Registration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    delegation: Option<control::create::Delegation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     scope: Option<String>,
     owner: Principal,
     provider: String,
@@ -603,6 +605,10 @@ impl Joined {
             Self::check_name(&c.provider)?;
             let provider = self.catalog.pin(&c.provider)?;
             registration = Some(Registration {
+                delegation: match control.as_ref().and_then(|o| o.place.as_ref()) {
+                    Some(control::create::Place::Delegate(task)) => Some(task.clone()),
+                    _ => None,
+                },
                 scope: self.create_scope(c)?,
                 owner: match &control {
                     Some(order) => self.registration(&order.caller)?.owner,

@@ -269,6 +269,7 @@ const QUIET: &[(&str, &[&str])] = &[
             "reader_settings",
             "service_about_layout",
             "service_agent_defaults",
+            "service_agent_routes",
             "service_agent_seeds",
             "service_agents",
             "service_detached",

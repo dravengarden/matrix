@@ -124,7 +124,11 @@ pub fn command(
                 CoreCommand::Prompt {
                     session_id,
                     turn_id: command_id.clone(),
-                    cmid: Some(command_id.clone()),
+                    cmid: Some(if matches!(text, crate::Prompt::Goal { .. }) {
+                        format!("initial:{}", req.attempt.session)
+                    } else {
+                        command_id.clone()
+                    }),
                     command_id,
                     content: text.content(),
                     expected_worker_epoch: Some(worker_epoch),

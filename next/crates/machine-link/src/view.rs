@@ -317,6 +317,10 @@ pub fn question_key(raw: &str) -> String {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Prompt {
+    Goal {
+        text: String,
+        goal: machine_wire::DelegationGoal,
+    },
     Text(String),
     Attached {
         text: String,
@@ -337,7 +341,7 @@ impl std::ops::Deref for Prompt {
     type Target = str;
     fn deref(&self) -> &str {
         match self {
-            Self::Text(t) | Self::Attached { text: t, .. } => t,
+            Self::Text(t) | Self::Goal { text: t, .. } | Self::Attached { text: t, .. } => t,
         }
     }
 }
@@ -357,6 +361,11 @@ impl Prompt {
     // Match the composer: inline images appear between their text
     // segments. Other attachments precede unmarked text.
     pub fn content(&self) -> Vec<serde_json::Value> {
+        if let Self::Goal { text, goal } = self {
+            return vec![
+                serde_json::json!({"type":"text","text":text,"_meta":{"cowboyDelegationGoal":goal}}),
+            ];
+        }
         let Self::Attached { text, blocks } = self else {
             return vec![serde_json::json!({"type":"text","text":&**self})];
         };
