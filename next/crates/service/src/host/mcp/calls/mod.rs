@@ -2,8 +2,8 @@
 //! The owner's limits for them are part of this family.
 mod api;
 mod arguments;
-mod input;
-mod window;
+pub(super) mod input;
+pub(super) mod window;
 
 use super::{
     Action, Ask, Door, Family, Reply,
@@ -76,7 +76,6 @@ const RESULT: &str = "// matrix_execute({action:'calls.result',arguments:{call_i
 // The read signatures describe the arguments. Until the program runner is
 // available, pass the named arguments to matrix_execute.
 const CALLS_SDK: &str = r#"// Use matrix_execute with the action and named arguments below.
-type TextWindow = {offset?:number;chars?:number};
 type CallSummary = {call_id:string;state:string;purpose:string};
 type CallView = CallSummary & {result?:{text:string;range:{offset:number;next:number|null;total:number}}};
 type CallCapabilities = {enabled:boolean;max_per_turn:number;max_concurrent:number;purposes:string[]};
@@ -102,7 +101,7 @@ pub(super) fn text(door: &Door) -> String {
     if door.policy.mode == Mode::List {
         return LIST_HELP.into();
     }
-    super::help::declared(door, "calls", &[CALLS_SDK]) + &gateway(door)
+    super::help::declared(door, "calls", &[super::help::TEXT_TYPES, CALLS_SDK]) + &gateway(door)
 }
 
 fn gateway(door: &Door) -> String {
