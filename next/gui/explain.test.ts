@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { PromptTarget } from "./promptTarget.ts";
 import { explain } from "./explain.ts";
@@ -9,7 +10,7 @@ test("Explain verifies reuse, otherwise forks the exact completed answer", async
   const calls: Json[] = [];
   let reply: Json = { message: "m-1", reuse: "n-old" };
   const service = new Service(async (path, init) => {
-    const body: Json = JSON.parse(String(init.body));
+    const body: Json = readObject(init.body);
     if (path === "/v1/repository/explain") {
       expect(body).toEqual({ session: "n-a", reuse: "n-old" });
       return Response.json(reply);

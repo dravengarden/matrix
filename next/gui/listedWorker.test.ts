@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { Matrix } from "./line.ts";
@@ -14,7 +15,7 @@ test("the list alone tells a sleeping session, also when it wakes, and an older 
   let listed: Json = worker("ended");
   let details = 0;
   const it = new Matrix(new Service((_path, init) => {
-    const asked: unknown = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
+    const asked: unknown = typeof init.body === "string" ? readObject(init.body) : undefined;
     if (record(asked) && asked["tag"] === "list")
       return Promise.resolve(Response.json({ tag: "listing", sessions: [listed] }));
     if (record(asked) && asked["tag"] === "history") details++;

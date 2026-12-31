@@ -31,7 +31,7 @@ function mutate(value: Value, name: unknown, args: Json): boolean {
     case "open": {
       if (
         typeof path !== "string" ||
-        !path ||
+        path === "" ||
         (line != null &&
           (args["reveal"] !== true ||
             typeof line !== "number" ||
@@ -61,7 +61,7 @@ function mutate(value: Value, name: unknown, args: Json): boolean {
     }
     case "activate":
       if (path !== null && typeof path !== "string") return false;
-      if (path && tabs.some((t) => t.path === path)) value.active = path;
+      if ((path != null && path !== "") && tabs.some((t) => t.path === path)) value.active = path;
       else delete value.active;
       return true;
     case "close": {
@@ -69,7 +69,7 @@ function mutate(value: Value, name: unknown, args: Json): boolean {
       value.tabs = tabs.filter((t) => t.path !== path);
       const last = value.tabs.at(-1);
       if (value.active === path) {
-        if (last) value.active = last.path;
+        if (last != null) value.active = last.path;
         else delete value.active;
       }
       return true;
@@ -133,7 +133,7 @@ function mutate(value: Value, name: unknown, args: Json): boolean {
       const bindings = new Set(value.bindings);
       if (name === "bind") bindings.add(context);
       else bindings.delete(context);
-      if (bindings.size) value.bindings = [...bindings];
+      if (bindings.size > 0) value.bindings = [...bindings];
       else delete value.bindings;
       return true;
     }
@@ -180,7 +180,7 @@ export class ReviewState {
   reveal(session: string, path: string, line?: number): Json | undefined {
     const state = "mobile-review:" + session;
     const row = this.#rows.get(state);
-    if (!row) return;
+    if (row == null) return;
     const next = { ...row.value, tabs: [...row.value.tabs], directory: null };
     if (!mutate(next, "open", { path, line, reveal: true })) return;
     row.value = next;
@@ -192,12 +192,12 @@ export class ReviewState {
       message["type"] !== "sync" ||
       typeof state !== "string" ||
       typeof id !== "string" ||
-      !id ||
+      id === "" ||
       !record(args)
     )
       return;
     const row = this.#rows.get(state);
-    if (!row) return;
+    if (row == null) return;
     if (!row.seen.has(id)) {
       const next = { ...row.value, tabs: [...row.value.tabs] };
       if (!mutate(next, name, args)) return;

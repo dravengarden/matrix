@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { decodeSummary, Refusal } from "../crates/service/contract.generated.ts";
 import { expect, test } from "bun:test";
 import { Actions } from "./actions.ts";
@@ -23,7 +24,7 @@ const ROW = {
 const service = (answer: (asked: Json) => Response | Promise<Response>) =>
   new Service((path, init) => {
     expect(path).toBe("/v1/files");
-    const asked: Json = JSON.parse(String(init.body));
+    const asked: Json = readObject(init.body);
     return Promise.resolve(answer(asked));
   });
 
@@ -61,7 +62,7 @@ test("one search runs, then only the newest text", async () => {
         return Promise.resolve(
           Response.json({ tag: "listing", sessions: [offered ? { ...ROW, files: true } : ROW] }),
         );
-      asked.push(JSON.parse(String(init.body)).query);
+      asked.push(readObject(init.body)["query"]);
       return new Promise((resolve) => open.push(resolve));
     }),
   );

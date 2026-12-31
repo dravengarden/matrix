@@ -1,3 +1,4 @@
+import { matcher, readObject, objectValue } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { reviewResult, selectionResult } from "./selection.ts";
 import { Service } from "./service.ts";
@@ -25,7 +26,7 @@ const paged = (pages: readonly (readonly [number,string,number])[]) => {
   return new Service(async (path,init) => {
     expect(path).toBe("/v1/reviews/read");
     const [offset,text,next] = left.shift() ?? [-1,"",0];
-    expect(JSON.parse(String(init.body))).toEqual({session:"n-fork",result:{call:"c-one",offset}});
+    expect(readObject(init.body)).toEqual({session:"n-fork",result:{call:"c-one",offset}});
     return Response.json({text,next});
   });
 };
@@ -59,8 +60,8 @@ test("the old call list and detail use the original task, file and exact attempt
       return Response.json({tag:"listing",sessions});
     }
     expect(path).toBe("/v1/reviews/read");
-    const { offset } = JSON.parse(String(init.body)).result;
-    expect(JSON.parse(String(init.body))).toEqual({session:parent.session,result:{call:call.id,offset}});
+    const offset = Number(objectValue(readObject(init.body)["result"])["offset"]);
+    expect(readObject(init.body)).toEqual({session:parent.session,result:{call:call.id,offset}});
     if (!next) expect(offset).toBe(0);
     return Response.json({text:answer,next:next ? offset + answer.length : 0,state:"finished",earlier});
   }));
@@ -80,14 +81,14 @@ test("the old call list and detail use the original task, file and exact attempt
   answer = "I could not read the file.";
   earlier = 2;
   const prose = await line.calls({session:parent.session,call:call.id});
-  expect(await prose.json()).toMatchObject({call:{error:{code:"review_incomplete",detail:expect.stringContaining("2 earlier messages are not shown")},result:{text:answer}}});
+  expect(await prose.json()).toMatchObject({call:{error:{code:"review_incomplete",detail:matcher(expect.stringContaining("2 earlier messages are not shown"))},result:{text:answer}}});
   [answer, earlier] = ["", 0];
   const none = await line.calls({session:parent.session,call:call.id});
   expect(await none.json()).toMatchObject({call:{error:{detail:"It ended without an answer."}}});
   // A cut text says where it ends and where the rest is.
   [answer, next] = ["x".repeat(8192), true];
   const cut = await line.calls({session:parent.session,call:call.id});
-  expect(await cut.json()).toMatchObject({call:{error:{detail:expect.stringContaining("Only its first 65536 characters are shown")}}});
+  expect(await cut.json()).toMatchObject({call:{error:{detail:matcher(expect.stringContaining("Only its first 65536 characters are shown"))}}});
   [answer, next] = [JSON.stringify(complete), false];
   expect((await line.calls({session:parent.session,call:"foreign"})).status).toBe(404);
 });

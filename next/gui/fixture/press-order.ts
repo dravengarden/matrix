@@ -1,3 +1,5 @@
+import { requestBody, fieldAt, textBody, objectValue, objects, required, readCommand } from "./inspect.ts";
+import { isTruthy } from "../truth.ts";
 // Random presses of one person on two devices and two tabs against the real
 // service. Requests reach it one after the other, so the fixture knows the
 // true order and says what each text must do. What a tab knew comes from the
@@ -42,13 +44,26 @@ const raw: Call = async (path, init) => {
 };
 type Reply = { tag: string; rule?: string; items?: { prompt: string; state: { tag: string } }[];
   queue?: { prompts: string[] }; summary?: { paused?: boolean }; next?: object };
+function replyBody(data:unknown):Reply {
+  const row=objectValue(data), rule=row["rule"],items=row["items"],queue=row["queue"],summary=row["summary"],next=row["next"];
+  const prompts=queue==null?undefined:fieldAt(queue,"prompts");
+  if(prompts!=null&&!Array.isArray(prompts))throw Error("Invalid queue");
+  return {
+    tag:textBody(row["tag"]),
+    ...(rule===undefined?{}:{rule:textBody(rule)}),
+    ...(items===undefined?{}:{items:objects(items).map(item=>({prompt:textBody(item["prompt"]), state:{tag:textBody(fieldAt(item,"state","tag"))}}))}),
+    ...(prompts==null?{}:{queue:{prompts:prompts.map(textBody)}}),
+    ...(summary===undefined?{}:{summary:{paused:fieldAt(summary,"paused")===true}}),
+    ...(next==null?{}:{next:objectValue(next)}),
+  };
+}
 const ask = async (body: object) => {
   const reply = await raw("/v1/commands", { method: "POST",
     headers: { "content-type": "application/json", "matrix-reads": "paused,pause_mark" }, body: JSON.stringify(body) });
-  return { reply, body: await reply.clone().json() as Reply };
+  return { reply, body: replyBody(await reply.clone().json()) };
 };
 const mark = ledger((await ask({ tag: "history", session })).reply);
-assert(mark);
+assert((mark != null && mark !== ""));
 
 // What is true at the service.
 /** A Stop alone keeps a decision of its own, which no unpause answers. */
@@ -68,7 +83,7 @@ const behind = new Map<string, readonly string[]>();
 async function real() {
   let { body } = await ask({ tag: "history", session });
   const items = [...body.items ?? []];
-  while (body.next) {
+  while (body.next != null) {
     body = (await ask({ tag: "history", session, after: body.next })).body;
     items.push(...body.items ?? []);
   }
@@ -97,7 +112,7 @@ const release = (all: boolean) => {
 /** The table above. */
 function text(op: string): "taken" | "refused" {
   const it = texts.get(op);
-  assert(it);
+  assert(it != null);
   const count = (what: string) => { it.ended = what; seen[what] = (seen[what] ?? 0) + 1; };
   assert(it.before.every(hold => settled.has(hold)), "a text overtook an earlier Pause or Stop of its own device");
   if (it.held && !paused) { count("held, resumed"); return "refused"; }
@@ -125,7 +140,7 @@ let turn: Promise<unknown> = Promise.resolve();
 let wrong: unknown;
 const alone = <T>(run: () => Promise<T>): Promise<T> => {
   const kept = async () => {
-    if (wrong) throw Error("stopped");
+    if (isTruthy(wrong)) throw Error("stopped");
     try { return await run(); } catch (error) {
       if (error instanceof assert.AssertionError) wrong ??= error;
       throw error;
@@ -171,33 +186,33 @@ class Tab {
   }
   wire(life: number): Call {
     return async (path, init) => {
-      const q = path === "/v1/commands" ? JSON.parse(String(init.body)) as
-        { tag: string; operation: string; paused?: boolean; turn_only?: boolean; prompt?: string; held?: boolean } : undefined;
-      if (q?.tag === "history") this.reads++;
+      const query=path==="/v1/commands"?requestBody(init.body):undefined;
+      if (query?.tag === "history") this.reads++;
       try {
         await Bun.sleep(rnd() * 2);
         if (!this.browser.online || life !== this.life) throw Error("offline");
-        if (q?.tag === "info" && this.broken) return new Response(null, { status: 404 });
-        if (!q || q.tag === "info" || q.tag === "list" || q.tag === "lookup") return await raw(path, init);
-        if (q.tag === "history") {
+        if (query?.tag === "info" && this.broken) return new Response(null, { status: 404 });
+        if (query == null || query.tag === "info" || query.tag === "list" || query.tag === "lookup") return await raw(path, init);
+        if (query.tag === "history") {
           return await alone(async () => {
             const reply = await raw(path, init);
-            const { pause_mark: hold } = await reply.clone().json() as { pause_mark?: string };
-            if (hold) behind.set(hold, [...stops]);
+            const hold=fieldAt(await reply.clone().json(),"pause_mark");
+            if ((typeof hold === "string" && hold !== "")) behind.set(hold, [...stops]);
             return reply;
           });
         }
         return await alone(async () => {
+          const q:{tag:string;operation:string;paused?:boolean;prompt?:string}=readCommand(init.body);
           const what = `${this.name} ${q.tag}${q.paused ?? ""} ${q.operation}`;
           if (chance(0.2)) { log.push(what + " cut"); throw Error("cut"); }
           if (q.tag === "prompt" && !taken.has(q.operation) && !closed.has(q.operation) && chance(0.25)) {
             log.push(what + " busy");
             return Response.json({ tag: "error", field: "operation", value: "", rule: BUSY },
-              { status: 409, headers: { "matrix-ledger": mark! } });
+              { status: 409, headers: { "matrix-ledger": required(mark) } });
           }
           const fresh = !taken.has(q.operation) && !closed.has(q.operation);
           const reply = await raw(path, init);
-          const answer = await reply.clone().json() as Reply;
+          const answer = replyBody(await reply.clone().json());
           const expected = q.tag === "prompt" && fresh && answer.rule !== BUSY && answer.rule !== PENDING ? text(q.operation) : undefined;
           log.push(`${what} ${answer.tag} ${answer.rule ?? ""} ${texts.get(q.operation)?.ended ?? ""}`);
           if (expected !== undefined) assert.equal(reply.ok, expected === "taken", JSON.stringify(answer));
@@ -210,7 +225,7 @@ class Tab {
               stops.push(q.operation);
               if (running === q.prompt) running = undefined;
             }
-            if (q.tag === "resume" || (q.tag === "pause" && !q.paused)) release(q.tag === "resume");
+            if (q.tag === "resume" || (q.tag === "pause" && q.paused !== true)) release(q.tag === "resume");
             next();
           }
           if ((q.tag === "pause" || q.tag === "stop") && (reply.ok || reply.status === 409)) settled.add(q.operation);
@@ -219,7 +234,7 @@ class Tab {
           return reply;
         });
       } finally {
-        if (q?.tag === "history") this.reads--;
+        if (query?.tag === "history") this.reads--;
       }
     };
   }
@@ -227,7 +242,7 @@ class Tab {
     const life = ++this.life, { browser } = this;
     this.presses = new Presses(() => store(this.kept), () => store(browser.local));
     const wire = this.wire(life);
-    const delivery = new Delivery("person", mark!, browser.journal, wire, () => life === this.life, () => undefined,
+    const delivery = new Delivery("person", required(mark), browser.journal, wire, () => life === this.life, () => undefined,
       browser.lock, async () => Bun.sleep(3 + rnd() * 8));
     delivery.resends.session = () => "codex";
     this.service = new Service((path, init) => delivery.call(path, init));
@@ -237,7 +252,7 @@ class Tab {
       own?.(id, operation);
       browser.holds.push(operation);
     };
-    this.line.ledger = () => mark!;
+    this.line.ledger = () => required(mark);
     await delivery.resume();
     await this.line.connect(message => {
       this.show(message);
@@ -250,8 +265,8 @@ class Tab {
   /** The page puts a row into its state. */
   show(message: Record<string, unknown>) {
     const hold = message["type"] === "session_updated" &&
-      (message["session"] as { matrix_hold?: string }).matrix_hold;
-    if (!hold) return;
+      fieldAt(message,"session","matrix_hold");
+    if (typeof hold!=="string"||hold==="") return;
     this.presses.see(session, hold);
     this.seenMark = hold;
     for (const stop of behind.get(hold) ?? []) this.knows.add(stop);
@@ -266,7 +281,7 @@ class Tab {
   async read() {
     const taken = chance(0.4), life = this.life;
     const answer = await this.line.bootstrap(session).catch(() => undefined);
-    if (taken && life === this.life && answer) for (const message of answer["messages"] as Record<string, unknown>[]) this.show(message);
+    if (taken && life === this.life && answer != null) for (const message of objects(answer["messages"])) this.show(message);
   }
   /** The page sends its whole outbox again whenever a line opens. */
   resend() {
@@ -274,12 +289,12 @@ class Tab {
       void this.line.receive({ type: "submit", session_id: session, cmid, text, press }).catch(() => undefined);
   }
   async quiet() {
-    for (let still = 0; still < 3; still = this.reads ? 0 : still + 1) await Bun.sleep(1);
+    for (let still = 0; still < 3; still = (this.reads !== 0 && !Number.isNaN(this.reads)) ? 0 : still + 1) await Bun.sleep(1);
   }
   async send(cmid: string, pause: boolean) {
     await this.quiet();
     const truth: Truth = { held: pause, knows: new Set(this.knows), before: [...this.browser.holds] };
-    const press = { ...this.presses.press(session), ledger: mark! };
+    const press = { ...this.presses.press(session), ledger: required(mark) };
     if (pause) {
       const told = Promise.withResolvers<boolean>();
       const { line } = this;
@@ -291,12 +306,12 @@ class Tab {
     texts.set(cmid, truth);
     this.browser.outbox.set(cmid, { text: cmid, press: pause ? { ...press, held: true } : press });
     void this.line.receive({ type: "submit", session_id: session, cmid, text: cmid,
-      press: this.browser.outbox.get(cmid)!.press }).catch(() => undefined);
+      press: required(this.browser.outbox.get(cmid)).press }).catch(() => undefined);
   }
   async stop() {
     const prompt = running;
     if (prompt === undefined) return;
-    void this.service.command({ tag: "stop", session, operation: "s-" + crypto.randomUUID(), prompt }, this.seenMark);
+    void this.service.command({ tag: "stop", session, operation: "s-" + crypto.randomUUID(), prompt }, this.seenMark).catch(error => globalThis.reportError(error));
   }
   resume() {
     void this.line.receive({ type: "set_paused", session_id: session, paused: false }).catch(() => undefined);
@@ -316,11 +331,11 @@ const end = () => alone(async () => {
 async function run() {
   log.length = 0;
   const home = new Browser(), other = new Browser();
-  const tabs = [new Tab("a", home), new Tab("b", home), new Tab("c", other)];
+  const tabs: [Tab,Tab,Tab] = [new Tab("a", home), new Tab("b", home), new Tab("c", other)];
   await Promise.all(tabs.map(tab => tab.open()));
   // The queue is still free: a Stop that a failed read found, and a text.
   if (chance(0.4)) {
-    const [first, , last] = tabs as [Tab, Tab, Tab];
+    const [first, , last] = tabs;
     log.push("a STOP, c READ");
     await first.stop();
     await Bun.sleep(rnd() * 40);
@@ -330,10 +345,10 @@ async function run() {
   let stopper: Tab | undefined;
   for (let i = 0; i < 14; i++) {
     // Often the text comes from the hand that just stopped the turn.
-    const after = stopper && chance(0.6) ? stopper : undefined;
+    const after = stopper != null && chance(0.6) ? stopper : undefined;
     stopper = undefined;
-    const tab = after ?? tabs[Math.floor(rnd() * 3)]!;
-    const what = after ? rnd() * 0.5 : rnd();
+    const tab = after ?? required(tabs[Math.floor(rnd() * 3)]);
+    const what = after != null ? rnd() * 0.5 : rnd();
     const name = "p-" + ++number;
     if (what < 0.36) { log.push(`${tab.name} SEND ${name}`); await tab.send(name, false); }
     else if (what < 0.5) { log.push(`${tab.name} SEND & PAUSE ${name}`); await tab.send(name, true); }
@@ -347,7 +362,7 @@ async function run() {
       log.push(`${tab.name} RELOAD`);
       tab.line.close();
       if (chance(0.3)) { tab.kept.clear(); tab.knows = new Set(); }
-      void tab.open();
+      void tab.open().catch(error => globalThis.reportError(error));
     } else if (what < 0.95) {
       log.push(`${tab.name} READ`);
       await (chance(0.6) ? tab.info() : tab.read());
@@ -359,7 +374,7 @@ async function run() {
   for (const tab of tabs) tab.resend();
   for (let i = 0, still = 0; i < 1000 && still < 40; i++) {
     await Bun.sleep(10);
-    still = home.journal.rows.length || other.journal.rows.length ? 0 : still + 1;
+    still = home.journal.rows.length > 0 || other.journal.rows.length > 0 ? 0 : still + 1;
   }
   await alone(same);
   assert.deepEqual([home.journal.rows, other.journal.rows], [[], []]);
@@ -377,7 +392,7 @@ async function run() {
       await same();
     }
   });
-  while (queue.length) await end();
+  while (queue.length > 0) await end();
   if (running === undefined) await alone(async () => {
     const op = "p-" + ++number;
     const reply = await ask({ tag: "prompt", session, operation: op, text: op });
@@ -389,10 +404,10 @@ async function run() {
 }
 
 process.on("unhandledRejection", () => undefined);
-for (let one = seeds[0]!; one <= seeds[1]!; one++) {
+for (let one = required(seeds[0]); one <= required(seeds[1]); one++) {
   seed = one * 7919;
   await run().catch((error: unknown) => { wrong ??= error; });
-  if (wrong) {
+  if (isTruthy(wrong)) {
     console.error(`seed ${one}\n${log.join("\n")}`);
     console.error(wrong);
     process.exit(1);

@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { test, expect } from "bun:test";
 import { Library } from "./library.ts";
 import { offered } from "./manage.ts";
@@ -31,7 +32,7 @@ test("session Trash and Undo use the bound library and preserve the page's condi
   const library = new Library(async (path, init) => {
     expect(path).toBe("/v1/drafts/library/session/change");
     expect(new Headers(init.headers).get("matrix-library")).toMatch(/^[a-f0-9]{64}$/);
-    if (typeof init.body === "string") calls.push(JSON.parse(init.body));
+    if (typeof init.body === "string") calls.push(readObject(init.body));
     return Response.json({});
   });
   await library.bind("reader","mine");

@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 import type { T_RecordPage } from "../crates/service/contract.generated.ts";
 type Mark = NonNullable<T_RecordPage["pause_mark"]>;
 // Only follow receipts from this browser. History from another device is
@@ -9,11 +10,11 @@ export const validMark = (value: unknown): value is Mark =>
 
 export function receipt(mark: Mark, seen: string | undefined, stop: boolean, last?: Hold): Hold {
   const prior = new Set(last?.prior);
-  if (last) prior.add(last.mark);
-  if (seen) prior.add(seen);
+  if (last != null) prior.add(last.mark);
+  if ((seen != null && seen !== "")) prior.add(seen);
   return { mark, prior: [...prior].slice(-32), stop };
 }
 
 export function follows(last: Hold | undefined, mark: string): boolean {
-  return !!last && last.prior.includes(mark) && last.mark !== mark;
+  return isTruthy(last) && last.prior.includes(mark) && last.mark !== mark;
 }

@@ -20,7 +20,7 @@ test("only an offered account opens its browser, and only for this sign-in", asy
     const req = new Request(url, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) });
     return browserRequest(req, new URL(url).pathname, raw, dataset, call);
   };
-  const code = async (reply: Promise<Response | undefined>) => (await reply)?.json();
+  const code = async (reply: Promise<Response | undefined>) : Promise<unknown> => (await reply)?.json();
   expect(await code(ask(base.replace("one", "two")))).toEqual({ error: { code: "browser_not_enabled" } });
   expect(await code(ask(base, undefined, { accounts: [] }))).toEqual({ error: { code: "browser_not_enabled" } });
   expect(await code(ask(base + "/open", { dataset: "other", width: 1 }))).toEqual({ error: { code: "dataset_changed" } });
@@ -48,14 +48,14 @@ test("the inventory names the browser of exactly these accounts", async () => {
   const store = { getItem: () => null, setItem: () => undefined };
   const inventory = async (raw: unknown) => {
     const reply = await sessionLogin(get, raw, dataset, no, store);
-    if (!reply) throw new Error("no inventory");
+    if (reply == null) throw new Error("no inventory");
     const same = await withBrowsers(raw, reply, no);
     const data: unknown = await same.json();
     return data;
   };
   expect(await inventory(list)).toMatchObject({ machine_browser: "enabled", registry: { accounts: [
     { id: "bound-one", browser_enabled: true }, { id: "bound-two" }] } });
-  const off = { ...list, accounts: list.accounts.map(({ machine_browser: _, ...a }) => a) };
+  const off = { ...list, accounts: list.accounts.map(({ machine_browser, ...a }) => {return Object.hasOwn(a,"machine_browser") ? {...a,machine_browser} : a;}) };
   expect(JSON.stringify(await inventory(off))).not.toContain("browser");
   expect(browsersOffered(off)).toBe(false);
 });

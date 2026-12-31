@@ -1,16 +1,17 @@
+import { readObject, readFrame } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { record } from "../crates/service/contract.generated.ts";
 import { describe } from "./toolCards.ts";
 import { Projection, shown, type Envelope, type Frame } from "./wire.ts";
 
 const session = "s";
-const frame = (position: number, event: unknown, worker = "w") => ({
+const frame = (position: number, event: unknown, worker = "w") => readFrame({
   position,
   frame: JSON.stringify({
     type: "runtime",
     frame: { type: "worker_event", session_id: session, worker_epoch: worker, sequence: position, event },
   }),
-}) as unknown as Frame;
+});
 
 function envelopes(frames: readonly Frame[]): Envelope[] {
   const projection = new Projection();
@@ -100,7 +101,7 @@ test("random texts always read differently", () => {
   const seen = new Map<unknown, string>();
   for (let round = 0; round < 6000; round++) {
     const part = () => Array.from({ length: next(6) }, () => signs[next(signs.length)]).join("");
-    const args = next(2) ? { text: part(), title: part() } : { text: part() + part() };
+    const args = Boolean(next(2)) === true ? { text: part(), title: part() } : { text: part() + part() };
     const { subject } = card(lazy("matrix_execute", start(args)));
     const source = JSON.stringify(args);
     expect(seen.get(subject) ?? source).toBe(source);
@@ -169,7 +170,7 @@ test("a command beside a call does not take the place of its card", () => {
 });
 
 test("deep arguments are shown too", () => {
-  const deep = (last: string) => JSON.parse('{"a":'.repeat(200) + JSON.stringify(last) + "}".repeat(200));
+  const deep = (last: string) => readObject('{"a":'.repeat(200) + JSON.stringify(last) + "}".repeat(200));
   const subjects = ["A", "B\u200b"].map((last) => String(card(lazy("write", { deep: deep(last) }, "docs")).subject));
   expect(subjects[0]).toContain('"A"');
   expect(subjects[1]).toContain('"B⟦U+200B⟧"');

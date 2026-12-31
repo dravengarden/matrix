@@ -1,3 +1,4 @@
+import { nonEmpty, isTruthy } from "./truth.ts";
 // Project only the signed-in person's named accounts. The old quota reader
 // also asks about default accounts. This service has no default credential.
 import { cacheMetrics, identityUsage, supply } from "./observed.ts";
@@ -30,7 +31,7 @@ export async function snapshot<K extends keyof T_SettingsSnapshot>(
     redirect: "error",
     ...(key === "usage" ? { headers: {
       "matrix-coverage": "since",
-      ...(windows ? { "matrix-reads": "windows", "matrix-quota": "limits", "matrix-refresh": "state" } : observed ? { "matrix-reads": "observed:" + observed } : {}),
+      ...(windows ? { "matrix-reads": "windows", "matrix-quota": "limits", "matrix-refresh": "state" } : (observed != null && observed !== "") ? { "matrix-reads": "observed:" + observed } : {}),
     } } : {}),
     signal,
   });
@@ -56,7 +57,7 @@ export function hold(row: T_ProviderRow): string | undefined {
     ? "Outcome unconfirmed"
     : row.pending
       ? "Sign-in pending"
-      : row.holds.length
+      : row.holds.length > 0
         ? "On hold · " + row.holds.join(" · ")
         : undefined;
 }
@@ -82,7 +83,7 @@ function clearable(row: T_ProviderRow) {
     row.pending ||
     row.holds.length !== 1 ||
     row.release?.length !== 1 ||
-    !item?.releasable ||
+    item?.releasable !== true ||
     !Number.isSafeInteger(Number(item.id)) ||
     String(Number(item.id)) !== item.id
   )
@@ -103,7 +104,7 @@ const signedOut = (raw: unknown, waiting: readonly string[], signedIn: boolean) 
   revision: 0,
   requested_at_ms: 0, // not in the account snapshot
   // Signed in: only a Machine without a place is to lose its copy.
-  state: signedIn ? "removing" : waiting.length ? "pending" : "signed_out",
+  state: signedIn ? "removing" : waiting.length > 0 ? "pending" : "signed_out",
   targets: waiting.map((machine) => ({ machine_id: machineName(raw, machine), state: "pending" })),
 });
 
@@ -111,7 +112,7 @@ const paidKey = (provider: string) =>
   ["matrix-pi-openai", "codex-deepseek", "deepseek-harness", "claude-deepseek"].includes(provider);
 
 function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
-  presented.set(dataset, new Map(rows.filter(clearable).map((row) => [row.label, identity(row)])));
+  presented.set(dataset, new Map(rows.filter(row => clearable(row) != null).map((row) => [row.label, identity(row)])));
   const defaults = Object.fromEntries(
     rows.filter((r) => r.primary).map((r) => [r.provider, id(r.label)]),
   );
@@ -121,10 +122,10 @@ function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
   return answer({
     dataset,
     session_admission: "enabled",
-    ...(keys.length ? {
+    ...(keys.length > 0 ? {
       portable_providers: [...new Set(keys.map(r => r.provider))],
       portable_credentials: keys.flatMap(r => {
-        if (!r.generation && !r.pending && !r.uncertain) return [];
+        if ((r.generation === 0 || Number.isNaN(r.generation)) && !r.pending && !r.uncertain) return [];
         const current = r.generation > 0 && r.signed_in && !r.pending && !r.uncertain;
         return [{
           account_id: id(r.label), provider_id: r.provider,
@@ -160,7 +161,7 @@ function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
         supports_logout: r.can_logout,
         ...(r.sign_out === undefined ? {} : { shared_sign_in: true }),
         ...(r.sign_out?.waiting === undefined ? {} : { logout: signedOut(raw, r.sign_out.waiting, r.signed_in) }),
-        state: hold(r) ? "needs_attention" : "ok",
+        state: isTruthy(hold(r)) ? "needs_attention" : "ok",
         reason: hold(r),
         revision: Number(clearable(r)?.id ?? 0),
         fences: [],
@@ -269,10 +270,13 @@ export async function dashboard(
       body: JSON.stringify(edit),
     });
   }
+  return providerDashboard(req,path,raw,dataset,call,layout);
+}
+
+async function providerDashboard(req:Request,path:string,raw:Json,dataset:Json,call:Call,layout:string):Promise<Response|undefined>{
   const placed = accounts(raw);
   const quota = raw["settings_quota"] === true;
   const google = quota && raw["settings_limits"] === true;
-  const machines = [...new Set(homes(raw).values())];
   const providers = async () => {
     const rows =
       raw["settings_providers"] === true ? await snapshot("providers", call, req.signal) : [];
@@ -291,12 +295,12 @@ export async function dashboard(
       (r) => path === "/api/provider-accounts/" + id(r.label) + "/controls",
     );
     if (out) {
-      if (!row?.can_logout || req.signal.aborted) return refusal();
+      if (row?.can_logout !== true || req.signal.aborted) return refusal();
       await accountActionForPerson(row, { tag: "logout", operation: crypto.randomUUID(), generation: row.generation }, call);
       return new Response(null, { status: 204 });
     }
-    const item = row && clearable(row);
-    if (!row || !item || body["expected_revision"] !== Number(item.id) || req.signal.aborted)
+    const item = isTruthy(row) ? clearable(row) : undefined;
+    if (row == null || item == null || body["expected_revision"] !== Number(item.id) || req.signal.aborted)
       return refusal();
     const visible = presented.get(dataset);
     if (visible?.get(row.label) !== identity(row)) return refusal();
@@ -305,55 +309,7 @@ export async function dashboard(
     return new Response(null, { status: 204 });
   }
   if (req.method === "GET" && path === "/api/preferences/about" && raw["settings_about"] === true) {
-    const usage_order = placed
-      .filter((a) => a.provider === "codex" || (google && a.provider === "antigravity"))
-      .map((a) => ({
-        id: id(a.scope),
-        name: accountName(raw, a.scope),
-        // Same identity as registry(). An old service without layout writes
-        // must not acquire editable Status Bar controls.
-        ...(raw["settings_layout"] === true ? { identity_id: id(a.scope) } : {}),
-      }));
-    const machine_order = machines.map((id) => ({ id, name: machineName(raw, id) }));
-    let preferences: unknown = {
-      scope: "about",
-      revision: 0,
-      values: {
-        usage_order: usage_order.map((r) => r.id),
-        machine_order: machines,
-        usage_top_bar_hidden: [],
-      },
-    };
-    if (raw["settings_layout"] === true) {
-      const response = await call(layout, {
-        signal: req.signal,
-        cache: "no-store",
-        redirect: "error",
-      });
-      if (!response.ok) throw Error("Layout unavailable");
-      const result: unknown = await response.json();
-      if (!record(result) || !record(result["preferences"])) throw Error("Invalid layout");
-      const saved = result["preferences"];
-      const values = saved["values"];
-      if (
-        saved["scope"] !== "about" ||
-        typeof saved["revision"] !== "number" ||
-        !Number.isSafeInteger(saved["revision"]) ||
-        saved["revision"] < 0 ||
-        !record(values) ||
-        Object.entries(values).some(
-          ([k, v]) =>
-            !["usage_order", "machine_order", "usage_windows", "usage_top_bar_hidden"].includes(
-              k,
-            ) ||
-            !Array.isArray(v) ||
-            v.some((x: unknown) => typeof x !== "string"),
-        )
-      )
-        throw Error("Invalid layout");
-      if (saved["revision"] !== 0) preferences = saved;
-    }
-    return answer({ dataset, choices: { usage_order, machine_order }, preferences });
+    return about(req,raw,dataset,call,layout,placed,google);
   }
   if (req.method === "GET" && path === "/api/provider-accounts") {
     if (raw["settings_providers"] !== true) return undefined;
@@ -373,7 +329,7 @@ export async function dashboard(
         const provider = row?.provider ?? "codex";
         const read = usage.find((r) => r.label === label);
         const report = provider === "codex" ? read : undefined;
-        const failed = row?.holds.length ? undefined : unread(read?.refresh);
+        const failed = isTruthy(row?.holds.length) ? undefined : unread(read?.refresh);
         const t = report?.turn;
         const since = report?.since_ms;
         const coverage = since !== undefined && Number.isFinite(new Date(since).getTime())
@@ -385,38 +341,38 @@ export async function dashboard(
           provider_id: provider,
           machine_id: machine,
           refreshing: read?.refresh?.busy === true,
-          ...(read?.refresh && row?.signed_in && !hold(row) &&
+          ...(read?.refresh != null && row?.signed_in === true && !isTruthy(hold(row)) &&
             ((quota && provider === "codex") || (google && provider === "antigravity"))
             ? { next_refresh_at_ms: read.refresh.next_ms } : {}),
           ...(quota && provider === "codex" ? { available: true, usage: limits(report?.quota, provider, report?.refresh) } : {}),
           ...(google && provider === "antigravity" ? { available: true, usage: limits(read?.quota, provider, read?.refresh) } : {}),
-          signed_in: row && !row.uncertain && !row.pending ? row.signed_in : undefined,
-          reason: row?.pending
+          signed_in: row != null && !row.uncertain && !row.pending ? row.signed_in : undefined,
+          reason: row?.pending === true
             ? "native_login_pending"
-            : row && !row.signed_in && !row.uncertain
+            : row != null && !row.signed_in && !row.uncertain
               ? "native_login_required"
               : failed?.reason,
-          message: [
-            row && hold(row), failed?.message, t && reading(t), report && coverage,
+          message: nonEmpty([
+            isTruthy(row) ? hold(row) : undefined, failed?.message, isTruthy(t) ? reading(t) : undefined, isTruthy(report) ? coverage : undefined,
             paidKey(provider) && "Set a spending limit with your provider before using this key.",
-          ].filter(Boolean).join(" · ") || undefined,
+          ].filter(Boolean).join(" · ")),
         };
       }),
     });
   }
   if (path === "/api/supply/overview" && req.method === "GET" && raw["settings_providers"] === true) {
     const filter = new URL(req.url).searchParams.get("provider_id");
-    return answer(supply((await providers()).filter(r => (r.provider === "codex" || r.provider === "antigravity") && (!filter || r.provider === filter)), (scope) => accountName(raw, scope)));
+    return answer(supply((await providers()).filter(r => (r.provider === "codex" || r.provider === "antigravity") && ((filter == null || filter === "") || r.provider === filter)), (scope) => accountName(raw, scope)));
   }
   if (raw["settings_usage"] !== true) return undefined;
   const match = /^\/api\/provider-accounts\/bound-([\w-]{1,48})\/(cache-metrics|identity-usage)$/.exec(path);
-  if (req.method === "GET" && match?.[1]) {
+  if (req.method === "GET" && (match?.[1] != null && match?.[1] !== "")) {
     const label = match[1];
     const window = new URL(req.url).searchParams.get("window") ?? "7d";
     if (!["24h", "7d", "30d"].includes(window)) return refusal();
     const rows = (await snapshot("usage", call, req.signal, label)).filter(r => r.label === label);
     const data = rows.length === 1 ? rows[0]?.observed : undefined;
-    if (!data) return new Response("No worker history for this sign-in.", { status: 404 });
+    if (data == null) return new Response("No worker history for this sign-in.", { status: 404 });
     return answer(match[2] === "identity-usage" ? identityUsage(id(label), data) : cacheMetrics(label, accountName(raw, label), data, window, rows[0]?.since_ms));
   }
   if (quota && req.method === "POST" && (path === "/api/usage" || path.endsWith("/usage")))
@@ -449,4 +405,57 @@ export async function dashboard(
       : refusal();
   }
   return undefined;
+}
+
+async function about(req:Request,raw:Json,dataset:Json,call:Call,layout:string,placed:ReturnType<typeof accounts>,google:boolean):Promise<Response>{
+  const machines = [...new Set(homes(raw).values())];
+  const usage_order = placed
+    .filter((a) => a.provider === "codex" || (google && a.provider === "antigravity"))
+    .map((a) => ({
+      id: id(a.scope),
+      name: accountName(raw, a.scope),
+      // Same identity as registry(). An old service without layout writes
+      // must not acquire editable Status Bar controls.
+      ...(raw["settings_layout"] === true ? { identity_id: id(a.scope) } : {}),
+    }));
+  const machine_order = machines.map((id) => ({ id, name: machineName(raw, id) }));
+  let preferences: unknown = {
+    scope: "about",
+    revision: 0,
+    values: {
+      usage_order: usage_order.map((r) => r.id),
+      machine_order: machines,
+      usage_top_bar_hidden: [],
+    },
+  };
+  if (raw["settings_layout"] === true) {
+    const response = await call(layout, {
+      signal: req.signal,
+      cache: "no-store",
+      redirect: "error",
+    });
+    if (!response.ok) throw Error("Layout unavailable");
+    const result: unknown = await response.json();
+    if (!record(result) || !record(result["preferences"])) throw Error("Invalid layout");
+    const saved = result["preferences"];
+    const values = saved["values"];
+    if (
+      saved["scope"] !== "about" ||
+      typeof saved["revision"] !== "number" ||
+      !Number.isSafeInteger(saved["revision"]) ||
+      saved["revision"] < 0 ||
+      !record(values) ||
+      Object.entries(values).some(
+        ([k, v]) =>
+          !["usage_order", "machine_order", "usage_windows", "usage_top_bar_hidden"].includes(
+            k,
+          ) ||
+          !Array.isArray(v) ||
+          v.some((x: unknown) => typeof x !== "string"),
+      )
+    )
+      throw Error("Invalid layout");
+    if (saved["revision"] !== 0) preferences = saved;
+  }
+  return answer({ dataset, choices: { usage_order, machine_order }, preferences });
 }

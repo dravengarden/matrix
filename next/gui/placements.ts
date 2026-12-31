@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 import { decodeSettingsSnapshot, Refusal as SnapshotError } from "../crates/service/account/contract.generated.ts";
 import { extensionInventory } from "./extensionManagement.ts";
 // The creation form of the present GUI asks its server for agents, projects and
@@ -176,12 +177,12 @@ export function agents(raw: unknown): Json[] {
         ...(a.modes === undefined ? {} : { access_modes: a.modes }),
       })),
   );
-  if(!saved)return base;
+  if(saved == null)return base;
   return saved.map(p=>{
     const live=base.find(a=>a.runtime===p["runtime"]&&a.account_label===p["account_id"]);
-    return {...p, backend: pageBackend(raw, String(p["runtime"])), account_id:accountId(raw,String(p["account_id"])), account_label:live?.account_label??null, usable:!!live&&!p["archived"],
+    return {...p, backend: pageBackend(raw, String(p["runtime"])), account_id:accountId(raw,String(p["account_id"])), account_label:live?.account_label??null, usable:isTruthy(live)&&!isTruthy(p["archived"]),
         ...(live?.access_modes===undefined?{}:{access_modes:live.access_modes}),
-        ...(!live?{unusable_reason:"Account unavailable"}:{})};
+        ...(live == null?{unusable_reason:"Account unavailable"}:{})};
   });
 }
 
@@ -300,7 +301,7 @@ export function options(raw: unknown, told: readonly Told[]): Json {
             for (const value of option(row.options, effort)?.values ?? [])
               rows.push({ model: model.now, effort: value });
         }
-        const available=profiles(raw)?accounts.filter(a=>a.provider===provider&&a.scope===a.of).map(a=>({id:accountId(raw,a.scope),label:accountName(raw, a.scope)})):[];
+        const available=profiles(raw) != null?accounts.filter(a=>a.provider===provider&&a.scope===a.of).map(a=>({id:accountId(raw,a.scope),label:accountName(raw, a.scope)})):[];
         return { id: provider, backends: [{ id: pageBackend(raw, provider), accounts: available, choices: rows }] };
       }),
   };
@@ -320,8 +321,8 @@ function chosen(agent: unknown): { provider: string; account: string } | undefin
 /** `POST /api/agents/placement` */
 export function placement(raw: unknown, body: string): Json {
   const asked = text(body);
-  const selected=profiles(raw)?selectProfile(agents(raw),asked):asked;
-  const agent = selected && chosen(selected["agent_id"]);
+  const selected=profiles(raw) != null?selectProfile(agents(raw),asked):asked;
+  const agent = isTruthy(selected) ? chosen(selected["agent_id"]) : undefined;
   const found =
     agent !== undefined &&
     selected?.["agent_revision"] === REVISION &&
@@ -382,14 +383,14 @@ export function duplicateOptions(
     accountId(raw,c.of ?? c.account) === provider_account_id &&
     c.project === (cwd ?? source.project) && (machine_id == null || machine_id === c.machine) &&
     (runtime_machine_id == null || runtime_machine_id === c.machine));
-  if (!found) return undefined;
-  if (!found.models || raw["session_options"] !== true) return { options: [] };
+  if (found == null) return undefined;
+  if (found.models == null || raw["session_options"] !== true) return { options: [] };
   const inherit = source.provider === provider && inherit_settings !== false ? source.options : [];
   const current = option(inherit, id => id === "model")?.now;
   const model = found.models.find(m => m.value === current);
   const options: Json[] = [{ id: "model", name: "Model", type: "select",
     currentValue: model?.value ?? "", options: found.models.map(({ value, name }) => ({ value, name })) }];
-  if (model?.efforts.length) {
+  if (isTruthy(model?.efforts.length)) {
     const prior = option(inherit, effort)?.now;
     const selected = model.efforts.find(e => e.value === prior) ?? model.efforts.find(e => e.value === model.default);
     options.push({ id: "effort", name: "Effort", type: "select",

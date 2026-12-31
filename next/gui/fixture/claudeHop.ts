@@ -1,3 +1,4 @@
+import { readObject, textBody } from "./inspect.ts";
 // Driven only by service/tests/claude_safety_tests against a scripted Machine.
 import { strict as assert } from "node:assert";
 import { Matrix } from "../line.ts";
@@ -7,7 +8,7 @@ import { SideQuestions } from "../side.ts";
 import { Memory,locks } from "./journal.ts";
 
 const origin = process.argv[2];
-assert(origin && /^http:\/\/127\.0\.0\.1:\d+$/u.test(origin));
+assert((origin != null && origin !== "") && /^http:\/\/127\.0\.0\.1:\d+$/u.test(origin));
 const session = "n-a";
 const operation = "page";
 const text = "ordinary message";
@@ -21,16 +22,16 @@ const forward = (path: string, init: RequestInit) => {
   return fetch(`${origin}/accounts/fixture${path}`, { ...init, headers, redirect: "error" });
 };
 const mark = ledger(await forward("/v1/commands", {method:"POST", headers:{"content-type":"application/json"},body:JSON.stringify({tag:"history",session})}));
-assert(mark);
+assert((mark != null && mark !== ""));
 const delivery = new Delivery("reader",mark,new Memory(),async (path, init) => {
-  const body = String(init.body);
+  const body = textBody(init.body);
   if (path.startsWith("/v1/side")) {
     asked.push(path);
     if (path === "/v1/side") throw new Error("lost answer");
     return Response.json(asked.length === 1 ? { state: "ready", worker: "w" } :
       { state: "unclear", operation: "side", question: "Why?" }, { headers: { "matrix-ledger": mark } });
   }
-  if (JSON.parse(body).tag === "prompt") {
+  if (readObject(body)["tag"] === "prompt") {
     posts.push(body);
     if (posts.length === 1) throw new Error("first copy delayed");
     assert.equal(new Headers(init.headers).get("matrix-ledger"),mark);
@@ -60,8 +61,8 @@ assert.equal(new Set(posts).size, 1);
 assert(confirmed);
 assert.equal(posts.length, 3);
 const [body] = posts;
-assert(body);
-assert.equal(JSON.parse(body).operation, operation);
+assert((body != null && body !== ""));
+assert.equal(readObject(body)["operation"], operation);
 
 // A side question goes through the same sender. Its lost answer permits a read.
 const side = new SideQuestions((path,init) => delivery.call(path,init));
@@ -69,7 +70,7 @@ side.reset(true, () => true);
 await side.probe(session, () => {});
 const events: unknown[] = [];
 // A sender that repeats it never settles, so look after a fixed time.
-void side.ask(session, { request_id: "side", conversation_id: "c", question: "Why?" }, m => events.push(m));
+void side.ask(session, { request_id: "side", conversation_id: "c", question: "Why?" }, m => events.push(m)).catch(error => globalThis.reportError(error));
 await Bun.sleep(2500);
 side.reset(false);
 assert.deepEqual(asked, ["/v1/side/read", "/v1/side", "/v1/side/read"]);

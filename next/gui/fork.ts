@@ -23,25 +23,25 @@ export async function copyId(source: string, operation: string): Promise<string>
 // The page sends only the saved agent ID for a linked copy. Resolve it on
 // the source project and pin the revision for the service to check at creation.
 function linkedProfile(choice: unknown, project: string | undefined, body: Json) {
-  if (!record(choice) || choice["fork_target"] !== true || !profiles(choice) || !project)
+  if (!record(choice) || choice["fork_target"] !== true || profiles(choice) == null || project == null || project === "")
     return false;
   const { agent_id, agent_revision, config, overrides, ...rest } = body;
-  if ((config != null && (!record(config) || Object.keys(config).length)) ||
+  if ((config != null && (!record(config) || Object.keys(config).length > 0)) ||
       (overrides != null && (!record(overrides) || Object.entries(overrides).some(
-        ([k, v]) => !["model", "effort"].includes(k) || typeof v !== "string" || !v,
+        ([k, v]) => !["model", "effort"].includes(k) || typeof v !== "string" || v === "",
       ))) || rest["project"] != null) return false;
   const rows = agents(choice);
   const matches = rows.filter(a => a["id"] === agent_id);
   const revision = matches[0]?.["revision"];
   if (matches.length !== 1 || (agent_revision !== undefined && agent_revision !== revision)) return false;
   const selected = selectProfile(rows, { agent_id, agent_revision: revision, overrides });
-  if (!selected) return false;
+  if (selected == null) return false;
   const options = selected["overrides"];
   const target = forkTarget({
     ...rest, agent_id: selected["agent_id"], project,
     overrides: record(options) ? Object.fromEntries(Object.entries(options).filter(([,v]) => v !== undefined)) : {},
   }, true);
-  if (!target || typeof target["provider"] !== "string") return false;
+  if (target == null || target === false || typeof target["provider"] !== "string") return false;
   const eligible = choices(choice, target["provider"]).filter(c =>
     c.project === project && (c.of ?? c.account) === target["account"]);
   if (eligible.length !== 1 || eligible[0]?.account !== placeIn(choice, String(target["account"]), project))
@@ -56,8 +56,8 @@ export async function fork(service: Service, source: string, body: unknown, link
   const { operation, message_id: message, agent_id, ...rest } = body;
   // Native copies inherit the source's saved revision in the service. Never
   // resolve its id against a newer catalog or drop a different target.
-  const inherit = !linked && pinned && agent_id === pinned.id;
-  if (inherit && (rest["provider"] != null || rest["provider_account_id"] != null))
+  const inherit = !linked && pinned != null && agent_id === pinned.id;
+  if (inherit === true && (rest["provider"] != null || rest["provider_account_id"] != null))
     return refused("Conflicting fork target.");
   const target = linked && typeof agent_id === "string" && agent_id.startsWith("agt_")
     ? linkedProfile(choice, project, { ...rest, agent_id })
@@ -69,7 +69,7 @@ export async function fork(service: Service, source: string, body: unknown, link
   const session = await copyId(source, operation);
   const request = {
     tag: "fork",
-    ...(target ? {target} : {}),
+    ...(target != null ? {target} : {}),
     operation,
     session,
     source,
@@ -89,7 +89,7 @@ export async function fork(service: Service, source: string, body: unknown, link
 }
 
 /** Why this session cannot be copied, as the service would say. */
-export function notForkable({ provider, call, project }: T_Summary): string | undefined {
+export function notForkable({ provider, call, project }: {provider?:string;call?:unknown;project?:unknown}): string | undefined {
   if (provider !== "codex") return "Only Codex sessions can be forked in the new Matrix";
   if (call !== undefined) return "A managed call cannot be forked";
   return project === undefined ? "Only a session with its own worktree can be forked" : undefined;

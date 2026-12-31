@@ -92,11 +92,11 @@ export function about(route: string, body: unknown): { kind?: string; session?: 
     ? text.includes(',"after":') ? "newer" : text.includes(',"before":') ? "older" : "newest"
     : tag !== undefined && WORD.test(tag) ? tag : undefined;
   const session = named("session"), operation = named("operation");
-  return { ...(kind ? { kind } : {}), ...(session ? { session } : {}), ...(operation ? { operation } : {}) };
+  return { ...((kind != null && kind !== "") ? { kind } : {}), ...((session != null && session !== "") ? { session } : {}), ...((operation != null && operation !== "") ? { operation } : {}) };
 }
 
 function why(signal: AbortSignal | null | undefined): readonly [outcome: string, reason: string] {
-  if (!signal?.aborted) return ["failed", "network"];
+  if (signal?.aborted !== true) return ["failed", "network"];
   const reason: unknown = signal.reason;
   if (!(reason instanceof Error)) return ["aborted", "aborted"];
   return ["aborted", reason.name === "TimeoutError" ? "timeout" : WORD.test(reason.message) ? reason.message : "aborted"];
@@ -220,7 +220,7 @@ export class Timings {
     // A person comes first, also before a report that is on its way.
     this.#sending?.abort();
     const told = about(route, init.body);
-    const action = this.#switch && this.#switch.session === told.session ? this.#switch : this.#line;
+    const action = this.#switch != null && this.#switch.session === told.session ? this.#switch : this.#line;
     const span = id(8);
     const trace = action?.trace ?? this.#trace;
     const key = [route, told.kind, told.session].join(" ");
@@ -243,7 +243,7 @@ export class Timings {
       row.event["first"] = whole(now() - row.from);
       row.event["status"] = reply.status;
       const stage = reply.ok && action !== undefined && action === this.#line ? ANSWERS[route] : undefined;
-      if (stage) this.#stage(action, stage);
+      if ((stage != null && stage !== "")) this.#stage(action, stage);
       if (route === "watch" || route === "transcript/follow") {
         // It lasts as long as the line. The service knows when it ended.
         this.#end(row, reply.ok ? "ok" : "refused");
@@ -307,7 +307,7 @@ export class Timings {
     return { name, session, from, at, trace: id(16), stages: new Map() };
   }
   #stage(action: Action | undefined, name: string, at = now()): void {
-    if (action && !action.stages.has(name) && action.stages.size < 16) action.stages.set(name, whole(at - action.from));
+    if (action != null && !action.stages.has(name) && action.stages.size < 16) action.stages.set(name, whole(at - action.from));
   }
   #close(action: Action, outcome: string, reason?: string): void {
     clearTimeout(action.timer);
@@ -350,7 +350,7 @@ export class Timings {
   }
   #finish(action: Action): void {
     const [paint] = performance.getEntriesByName("first-contentful-paint");
-    if (paint && action.name === "app_open") this.#stage(action, "first_paint", paint.startTime);
+    if (paint != null && action.name === "app_open") this.#stage(action, "first_paint", paint.startTime);
     this.#close(action, "ok", action.after);
   }
   /** Why the line before was closed: a return, a lost line, a time limit. */
@@ -367,59 +367,68 @@ export class Timings {
   }
 
   /** The page's own marks of a session switch (web/src/services/performanceMonitor.ts). */
-  readonly monitor: object = (() => {
-    const timings = this;
-    const known = (handle: unknown): Action | undefined => handle === timings.#switch || handle === timings.#ended ? handle as Action : undefined;
+  readonly monitor: {
+    readonly enabled:boolean;
+    begin(operation:string,surface:string,target?:string):object|null;
+    mark(handle:object,stage:string):void;
+    attributeSource(handle:object,source:string):void;
+    trail(handle:object):(()=>void)|undefined;
+    end(handle:object,outcome:string):void;
+    presented(target:string,source?:string):void;
+    reset():void;
+  } = (() => {
+    const enabled = () => this.#on;
+    const known = (handle: unknown): Action | undefined => handle === this.#switch ? this.#switch : handle === this.#ended ? this.#ended : undefined;
     return {
-      get enabled(): boolean { return timings.#on; },
+      get enabled(): boolean { return enabled(); },
       begin: (operation: string, _surface: string, target?: string): object | null => {
-        if (!timings.#on || operation !== "session.switch") return null;
-        return timings.#switch = timings.#begin("session_switch", target);
+        if (!this.#on || operation !== "session.switch") return null;
+        return this.#switch = this.#begin("session_switch", target);
       },
       mark: (handle: object, milestone: string): void => {
         const stage = MILESTONES[milestone];
-        if (stage) timings.#stage(known(handle), stage);
+        if ((stage != null && stage !== "")) this.#stage(known(handle), stage);
       },
       attributeSource: (handle: object, source: string): void => {
         const action = known(handle);
-        if (action && WORD.test(source)) action.source ??= source;
+        if (action != null && WORD.test(source)) action.source ??= source;
       },
       // The frame that shows it comes after the end.
       trail: (handle: object): (() => void) | undefined => {
         const action = known(handle);
-        if (!action) return;
+        if (action == null) return;
         action.paints = true;
         return () => {
-          if (timings.#ended !== action) return;
-          timings.#stage(action, "paint");
-          timings.#settle();
+          if (this.#ended !== action) return;
+          this.#stage(action, "paint");
+          this.#settle();
         };
       },
       end: (handle: object, outcome: string): void => {
         const action = known(handle);
-        if (!action || action !== timings.#switch) return;
-        timings.#settle();
-        timings.#switch = undefined;
+        if (action == null || action !== this.#switch) return;
+        this.#settle();
+        this.#switch = undefined;
         action.outcome = outcome === "completed" ? "ok" : outcome;
-        timings.#ended = action;
-        if (!action.paints) return timings.#settle();
-        action.timer = setTimeout(() => timings.#settle(), 1000);
+        this.#ended = action;
+        if (action.paints !== true) return this.#settle();
+        action.timer = setTimeout(() => this.#settle(), 1000);
       },
       presented: (_target: string, source?: string): void => {
-        const line = timings.#line;
-        if (!timings.#on || line?.name !== "app_open") return;
+        const line = this.#line;
+        if (!this.#on || line?.name !== "app_open") return;
         line.source ??= source === "replica" ? "replica" : "network";
-        timings.#stage(line, "conversation");
-        if (line.stages.has("connected")) timings.#finish(line);
+        this.#stage(line, "conversation");
+        if (line.stages.has("connected")) this.#finish(line);
       },
-      reset(): void { timings.#switch = timings.#ended = undefined; },
+      reset: (): void => { this.#switch = this.#ended = undefined; },
     };
   })();
   #ended: Action | undefined;
   #settle(): void {
     const action = this.#ended;
     this.#ended = undefined;
-    if (action) this.#close(action, action.outcome ?? "ok");
+    if (action != null) this.#close(action, action.outcome ?? "ok");
   }
 
   // Reports
@@ -462,7 +471,7 @@ export class Timings {
     const kept = this.#kept[0];
     const source = kept?.events ?? this.#rows;
     let count = Math.min(source.length, 64), body = "";
-    const dropped = kept ? 0 : this.#dropped;
+    const dropped = kept != null ? 0 : this.#dropped;
     for (; count > 0; count = Math.floor(count / 2)) {
       const batch = { ...(kept ?? this.#report([])), events: source.slice(0, count), sent: Date.now(), dropped: Math.min(dropped, 1_000_000) };
       body = JSON.stringify(batch);
@@ -471,7 +480,7 @@ export class Timings {
       if (!(decodeBatch(batch) instanceof Refusal)) break;
       if (count === 1) { source.shift(); return; }
     }
-    if (count === 0) return void (kept ? this.#kept.shift() : source.shift());
+    if (count === 0) { if(kept != null) this.#kept.shift(); else source.shift(); return; }
     if (this.#hour.bytes + body.length > HOUR) return;
     this.#hour.bytes += body.length;
     const sending = this.#sending = new AbortController();
@@ -486,11 +495,11 @@ export class Timings {
       if (reply.status === 404) return this.clear();
       if (!reply.ok && ![400, 413, 422].includes(reply.status)) throw new Error("later");
       const rest = source.filter((row) => !sent.includes(row));
-      if (!kept) { this.#rows = rest; this.#dropped -= dropped; }
+      if (kept == null) { this.#rows = rest; this.#dropped -= dropped; }
       else if (rest.length > 0) kept.events = rest;
       else this.#kept.shift();
       this.#pause = PAUSE_MS;
-      if (kept || this.#stored) this.#save();
+      if (kept != null || this.#stored) this.#save();
     } catch {
       if (!sending.signal.aborted) this.#pause = Math.min(this.#pause * 2, LONGEST_MS);
     } finally {

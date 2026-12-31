@@ -1,3 +1,4 @@
+import { fieldAt, readObject, textBody } from "./fixture/inspect.ts";
 import {expect, test} from "bun:test";
 import {Delivery} from "./dispatch.ts";
 import {Memory, locks} from "./fixture/journal.ts";
@@ -17,9 +18,9 @@ function fixture(stop:boolean, running:boolean, write:(q:Json)=>Promise<Response
     approvals:0, questions:0, queued:1, start:{tag:"ready"}, provider:"codex"};
   const state = {mark:initial};
   const call:Call = async (_,init)=>{
-    const q = JSON.parse(String(init.body));
-    if (q.tag === "list") return reply({tag:"listing", sessions:[{...summary,paused:true}]});
-    if (q.tag !== "history") return write(q);
+    const q = readObject(init.body);
+    if (q["tag"] === "list") return reply({tag:"listing", sessions:[{...summary,paused:true}]});
+    if (q["tag"] !== "history") return write(q);
     const queue = {prompts:["a"]};
     const held = stop && state.mark === initial;
     const items = [{prompt:"a",text:"a",state:{tag:"waiting",reason:{tag:"queued"}}}];
@@ -34,7 +35,7 @@ test("a new hold during the last 300 ms prevents the final retry for either queu
   await Promise.all([false,true].map(async stop=>{
     const marks:unknown[]=[];
     const {state,call} = fixture(stop,false,async q=>{
-      marks.push(q["pause_mark"]);
+      marks.push(textBody(q["pause_mark"]));
       if (marks.length===10) setTimeout(()=>{state.mark=newer;},100);
       return busy();
     });
@@ -86,7 +87,7 @@ for (const stop of [false,true]) for (const action of ["Pause","full Stop","seco
       await Promise.race([hold,Bun.sleep(300)]);
       expect(state.mark).toBe(newer);
       expect(journal.rows).toHaveLength(1);
-      expect(JSON.parse(String(journal.rows[0]?.body)).pause_mark).toBe(initial);
+      expect(fieldAt(JSON.parse(String(journal.rows[0]?.body)), "pause_mark")).toBe(initial);
     } finally {
       first.close();
       if(other!==first) other.close();

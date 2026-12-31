@@ -1,3 +1,5 @@
+import { readObject, textBody } from "./fixture/inspect.ts";
+import { isTruthy } from "./truth.ts";
 import { expect, test } from "bun:test";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
@@ -13,14 +15,14 @@ async function race(stop: boolean, mode: Race) {
   const release = Promise.withResolvers<void>();
   let reads = 0;
   let mark = "a".repeat(64);
-  const posted: string[] = [];
+  const posted: unknown[] = [];
   const line = new Matrix(new Service(async (_, init) => {
-    const q = JSON.parse(String(init.body));
+    const q = readObject(init.body);
     const summary = { session, title: "t", created_ms: 1, changed_ms: 1, last: 3, activity: "idle",
       approvals: 0, questions: 0, queued: prompts.length, start: { tag: "ready" }, provider: mode==="Claude"?"claude-code":"codex" };
-    const receipt = { session, operation: q.operation };
-    if (q.tag === "list") return Response.json({ tag: "listing", sessions: [{ ...summary, paused: true }] });
-    if (q.tag === "history") {
+    const receipt = { session, operation: q["operation"] };
+    if (q["tag"] === "list") return Response.json({ tag: "listing", sessions: [{ ...summary, paused: true }] });
+    if (q["tag"] === "history") {
       const items = prompts.map(prompt => ({ prompt, text: prompt, state: { tag: "waiting", reason: { tag: "queued" } } }));
       const answer = Response.json({ tag: "record", ...(mode === "other device" ? {pause_mark:mark} : {}), summary: { ...summary, paused: paused || undefined },
         items: mode === "full Stop" ? [...items, {prompt:"work",text:"work",state:{tag:"running"}}] : items, queue: { prompts }, ...(stopped ? { stopped_queue: { prompts: ["a"] } } : {}) });
@@ -30,17 +32,17 @@ async function race(stop: boolean, mode: Race) {
       }
       return answer;
     }
-    if (q.tag === "pause" && q.paused) {
+    if (q["tag"] === "pause" && isTruthy(q["paused"])) {
       paused = true;
       return Response.json({ tag: "stored", ...receipt });
     }
-    if (q.tag === "stop") {
+    if (q["tag"] === "stop") {
       stops++;
       stopped = true;
       return Response.json({ tag: "accepted", ...receipt });
     }
-    if (q.tag !== (stop ? "resume" : "pause")) throw Error(q.tag);
-    posted.push(q.pause_mark);
+    if (q["tag"] !== (stop ? "resume" : "pause")) throw Error(textBody(q["tag"]));
+    posted.push(q["pause_mark"]);
     resumes++;
     if (mode !== "reading") entered.resolve();
     if (mode === "in flight") await release.promise;

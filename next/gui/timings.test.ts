@@ -1,3 +1,4 @@
+import { matcher, textBody, objects, required } from "./fixture/inspect.ts";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { decodeBatch, Refusal } from "../crates/timings/contract.generated.ts";
 import { record } from "../crates/service/contract.generated.ts";
@@ -57,13 +58,13 @@ function service(answer: (path: string, init: RequestInit) => Promise<Response> 
   const net = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     if (input === "/v1/timings") {
       if (status === 0) throw new TypeError("no network");
-      if (status === 204) reports.push(String(init.body));
+      if (status === 204) reports.push(textBody(init.body));
       return new Response(null, { status });
     }
     asked.push(new Headers(init.headers));
-    return answer(String(input), init);
+    return answer(input instanceof Request ? input.url : input.toString(), init);
   };
-  return { net, reports, asked, fail(next: number) { status = next; } };
+  return { net, reports, asked, fail: (next:number) => { status = next; } };
 }
 const start = (net: ReturnType<typeof service>["net"]): Timings => {
   const timings = new Timings(net, "abc123");
@@ -105,26 +106,21 @@ test("an address becomes a template and a body gives IDs only", () => {
 test("a switch, its reads and their headers share one id", async () => {
   const { net, reports, asked } = service(async () => { await Bun.sleep(20); return Response.json({ private: "title" }); });
   const timings = start(net);
-  const monitor = timings.monitor as {
-    begin(operation: string, surface: string, target: string): object;
-    mark(handle: object, stage: string): void;
-    attributeSource(handle: object, source: string): void;
-    end(handle: object, outcome: string): void;
-  };
+  const monitor = timings.monitor;
   timings.lineCloses("slept", 5);
   timings.lineOpens();
-  const handle = monitor.begin("session.switch", "mobile", "n-1");
+  const handle = required(monitor.begin("session.switch", "mobile", "n-1"));
   timings.lineOpened();
   await download((signal) => timings.fetch("/v1/transcript", { method: "POST", body: '{"session":"n-1","limit":32}', signal }), 100_000, 1000);
   monitor.attributeSource(handle, "network");
   monitor.mark(handle, "transcript_shell_committed");
   monitor.end(handle, "completed");
-  await until(() => rows(reports).length === 0 && !(ahead += 60_000) || rows(reports).length >= 4);
+  await until(() => rows(reports).length === 0 && !(Boolean(ahead += 60_000) === true) || rows(reports).length >= 4);
   const all = rows(reports);
   const change = all.find((row) => row["name"] === "session_switch");
   const asking = all.find((row) => row["tag"] === "asked");
   expect(change).toMatchObject({ session: "n-1", outcome: "ok", source: "network" });
-  expect((change?.["stages"] as { name: string }[]).map((stage) => stage.name)).toEqual(["listed", "asked", "shell"]);
+  expect(objects(change?.["stages"]).map((stage) => stage["name"])).toEqual(["listed", "asked", "shell"]);
   expect(all.filter((row) => row["name"] === "line_open").at(-1)).toMatchObject({ outcome: "ok", reason: "slept" });
   expect(asking).toMatchObject({ trace: change?.["trace"], route: "transcript", kind: "newest", bytes: 19, status: 200 });
   expect(asked[0]?.get("traceparent")).toBe(`00-${String(change?.["trace"])}-${String(asking?.["span"])}-01`);
@@ -145,11 +141,11 @@ test("a read that is cut says how far it came, and the next one that it is a ret
   cut = false;
   await get();
   await expect(timings.fetch("/v1/me", { signal: AbortSignal.abort(new DOMException("", "TimeoutError")) })).rejects.toThrow();
-  await until(() => rows(reports).length === 0 && !(ahead += 60_000) || rows(reports).length >= 3);
+  await until(() => rows(reports).length === 0 && !(Boolean(ahead += 60_000) === true) || rows(reports).length >= 3);
   const asked = rows(reports).filter((row) => row["tag"] === "asked");
-  expect(asked).toContainEqual(expect.objectContaining({ route: "transcript", outcome: "aborted", reason: "silent", bytes: 100 }));
-  expect(asked).toContainEqual(expect.objectContaining({ route: "transcript", outcome: "ok", attempt: 2 }));
-  expect(asked).toContainEqual(expect.objectContaining({ route: "me", outcome: "aborted", reason: "timeout" }));
+  expect(asked).toContainEqual(matcher(expect.objectContaining({ route: "transcript", outcome: "aborted", reason: "silent", bytes: 100 })));
+  expect(asked).toContainEqual(matcher(expect.objectContaining({ route: "transcript", outcome: "ok", attempt: 2 })));
+  expect(asked).toContainEqual(matcher(expect.objectContaining({ route: "me", outcome: "aborted", reason: "timeout" })));
 });
 
 test("a report waits for a person, gives way to one, and survives the page", async () => {
@@ -173,8 +169,8 @@ test("a report waits for a person, gives way to one, and survives the page", asy
   const next = new Timings(later.net, "abc123");
   next.lineOpens();
   next.lineOpened();
-  await until(() => later.reports.length === 0 && !(ahead += 60_000) || rows(later.reports).some((row) => row["outcome"] === "unfinished"));
-  expect(rows(later.reports)).toContainEqual(expect.objectContaining({ route: "transcript", session: "n-1", outcome: "unfinished" }));
+  await until(() => later.reports.length === 0 && !(Boolean(ahead += 60_000) === true) || rows(later.reports).some((row) => row["outcome"] === "unfinished"));
+  expect(rows(later.reports)).toContainEqual(matcher(expect.objectContaining({ route: "transcript", session: "n-1", outcome: "unfinished" })));
   expect(record(JSON.parse(store.get("matrix:timings") ?? "null"))).toBe(true);
   timings.clear();
   next.clear();

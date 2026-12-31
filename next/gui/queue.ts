@@ -141,7 +141,7 @@ export async function editQueue(
   beforeWrite?.();
   const answer = await service.command({ operation, session, ...request(edit, drafts),
     ...(edit.kind === "send_draft" ? press : {}),
-    ...(edit.kind === "pause" && !edit.paused && record?.pause_mark ? {pause_mark: record.pause_mark} : {}),
+    ...(edit.kind === "pause" && !edit.paused && (record?.pause_mark != null && record?.pause_mark !== "") ? {pause_mark: record.pause_mark} : {}),
   }, edit.kind==="pause" && edit.paused ? record?.pause_mark : undefined);
   if (answer.tag === "refused") {
     const result = refused(plain(answer.reason));
@@ -151,9 +151,9 @@ export async function editQueue(
   // The door refused the sign-in before it read the command.
   if (answer.tag === "signed_out") return refused("Sign in again. Nothing was changed.");
   // A Stop ahead of this press in the journal requires actor Resume.
-  const resumed = edit.kind==="pause" && !edit.paused && record?.pause_mark &&
+  const resumed = edit.kind==="pause" && !edit.paused && (record?.pause_mark != null && record?.pause_mark !== "") &&
     acknowledged(answer,"accepted",session,operation);
-  return resumed || acknowledged(answer, STORED.includes(edit.kind) ? "stored" : "accepted", session, operation)
+  return resumed === true || acknowledged(answer, STORED.includes(edit.kind) ? "stored" : "accepted", session, operation)
     ? { state: "done" }
     : unclear(operation);
 }

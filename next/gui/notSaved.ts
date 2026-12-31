@@ -22,11 +22,11 @@ export async function refused(what: string, reply: Response, signal: AbortSignal
   if (reply.status === 428) {
     const text = "This choice needs a sign-in from the last five minutes. Sign in again, then choose it again.";
     // Not awaited: the page would keep the settings locked behind the question.
-    void globalThis.matrixAsk?.({ title: "Verify with Cardea", text,
+    void (globalThis.matrixAsk?.({ title: "Verify with Cardea", text,
       confirm: "Continue to Cardea", cancel: "Cancel", signal })
-      .then((yes) => { if (yes) window.location.assign("/auth/sign-in"); });
+      .then((yes) => { if (yes) window.location.assign("/auth/sign-in"); }) ?? Promise.resolve()).catch(error => globalThis.reportError(error));
     throw new NotSaved(what, text);
   }
   const reason = await reply.text().catch(() => "");
-  throw new NotSaved(what, (Object.hasOwn(said, reason) && said[reason]) || "Open these settings again and check them.");
+  throw new NotSaved(what, (Object.hasOwn(said, reason) ? said[reason] : undefined) ?? "Open these settings again and check them.");
 }
