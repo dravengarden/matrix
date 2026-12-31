@@ -5710,6 +5710,13 @@ const cases: Readonly<
     sessions.set("n-second", [spoken]);
     gap = { file: /\/wght-.*css$/, times: 1000, how: "later" };
     const page = context.pages()[0] ?? (await context.newPage());
+    // The page only asks for it at its start when the font itself is stored.
+    await page.addInitScript(() => {
+      const match = CacheStorage.prototype.match;
+      CacheStorage.prototype.match = function (request, options) {
+        return /latin-wght-normal.*woff2$/.test(String(request)) ? Promise.resolve(new Response("")) : match.call(this, request, options);
+      };
+    });
     await page.goto(url + "?session=n-second", { waitUntil: "commit" });
     const pending = () => page.evaluate(() =>
       [...document.querySelectorAll<HTMLLinkElement>("link[rel=stylesheet][href*='/wght-']")].some((link) => link.sheet === null));
@@ -7761,6 +7768,8 @@ const cases: Readonly<
     await until("the formatted text", () => page.evaluate(() => !document.querySelector("[data-markdown-fallback]")), 240_000);
     console.log("readable, formatted after", seconds(since), "s, bytes", sum());
     list("before the formatted text");
+    await page.locator("[data-composer-loading]").waitFor({ state: "detached", timeout: 240_000 });
+    console.log("readable, message field after", seconds(since), "s, bytes", sum());
     await until("the stored app", () => page.evaluate(async () => Boolean(await caches.match("/"))).catch(() => false), 240_000);
     await pause(4000);
     const repeated = [...lineBytes.values()].reduce((sum, [bytes, times]) => sum + bytes - bytes / times, 0);
@@ -7793,6 +7802,38 @@ const cases: Readonly<
     await loading.waitFor({ state: "detached", timeout: 60_000 });
     await page.getByText(/Appearance|Notifications/).filter({ visible: true }).first().waitFor({ timeout: 20_000 });
     gap = undefined;
+  },
+  // On a new device the message field follows the text. Its place says so, has
+  // its height, and the field takes text once it is here.
+  async laterComposer(context, url) {
+    start(["shellValidator"]);
+    gap = { file: /\/MobileComposer-.*js$/, times: 4, how: "refused" };
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor({ timeout: 60_000 });
+    const loading = page.locator("[data-composer-loading]");
+    await loading.waitFor({ timeout: 10_000 });
+    const footer = page.locator("[data-mobile-session-footer]");
+    const before = await footer.boundingBox();
+    const field = page.locator("[data-mobile-native-textarea]").first();
+    await field.waitFor({ timeout: 60_000 });
+    gap = undefined;
+    assert.equal(await loading.count(), 0);
+    await pause(1000);
+    const after = await footer.boundingBox();
+    await field.fill("Text for the field");
+    assert.equal(await field.inputValue(), "Text for the field");
+    await until("the stored app", () => page.evaluate(async () => Boolean(await caches.match("/"))).catch(() => false), 60_000);
+    // The stored app never shows the place without the field.
+    await page.addInitScript(() => {
+      new MutationObserver(() => {
+        if (document.querySelector("[data-composer-loading]")) (globalThis as { sawLoading?: boolean }).sawLoading = true;
+      }).observe(document, { subtree: true, childList: true });
+    });
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    await field.waitFor({ timeout: 60_000 });
+    assert.equal(await page.evaluate(() => Boolean((globalThis as { sawLoading?: boolean }).sawLoading)), false);
+    assert(Math.abs((before?.height ?? 0) - (after?.height ?? 0)) <= 1, "the text moved");
   },
   // The text stands in the font of the system until the page closes. The reading
   // font is stored after the app, and the next opening has it from the start.

@@ -45,6 +45,12 @@ const pinyinLater = resolve(webRoot, "pinyinLater.ts");
 const laterParts = [
   [fuzzyScore, "./fuzzyPinyin", pinyinLater],
   [resolve(webRoot, "src/app/AppDialogsHost.tsx"), "../SettingsShell", resolve(webRoot, "settingsLater.tsx")],
+  [resolve(webRoot, "src/documents/WorkspaceDraft.tsx"), "./DraftEditor", resolve(webRoot, "draftEditorLater.tsx")],
+  [resolve(webRoot, "src/app/AppMainPaneBody.tsx"), "../mobile/MobileComposer", resolve(webRoot, "composerLater.tsx")],
+  // These buttons do not need the message field they were exported beside.
+  [resolve(webRoot, "src/app/AppTopBar.tsx"), "../Composer", resolve(webRoot, "src/composer/ComposerSessionControls.tsx")],
+  [resolve(webRoot, "src/composer/ComposerSessionControls.tsx"), "../ComposerTextarea", resolve(webRoot, "touchComposer.ts")],
+  [resolve(webRoot, "src/desktop/useDesktopSessionActions.tsx"), "../Composer", resolve(webRoot, "src/composer/ComposerSessionControls.tsx")],
 ] as const;
 const usesPinyin = `import { usePinyin } from ${JSON.stringify(pinyinLater)};\n`;
 const notesPinyin = `import { searchNote } from ${JSON.stringify(pinyinLater)};\n`;
@@ -53,6 +59,13 @@ const laterChanges = new Map<string, readonly (readonly [string, string])[]>([
     ['import { openMobileProduct }', `import { review } from ${JSON.stringify(resolve(webRoot, "reviewLater.ts"))};\nimport { openMobileProduct }`],
     ['  const module = await import("./ReviewApp");', "  const module = await review.here();"],
     ["  return (\n    <MobileReviewBoundary>", "  if (props.active) review.want();\n  return (\n    <MobileReviewBoundary>"],
+  ]],
+  [resolve(webRoot, "src/main.tsx"), [
+    ['    : await import("./mobile/MobileApp");', '    : (await Promise.all([import("./mobile/MobileApp"), composerBeforeApp()]))[0];'],
+    ['import { rememberBootSurface }', `import { composerBeforeApp } from ${JSON.stringify(resolve(webRoot, "composerPart.ts"))};\nimport { rememberBootSurface }`],
+  ]],
+  [resolve(webRoot, "src/app/AppDialogsHost.tsx"), [
+    ["import { type DraftFlush }", "import type { DraftFlush }"],
   ]],
   // An answer without the dictionary is not kept.
   [fuzzyScore, [
@@ -91,8 +104,13 @@ const shellEntries = [
   ["auth/passkeyExternalPage.ts", "shared-auth"],
   ["admin/main.tsx", "shared-admin"],
   ["main.tsx", "core"],
+  // Only what both surfaces share (below).
   ["desktop/DesktopApp.tsx", "app"],
   ["mobile/MobileApp.tsx", "mobile"],
+  // These import the editor. A phone reads them after the text (composerLater.tsx).
+  ["mobile/MobileComposer.tsx", "composer"],
+  ["documents/DraftEditor.tsx", "composer"],
+  ["desktop/DesktopApp.tsx", "desktop"],
   ["desktop/tiling/DesktopCockpitShell.tsx", "cockpit"],
 ] as const;
 
@@ -141,16 +159,23 @@ export default defineConfig({
               minShareCount: 2,
               name(id, ctx) {
                 if (!groups.size) {
-                  for (const [root, name] of shellEntries) {
-                    const entry = resolve(webRoot, "src", root);
-                    const pending = [...(ctx.getModuleInfo(entry)?.importedIds ?? [])];
+                  const local = (root: string, stop: (id: string) => boolean): Set<string> => {
+                    const found = new Set<string>();
+                    const imports = (id: string) => ctx.getModuleInfo(id)?.importedIds ?? [];
+                    const pending = [...imports(resolve(webRoot, "src", root))];
                     while (pending.length) {
                       const next = pending.pop()!;
-                      if (groups.has(next) || next.includes("node_modules") || !next.startsWith("/")) continue;
+                      if (found.has(next) || stop(next) || next.includes("node_modules") || !next.startsWith("/")) continue;
                       if (next.endsWith(workbenchEditor)) continue;
-                      groups.set(next, name);
-                      pending.push(...(ctx.getModuleInfo(next)?.importedIds ?? []));
+                      found.add(next);
+                      pending.push(...imports(next));
                     }
+                    return found;
+                  };
+                  const phone = local("mobile/MobileApp.tsx", () => false);
+                  for (const [root, name] of shellEntries) {
+                    const stop = (id: string): boolean => groups.has(id) || (name === "app" && !phone.has(id));
+                    for (const module of local(root, stop)) groups.set(module, name);
                   }
                 }
                 return groups.get(id);

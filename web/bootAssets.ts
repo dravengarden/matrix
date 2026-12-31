@@ -62,7 +62,7 @@ export const commonLanguages = new RegExp(`/node_modules/refractor/lang/(?:${[
 ].join("|")})\\.js$`);
 
 /** Read after the first conversation (later.ts) and stored with the app. */
-const laterRoots = ["SettingsShell", "fuzzyPinyin"];
+const laterRoots = ["MobileComposer", "documents/DraftEditor", "SettingsShell", "fuzzyPinyin"];
 
 const bootRoot = new RegExp(
   `(?:^|/)(?:MarkdownImpl|MobileApp|DesktopApp|DesktopCockpitShell|${[...laterRoots, ...cockpitChunks].join("|")})\\.tsx?(?:\\?.*)?$`,

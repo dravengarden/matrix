@@ -142,6 +142,7 @@ lateApproval
 lateFrozen
 lateLedgerFile
 lateSignedOut
+laterComposer
 laterFonts
 laterTap
 legacyCreate
