@@ -47,3 +47,15 @@ first open, reload and after sending one more prompt to the scripted Machine.
 With follow enabled it also requires the new prompt's operation ID in a
 delivered record on the page's own follow stream. A history reread cannot
 satisfy that assertion.
+
+## Focused delivery checks
+
+Run the same isolated stand with `mixedHistory` or `lostAnswer` in place of the line
+names. Use the standard seed (at least two sessions and three prompts per
+session). The first action changes only the stopped private copy of session 1.
+It seeds a taken steer, uncertain outcome, queued and withdrawn entries and
+one unreadable prompt that must remain held. Chromium desktop and WebKit phone
+check the outgoing bubble, warning, queue badge, rows and actions before and
+after reload. The second action drops the acknowledgement after real acceptance,
+reloads, checks the matching lookup and visible answer, and requires exactly
+one prompt at the scripted Machine. HTTP retries on the original number are allowed.

@@ -183,7 +183,7 @@ class Selection(unittest.TestCase):
             want = Counter(f"{layout} {c}" for c in CASES
                            for layout in (LAYOUTS[:2] if c in PAIRED else LAYOUTS))
             want.update(f"{layout} updateInstalled" for layout in LAYOUTS[:2])
-            self.assertEqual(want.total(), 980)
+            self.assertEqual(want.total(), 988)
             self.assertEqual(Counter(s for _, batch in cuts+pages+edge for s in batch), want)
             self.assertEqual([mode for mode, _ in edge], ["bundle", "offline", "off"])
             self.assertEqual(len({(s[0].split()[0], m) for m, s in cuts+pages+edge}), len(cuts+pages+edge))

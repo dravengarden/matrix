@@ -51,6 +51,8 @@ def contract(env, stream):
         const input = JSON.parse(await Bun.stdin.text());
         const output = decodeRequest(input);
         if (output instanceof Refusal) throw Error("generated reader refused the Rust prompt");
+        const nine = {...input, content: [...input.content, input.content[0]]};
+        if (!(decodeRequest(nine) instanceof Refusal)) throw Error("accepted nine images");
         console.log(JSON.stringify(output));
     """
     result = subprocess.run(

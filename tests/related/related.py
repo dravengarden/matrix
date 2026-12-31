@@ -321,6 +321,12 @@ def rust_edit(path, text, changes, plan):
             for name in guards:
                 plan.add("guard:" + name, path + " changed guard or helper")
             continue
+        if path == SVC + "tests/release_contract.rs" and case == "attachment_round_trip":
+            plan.add("contract:producer:Attachments", "Rust request and generated TypeScript decoder")
+            continue
+        if path == SVC + "tests/join/manage.rs" and case.startswith("trash_alone_"):
+            plan.add("websocket:service::host:websocket::workers::manage::" + case, "ignored host test with staged session")
+            continue
         plan.add(
             ("native:" if "/tests/" in path else "gate:") + case,
             path + " test body or local helper",
@@ -392,6 +398,13 @@ def route(plan, path, text, changes):
                 {n}, {k: v for k, _, _, v in helpers}, {k: v for k, _, _, v in rows}
             ):
                 plan.gap(path + "::" + n, "stand-in fixture declarations + typecheck")
+    elif path == "tests/session-choice/draft.test.ts":
+        plan.add("bun:" + path + "#typing while pictures", "two-reload composer draft fixture")
+    elif path == "tests/slow-line/mixed.py":
+        plan.add("real:mixedHistory", "private mixed ledger")
+    elif path == "tests/slow-line/stand.sh":
+        plan.add("real:mixedHistory", "private ledger copy and guest exit")
+        plan.add("real:lostAnswer", "check the scripted Machine delivery")
     elif path.startswith("tests/session-choice/"):
         rows, _ = browser_index(source(REF, HARNESS))
         symbols = {
@@ -409,6 +422,12 @@ def route(plan, path, text, changes):
         if not hits:
             plan.gap(path, "fixture consumers " + path)
     elif path == "tests/slow-line/measure.mts":
+        cases = {name for name, start, end, _ in blocks(text, r"^async function (\w+)\(")
+                 if overlaps(changes, start, end)}
+        for name in cases & {"lostAnswer", "mixedHistory"}:
+            plan.add("real:" + name, "edited slow-line action")
+        if cases and cases <= {"lostAnswer", "mixedHistory"}:
+            return
         if "function queueRows" in text and any(
             a >= text[: text.index("function queueRows")].count("\n")
             or (
@@ -731,6 +750,31 @@ def prefer_records(plan):
                 del plan.links[key]
 
 
+def action_links(path, diff, plan):
+    """Performed witnesses added after the coverage recording."""
+    lines = "\n".join(line[1:] for line in diff.splitlines() if line[:1] in "+-" and not line.startswith(("---","+++")))
+    if path == "web/src/draftStore.ts" and re.search(r"attachmentsInDatabase|awaitingDatabase|restoreOnce|schedulePersist", lines):
+        plan.add("bun:tests/session-choice/draft.test.ts#typing while pictures", "two page loads of draftStore during restore")
+    if path == "web/src/SessionList.tsx" and re.search(r"mobileDrawer|clearance|[pP]addingTop|\bpt:", lines):
+        plan.add("stand:listInset@webkit-phone", "open the drawer at scroll zero with system clearance")
+    if path == GUI + "install.ts" and re.search(r"#lost|#newSide|#await|#finish", lines):
+        plan.add("stand:firstConnection", "first watch fails before the line opens")
+    if path == SVC + "src/host/config.rs" and re.search(r"delete_permanently|\btrash:", diff):
+        plan.add("websocket:service::host:websocket::workers::manage::trash_alone_never_offers_or_accepts_permanent_deletion",
+                 "read projects and try erasure with only trash configured")
+    if path == SVC + "src/join/queue_lease.rs" and "expires" in lines:
+        plan.add("gate:service:join::queue_lease::only_the_current_page_can_extend_a_live_lease",
+                 "renew immediately before, at and after expiry")
+    if (path == SVC + "src/http.rs" and re.search(r"readable|queue_only|bounded", lines)
+            or path == SVC + "src/join/view.rs" and re.search(r"Visible::|prompt_status|steers|dropped", lines)
+            or path == GUI + "line.ts" and re.search(r"queued\b|unclear\b|Delivery unconfirmed|\.moved|inOrder", lines)):
+        plan.add("real:mixedHistory", "queue_only history through HTTP, queue partition and visible actions")
+    if path in (GUI + "dispatch.ts", GUI + "line.ts", SVC + "src/join/view.rs") and re.search(
+        r"lookup|Lookup|promptMatches|settleRefusal|#repeat|#recover", lines
+    ):
+        plan.add("real:lostAnswer", "journal recovery and receipt lookup after an accepted prompt loses its answer")
+
+
 def select(
     base, head, edges=(), product_only=False, *, paths=None, retrospective=False
 ):
@@ -802,6 +846,7 @@ def select(
             else:
                 compact.apply(plan, edges, base, head, path, retrospective)
             compact.blind_spots(plan, path)
+        action_links(path, git("diff", "-U3", base, head, "--", path) if path.endswith("/host/config.rs") else diff, plan)
         add_frames(plan, path, diff)
         for name, reasons in plan.links.items():
             combined.links[name].update(reasons)

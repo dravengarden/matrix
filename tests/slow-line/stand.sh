@@ -20,6 +20,7 @@ SPKI=$(openssl x509 -in "$STAND/cert.pem" -pubkey -noout | openssl pkey -pubin -
 export SPKI
 # The paths inside the ledger's configuration name the directory it was made in.
 cp -r --reflink=auto "$LEDGER" "$STAND/root"
+if [[ " $* " == *" mixedHistory "* ]]; then python3 "$here/mixed.py"; fi
 sed -i "s#$(cat "$LEDGER/made-at")#$STAND/root#g" "$STAND/root/config" "$STAND/root/machine"
 printf '10.9.1.1 service.invalid\n10.9.2.1 files.slow.test\n127.0.0.1 localhost\n' >"$STAND/hosts"
 exec 3>&1
@@ -52,6 +53,11 @@ unshare -Urnm --kill-child bash -c '
   export NEAR=$$
   code=0
   nsenter -t "$far" -n node "$HERE/measure.mts" "$@" || code=$?
-  touch "$SLOW_ROOT/stop"; wait $guest || true
-  kill $edge "$far"; exit $code
+  touch "$SLOW_ROOT/stop"; wait $guest || code=1
+  kill $edge "$far"
+  if [[ " $* " == *" lostAnswer "* ]]; then
+    # Repeating the HTTP operation after a cut must never repeat the Machine prompt.
+    test "$(grep -cE "^MACHINE [0-9]+ n-t0000000 \"prompt\"$" "$OUT/service.log")" = 1 || exit 1
+  fi
+  exit $code
 ' stand "$@"

@@ -9,6 +9,33 @@ fn rename(operation: &str, title: &str) -> Value {
 
 #[tokio::test]
 #[ignore = "staged session Pack"]
+async fn trash_alone_never_offers_or_accepts_permanent_deletion() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = prepare(root.path())?;
+    let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    settings["trash"] = json!(true);
+    settings
+        .as_object_mut()
+        .unwrap()
+        .remove("delete_permanently");
+    fs::write(&cfg, settings.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (status, body) = host.request("/v1/projects", None, &headers).await?;
+    let offers: Value = serde_json::from_str(&body)?;
+    assert_eq!(status, 200);
+    assert_eq!(offers["trash"], true);
+    assert_ne!(offers["delete_permanently"], true);
+    let erase = json!({"tag":"erase","operation":"erase","sessions":[{"session":"n-a","version":"v","content":"c"}]});
+    let (status, _) = host
+        .request("/v1/trash", Some(&erase.to_string()), &headers)
+        .await?;
+    assert_eq!(status, 404);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
 async fn manage_info_is_for_a_person_and_an_offer() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = prepare(root.path())?;

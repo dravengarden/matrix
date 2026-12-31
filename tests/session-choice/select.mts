@@ -2609,6 +2609,40 @@ const cases: Readonly<
     await entry.locator('[data-undo-state="used"]').waitFor();
     assert.deepEqual(commands.filter(q => q["tag"] === "restore").map(q => q["session"]), ["n-second"]);
   },
+  async firstConnection(context, url, phone) {
+    start([]);
+    const page = context.pages()[0] ?? await context.newPage();
+    const cut = page.waitForRequest("**/v1/watch");
+    await page.route("**/v1/watch", route => route.abort("connectionreset"), { times: 1 });
+    await page.goto(url + "?session=n-first", { waitUntil: "commit" });
+    await cut;
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor({ timeout: 12000 });
+    await type(page, phone, "send on the recovered connection");
+    await send(page, phone, 5000);
+    await until("first connection recovered", () => sessions.get("n-first")?.some(row => row.text === "send on the recovered connection") === true);
+  },
+  async listInset(context, url, phone) {
+    start([]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    if (phone) {
+      await page.addStyleTag({ content: "* { --matrix-system-top-clearance: 90px !important }" });
+      await page.getByRole("button", { name: "Open sessions", exact: true }).click();
+    }
+    const rows = page.getByText(/^Title n-(first|second)$/).filter({ visible: true });
+    await rows.first().waitFor();
+    const row = rows.first();
+    await row.evaluate(node => {
+      for (let el = node.parentElement; el; el = el.parentElement) {
+        if (getComputedStyle(el).overflowY === "auto") el.scrollTop = 0;
+      }
+    });
+    await row.scrollIntoViewIfNeeded();
+    const box = await row.boundingBox();
+    assert(box && box.y >= (phone ? 90 : 0), "first session under the status bar: " + box?.y);
+    await row.click({trial:true});
+  },
   async legacyNavigate(context, url, phone) {
     start([]);
     const page = context.pages()[0] ?? await context.newPage();

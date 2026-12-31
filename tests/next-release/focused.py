@@ -27,6 +27,12 @@ def walk(name, env, stream):
         HOST_TEST=candidate.program(env, "HOST_TEST", stream),
     )
     cmd = ["bash", "tests/slow-line/stand.sh", env["SLOW_LEDGER"], pin("page")]
+    if name in ("real:mixedHistory", "real:lostAnswer"):
+        action = name.split(":")[1]
+        env["SLOW_CONFIG"] = json.dumps({"transcript_follow": True})
+        subprocess.run(["timeout", "75s", *cmd, logs / action, action],
+                       env=env, check=True, stdout=stream, stderr=subprocess.STDOUT)
+        return
     if name == "real:queueRows":
         for follow in [False, True]:
             env["SLOW_CONFIG"] = json.dumps({"transcript_follow": follow})
@@ -139,6 +145,8 @@ def execute(name, env, stream, args):
     if name in (
         "real:walk",
         "real:queueRows",
+        "real:mixedHistory",
+        "real:lostAnswer",
         "group:slow-line near cold (dispatch control)",
     ):
         walk(name, env, stream)

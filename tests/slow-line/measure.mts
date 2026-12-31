@@ -527,7 +527,112 @@ async function releaseActions(page: Page, operation: string): Promise<void> {
   action("takeBack");
 }
 
-if (chosen.includes("releaseWalk")) {
+// The outgoing head lives in the transcript. Only followers count in Queue.
+async function mixedHistory(kind: "desktop" | "webkit"): Promise<void> {
+  const { context, page } = await start(kind, mkdtempSync(join(tmpdir(), "mixed-")));
+  const phone = kind === "webkit";
+  const id = session(1);
+  const bubble = page.locator('[data-optimistic-user-bubble="outgoing"]:visible');
+  const toggle = page.locator(phone ? 'button[aria-label$=" queued messages"]' : '[data-composer-action="companion-queue"]');
+  const rows = page.locator(phone ? '[data-mobile-pending-panel="queued"] [data-mobile-pending-row]' :
+    '[data-desktop-region="prompt.queued"] [data-desktop-item]');
+  page.setDefaultTimeout(10000);
+  try {
+    for (const phase of ["fresh", "reload"]) {
+      const history = page.waitForResponse(r => r.ok() && r.url().endsWith("/v1/commands") &&
+        r.request().postDataJSON().tag === "history" && r.request().postDataJSON().session === id &&
+        r.request().headers()["matrix-reads"]?.includes("queue_only") === true);
+      if (phase === "fresh") await page.goto(url + "?session=" + id, {waitUntil:"commit"});
+      else await page.reload({waitUntil:"commit"});
+      const record = await (await history).json();
+      // Wait for the real history, including its separate unknown-delivery warning.
+      await page.getByText(/Delivery unconfirmed.*Now work on step 2/).filter({visible:true}).first().waitFor();
+      await toggle.waitFor();
+      assert.match(await toggle.innerText(), /^2\b/, kind + " " + phase + " queue badge");
+      await bubble.getByText("waiting for delivery", {exact:true}).waitFor();
+      await bubble.locator("..").getByRole("button",{name:"Cancel and keep it in Drafts",exact:true}).waitFor();
+      if (!await rows.first().isVisible()) await toggle.click();
+      await rows.nth(1).waitFor();
+      assert.equal(await rows.count(), 2);
+      for (const [i, text] of ["queued follow-up","Prompt text unavailable in this view"].entries()) {
+        const row = rows.nth(i);
+        assert.ok((await row.innerText()).includes(text), kind + " " + phase + " " + text);
+        if (phone) {
+          await row.getByRole("button", { name: "send now", exact: true }).waitFor();
+          await row.getByRole("button", { name: "message actions" }).click();
+          for (const name of ["Cancel and keep in Drafts", "Edit", "Remove"])
+            await page.getByRole("menuitem", { name, exact: true }).waitFor();
+          await page.keyboard.press("Escape");
+          await page.getByRole("menu").waitFor({ state: "hidden" });
+        } else {
+          await row.hover();
+          for (const name of ["Edit message", "Steer / Deliver…", "Back to Draft", "Remove message"])
+            await row.getByRole("button", { name, exact: true }).waitFor();
+        }
+      }
+      assert.deepEqual(record.queue.prompts, ["waiting","following","unreadable"]);
+      assert.equal(record.items[0].state.tag, "delivered");
+      assert.equal(record.items[1].steers[0].state, "taken");
+      assert.equal(record.items[2].state.tag, "unknown");
+      assert.deepEqual(record.items.slice(-4).map((item: {state:{tag:string}}) => item.state.tag),
+        ["waiting","waiting","kept","held"]);
+      assert.equal(record.items.at(-2).moved, false);
+      console.log("ok mixedHistory", kind, phase);
+    }
+  } finally { await context.close(); }
+}
+
+async function lostAnswer(): Promise<void> {
+  shape("near");
+  const {context,page}=await start("desktop",mkdtempSync(join(tmpdir(),"lookup-")));
+  const id = session(0);
+  const text = "mark88888 recover the lost acknowledgement";
+  const attempts: string[] = [];
+  let accepted: string | undefined;
+  page.setDefaultTimeout(12000);
+  try {
+    await page.goto(url+"?session="+id,{waitUntil:"commit"});
+    await page.waitForFunction(live);
+    await page.waitForFunction(shown("begins",id));
+    await page.route("**/v1/commands", async route => {
+      const data = route.request().postDataJSON();
+      if (data.tag !== "prompt") return route.continue();
+      attempts.push(data.operation);
+      if (attempts.length > 1) return route.continue();
+      const response = await context.request.fetch(route.request(), { ignoreHTTPSErrors: true });
+      const answer = await response.json();
+      accepted = answer.operation;
+      assert.equal(answer.tag,"accepted");
+      assert.equal(answer.operation,data.operation);
+      await route.abort("connectionreset");
+    });
+    const lost = page.waitForEvent("requestfailed", req => req.url().endsWith("/v1/commands") && req.postDataJSON().tag === "prompt");
+    const lookup = page.waitForResponse(r => r.url().endsWith("/v1/commands") && r.request().postDataJSON().tag === "lookup");
+    await type(page,false,text);
+    await page.keyboard.press("Control+Enter");
+    await page.locator("[role=menuitem][data-delivery-command=next]").waitFor();
+    await press(page,false);
+    await lost;
+    assert.ok(accepted);
+    await page.reload({waitUntil:"commit"});
+    const result = await (await lookup).json();
+    assert.equal(result.operation, accepted);
+    assert.equal(result.record.summary.session, id);
+    assert.equal(result.tag,"lookup_result");
+    assert.deepEqual([...new Set(attempts)],[result.operation]);
+    await page.waitForFunction(shown("mark88888",id));
+    await page.waitForFunction('document.body.innerText.split("mark88888").at(-1).includes("word39")');
+    assert.equal(await page.locator(`[data-transcript-session="${id}"]:visible`).getByText(text, {exact:true}).count(), 1);
+    assert.equal(await page.getByRole("button", {name:"Check message"}).count(), 0);
+    console.log("ok lostAnswer");
+  } finally {await context.close();}
+}
+if (chosen.includes("lostAnswer")) {
+  await lostAnswer();
+} else if (chosen.includes("mixedHistory")) {
+  shape("near");
+  for (const kind of pick<"desktop" | "webkit">(["desktop","webkit"], ["desktop","webkit"])) await mixedHistory(kind);
+} else if (chosen.includes("releaseWalk")) {
   await queueRows(true);
 } else if (chosen.includes("queueRows")) {
   await queueRows();

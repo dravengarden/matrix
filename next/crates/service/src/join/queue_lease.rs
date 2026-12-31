@@ -262,7 +262,13 @@ fn only_the_current_page_can_extend_a_live_lease() -> Result<()> {
     update(&tx, &renew, "person", 99)?;
     assert_eq!(current(&tx, "n-a", 100)?, Some(renew.editing.clone()));
     assert_eq!(current(&tx, "n-a", 99 + TTL)?, None);
-    assert!(update(&tx, &renew, "person", 99 + TTL).is_err());
+    for now in [99 + TTL, 100 + TTL] {
+        assert!(
+            update(&tx, &renew, "person", now).is_err(),
+            "renewed at {now}"
+        );
+        assert_eq!(current(&tx, "n-a", now)?, None);
+    }
     Ok(())
 }
 

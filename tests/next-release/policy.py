@@ -38,6 +38,8 @@ COST = {
     "build:service": 112,
     "nix:workspace": 318.07,  # separate derivation, includes its own build
     "real:queueRows": 144.6,
+    "real:mixedHistory": 6.66,
+    "real:lostAnswer": 2.83,
     "measure:queue_gap": 221.1,
     "check:types": 4.08,
     "check:bindings": 1.08,
@@ -438,7 +440,7 @@ def build(args):
     if not args.full:
         if (
             WALK in links
-            or "real:queueRows" in links
+            or any(k.startswith("real:") for k in links)
             or any(k.startswith("group:slow-line") for k in links)
         ):
             needed.update(("service", "page", "web", "session"))
