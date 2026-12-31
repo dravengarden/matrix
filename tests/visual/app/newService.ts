@@ -155,6 +155,8 @@ if (boot.waking !== undefined) {
 /** Stored readings: a five-hour and a weekly window of each account. */
 function settings(name: string): Response {
   const reset = Math.floor(Date.now() / 1000) + 7_200;
+  const old = boot.quotaOld === true;
+  const google = old ? Date.now() - 28 * 3.6e6 : Date.now();
   if (name === "usage")
     return Response.json({
       usage: [
@@ -169,11 +171,23 @@ function settings(name: string): Response {
         {
           label: "research",
           quota: {
-            read_ms: Date.now(),
+            read_ms: google,
             limits: [
-              { id: "gemini-5h", name: "Gemini Models", used: 12, reset, minutes: 300 },
+              {
+                id: "gemini-5h",
+                name: "Gemini Models",
+                used: 12,
+                reset: old ? reset - 90_000 : reset,
+                minutes: 300,
+              },
               { id: "gemini-w", name: "Gemini Models", used: 44, reset, minutes: 10_080 },
             ],
+          },
+          refresh: {
+            last_ms: Date.now() - 60_000,
+            next_ms: Date.now() + 240_000,
+            busy: false,
+            ...(old ? { failed: "no_reading" } : {}),
           },
         },
       ],

@@ -71,6 +71,8 @@ export interface NewServiceBoot {
   readonly pushLost?: boolean;
   /** The accounts have stored quota readings. */
   readonly quota?: boolean;
+  /** The Google reading is of yesterday and its five-hour window has ended. */
+  readonly quotaOld?: boolean;
   /** The worker of the open session sleeps, and a prompt waits for its start. */
   readonly waking?: "starting" | "refused";
 }
