@@ -224,6 +224,7 @@ put() { echo "config $1"; }
 same_run() { echo stable; }
 run_id() { echo pid; }
 systemctl() { echo "mock $*"; }
+unit_state() { echo inactive; }
 python3() {
   if [ "${3:-}" = restored ]; then echo "verify $5"; [ "$5" = "$GOOD" ]; else return 0; fi
 }
