@@ -1207,7 +1207,7 @@ async fn calls_snapshot_change() -> Result<()> {
                 ));
                 StartGate::Open
             } else {
-                next.clone()
+                next
             }
         });
         let got = ask(&source, "n-a", action, args.clone(), op, all).await;
