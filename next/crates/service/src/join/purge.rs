@@ -1057,7 +1057,7 @@ impl Joined {
                     gone
                 }
             };
-            Self::forget_texts(tx, tables, plan, who.map(|(who, _)| who))?;
+            Self::forget_texts(tx, tables, plan)?;
             let mut uploads = BTreeSet::new();
             for s in plan.keys() {
                 self.own_uploads(tx, tables, s, &mut uploads)?;
@@ -1140,36 +1140,20 @@ impl Joined {
         Ok(())
     }
 
-    /// The translations of these sessions, made for the person they belong to. One
-    /// that is still on its way finds no row any more and is not stored. A text
-    /// that this person also read in another session stays.
-    fn forget_texts(
-        tx: &Transaction<'_>,
-        tables: &[ledger::Table],
-        plan: &Plan,
-        who: Option<&Principal>,
-    ) -> Result<()> {
+    /// The source links identify every reader, even when the session no
+    /// longer has a person behind it. Keep texts linked to another session.
+    fn forget_texts(tx: &Transaction<'_>, tables: &[ledger::Table], plan: &Plan) -> Result<()> {
         if !tables.iter().any(|t| t.name == "reader_sources") {
             return Ok(());
         }
-        let mut owners = BTreeMap::new();
-        for s in plan.keys() {
-            let asks = match who {
-                Some(Principal::Person(subject)) => Some(subject.clone()),
-                _ => None,
-            };
-            owners.insert(s, person_of(tx, s)?.or(asks));
-        }
         let all = serde_json::to_string(&plan.keys().collect::<Vec<_>>())?;
-        for (s, owner) in owners {
-            tx.execute(
-                "DELETE FROM reader_cache WHERE owner=?1
-                 AND key IN (SELECT key FROM reader_sources WHERE owner=?1 AND session=?2)
-                 AND NOT EXISTS(SELECT 1 FROM reader_sources o WHERE o.owner=?1 AND o.key=reader_cache.key
-                 AND o.session NOT IN (SELECT value FROM json_each(?3)))",
-                (owner, s, &all),
-            )?;
-        }
+        tx.execute(
+            "DELETE FROM reader_cache WHERE EXISTS(SELECT 1 FROM reader_sources s
+              WHERE s.owner=reader_cache.owner AND s.key=reader_cache.key AND s.session IN (SELECT value FROM json_each(?1)))
+            AND NOT EXISTS(SELECT 1 FROM reader_sources o
+              WHERE o.owner=reader_cache.owner AND o.key=reader_cache.key AND o.session NOT IN (SELECT value FROM json_each(?1)))",
+            [all],
+        )?;
         Ok(())
     }
 
