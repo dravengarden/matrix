@@ -195,8 +195,6 @@ impl Joined {
         }
         Ok(())
     }
-    /// A session prompted by another one runs with no more than that one has:
-    /// the narrower of its chosen mode and the one its turn runs with.
     /// What this session may do without asking, as far as anybody knows.
     fn allowed_mode(&self, tx: &Transaction<'_>, s: &str, reg: &Registration) -> Result<u8> {
         let mut most = chosen(tx, s)?.map_or(Ok(FULL), |v| rank(&v))?;
@@ -221,6 +219,8 @@ impl Joined {
         Ok(most < FULL && chosen(tx, target)?.map_or(Ok(FULL), |v| rank(&v))? > most)
     }
 
+    /// A session prompted by another one runs with no more than that one has:
+    /// the narrower of its chosen mode and the one its turn runs with.
     pub(super) fn limit_mode(
         &self,
         tx: &Transaction<'_>,

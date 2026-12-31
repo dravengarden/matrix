@@ -14,6 +14,10 @@ use crate::join::control::{Order, domain_operation};
 use errors::Error;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeSet,
+    sync::{Mutex, PoisonError},
+};
 
 /// One name of the old catalogue, with its old input text.
 struct Operation {
@@ -104,20 +108,48 @@ async fn answer(door: Door, ask: Ask) -> Value {
     }
 }
 
+/// The operations at work now. A repeat meanwhile cannot know their outcome.
+static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+struct Running(String);
+
+impl Running {
+    fn enter(domain: &str) -> Option<Self> {
+        let mut all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        all.insert(domain.to_owned())
+            .then(|| Self(domain.to_owned()))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        all.remove(&self.0);
+    }
+}
+
 async fn apply(door: Door, ask: Ask) -> Value {
     let (write, part) = match parse(door, ask) {
         Ok(parsed) => parsed,
         Err(refusal) => return refusal,
     };
+    let Some(running) = Running::enter(&write.domain) else {
+        return errors::uncertain();
+    };
     match write.door.root.operation(write.caller(), &write.operation) {
         Ok(None) => {}
         Ok(Some(_)) => return write.settled(None),
-        Err(_) => return write.refused("unavailable".into()),
+        // It may have a receipt that cannot be read now.
+        Err(_) => return errors::uncertain(),
     }
     // A caller that goes away must not cut an effect from its receipt.
-    tokio::spawn((part.answer)(write))
-        .await
-        .unwrap_or_else(|_| errors::uncertain())
+    let work = (part.answer)(write);
+    tokio::spawn(async move {
+        let _running = running;
+        work.await
+    })
+    .await
+    .unwrap_or_else(|_| errors::uncertain())
 }
 
 fn parse(door: Door, ask: Ask) -> Result<(Write, &'static Part), Value> {
@@ -182,7 +214,10 @@ fn parse(door: Door, ask: Ask) -> Result<(Write, &'static Part), Value> {
 
 /// How long the caller wants to wait for the answer changes no effect.
 fn digest(mut args: Value) -> String {
-    if let Some(input) = args["input"].as_object_mut() {
+    if args["input"]["wait_ms_before_async"].is_u64()
+        && args["input"]["notify"] == true
+        && let Some(input) = args["input"].as_object_mut()
+    {
         input.remove("wait_ms_before_async");
     }
     canonical(&args)
@@ -273,6 +308,9 @@ fn read(door: &Door, op: &str, args: &Value) -> Result<Value, Error> {
                 .map_err(|_| Error::from("unavailable"))?
                 .map_or_else(unknown, |(_, receipt)| receipt);
             let all = json!({"describe":true});
+            if args.get("selection").is_some_and(|s| !s.is_object()) {
+                return Err(errors::argument("selection must be an object"));
+            }
             Ok(json!({"revision":canonical(&value),
                 "page":select::select(&value, args.get("selection").unwrap_or(&all))?}))
         }

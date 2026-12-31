@@ -476,7 +476,24 @@ impl Joined {
     }
 
     fn outcome_of(&self, w: &Watch) -> Result<Option<Outcome>> {
-        let (s, id) = (&w.child, command(&w.prompt));
+        let s = &w.child;
+        // A person may have put it into the running turn. Then that turn is
+        // its own, once the worker took it. Until then nobody knows.
+        let steered: Option<(String, String)> = self.db.read_with(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT t.state,t.prompt FROM steer_sources x JOIN service_steers t USING(session,operation)
+                     WHERE x.session=? AND x.queued=?",
+                    (s, &w.prompt),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?)
+        })?;
+        let id = match steered {
+            Some((state, turn)) if state == "taken" => command(&turn),
+            Some(_) => return Ok(None),
+            None => command(&w.prompt),
+        };
         let (attempt, dropped, drafted, end) = self.db.read_with(|tx| {
             let attempt: Option<String> = tx.query_row(
                 "SELECT attempt FROM service_ops WHERE session=? AND id=?",
@@ -489,7 +506,7 @@ impl Joined {
             let dropped = exists(
                 "SELECT EXISTS(SELECT 1 FROM service_dropped WHERE session=? AND id=?)",
                 &id,
-            )? || steer_source::consumed(tx, s, &w.prompt)?;
+            )?;
             let drafted = exists(
                 "SELECT EXISTS(SELECT 1 FROM service_drafts WHERE session=? AND id=? AND body IS NOT NULL)",
                 &w.prompt,

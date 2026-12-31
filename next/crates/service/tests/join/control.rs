@@ -265,6 +265,102 @@ async fn a_message_joins_the_running_turn_or_says_that_it_did_not() -> Result<()
     r.host.stop().await
 }
 
+/// A person puts the waiting message into the running turn.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_watched_message_that_a_person_adds_to_a_turn_ends_with_it() -> Result<()> {
+    for outcome in ["injected", "not_delivered"] {
+        let root = tempfile::tempdir()?;
+        let mut r = pair(root.path(), |v| {
+            for flag in ["steer", "delivery_steer", "steer_source"] {
+                v[flag] = json!(true);
+            }
+        })
+        .await?;
+        r.finish("n-a", "EndTurn").await?;
+        let sent = r
+            .apply("one", submit(TARGET, "left", json!({"notify":true})))
+            .await?;
+        let id = sent["value"]["prompt"].clone();
+        r.pump(500).await?;
+        let page = json!({"tag":"history","session":TARGET});
+        let page = api_reading(&r.host, &page, "delivery").await?;
+        let mut steer = json!({"tag":"steer","operation":"take","session":TARGET,"text":"left","target":page["summary"]["steer"]["target"],
+            "consume_source":{"kind":"queued","id":id}});
+        steer["prompt"] = page["summary"]["steer"]["prompt"].clone();
+        let taken = r.person(steer).await?;
+        ensure!(taken["tag"] == "accepted", "{taken} {page}");
+        r.until("no addition", |r| !r.other.is_empty()).await?;
+        r.pump(1500).await?;
+        ensure!(r.told().is_empty(), "told before anybody knew");
+        let command: Value = serde_json::from_str(&r.other[0]["steer ".len()..])?;
+        r.ev(TARGET, json!({"event":"update","update":{"sessionUpdate":"cowboy_steering_result","cmid":command["cmid"],"outcome":outcome}}))
+            .await?;
+        r.pump(1500).await?;
+        ensure!(r.told().is_empty(), "told in the middle of the turn");
+        r.finish(TARGET, "EndTurn").await?;
+        if outcome == "not_delivered" {
+            r.until("the message did not run", |r| r.texts(TARGET).len() == 2)
+                .await?;
+            r.pump(1500).await?;
+            ensure!(r.told().is_empty(), "told before its own turn ended");
+            r.finish(TARGET, "EndTurn").await?;
+        }
+        r.until("the caller was not told", |r| r.told().len() == 1)
+            .await?;
+        ensure!(r.told()[0].contains(" finished the turn for your message "));
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_repeat_at_the_same_time_says_only_what_is_known() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |_| {}).await?;
+    let ask = submit(TARGET, "hello", json!({}));
+    for n in 0..5 {
+        let mut action = invoke("control.apply", ask.clone());
+        action["operation"] = json!(format!("at-once-{n}"));
+        for id in ["left", "right"] {
+            let call = json!({"type":"event","event":{"event":"managed_call","request_id":format!("{id}-{n}"),"grant":r.grants["n-a"],"action":action}});
+            r.ws.send(Message::Text(call.to_string().into())).await?;
+        }
+        let ids = [format!("left-{n}"), format!("right-{n}")];
+        r.until("no answers", |r| {
+            ids.iter().all(|id| r.replies.contains_key(id))
+        })
+        .await?;
+        let mut stored = 0;
+        for id in &ids {
+            let reply = r.replies.remove(id).context("no reply")?;
+            if reply["state"] == "ok" {
+                assert_eq!(reply["value"]["status"], "accepted", "{reply}");
+                stored += 1;
+            } else {
+                assert_eq!(reply["error"]["code"], "outcome_unknown", "{reply}");
+                assert_eq!(reply["error"]["admission"], "unknown");
+            }
+        }
+        ensure!(stored > 0);
+    }
+    assert_eq!(
+        r.hist(TARGET).await?["items"].as_array().map(Vec::len),
+        Some(6)
+    );
+    // The wait is no part of the message only where it is accepted.
+    let wait = submit(TARGET, "hello", json!({"wait_ms_before_async":100}));
+    let changed = r.apply("at-once-0", wait).await?;
+    assert_eq!(changed["error"]["code"], "operation_conflict");
+    for selection in [json!([]), json!(false)] {
+        let read = json!({"name":"operations.receipt","input":{"operation":"at-once-0"},"selection":selection});
+        let read = r.ask("n-a", "", "control.read", read).await?;
+        assert_eq!(read["error"]["code"], "invalid_argument", "{read}");
+    }
+    r.host.stop().await
+}
+
 #[tokio::test]
 #[ignore = "staged service"]
 async fn only_open_sessions_of_the_same_person_take_messages() -> Result<()> {
