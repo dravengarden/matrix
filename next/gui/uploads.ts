@@ -11,7 +11,10 @@ import { download, transferMs } from "./link.ts";
 import type { Call } from "./service.ts";
 import type { Json } from "./wire.ts";
 
-const limit = 8 * 1024 * 1024;
+const cacheLimit = 8 * 1024 * 1024;
+// client_ws.rs leaves Axum's 16 MiB frame size unchanged. Content
+// includes base64 and JSON escapes. The local cache is independent.
+const limit = 16 * 1024 * 1024;
 const path = (digest: string) => "/v1/uploads/" + digest;
 const init = (signal = AbortSignal.timeout(30000)): RequestInit => ({
   signal,
@@ -63,11 +66,13 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
     let bytes: Uint8Array<ArrayBuffer>;
     if (!image && typeof text === "string" && data === undefined)
       bytes = new TextEncoder().encode(text);
-    else if (typeof data === "string" && data.length <= 12 * 1024 * 1024)
+    else if (typeof data === "string" && data.length <= limit)
       bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
     else throw new Error("Invalid data");
     total += bytes.length;
-    if (total > limit || bytes.length === 0) throw new PromptProblem(bytes.length ? "Attachments exceed 8 MiB." : "An attachment is empty.");
+    if (bytes.length === 0) throw new PromptProblem("An attachment is empty.");
+    if (total > limit)
+      throw new PromptProblem("附件编码后超过 16 MiB。");
     const name =
       !image && typeof uri === "string"
         ? decodeURIComponent(uri.slice("attachment:///".length))
@@ -82,6 +87,8 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
   }
   // The current composer emits text segments as well as the original
   // text. Only the original crosses the API. Verify every inline slot.
+  if (total > 8 * 1024 * 1024 && new TextEncoder().encode(JSON.stringify(content)).length > limit)
+    throw new PromptProblem("附件编码后超过 16 MiB。");
   if (result.length > 8) throw new PromptProblem("Choose at most eight attachments.");
   if (inline.length > result.length)
     throw new PromptProblem("Incomplete prompt. An attachment is missing. Remove its chip or attach the file again.");
@@ -177,13 +184,13 @@ export class Attachments {
   }
   remember(session: string, { bytes, media, part }: Upload): void {
     this.check();
-    if (bytes.length === 0 || bytes.length > limit) return;
+    if (bytes.length === 0 || bytes.length > cacheLimit) return;
     const key = JSON.stringify([session, part.digest]);
     this.#items.delete(key);
     let size = bytes.length;
     for (const blob of this.#items.values()) size += blob.size;
     for (const [old, blob] of this.#items) {
-      if (size <= limit && this.#items.size < 32) break;
+      if (size <= cacheLimit && this.#items.size < 32) break;
       size -= blob.size;
       this.#items.delete(old);
     }
