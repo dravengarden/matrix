@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part7.generated.ts";
-import { Refusal, brand, record, refusal, newer, type T_ResourceNumber, decodeResourceNumber, type T_ResourceName, decodeResourceName, type T_Id, decodeId, type T_ExtensionResource, decodeExtensionResource, type T_PullQuery, decodePullQuery, type T_Editing, decodeEditing, type T_LeaseAction, decodeLeaseAction, type T_Count, decodeCount, type T_FileName, decodeFileName, type T_Detail, decodeDetail, type T_Body, decodeBody, array, type T_CallFlag, decodeCallFlag, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_FoundMessages, decodeFoundMessages, type T_UploadDigest, decodeUploadDigest, type T_PromptText, decodePromptText, type T_DraftMark, decodeDraftMark, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_TranscriptLimit, decodeTranscriptLimit, type T_Erase, decodeErase, type T_Erased, decodeErased, type T_KeepFor, decodeKeepFor, type T_Gone, decodeGone, type T_GoneItems, decodeGoneItems, type T_DraftsGone, decodeDraftsGone, type T_KeptItems, decodeKeptItems, type T_FilePath, decodeFilePath, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part7.generated.ts";
+import { Refusal, brand, record, refusal, newer, type T_ResourceNumber, decodeResourceNumber, type T_ResourceName, decodeResourceName, type T_Id, decodeId, type T_ExtensionResource, decodeExtensionResource, type T_PullQuery, decodePullQuery, type T_Editing, decodeEditing, type T_LeaseAction, decodeLeaseAction, type T_Count, decodeCount, type T_FileName, decodeFileName, type T_Detail, decodeDetail, type T_Body, decodeBody, array, type T_CallFlag, decodeCallFlag, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_FoundMessages, decodeFoundMessages, type T_UploadDigest, decodeUploadDigest, type T_AnswerInput, decodeAnswerInput, type T_PromptText, decodePromptText, type T_DraftMark, decodeDraftMark, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_TranscriptLimit, decodeTranscriptLimit, type T_Erase, decodeErase, type T_Erased, decodeErased, type T_KeepFor, decodeKeepFor, type T_Gone, decodeGone, type T_GoneItems, decodeGoneItems, type T_DraftsGone, decodeDraftsGone, type T_KeptItems, decodeKeptItems, type T_FilePath, decodeFilePath, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part7.generated.ts";
 
 
 export type T_PullName = string & { readonly [brand]: "Service.PullName" };
@@ -251,7 +251,7 @@ export function decodeSelectionRequest(raw: unknown): T_SelectionRequest | Refus
   return { ...(v_task === undefined ? {} : { task: v_task }), ...(v_root === undefined ? {} : { root: v_root }), ...(v_base === undefined ? {} : { base: v_base }), files: v_files, ...(v_focus === undefined ? {} : { focus: v_focus }), ...(v_provider === undefined ? {} : { provider: v_provider }), ...(v_notify === undefined ? {} : { notify: v_notify }), ...(v_risk === undefined ? {} : { risk: v_risk }), ...(v_title === undefined ? {} : { title: v_title }) };
 }
 
-export type T_SideAsk = { readonly session: T_Id; readonly operation: T_Id; readonly worker: T_Detail; readonly question: T_Body };
+export type T_SideAsk = { readonly session: T_Id; readonly operation: T_Id; readonly worker: T_Detail; readonly question: T_AnswerInput };
 
 export function decodeSideAsk(raw: unknown): T_SideAsk | Refusal {
   if (!record(raw)) return refusal;
@@ -267,7 +267,7 @@ export function decodeSideAsk(raw: unknown): T_SideAsk | Refusal {
   const v_worker = decodeDetail(raw["worker"]);
   if (v_worker instanceof Refusal) return v_worker.at("worker");
   if (!Object.hasOwn(raw, "question")) return new Refusal("question", "required");
-  const v_question = decodeBody(raw["question"]);
+  const v_question = decodeAnswerInput(raw["question"]);
   if (v_question instanceof Refusal) return v_question.at("question");
   return { session: v_session, operation: v_operation, worker: v_worker, question: v_question };
 }
@@ -292,7 +292,7 @@ export function decodeSideState(raw: unknown): T_SideState | Refusal {
   return raw === "ready" || raw === "pending" || raw === "answered" || raw === "refused" || raw === "unclear" ? raw : new Refusal("", "ready | pending | answered | refused | unclear", raw);
 }
 
-export type T_SideReply = { readonly state: T_SideState; readonly worker?: T_Detail; readonly operation?: T_Id; readonly question?: T_Body; readonly answer?: T_PromptText };
+export type T_SideReply = { readonly state: T_SideState; readonly worker?: T_Detail; readonly operation?: T_Id; readonly question?: T_AnswerInput; readonly answer?: T_PromptText };
 
 export function decodeSideReply(raw: unknown): T_SideReply | Refusal {
   if (!record(raw)) return refusal;
@@ -305,7 +305,7 @@ export function decodeSideReply(raw: unknown): T_SideReply | Refusal {
   if (v_worker instanceof Refusal) return v_worker.at("worker");
   const v_operation = Object.hasOwn(raw, "operation") ? decodeId(raw["operation"]) : undefined;
   if (v_operation instanceof Refusal) return v_operation.at("operation");
-  const v_question = Object.hasOwn(raw, "question") ? decodeBody(raw["question"]) : undefined;
+  const v_question = Object.hasOwn(raw, "question") ? decodeAnswerInput(raw["question"]) : undefined;
   if (v_question instanceof Refusal) return v_question.at("question");
   const v_answer = Object.hasOwn(raw, "answer") ? decodePromptText(raw["answer"]) : undefined;
   if (v_answer instanceof Refusal) return v_answer.at("answer");

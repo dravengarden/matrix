@@ -11844,7 +11844,7 @@ pub struct SideAsk {
     pub session: Id,
     pub operation: Id,
     pub worker: Detail,
-    pub question: Body,
+    pub question: AnswerInput,
 }
 impl<'de> serde::Deserialize<'de> for SideAsk {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -11854,7 +11854,7 @@ impl<'de> serde::Deserialize<'de> for SideAsk {
             session: Id,
             operation: Id,
             worker: Detail,
-            question: Body,
+            question: AnswerInput,
         }
         let wire: Wire = object(d)?;
         if wire.session.len() > 128
@@ -11889,9 +11889,9 @@ impl<'de> serde::Deserialize<'de> for SideAsk {
                 wire.worker.chars().count()
             )));
         }
-        if wire.question.chars().count() > 8192 {
+        if wire.question.chars().count() > 65536 {
             return Err(serde::de::Error::custom(format!(
-                "SideAsk.question: expected length <= 8192, got {:?}",
+                "SideAsk.question: expected length <= 65536, got {:?}",
                 wire.question.chars().count()
             )));
         }
@@ -11963,7 +11963,7 @@ pub struct SideReply {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub question: Option<Body>,
+    pub question: Option<AnswerInput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answer: Option<PromptText>,
 }
@@ -11978,7 +11978,7 @@ impl<'de> serde::Deserialize<'de> for SideReply {
             #[serde(default, deserialize_with = "present")]
             operation: Option<Id>,
             #[serde(default, deserialize_with = "present")]
-            question: Option<Body>,
+            question: Option<AnswerInput>,
             #[serde(default, deserialize_with = "present")]
             answer: Option<PromptText>,
         }
@@ -12008,9 +12008,9 @@ impl<'de> serde::Deserialize<'de> for SideReply {
             }
         }
         for value in wire.question.as_slice() {
-            if value.chars().count() > 8192 {
+            if value.chars().count() > 65536 {
                 return Err(serde::de::Error::custom(format!(
-                    "SideReply.question: expected length <= 8192, got {:?}",
+                    "SideReply.question: expected length <= 65536, got {:?}",
                     value.chars().count()
                 )));
             }
