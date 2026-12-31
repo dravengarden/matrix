@@ -217,23 +217,6 @@ impl Frame {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn protocol_envelope_and_direction() {
-        let text = r#"{"type":"command","command":{"command":"execution","request_id":"r","request":{"service_id":"s","machine_id":"code","action":{"kind":"prepare","session_id":"n-test","workspace_id":"project","runtime":{"machine_id":"worker","cwd":"/runtime"}}}}}"#;
-        let frame = Frame::decode(FromPeer::Controller, text).unwrap();
-        assert_eq!(frame.encode().unwrap(), text);
-        assert!(Frame::decode(FromPeer::Machine, text).is_err());
-        let response = r#"{"type":"event","event":{"event":"execution_response","request_id":"r","response":{"kind":"closed"}}}"#;
-        assert!(Frame::decode(FromPeer::Machine, response).is_ok());
-        let duplicate = response.replace("\"r\"", "\"r\",\"request_id\":\"s\"");
-        assert!(Frame::decode(FromPeer::Machine, &duplicate).is_err());
-    }
-}
-
 /// Only the native image profile. No repository, input or output contract
 /// can be supplied by the caller for a new generation.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,4 +260,21 @@ pub struct ImageArtifact {
     pub width: u32,
     pub height: u32,
     pub url: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_envelope_and_direction() {
+        let text = r#"{"type":"command","command":{"command":"execution","request_id":"r","request":{"service_id":"s","machine_id":"code","action":{"kind":"prepare","session_id":"n-test","workspace_id":"project","runtime":{"machine_id":"worker","cwd":"/runtime"}}}}}"#;
+        let frame = Frame::decode(FromPeer::Controller, text).unwrap();
+        assert_eq!(frame.encode().unwrap(), text);
+        assert!(Frame::decode(FromPeer::Machine, text).is_err());
+        let response = r#"{"type":"event","event":{"event":"execution_response","request_id":"r","response":{"kind":"closed"}}}"#;
+        assert!(Frame::decode(FromPeer::Machine, response).is_ok());
+        let duplicate = response.replace("\"r\"", "\"r\",\"request_id\":\"s\"");
+        assert!(Frame::decode(FromPeer::Machine, &duplicate).is_err());
+    }
 }

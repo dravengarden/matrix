@@ -52,8 +52,23 @@ const cockpitChunks = [
   "DesktopGlobalActions", "DesktopRegionShortcut", "DesktopSplitterHint", "DesktopStageMenus",
   "DesktopStatusLine", "DesktopTabStrip", "DesktopTopBarControls", "DesktopWorkspace",
 ];
+/** What agents write most, with what these build on. They are one file, stored
+ * with the app. Any other language is read when a block of code names it. */
+export const commonLanguages = new RegExp(`/node_modules/refractor/lang/(?:${[
+  "c", "clike", "cpp", "csharp", "css", "diff", "docker", "go", "graphql", "ini", "java", "javascript",
+  "jsx", "kotlin", "less", "lua", "makefile", "markdown", "markup", "markup-templating", "nix", "perl",
+  "php", "powershell", "protobuf", "python", "regex", "ruby", "rust", "scss", "sql", "swift", "toml",
+  "tsx", "typescript", "yaml",
+].join("|")})\\.js$`);
+
+/** Read after the first conversation (later.ts) and stored with the app. */
+const laterRoots = [
+  "MobileComposer", "documents/DraftEditor", "SettingsShell", "fuzzyPinyin",
+  "ComposerSheet", "SessionStartSettings", "EditorExtensionsDialog", "DesktopPinnedDocPill",
+];
+
 const bootRoot = new RegExp(
-  `(?:^|/)(?:MarkdownImpl|MobileApp|DesktopApp|DesktopCockpitShell|${cockpitChunks.join("|")})\\.tsx(?:\\?.*)?$`,
+  `(?:^|/)(?:MarkdownImpl|MobileApp|DesktopApp|DesktopCockpitShell|${[...laterRoots, ...cockpitChunks].join("|")})\\.tsx?(?:\\?.*)?$`,
 );
 
 export function isBootRoot(moduleId: string): boolean {
@@ -63,7 +78,9 @@ export function isBootRoot(moduleId: string): boolean {
 export function bootAssetPaths(chunks: readonly BootChunk[], isRoot = isBootRoot): string[] {
   const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
   const pending = chunks.filter((chunk) =>
-    [chunk.facadeModuleId ?? "", ...Object.keys(chunk.modules)].some(isRoot)
+    [chunk.facadeModuleId ?? "", ...Object.keys(chunk.modules)].some(isRoot) ||
+    // The file itself, not the empty one that stands for each language.
+    (isRoot === isBootRoot && Object.keys(chunk.modules).some((id) => commonLanguages.test(id)))
   ).map((chunk) => chunk.fileName);
   const visited = new Set<string>();
   const assets = new Set<string>();
@@ -102,7 +119,7 @@ export function checkedBootAssets(chunks: readonly BootChunk[]): string[] {
     pending.push(...(byName.get(name)?.imports ?? []));
   }
   const boot = new Set([...assets, ...Array.from(visited, (name) => `/${name}`)]);
-  if (assets.length === 0 || boot.size >= 80) throw new Error(`Unexpected boot size: ${boot.size}`);
+  if (assets.length === 0 || boot.size >= 90) throw new Error(`Unexpected boot size: ${boot.size}`);
   for (const chunk of chunks) {
     if (visited.has(chunk.fileName) && chunk.facadeModuleId?.includes("?bundle-recovery")) {
       throw new Error(`Eager recovery facade: ${chunk.fileName}`);

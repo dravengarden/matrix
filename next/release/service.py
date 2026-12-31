@@ -159,6 +159,10 @@ def pack(out, rev, base, thin=False, upload=None):
     installation = run(*nix.replace("--no-link", "").split(), "--out-link", out / "installation", "--argstr", "service", package,
                        "--argstr", "before", was["service"], "--arg", "thin", str(thin).lower(),
                        *(["--argstr", "upload", upload] if upload else []), "-f", HERE / "package.nix", "installation")
+    for kept in sorted((Path(installation) / "share/matrix-next").glob("provider*/manifest.json")):
+        here, there = kept.read_text(), run("git", "show", f"{rev}:next/plugins/{json.loads(kept.read_text())['id']}/manifest.json")
+        if here.strip() != there.strip():
+            step(f"{json.loads(here)['id']} stays the approved {json.loads(here)['version']}, the commit has {json.loads(there)['version']}")
     # Packed with the tool and the edge files of the release that runs, so only the program differs.
     tool = out / "tool"
     tool.mkdir()
