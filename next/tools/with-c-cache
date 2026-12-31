@@ -10,6 +10,8 @@ unset SCCACHE_SERVER_PORT
 export SCCACHE_SERVER_UDS="$tmp/c.sock"
 export SCCACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/next-native"
 export SCCACHE_CACHE_SIZE=8G
+# Normalize checkout-specific dependency paths before starting the server.
+export SCCACHE_BASEDIRS="${SCCACHE_BASEDIRS:-$PWD}"
 # Cargo keeps incremental workspace units local. Keep a caller-supplied wrapper.
 export RUSTC_WRAPPER=${RUSTC_WRAPPER:-sccache}
 export CC="sccache ${CC:-cc}"
