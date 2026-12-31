@@ -695,3 +695,40 @@ test("a reconnect validates each list page, and a progressing 237 KB list surviv
   expect(Number(again.tag === "ok" && again.response.tag === "listing" && again.response.sessions.at(-1)?.order)).toBe(158);
   expect([requests,bytes]).toEqual([2,237495]);
 }));
+
+test("one list update per adjacent run in a watch packet, never across another read", async () => {
+  const service = new Service(async () => new Response(new ReadableStream({
+    start(controller) {
+      const packet = (s:string) => controller.enqueue(new TextEncoder().encode(s));
+      packet('{"beat":true}\n{}\n{}\n{"library":true}\n{}\n{"session":"n-a"}\n{}\n{}\n');
+      packet('{}\n{}\n{"beat":true}\n{}\n');
+      controller.close();
+    },
+  })));
+  expect(await Array.fromAsync(service.watch(new AbortController().signal))).toEqual([
+    "beat", null, "library", null, "n-a", null, null, "beat", null,
+  ]);
+});
+
+test("an empty confirmation still checks every order and the next cursor", async () => {
+  const version = "a".repeat(64);
+  let order = "9/10";
+  const service = new Service(async (_, init) => {
+    if (new Headers(init.headers).has("matrix-known"))
+      return new Response(null, {status:204,headers:{"matrix-version":version,"matrix-orders":order}});
+    return Response.json({tag:"listing",sessions:[{...summary,order:1}],next:{position:7}},
+      {headers:{"matrix-version":version}});
+  });
+  const ask = () => service.command({tag:"list"});
+  expect((await ask()).tag).toBe("ok");
+  service.earlyList(0);
+  expect(await ask()).toMatchObject({response:{sessions:[{order:9,changed_ms:10}],next:{position:7}}});
+  for (order of ["1/2,3/4", "9007199254740992/1", "1/no"]) expect((await ask()).tag).toBe("unknown");
+  order = "100/102";
+  expect(await ask()).toMatchObject({response:{sessions:[{order:100,changed_ms:102}]}});
+});
+
+test("a list change after the watch greeting must refresh a prefetched list", async () => {
+  const service = new Service(async () => new Response("{}\n{}\n{}\n"));
+  expect(await Array.fromAsync(service.watch(new AbortController().signal))).toEqual([null, null]);
+});
