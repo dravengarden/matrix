@@ -14,6 +14,9 @@ use std::{collections::BTreeMap, fs, io::Read, os::unix::fs::MetadataExt, path::
 const HTML: &str = "text/html; charset=utf-8";
 /// The digests of all kept files. The page names only its own.
 const BUNDLE_LIST: &str = "bundle-hashes.json";
+/// Program files as they were packed at build time, with their digests. A page
+/// without them is served plain.
+const PACKED: &str = "packed";
 
 /// Hashes of the inline scripts, in the form a policy names them. Data blocks
 /// count too: the page starts one of them as the script of a frame which
@@ -132,6 +135,7 @@ struct Asset {
     device: u64,
     inode: u64,
     digest: Option<[u8; 32]>,
+    packed: Option<[u8; 32]>,
 }
 
 impl Asset {
@@ -151,6 +155,16 @@ impl Asset {
             );
         }
         Ok(bytes)
+    }
+
+    /// The packed form of this file, or nothing unless it is exactly the one
+    /// this release came with. The plain file is always there.
+    fn read_packed(self, path: &Path) -> Option<Vec<u8>> {
+        let expected = self.packed?;
+        let name = path.file_name()?.to_str()?;
+        let root = path.parent()?.parent()?;
+        let bytes = fs::read(root.join(PACKED).join(format!("{name}.br"))).ok()?;
+        (<[u8; 32]>::from(Sha256::digest(&bytes)) == expected).then_some(bytes)
     }
 }
 
@@ -191,6 +205,7 @@ fn collect(root: &Path, dir: &str, files: &mut Files, archived: bool) -> Result<
                     Asset {
                         mime: content_type,
                         digest: None,
+                        packed: None,
                         cache: if dir.starts_with("assets/") {
                             "public, max-age=31536000, immutable"
                         } else {
@@ -242,7 +257,29 @@ fn files(root: &Path) -> Result<Files> {
         );
     }
     bind_digests(root, &mut files)?;
+    bind_packed(root, &mut files)?;
     Ok(files)
+}
+
+fn bind_packed(root: &Path, files: &mut Files) -> Result<()> {
+    let list = root.join(PACKED).join("hashes.json");
+    if !list.is_file() {
+        return Ok(());
+    }
+    let hashes: BTreeMap<String, String> = serde_json::from_slice(&fs::read(list)?)?;
+    for (name, digest) in hashes {
+        let file = name
+            .strip_suffix(".br")
+            .and_then(|name| files.get_mut(&format!("assets/{name}")))
+            .ok_or_else(|| anyhow::anyhow!("unexpected packed file {name}"))?;
+        file.packed = Some(
+            STANDARD
+                .decode(digest)?
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("invalid packed digest for {name}"))?,
+        );
+    }
+    Ok(())
 }
 
 // Before the worker has control, a transitive module can come straight
@@ -335,12 +372,30 @@ fn held(asked: &HeaderMap, tag: &str) -> bool {
         })
 }
 
+/// Whether the browser reads files packed with Brotli.
+fn reads_packed(asked: &HeaderMap) -> bool {
+    asked
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|part| {
+            let mut part = part.split(';').map(str::trim);
+            part.next().is_some_and(|n| n.eq_ignore_ascii_case("br"))
+                && !part.any(|q| matches!(q, "q=0" | "q=0.0" | "q=0.00" | "q=0.000"))
+        })
+}
+
 async fn answer(
     file: Asset,
     path: std::path::PathBuf,
     asked: HeaderMap,
 ) -> Result<axum::response::Response, StatusCode> {
-    let (bytes, policy) = tokio::task::spawn_blocking(move || {
+    let wanted = file.packed.is_some() && reads_packed(&asked);
+    let (bytes, packed, policy) = tokio::task::spawn_blocking(move || {
+        if wanted && let Some(bytes) = file.read_packed(&path) {
+            return Ok((bytes, true, None));
+        }
         let bytes = file.read(&path).map_err(|_| StatusCode::NOT_FOUND)?;
         // Without its policy a page is not sent at all.
         let policy = if path.ends_with("sw.js") {
@@ -349,7 +404,7 @@ async fn answer(
             (file.mime == HTML).then(|| policy(&bytes)).transpose()
         }
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        Ok::<_, StatusCode>((bytes, policy))
+        Ok::<_, StatusCode>((bytes, false, policy))
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
@@ -370,6 +425,13 @@ async fn answer(
         if same { Vec::new() } else { bytes },
     )
         .into_response();
+    if file.packed.is_some() {
+        let headers = response.headers_mut();
+        headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        if packed {
+            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("br"));
+        }
+    }
     if let Some(tag) = tag {
         let tag = HeaderValue::try_from(tag).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         response.headers_mut().insert(header::ETAG, tag);
@@ -530,6 +592,61 @@ mod tests {
             fs::write(&list, bad.to_string())?;
             assert!(index(root).is_err());
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_program_file_goes_out_as_it_was_packed() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::create_dir(root.join("assets"))?;
+        fs::create_dir(root.join(PACKED))?;
+        for (name, text) in [
+            ("index.html", "<script>go()</script>"),
+            ("app.css", "a{}"),
+            ("assets/part-12345678.js", "plain"),
+            ("packed/part-12345678.js.br", "packed"),
+        ] {
+            fs::write(root.join(name), text)?;
+        }
+        let list = root.join("packed/hashes.json");
+        let digest = STANDARD.encode(Sha256::digest(b"packed"));
+        fs::write(
+            &list,
+            serde_json::json!({"part-12345678.js.br": digest}).to_string(),
+        )?;
+        let router = mount_index(Router::new(), &index(root)?)?;
+        let ask = async |coding: &str| {
+            let request = Request::get("/assets/part-12345678.js")
+                .header(header::ACCEPT_ENCODING, coding)
+                .body(Body::empty())?;
+            let (parts, body) = router.clone().oneshot(request).await?.into_parts();
+            assert_eq!(parts.headers[header::VARY], "Accept-Encoding");
+            assert_eq!(parts.headers[header::CONTENT_TYPE], "text/javascript");
+            let coding = parts.headers.get(header::CONTENT_ENCODING).cloned();
+            anyhow::Ok((
+                axum::body::to_bytes(body, usize::MAX).await?,
+                coding.is_some(),
+            ))
+        };
+        for (coding, expected) in [
+            ("gzip, deflate, br", ("packed".into(), true)),
+            ("br;q=0, gzip", ("plain".into(), false)),
+            ("gzip", ("plain".into(), false)),
+        ] {
+            assert_eq!(ask(coding).await?, expected, "{coding}");
+        }
+        // A packed file that is not the one of this release is left alone.
+        fs::write(root.join("packed/part-12345678.js.br"), "other")?;
+        assert_eq!(ask("br").await?, ("plain".into(), false));
+        // It is not a public address of its own, and names no other file.
+        let own = Request::get("/packed/part-12345678.js.br").body(Body::empty())?;
+        assert_eq!(router.oneshot(own).await?.status(), StatusCode::NOT_FOUND);
+        fs::write(
+            &list,
+            serde_json::json!({"gone-12345678.js.br": digest}).to_string(),
+        )?;
+        assert!(index(root).is_err());
         Ok(())
     }
 

@@ -110,12 +110,20 @@ globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
         unavailableUntil = Date.now() + 60_000;
         // Silent, not refused: what has arrived may still become the file.
         if (!first) {
+          const near = nearby(path, cache, local, stop.signal);
           return await Promise.any([
-            far.then((response) => {
-              unavailableUntil = 0;
-              return response;
-            }),
-            nearby(path, cache, local, stop.signal),
+            Promise.race([
+              far.then((response) => {
+                unavailableUntil = 0;
+                return response;
+              }),
+              // Neither has it. The caller asks again, a silent host never would end.
+              near.then(() => new Promise(() => undefined), async (error) => {
+                await silence(stop.signal);
+                throw error;
+              }),
+            ]),
+            near,
           ]);
         }
       } finally {

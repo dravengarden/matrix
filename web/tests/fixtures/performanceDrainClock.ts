@@ -200,6 +200,8 @@ export function captureFixture(
     },
   );
   clock.replace(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    // A test file before this one can still read its dataset on a busy host.
+    if (url === "/api/sync/dataset") throw new TypeError("offline");
     let request: WireRequest;
     try {
       assert(url.startsWith("/api/telemetry/v1/metrics?batch_id="));
