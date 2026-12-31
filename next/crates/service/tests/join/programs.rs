@@ -107,7 +107,10 @@ async fn a_scripted_program_gets_reads_and_never_an_effect() -> Result<()> {
             json!({"scope":"session","session_id":"n-foreign"}),
         ),
         ("accounts.list", json!({})),
-        ("configuration.schema", json!({"scope":"service"})),
+        (
+            "configuration.schema",
+            json!({"scope":"service","path":"/fields"}),
+        ),
         ("commands.list", json!({})),
         ("commands.read", json!({"command_id":"cmd-1"})),
     ];
@@ -142,7 +145,12 @@ async fn a_scripted_program_gets_reads_and_never_an_effect() -> Result<()> {
     assert_eq!(answers[5]["ok"]["machines"][0]["connected"], true);
     assert_eq!(answers[6]["error"]["code"], "not_found");
     assert!(answers[7]["ok"].is_object(), "{answers:?}");
-    assert_eq!(answers[8]["error"]["code"], "capability_disabled");
+    assert!(read_list.contains(&json!("configuration.schema")));
+    assert!(
+        answers[8]["ok"]["page"]["data"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|f| f["key"] == "sessions.hibernate_after"))
+    );
     for ((name, _), reply) in asked
         .iter()
         .zip(&answers)

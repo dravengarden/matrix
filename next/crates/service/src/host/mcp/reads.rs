@@ -77,6 +77,7 @@ pub(super) struct Sources {
     code: bool,
     pub(super) projects: Vec<Value>,
     service: Value,
+    everyday: crate::host::everyday::Everyday,
     usage: bool,
     pub(super) accounts: std::collections::BTreeMap<String, accounts::Account>,
 }
@@ -128,6 +129,7 @@ impl Sources {
                     })
                 })
                 .collect(),
+            everyday: cfg.everyday.clone(),
             service: json!({
                 "idle_hibernate_ms":cfg.idle_hibernate_ms,
                 "session_options":cfg.session_options,"message_pins":cfg.message_pins,
