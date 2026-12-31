@@ -41,6 +41,37 @@ function magneticThreshold(clientHeight: number): number {
   return Math.min(72, Math.max(44, clientHeight * 0.08));
 }
 
+function settleFollow(
+  el: HTMLDivElement,
+  refs: TranscriptSharedRefs,
+  state: ScrollMutableState,
+  geom: TranscriptScrollGeometry,
+  context: () => TranscriptScrollContext,
+) {
+  const { stick, freezeRef, sessionIdRef, workingRef, managesScrollHistoryRef } = refs;
+  const settleDecision = transcriptScrollSettleDecision({
+    history: managesScrollHistoryRef.current,
+    working: workingRef.current,
+    detached: !stick.current,
+    touching: state.touching || state.pointerScrolling,
+    fromBottom: geom.fromBottom,
+    threshold: magneticThreshold(geom.clientHeight),
+    followHeldOff: state.magneticCancelled || (
+      !stick.current && geom.fromBottom <= magneticThreshold(geom.clientHeight) &&
+      (!!el.closest("[data-reader-follow-held-off]") || !!el.querySelector("[data-reader-focused-message]"))
+    ),
+  });
+  if (settleDecision === "follow") {
+    refs.prependJumpGuardRef.current = null;
+    stick.current = true;
+    refs.setFollowingLive(true);
+    setSticky(sessionIdRef.current, true);
+    freezeRef.current.key = null;
+    transcriptScrollTracker(el).onFollowChanged(true, "settle_magnetic", geom, context());
+  }
+  return settleDecision;
+}
+
 function scheduleNativeScrollSettle(args: {
   el: HTMLDivElement;
   refs: TranscriptSharedRefs;
@@ -65,43 +96,16 @@ function scheduleNativeScrollSettle(args: {
     saveViewport,
     resumePresentedTimeline,
   } = args;
-  const {
-    stick,
-    setFollowingLive,
-    freezeRef,
-    nativeScrollActiveRef,
-    sessionIdRef,
-    workingRef,
-    managesScrollHistoryRef,
-    scheduleHistoryRelease,
-  } = refs;
+  const { stick, freezeRef, nativeScrollActiveRef, scheduleHistoryRelease } = refs;
   state.nativeScrollSettleTimer = globalThis.setTimeout(() => {
     const geom = sGeom();
-    const settleDecision = transcriptScrollSettleDecision({
-      history: managesScrollHistoryRef.current,
-      working: workingRef.current,
-      detached: !stick.current,
-      touching: state.touching || state.pointerScrolling,
-      fromBottom: geom.fromBottom,
-      threshold: magneticThreshold(geom.clientHeight),
-      followHeldOff: state.magneticCancelled || (
-        !stick.current && geom.fromBottom <= magneticThreshold(geom.clientHeight) &&
-        (!!el.closest("[data-reader-follow-held-off]") || !!el.querySelector("[data-reader-focused-message]"))
-      ),
-    });
+    const settleDecision = settleFollow(el, refs, state, geom, sCtx);
     if (settleDecision === "defer") {
       state.nativeScrollSettleTimer = undefined;
       return;
     }
     state.magneticCancelled = false;
     if (settleDecision === "follow") {
-      const was = stick.current;
-      refs.prependJumpGuardRef.current = null;
-      stick.current = true;
-      setFollowingLive(true);
-      setSticky(sessionIdRef.current, true);
-      freezeRef.current.key = null;
-      if (!was) tracker.onFollowChanged(true, "settle_magnetic", geom, sCtx());
       state.magneticSettling = true;
       el.scrollTo({
         top: 0,
@@ -167,7 +171,14 @@ function createInteractionWatchdog(
   };
   const resetStuckInteraction = (): void => {
     if (checkpoint.hasPending() && !viewportRestoreActiveRef.current) {
-      if (!stick.current) captureAnchor();
+      // A tab can hide before the 240 ms timer fires. Finish a released
+      // gesture now, before persisting what would be a temporary pause.
+      const el = refs.parentRef.current;
+      if (el && !stick.current && state.nativeScrollSettleTimer !== undefined &&
+          !state.directManipulationCount && settleFollow(el, refs, state, sGeom(), sCtx) === "follow") {
+        pinTranscriptToLatest(el, freezeRef.current);
+        refs.scheduleHistoryRelease();
+      } else if (!stick.current) captureAnchor();
       saveViewport();
     }
     helpers.cancelMagneticSettle();
@@ -211,6 +222,20 @@ function createScrollGeometry(el: HTMLDivElement) {
     return lastGeometry;
   };
   return { sGeom, lastGeometry: () => lastGeometry };
+}
+
+function interruptMagneticReturn(el: HTMLDivElement, state: ScrollMutableState, cached?: ScrollGeometry): boolean {
+  if (!state.magneticSettling) return false;
+  state.magneticSettling = false;
+  globalThis.clearTimeout(state.nativeScrollSettleTimer);
+  state.nativeScrollSettleTimer = undefined;
+  // The timer can outlive the smooth scroll. At the edge there is no
+  // motion left for a tap or a trailing wheel tick to interrupt.
+  const top = cached?.scrollTop ?? el.scrollTop;
+  if (columnReverseDistanceFromLatest(top) <= 1) return false;
+  state.magneticCancelled = true;
+  el.scrollTo({ top, behavior: "instant" });
+  return true;
 }
 
 export function createScrollCoreHelpers(
@@ -261,15 +286,7 @@ export function createScrollCoreHelpers(
     itemsCount: 0,
   });
   const { sGeom, lastGeometry } = createScrollGeometry(el);
-  const cancelMagneticSettle = (cached?: ScrollGeometry): boolean => {
-    if (!state.magneticSettling) return false;
-    state.magneticSettling = false;
-    state.magneticCancelled = true;
-    globalThis.clearTimeout(state.nativeScrollSettleTimer);
-    state.nativeScrollSettleTimer = undefined;
-    el.scrollTo({ top: cached?.scrollTop ?? el.scrollTop, behavior: "instant" });
-    return true;
-  };
+  const cancelMagneticSettle = (cached?: ScrollGeometry) => interruptMagneticReturn(el, state, cached);
   const detach = (trigger: TranscriptScrollTrigger, geom?: ScrollGeometry): void => {
     cancelMagneticSettle();
     state.directManipulationShouldFollow = false;
@@ -311,7 +328,7 @@ export function createScrollCoreHelpers(
     trigger: TranscriptScrollTrigger,
     geom?: TranscriptScrollGeometry,
   ): void => {
-    if (cancelMagneticSettle()) detach(trigger, geom);
+    if (cancelMagneticSettle(trigger === "wheel" ? geom : undefined)) detach(trigger, geom);
     interaction.refreshInputWatchdog();
     cancelDriftRepin();
     if (viewportRestoreActiveRef.current) {
