@@ -1005,9 +1005,11 @@ async fn a_large_picture_survives_a_return_to_the_release_before() -> Result<()>
     stream.read_to_string(&mut answer).await?;
     ensure!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     for operation in ["large", "later"] {
-        r.person(json!({"tag":"prompt","session":TARGET,"operation":operation,"text":operation,
-            "content":[{"type":"image","digest":digest,"name":"picture"}]}))
-            .await?;
+        r.person(
+            json!({"tag":"prompt","session":TARGET,"operation":operation,"text":operation,
+            "content":[{"type":"image","digest":digest,"name":"picture"}]}),
+        )
+        .await?;
     }
     r.host.child.kill().await?;
     r.check_return(binary)?;
