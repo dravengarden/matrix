@@ -60,7 +60,7 @@ close_pages() { # release.py stops the edge first, and the edge waits about 5 s 
 no_closer() { [ -z "$CLOSER" ] || { kill "$CLOSER"; wait "$CLOSER"; } 2>/dev/null; true; }
 activate() { # activate ID: release.py itself, unchanged; and the page streams closed at once. For the first answer it gets 60 tries instead of 30, but a
   # service that has ended three times by itself is red at once: no load does that. The version before, started then, is never judged this way.
-  local rc; close_pages; python3 -I - "$HERE" "$1" <<'P'
+  local rc; close_pages; python3 -I - "$HERE" "$1" "${2:-}" <<'P'
 import sys
 sys.path.insert(0, sys.argv[1])
 sys.dont_write_bytecode = True
@@ -91,6 +91,9 @@ def answers(settings, path):
 
 
 release.answers = answers
+if sys.argv[3] == "--rolling":
+    import rolling
+    rolling.prepare(release)
 try:
     release.main(["activate", sys.argv[2], "--apply"])
 except release.Refused as refusal:
