@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod background_command;
 pub mod browser;
 mod codec;
 mod connection;
@@ -12,8 +13,8 @@ pub use memory::*;
 mod plugin;
 pub mod removal;
 mod runtime;
-mod usage;
 pub mod translation;
+mod usage;
 pub use codec::*;
 pub use connection::*;
 pub use plugin::*;
@@ -66,6 +67,10 @@ pub enum MachineFrame {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineCommand {
+    BackgroundCommand {
+        request_id: String,
+        request: Box<background_command::Command>,
+    },
     Browser {
         request_id: String,
         browser: browser::Command,
@@ -231,6 +236,21 @@ pub enum MachineEvent {
     HostResources {
         resources: HostResources,
         observed_at_ms: i64,
+    },
+    BackgroundCommandProgress {
+        command_id: String,
+        session_id: String,
+        total_bytes: u64,
+        output_evicted: bool,
+    },
+    /// Reply to `MachineCommand::BackgroundCommand` (Machine 57+).
+    BackgroundCommandResponse {
+        request_id: String,
+        response: Box<background_command::Response>,
+    },
+    /// Unsolicited terminal report when a background command exits or expires.
+    BackgroundCommandTerminal {
+        report: Box<background_command::TerminalReport>,
     },
     // Unsolicited after Welcome, even when the capability is unavailable.
     BackgroundCommandCapability {

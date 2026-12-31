@@ -261,6 +261,7 @@ fn all_release_event_tags_have_a_path() {
         .chain([json!({"event":"native_logout_observed","request_id":"logout-1","observation":null})])
         .chain([json!({"event":"memory_relay_request","request_id":"r","session_id":"n-p","request":{"path":"/v1/context","body":"{}"}}),json!({"event":"memory_relay_response","request_id":"r","response":{"status":503,"body":"{}"}})])
         .chain(browsers())
+        .chain(background_events())
         .chain([workspace, json!({"event":"managed_call","request_id":"r","grant":{"grant_id":"g","parent_session_id":"n-p","agent_api":true,"agent_actions":true},"action":{"kind":"agent_status"}})])
     {
         machine_tags.insert(event["event"].as_str().unwrap().to_owned());
@@ -297,4 +298,22 @@ fn all_release_event_tags_have_a_path() {
             .map(String::as_str)
             .eq(old_machine.lines())
     );
+}
+
+fn background_events() -> [Value; 3] {
+    [
+        json!({"event":"background_command_response","request_id":"r","response":{"kind":"read","command_id":"bg-1","running":true,"output":"private","offset":0,"total_bytes":7,"truncated":false}}),
+        json!({"event":"background_command_progress","command_id":"bg-1","session_id":"s","total_bytes":7,"output_evicted":false}),
+        json!({"event":"background_command_terminal","report":{"command_id":"bg-1","session_id":"s","status":"completed","exit_code":0,"cleanup_confirmed":true,"output_tail":"private","output_total_bytes":7,"output_truncated":false,"finished_at_ms":42}}),
+    ]
+}
+
+#[test]
+fn background_output_never_enters_the_opaque_journal() {
+    for event in background_events() {
+        let text = machine(event).to_string();
+        assert!(decode_from(FromPeer::Controller, &text).is_err());
+        let frame = decode_from(FromPeer::Machine, &text).unwrap();
+        assert!(matches!(frame, MachineFrame::Event { event } if event.private_reply()));
+    }
 }

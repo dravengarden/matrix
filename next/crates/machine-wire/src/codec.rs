@@ -452,7 +452,10 @@ impl MachineEvent {
     pub fn private_reply(&self) -> bool {
         matches!(
             self,
-            Self::Browser { .. }
+            Self::BackgroundCommandProgress { .. }
+                | Self::BackgroundCommandResponse { .. }
+                | Self::BackgroundCommandTerminal { .. }
+                | Self::Browser { .. }
                 | Self::PluginUninstallStep { .. }
                 | Self::PluginInstallationStep { .. }
                 | Self::PluginInstallationTarget { .. }
