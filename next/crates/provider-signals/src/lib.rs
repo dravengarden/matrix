@@ -10,14 +10,15 @@ use serde_json::Value;
 #[must_use]
 pub enum Decision {
     Conversation,
-    /// A classifier refused this answer. Pause this session before dispatch.
+    /// The model refused this answer, or the worker outlives a failure that
+    /// proves nothing about the account. Pause this session before dispatch.
     HoldSession,
     Account {
         name: &'static str,
         stop_workers: bool,
     },
 }
-use Decision::{Account, Conversation};
+use Decision::{Account, Conversation, HoldSession};
 
 const fn signal(name: &'static str) -> Decision {
     Account {
@@ -252,16 +253,21 @@ fn antigravity(raw: &str) -> Option<Decision> {
             "rate_limited" | "verification_required" | "location_unsupported" | "suspended" => {
                 known("antigravity", code)
             }
-            "unknown_refusal" => Some(Conversation),
+            // Its worker lives on, so nothing else would stop the queue.
+            "unknown_refusal" => Some(HoldSession),
             _ => None,
         };
     }
-    if evidence.contains_key("uncertain_effect") {
-        return None;
-    }
+    // As in signal_transition: neither an uncertain effect nor missing proof
+    // says anything about the account. Listed refusals and other classes do.
+    let unproven = matches!(class, "ok" | "unknown_refusal")
+        && backend
+            .get("refusals")
+            .is_none_or(|r| r.as_array().is_some_and(Vec::is_empty));
     let code = match header {
         "antigravity_prompt_rejected:image_answer"
             if class == "not_dispatched"
+                && !evidence.contains_key("uncertain_effect")
                 && evidence.get("prompt_rejected")? == "image_answer"
                 && ["dispatches", "successes", "transient"]
                     .iter()
@@ -270,7 +276,7 @@ fn antigravity(raw: &str) -> Option<Decision> {
         {
             "image_answer"
         }
-        "antigravity_turn_error" if class == "ok" => {
+        "antigravity_turn_error" if unproven => {
             return match data.get("errorKind") {
                 None if !evidence.contains_key("antigravity_step_failure") => Some(Conversation),
                 Some(kind) if kind == "provider_auth_failed" => Some(UNKNOWN),
@@ -278,7 +284,7 @@ fn antigravity(raw: &str) -> Option<Decision> {
                 _ => None,
             };
         }
-        _ if class == "ok" && data["errorKind"] == "provider_step_failed" => {
+        _ if class == "ok" && unproven && data["errorKind"] == "provider_step_failed" => {
             return step(
                 header.strip_prefix("antigravity_step_failed:")?,
                 evidence.get("antigravity_step_failure")?,
@@ -321,7 +327,10 @@ fn step(name: &str, step: &Value) -> Option<Decision> {
         }
         (Some("UNAVAILABLE" | "INTERNAL" | "DEADLINE_EXCEEDED"), None | Some(500..=599))
         | (None, Some(500..=599)) => Some(OVERLOAD),
-        _ => Some(UNKNOWN),
+        // Google refused access or quota without a reason the proxy knows.
+        (Some("UNAUTHENTICATED" | "PERMISSION_DENIED" | "RESOURCE_EXHAUSTED"), _)
+        | (_, Some(401 | 403 | 429)) => Some(UNKNOWN),
+        _ => Some(HoldSession),
     }
 }
 

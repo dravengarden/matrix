@@ -287,6 +287,54 @@ async fn undelivered_releases_pending_count_without_reconnect() -> Result<()> {
     Ok(())
 }
 
+/// The worker lives on after such a turn, so only this hold stops the queue.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn unproven_antigravity_refusal_holds_its_queue_and_no_account() -> Result<()> {
+    let (lab, link, peer, c, id) = prompt().await?;
+    peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+    peer.deliver(&link, c, &ended(2, &id), 6).unwrap();
+    lab.service.recover(7).await?;
+    call(
+        &lab.service,
+        json!({"tag":"prompt","session":SESSION,"operation":"two","text":"next"}),
+    )
+    .await?;
+    drop(link);
+    let refuse = |stop_reason: &str| -> Result<()> {
+        let mut adapter = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+        let old = adapter.view(SESSION).unwrap().unwrap();
+        let mut v = old.clone();
+        v.binding.launch.provider = "antigravity".into();
+        adapter.bind(&v, Some(&old), None).unwrap();
+        let raw = event(
+            v.position,
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":stop_reason}),
+        );
+        let f = machine_wire::decode_from(machine_wire::FromPeer::Machine, &raw).unwrap();
+        assert!(adapter.refusals("node", &f).unwrap().is_empty());
+        adapter.bind(&old, Some(&v), None).unwrap();
+        Ok(())
+    };
+    // agy died while a command ran: that turn alone failed.
+    refuse(
+        r#"error: antigravity_turn_error: {"cowboy":{"antigravity_backend":{"class":"ok"},"uncertain_effect":"process/start"}}"#,
+    )?;
+    assert!(lab.service.reserve(SESSION)?.is_some());
+    refuse(
+        r#"error: antigravity_backend_refusal:unknown_refusal: {"cowboy":{"antigravity_backend":{"class":"unknown_refusal"}}}"#,
+    )?;
+    assert!(lab.state().holds.is_empty());
+    assert!(lab.service.reserve(SESSION)?.is_none());
+    let lab = lab.reopen();
+    assert!(lab.service.reserve(SESSION)?.is_none());
+    let issue = history(&lab.service).await?["summary"]["issue"].clone();
+    assert_eq!(issue["state"], "held");
+    call(&lab.service,json!({"tag":"dismiss","session":SESSION,"operation":"review","input_id":issue["input_id"]})).await?;
+    assert!(lab.service.reserve(SESSION)?.is_some());
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn refused_answer_pauses_only_its_queue_across_restart() -> Result<()> {
