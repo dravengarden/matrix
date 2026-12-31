@@ -154,3 +154,12 @@ test("About resumes by GETting the shared snapshot and executors, retains data o
     globalThis.fetch = original;
   }
 });
+
+test("the first named account due supplies the missing global refresh time", () => {
+  const now = 1_700_000_000_000;
+  const accounts = [{}, { next_refresh_at_ms: now + 300_000 }, { next_refresh_at_ms: now + 90_000 }];
+  const snapshot = { ...snapshotAt(now), next_refresh_at_ms: 0 };
+  assertEquals(usageScheduleStatus(snapshot, false, [], now, accounts), "Next refresh in 2m");
+  assertEquals(usageScheduleStatus(snapshot, true, [], now, accounts), "Refreshing…");
+  assertEquals(usageScheduleStatus(snapshotAt(now), false, [], now, accounts), "Refresh delayed");
+});

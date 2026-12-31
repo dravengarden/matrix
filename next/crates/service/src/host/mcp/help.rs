@@ -262,7 +262,7 @@ const TOPICS: &[Topic] = &[
     own::TOPIC,
     sessions::TOPIC,
     super::resources::DOCUMENT_TOPIC,
-    super::reads::preferences::TOPIC,
+    super::resources::layout::TOPIC,
     super::reads::configuration::TOPIC,
     super::reads::usage::OFFERED,
     super::reads::models::TOPIC,

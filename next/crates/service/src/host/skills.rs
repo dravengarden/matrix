@@ -17,6 +17,7 @@ pub(super) fn routes(cfg: &Config, db: Journal) -> Router {
         return Router::new();
     }
     let reader = db.clone();
+    let delegation = cfg.agent_create;
     Router::new().route(
         "/v1/settings/skills",
         get(move |Extension(who): Extension<Caller>| async move {
@@ -40,6 +41,14 @@ pub(super) fn routes(cfg: &Config, db: Journal) -> Router {
                 let Caller::Person { subject } = who else {
                     return Err(Code::FORBIDDEN);
                 };
+                if !delegation
+                    && q.changes
+                        .delegation
+                        .as_ref()
+                        .is_some_and(|d| d.codex.is_some())
+                {
+                    return Err(Code::CONFLICT);
+                }
                 let result = tokio::task::spawn_blocking(move || {
                     auth.browser_edit(&headers, &subject, |recent| {
                         db.write_with(|tx| skills::write(tx, &subject, q, recent()))

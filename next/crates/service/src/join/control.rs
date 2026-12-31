@@ -227,8 +227,11 @@ impl Order {
         if let Some(pin) = &self.route {
             pin.check(tx)?;
         }
+        if let Some(create::Place::Delegate(_, Some((owner, revision)))) = &self.place {
+            ensure!(skills::read(tx, owner)?.0 == *revision, "agent_conflict");
+        }
         match &self.place {
-            Some(create::Place::Beside | create::Place::Delegate(_)) => {
+            Some(create::Place::Beside | create::Place::Delegate(..)) => {
                 folders::spawned(tx, &self.caller, target, None)?
             }
             Some(create::Place::In(folder)) => {
@@ -340,7 +343,7 @@ struct Watch {
 }
 
 enum Outcome {
-    Finished(String, String),
+    Finished(String, Reply),
     Stopped(&'static str),
     Ended,
     Withdrawn,
@@ -349,7 +352,7 @@ enum Outcome {
 
 fn read_hint(target: &str) -> String {
     format!(
-        "Read it with matrix_read: matrix.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
+        "Read it with matrix_read: return await matrix.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
     )
 }
 
@@ -357,6 +360,8 @@ fn notice_text(target: &str, title: &str, prompt: &str, outcome: &Outcome) -> St
     let read = read_hint(target);
     match outcome {
         Outcome::Finished(reason, reply) => {
+            let status = reply.urgent.map_or(String::new(), |s| format!(" {s}."));
+            let reply = &reply.text;
             let excerpt = if reply.is_empty() {
                 " ".to_owned()
             } else {
@@ -364,7 +369,7 @@ fn notice_text(target: &str, title: &str, prompt: &str, outcome: &Outcome) -> St
             };
             format!(
                 "[Matrix] Session {target}{title} finished the turn for your message {prompt}: \
-                 {reason}.{excerpt}{read}"
+                 {reason}.{status}{excerpt}{read}"
             )
         }
         Outcome::Stopped(status) => format!(
@@ -396,14 +401,39 @@ fn reminder_text(target: &str, title: &str, prompt: &str) -> String {
     )
 }
 
-fn tail(text: &str) -> String {
-    let text = text.trim();
-    let count = text.chars().count();
-    if count <= EXCERPT_CHARS {
-        return text.to_owned();
+#[derive(Clone)]
+struct Reply {
+    text: String,
+    urgent: Option<&'static str>,
+    clipped: bool,
+}
+
+impl Reply {
+    fn inline(&self) -> String {
+        if let (true, Some(status)) = (self.clipped, self.urgent) {
+            let skip = status.len() + 1;
+            return format!(
+                "{status}\n…{}",
+                self.text.chars().skip(1 + skip).collect::<String>()
+            );
+        }
+        self.text.clone()
     }
-    let tail: String = text.chars().skip(count - EXCERPT_CHARS).collect();
-    format!("…{tail}")
+}
+
+fn tail(text: &str) -> Reply {
+    let urgent = wave::urgent(text);
+    let text = text.trim();
+    let cut = text.char_indices().rev().nth(EXCERPT_CHARS);
+    let excerpt = match cut {
+        Some((index, ch)) => format!("…{}", &text[index + ch.len_utf8()..]),
+        None => text.to_owned(),
+    };
+    Reply {
+        clipped: cut.is_some(),
+        text: excerpt,
+        urgent,
+    }
 }
 
 impl Joined {
@@ -473,6 +503,10 @@ impl Joined {
 
     /// The digest of the input and the receipt of an operation of this session.
     pub(crate) fn operation(&self, caller: &str, op: &str) -> Result<Option<(String, Value)>> {
+        // Only control operations belong here. Other receipt domains use a slash.
+        if op.contains('/') {
+            return Ok(None);
+        }
         let mut known = self.db.read_with(|tx| {
             let found: Option<(String, String)> = tx
                 .query_row(
@@ -828,7 +862,7 @@ impl Joined {
         Ok(gone.map(Outcome::Stopped))
     }
 
-    fn last_words(&self, session: &str, attempt: &str) -> Result<String> {
+    fn last_words(&self, session: &str, attempt: &str) -> Result<Reply> {
         let (mut text, mut offset) = (String::new(), 0);
         while let Some(page) = self.final_answer(session, attempt, offset, u64::MAX)? {
             text.push_str(&page.text);

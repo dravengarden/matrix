@@ -13,6 +13,67 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Lists = BTreeMap<String, Vec<String>>;
+pub(in crate::host) fn agent_edit(
+    tx: &Transaction<'_>,
+    owner: &str,
+    operation: &str,
+    args: &Value,
+) -> Result<(Code, Value)> {
+    let invalid = || (Code::UNPROCESSABLE_ENTITY, Value::Null);
+    if args["scope"] != "about" || args.as_object().is_none_or(|v| v.len() != 3) {
+        return Ok(invalid());
+    }
+    let (Some(expected_revision), Ok(changes)) = (
+        args["expected_revision"].as_u64(),
+        serde_json::from_value::<Lists>(args["changes"].clone()),
+    ) else {
+        return Ok(invalid());
+    };
+    // Keep the original preferences API bounds. Window keys now name a
+    // placement identity, just like the page. Dormant choices may outlive it.
+    let mut seen = BTreeSet::new();
+    for (field, ids) in &changes {
+        if ids.len() > 256 {
+            return Ok(invalid());
+        }
+        for id in ids {
+            if id.len() > 128
+                || !id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.:".contains(&c))
+            {
+                return Ok(invalid());
+            }
+            if field == "usage_windows" {
+                let mut parts = id.split("::");
+                let identity = parts.next().unwrap_or_default();
+                let meter = parts.next().unwrap_or_default();
+                if !identity
+                    .strip_prefix("bound-")
+                    .is_some_and(|s| crate::id("account", s).is_ok() && !s.contains(':'))
+                    || !seen.insert(identity)
+                    || meter.is_empty()
+                    || meter.contains(':')
+                    || !matches!(
+                        (parts.next(), parts.next(), parts.next()),
+                        (Some("W"), Some("5h"), None) | (Some("5h"), Some("W"), None)
+                    )
+                {
+                    return Ok(invalid());
+                }
+            }
+        }
+    }
+    layout(
+        tx,
+        owner,
+        Some(Edit {
+            operation: operation.into(),
+            expected_revision,
+            changes,
+        }),
+    )
+}
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]

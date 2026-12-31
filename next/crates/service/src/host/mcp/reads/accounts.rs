@@ -55,6 +55,10 @@ fn read(r: &Reader, op: &str, args: &Value) -> Read {
         let mut out = json!({"account_id":id,"provider_id":a.provider,"refreshing":false});
         if !quota.is_null() {
             out["usage"] = quota;
+            if let Some(state) = r.refresh.get(id) {
+                out["refreshing"] = json!(state.busy);
+                out["usage"]["refresh"] = super::usage::schedule(state);
+            }
         }
         return Ok(out);
     }

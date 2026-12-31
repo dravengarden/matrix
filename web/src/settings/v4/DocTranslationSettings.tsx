@@ -7,6 +7,7 @@ import type {
   DocTranslationProvider,
   DocTranslationStats,
 } from "../../api/docTranslationApi";
+import { newServiceOnly } from "../../auth/probeLater";
 import { Choices } from "./Appearance";
 import { useDocTranslationSettingsController } from "./useDocTranslationSettings";
 
@@ -219,6 +220,8 @@ export function DocTranslationSettingsContent(): React.JSX.Element {
     );
   }
 
+  const fixed = newServiceOnly();
+  const torres = fixed && prefs.provider === "openai-compatible" && prefs.model === "torres";
   const cachedRows = stats?.stats?.total_rows ?? 0;
   const cachedKb = Math.round(((stats?.stats?.total_bytes ?? 0) / 1024) * 10) / 10;
 
@@ -230,14 +233,18 @@ export function DocTranslationSettingsContent(): React.JSX.Element {
             Enable bilingual reading
           </Typography>
           <Typography variant="caption" color="text.secondary">
-            English Markdown in Git stays canonical; translations live only in Controller cache
+            {torres
+              ? "Bilingual reading sends document text to Torres, which stores translations. The original stays unchanged."
+              : fixed
+                ? `Translation sends document blocks to Codex using ${stats?.account_label ?? "the configured account"} (${prefs.model}). Verified translations are cached in Matrix.`
+                : "English Markdown in Git stays canonical. Translations live only in Controller cache."}
           </Typography>
         </Box>
         <Switch
           checked={prefs.enabled}
           disabled={busy}
           onChange={(_, checked) => void patch({ enabled: checked })}
-          inputProps={{ "aria-label": "Enable bilingual reading" }}
+          slotProps={{ input: { "aria-label": "Enable bilingual reading" } }}
         />
       </Stack>
 
@@ -258,87 +265,95 @@ export function DocTranslationSettingsContent(): React.JSX.Element {
         />
       </Stack>
 
-      <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
-        <Box>
-          <Typography variant="body2" fontWeight={650}>
-            Provider
-          </Typography>
-          <Typography variant="caption" color="text.secondary">
-            Codex runs on a Machine with a named account and never refreshes its sign-in
-          </Typography>
-        </Box>
-        <Select
-          size="small"
-          value={prefs.provider}
-          disabled={busy}
-          onChange={(event) => {
-            const nextProvider = event.target.value as DocTranslationProvider;
-            const entry = PROVIDERS.find((p) => p.id === nextProvider);
-            void patch({
-              provider: nextProvider,
-              ...(entry ? { model: entry.defaultModel } : {}),
-              ...(nextProvider === "codex" && prefs.reasoning_effort === "none"
-                ? { reasoning_effort: "low" }
-                : {}),
-            });
-          }}
-          sx={{ minWidth: 180 }}
-        >
-          {PROVIDERS.map((item) => (
-            <MenuItem key={item.id} value={item.id}>
-              {item.label}
-            </MenuItem>
-          ))}
-        </Select>
-      </Stack>
+      {!fixed && (
+        <>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
+            <Box>
+              <Typography variant="body2" fontWeight={650}>
+                Provider
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                Codex runs on a Machine with a named account and never refreshes its sign-in
+              </Typography>
+            </Box>
+            <Select
+              size="small"
+              value={prefs.provider}
+              disabled={busy}
+              onChange={(event) => {
+                const nextProvider = event.target.value as DocTranslationProvider;
+                const entry = PROVIDERS.find((p) => p.id === nextProvider);
+                void patch({
+                  provider: nextProvider,
+                  ...(entry ? { model: entry.defaultModel } : {}),
+                  ...(nextProvider === "codex" && prefs.reasoning_effort === "none"
+                    ? { reasoning_effort: "low" }
+                    : {}),
+                });
+              }}
+              sx={{ minWidth: 180 }}
+            >
+              {PROVIDERS.map((item) => (
+                <MenuItem key={item.id} value={item.id}>
+                  {item.label}
+                </MenuItem>
+              ))}
+            </Select>
+          </Stack>
 
-      {prefs.provider === "codex" && (
-        <CodexTranslationRows prefs={prefs} stats={stats} busy={busy} onSave={patch} />
+          {prefs.provider === "codex" && (
+            <CodexTranslationRows prefs={prefs} stats={stats} busy={busy} onSave={patch} />
+          )}
+
+          <TranslationModelRow prefs={prefs} busy={busy} onSave={patch} />
+        </>
       )}
 
-      <TranslationModelRow prefs={prefs} busy={busy} onSave={patch} />
+      {!torres && (
+        <>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
+            <Box>
+              <Typography variant="body2" fontWeight={650}>
+                Reasoning effort
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                Codex subscription normalizes None to Low
+              </Typography>
+            </Box>
+            <Choices
+              values={EFFORTS.map((e) => e.id)}
+              value={prefs.reasoning_effort}
+              change={(next) => void patch({ reasoning_effort: next })}
+              label={(id) => EFFORTS.find((e) => e.id === id)!.label}
+            />
+          </Stack>
 
-      <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
-        <Box>
-          <Typography variant="body2" fontWeight={650}>
-            Reasoning effort
-          </Typography>
-          <Typography variant="caption" color="text.secondary">
-            Codex subscription normalizes None to Low
-          </Typography>
-        </Box>
-        <Choices
-          values={EFFORTS.map((e) => e.id)}
-          value={prefs.reasoning_effort}
-          change={(next) => void patch({ reasoning_effort: next })}
-          label={(id) => EFFORTS.find((e) => e.id === id)!.label}
-        />
-      </Stack>
-
-      <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
-        <Box>
-          <Typography variant="body2" fontWeight={650}>
-            Cache & daily budget
-          </Typography>
-          <Typography variant="caption" color="text.secondary">
-            {stats
-              ? `${cachedRows} cached blocks (${cachedKb} KiB) · ${stats.daily_tokens_used.toLocaleString()} / ${stats.daily_token_budget.toLocaleString()} tokens today · ${stats.provider_model}`
-              : "Stats unavailable"}
-          </Typography>
-        </Box>
-        <Button
-          size="small"
-          variant="outlined"
-          disabled={busy || cachedRows === 0}
-          onClick={() => void clearCache()}
-        >
-          Clear cache
-        </Button>
-      </Stack>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
+            <Box>
+              <Typography variant="body2" fontWeight={650}>
+                Cache & daily budget
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                {stats
+                  ? `${cachedRows} cached blocks (${cachedKb} KiB) · ${stats.daily_tokens_used.toLocaleString()} / ${stats.daily_token_budget.toLocaleString()} tokens today · ${stats.provider_model}`
+                  : "Stats unavailable"}
+              </Typography>
+            </Box>
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={busy || cachedRows === 0}
+              onClick={() => void clearCache()}
+            >
+              Clear cache
+            </Button>
+          </Stack>
+        </>
+      )}
 
       {error && (
         <Typography variant="caption" color="error">
-          {error}
+          {error === "step_up_required" ? "Sign in again to confirm translation settings." : error}
         </Typography>
       )}
     </Stack>
