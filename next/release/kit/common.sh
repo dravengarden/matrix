@@ -215,7 +215,7 @@ resumed() {
 }
 rolling_return() {
   local old=$1 previous=$2
-  # The precheck may refuse before halt, or either stopped reader after it.
+  # The precheck may refuse before halt, or the stopped target reader after it.
   local _kind _from candidate _previous
   read -r _kind _from candidate _previous < "$MARK" || exit 3
   if [ "$(readlink "$H/current")" != "releases/$old" ] || ! answers; then
