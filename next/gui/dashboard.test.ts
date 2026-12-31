@@ -517,3 +517,20 @@ test("pipe-only accounts use confirmed key status, never a subscription or an ed
     ],
   });
 });
+
+test("Status Bar choices match named quota accounts, not additional placements", async () => {
+  const path = "/api/preferences/about";
+  const get = async (layout: boolean) => (await dashboard(new Request("https://example.test" + path),
+    path, {
+      ...raw, settings_layout: layout, settings_quota: true, settings_limits: true,
+      display_names: { accounts: { google: "Research" } },
+      accounts: [...raw.accounts,
+        { scope: "google", provider: "antigravity", machine: "work" },
+        { scope: "other", account: "personal", provider: "codex", machine: "away" }],
+    }, dataset, async () => Response.json({preferences:{scope:"about",revision:0,values:{}}})))?.json();
+  expect((await get(true)).choices.usage_order).toEqual([
+    {id:"bound-personal", name:"personal", identity_id:"bound-personal"},
+    {id:"bound-google", name:"Research", identity_id:"bound-google"},
+  ]);
+  expect((await get(false)).choices.usage_order.some((item: {identity_id?: string}) => item.identity_id)).toBe(false);
+});

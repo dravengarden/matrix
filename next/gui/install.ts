@@ -480,6 +480,24 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
   }
 }
 
+// The old service invalidates layout readers on a confirmed write. Keep
+// the notice data-free: each tab reads its own current layout.
+function layoutChanged(revision: unknown): void {
+  if (state === "ready" && descriptor && Date.now() < expires &&
+      typeof revision === "number" && Number.isSafeInteger(revision) && revision > 0)
+    globalThis.dispatchEvent(new CustomEvent("cowboy:preferences-changed", { detail: { about: revision } }));
+}
+
+let layouts: BroadcastChannel | undefined;
+async function confirmLayout(owner: Json, response: Response): Promise<void> {
+  const body: unknown = await response.clone().json();
+  if (owner !== descriptor || !record(body) || !record(body["preferences"])) return;
+  const saved = body["preferences"];
+  if (saved["scope"] !== "about") return;
+  layoutChanged(saved["revision"]);
+  layouts?.postMessage({dataset: owner["dataset_id"], revision: saved["revision"]});
+}
+
 /** The answers of this page alone. */
 async function local(req: Request, path: string): Promise<Response | undefined> {
   if (path === "/api/auth/status") {
@@ -542,6 +560,8 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
       }
     }
     const response = await dashboard(req, path, choice, descriptor, call).catch(() => no("Account status unavailable."));
+    if (path === "/api/preferences" && req.method === "PUT" && response?.ok)
+      void confirmLayout(principal, response).catch(() => {});
     if (response)
       return path === "/api/provider-accounts" && req.method === "GET"
         ? withBrowsers(choice, response, call).catch(() => no("Account status unavailable.")) : response;
@@ -1783,6 +1803,13 @@ if (!migrating) {
       if (event.newValue !== null && principal() === (descriptor?.["user_id"] ?? cachedUser)) return;
       publish("signed-out");
     });
+    try {
+      layouts = new BroadcastChannel("matrix-layout");
+      layouts.onmessage = ({data}: MessageEvent<unknown>) => {
+        if (record(data) && descriptor && data["dataset"] === descriptor["dataset_id"])
+          layoutChanged(data["revision"]);
+      };
+    } catch { /* A browser without channels still refreshes the editing tab. */ }
     timings.appOpens();
     if (returning) publish("away");
     // The original module registers the worker and immediately checks for
