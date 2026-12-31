@@ -17,6 +17,7 @@ pub(super) fn available(d: &Door) -> bool {
             .is_some_and(|(_, rows)| {
                 rows.into_iter().any(|p| {
                     p.generation_digest == l.provider_generation_digest
+                        && p.plugin_kind == machine_wire::PluginKind::AgentProvider
                         && p.state == PluginInstallationState::Active
                         && p.materialization_state == ProviderMaterializationState::Current
                 })
@@ -198,4 +199,60 @@ pub(super) async fn deliver(d: &Door, mut value: Value) -> Value {
             json!({"schema":1,"state":"error","call_id":id,"error":{"code":"delivery_unknown","admission":"accepted"}})
         }
     }
+}
+
+#[test]
+fn image_round_delivery_belongs_to_this_call_and_replay_returns_only_references()
+-> anyhow::Result<()> {
+    use crate::host::mcp::sessions::tests::{fixture_of, frame_of};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let (_dir, d) = fixture_of("mine")?;
+    assert!(!available(&d));
+    let pin = Pin {
+        binding: ex::ImageChild {
+            schema: 1,
+            phase: "managed_child".into(),
+            session_id: "mine".into(),
+            parent_session_id: "n-parent".into(),
+            machine_id: "fixture".into(),
+            workspace_id: "demo".into(),
+            cwd: "/managed/mine/workspace".into(),
+            profile: ex::ImageProfile::ImageV1,
+        },
+        account: "test".into(),
+        generation: "test".into(),
+    };
+    let mut png_data = vec![];
+    {
+        let mut enc = png::Encoder::new(&mut png_data, 1, 1);
+        enc.set_color(png::ColorType::Rgb);
+        enc.write_header()?.write_image_data(&[0, 1, 2])?;
+    }
+    let data = STANDARD.encode(&png_data);
+    d.root.journal().write_with(|tx|{
+        tx.execute_batch("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms,state,ended_ms,notice_text,notice)
+            VALUES('c','n-parent','op','silent:image_generate:d','task','test','mine','c','d',1,'finished',2,'done','dropped');
+            INSERT INTO service_ops VALUES('mine','command:c',x'00','attempt');
+            INSERT INTO service_begin VALUES('attempt','mine','w',1);
+            INSERT INTO service_end VALUES('attempt','mine','w',3);")?;
+        tx.execute("INSERT INTO agent_image_rounds(call,binding) VALUES('c',?)",[serde_json::to_vec(&pin)?])?;
+        frame_of(tx,"mine",2,json!({"event":"update","update":{"sessionUpdate":"tool_call_update","status":"completed","cowboyGeneratedImage":true,"content":[{"type":"content","content":{"type":"image","mimeType":"image/png","data":data}}]}}))?;
+        Ok(())
+    })?;
+    let batch = images::batch(&d.root, &d.binding, "c")?;
+    assert_eq!(batch.items.len(), 1);
+    let mut foreign = d.binding.clone();
+    foreign.launch.session_id = "foreign".into();
+    assert!(images::batch(&d.root, &foreign, "c").is_err());
+    assert!(images::delivered(&d.root, &d.binding, &batch, vec!["/other/path".into()]).is_err());
+    let path = format!("/managed/mine/artifacts/{}", batch.items[0].artifact.id);
+    let v = images::delivered(&d.root, &d.binding, &batch, vec![path.clone()])?;
+    assert_eq!(
+        images::delivered(&d.root, &d.binding, &batch, vec![path.clone()])?,
+        v
+    );
+    let result = calls::managed::summary(&d.root, "n-parent", "c")?;
+    assert_eq!(result["result"]["artifacts"][0]["path"], path);
+    assert!(!result.to_string().contains(&data));
+    Ok(())
 }
