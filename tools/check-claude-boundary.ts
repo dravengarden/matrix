@@ -376,7 +376,7 @@ export async function collect(): Promise<Record<string, Entries>> {
       usage[`${path}#${site}`] = count;
     }
   }
-  const config = await readFile("src/config/schema.rs", "utf8");
+  const config = await readFile("components/config/src/schema.rs", "utf8");
   for (const [key, value] of Object.entries(usageDefaults(config))) usage[key] = value;
   groups["prompt-sources"] = sites;
   groups["usage-collection"] = usage;
