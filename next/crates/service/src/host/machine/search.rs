@@ -45,24 +45,48 @@ pub(super) struct Searches {
     prefix: &'static str,
     per_second: usize,
     patience: Duration,
+    /// At once, in all and for one session.
+    most: (usize, usize),
     open: BTreeMap<String, (String, oneshot::Sender<Answer>)>,
     recent: VecDeque<Instant>,
 }
 
 impl Searches {
     pub(super) fn names() -> Self {
-        Self::new("files-", 10, Duration::from_secs(4))
+        Self::new(
+            "files-",
+            10,
+            Duration::from_secs(4),
+            (OPEN, OPEN_FOR_SESSION),
+        )
     }
 
     pub(super) fn views() -> Self {
-        Self::new("view-", 20, Duration::from_secs(9))
+        Self::new(
+            "view-",
+            20,
+            Duration::from_secs(9),
+            (OPEN, OPEN_FOR_SESSION),
+        )
     }
 
-    fn new(prefix: &'static str, per_second: usize, patience: Duration) -> Self {
+    /// Steps of read programs. Each of the 6 programs, 2 for one session,
+    /// has one poll of up to 10 seconds, 4 answers and a cancellation.
+    pub(super) fn programs() -> Self {
+        Self::new("program-", 400, Duration::from_secs(14), (36, 12))
+    }
+
+    fn new(
+        prefix: &'static str,
+        per_second: usize,
+        patience: Duration,
+        most: (usize, usize),
+    ) -> Self {
         Self {
             prefix,
             per_second,
             patience,
+            most,
             open: BTreeMap::new(),
             recent: VecDeque::new(),
         }
@@ -74,7 +98,7 @@ impl Searches {
             self.recent.pop_front();
         }
         let same = self.open.values().filter(|(s, _)| s == session).count();
-        self.open.len() < OPEN && same < OPEN_FOR_SESSION && self.recent.len() < self.per_second
+        self.open.len() < self.most.0 && same < self.most.1 && self.recent.len() < self.per_second
     }
 
     pub(super) fn disconnected(&mut self) {
@@ -165,6 +189,21 @@ impl Machines {
             .await
     }
 
+    /// One step of a read program on the Machine of its worker.
+    pub(in crate::host) async fn program(
+        self: Arc<Self>,
+        machine: String,
+        session: String,
+        step: machine_wire::ProgramStep,
+    ) -> Answer {
+        let request = machine_wire::ProgramRequest::Program {
+            session: session.clone(),
+            step,
+        };
+        self.look(machine, session, AdapterPayload::Program(request))
+            .await
+    }
+
     async fn look(
         self: Arc<Self>,
         machine: String,
@@ -173,6 +212,7 @@ impl Machines {
     ) -> Answer {
         let patience = match payload {
             AdapterPayload::View(_) => Searches::views().patience,
+            AdapterPayload::Program(_) => Searches::programs().patience,
             _ => Searches::names().patience,
         };
         let wait_for_view = matches!(&payload, AdapterPayload::View(view)
@@ -225,6 +265,7 @@ impl Machines {
         let now = Instant::now();
         let asked = match payload {
             AdapterPayload::View(_) => &mut state.views,
+            AdapterPayload::Program(_) => &mut state.programs,
             _ => &mut state.searches,
         };
         if !asked.admits(&session, now) {

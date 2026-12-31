@@ -3,7 +3,7 @@ family!(
     "preferences",
     ["preferences.schema", "preferences.get"],
     |d: &Door| d.sources.about || d.sources.code || d.root.settings_integration,
-    r#"export interface Cowboy{preferences: {schema():CodeP;get(s:"code"|"about"|"skills"):CodeP}}//help("preferences")
+    r#"export interface Cowboy{preferences: {schema():Promise<unknown>;get(s:"code"|"about"|"skills"):Promise<unknown>}}//help("preferences")
 "#
 );
 fn read(r: &Reader, op: &str, args: &Value) -> Read {

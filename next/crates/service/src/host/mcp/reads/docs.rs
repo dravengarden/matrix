@@ -1,6 +1,6 @@
 use super::*;
 use crate::generated::PinMeta;
-pub(in crate::host::mcp) const SDK: &str = r#"export interface Cowboy{docs: {list():CodeP;read(id:string,q?:TextWindow):CodeP}}
+pub(in crate::host::mcp) const SDK: &str = r#"export interface Cowboy{docs: {list():Promise<unknown>;read(id:string,q?:TextWindow):Promise<unknown>}}
 "#;
 pub(in crate::host::mcp) const FAMILY: Family = Family {
     operations: &["docs.list", "docs.read"],
