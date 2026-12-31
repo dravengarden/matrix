@@ -11,7 +11,7 @@ pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
       CREATE TABLE IF NOT EXISTS reader_retries(
       owner TEXT NOT NULL,operation TEXT NOT NULL,PRIMARY KEY(owner,operation)) STRICT;
       CREATE TABLE IF NOT EXISTS reader_cache(
-      owner TEXT NOT NULL,key TEXT NOT NULL,route TEXT NOT NULL,text TEXT,PRIMARY KEY(owner,key)) STRICT;
+      owner TEXT NOT NULL,key TEXT NOT NULL,route TEXT NOT NULL,provider_model TEXT NOT NULL,text TEXT,PRIMARY KEY(owner,key)) STRICT;
       CREATE TABLE IF NOT EXISTS reader_sources(
       owner TEXT NOT NULL,key TEXT NOT NULL,session TEXT NOT NULL,PRIMARY KEY(owner,key,session)) STRICT;
       CREATE INDEX IF NOT EXISTS reader_sources_session ON reader_sources(session);
@@ -65,14 +65,15 @@ pub(super) fn view(tx: &Transaction<'_>, cfg: &Settings, owner: &str) -> Result<
             },
         )
     };
+    // Match doc_translation/route.rs. Verified words are per owner and
+    // model route. The named account scopes permission and spending separately.
     let route_hash = format!(
         "sha256:{}",
-        digest(serde_json::to_vec(&(
-            "codex",
-            cfg.account_id.as_str(),
-            &values.model_name,
+        digest(format!(
+            "codex\0codex://subscription\0{}\0{}",
+            values.model_name,
             effort(&values)
-        ))?)
+        ))
     );
     let (total_rows,total_bytes)=tx.query_row("SELECT count(text),coalesce(sum(length(cast(text AS BLOB))),0) FROM reader_cache WHERE owner=?",[owner],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let daily_tokens_used = tx
@@ -160,11 +161,14 @@ pub(super) fn edit(
     Ok((Code::OK, view(tx, cfg, owner)?))
 }
 
-fn key(v: &ReaderView, hash: &str) -> String {
-    digest(format!(
-        "{hash}\0{}\0v1\0{}",
-        v.values.target_lang, v.route_hash
-    ))
+fn key(v: &ReaderView, markdown: &str) -> String {
+    format!(
+        "sha256:{}",
+        digest(format!(
+            "{markdown}\0{}\0v1\0{}",
+            v.values.target_lang, v.route_hash
+        ))
+    )
 }
 pub(super) fn lookup(
     tx: &Transaction<'_>,
@@ -175,7 +179,7 @@ pub(super) fn lookup(
     let entry: Option<Option<String>> = tx
         .query_row(
             "SELECT text FROM reader_cache WHERE owner=? AND key=? AND route=?",
-            (owner, key(v, &b.block_hash), &v.route_hash),
+            (owner, key(v, &b.en_markdown), &v.route_hash),
             |r| r.get(0),
         )
         .optional()?;
@@ -211,7 +215,7 @@ pub(super) fn link(
                 tx.prepare_cached(
                     "INSERT OR IGNORE INTO reader_sources SELECT owner,key,?3 FROM reader_cache WHERE owner=?1 AND key=?2",
                 )?
-                .execute((owner, key(v, &b.block_hash), session))?;
+                .execute((owner, key(v, &b.en_markdown), session))?;
             }
         }
         if !living {
@@ -241,8 +245,13 @@ pub(super) fn reserve(
     for b in blocks {
         if seen.insert(&b.block_hash) {
             let added = tx.execute(
-                "INSERT INTO reader_cache VALUES(?,?,?,NULL) ON CONFLICT DO NOTHING",
-                (owner, key(v, &b.block_hash), &v.route_hash),
+                "INSERT INTO reader_cache VALUES(?,?,?,?,NULL) ON CONFLICT DO NOTHING",
+                (
+                    owner,
+                    key(v, &b.en_markdown),
+                    &v.route_hash,
+                    label(&v.values),
+                ),
             )?;
             ensure!(
                 added == 1 || (retry.is_some() && lookup(tx, owner, v, b)? == Some(None)),
@@ -267,12 +276,18 @@ pub(super) fn finish(
     tx: &Transaction<'_>,
     owner: &str,
     v: &ReaderView,
+    sources: &[BlockInput],
     results: &[BlockResult],
     started: u64,
     tokens: u64,
 ) -> Result<()> {
-    for row in results {
-        let k = key(v, &row.block_hash);
+    ensure!(sources.len() == results.len(), "incomplete result");
+    for (source, row) in sources.iter().zip(results) {
+        ensure!(
+            source.id == row.id && source.block_hash == row.block_hash,
+            "mismatched result"
+        );
+        let k = key(v, &source.en_markdown);
         if row.status == "verified" {
             // A deletion took the row, and then the answer goes nowhere.
             tx.execute(

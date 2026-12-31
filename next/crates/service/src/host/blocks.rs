@@ -284,7 +284,7 @@ impl Local {
             completed.push(item(b, md.clone(), why));
         }
         self.db
-            .write_with(|tx| cache::finish(tx, &owner, &v, &completed, started, tokens))
+            .write_with(|tx| cache::finish(tx, &owner, &v, &pending, &completed, started, tokens))
             .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
         out.results.extend(completed);
         answer(Code::OK, out)

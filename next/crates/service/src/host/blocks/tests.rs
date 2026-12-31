@@ -190,6 +190,19 @@ async fn named_replica_only_and_verified_cache_without_credentials() -> Result<(
     assert_eq!(ok["results"][0]["translated_md"], "译文");
     assert_eq!(ok["provider_model"], "codex/gpt-6-luna:low");
     assert_eq!(l.fake.sent.lock().unwrap()[0].0, "second");
+    assert_eq!(
+        l.shelf.texts("SELECT provider_model FROM reader_cache")?,
+        ["codex/gpt-6-luna:low"]
+    );
+    // Route and cache bytes of the subscription path on main, 444e09200a.
+    assert_eq!(
+        l.shelf.texts("SELECT route FROM reader_cache")?,
+        ["sha256:54ba7360a6f32fc140d9b6bb2d784a256087fad065b896f1fe5f8e54e701fedb"]
+    );
+    assert_eq!(
+        l.shelf.texts("SELECT key FROM reader_cache")?,
+        ["sha256:7833d51e23da1f87ddff31ecda21885b1b3174af5b113e09acd637e673e01440"]
+    );
     assert_eq!(account.status("codex").unwrap().generation, 13);
     account.sign_out("codex")?;
     l.router = routes(Some(l.settings.clone()), l.shelf.db())?.unwrap();
@@ -293,7 +306,15 @@ async fn last_session_deletion_removes_cached_text_and_late_results() -> Result<
     })?;
     l.shelf.erase(&["two"])?;
     l.shelf.db().write_with(|tx| {
-        cache::finish(tx, "owner", &v, &[item(&b, "迟到".into(), None)], day(), 1)
+        cache::finish(
+            tx,
+            "owner",
+            &v,
+            std::slice::from_ref(&b),
+            &[item(&b, "迟到".into(), None)],
+            day(),
+            1,
+        )
     })?;
     assert!(cached()?.is_empty());
     Ok(())
