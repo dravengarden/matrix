@@ -5,7 +5,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { splashLoadingCss } from "../components/app-shell/loading";
 import { EDITOR_PLUGIN_SANDBOX_BOOT, EDITOR_PLUGIN_SANDBOX_BOOT_ID } from "./src/editorPlugins/sandboxBoot";
-import { checkedBootAssets, looseStylesheets, readingAssetPaths, repeatedReads } from "./bootAssets";
+import { checkedBootAssets, commonLanguages, looseStylesheets, readingAssetPaths, repeatedReads } from "./bootAssets";
 import { productName } from "./productName";
 
 const webRoot = dirname(fileURLToPath(import.meta.url));
@@ -79,6 +79,9 @@ export default defineConfig({
             { name: "preload", priority: 10, test: /vite\/preload-helper|\/web\/lazyParts\.ts$/ },
             { name: "babel-runtime", priority: 10, test: /\/node_modules\/@babel\/runtime\// },
             { name: "mui", test: /\/node_modules\/(@mui|@emotion)\// },
+            // Shell and JSON are part of every conversation (cowboyShellGrammar.ts).
+            { name: "languages", priority: 7, test: commonLanguages },
+            { name: "languages-rare", priority: 6, test: /\/node_modules\/refractor\/lang\/(?!(bash|json)\.js)/ },
             { name: "highlighter", priority: 5, includeDependenciesRecursively: true, test: /\/node_modules\/(react-syntax-highlighter|refractor|highlight\.js|prismjs)\// },
             // Markdown embeds HTML, CSS and JS parsers. Keep their static dependencies
             // together with Lezer to prevent a parser ↔ editor initialization cycle.
@@ -251,6 +254,13 @@ export default defineConfig({
           .replace(open, "subscribeDraftRestore(sessionId, (restored, allowCleanup = true) => {")
           .replace(cleanup, "if (allowCleanup && !restoredIds.has(token.id)")
           .replace(close, "editorRef.current?.refreshImages();\n      }, seed.attachments, attachmentsRef.current),");
+      },
+    },
+    {
+      name: "matrix-highlighter",
+      enforce: "pre",
+      resolveId(source) {
+        return source === "react-syntax-highlighter" ? resolve(webRoot, "highlighter.ts") : null;
       },
     },
     {
