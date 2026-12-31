@@ -144,3 +144,56 @@ fn waiting_ends_on_timeout_or_a_question() {
     }
     assert!(!member("cancelled", "").may_wait(100));
 }
+
+#[cfg(test)]
+fn waits_after_persisting(answer: &str) -> bool {
+    let outcome = Outcome::Finished("EndTurn".into(), tail(answer));
+    let text = notice_text("n-b", "", "p", &outcome);
+    Member {
+        id: "watch".into(),
+        child: "n-b".into(),
+        prompt: "p".into(),
+        text,
+        since: 100,
+    }
+    .may_wait(100)
+}
+
+#[test]
+fn notice_status_accepts_reasons_case_and_unmatched_fences() {
+    for line in [
+        "STATUS: blocked - need the key",
+        "STATUS: blocked.",
+        "Status: blocked",
+        "  StAtUs: NEEDS_CONTEXT: help",
+        "```ls```\nSTATUS: blocked",
+        "```rust\nSTATUS: blocked",
+        "~~~\nStatus: needs_context",
+    ] {
+        assert!(!waits_after_persisting(line), "{line}");
+    }
+}
+
+#[test]
+fn notice_status_is_decided_before_clipping_a_fenced_quote() {
+    for (quoted, actual, waits) in [("done", "blocked", false), ("blocked", "done", true)] {
+        let answer = format!(
+            "```text\n{}\nSTATUS: {quoted}\n```\nSTATUS: {actual}", "x".repeat(2000)
+        );
+        assert_eq!(waits_after_persisting(&answer), waits, "{actual}");
+    }
+}
+
+#[test]
+fn notice_status_ignores_closed_examples_and_superseded_reports() {
+    for (answer, waits) in [
+        ("Status: BLOCKED - help\nSTATUS: done.", true),
+        ("STATUS: blocked\n~~~text\nSTATUS: done\n~~~", false),
+        ("STATUS: done\n```\nSTATUS: blocked\n```", true),
+        ("STATUS: blocked\nStatus: done_with_concerns - details", true),
+        ("STATUS: done\nstatus: needs_context - why?", false),
+        ("STATUS: blocked\nSTATUS: unknown", false),
+    ] {
+        assert_eq!(waits_after_persisting(answer), waits, "{answer}");
+    }
+}
