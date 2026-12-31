@@ -333,17 +333,28 @@ const ASSET_TRIES = 5;
 /** A navigation can stay without an answer for good. */
 const START_ANSWER_MS = 25_000;
 const downloads = new Map();
+const arrived = new Set();
 /** Files a page waits for. The rest of the stored app lets them go first. */
 let wanted = 0;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function wholeAsset(url, cache) {
+async function wholeAsset(url, cache, signal) {
   const stop = new AbortController();
+  let reader;
+  const end = () => {
+    // WebKit goes on with a download whose request alone was aborted.
+    void reader?.cancel().catch(() => undefined);
+    silent(new TypeError("The line is needed."));
+    stop.abort();
+  };
   let timer;
   let silent;
   // Rejects by itself. WebKit does not always end a read after an abort, and a
   // cut never reaches the reader of a cloned body, so the body is read directly.
   const silence = new Promise((_, reject) => { silent = reject; });
+  silence.catch(() => undefined);
+  if (signal?.aborted) end();
+  signal?.addEventListener("abort", end, { once: true });
   const heard = (step) => {
     clearTimeout(timer);
     timer = setTimeout(() => {
@@ -355,7 +366,7 @@ async function wholeAsset(url, cache) {
   try {
     const response = await heard(fetch(url, { cache, credentials: "omit", signal: stop.signal }));
     if (!validBootAsset(url, response) || !response.body) return response;
-    const reader = response.body.getReader();
+    reader = response.body.getReader();
     const parts = [];
     for (;;) {
       const { done, value } = await heard(reader.read());
@@ -368,6 +379,7 @@ async function wholeAsset(url, cache) {
     return new Response(new Blob(parts), { status: response.status, headers });
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", end);
   }
 }
 
@@ -401,7 +413,9 @@ async function reloadedShell(event, cached) {
     return refreshShell(page);
   })().catch(() => false);
   event.waitUntil(download);
+  urgent++;
   const done = await Promise.race([download, pause(RELOAD_WAIT_MS).then(() => false)]);
+  urgent--;
   return done === undefined ? undefined : await cachedShell() ?? cached;
 }
 
@@ -421,27 +435,91 @@ setInterval(()=>fetch("/?start-probe="+Date.now(),{cache:"no-store",signal:Abort
   });
 }
 
+// An update waits for the person. No file of it starts while a conversation or
+// a view is on its way, and one that has started lets go of the line, once: a
+// file that is asked for again is finished, so taps cannot starve an update.
+const interruptible = new Map();
+const yielded = new Set();
+/** Reloads that wait for the new page. They get the whole line. */
+let urgent = 0;
+let updating = 0;
+
+function yieldLine() {
+  if (urgent) return;
+  for (const stop of interruptible.values()) stop.abort();
+}
+
+// A page asks for its files in steps. The line is free after a second without one.
+let neededAt = 0;
+async function lineIsFree() {
+  while (!urgent) {
+    if (wanted > 0 || await self.matrixOpening?.()) neededAt = Date.now();
+    else if (Date.now() - neededAt >= 1000) return;
+    await pause(100);
+  }
+}
+
+async function updateAsset(url, fresh) {
+  // The page asks for this file itself. It does not wait for itself.
+  if (downloads.has(url)) return downloadAsset(url, fresh);
+  // Once a person has acted meanwhile, less is on the line for the next tap.
+  while (updating >= (urgent || !yielded.size ? BOOT_ASSET_FETCHES : 2)) await pause(50);
+  updating++;
+  try {
+    for (;;) {
+      if (!downloads.has(url)) await lineIsFree();
+      if (yielded.has(url) || downloads.has(url)) return await downloadAsset(url, fresh);
+      const stop = new AbortController();
+      interruptible.set(url, stop);
+      try {
+        return await downloadAsset(url, fresh, stop.signal);
+      } catch (error) {
+        if (!stop.signal.aborted) throw error;
+        yielded.add(url);
+      } finally {
+        interruptible.delete(url);
+      }
+    }
+  } finally {
+    updating--;
+  }
+}
+
 /** What the page itself has just loaded comes from the browser's cache. */
-function downloadAsset(url, fresh = false) {
+function downloadAsset(url, fresh = false, signal) {
   // Without a network the page must not wait long for a font. A view without
   // its stylesheet does not open at all.
   const tries = /\.(?:js|css)$/.test(url) ? ASSET_TRIES : 2;
-  let download = downloads.get(url);
+  let download = fresh && arrived.has(url) ? undefined : downloads.get(url);
+  // A second reader needs the file now.
+  if (download) interruptible.delete(url);
   if (!download) {
     download = (async () => {
       for (let attempt = 1; ; attempt++) {
         try {
           const mode = fresh || attempt > 1 ? "reload" : "default";
           const response = self.matrixBundle
-            ? await self.matrixBundle.download(url, mode, wholeAsset)
-            : await wholeAsset(url, mode);
+            ? await self.matrixBundle.download(url, mode, wholeAsset, signal)
+            : await wholeAsset(url, mode, signal);
           if (response.status < 500 || attempt === tries) return response;
         } catch (error) {
-          if (attempt === tries) throw error;
+          if (attempt === tries || signal?.aborted) throw error;
         }
         await pause(Math.min(500 * 2 ** attempt, 5_000));
       }
-    })().finally(() => downloads.delete(url));
+    })();
+    const mine = download;
+    const gone = () => {
+      if (downloads.get(url) !== mine) return;
+      downloads.delete(url);
+      arrived.delete(url);
+    };
+    // Until it is in the cache, a second reader still finds it here.
+    download.then((response) => {
+      if (!validBootAsset(url, response)) return gone();
+      arrived.add(url);
+      setTimeout(gone, 1000);
+    }, gone);
     downloads.set(url, download);
   }
   return download.then((response) => response.clone());
@@ -458,9 +536,8 @@ async function cacheBootAssets(urls, fresh = false) {
     while (!failed && next < urls.length) {
       const url = urls[next++];
       try {
-        while (wanted > 0 && !downloads.has(url)) await pause(100);
         if (fresh || !await cachedBootAsset(url, assets)) {
-          const asset = await downloadAsset(url, fresh);
+          const asset = await updateAsset(url, fresh);
           if (!validBootAsset(url, asset)) {
             failed = true;
             return;
@@ -501,6 +578,7 @@ function refreshShell(candidate, fresh = false) {
         pause(120_000).then(() => { throw new TypeError("No document."); }),
       ]);
       self.matrixBundle?.learn(html, response);
+      self.matrixSee?.(response.clone());
       const urls = bootAssetUrls(html);
       if (!await cacheBootAssets(urls, fresh)) return false;
       // Re-checked: a rollback can land while this refresh is in flight, and
@@ -744,25 +822,32 @@ self.addEventListener("fetch", (event) => {
   // cache-first, populating the cache on first fetch. Safe to pin forever — a
   // new build produces new filenames.
   if (url.pathname.startsWith("/assets/")) {
-    // A waiting update may have added files since this worker started.
-    // Never let an unknown URL fall through to an unchecked network load.
-    if (self.matrixBundle && !self.matrixBundle.has(url.pathname)) {
-      event.respondWith(self.matrixBundle.recover(url.pathname, wholeAsset));
-      return;
-    }
-    event.respondWith(
-      cachedBootAsset(request).then((cached) => {
+    // The page can ask again under another address. The file is the same.
+    const file = self.matrixBundle ? url.pathname : url.pathname + url.search;
+    const load = () =>
+      cachedBootAsset(self.matrixBundle ? file : request).then((cached) => {
         if (cached) return cached;
+        // The very file the page asks for is not interrupted.
+        interruptible.delete(url.pathname);
         wanted++;
-        return downloadAsset(url.pathname + url.search).finally(() => wanted--).then((resp) => {
+        yieldLine();
+        return downloadAsset(file).finally(() => {
+          wanted--;
+          neededAt = Date.now();
+        }).then((resp) => {
           if (validBootAsset(url, resp)) {
             const copy = resp.clone();
-            void caches.open(ASSET_CACHE).then((c) => c.put(request, copy)).catch(reportCacheFailure);
+            void caches.open(ASSET_CACHE).then((c) => c.put(self.matrixBundle ? file : request, copy)).catch(reportCacheFailure);
           }
           return resp;
         });
-      }),
-    );
+      });
+    // A worker starts without digests and a waiting update may have added files.
+    // Never let an unknown URL fall through to an unchecked network load.
+    event.respondWith(self.matrixBundle && !self.matrixBundle.has(url.pathname)
+      ? self.matrixBundle.known(url.pathname, event.clientId && self.clients.get(event.clientId).then((page) => page?.url)).catch(() => false).then((known) =>
+        known ? load() : self.matrixBundle.recover(url.pathname, wholeAsset))
+      : load());
     return;
   }
 

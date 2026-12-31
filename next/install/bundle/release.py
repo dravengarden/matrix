@@ -59,7 +59,7 @@ def enable(page, remote):
     mime = {suffix[1:]: values for suffix, values in TYPES.items()}
     setup = (HERE / "worker.js").read_text()
     worker = (f"// bundle {remote}\n{setup}\n"
-              f"self.matrixBundle = verifiedBundle({json.dumps(remote)},{manifest},{json.dumps(mime)});\n"
+              f"self.matrixBundle = verifiedBundle({json.dumps(remote)},{{}},{json.dumps(mime)});\n"
               + worker)
     (page / "index.html").write_text(html)
     (page / "sw.js").write_text(worker)
