@@ -16,13 +16,21 @@ let
   supervisor = (pkgs.makeRustPlatform { cargo = rust; rustc = rust; }).buildRustPackage {
     pname = "matrix-program-supervisor";
     version = "0.1.0";
+    # As in next/default.nix: the configuration framework is shared with the old system.
     src = lib.cleanSourceWith {
-      src = ./..;
+      name = "source";
+      src = ../..;
       filter = path: _:
-        let root = builtins.head (lib.splitString "/" (lib.removePrefix "${toString ./..}/" path));
-        in builtins.elem root [ "Cargo.toml" "Cargo.lock" "contract" "crates" ]
+        let
+          inside = lib.removePrefix "${toString ../..}/" path;
+          parts = lib.splitString "/" inside;
+        in (builtins.elem inside [ "next" "components" "components/config" ]
+            || lib.hasPrefix "components/config/" inside
+            || (builtins.head parts == "next"
+              && builtins.elem (builtins.elemAt parts 1) [ "Cargo.toml" "Cargo.lock" "contract" "crates" ]))
           && !(builtins.elem (baseNameOf path) [ "target" "node_modules" ]);
     };
+    sourceRoot = "source/next";
     cargoLock = { lockFile = ../Cargo.lock; allowBuiltinFetchGit = true; };
     # Build scripts run against the native toolchain; only this program is
     # a self-contained ELF.
