@@ -1067,6 +1067,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
       if (parts[2] === "trash") return matrix.purge(trashClock.original(await req.json()));
+      if (parts[4] === "draft-copies")
+        return matrix.undoCopy(session, parts[5] ?? "", await req.json());
       if (parts[4] === "hibernate") {
         if (!record(choice) || choice["hibernate"] !== true) return no(LATER, 409);
         const result = await matrix.manage(session, { kind: "hibernate" });
