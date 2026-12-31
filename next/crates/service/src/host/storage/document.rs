@@ -9,9 +9,7 @@ use tokio::sync::oneshot;
 #[serde(deny_unknown_fields)]
 pub(in crate::host) struct Selection {
     account_id: Option<ProviderAccountId>,
-    machine_id: Option<String>,
-    #[serde(default)]
-    machine_order: Vec<String>,
+    machine_id: String,
     daily_token_budget: Option<u64>,
     model_name: Option<String>,
 }
@@ -30,7 +28,8 @@ pub(in crate::host) fn selection(cfg: &Config) -> Result<(Selection, &str, &Acco
                     && s.as_bytes()[0].is_ascii_alphanumeric()
                     && s.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b)))
-            && s.machine_order.iter().all(|m| cfg.machines.contains_key(m)),
+            && !s.machine_id.trim().is_empty()
+            && cfg.machines.contains_key(&s.machine_id),
         "invalid translation settings"
     );
     let accounts = || {
@@ -52,11 +51,9 @@ pub(in crate::host) fn selection(cfg: &Config) -> Result<(Selection, &str, &Acco
     };
     ensure!(
         rows.next().is_none()
-            && s.machine_id
-                .as_ref()
-                .is_none_or(|name| accounts()
-                    .any(|(_, p)| p.one_sign_in.as_deref() == Some(scope)
-                        && &p.place.machine == name)),
+            && accounts()
+                .any(|(_, p)| p.one_sign_in.as_deref() == Some(scope)
+                    && p.place.machine == s.machine_id),
         "ambiguous account or unbound Machine"
     );
     Ok((s, scope, a))
@@ -82,25 +79,16 @@ pub(super) fn binding(
     let account = vault
         .existing(id)
         .ok_or_else(|| anyhow::anyhow!("account unavailable"))?;
-    let mut places: Vec<_> = routes
+    let places: Vec<_> = routes
         .values()
         .filter_map(|r| {
             let login = r.login()?;
             (login.stands_for() == Some(scope)
                 && login.has_account("codex", id)
-                && s.machine_id.as_ref().is_none_or(|m| m == &r.machine))
-            .then(|| (r.clone(), login.translates()))
+                && s.machine_id == r.machine)
+                .then(|| (r.clone(), login.translates()))
         })
         .collect();
-    places.sort_by_key(|(r, _)| {
-        (
-            s.machine_order
-                .iter()
-                .position(|m| m == &r.machine)
-                .unwrap_or(usize::MAX),
-            r.machine.clone(),
-        )
-    });
     let owner = cfg.signin.owner.clone();
     Ok(Settings {
         link: Arc::new(Dispatch {

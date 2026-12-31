@@ -985,5 +985,6 @@ impl Login {
                 Some("refresh_endpoint_refused" | "cli_not_started")
             )
             && declaration["translation"] == "ephemeral_turn"
+            && declaration["translation_isolation"] == "no_environment_v1"
     }
 }

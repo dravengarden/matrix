@@ -40,6 +40,42 @@ export function appServerOptions(refreshable) {
   return refreshable ? {} : { env: { CODEX_REFRESH_TOKEN_URL_OVERRIDE: REFRESH_REFUSED_URL } };
 }
 
+// Only translation runs without an execution environment. Usage and reset
+// retain their existing launch contract.
+const translationArgs = [
+  "approval_policy=never",
+  "sandbox_mode=read-only",
+  "notify=[]",
+  "agents.enabled=false",
+  'web_search="disabled"',
+  "features.skip_host_skill_discovery=true",
+  "memories.generate_memories=false",
+  "memories.use_memories=false",
+  ...[
+    "hooks",
+    "apps",
+    "plugins",
+    "image_generation",
+    "shell_tool",
+    "unified_exec",
+    "browser_use",
+    "computer_use",
+    "in_app_browser",
+    "skill_search",
+    "shell_snapshot",
+    "remote_control",
+    "code_mode",
+    "code_mode_host",
+    "view_image",
+    "goals",
+    "multi_agent",
+    "collaboration_modes",
+    "incremental_tools",
+    "incremental_tools_legacy",
+    "unbounded_connection_retries",
+  ].map((name) => "features." + name + "=false"),
+].flatMap((setting) => ["-c", setting]);
+
 class JsonRpcLines {
   constructor(child) {
     this.child = child;
@@ -53,7 +89,7 @@ class JsonRpcLines {
    * address nothing can listen on: the app-server refreshes an expired access
    * token on its own (`proactive_expiry`, verified against 0.169.1), so the
    * flag alone could not keep the refresh token from the vendor. */
-  static async start({ refreshable = true, cwd = undefined } = {}) {
+  static async start({ refreshable = true, cwd = undefined, guard } = {}) {
     const command =
       process.env.COWBOY_PLUGIN_COMMAND_CODEX ??
       process.env.COWBOY_CODEX_COMMAND ??
@@ -67,9 +103,21 @@ class JsonRpcLines {
         "features.memories=false",
         "-c",
         "analytics.enabled=false",
+        ...(guard ? [...translationArgs, ...guard.args] : []),
       ],
       ...appServerOptions(refreshable),
-      ...(cwd ? { cwd } : {}),
+      ...(cwd
+        ? {
+            cwd,
+            clearEnv: true,
+            env: {
+              HOME: cwd,
+              MATRIX_TRANSLATION_NONCE: guard.key,
+              CODEX_HOME: join(process.env.HOME, ".codex"),
+              CODEX_REFRESH_TOKEN_URL_OVERRIDE: REFRESH_REFUSED_URL,
+            },
+          }
+        : {}),
       stdin: "piped",
       stdout: "piped",
       stderr: "null",
@@ -313,20 +361,187 @@ export const TRANSLATION_OUTPUT_SCHEMA = {
   },
 };
 
-/** The `translations` array of the turn's JSON answer (optionally fenced),
- * as `{id: markdown}`. */
-export function parseTranslations(raw) {
-  const trimmed = raw.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(trimmed);
-  const parsed = JSON.parse(fenced ? fenced[1] : trimmed);
-  if (!Array.isArray(parsed?.translations)) throw new Error("missing translations array");
-  const out = {};
+export function parseTranslations(raw, blocks) {
+  if (typeof raw !== "string") throw new Error("missing translation");
+  const parsed = JSON.parse(raw);
+  if (!Array.isArray(parsed?.translations) || Object.keys(parsed).length !== 1)
+    throw new Error("invalid translation");
+  const ids = new Set(blocks.map((b) => b.id));
+  const out = Object.create(null);
   for (const item of parsed.translations) {
-    if (typeof item?.id === "string" && typeof item?.translated_md === "string") {
-      out[item.id] = item.translated_md;
-    }
+    if (
+      typeof item?.id !== "string" ||
+      typeof item.translated_md !== "string" ||
+      Object.keys(item).length !== 2 ||
+      !ids.delete(item.id)
+    )
+      throw new Error("invalid block");
+    out[item.id] = item.translated_md;
   }
   return out;
+}
+
+/** The CLI can add built-in tools even with environments disabled. Construct
+ * one model request from the checked batch. Never pass a model event to the
+ * agent runtime. Only a validated final string crosses back, as text. */
+function modelOnly(batch) {
+  const path = "/" + crypto.randomUUID();
+  let used = false;
+  let refused = false;
+  const key = crypto.randomUUID();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 100,
+    maxRequestBodySize: 2 ** 20,
+    async fetch(req) {
+      if (
+        used ||
+        req.headers.get("x-matrix-translation") !== key ||
+        req.method !== "POST" ||
+        new URL(req.url).pathname !== path + "/responses"
+      )
+        return new Response(null, { status: 404 });
+      used = true;
+      const failed = () => new Response("Invalid translation", { status: 400 });
+      try {
+        const headers = new Headers({
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        });
+        for (const name of [
+          "authorization",
+          "chatgpt-account-id",
+          "openai-beta",
+          "user-agent",
+          "originator",
+        ]) {
+          const value = req.headers.get(name);
+          if (value) headers.set(name, value);
+        }
+        if (!headers.has("authorization")) return failed();
+        const response = await fetch("https://chatgpt.com/backend-api/codex/responses", {
+          method: "POST",
+          redirect: "error",
+          headers,
+          signal: req.signal,
+          body: JSON.stringify({
+            model: batch.model,
+            stream: true,
+            store: false,
+            instructions: TRANSLATION_SYSTEM_PROMPT,
+            input: [
+              {
+                role: "user",
+                type: "message",
+                content: [
+                  { type: "input_text", text: formatBatchPrompt(batch.target_lang, batch.blocks) },
+                ],
+              },
+            ],
+            reasoning: { effort: batch.effort },
+            tools: [],
+            tool_choice: "none",
+            parallel_tool_calls: false,
+            text: {
+              format: {
+                type: "json_schema",
+                name: "translation",
+                strict: true,
+                schema: TRANSLATION_OUTPUT_SCHEMA,
+              },
+            },
+          }),
+        });
+        if (response.status === 401 || response.status === 403) {
+          refused = true;
+          return failed(); // Do not let the CLI try a refresh.
+        }
+        if (!response.ok || !response.body) return failed();
+        const reply = await modelAnswer(response.body, batch.blocks);
+        const id = "resp_translation";
+        const events = [
+          { type: "response.created", response: { id } },
+          {
+            type: "response.output_item.done",
+            item: {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: reply.text }],
+            },
+          },
+          { type: "response.completed", response: { id, status: "completed", usage: reply.usage } },
+        ];
+        return new Response(
+          events.map((e) => "event: " + e.type + "\ndata: " + JSON.stringify(e) + "\n\n").join(""),
+          { headers: { "Content-Type": "text/event-stream" } },
+        );
+      } catch {
+        return failed();
+      }
+    },
+  });
+  const url = "http://127.0.0.1:" + server.port + path;
+  return {
+    key,
+    authRequired: () => refused,
+    stop: () => server.stop(true),
+    args: [
+      'model_provider="translation"',
+      'model_providers.translation.env_http_headers.x-matrix-translation="MATRIX_TRANSLATION_NONCE"',
+      'model_providers.translation.name="Codex translation"',
+      'model_providers.translation.wire_api="responses"',
+      'model_providers.translation.base_url="' + url + '"',
+      "model_providers.translation.requires_openai_auth=true",
+      "model_providers.translation.supports_websockets=false",
+      "model_providers.translation.request_max_retries=0",
+      "model_providers.translation.stream_max_retries=0",
+      'chatgpt_base_url="http://127.0.0.1:0"',
+    ].flatMap((setting) => ["-c", setting]),
+  };
+}
+
+async function modelAnswer(stream, blocks) {
+  let text;
+  let bytes = 0;
+  const bounded = stream.pipeThrough(
+    new TransformStream({
+      transform(chunk, controller) {
+        bytes += chunk.byteLength;
+        if (bytes > 4 * 1024 * 1024) throw new Error("translation too large");
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+  for await (const line of readLines(bounded)) {
+    if (!line.startsWith("data:")) continue;
+    const e = JSON.parse(line.slice(5));
+    if (e.type === "response.completed") {
+      if (!text || e.response?.error || e.response?.status !== "completed") break;
+      const usage = {};
+      for (const k of ["input_tokens", "output_tokens", "total_tokens"]) {
+        const count = e.response.usage?.[k];
+        if (!Number.isSafeInteger(count) || count < 0) throw new Error("invalid usage");
+        usage[k] = count;
+      }
+      return { text, usage };
+    }
+    if (e.type === "response.output_item.added" || e.type === "response.output_item.done") {
+      const item = e.item;
+      if (item.type === "reasoning") continue;
+      if (item.type !== "message" || item.role !== "assistant") break;
+      if (e.type === "response.output_item.added") continue;
+      if (text || item.content?.length !== 1 || item.content[0].type !== "output_text") break;
+      text = item.content[0].text;
+      parseTranslations(text, blocks);
+    } else if (
+      !/^response\.(created|in_progress|content_part\.(added|done)|output_text\.(delta|done)|reasoning(_summary)?_(part|text)\.(added|delta|done))$/.test(
+        e.type,
+      )
+    )
+      break;
+  }
+  throw new Error("invalid model response");
 }
 
 const TRANSLATION_AUTHENTICATION_REQUIRED =
@@ -353,6 +568,11 @@ export async function translate(rpc, request, cwd) {
   try {
     const thread = await rpc.request("thread/start", {
       ephemeral: true,
+      experimentalRawEvents: true,
+      environments: [],
+      runtimeWorkspaceRoots: [],
+      dynamicTools: [],
+      selectedCapabilityRoots: [],
       model: request.model,
       approvalPolicy: "never",
       sandbox: "read-only",
@@ -374,23 +594,33 @@ export async function translate(rpc, request, cwd) {
     model: request.model,
     effort: request.effort,
     approvalPolicy: "never",
+    environments: [],
     outputSchema: TRANSLATION_OUTPUT_SCHEMA,
     input: [{ type: "text", text: formatBatchPrompt(request.target_lang, blocks) }],
   });
-  let deltas = "";
+  let turn;
   let final;
   let tokens = 0;
   for await (const message of rpc.messages()) {
+    if (message.id === turnId) turn = message.result?.turn?.id;
     if (message?.id === turnId && message.error !== undefined) {
       throw failure(new Error(`turn/start: ${JSON.stringify(message.error)}`));
     }
     const params = message?.params ?? {};
     switch (message?.method) {
-      case "item/agentMessage/delta":
-        if (typeof params.delta === "string") deltas += params.delta;
+      case "rawResponseItem/completed":
+        if (!["message", "reasoning", "additional_tools"].includes(params.item?.type))
+          throw new Error("unexpected model item");
         break;
       case "item/completed":
-        if (params.item?.type === "agentMessage" && typeof params.item.text === "string") {
+        if (params.item?.type === "agentMessage") {
+          if (
+            !turn ||
+            params.threadId !== threadId ||
+            params.turnId !== turn ||
+            final !== undefined
+          )
+            throw new Error("wrong translation turn");
           final = params.item.text;
         }
         break;
@@ -403,7 +633,14 @@ export async function translate(rpc, request, cwd) {
         if (params.turn?.error != null) {
           throw failure(new Error(`turn: ${JSON.stringify(params.turn.error)}`));
         }
-        return result(final ?? deltas, tokens, blocks);
+        if (
+          !turn ||
+          params.threadId !== threadId ||
+          params.turn?.id !== turn ||
+          params.turn.status !== "completed"
+        )
+          throw new Error("incomplete translation");
+        return result(final, tokens, blocks);
       default:
     }
   }
@@ -411,7 +648,7 @@ export async function translate(rpc, request, cwd) {
 }
 
 function result(raw, tokens, blocks) {
-  const translations = parseTranslations(raw);
+  const translations = parseTranslations(raw, blocks);
   const inBytes = blocks.reduce((sum, block) => sum + String(block.en_markdown).length, 0);
   const outBytes = Object.values(translations).reduce((sum, md) => sum + md.length, 0);
   return {
@@ -430,12 +667,17 @@ async function main() {
   let rpc;
   let request;
   let cwd;
+  let guard;
   try {
     request = await input();
     if (request.operation === "translate") {
       // Refresh-free unconditionally, whatever the request carries.
+      for (const key of Object.keys(process.env)) {
+        if (/^(http|https|all|no)_proxy$/i.test(key)) delete process.env[key];
+      }
       cwd = translationDirectory();
-      rpc = await JsonRpcLines.start({ refreshable: false, cwd });
+      guard = modelOnly(request);
+      rpc = await JsonRpcLines.start({ refreshable: false, cwd, guard });
       console.log(JSON.stringify(await translate(rpc, request, cwd)));
       return;
     }
@@ -461,10 +703,19 @@ async function main() {
         }),
       );
     } else {
-      console.error(message);
+      console.error(
+        request?.operation === "translate"
+          ? guard?.authRequired() ||
+            message === TRANSLATION_AUTHENTICATION_REQUIRED ||
+            isTranslationAuthenticationFailure(error)
+            ? TRANSLATION_AUTHENTICATION_REQUIRED
+            : "Invalid translation"
+          : message,
+      );
       process.exitCode = 1;
     }
   } finally {
+    guard?.stop();
     rpc?.close();
     if (cwd) rmSync(cwd, { recursive: true, force: true });
   }

@@ -649,21 +649,40 @@ async fn named_codex_blocks_go_only_to_the_selected_replica() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "staged Pack"]
-async fn named_codex_blocks_can_move_only_before_start() -> Result<()> {
+async fn named_codex_blocks_refuse_legacy_collector() -> Result<()> {
     block_case(false).await
 }
 
-async fn block_case(pinned: bool) -> Result<()> {
+#[test]
+#[ignore = "staged Pack"]
+fn named_codex_blocks_need_a_fixed_machine() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = config(root.path())?;
     let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
-    cfg["translation_blocks"] = json!({"account_id":UUID,"machine_id":pinned.then_some("second"),"machine_order":["fixture"]});
+    cfg["translation_blocks"] = json!({"account_id":UUID,"machine_id":"second"});
+    fs::write(&path, cfg.to_string())?;
+    service::host::Config::check(&path)?;
+    cfg["translation_blocks"] = json!({"account_id":UUID});
+    fs::write(&path, cfg.to_string())?;
+    assert!(service::host::Config::check(&path).is_err());
+    Ok(())
+}
+
+async fn block_case(safe: bool) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["translation_blocks"] = json!({"account_id":UUID,"machine_id":"second"});
     fs::write(&path, cfg.to_string())?;
     for dir in [root.path().to_owned(), root.path().join("other")] {
         let mut release: Value = serde_json::from_slice(&fs::read(dir.join("release.json"))?)?;
         let r = &mut release["release"];
+        let mut declaration = json!({"schema":1,"token_refresh":"request","token_refresh_guard":"refresh_endpoint_refused","translation":"ephemeral_turn"});
+        if safe {
+            declaration["translation_isolation"] = json!("no_environment_v1");
+        }
         let bundle = serde_json::to_vec(
-            &json!({"schema":"dravengarden.cowboy.plugin-hostbundle/v1","plugin_id":"codex","plugin_version":r["plugin_version"],"package_digest":r["package_digest"],"files":{"collector/portable-account.json":r#"{"schema":1,"token_refresh":"request","token_refresh_guard":"refresh_endpoint_refused","translation":"ephemeral_turn"}"#}}),
+            &json!({"schema":"dravengarden.cowboy.plugin-hostbundle/v1","plugin_id":"codex","plugin_version":r["plugin_version"],"package_digest":r["package_digest"],"files":{"collector/portable-account.json":declaration.to_string()}}),
         )?;
         r["host_bundle_digest"] = json!(format!("sha256:{:x}", Sha256::digest(&bundle)));
         release["host_bundle_base64"] = json!(STANDARD.encode(bundle));
@@ -720,11 +739,18 @@ async fn block_case(pinned: bool) -> Result<()> {
     let body=json!({"target_lang":"zh-CN","blocks":[{"id":"b1","sessions":["n-source"],"block_hash":format!("{:x}",Sha256::digest(b"Example")),"en_markdown":"Example"}]}).to_string();
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
     let ask = || host.request("/v1/translation/blocks", Some(&body), &headers);
+    if !safe {
+        let (status, text) = timeout(Duration::from_secs(4), ask()).await??;
+        assert_eq!(status, 200);
+        assert!(
+            text.contains("portable_translation_unsupported")
+                || text.contains("machine_update_required"),
+            "{text}"
+        );
+        host.stop().await?;
+        return Ok(());
+    }
     let answer = async {
-        if !pinned {
-            let c = asked(&mut near, "translate_portable_blocks").await?;
-            say(&mut near,json!({"event":"plugin_host_response","request_id":c["request_id"],"accepted":false,"started":false,"detail":"account_busy"})).await?;
-        }
         let c = asked(&mut far, "translate_portable_blocks").await?;
         assert_eq!(c["request"]["account_id"], UUID);
         assert_eq!(c["request"]["auth_generation"], generation);
