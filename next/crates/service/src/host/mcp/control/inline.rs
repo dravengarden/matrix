@@ -20,10 +20,10 @@ const LONGEST: Duration = Duration::from_secs(24 * 60 * 60);
 static OFFERED: Mutex<BTreeMap<(String, String), (Instant, Offered)>> = Mutex::new(BTreeMap::new());
 
 /// The end of the wait, counted from the start of the call.
-pub(super) fn until(input: &Value, agreed: Option<u64>) -> Option<Instant> {
+pub(super) fn until(input: &Value, notifies: bool, agreed: Option<u64>) -> Option<Instant> {
     let asked = input["wait_ms_before_async"].as_u64()?;
     let ms = asked.min(agreed.unwrap_or(0)).min(LIMIT_MS);
-    (ms > 0 && input["notify"] == true).then(|| Instant::now() + Duration::from_millis(ms))
+    (ms > 0 && notifies).then(|| Instant::now() + Duration::from_millis(ms))
 }
 
 /// The receipt with the result, if the message ended in time.

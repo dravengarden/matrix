@@ -16,7 +16,7 @@ pub(crate) fn valid(s: &CallDefaults) -> bool {
         })
     })
 }
-fn choice(c: &Candidate) -> Option<Preset> {
+pub(super) fn choice(c: &Candidate) -> Option<Preset> {
     presets(&c.provider).iter().copied().find(|p| {
         (c.family == "default" || c.family == p.model)
             && (c.effort == "default" || c.effort == p.effort)

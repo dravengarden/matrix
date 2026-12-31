@@ -93,10 +93,16 @@ async fn create(write: Write) -> Value {
         Ok(notify) => notify,
         Err(receipt) => return write.rejected(receipt),
     };
-    spawn(write, wanted, notify).await
+    spawn(write, wanted, notify, None).await
 }
 
-pub(super) async fn spawn(write: Write, wanted: Wanted, notify: bool) -> Value {
+/// `task`: what the caller calls the work that it delegates.
+pub(super) async fn spawn(
+    write: Write,
+    wanted: Wanted,
+    notify: bool,
+    task: Option<String>,
+) -> Value {
     let root = write.door.root.clone();
     let ready = match root.prepare_session(write.caller(), &write.domain, &wanted) {
         Ok(ready) => ready,
@@ -115,6 +121,9 @@ pub(super) async fn spawn(write: Write, wanted: Wanted, notify: bool) -> Value {
     };
     let result = ready.result();
     let mut receipt = json!({"status":"accepted","http_status":201,"result":result});
+    if let Some(task) = task {
+        receipt["task_id"] = json!(task);
+    }
     if notify {
         receipt["prompt"] = result["initial_prompt_id"].clone();
         receipt["target"] = result["session_id"].clone();

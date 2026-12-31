@@ -86,6 +86,78 @@ async fn a_session_is_created_once_when_the_answer_is_lost() -> Result<()> {
     r.host.stop().await
 }
 
+/// The executor gets the contract and the brief once, and its caller is told.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_task_is_delegated_once_when_the_service_dies() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        open(v);
+        v["uploads"] = json!(true);
+    })
+    .await?;
+    r.finish(TARGET, "EndTurn").await?;
+    let task = |more: Value| {
+        let mut input =
+            json!({"title":"Build","task_id":"t-1","brief":"Do it.","base":{"branch":"main"}});
+        for (key, value) in more.as_object().unwrap() {
+            input[key] = value.clone();
+        }
+        json!({"name":"sessions.delegate","input":input})
+    };
+    for (op, more, code) in [
+        (
+            "no1",
+            json!({"preset":"codex/sol-6-2-high"}),
+            "model_retired",
+        ),
+        ("no2", json!({"task_id":"a b"}), "invalid_task_id"),
+        ("no3", json!({"notify":true}), "invalid_argument"),
+        ("no4", json!({"goal_mode":true}), "invalid_argument"),
+    ] {
+        let no = r.apply(op, task(more)).await?;
+        assert_eq!(no["error"]["code"], code, "{no}");
+    }
+    let claude = task(json!({"preset":"claude-code/opus-default"}));
+    let claude = r.apply("no5", claude).await?;
+    ensure!(claude["value"]["status"] != "accepted", "{claude}");
+    ensure!(r.launched().len() == 2);
+    // Without a preset it is the first of the owner's choice that runs here.
+    let sent = r.apply("go", task(json!({}))).await?;
+    let child = born(&sent)?;
+    let receipt = &sent["value"];
+    assert_eq!(receipt["task_id"], "t-1", "{receipt}");
+    assert_eq!(receipt["notify"], true, "{receipt}");
+    assert_eq!(receipt["result"]["provider"], "codex", "{receipt}");
+    r.until("the task did not arrive", |r| !r.texts(&child).is_empty())
+        .await?;
+    let text = r.texts(&child)[0].to_owned();
+    ensure!(
+        text.starts_with("Deliver, in one turn: implement, test,"),
+        "{text}"
+    );
+    ensure!(
+        text.ends_with(
+            "[Matrix delegation] task t-1 from n-a (\"keep\"); owned paths: as stated below\n\n\
+             First, before anything else: git fetch origin main && git merge --no-edit FETCH_HEAD\n\
+             If this step fails, report STATUS: blocked without resolving unrelated code.\n\nDo it."
+        ),
+        "{text}"
+    );
+    r.host.child.kill().await?;
+    r.host = Process::start_with(&r.cfg, Path::new(BIN)).await?;
+    r.join(&["n-a", TARGET, &child]).await?;
+    r.granted().await?;
+    assert_eq!(r.apply("go", task(json!({}))).await?, sent);
+    r.pump(500).await?;
+    ensure!(r.launched().len() == 3 && r.texts(&child).len() == 1);
+    r.finish(&child, "EndTurn").await?;
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the caller was not told", |r| r.told().len() == 1)
+        .await?;
+    r.host.stop().await
+}
+
 #[tokio::test]
 #[ignore = "staged service"]
 async fn a_created_session_waits_for_a_place_of_a_full_account() -> Result<()> {

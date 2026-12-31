@@ -1,6 +1,7 @@
 //! control.apply {name, input}: the old catalogue of control operations.
 //! Each group of names is one part with its own file.
 mod create;
+mod delegate;
 mod errors;
 mod inline;
 mod queue;
@@ -37,7 +38,7 @@ struct Part {
     answer: fn(Write) -> Reply,
 }
 
-const PARTS: &[Part] = &[queue::PART, sessions::PART, create::PART];
+const PARTS: &[Part] = &[queue::PART, sessions::PART, create::PART, delegate::PART];
 
 const READS: &[Operation] = &[
     Operation {
@@ -285,7 +286,7 @@ fn parse(door: Door, ask: Ask) -> Result<(Write, &'static Part), Value> {
     let domain = domain_operation(caller, &operation).map_err(|_| refused("unavailable".into()))?;
     let write = Write {
         digest: digest(args.clone()),
-        until: inline::until(&args["input"], door.wait_ms),
+        until: inline::until(&args["input"], notifies(args), door.wait_ms),
         input: args["input"].clone(),
         name,
         operation,
@@ -295,10 +296,15 @@ fn parse(door: Door, ask: Ask) -> Result<(Write, &'static Part), Value> {
     Ok((write, part))
 }
 
+/// A delegation always tells its caller.
+fn notifies(args: &Value) -> bool {
+    args["name"] == delegate::NAME || args["input"]["notify"] == true
+}
+
 /// How long the caller wants to wait for the answer changes no effect.
 fn digest(mut args: Value) -> String {
     if args["input"]["wait_ms_before_async"].is_u64()
-        && args["input"]["notify"] == true
+        && notifies(&args)
         && let Some(input) = args["input"].as_object_mut()
     {
         input.remove("wait_ms_before_async");
@@ -485,7 +491,7 @@ pub(super) const TOPIC: Topic = Topic {
     },
     actions: |door| {
         let mut text = String::new();
-        if offered(door, "sessions.delegate").is_some() {
+        if offered(door, delegate::NAME).is_some() {
             text.push_str(DELEGATE);
         }
         text.push_str(APPLY);
