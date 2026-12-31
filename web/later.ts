@@ -11,25 +11,31 @@ const NOTHING_OPENS_MS = 2000;
 const LONGEST_PAUSE_MS = 30_000;
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-let read: Promise<void> | undefined;
-/** Resolves when the first conversation is on the screen. */
-export function afterReading(): Promise<void> {
-  return read ??= (async () => {
-    if (typeof document === "undefined") return;
-    const started = Date.now();
-    let shown = 0;
-    while (Date.now() - started < LONGEST_WAIT_MS) {
-      await pause(LOOK_MS);
-      if (document.getElementById("app-splash") || document.querySelector("[data-boot-loading]")) continue;
-      shown ||= Date.now();
+async function screen(whole: boolean): Promise<void> {
+  if (typeof document === "undefined") return;
+  const started = Date.now();
+  let shown = 0;
+  while (Date.now() - started < LONGEST_WAIT_MS) {
+    await pause(LOOK_MS);
+    if (document.getElementById("app-splash") || document.querySelector("[data-boot-loading]")) continue;
+    shown ||= Date.now();
+    if (whole) {
       // The adapter says so while a conversation is on its way (next/gui/install.ts).
       if ((globalThis as { matrixOpening?: boolean }).matrixOpening) continue;
       // Raw text can be read, but its own formatter goes first.
       if (document.querySelector("[data-markdown-fallback]")) continue;
-      if (document.querySelector("[data-transcript-message-body]") || Date.now() - shown > NOTHING_OPENS_MS) return;
     }
-  })();
+    if (document.querySelector("[data-transcript-message-body]") || Date.now() - shown > NOTHING_OPENS_MS) return;
+  }
 }
+
+let text: Promise<void> | undefined;
+/** Resolves when the first conversation can be read. */
+export const afterText = (): Promise<void> => text ??= screen(false);
+
+let read: Promise<void> | undefined;
+/** Resolves when nothing of the first conversation is missing any more. */
+export const afterReading = (): Promise<void> => read ??= screen(true);
 
 export interface LaterPart<T> {
   /** The part, once it is here. */

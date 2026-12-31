@@ -76,7 +76,7 @@ export async function readWhole(path: string, quietMs = QUIET_MS): Promise<void>
 }
 
 /** The files the worker stored before it stored this page (public/sw.js). */
-async function storedParts(): Promise<ReadonlySet<string>> {
+export async function storedParts(): Promise<ReadonlySet<string>> {
   try {
     const build = document.querySelector<HTMLMetaElement>('meta[name="cowboy-web-build"]')?.content;
     if (!build || !navigator.serviceWorker?.controller) return new Set();
