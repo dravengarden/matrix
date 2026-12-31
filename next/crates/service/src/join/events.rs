@@ -58,7 +58,11 @@ tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY
             // Widget state and operation receipts are passive. A confirmed
             // interaction goes through the ordinary session prompt queue.
             tx.execute_batch(
-                "CREATE TABLE IF NOT EXISTS session_widgets(
+                "CREATE TABLE IF NOT EXISTS session_images(
+                    session TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL,
+                    media TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(session,name)) STRICT;
+                 CREATE INDEX IF NOT EXISTS session_image_name ON session_images(name);
+                 CREATE TABLE IF NOT EXISTS session_widgets(
                     session TEXT NOT NULL, id TEXT NOT NULL, position INTEGER NOT NULL,
                     body BLOB NOT NULL, PRIMARY KEY(session,id)) STRICT;
                  CREATE TABLE IF NOT EXISTS widget_receipts(
