@@ -1,6 +1,7 @@
 """Run from the dedicated private Machine directory under the user manager."""
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -26,18 +27,28 @@ def enrollment(machine, state):
     return [f"--enrollment-token-file={pending.absolute()}"]
 
 
+# NixOS, or Ubuntu on ovh.
+PROGRAMS = "/run/current-system/sw/bin:/usr/bin:/bin"
 home, user, runtime = sys.argv[1:]
 root = Path.cwd()
 resident = root / "pins/machine/bin/next-machine-copy"
 workspaces = root / "config/workspaces.json"
 machine = os.environ["NEXT_MACHINE_ID"]
-worker = os.environ["NEXT_WORKER"]
+worker = os.environ.get("NEXT_WORKER", "")
 # The host policy of a Machine browser names the state directory by its full
 # path, so such a Machine keeps its state there.
 state = Path(os.environ.get("NEXT_STATE", root / "state"))
 browser = os.environ.get("NEXT_BROWSER", "0")
-if browser not in ("0", "1"):
+if browser not in ("0", "1", "only"):
     refuse("invalid Machine browser switch")
+# Such a Machine runs no agent: it has no worker program, takes no session and
+# knows no project directory.
+only = browser == "only"
+if only and any(os.environ.get(name) for name in
+                ("NEXT_WORKER", "NEXT_FILES", "NEXT_EXECUTION", "NEXT_FLOOR", "NEXT_MAX_SESSIONS")):
+    refuse("a browser Machine takes no worker settings")
+if only:
+    worker = shutil.which("false", path=PROGRAMS) or ""
 if not all((machine, os.environ["NEXT_SERVICE_ID"], os.environ["NEXT_URL"],
             os.environ["NEXT_GENERATION"], Path(worker).is_absolute())):
     refuse("incomplete resident configuration")
@@ -45,9 +56,9 @@ if not os.access(resident, os.X_OK) or not os.access(worker, os.X_OK):
     refuse("missing Machine or worker executable")
 if not state.is_absolute() or state.resolve() != state or not state.is_dir() or not (root / "worktrees").is_dir():
     refuse("missing dedicated Machine directories")
-if not json.loads(workspaces.read_bytes())["workspaces"]:
-    refuse("empty Machine workspace list")
-env = dict(HOME=home, USER=user, LOGNAME=user, LANG="C.UTF-8", PATH="/run/current-system/sw/bin",
+if bool(json.loads(workspaces.read_bytes())["workspaces"]) == only:
+    refuse("empty Machine workspace list" if not only else "a browser Machine has no project directory")
+env = dict(HOME=home, USER=user, LOGNAME=user, LANG="C.UTF-8", PATH=PROGRAMS,
            XDG_RUNTIME_DIR=runtime, DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/bus",
            SSL_CERT_FILE="/etc/ssl/certs/ca-certificates.crt")
 places = os.environ.get("NEXT_MAX_SESSIONS", "2")
@@ -69,10 +80,10 @@ for name in ("CARGO_BUILD_JOBS", "RAYON_NUM_THREADS", "CMAKE_BUILD_PARALLEL_LEVE
         env[name] = value
 sockets = os.environ.get("RUNTIME_DIRECTORY", f"{runtime}/matrix-next-01")
 # The browser arrives as a signed plugin, so its Machine admits installing one.
-if browser == "1":
+if browser != "0":
     env["MATRIX_MACHINE_BROWSER"] = "1"
-args = [str(resident), *(["--plugin-operation-admission"] if browser == "1" else ["--no-browser"]), "--spawn-mode", "systemd-user", "--max-sessions", places,
-        "--draining=false", "--controller-url=" + os.environ["NEXT_URL"],
+args = [str(resident), *(["--plugin-operation-admission"] if browser != "0" else ["--no-browser"]), "--spawn-mode", "systemd-user", "--max-sessions", places,
+        "--draining=" + ("true" if only else "false"), "--controller-url=" + os.environ["NEXT_URL"],
         "--service-id=" + os.environ["NEXT_SERVICE_ID"], "--machine-id=" + machine,
         "--display-name=next-01", "--worker-command=" + worker,
         "--desired-generation=" + os.environ["NEXT_GENERATION"],

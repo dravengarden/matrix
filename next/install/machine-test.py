@@ -130,6 +130,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "--plugin-operation-admission" in launched[-1]
     assert "--no-browser" not in launched[-1] and env["MATRIX_MACHINE_BROWSER"] == "1"
     assert f"--state-dir={own}" in launched[-1]
+    # A Machine that has only the browser knows no worker and no project.
+    roots, worker = Path("config/workspaces.json").read_text(), settings.pop("NEXT_WORKER")
+    Path("config/workspaces.json").write_text('{"version":1,"revision":"browser","workspaces":[]}')
+    launch(NEXT_BROWSER="only", NEXT_STATE=str(own))
+    assert any(a.startswith("--worker-command=") and a.endswith("/false") for a in launched[-1]) and "--draining=true" in launched[-1]
+    assert "--plugin-operation-admission" in launched[-1]
+    refused = [dict(NEXT_BROWSER="only", NEXT_WORKER=worker), dict(NEXT_BROWSER="only", NEXT_MAX_SESSIONS="1"), {}]
+    for given in refused:
+        try:
+            launch(**given)
+        except SystemExit as error:
+            assert error.code == 78
+        else:
+            raise AssertionError(given)
+    Path("config/workspaces.json").write_text(roots)
+    settings["NEXT_WORKER"] = worker
     for invalid in (dict(NEXT_BROWSER="yes"), dict(NEXT_STATE="state"), dict(NEXT_STATE=str(own) + "/none"),
                     dict(NEXT_MAX_SESSIONS="7"), dict(NEXT_TMPDIR="relative"),
                     dict(NEXT_CARGO_BUILD_JOBS="0"), dict(NEXT_FILES="relative"),

@@ -172,7 +172,7 @@ fn holds(path: &Path, text: &[u8]) -> bool {
 async fn browsers_stay_with_their_person_and_account() -> Result<()> {
     let root = tempfile::tempdir()?;
     let root = root.path();
-    let path = accounts::pair(root, false)?;
+    let path = accounts::pair(root, true)?;
 
     // Off unless configured.
     let host = Process::start(&path).await?;
@@ -182,7 +182,7 @@ async fn browsers_stay_with_their_person_and_account() -> Result<()> {
     host.stop().await?;
 
     let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
-    cfg["machine_browsers"] = json!(["fixture"]);
+    cfg["machine_browsers"] = json!({"fixture":"fixture","other":"fixture"});
     fs::write(&path, cfg.to_string())?;
     let log = root.join("log");
     let mut program = tokio::process::Command::new(BIN);

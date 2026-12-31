@@ -920,9 +920,9 @@ All four settings default to false. The page discovers each from the project lis
 
   A release without these three refuses a configuration that names them. Remove
   them before you go back.
-* `machine_browsers` is empty by default. It names the Machines whose accounts
-  may use the Machine browser; see `next/install/README.md`. Remove it before
-  going back to a release without it.
+* `machine_browsers` is empty by default. It names the Machine where an account
+  scope opens its browser; see `next/install/README.md`. Remove it before going
+  back to a release without it.
 * `extension_catalog` is empty by default. Each entry pins `plugin_id`,
   `artifact_digest`, `publisher_public_key` (OpenSSH Ed25519) and `file`,
   the absolute path to a local `DesiredPlugin` JSON envelope. Only signed,

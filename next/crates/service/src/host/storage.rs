@@ -50,8 +50,8 @@ impl Account {
     pub(super) fn uses_relay(&self, target: &crate::execution::Target) -> bool {
         target.routes(&self.place.machine, &self.provider)
     }
-    pub(super) fn browser_place(&self) -> (&str, &machine_wire::ProviderAccountId) {
-        (&self.place.machine, &self.provider_account_id)
+    pub(super) fn browser_id(&self) -> &machine_wire::ProviderAccountId {
+        &self.provider_account_id
     }
     pub(super) fn uuid(&self) -> &str {
         self.provider_account_id.as_str()
@@ -373,7 +373,7 @@ fn choices(
                 row["version"] = json!(a.provider_version);
                 row["digest"] = json!(a.provider_generation_digest);
             }
-            if browsers && cfg.machine_browsers.contains(&r.machine) {
+            if browsers && cfg.machine_browsers.contains_key(&r.scope) {
                 row["machine_browser"] = json!(true);
             }
             if cfg.access_modes

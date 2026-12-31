@@ -222,9 +222,10 @@ pub struct Config {
     /// Machines which have the file search program.
     #[serde(default)]
     pub(super) file_search: BTreeSet<String>,
-    /// Machines whose accounts open their browser there, as in the old service.
+    /// The Machine where an account scope opens its browser. The Machine needs
+    /// no sign-in, worker or project of that account.
     #[serde(default)]
-    pub(super) machine_browsers: BTreeSet<String>,
+    pub(super) machine_browsers: BTreeMap<String, String>,
     /// Machines whose program also shows directories and files.
     #[serde(default)]
     pub(super) file_view: BTreeSet<String>,
@@ -432,18 +433,17 @@ impl Config {
         Ok(())
     }
 
-    /// The scope, Machine and account ID of every configured account.
     pub(super) fn browser_accounts(
         &self,
     ) -> impl Iterator<Item = (&str, &str, &machine_wire::ProviderAccountId)> {
-        self.account
-            .iter()
-            .map(|a| (self.scope.as_str(), a))
-            .chain(self.accounts.iter().map(|(s, a)| (s.as_str(), a)))
-            .map(|(scope, a)| {
-                let (machine, id) = a.browser_place();
-                (scope, machine, id)
-            })
+        self.machine_browsers.iter().filter_map(|(scope, machine)| {
+            let account = if *scope == self.scope {
+                self.account.as_ref()
+            } else {
+                self.accounts.get(scope)
+            }?;
+            Some((scope.as_str(), machine.as_str(), account.browser_id()))
+        })
     }
 
     pub fn read(path: &Path) -> Result<Self> {
@@ -550,13 +550,17 @@ impl Config {
         ensure!(
             (cfg.file_search.iter())
                 .chain(&cfg.file_view)
-                .chain(&cfg.machine_browsers)
+                .chain(cfg.machine_browsers.values())
                 .chain(&cfg.change_view)
                 .chain(&cfg.project_checks)
                 .chain(&cfg.repository_view)
                 .chain(&cfg.extension_view)
                 .all(|id| cfg.machines.contains_key(id)),
             "unknown Machine for file search or browser"
+        );
+        ensure!(
+            cfg.browser_accounts().count() == cfg.machine_browsers.len(),
+            "unknown account for a Machine browser"
         );
         ensure!(
             cfg.worktree_view.is_subset(&cfg.repository_view),
