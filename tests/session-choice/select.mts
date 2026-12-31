@@ -920,6 +920,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
       ...(offers.has("noHolds") ? {} : { prompt_holds: true }),
+      ...(offers.has("blocks") ? { translation_blocks: true } : {}),
       ...(offers.has("translation") ? { settings_translation: true } : {}),
       ...(offers.has("manageExtensions") ? { settings_extension_management: true } : {}),
       ...(offers.has("experiments") ? { settings_experiments: true } : {}),
@@ -1196,6 +1197,20 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       { path: "src/main.rs", status: "modified", added: 1, removed: 1, mark: "m-1" },
     ];
     return json({ entries, truncated: false, hidden: 1, base: true, revision: "v-1" });
+  }
+  if (offers.has("blocks") && path.startsWith("/v1/translation/")) {
+    translated.push(path);
+    const { blocks } = JSON.parse(body);
+    const results = [];
+    for (const b of blocks) {
+      assert.deepEqual(b.sessions, [presentation.session]);
+      assert.equal(b.block_hash, createHash("sha256").update(b.en_markdown).digest("hex"));
+      assert(!b.en_markdown.includes("\n\n"));
+      if (path.endsWith("/blocks"))
+        results.push({id:b.id,block_hash:b.block_hash,status:"verified",
+          translated_md:b.en_markdown.includes("First paragraph")?"译文1":"译文0"});
+    }
+    return json({ provider_model: "codex/fixture:low", results });
   }
   if (offers.has("translation") && path === "/v1/settings/translation")
     return json({ dataset: "a".repeat(64), revision: 1, values: { enabled: true, default_mode: "en" } });
@@ -1560,10 +1575,10 @@ const comesBack = (page: Page): Promise<boolean> =>
 
 // The original page opens an explicit session from the URL. These cases
 // start on its rendered transcript, independent of offline cache timing.
-async function readPresented(context:BrowserContext,url:string,phone:boolean,bilingual:boolean) {
+async function readPresented(context:BrowserContext,url:string,phone:boolean,bilingual:boolean,blocks=false) {
   translator="works";
   translated.length=0;
-  const page=await openWorkSession(context,url,["message_pins","translation"]);
+  const page=await openWorkSession(context,url,["message_pins",blocks?"blocks":"translation"]);
   const card=page.locator('[data-pinned-doc-card="n-pin-example"]').filter({visible:true}).first();
   await until("watching the session",async()=>pages.size>0);
   assert.equal(await card.count(),0);
@@ -1581,7 +1596,10 @@ async function readPresented(context:BrowserContext,url:string,phone:boolean,bil
     await visible("译文0").waitFor({timeout:8000});
     await visible("译文1").waitFor({timeout:8000});
     assert(await visible("First paragraph").isVisible());
-    assert(translated.includes("open/"));
+    if (blocks) {
+      assert(translated.includes("/v1/translation/blocks"));
+      assert(translated.every(p=>["/v1/translation/blocks","/v1/translation/cached"].includes(p)));
+    } else assert(translated.includes("open/"));
   } else {
     await pause(500);
     assert.deepEqual(translated,[]);
@@ -6380,6 +6398,7 @@ const cases: Readonly<
   // A file read in two languages. Whatever the translator does, the original
   // stays, and only a quiet line says that something is missing.
   presentedEnglish: (context,url,phone) => readPresented(context,url,phone,false),
+  presentedBlocks: (context,url,phone) => readPresented(context,url,phone,true,true),
   presentedBilingual: (context,url,phone) => readPresented(context,url,phone,true),
   async bilingual(context, url, phone) {
     translator = "works";
