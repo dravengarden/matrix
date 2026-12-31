@@ -23,6 +23,9 @@ impl Inventory {
             pending: BTreeMap::new(),
         }
     }
+    pub(super) fn plugins(&self) -> &[PluginInventory] {
+        &self.plugins
+    }
     pub(super) fn receive(&mut self, event: &Event) -> bool {
         let id = match event {
             Event::PluginInventory { plugins, .. } => {
