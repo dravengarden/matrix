@@ -1,3 +1,4 @@
+import { UiLogs } from "./uiLogs.ts";
 import { OpenFirst } from "./openFirst.ts";
 import { keepApproval, offerApproval } from "./approvalRecovery.ts";
 import {guardPending} from "../install/prompt-guard.ts";
@@ -77,6 +78,7 @@ const migrating = document.currentScript?.dataset["old"] !== "off";
 const main = document.currentScript?.dataset["main"];
 const integrity = document.currentScript?.dataset["integrity"];
 let descriptor: Json | undefined;
+let uiLogs = new UiLogs();
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
 import { movedAccounts } from "../install/claude-guard.ts";
@@ -234,6 +236,7 @@ function signedOut(): void {
   clearTimeout(timer);
   expires = 0;
   descriptor = undefined;
+  uiLogs = new UiLogs();
   sessionTools = new SessionTools();
   publish("signed-out");
 }
@@ -503,7 +506,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     const translated = await automationRequest(req.clone(), path, choice, call);
     if (translated) return translated;
   }
-  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice), choice).catch(() => no("Settings could not be read."));
+  if (path === "/api/telemetry/ui-logs" && req.method === "POST" &&
+      record(choice) && choice["settings_observability"] === true)
+    return uiLogs.submit(req, descriptor["user_id"], descriptor["dataset_id"]);
+  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice), choice, uiLogs).catch(() => no("Settings could not be read."));
   if (report !== undefined) return report;
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
     if (choice === undefined) await readChoice(req.signal);

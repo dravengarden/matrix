@@ -37,3 +37,24 @@ test("Evals uses real cohorts and withholds unsupported or empty estimates", asy
     expect(await response.text()).not.toContain("private");
   }
 });
+
+import { UiLogs } from "./uiLogs.ts";
+test("the old telemetry spool reports an anomaly once, excluding context and other datasets", async () => {
+  const logs = new UiLogs();
+  const now = Date.now();
+  const event = { ts_ms: now, code: "transcript.scroll.viewport_restore", level: "info",
+    fields: { timed_out: true }, msg: "private" };
+  const body = JSON.stringify({ principal: "me", batch_id: "a", build:"test", surface:"mobile",
+    events: [event, {...event,context_only:true}] });
+  const submit = (who:string, dataset:string) => logs.submit(new Request("https://example.test/api/telemetry/ui-logs",
+    { method: "POST", headers: {"content-type":"application/json","x-cowboy-dataset":"d"}, body }), who, dataset);
+  expect((await submit("other","d")).status).toBe(403);
+  expect((await submit("me","new")).status).toBe(409);
+  for (let n=0;n<2;n++) expect((await submit("me","d")).status).toBe(204);
+  const read = (path:string) => diagnostics(new URL("https://example.test/api/observability/"+path), [], now, logs);
+  expect(await read("overview?window=1h").json()).toMatchObject({anomaly_rollups:[{count:1,level:"warning"}]});
+  expect(await read("ui-anomalies?window=24h&domain=draft").json()).toMatchObject({items:[]});
+  const text = await read("ui-anomalies?window=24h&domain=transcript").text();
+  expect(text).toContain("transcript.viewport_restore.timeout");
+  expect(text).not.toContain("private");
+});
