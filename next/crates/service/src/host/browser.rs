@@ -72,9 +72,7 @@ pub(super) fn routes(
     }
     let places = cfg
         .browser_accounts()
-        .filter(|(_, machine, account)| {
-            cfg.machine_browsers.contains(*machine) && !account.is_default()
-        })
+        .filter(|(_, _, account)| !account.is_default())
         .map(|(scope, machine, account)| {
             let place = Place {
                 machine: machine.to_owned(),

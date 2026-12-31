@@ -621,16 +621,34 @@ sides start with the rule only after a restart. A missing file, another key or
 a changed address closes the Google accounts of this Machine and nothing else.
 Without the variable the resident runs as before.
 
-The Machine browser of the old service is off. To open it for the accounts of
-a Machine, set `NEXT_BROWSER=1` in its `resident.env`, name the Machine in
-`machine_browsers` of the private configuration and restart both. The host
-must meet `docs/machine-browser.md` and the signed `machine-browser` plugin
-must be installed: pin its release in `extension_catalog` and install it under
-Manage extensions. The AppArmor policy on ovh-us names
-the state directory by its full path. Put it there and set `NEXT_STATE` to it, and
-set `ipv4_per_unit = true` under `[browser]` in the Device configuration.
-Without either switch no browser is offered or opened. Remove
-`machine_browsers` before going back to a service without it.
+The Machine browser of the old service is off. `machine_browsers` of the private
+configuration names the Machine for each account scope, as in
+`{"google-one": "ovh-browser-01"}`. That Machine needs no sign-in, worker or
+project of the account. `NEXT_BROWSER=1` in its `resident.env` starts it beside
+agents. `NEXT_BROWSER=only` starts a Machine that has nothing else: it refuses
+worker settings and project directories and takes no session. Its
+`config/workspaces.json` is
+`{"version":1,"revision":"browser","workspaces":[]}`.
+
+The host must meet `docs/machine-browser.md`. The signed `machine-browser`
+plugin must be installed: pin its release in `extension_catalog` and install it
+under Manage extensions. Set `ipv4_per_unit = true` under `[browser]` in
+`config/matrix-device.toml` of the state directory. Without both switches no
+browser is offered or opened. Remove `machine_browsers` before going back to a
+service without it.
+
+On ovh-us the old Machine keeps its browser. The new one runs as a system user
+of its own, so neither sees the units, sockets or profiles of the other, and
+agents of the old user cannot read them. `browser-policy.py` derives its
+AppArmor profiles from the old ones, which stay as they are:
+
+```sh
+python3 next/install/browser-policy.py "$columbus/infra/machines/ovh/apparmor" "$profiles" matrix-browser "$uid"
+```
+
+They name `/home/matrix-browser/.local/state/cowboy-machine/services/svc-*`, so
+set `NEXT_STATE` to that directory of this service. Load both sealed profiles
+before the bootstrap profile, always in enforce mode.
 
 For first enrollment only, provision `config/enroll.once` (0600). The launcher
 moves it to `config/enroll.pending` before passing its path once. The resident
