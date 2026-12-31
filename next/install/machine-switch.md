@@ -36,3 +36,32 @@ settings, unit, worker, protocol, writer or provider change belongs here.
 The resident reconnects. The worker stays in its own unit. The release
 coordinator supplies the durable start barrier and observations. The ordinary
 quiet rule remains necessary wherever those are unavailable.
+
+## Interrupted release
+
+Before switching, require a completed, durable enrollment. A resident still
+using the enrollment argument needs an ordinary quiet restart first. Check
+that its invocation changed, the argument is gone and the same identity
+reconnected. Do not display its arguments or repeat enrollment.
+
+The gate must save the baseline under its operation ID before the first pin
+write. The resident.pending record binds its digest, barrier, invocation,
+original command digest and exact pair. Under the same lock call
+`machine_switch.reconcile(root, previous, candidate, accepted, observe, before)`
+with that saved baseline after boot or loss of the response. A pending return
+always continues toward the predecessor. Compare the resulting pin with the
+requested program before recording the outcome. If the marker has gone, read
+the pin and prove the invocation against the gate receipt without starting
+another switch. Keep both roots and the fence on any uncertainty.
+
+The observer must refuse an open command. Give it a bounded health window
+and raise TimeoutError on missing reconnect. A dead or replaced unit then
+counts as a rejection. Return clears the start limit on just this user unit.
+An unchanged live unit with no answer stays pending. Supply completed entries
+only from committed service events for that exact session and worker epoch
+between the two sequence numbers. Never infer completion from absence.
+After a host power loss the original worker PIDs cannot survive. Report that
+loss and keep starts held for normal session reconciliation.
+
+Before any real use, connect every actual worker generation to the candidate
+in a guest. A worker rejected during handshake can exit permanently.
