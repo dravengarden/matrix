@@ -211,6 +211,43 @@ class Policy(unittest.TestCase):
             )
             cmd.run.assert_not_called()
 
+    def test_real_actions_and_machine_evidence(self):
+        from focused import verify_actions
+
+        names = ["delivered", "navigate", "reload", "stop", "approve", "takeBack"]
+        rows = [json.dumps(dict(name=n, operation="example")) for n in names]
+        events = [
+            f'MACHINE 123 n-t0000000 "{cmd}"'
+            for cmd in [
+                "ensure_session",
+                "prompt",
+                "prompt",
+                "cancel_turn",
+                "prompt",
+                "permission",
+            ]
+        ]
+        events.append("test websocket::slow_guest::serve ... ok")
+        service = "\n".join(events)
+        actions = "\n".join(rows)
+        verify_actions(actions, service)
+        for bad in [
+            rows[:-1],
+            rows * 2,
+            rows[::-1],
+            [rows[0].replace("example", "other")] + rows[1:],
+        ]:
+            with self.assertRaises(RuntimeError):
+                verify_actions("\n".join(bad), service)
+        for bad in [
+            events[:-1],
+            events[:2] + events[3:],
+            events[:2] + events[1:],
+            events[::-1],
+        ]:
+            with self.assertRaises(RuntimeError):
+                verify_actions(actions, "\n".join(bad))
+
     def test_walk_checks_each_action(self):
         names = ["cold", "read", "send", "stop", "approve"]
         rows = [

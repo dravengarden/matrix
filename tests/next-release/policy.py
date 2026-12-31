@@ -42,7 +42,6 @@ COST = {
     **PHASE,
 }
 ALLOWANCE = {
-    WALK: 1.5,
     "build:page": 1,
     "rehearsal": 30,
     "check:harness-types": 0.1,
@@ -53,6 +52,10 @@ ALLOWANCE = {
 
 def estimate(name):
     kind, _, case = name.partition(":")
+    if name == WALK:
+        return round(
+            26.265 / 60, 3
+        ), "offline desktop Chromium, five seeded conversations, excludes fixture build"
     if name in COST:
         return round(COST[name] / 60, 3), "reference phase or proxy"
     if kind == "stand":

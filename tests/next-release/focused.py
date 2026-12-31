@@ -35,10 +35,23 @@ def walk(name, env, stream):
                 stderr=subprocess.STDOUT,
             )
         return
-    actions = ["cold", "unread", "read", "send", "stop", "approve"]
-    if name.startswith("group:"):
-        actions = ["cold"]
-    out = logs / ("walk" if name == "real:walk" else "dispatcher")
+    if name == "real:walk":
+        out = logs / "walk"
+        out.mkdir()
+        env["SLOW_CONFIG"] = json.dumps({"transcript_follow": True})
+        subprocess.run(
+            ["timeout", "-k", "10s", "120s", *cmd, out, "releaseWalk"],
+            env=env,
+            check=True,
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+        )
+        verify_actions(
+            (out / "actions.jsonl").read_text(), (out / "service.log").read_text()
+        )
+        return
+    actions = ["cold"]
+    out = logs / "dispatcher"
     subprocess.run(
         [*cmd, out, "near", "desktop", "rounds=1", *actions],
         env=env,
@@ -47,6 +60,26 @@ def walk(name, env, stream):
         stderr=subprocess.STDOUT,
     )
     verify_walk((out / "rows.jsonl").read_text(), actions)
+
+
+ACTIONS = ["delivered", "navigate", "reload", "stop", "approve", "takeBack"]
+COMMANDS = ["ensure_session", "prompt", "prompt", "cancel_turn", "prompt", "permission"]
+
+
+def verify_actions(actions, service):
+    rows = [json.loads(line) for line in actions.splitlines()]
+    if not rows or not isinstance(op := rows[0].get("operation"), str) or not op:
+        raise RuntimeError("missing delivered operation")
+    if rows != [dict(name=name, operation=op) for name in ACTIONS]:
+        raise RuntimeError("incomplete or failed real-service walk")
+    events = [line for line in service.splitlines() if line.startswith("MACHINE ")]
+    if len(events) != len(COMMANDS) or any(
+        not re.fullmatch(r'MACHINE [0-9]+ n-t0000000 "' + cmd + '"', line)
+        for cmd, line in zip(COMMANDS, events)
+    ):
+        raise RuntimeError("unexpected Machine commands")
+    if service.splitlines().count("test websocket::slow_guest::serve ... ok") != 1:
+        raise RuntimeError("missing clean host exit")
 
 
 def verify_walk(text, actions):

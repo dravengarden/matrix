@@ -119,6 +119,8 @@ class Costs:
                     seconds += sum(times)
                 else:
                     missing.append(test)
+            elif test == "real:walk":
+                seconds += 26.265
             elif test == "build:service":
                 seconds += 112  # R16 cargoBuildHook only
             elif test == "nix:workspace":

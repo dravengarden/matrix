@@ -20,7 +20,7 @@ const lines = {
   // Measured from here at the peak: 40 to 90 KB/s, 340 to 740 ms.
   evening: { trip: 400, spread: 150, loss: 1, speed: 0.6 },
 } as const;
-type Line = keyof typeof lines;
+type Line = `${keyof typeof lines}`;
 const names = ["cold", "warm", "unread", "read", "send", "stop", "approve", "picture", "stream", "cut3", "cut15", "back", "find"] as const;
 type Name = (typeof names)[number];
 
@@ -395,7 +395,7 @@ async function watchDelivery(page: Page, sessionId: string) {
 }
 
 // Run alone against a freshly seeded ledger. Keep failures fatal, unlike timing samples.
-async function queueRows(): Promise<void> {
+async function queueRows(walk = false): Promise<void> {
   shape("near");
   const { context, page } = await start("desktop", mkdtempSync(join(tmpdir(), "queue-")));
   const id = session(0);
@@ -447,12 +447,89 @@ async function queueRows(): Promise<void> {
     const count = await queue.innerText();
     console.log("delivered", count);
     for (const badge of [...counts, count]) assert.match(badge, /\b0\b/);
+    if (walk) {
+      page.setDefaultTimeout(15_000);
+      try {
+        await releaseActions(page, operation);
+      } catch (error) {
+        await page.screenshot({ path: join(OUT, "failed.png") }).catch(() => undefined);
+        throw error;
+      }
+    }
   } finally {
     await context.close();
   }
 }
 
-if (chosen.includes("queueRows")) {
+async function releaseActions(page: Page, operation: string): Promise<void> {
+  const id = session(0);
+  const queue = page.locator('[data-composer-action="companion-queue"]');
+  const stop = page.getByRole("button", { name: /^Stop current/i }).and(page.locator(":enabled")).filter({ visible: true }).first();
+  const action = (name: string) => appendFileSync(join(OUT, "actions.jsonl"), JSON.stringify({ name, operation }) + "\n");
+  const send = async (words: string) => {
+    await type(page, false, words);
+    await page.keyboard.press("Control+Enter");
+    await page.locator("[role=menuitem][data-delivery-command=next]").waitFor();
+    await press(page, false);
+  };
+  const empty = async () => {
+    await page.waitForFunction(settled);
+    assert.match(await queue.innerText(), /\b0\b/);
+  };
+  action("delivered");
+  for (const next of [session(1), id]) {
+    await page.locator(`[data-desktop-item="${next}"], [data-session-id="${next}"], [data-item-id="${next}"]`).filter({ visible: true }).first().click();
+    await page.waitForFunction(shown("begins", next));
+  }
+  action("navigate");
+  const history = page.waitForResponse(r => r.url().endsWith("/v1/commands") && r.ok() &&
+    r.request().headers()["matrix-reads"]?.includes("queue_only") === true &&
+    r.request().postDataJSON().tag === "history" && r.request().postDataJSON().session === id);
+  await page.reload({ waitUntil: "commit" });
+  const record = await (await history).json();
+  const sent = record.items.filter((row: {prompt: string}) => row.prompt === operation);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].state.tag, "delivered");
+  assert.deepEqual(record.queue.prompts, []);
+  await page.waitForFunction(live);
+  await page.waitForFunction(shown("mark98765 say something", id));
+  await empty();
+  await pause(600);
+  await empty();
+  action("reload");
+  await send("mark98766 talk long");
+  await page.waitForFunction(shown("flow98766x5 ", id));
+  await stop.click();
+  await page.getByRole("dialog").getByRole("button", { name: /stop/i }).filter({ visible: true }).last().click();
+  await stop.waitFor({ state: "hidden" });
+  await empty();
+  action("stop");
+  await send("mark98767 may I run the tests");
+  const card = page.locator('[data-approval-target^="permission:"]').filter({ visible: true }).first();
+  await card.waitFor();
+  await pause(1000); // Same visible decision interval as the guest walk.
+  await card.getByRole("button", { name: /Allow once|Approve once|Yes, proceed|^Yes$|^Yes, allow once/i }).filter({visible:true}).first().click();
+  await card.waitFor({ state: "hidden" });
+  await page.waitForFunction(shown("APPROVED and done.", id));
+  await stop.waitFor({ state: "hidden" });
+  await empty();
+  action("approve");
+  // Drop only this outbound prompt. The page must close its operation on the real service.
+  await page.route("**/v1/commands", route => route.request().postDataJSON().tag === "prompt"
+    ? route.abort("connectionreset") : route.continue());
+  await send("mark98768 withdraw this");
+  await page.getByRole("button", { name: "Check message", exact: true }).click();
+  const closed = page.waitForResponse(r => r.url().endsWith("/v1/commands") && r.ok() && r.request().postDataJSON().tag === "close");
+  await page.getByRole("button", { name: "Take back", exact: true }).click();
+  await closed;
+  await page.waitForFunction(() => document.querySelector("[data-desktop-region='prompt.composer'] [contenteditable=true]")?.textContent?.includes("mark98768 withdraw this"));
+  await empty();
+  action("takeBack");
+}
+
+if (chosen.includes("releaseWalk")) {
+  await queueRows(true);
+} else if (chosen.includes("queueRows")) {
   await queueRows();
 } else {
   for (const line of pick(Object.keys(lines) as Line[], ["200", "400", "800"]))
