@@ -316,6 +316,8 @@ impl Shared {
         let envelope = vault.seal_wipe(provider, machine, recipient, &self.signer)?;
         let (id, generation) = (nonce()?, envelope.auth_generation);
         self.sent.above(&self.binding, generation)?;
+        self.sent
+            .removed_floor(&self.binding, machine, generation)?;
         if send(Out::ApplyProviderAuth {
             request_id: id.clone(),
             envelope: Box::new(envelope),
@@ -1020,6 +1022,7 @@ impl Login {
         };
         let (request_id, generation) = (nonce()?, envelope.auth_generation);
         shared.sent.above(&shared.binding, generation)?;
+        self.records.native_floor(&self.binding, generation)?;
         if !Self::take(place)? {
             shared.soon.store(true, Ordering::Release);
             return Ok(());

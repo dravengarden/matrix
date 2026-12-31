@@ -577,6 +577,10 @@ fn a_shared_place_does_not_inherit_a_different_provider_on_restart() -> Result<(
 
 #[test]
 fn grok_shares_only_the_verified_subscription() -> Result<()> {
+    grok_return(false)?;
+    grok_return(true)
+}
+fn grok_return(wipe: bool) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let w = World::provider(dir.path(), "grok")?;
     w.op(begin())?;
@@ -608,24 +612,51 @@ fn grok_shares_only_the_verified_subscription() -> Result<()> {
     wrong["generation_digest"] = json!(OLDER);
     assert!(w.receive(FAR, wrong).is_err(), "retained Codex package");
     assert_eq!(w.generation(), first);
-    w.receive(FAR, v)?;
-    assert!(w.generation() > first);
+    for n in 1..=5 {
+        v["expected_generation"] = json!(w.generation());
+        v["bundle"]["auth_json"] = json!(STANDARD.encode(format!("renewed-{n}")));
+        w.receive(FAR, v.clone())?;
+        assert_eq!(w.generation(), first + n);
+        for at in [NEAR, FAR] {
+            assert_eq!(w.settle(at)?, Some(w.generation()));
+        }
+    }
     let shared = w.login(NEAR).shared().unwrap();
     assert!(!shared.matches_account("codex", &shared.account));
     assert!(shared.matches_account("grok", &shared.account));
     assert!(w.sign_out("person:owner", w.generation()).is_err());
-    for at in [NEAR, FAR] {
-        assert_eq!(w.settle(at)?, Some(w.generation()));
-    }
     assert_eq!(w.login(NEAR).current(), Some(first));
-    w.sign_out("person:owner", first)?;
-    for at in [NEAR, FAR] {
-        let frame = w.deliver(at)?.unwrap();
-        assert_eq!(frame["envelope"]["action"], "wipe");
-        assert_eq!(frame["envelope"]["provider_id"], "grok");
-        w.answer(at, &frame, "not_installed")?;
+    let mut last = w.generation();
+    if wipe {
+        w.sign_out("person:owner", first)?;
+        for at in [NEAR, FAR] {
+            let frame = w.deliver(at)?.unwrap();
+            assert_eq!(frame["envelope"]["action"], "wipe");
+            assert_eq!(frame["envelope"]["provider_id"], "grok");
+            last = frame["envelope"]["auth_generation"].as_u64().unwrap();
+            w.answer(at, &frame, "not_installed")?;
+        }
+        assert_eq!(w.waiting(), Some(Vec::new()));
     }
-    assert_eq!(w.waiting(), Some(Vec::new()));
+    // The previous native Login::begin only knows its own records and the authority.
+    for at in [NEAR, FAR] {
+        let login = w.login(at);
+        let state = w.routes[at].authority.state(&w.routes[at].scope).unwrap();
+        let floor = state.lost.max(
+            state
+                .logins
+                .get(&login.binding.machine)
+                .map_or(0, |l| l.generation),
+        );
+        let row = login
+            .records
+            .reserve("back", "person:owner", &login.binding, floor, None)?;
+        assert!(
+            row.generation > last,
+            "previous release chose {} after {last}",
+            row.generation
+        );
+    }
     Ok(())
 }
 
