@@ -132,8 +132,11 @@ window() {
   python3 -IB "$HERE/window.py" || exit 9
 }
 
+check_places() { python3 -IB "$HERE/check_places.py" "$1" "$E/approved-provider-machines.json" || no "provider placement rejected"; }
+
 preflight() { # preflight ID CONFIGURATION: the units and the edge are those that run now, and the program accepts the configuration
   local d="$H/releases/$1" file=$2 name
+  check_places "$file"
   for name in Caddyfile matrix-next-edge.service matrixnext.slice matrix-next-upload.service matrix-next-upload.timer matrix-next-backup.timer; do
     cmp -s "$d/host/$name" "$H/current/host/$name" || no "$name differs from the one that runs, that is not a release of the program alone"
   done
