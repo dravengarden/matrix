@@ -1,5 +1,8 @@
-//! Predecessor support. Understand the receipt and protect the session without
-//! ever dispatching a command, recovering a start or waking the worker.
+//! Commands for split Antigravity. No Machine transport or worker grant is installed here.
+mod end;
+pub mod jobs;
+mod rules;
+mod types;
 use anyhow::{Result, ensure};
 use rusqlite::Transaction;
 
@@ -64,3 +67,5 @@ fn background_cleanup_outlives_the_worker() -> Result<()> {
     tx.execute_batch("UPDATE agent_background SET held=0")?;
     before_trash(&tx, "s")
 }
+#[cfg(test)]
+mod tests;
