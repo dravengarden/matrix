@@ -28,14 +28,22 @@ rustPlatform.buildRustPackage {
   pname = "next-workspace";
   version = "0.1.0";
   src = lib.cleanSourceWith {
-    src = ./.;
+    name = "source";
+    # The configuration framework is the one crate shared with the old system.
+    src = ../.;
     # The installer consumes the staged Pack and page separately. Keep
     # fixtures and both host and plugin policies here because native tests read them.
     filter = path: _:
-      let root = builtins.head (lib.splitString "/" (lib.removePrefix "${toString ./.}/" path));
-      in builtins.elem root [ "Cargo.toml" "Cargo.lock" "contract" "crates" "fixtures" "host" "plugins" ]
+      let
+        inside = lib.removePrefix "${toString ../.}/" path;
+        parts = lib.splitString "/" inside;
+      in (builtins.elem inside [ "next" "components" "components/config" ]
+          || lib.hasPrefix "components/config/" inside
+          || (builtins.head parts == "next" && builtins.elem (builtins.elemAt parts 1)
+            [ "Cargo.toml" "Cargo.lock" "contract" "crates" "fixtures" "host" "plugins" ]))
         && !(builtins.elem (baseNameOf path) [ "target" "node_modules" ]);
   };
+  sourceRoot = "source/next";
   passthru = { inherit workerd; };
   nativeBuildInputs = [ makeWrapper ];
   # The file program is tested against real repositories.

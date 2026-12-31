@@ -117,6 +117,11 @@ export default defineConfig({
   // Keep the dedupe contract explicit so future plugin-facing component entry
   // points cannot introduce a second renderer instance.
   resolve: {
+    // Keep the shared reader unchanged. Only bold Chinese serif needs
+    // Fontsource's unicode-range sheet instead of the whole 1.56 MB face.
+    alias: {
+      "@fontsource/noto-serif-sc/chinese-simplified-700.css": "@fontsource/noto-serif-sc/700.css",
+    },
     dedupe: [
       // File-linked state components share the Web owner's exact peer package.
       // Resolve runtime subpaths from web/node_modules, not a sibling checkout
@@ -148,7 +153,7 @@ export default defineConfig({
       enforce: "pre",
       transform(code, id) {
         const root = webRoot + "/src/";
-        if (!id.startsWith(root) || !/cowboy/i.test(code)) return;
+        if (!id.startsWith(root)) return;
         const updated = productName(id.slice(root.length), code);
         if (updated !== code) return updated;
       },

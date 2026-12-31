@@ -14,6 +14,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use machine_wire::{NativeIdentity, ProviderMaterializationState as Files, ProviderReplicaState};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::atomic::AtomicBool,
     time::{Duration, Instant},
 };
 
@@ -41,7 +42,9 @@ const ADDRESSES: [&str; 2] = [
     "https://auth.openai.com/device",
 ];
 
-const TICK: Duration = Duration::from_secs(10);
+const TICK: Duration = Duration::from_millis(TICK_MS);
+const TICK_MS: u64 = 10_000;
+const SOON: Duration = Duration::from_millis(100);
 /// An answer that did not come in this time does not come any more.
 const ANSWER: Duration = Duration::from_secs(60);
 const DELAYS: [u64; 6] = [5, 15, 60, 300, 900, 3600];
@@ -72,12 +75,26 @@ impl Backoff {
 pub(in crate::host) struct Shared {
     /// The scope of the place where a person signs in.
     pub scope: String,
+    pub account: machine_wire::ProviderAccountId,
+    binding: Binding,
     vault: Option<Arc<Vaulted>>,
     contract: Contract,
     signer: portable::SigningKey,
     sign_ins: Records,
+    /// The highest number that ever left for a Machine. The vault is in no
+    /// backup; after its loss the next sign-in is above this one.
+    sent: Records,
+    /// Every Machine with a place for this account, ready or not.
+    places: BTreeSet<String>,
+    /// Every Codex package this service knows. A Machine can run another one
+    /// than the service names while both are updated.
+    packages: BTreeSet<String>,
     backoff: Mutex<Backoff>,
     changed: tokio::sync::Notify,
+    /// A delivery waits for a prompt only.
+    soon: AtomicBool,
+    /// The wipe on its way to a Machine without a place, with its enrolment.
+    gone: Mutex<BTreeMap<String, (String, u64, Instant, String)>>,
 }
 
 /// This place of the account.
@@ -85,6 +102,20 @@ pub(super) struct Place {
     shared: Arc<Shared>,
     /// The first credential of each sign-in that its Machine confirmed.
     first: Records,
+    db: Journal,
+    order: Mutex<Order>,
+}
+
+/// A Machine ends its idle workers when it takes a credential. A prompt that
+/// meets such a worker comes back unsent. So only one of both is on its way.
+#[derive(Default)]
+struct Order {
+    /// Until then the Machine may be taking a credential.
+    taking: u64,
+    /// When each prompt was let through, by attempt.
+    prompts: BTreeMap<String, u64>,
+    /// A prompt waits for the end of it.
+    waits: bool,
 }
 
 #[derive(Default)]
@@ -104,6 +135,13 @@ fn hash(identity: &NativeIdentity) -> Result<String> {
 }
 
 impl Shared {
+    pub(in crate::host) fn matches_account(
+        &self,
+        provider: &str,
+        account: &machine_wire::ProviderAccountId,
+    ) -> bool {
+        self.binding.provider == provider && self.account == *account
+    }
     /// `login` is the place where a person signs in. Without its vault the
     /// account keeps what its Machines already have, and takes no sign-in.
     pub fn open(
@@ -112,6 +150,8 @@ impl Shared {
         db: Journal,
         scope: &str,
         vault: Option<&account_vault::Vault>,
+        places: BTreeSet<String>,
+        packages: BTreeSet<String>,
     ) -> Result<Self> {
         let b = &login.binding;
         ensure!(
@@ -155,6 +195,8 @@ impl Shared {
         }
         Ok(Self {
             scope: scope.into(),
+            account: b.account_id.clone(),
+            binding: b.clone(),
             vault: account,
             contract: Contract {
                 provider: b.provider.clone(),
@@ -174,9 +216,14 @@ impl Shared {
                 .into()]),
             },
             signer: portable::SigningKey::open(a.service_signer.clone().context("no signer")?)?,
-            sign_ins: Records::install(db, &format!("one:{scope}"), &b.machine)?,
+            sign_ins: Records::install(db.clone(), &format!("one:{scope}"), &b.machine)?,
+            sent: Records::install(db, &format!("vault:{scope}"), &b.machine)?,
+            places,
+            packages,
             backoff: Mutex::default(),
             changed: tokio::sync::Notify::new(),
+            soon: AtomicBool::new(false),
+            gone: Mutex::default(),
         })
     }
     fn vault(&self) -> Result<&Vaulted> {
@@ -184,9 +231,10 @@ impl Shared {
     }
     /// Something is to be delivered, or the time for another try has come.
     pub async fn due(&self) {
+        let soon = self.soon.swap(false, Ordering::AcqRel);
         tokio::select! {
             () = self.changed.notified() => {}
-            () = tokio::time::sleep(TICK) => {}
+            () = tokio::time::sleep(if soon { SOON } else { TICK }) => {}
         }
     }
     fn failed(&self, machine: &str, generation: u64) {
@@ -196,10 +244,129 @@ impl Shared {
             .failed(machine, generation, Instant::now());
         eprintln!("Credential {generation} not confirmed by {machine}, tried again later");
     }
-    fn deliver_again(&self, machine: &str) {
+    /// Each wipe has a number of its own, so the wait goes by the credential.
+    fn failed_wipe(&self, machine: &str, number: u64) {
+        self.failed(machine, self.status().map_or(number, |s| s.generation));
+    }
+    fn status(&self) -> Option<account_vault::Status> {
+        self.vault.as_ref()?.status(&self.contract.provider)
+    }
+    pub fn signed_out(&self) -> bool {
+        self.status().is_some_and(|s| s.state == State::SignedOut)
+    }
+    fn over(&self, row: &Row) -> bool {
+        !row.open()
+            && self
+                .status()
+                .is_some_and(|s| s.state == State::SignedOut && row.generation <= s.generation)
+    }
+    /// The Machines whose copy is to go and may still be there: after a
+    /// sign-out each one, and at any time one without a place. `None`: signed
+    /// in, and no Machine has more than it should.
+    pub fn waiting(&self) -> Option<Vec<String>> {
+        let vault = self.vault.as_ref()?;
+        let waiting = vault.unwiped(&self.contract.provider, &self.places);
+        (self.signed_out() || !waiting.is_empty()).then_some(waiting)
+    }
+    /// The first credential whose sessions can still find what they need on
+    /// `machine`: nothing was wiped there since.
+    fn begins(&self, machine: &str) -> Option<u64> {
+        let vault = self.vault.as_ref()?;
+        let since = vault.status(&self.contract.provider)?.since;
+        Some(since.max(vault.wipe_of(&self.contract.provider, machine) + 1))
+    }
+    pub fn can_sign_out(&self) -> Result<bool> {
+        Ok(self.status().is_some_and(|s| s.state != State::SignedOut)
+            && !self.sign_ins.read(None)?.is_some_and(|r| r.open()))
+    }
+    /// Send the wipe to a Machine that has no place for this account any more.
+    pub fn wipe(&self, machine: &str, recipient: Option<&str>, send: &SendFrame) -> Result<()> {
+        if !self
+            .waiting()
+            .is_some_and(|w| w.iter().any(|m| m == machine))
+        {
+            return Ok(());
+        }
+        let vault = self.vault()?;
+        let recipient: [u8; 32] = recipient
+            .and_then(|key| STANDARD.decode(key).ok()?.try_into().ok())
+            .context("no recipient")?;
+        let mut gone = self.gone.lock().unwrap();
+        if let Some((_, generation, at, _)) = gone.get(machine) {
+            if at.elapsed() < ANSWER {
+                return Ok(());
+            }
+            self.failed_wipe(machine, *generation);
+            gone.remove(machine);
+        }
+        let provider = &self.contract.provider;
+        let current = vault.status(provider).context("not signed in")?.generation;
+        let due = |b: &Backoff| b.due(machine, current, Instant::now());
+        if !due(&self.backoff.lock().unwrap()) {
+            return Ok(());
+        }
+        let envelope = vault.seal_wipe(provider, machine, recipient, &self.signer)?;
+        let (id, generation) = (nonce()?, envelope.auth_generation);
+        self.sent.above(&self.binding, generation)?;
+        if send(Out::ApplyProviderAuth {
+            request_id: id.clone(),
+            envelope: Box::new(envelope),
+        }) {
+            let sent = (id, generation, Instant::now(), sealed_for(&recipient));
+            gone.insert(machine.into(), sent);
+        }
+        Ok(())
+    }
+    /// The answer of such a Machine.
+    pub fn wiped(&self, machine: &str, event: &Event) -> Result<()> {
+        let id = match event {
+            Event::ProviderAuthReceipt {
+                request_id,
+                provider_id,
+                account_id,
+                ..
+            } if self.matches_account(provider_id, account_id) => request_id,
+            Event::CommandResult {
+                request_id,
+                accepted: false,
+                ..
+            } => request_id,
+            _ => return Ok(()),
+        };
+        let mut gone = self.gone.lock().unwrap();
+        if gone.get(machine).is_none_or(|(sent, ..)| sent != id) {
+            return Ok(());
+        }
+        let Some((_, generation, _, enrolment)) = gone.remove(machine) else {
+            return Ok(());
+        };
+        if !wipe_applied(event, generation) {
+            self.failed_wipe(machine, generation);
+            return Ok(());
+        }
+        let provider = &self.contract.provider;
+        eprintln!("The credential is gone from {machine}, which has no place");
+        self.vault()?
+            .wiped(provider, (machine, &enrolment), generation)
+    }
+    /// A new line: what was on its way there is not coming any more.
+    pub fn reconnected(&self, machine: &str) {
+        self.gone.lock().unwrap().remove(machine);
+        self.deliver_again(machine);
+    }
+    pub(super) fn deliver_again(&self, machine: &str) {
         self.backoff.lock().unwrap().forget(machine);
         self.changed.notify_one();
     }
+}
+
+/// This receipt says that nothing of the credential is left there.
+fn wipe_applied(event: &Event, generation: u64) -> bool {
+    matches!(event, Event::ProviderAuthReceipt {
+        auth_generation, replica_state, materialization_state, ..
+    } if *auth_generation == generation
+        && *replica_state != ProviderReplicaState::Failed
+        && *materialization_state != Files::Failed)
 }
 
 impl Login {
@@ -209,15 +376,96 @@ impl Login {
         db: Journal,
         scope: &str,
     ) -> Result<()> {
-        let first = Records::install(db, &format!("at:{scope}"), &self.binding.machine)?;
-        if let Some(row) = first.read(None)? {
+        let first = Records::install(db.clone(), &format!("at:{scope}"), &self.binding.machine)?;
+        if let Some(row) = first
+            .read(None)?
+            .filter(|row| row.binding.same_account(&self.binding))
+        {
             self.generation.store(row.generation, Ordering::Release);
         }
-        self.place = Some(Place { shared, first });
+        self.place = Some(Place {
+            shared,
+            first,
+            db,
+            order: Mutex::default(),
+        });
         Ok(())
+    }
+    /// Asked for each prompt before it is claimed.
+    pub(in crate::host) fn may_prompt(&self, attempt: &str) -> bool {
+        let Some(place) = &self.place else {
+            return true;
+        };
+        let mut order = place.order.lock().unwrap();
+        let now = now();
+        order.prompts.retain(|_, at| now < *at + TICK_MS);
+        if now < order.taking {
+            order.waits = true;
+            place.shared.changed.notify_one();
+            return false;
+        }
+        order.prompts.entry(attempt.into()).or_insert(now);
+        true
+    }
+    /// No prompt is between its claim and its turn. None is sent from now on.
+    /// One that does not begin within a tick holds nothing back.
+    fn take(place: &Place) -> Result<bool> {
+        let mut order = place.order.lock().unwrap();
+        let now = now();
+        for (id, at) in &order.prompts {
+            let open = match place.db.attempt(id)? {
+                Some((.., None | Some(actor_contract::Outcome::Unknown(_)))) => TICK_MS,
+                Some(_) => 0,
+                // Its claim is being written, or was refused.
+                None => 1_000,
+            };
+            if now < at + open {
+                return Ok(false);
+            }
+        }
+        order.taking = now + TICK_MS;
+        Ok(true)
+    }
+    /// A prompt waited, and nothing holds it any more. Asked again soon while
+    /// something does.
+    pub(in crate::host) fn released(&self) -> bool {
+        self.place.as_ref().is_some_and(|place| {
+            let mut order = place.order.lock().unwrap();
+            if now() < order.taking {
+                let soon = &place.shared.soon;
+                soon.fetch_or(order.waits, Ordering::AcqRel);
+                return false;
+            }
+            std::mem::take(&mut order.waits)
+        })
+    }
+    /// Its workers can say a moment after the receipt that they end.
+    fn applied(place: &Place) {
+        place.order.lock().unwrap().taking = now() + 1_000;
+    }
+    pub(super) fn taken(&self) {
+        if let Some(place) = &self.place {
+            place.order.lock().unwrap().taking = 0;
+        }
     }
     pub(in crate::host) fn shared(&self) -> Option<&Arc<Shared>> {
         self.place.as_ref().map(|p| &p.shared)
+    }
+    pub(super) fn wiped_up_to(&self) -> u64 {
+        self.shared().and_then(|s| s.vault.as_ref()).map_or(0, |v| {
+            v.wipe_of(&self.binding.provider, &self.binding.machine)
+        })
+    }
+    /// The first sign-in here whose sessions go on, if the authority holds
+    /// `login` now. A login that was lost and came back moved on without a
+    /// wipe; the sessions of before still find everything on their Machine.
+    pub(in crate::host) fn first(&self, login: u64) -> Option<u64> {
+        let place = self.place.as_ref()?;
+        let machine = &self.binding.machine;
+        let Some(since) = place.shared.begins(machine) else {
+            return Some(login);
+        };
+        Some(login.min(since).max(self.wiped_up_to() + 1))
     }
     /// The place where a person signs in stands for the whole account.
     pub(in crate::host) fn stands_for(&self) -> Option<&str> {
@@ -253,7 +501,9 @@ impl Login {
         send: &SendFrame,
     ) -> Result<Option<LoginView>> {
         ensure!(
-            (who == "local" && self.binding.method == "api-key")
+            (who == "local"
+                && self.binding.method == "api-key"
+                && !matches!(cmd, Command::Logout(_)))
                 || who
                     .strip_prefix("person:")
                     .is_some_and(|s| !s.trim().is_empty()),
@@ -262,6 +512,10 @@ impl Login {
         ensure!(self.signs_in(place, route), "sign in at the account");
         let records = &place.shared.sign_ins;
         let mut live = self.live.lock().unwrap();
+        if let Command::Logout(q) = cmd {
+            self.one_sign_out(place, route, q.generation)?;
+            return Ok(None);
+        }
         let id = match cmd {
             Command::BeginLogin(q) => {
                 if records.read(Some(&q.operation))?.is_none() {
@@ -281,6 +535,10 @@ impl Login {
             ensure!(id.is_none(), "unknown login");
             return Ok(None);
         };
+        // A sign-out ends whatever was tried before it.
+        if id.is_none() && place.shared.over(&row) {
+            return Ok(None);
+        }
         ensure!(row.who == who, "different requester");
         if let Command::SubmitLoginCode(q) = cmd {
             ensure!(
@@ -340,6 +598,29 @@ impl Login {
         Ok(Some(view(&row, &mut live, now())))
     }
 
+    /// The credential leaves the vault at once. Its wipe goes to every Machine
+    /// that may have a copy, until each confirmed it. Work that runs meets the
+    /// end of its sign-in there, exactly as with a lost one.
+    fn one_sign_out(&self, place: &Place, route: &Route, seen: u64) -> Result<()> {
+        let shared = &place.shared;
+        if shared.signed_out() {
+            return Ok(());
+        }
+        ensure!(
+            shared.can_sign_out()?,
+            "not signed in, or a sign-in is open"
+        );
+        ensure!(self.current().unwrap_or(0) == seen, "another sign-in");
+        shared.vault()?.sign_out(&self.binding.provider)?;
+        eprintln!("Account signed out, its Machines are to confirm");
+        shared.changed.notify_one();
+        // What is not marked here is marked when its Machine confirms.
+        for machine in authority_state(route)?.logins.keys() {
+            let _ = route.authority.logged_out(&route.scope, machine);
+        }
+        Ok(())
+    }
+
     fn one_begin(
         &self,
         place: &Place,
@@ -369,7 +650,8 @@ impl Login {
             .values()
             .map(|l| l.generation)
             .chain(self.records.read(None)?.map(|r| r.generation))
-            .chain(vault.status(&self.binding.provider).map(|s| s.generation))
+            .chain(vault.status(&self.binding.provider).map(|s| s.used))
+            .chain(shared.sent.read(None)?.map(|r| r.generation))
             .fold(state.lost, u64::max);
         let row = shared
             .sign_ins
@@ -425,7 +707,11 @@ impl Login {
         let shared = &place.shared;
         let mut live = self.live.lock().unwrap();
         match event {
-            Event::ProviderAuthRefreshCandidate { .. } => return self.refreshed(shared, raw),
+            Event::ProviderAuthRefreshCandidate { .. } => {
+                return self.refreshed(shared, raw).inspect_err(|error| {
+                    eprintln!("Refresh of {} not taken: {error}", self.binding.machine);
+                });
+            }
             Event::ProviderAuthReceipt { .. } => {
                 return self.delivered(place, route, &mut live, event);
             }
@@ -440,6 +726,8 @@ impl Login {
                 .is_some_and(|(id, ..)| id == request_id) =>
             {
                 if let Some((_, generation, _)) = live.delivering.apply.take() {
+                    self.taken();
+                    route.wake();
                     shared.failed(&self.binding.machine, generation);
                 }
                 return Ok(());
@@ -543,11 +831,14 @@ impl Login {
                     Ok(()) => shared.changed.notify_one(),
                     Err(error) => {
                         shared.sign_ins.fail(&row)?;
-                        let reason = if error.is::<OtherIdentity>() {
-                            "Another ChatGPT account. Sign in with the one used before."
-                        } else {
-                            "The sign-in was not kept. Sign in again."
-                        };
+                        let reason =
+                            if error.is::<OtherIdentity>() && self.binding.provider == "grok" {
+                                "Another xAI account. Sign in with the one used before."
+                            } else if error.is::<OtherIdentity>() {
+                                "Another ChatGPT account. Sign in with the one used before."
+                            } else {
+                                "The sign-in was not kept. Sign in again."
+                            };
                         live.reason = Some((row.id, reason.into()));
                     }
                 }
@@ -587,6 +878,11 @@ impl Login {
             "changed binding"
         );
         self.belongs(&contract)?;
+        ensure!(
+            contract.version == self.binding.provider_version
+                && contract.digest == self.binding.generation_digest,
+            "another package"
+        );
         let hash = proven(&self.binding.provider, identity.as_ref())?;
         ensure!(shared.sign_ins.agrees(&shared.scope, &hash)?, OtherIdentity);
         shared.sign_ins.finish(row, &hash)?;
@@ -599,11 +895,7 @@ impl Login {
     fn belongs(&self, c: &Claimed) -> Result<()> {
         let b = &self.binding;
         ensure!(
-            c.provider == b.provider
-                && c.account == b.account_id
-                && c.version == b.provider_version
-                && c.digest == b.generation_digest
-                && c.fingerprint == b.fingerprint,
+            c.provider == b.provider && c.account == b.account_id && c.fingerprint == b.fingerprint,
             "another account or provider"
         );
         Ok(())
@@ -621,6 +913,12 @@ impl Login {
             expected,
         } = offer(raw, &shared.contract.method)?;
         self.belongs(&contract)?;
+        ensure!(
+            (contract.digest == self.binding.generation_digest
+                && contract.version == self.binding.provider_version)
+                || (self.binding.provider == "codex" && shared.packages.contains(&contract.digest)),
+            "another package"
+        );
         let vault = shared.vault()?;
         let hash = proven(&self.binding.provider, identity.as_ref())?;
         ensure!(
@@ -686,7 +984,7 @@ impl Login {
             .missing(provider, &[(machine.clone(), enrolment.clone())])
             .is_empty();
         let signed_out = status.state == State::SignedOut;
-        if !(missing || !signed_out && !place.has(status.sign_in, &enrolment)?)
+        if !(missing || !signed_out && !place.has(&self.binding, status.sign_in, &enrolment)?)
             || !shared
                 .backoff
                 .lock()
@@ -695,14 +993,25 @@ impl Login {
         {
             return Ok(());
         }
-        let envelope = vault.seal(provider, recipient, true, &shared.signer)?;
+        if !signed_out {
+            vault.offered(provider, (machine, &enrolment))?;
+        }
+        let envelope = vault.seal(provider, recipient, &shared.signer)?;
         let (request_id, generation) = (nonce()?, envelope.auth_generation);
-        // A line that is just busy is asked again with the next look.
+        shared.sent.above(&shared.binding, generation)?;
+        if !Self::take(place)? {
+            shared.soon.store(true, Ordering::Release);
+            return Ok(());
+        }
+        // A line that is just busy is asked again soon.
         if send(Out::ApplyProviderAuth {
             request_id: request_id.clone(),
             envelope: Box::new(envelope),
         }) {
             live.delivering.apply = Some((request_id, generation, Instant::now()));
+        } else {
+            self.taken();
+            shared.soon.store(true, Ordering::Release);
         }
         Ok(())
     }
@@ -737,12 +1046,12 @@ impl Login {
         }) else {
             return Ok(());
         };
+        Self::applied(place);
         let wiped = vault
             .status(provider)
             .is_some_and(|s| s.state == State::SignedOut && s.generation == generation);
         let applied = if wiped {
-            *replica_state != ProviderReplicaState::Failed
-                && *materialization_state != Files::Failed
+            wipe_applied(event, generation)
         } else {
             *replica_state == ProviderReplicaState::Current
                 && *materialization_state == Files::Current
@@ -765,7 +1074,11 @@ impl Login {
             return entered;
         }
         // Last: whatever was cut before this only costs another delivery.
-        vault.delivered(provider, (machine, &enrolment), generation)?;
+        if wiped {
+            vault.wiped(provider, (machine, &enrolment), generation)?;
+        } else {
+            vault.delivered(provider, (machine, &enrolment), generation)?;
+        }
         shared.backoff.lock().unwrap().forget(machine);
         Ok(())
     }
@@ -779,14 +1092,18 @@ impl Login {
             .vault()?
             .status(&self.binding.provider)
             .context("not signed in")?;
-        if place.has(status.sign_in, enrolment)? {
+        if place.has(&self.binding, status.sign_in, enrolment)? {
             return Ok(());
         }
         ensure!(generation >= status.sign_in, "an earlier sign-in");
         let machine = &self.binding.machine;
         let state = authority_state(route)?;
+        let wipe = self.wiped_up_to();
         let good = !state.all_anew
-            && state.logins.get(machine).is_some_and(|l| l.usable)
+            && state
+                .logins
+                .get(machine)
+                .is_some_and(|l| l.usable && l.generation > wipe)
             && !state.holds.iter().any(|h| {
                 h.lift == ac::Lift::Login && h.login.as_ref().is_none_or(|l| l.machine == *machine)
             });
@@ -840,11 +1157,13 @@ impl Login {
 
 impl Place {
     /// Whether this Machine, as it is enrolled now, confirmed this sign-in.
-    fn has(&self, sign_in: u64, enrolment: &str) -> Result<bool> {
-        Ok(self
-            .first
-            .read(None)?
-            .is_some_and(|row| row.generation >= sign_in && row.who == enrolment))
+    fn has(&self, binding: &Binding, sign_in: u64, enrolment: &str) -> Result<bool> {
+        Ok(self.first.read(None)?.is_some_and(|row| {
+            row.binding.same_account(binding)
+                && row.generation >= sign_in
+                && row.who == enrolment
+                && self.shared.begins(&row.binding.machine) <= Some(row.generation)
+        }))
     }
 }
 

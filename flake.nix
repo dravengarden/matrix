@@ -301,9 +301,10 @@
           ./components/evals-stats
           # The Controller compiles these sources by path.
           ./components/session-rules/src
+          ./components/config/src
           ./src
           # Generated configuration templates; a unit test proves they match
-          # the schema in src/config/schema.rs.
+          # the schema in components/config/src/schema.rs.
           ./config
           ./migrations
           ./web/src/protocol.ts
@@ -348,6 +349,7 @@
           ./src/lib.rs
           ./src/config.rs
           ./src/config
+          ./components/config/src
           ./src/logs.rs
           ./src/logs
           ./src/composition
@@ -634,8 +636,6 @@
           ./README.zh-CN.md
           ./docs/architecture/09-frontend.md
           ./docs/mobile-spatial-presentation.md
-          ./storybook/.storybook/preview-head.html
-          ./storybook/.storybook/reviewOptions.ts
         ];
       };
       cowboy-web-bundle = buildBunViteApp {

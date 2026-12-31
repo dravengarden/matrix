@@ -1,5 +1,5 @@
 import { array, record } from "../crates/service/contract.generated.ts";
-import { contextProviders } from "./contextDisplay.ts";
+import { contextProviders, presets } from "./contextDisplay.ts";
 import { MARKS as base } from "./providerMarks.generated.ts";
 import { MARKS as gateway } from "./gatewayMark.ts";
 const MARKS = [...base,...gateway] as const;
@@ -27,7 +27,7 @@ function indicator({ activity: { indicator: given } }: Mark, loading: string): u
   }
 }
 
-function entry(p: Mark): unknown {
+function entry(p: Mark, choice: unknown): unknown {
   const asset = (role: string) => p.id + "-" + role;
   const empty = { component: "stack", direction: "column", gap: "sm", children: [] };
   return {
@@ -74,7 +74,7 @@ function entry(p: Mark): unknown {
         },
       },
       logic: { schema_version: 1, state: [], messages: [], reducers: [], effects: [] },
-      configuration: { schema_version: 1, presets: [], options: [] },
+      configuration: { schema_version: 1, presets: presets(p.id, choice), options: [] },
       authentication: { schema_version: 1, required: false, methods: [] },
       host: {
         schema_version: 2,
@@ -138,13 +138,13 @@ export function catalog(choice: unknown, sessions: readonly Drawn[] = []): reado
     sessions.flatMap(({ provider, version, digest }) => {
       const mark = MARKS.find((p) => p.id === provider);
       return mark && version !== undefined && digest !== undefined
-        ? [[provider + digest, entry({ ...mark, version, source: digest })] as const]
+        ? [[provider + digest, entry({ ...mark, version, source: digest }, choice)] as const]
         : [];
     }),
   );
   return [
     ...checked,
-    ...MARKS.filter((p) => drawn.has(p.id) && !known.has(p.id)).map(entry),
+    ...MARKS.filter((p) => drawn.has(p.id) && !known.has(p.id)).map(p => entry(p, choice)),
     ...pinned.values(),
   ];
 }

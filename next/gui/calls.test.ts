@@ -35,7 +35,7 @@ function rows(value: unknown): Json[] {
   if (!array(value)) throw new Error("missing rows");
   return value.map(obj);
 }
-function fixture() {
+function fixture(prompt = "notice:c-proof") {
   const data: { sessions: Json[]; items: Json[]; count: number } = {
     sessions: [parent, child],
     items: [entry],
@@ -244,4 +244,62 @@ test("a cold continuation links the original notice to its durable child", async
     if (prior === undefined) Reflect.deleteProperty(globalThis, "location");
     else Object.defineProperty(globalThis, "location", prior);
   }
+});
+
+const from = { prompt: "agent-1", text: "Please look", from_session: "n-peer", state: { tag: "running" } };
+function checkPeer(envelope: unknown): void {
+  const update = obj(obj(envelope)["update"]);
+  expect(obj(envelope)["cmid"]).toBe(from.prompt);
+  expect(update["promptOrigin"]).toEqual({ actor: "cowboy", source: "agent_message" });
+  expect(update["autoResumed"]).toBe(true);
+}
+test("a message of another session is never shown as one of the owner", async () => {
+  const f = fixture(from.prompt);
+  f.data.items = [from, { ...from, prompt: "agent-2", state: { tag: "waiting", reason: { tag: "queued" } } },
+    { prompt: "mine", text: "Mine", state: { tag: "waiting", reason: { tag: "queued" } } }];
+  await f.connect();
+  const snapshot = await f.snapshot();
+  checkPeer(rows(snapshot[0]?.["events"])[0]);
+  const queue = rows(obj(snapshot.find((m) => m["type"] === "sync_patch")?.["value"])["queue"]);
+  expect(queue.map((row) => [row["id"], row["cmid"], row["origin"]])).toEqual([
+    ["agent-2", "agent-2", { kind: "peer", from_session: "n-peer" }],
+    ["mine", "mine", { kind: "owner" }],
+  ]);
+});
+test("a live message of another session waits for the record that names it", async () => {
+  const f = fixture(from.prompt);
+  f.data.count = 0;
+  f.data.items = [];
+  await f.connect();
+  await f.snapshot();
+  f.data.items = [from];
+  f.data.count = 1;
+  await f.line.changed(parent.session);
+  checkPeer(f.messages.find((m) => m["type"] === "event")?.["envelope"]);
+});
+test("a message that another session put into a running turn is not of the owner", async () => {
+  const f = fixture(from.prompt);
+  const added = { operation: from.prompt, text: from.text, state: "taken", from_session: from.from_session };
+  f.data.items = [{ prompt: "mine", text: "Mine", state: { tag: "running" }, steers: [added] }];
+  await f.connect();
+  checkPeer(rows((await f.snapshot())[0]?.["events"])[0]);
+});
+test("a live addition of another session waits for the record that names it", async () => {
+  const f = fixture(from.prompt);
+  const mine = { prompt: "mine", text: "Mine", state: { tag: "running" } };
+  f.data.count = 0;
+  f.data.items = [mine];
+  await f.connect();
+  await f.snapshot();
+  f.data.items = [{ ...mine, steers: [{ operation: from.prompt, text: from.text, state: "taken", from_session: from.from_session }] }];
+  f.data.count = 1;
+  await f.line.changed(parent.session);
+  checkPeer(f.messages.find((m) => m["type"] === "event")?.["envelope"]);
+});
+test("an addition of the owner stays the owner's", async () => {
+  const f = fixture("hint");
+  f.data.items = [{ prompt: "mine", text: "Mine", state: { tag: "running" }, steers: [{ operation: "hint", text: "note", state: "taken" }] }];
+  await f.connect();
+  const update = obj(obj(rows((await f.snapshot())[0]?.["events"])[0])["update"]);
+  expect(update["promptOrigin"]).toEqual({ actor: "human", source: "composer" });
 });

@@ -18,12 +18,17 @@ class Retention(unittest.TestCase):
             original.write_bytes(b"same code")
             index = page / "index.html"
             index.write_text(f'<script src="{main}"></script><script data-main="{main}"></script>["{main}"]')
+            document = index.read_bytes()
             bind_entry(page, main)
-            entry = "/assets/main-" + hashlib.sha256(b"same code").hexdigest() + ".js"
+            entry = "/assets/main-" + hashlib.sha256(b"same code" + document).hexdigest() + ".js"
             self.assertNotIn(main, index.read_text())
             self.assertEqual(index.read_text().count(entry), 3)
             self.assertEqual(original.read_bytes(), b"same code")
             self.assertEqual((page / entry[1:]).read_bytes(), original.read_bytes())
+            # An open page must notice a release that changes only the adapter.
+            index.write_bytes(document + b"<!-- another adapter -->")
+            bind_entry(page, main)
+            self.assertNotIn(entry, index.read_text())
 
     def test_window(self):
         with tempfile.TemporaryDirectory() as root:

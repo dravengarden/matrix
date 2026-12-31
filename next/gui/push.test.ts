@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { logout } from "./address.ts";
-import { choices, choose, sender, Subscription, updateSubscription } from "./push.ts";
+import { choices, choose, presence, sender, Subscription, updateSubscription } from "./push.ts";
 test("no answer about push is a lost connection, not a missing function", async () => {
   expect(await sender(async () => new Response("", { status: 404 }))).toBeUndefined();
   for (const status of [401, 502, 503])
@@ -165,4 +165,18 @@ test("an address the service was not told of goes in the browser and with the ne
     expect(told).toMatchObject([{ tag: "remove", endpoint: ADDRESS }]);
     expect(kept.size).toBe(0);
   } finally { restore(); }
+});
+
+test("attention renews the visible session and releases just the device on blur", async () => {
+  const calls: unknown[] = [];
+  const request = (method:string, body:unknown) => presence(async (url, init) => {
+    calls.push([url, init.method, init.keepalive, JSON.parse(String(init.body))]);
+    return new Response(null, {status:204});
+  }, new Request("https://example.test/api/notifications/presence", {method, body:JSON.stringify(body)}));
+  const here = {device_id:"phone",session_id:"n-a"}, away = {device_id:"phone"};
+  expect((await request("PUT", here)).status).toBe(204);
+  expect((await request("DELETE", away)).status).toBe(204);
+  expect((await request("PUT", away)).status).toBe(400);
+  expect((await request("DELETE", here)).status).toBe(400);
+  expect(calls).toEqual([here,away].map(body => ["/v1/push/presence","POST",true,body]));
 });

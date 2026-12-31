@@ -449,6 +449,9 @@ impl<L: Ledger> Inner<L> {
                 state: WorkerState::Exited,
                 ..
             }) => {
+                if self.planned(v) {
+                    self.ledger.rolled(v, Some(source.position))?;
+                }
                 report = self.exit(&mut next)?;
             }
             Some(Event::Status {
@@ -458,7 +461,21 @@ impl<L: Ledger> Inner<L> {
             Some(Event::Status {
                 state: WorkerState::Draining,
                 ..
-            }) => next.held = true,
+            }) => {
+                next.held = true;
+                // Replaced before it could say that it is ready. It did start.
+                if v.ready.is_none()
+                    && self.planned(v)
+                    && let Some(start) = self.ledger.start_for(&v.binding)?
+                    && !start.reviewed
+                    && matches!(start.outcome, Outcome::Unknown(_))
+                {
+                    self.starts.remove(&v.binding.launch.session_id);
+                    next.start_failure = None;
+                    next.ready = Some(start.request.attempt.number);
+                    report = Some((start.request.attempt, Reported::Began));
+                }
+            }
             _ => {}
         }
         let written = report

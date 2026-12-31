@@ -1,10 +1,13 @@
+import { forgetTail } from "./tail.ts";
+import { artifactPath, widgetPath, widgetRequest } from "./widgets.ts";
+import { UiLogs } from "./uiLogs.ts";
 import { OpenFirst } from "./openFirst.ts";
 import { keepApproval, offerApproval } from "./approvalRecovery.ts";
 import {guardPending} from "../install/prompt-guard.ts";
 import {submitKey} from "./reviewSubmit.ts";
 import { BrowserJournal, Delivery, ledger, type Decision, type SlowMessage } from "./dispatch.ts";
 import { showLoginSteps } from "../install/login-guard.ts";
-import { catalog, hosts } from "./providerMarks.ts";
+import { catalog, type Drawn, hosts } from "./providerMarks.ts";
 import { labelled } from "./names.ts";
 import { guardSheetOpening, phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
@@ -20,7 +23,7 @@ import { located } from "./maintenance.ts";
 let allBrowsers = false;
 import { CheckoutReport } from "./checkouts.ts";
 import { TrashClock } from "./trashClock.ts";
-import { Library } from "./library.ts";
+import { Library, sessionDraftRequest } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
 import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
@@ -58,10 +61,10 @@ import type { Json } from "./wire.ts";
 
 import { agents, duplicateOptions, accountProvider, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
-import { Subscription } from "./push.ts";
+import { Subscription, presence } from "./push.ts";
 import { creationOpen, creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
 import { conversationPaint, screen } from "../install/prompt-guard.ts";
-import { PromptTarget } from "./promptTarget.ts";
+import { openingSession, PromptTarget } from "./promptTarget.ts";
 import { Presses, withoutHolds } from "./pressed.ts";
 import { untilOffered } from "./offers.ts";
 import { dropCopies, dropScreen, PageLedger } from "./pageLedger.ts";
@@ -72,18 +75,21 @@ import { LATER, heldAction, folderTrashConfirmation } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
 import { offered, type Change, type Changed } from "./manage.ts";
 import { signedTransport } from "./proof.ts";
+import { browserRequest, browsersOffered, browserStream, withBrowsers } from "./machineBrowser.ts";
 import { deviceDataset, deviceRows, localTransport, openMain, validDataset } from "./off.ts";
 const migrating = document.currentScript?.dataset["old"] !== "off";
 const main = document.currentScript?.dataset["main"];
 const integrity = document.currentScript?.dataset["integrity"];
 let descriptor: Json | undefined;
+let uiLogs = new UiLogs();
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
 import { movedAccounts } from "../install/claude-guard.ts";
 const network = globalThis.fetch.bind(globalThis);
 const Native = globalThis.WebSocket;
 /** The conversation of the address. The page takes it out before its line starts. */
-const asked = globalThis.location?.search ? new URLSearchParams(location.search).get("session") ?? undefined : undefined;
+const asked = !migrating && main && globalThis.location ? openingSession(new URL(location.href)) :
+  globalThis.location?.search ? new URLSearchParams(location.search).get("session") ?? undefined : undefined;
 
 // Plain text, like the refusals of the old server. The page shows it as it is.
 const no = (error: string, status = 503): Response => new Response(error, { status });
@@ -233,12 +239,14 @@ function signedOut(): void {
   clearTimeout(timer);
   expires = 0;
   descriptor = undefined;
+  uiLogs = new UiLogs();
   sessionTools = new SessionTools();
   publish("signed-out");
 }
 /** Invalidate outstanding reads before another tab or a late reply can
  * reopen this screen. A successful explicit logout reloads in the page. */
 function forgetPage(): void {
+  forgetTail();
   signOutGeneration++;
   priority.cancel();
   // Asked for by the page that ends here.
@@ -299,6 +307,12 @@ function person(): Json | undefined {
 
 // The cached name opens device storage only. It never advances the service
 // deadline or authorizes a network request.
+function tailScope(): string | undefined {
+  try {
+    const user = principal();
+    return !migrating && user && !page.left ? JSON.stringify([user, page.mark]) : undefined;
+  } catch { return undefined; }
+}
 function principal(): string | undefined {
   const raw: unknown = JSON.parse(localStorage.getItem(IDENTITY) ?? "null");
   if (!record(raw) || !record(raw["me"])) return undefined;
@@ -349,13 +363,25 @@ function saved(): Saved {
  *  projects follows every reading. */
 let choice: unknown;
 let chosenAt = 0;
+/** Who waits for it. The line reads it before the long list of sessions. */
+const choiceReads = new Set<() => void>();
 function offerRead(list: unknown): void {
   movedAccounts(list, call);
   choice = list;
+  if (list !== undefined) for (const go of choiceReads) go();
   checkoutReport.enable(timingTrash());
   chosenAt = list === undefined ? 0 : Date.now();
 }
+/** The sessions the page draws. Before the first list these are the saved ones,
+ *  and the page reads the catalog again as soon as it is connected. */
+function drawn(): Drawn[] {
+  return active?.connected()?.providers() ?? (page.shelf.read("new") ?? []).flatMap(row =>
+    typeof row["provider"] === "string" ? [{ provider: row["provider"] }] : []);
+}
 const priority = new OpenFirst();
+if (!migrating) Object.assign(globalThis, {
+  matrixWeakLine: () => active?.reading()?.weak === true,
+});
 const READABLE = "matrix-readable";
 async function waitForList(signal: AbortSignal, conversation = false): Promise<void> {
   const readyLine = () => conversation ? active?.reading() : active?.connected();
@@ -383,7 +409,10 @@ async function waitForList(signal: AbortSignal, conversation = false): Promise<v
     });
 }
 async function readChoice(signal: AbortSignal): Promise<boolean> {
-  await waitForList(signal);
+  const read = new AbortController();
+  const go = (): void => read.abort();
+  choiceReads.add(go);
+  await waitForList(AbortSignal.any([signal, read.signal])).finally(() => choiceReads.delete(go));
   // The line has just read them.
   if (Date.now() < chosenAt + KEPT_MS) return true;
   const reply = await call("/v1/projects", { signal: AbortSignal.timeout(ANSWER_MS) });
@@ -452,6 +481,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
     return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
+  const image = artifactPath.exec(path);
+  if (image && req.method === "GET") return call("/v1/images/" + image[1], { signal: req.signal });
+  const interaction = widgetRequest(req, path, call);
+  if (interaction) return interaction;
   if (path === "/api/plugins" && req.method === "GET" && choice === undefined)
     await readChoice(req.signal).catch(() => false);
   if (record(choice) && choice["settings_extension_management"] === true) {
@@ -469,10 +502,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
         return Response.json(descriptor);
       case "/api/plugins":
         return Response.json({
-          providers: catalog(choice, active?.connected()?.providers()),
+          providers: catalog(choice, drawn()),
           authentications: [],
           authentication_executors: [],
-          platform: { hosts: hosts(choice, active?.connected()?.providers()) },
+          platform: { hosts: hosts(choice, drawn()) },
         });
     }
   if (dashboardPath(path)) {
@@ -491,19 +524,28 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
               detail: { provider_accounts: 1 },
             }));
         });
-        return initial;
+        return withBrowsers(choice, initial, call);
       }
     }
     const response = await dashboard(req, path, choice, descriptor, call).catch(() => no("Account status unavailable."));
-    if (response) return response;
+    if (response)
+      return path === "/api/provider-accounts" && req.method === "GET"
+        ? withBrowsers(choice, response, call).catch(() => no("Account status unavailable.")) : response;
   }
   if (path === "/api/automations" || path.startsWith("/api/automations/") || path === "/api/cards/query") {
     if (choice === undefined) await readChoice(req.signal).catch(() => false);
     const translated = await automationRequest(req.clone(), path, choice, call);
     if (translated) return translated;
   }
-  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice), choice).catch(() => no("Settings could not be read."));
-  if (report !== undefined) return report;
+  const reader = descriptor;
+  const diagnosticsCall = path.startsWith("/api/observability/") ? call : network;
+  const report = await operationalRead(req, diagnosticsCall,
+    () => active?.connected() === undefined ? undefined : located(call, choice), choice, uiLogs)
+    .catch(() => no("Settings could not be read."));
+  if (report !== undefined) {
+    if (reader !== descriptor || state !== "ready" || Date.now() >= expires) return no(away("new"));
+    return report;
+  }
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
     if (choice === undefined) await readChoice(req.signal);
     if (!timingTrash()) return library.request(req, choice);
@@ -521,8 +563,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
     if (choice === undefined) await readChoice(req.signal).catch(() => false);
+    const browser = descriptor && await browserRequest(req, path, choice, descriptor, call);
+    if (browser) return browser;
     const login = await sessionLogin(req,choice,descriptor,call,sessionStorage,showLoginSteps);
-    if (login) return login;
+    if (login) return path === "/api/provider-accounts" ? withBrowsers(choice, login, call) : login;
   }
   // A document can open before the first list.
   if (path.startsWith("/api/doc-translation/") && choice === undefined)
@@ -923,6 +967,25 @@ function conversation(session: string, req: Request): Promise<Response> {
   return answer.promise;
 }
 
+/** What this device holds of it. On a new device nothing is stored yet, and the
+ *  document that has just come from the service is not read a second time. */
+async function heldPage(): Promise<Response | undefined> {
+  const order = (name: string): number => Number(/^(?:matrix-v|cowboy-v)(\d+)-shell$/.exec(name)?.[1] ?? 0);
+  try {
+    // What the page or its worker has read last (off-worker.js).
+    const seen = await caches.match("/matrix-seen", { cacheName: "matrix-seen" });
+    if (seen) return seen;
+    const names = (await caches.keys()).filter((name) => order(name) > 0).sort((a, b) => order(b) - order(a));
+    for (const name of names) {
+      const page = await caches.match("/", { cacheName: name });
+      if (page) return page;
+    }
+  } catch {
+    // The page is asked for as a whole.
+  }
+  return undefined;
+}
+
 async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : input, location.href);
   if (!migrating && url.origin === location.origin && (url.pathname === "/sw.js" ||
@@ -934,13 +997,20 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     // A timestamp would discard the static shell's validator on each check.
     if (!migrating && !(input instanceof Request) && (init?.method ?? "GET") === "GET")
       return priority.background(async signal => {
-        const cached = await globalThis.caches?.match("/").catch(() => undefined);
+        const cached = await heldPage();
+        if (!cached && main && performance.now() < 120_000)
+          return new Response(`<script type="module" src="${main}"></script>`, { headers: { "content-type": "text/html" } });
         const tag = cached?.headers.get("etag");
         const headers = new Headers(init?.headers);
         if (tag) headers.set("If-None-Match", tag);
         const reply = await network("/", { ...init, headers, cache: "no-cache",
           signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
-        return cached && tag && reply.status === 304 ? cached : reply;
+        if (cached && tag && reply.status === 304) return cached;
+        if (reply.ok) {
+          const copy = reply.clone();
+          await globalThis.caches?.open("matrix-seen").then((cache) => cache.put("/matrix-seen", copy)).catch(() => undefined);
+        }
+        return reply;
       });
   }
   // Only its version is read. Asked with what is held, that is a few bytes.
@@ -949,10 +1019,26 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
+  if (!migrating && !url.search && (widgetPath.test(url.pathname) || artifactPath.test(url.pathname))) return old(req);
   // Run addresses contain a new session ID. Only this local handler may
   // consume them, and only in the shell with no legacy server.
   if (!migrating && !url.search && /^\/api\/automations\/[\w-]+\/runs\/n-[\w-]+(?:\/(?:seen|continue))?$/.test(url.pathname))
     return old(req);
+  // The spool may contain a session reference in a discarded field. Only
+  // the signed-in, content-free projection may cross this boundary.
+  if (!migrating && !url.search && url.pathname === "/api/telemetry/ui-logs" && req.method === "POST") {
+    const signed = descriptor;
+    if (state !== "ready" || !signed || Date.now() >= expires || choice === undefined)
+      return new Response(null, { status: 503 });
+    if (!record(choice) || choice["settings_observability"] !== true)
+      return new Response(null, { status: 404 });
+    const save: typeof call = async (target, init) => {
+      if (descriptor !== signed || req.signal.aborted) return new Response(null, {status: 403});
+      return call(target, { ...init, keepalive: req.keepalive });
+    };
+    return uiLogs.submit(req, signed["user_id"], signed["dataset_id"],
+      choice["ui_history"] === true ? save : undefined);
+  }
   if (!migrating && !url.search && url.pathname === "/api/web-push/subscription") {
     if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
     const answer = await notices.existing(req);
@@ -962,8 +1048,24 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (!migrating && !url.search && url.pathname === "/api/notifications/presence" &&
       (req.method === "PUT" || req.method === "DELETE")) {
     // Never waits for the browser to list its notices.
+    if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
     waiting.show().catch(() => undefined);
+    if (record(choice) && choice["notification_presence"] === true) return presence(call, req);
     return new Response(null, { status: 204 });
+  }
+  // The legacy archive and its Undo belong to the same signed-in dataset.
+  const draftMove = migrating ? undefined : sessionDraftRequest(url, req.method);
+  if (draftMove) {
+    const matrix = active?.connected();
+    if (!matrix) return no(away("new"));
+    // "Trash all" stops at the first refusal. This row stays, the drafts after it move.
+    if (draftMove.session && matrix.undelivered(draftMove.session, draftMove.id)) {
+      active?.tell("An undelivered message is part of the conversation and stays here.");
+      return Response.json({ archived: false, removed: false });
+    }
+    return library.request(req, choice, session => {
+      if (matrix === active?.connected()) void matrix.changed(session).catch(() => undefined);
+    });
   }
   const folderOnly = /^\/api\/folders\/([A-Za-z0-9_.:-]+)\/(undo-)?trash-only$/.exec(url.pathname);
   if (!migrating && folderOnly && !url.search && req.method === "POST") {
@@ -1180,7 +1282,7 @@ class Line extends EventTarget {
       this.#same(reply);
       if (reply.ok) this.#answered();
       return reply;
-    }, uploads, (reply) => this.#same(reply), listings, firstSession, migrating ? undefined : priority),
+    }, uploads, (reply) => this.#same(reply), listings, firstSession, migrating ? undefined : priority, tailScope),
     undefined, undefined, undefined, reviewState, undefined, presses,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
@@ -1588,7 +1690,11 @@ Object.assign(globalThis, {
         address.protocol.replace(/^ws/, "http") === location.protocol
       )
         return new Line(url, typeof protocols === "string" ? [protocols] : (protocols ?? []));
-      if (!migrating) throw new Error("This connection is unavailable.");
+      if (!migrating) {
+        const picture = address.host === location.host ? browserStream(address, choice) : undefined;
+        if (picture === undefined || state !== "ready") throw new Error("This connection is unavailable.");
+        return new target(picture, protocols);
+      }
       return new target(url, protocols);
     },
   }),
@@ -1613,7 +1719,7 @@ function prepare(): void {
   preparedProjects = projects(AbortSignal.timeout(ANSWER_MS));
   preparedProjects.catch(() => undefined);
   if (firstSession) return;
-  prepared = new Service(network, undefined, undefined, listings, firstSession, priority);
+  prepared = new Service(network, undefined, undefined, listings, firstSession, priority, tailScope);
   prepared.earlyList(0);
   prepared.earlyFolders();
 }
@@ -1697,7 +1803,7 @@ if (!migrating) {
     }, true);
     document.addEventListener("click", event => {
       const path = event.composedPath();
-      if (!heldAction(path) && (folderTrashEnabled() || !folderTrashConfirmation(path))) return;
+      if (!heldAction(path, browsersOffered(choice)) && (folderTrashEnabled() || !folderTrashConfirmation(path))) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       active?.tell(LATER);

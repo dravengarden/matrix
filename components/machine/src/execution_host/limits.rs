@@ -15,6 +15,7 @@ const MIB: u64 = 1024 * 1024;
 
 /// What an agent is told about a kernel out-of-memory kill in its command.
 #[must_use]
+#[cfg(any(test, target_os = "linux"))]
 pub(super) fn out_of_memory(
     kills: u64,
     limit_mib: u64,

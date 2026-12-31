@@ -18,8 +18,23 @@ that account. The library has no effects and returns no input strings.
 
 Matrix references below use 68e580ad7a unless specified. Account names come
 from `next/plugins/{codex,antigravity}/account.json` at c4c190622b.
-Both policies hold unlisted signals for a person. Unknown or malformed
-error endings become `unknown_refusal`. An Antigravity rate limit carries no
+Both policies hold unlisted account signals for a person. As in
+`components/store/src/account_controls.rs::signal_transition`, an ordinary
+unclassified turn failure on Codex or Antigravity leaves the account open.
+That includes an Antigravity `antigravity_turn_error` with an uncertain
+effect, for example when agy dies while a command runs, or with the class
+`unknown_refusal`. The matched `unknown_refusal` refusal and a failed step
+with an unlisted status return `HoldSession`: the worker lives on, so only
+that hold stops the queue of the session.
+
+Conflicting evidence, malformed refusal envelopes, a listed refusal and a
+step with status 401, 403 or 429 (or the matching Google name) still hold the
+account for a person. So do these authentication failures: `unauthorized`,
+`provider_auth_failed` and a Codex HTTP status 401 or 403 in its own field.
+Two others do not, as in the old Matrix: the worker's text
+`Provider authentication required - ...`, and a 403 that only the message of
+`codexErrorInfo: "other"` names. The worker then ends as
+crashed and its session waits for a person. An Antigravity rate limit carries no
 proven reset time. Its `rate_limited` rule holds the usage group of the
 turn for a person and leaves the other group open.
 Never retry the failed prompt.
@@ -43,7 +58,7 @@ nothing. The join must report each distinct failure once.
 | --- | --- | --- |
 | [Codex v2 error names](https://github.com/openai/codex/blob/fbf7d781f43bb9753df3ea7713efb1c5b10f6741/codex-rs/app-server-protocol/schema/typescript/v2/CodexErrorInfo.ts) | contextWindowExceeded, sessionBudgetExceeded, badRequest, threadRollbackFailed, activeTurnNotSteerable, sandboxError | usageLimitExceeded and serverOverloaded retain their names. flexUnavailable maps to serverOverloaded. misalignmentPolicyViolation maps to policy_violation and stops workers. See the connection rules above. Other service, policy, authentication and spend errors need a person. |
 | [Codex protocol enum](https://github.com/openai/codex/blob/fbf7d781f43bb9753df3ea7713efb1c5b10f6741/codex-rs/protocol/src/protocol.rs) | | invalidPrompt can include a [content policy violation](https://github.com/openai/codex/blob/fbf7d781f43bb9753df3ea7713efb1c5b10f6741/codex-rs/protocol/src/error.rs#L656). |
-| `components/provider-runtime/packages/antigravity-acp/proxy.mjs`, `evidence.test.mjs`, `components/store/src/account_controls.rs` | image_answer, invalid_argument_400, not_found_404, provider_model_not_found | verification_required, location_unsupported, rate_limited, suspended, policy_violation, unknown_refusal. provider_auth_failed takes the unlisted hold. |
+| `components/provider-runtime/packages/antigravity-acp/proxy.mjs`, `evidence.test.mjs`, `components/store/src/account_controls.rs` | image_answer, invalid_argument_400, not_found_404, provider_model_not_found. Session hold: matched unknown_refusal, other step codes | verification_required, location_unsupported, rate_limited, suspended, policy_violation. provider_auth_failed takes the unlisted hold. |
 | `plugins/{codex,antigravity}/provider.json` error rules | | provider-overloaded and the antigravity- prefixed verification-required, location-unsupported, suspended, policy-violation and unknown-refusal classifications map to their configured names. |
 
 The join adapter at 20383fafd4 (`next/crates/service/tests/joined.rs`,
@@ -57,8 +72,8 @@ A policy restriction alone does not establish a violation.
 
 Wire examples come from `src/acp_session_conformance_tests.rs` and
 `components/store/src/account_controls_tests.rs`. Antigravity local step
-errors require matching status and code, a clean backend and no violation
-or uncertain effect. New step codes take the account path pending review.
+errors require matching status and code, a clean backend and no violation.
+New step codes hold the session.
 
 ## Claude (classification only, admission stays closed)
 

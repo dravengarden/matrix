@@ -3,6 +3,7 @@
 /plugins/zed/adapter/target
 /plugins/claude-code/relay/target
 /plugins/antigravity/relay/target
+/components/config/target
 /components/session-rules/target
 /packaging/account-sandbox/target
 
@@ -54,6 +55,6 @@ tools/__pycache__/
 components/*/node_modules/
 dist/third-party/
 
-# Standalone Storybook 11 workbench
-storybook/node_modules/
-storybook/storybook-static/
+# Construct stories
+stories/node_modules/
+stories/site/

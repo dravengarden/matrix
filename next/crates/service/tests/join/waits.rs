@@ -250,7 +250,7 @@ mod fork;
 #[path = "hibernate.rs"]
 mod hibernate;
 #[path = "idle_recovery.rs"]
-mod idle_recovery;
+pub(super) mod idle_recovery;
 #[path = "mute.rs"]
 mod mute;
 #[path = "pausing.rs"]

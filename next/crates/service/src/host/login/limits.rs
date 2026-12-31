@@ -1,6 +1,6 @@
-//! The Google limits of one signed-in account, for one press of Refresh.
-//! The Machine first proves the stored profile, then runs the usage reader of
-//! the installed signed package. Nothing here asks on its own or asks twice.
+//! The Google limits of one signed-in account, for one question of the timer
+//! or of a person, see `storage/quotas.rs`. The Machine first proves the stored profile, then runs the usage reader of
+//! the installed signed package. Nothing here asks twice.
 use super::*;
 use crate::account_contract::{Limit, Quota};
 use machine_link::Gate as _;
@@ -11,7 +11,7 @@ pub(in crate::host) type Answer = std::result::Result<Quota, &'static str>;
 pub(super) struct Reading {
     id: String,
     row: Row,
-    // The minute this press took.
+    // The time this question took.
     reserved: u64,
     // The first answer proves the profile, the second carries the figures.
     reader: bool,
@@ -104,7 +104,7 @@ impl Route {
 }
 
 impl Login {
-    /// `reserve` takes the minute of this account. It runs only when the
+    /// `reserve` takes the interval of this account. It runs only when the
     /// question for the profile, which stays on the Machine, is on its way.
     pub(in crate::host) fn read_limits(
         &self,

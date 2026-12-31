@@ -176,3 +176,25 @@ test("fork target keys", () => {
   ])
     expect(forkTarget(b, true)).toBe(false);
 });
+
+test("active reload requires confirmation and the matching Stop receipt", async () => {
+  const log: unknown[] = [];
+  let wrong = true;
+  const service = new Service(async (_, init) => {
+    const q: unknown = JSON.parse(String(init.body));
+    if (!record(q)) throw new Error("bad request");
+    log.push([q["tag"], q["prompt"]]);
+    return Response.json({ tag: q["tag"] === "stop" ? "accepted" : "stored",
+      session: q["session"], operation: wrong ? "other" : q["operation"] });
+  });
+  const run = (confirmed: boolean) => reload(service, "n-a", confirmed, "p", async () => ({
+    tag: "record", summary: checked(decodeSummary({ ...summary, queued: 0, activity: "idle" })), items: [],
+  }));
+  expect(await (await run(false)).text()).toBe("session has an active turn; confirm reload to stop it before retrying");
+  expect(log).toEqual([]);
+  expect((await run(true)).status).toBe(409);
+  expect(log).toEqual([["stop", "p"]]);
+  wrong = false;
+  expect((await run(true)).status).toBe(202);
+  expect(log.slice(1)).toEqual([["stop", "p"], ["hibernate", undefined]]);
+});

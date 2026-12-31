@@ -3,6 +3,27 @@
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 
+/// The two tables whose rows can owe a session a notice, with the same columns.
+const OWERS: [&str; 2] = ["agent_calls", "agent_watches"];
+/// Their rows as one table.
+pub(super) const OWING: &str =
+    "(SELECT call,caller,child,notice,notice_text,created_ms FROM agent_calls
+ UNION ALL SELECT call,caller,child,notice,notice_text,created_ms FROM agent_watches)";
+
+/// Moves the debt of one notice on. An ID is in one of the tables only.
+fn mark(tx: &Transaction<'_>, id: &str, parent: &str, from: &str, to: &str) -> Result<bool> {
+    for table in OWERS {
+        if tx.execute(
+            &format!("UPDATE {table} SET notice=? WHERE call=? AND caller=? AND notice=?"),
+            (to, id, parent, from),
+        )? == 1
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
     let result = match state {
         "unclear" => "unclear, a person must look",
@@ -13,7 +34,7 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
         "Call {id} ended: {result}. Read it with matrix_execute, action calls.result and arguments {{\"call\":\"{id}\"}}."
     );
     let changed = tx.execute(
-        "UPDATE agent_calls SET state=?,ended_ms=?,notice_text=?,notice='owed'
+        "UPDATE agent_calls SET state=?,ended_ms=?,notice_text=?,notice=CASE WHEN input_digest LIKE 'silent:%' THEN 'dropped' ELSE 'owed' END
         WHERE call=? AND state='open'",
         (state, now, text, id),
     )?;
@@ -108,8 +129,14 @@ impl Notice {
             self.fence.holds(tx)? && available(tx, parent)?,
             "notice held"
         );
-        ensure!(tx.execute("UPDATE agent_calls SET notice='queued' WHERE call=? AND caller=? AND child=? AND notice_text=? AND notice='owed'",
-            (&self.id,parent,&self.child,&self.text))?==1,"notice changed");
+        ensure!(
+            tx.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM {OWING} WHERE call=? AND child=? AND notice_text=?)"),
+                (&self.id, &self.child, &self.text),
+                |r| r.get::<_, bool>(0),
+            )? && mark(tx, &self.id, parent, "owed", "queued")?,
+            "notice changed"
+        );
         Ok(())
     }
 }
@@ -280,9 +307,11 @@ impl Joined {
         }
         let notice = self.db.read_with(|tx| {
             Ok(tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM agent_calls c JOIN service_ops o
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM {OWING} c JOIN service_ops o
                  ON o.session=c.caller AND o.id='command:notice:'||c.call
-                 WHERE c.caller=? AND c.notice='queued' AND o.attempt=?)",
+                 WHERE c.caller=? AND c.notice='queued' AND o.attempt=?)"
+                ),
                 (&at.session, &at.attempt_id),
                 |r| r.get::<_, bool>(0),
             )?)
@@ -298,22 +327,16 @@ impl Joined {
     pub(super) fn owe_again(tx: &Transaction<'_>, at: &a::Attempt, now: u64) -> Result<()> {
         let op: Option<String> = tx
             .query_row(
-                "UPDATE service_ops SET attempt=NULL WHERE session=?1 AND attempt=?2
-                 AND id IN (SELECT 'command:notice:'||call FROM agent_calls WHERE caller=?1 AND notice='queued')
-                 RETURNING id",
+                &format!("UPDATE service_ops SET attempt=NULL WHERE session=?1 AND attempt=?2
+                 AND id IN (SELECT 'command:notice:'||call FROM {OWING} WHERE caller=?1 AND notice='queued')
+                 RETURNING id"),
                 (&at.session, &at.attempt_id),
                 |r| r.get(0),
             )
             .optional()?;
         let Some(op) = op else { return Ok(()) };
-        ensure!(
-            tx.execute(
-                "UPDATE agent_calls SET notice='owed'
-                 WHERE caller=? AND 'command:notice:'||call=? AND notice='queued'",
-                (&at.session, &op),
-            )? == 1,
-            CHANGED
-        );
+        let id = op.strip_prefix("command:notice:").context("not a notice")?;
+        ensure!(mark(tx, id, &at.session, "queued", "owed")?, CHANGED);
         unsent(tx, &at.session, &op, &at.attempt_id, now)
     }
 
@@ -322,9 +345,11 @@ impl Joined {
     pub(super) fn start_unsent(tx: &Transaction<'_>, at: &a::Attempt, now: u64) -> Result<()> {
         let op: Option<String> = tx
             .query_row(
-                "SELECT o.id FROM agent_calls c JOIN service_ops o
+                &format!(
+                    "SELECT o.id FROM {OWING} c JOIN service_ops o
                  ON o.session=c.caller AND o.id='command:notice:'||c.call
-                 WHERE c.caller=? AND c.notice='queued' AND o.attempt IS NULL",
+                 WHERE c.caller=? AND c.notice='queued' AND o.attempt IS NULL"
+                ),
                 [&at.session],
                 |r| r.get(0),
             )
@@ -424,7 +449,7 @@ impl Joined {
             "queued"
         };
         Ok(source["by"]=="agent" && self.db.read_with(|tx|Ok(tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=? AND call=? AND child=? AND notice=? AND notice_text=?)",
+            &format!("SELECT EXISTS(SELECT 1 FROM {OWING} WHERE caller=? AND call=? AND child=? AND notice=? AND notice_text=?)"),
             (parent,call,child,status,source["text"].as_str().unwrap_or_default()),|r|r.get(0))?))?)
     }
 
@@ -650,6 +675,7 @@ impl Joined {
     }
 
     pub(super) async fn call_notices(&self, now: u64) -> Result<()> {
+        self.settle_watches(now)?;
         // One account sweep handles its own children, then its own parents.
         let mut after = 0u64;
         loop {
@@ -675,12 +701,12 @@ impl Joined {
         };
         // Only a start that surely did not happen leaves one behind like this.
         let waiting = self.db.read_with(|tx| {
-            let mut stmt = tx.prepare(
-                "SELECT c.caller,c.call,c.child FROM agent_calls c JOIN service_ops o
+            let mut stmt = tx.prepare(&format!(
+                "SELECT c.caller,c.call,c.child FROM {OWING} c JOIN service_ops o
                  ON o.session=c.caller AND o.id='command:notice:'||c.call
                  JOIN service_runs r ON r.session=c.caller
-                 WHERE c.notice='queued' AND o.attempt IS NULL AND r.worker IS NULL ORDER BY c.rowid",
-            )?;
+                 WHERE c.notice='queued' AND o.attempt IS NULL AND r.worker IS NULL ORDER BY c.created_ms"
+            ))?;
             Ok(stmt
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<rusqlite::Result<Vec<(String, String, String)>>>()?)
@@ -695,10 +721,17 @@ impl Joined {
                 self.changed(&child);
             }
         }
+        for table in OWERS {
+            self.queue_owed(table, &before).await?;
+        }
+        Ok(())
+    }
+
+    async fn queue_owed(&self, table: &str, before: &BTreeMap<String, &'static str>) -> Result<()> {
         let mut after = 0u64;
         loop {
             let rows=self.db.read_with(|tx|{
-                let mut stmt=tx.prepare("SELECT rowid,call,caller,child,notice_text FROM agent_calls WHERE notice='owed' AND rowid>? ORDER BY rowid LIMIT 32")?;
+                let mut stmt=tx.prepare(&format!("SELECT rowid,call,caller,child,notice_text FROM {table} WHERE notice='owed' AND rowid>? ORDER BY rowid LIMIT 32"))?;
                 Ok(stmt.query_map([after],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
             })?;
             if rows.is_empty() {
@@ -741,9 +774,9 @@ impl Joined {
     // claim as the writer, never touch a claimed or uncertain attempt.
     pub(super) fn defer_notices(&self) -> Result<()> {
         let waiting=self.db.read_with(|tx|{
-            let mut q=tx.prepare("SELECT c.caller,c.call,o.attempt FROM agent_calls c JOIN service_ops o
+            let mut q=tx.prepare(&format!("SELECT c.caller,c.call,o.attempt FROM {OWING} c JOIN service_ops o
                 ON o.session=c.caller AND o.id='command:notice:'||c.call
-                WHERE c.notice='queued' AND o.attempt IS NOT NULL AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=o.attempt)")?;
+                WHERE c.notice='queued' AND o.attempt IS NOT NULL AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=o.attempt)"))?;
             Ok(q.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
@@ -764,7 +797,7 @@ impl Joined {
                 attempt_id: id.clone(),
             };
             let result=self.db.claim_with(&self.scope,&ticket.actor,Some(&ticket.item),&reference,|tx,_|{
-                ensure!(tx.execute("UPDATE agent_calls SET notice='owed' WHERE call=? AND caller=? AND notice='queued'",(&call,&parent))?==1,CHANGED);
+                ensure!(mark(tx,&call,&parent,"queued","owed")?,CHANGED);
                 let op=format!("command:notice:{call}");
                 ensure!(tx.execute("UPDATE service_ops SET attempt=NULL WHERE session=? AND id=? AND attempt=?",(&parent,&op,&id))?==1,CHANGED);
                 tx.execute("INSERT INTO service_retired VALUES(?,?,?,'notice-deferred',1)",(&id,&parent,&op))?;
@@ -787,7 +820,7 @@ impl Joined {
     ) -> Result<Option<Response>> {
         ensure!(owner.signed_in(), "person required");
         if !self.db.read_with(|tx|Ok(tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=? AND call=? AND notice IN ('owed','dropped'))",
+            &format!("SELECT EXISTS(SELECT 1 FROM {OWING} WHERE caller=? AND call=? AND notice IN ('owed','dropped'))"),
             (&q.session,call),|r|r.get::<_,bool>(0))?))? {return Ok(None)}
         ensure!(!self.db.needs_review(), "review required");
         let s = &q.session;
@@ -800,8 +833,8 @@ impl Joined {
             }
             ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
                 (s,command(&q.operation)),|r|r.get::<_,bool>(0))?,"operation conflict");
-            let child=tx.query_row("UPDATE agent_calls SET notice='dropped' WHERE caller=? AND call=? AND notice='owed' RETURNING child",
-                (s,call),|r|r.get::<_,String>(0)).optional()?.context("not accepted: notice no longer owed")?;
+            ensure!(mark(tx,call,s,"owed","dropped")?,"not accepted: notice no longer owed");
+            let child=tx.query_row(&format!("SELECT child FROM {OWING} WHERE call=?"),[call],|r|r.get::<_,String>(0))?;
             tx.execute("INSERT INTO service_reviews VALUES(?,?,?,?)",(s,&q.operation,&q.prompt,principal))?;
             Ok(Some(child))
         })?;
@@ -847,6 +880,36 @@ fn refusal_order_and_spacing_survive_clock_rollback() -> Result<()> {
         assert!(resting(&tx, "p", "c", now + 1000)?);
         assert!(resting(&tx, "p", "c", now + pause(number) - 1)?);
         assert!(!resting(&tx, "p", "c", now + pause(number))?);
+    }
+    Ok(())
+}
+
+#[test]
+fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE agent_calls(call,input_digest,state,ended_ms,notice_text,notice);",
+    )?;
+    for (tag, want) in [
+        ("silent:analysis:abc", "dropped"),
+        ("notify:design_review:abc", "owed"),
+        ("abcdef", "owed"),
+    ] {
+        tx.execute(
+            "INSERT INTO agent_calls VALUES(?1,?1,'open',NULL,NULL,'none')",
+            [tag],
+        )?;
+        rest(&tx, tag, "finished", 1)?;
+        rest(&tx, tag, "finished", 2)?;
+        assert_eq!(
+            tx.query_row(
+                "SELECT notice,ended_ms FROM agent_calls WHERE call=?",
+                [tag],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?))
+            )?,
+            (want.into(), 1)
+        );
     }
     Ok(())
 }

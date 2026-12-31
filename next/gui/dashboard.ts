@@ -10,7 +10,7 @@ import {
   type T_TurnReading,
 } from "../crates/service/account/contract.generated.ts";
 import { accountActionForPerson } from "./settings.ts";
-import { limits, refreshWindows, emptyUsage } from "./quota.ts";
+import { limits, refreshWindows, emptyUsage, unread } from "./quota.ts";
 import { accounts } from "./accounts.ts";
 import { accountName, machineName } from "./names.ts";
 import { homes } from "./placements.ts";
@@ -30,7 +30,7 @@ export async function snapshot<K extends keyof T_SettingsSnapshot>(
     redirect: "error",
     ...(key === "usage" ? { headers: {
       "matrix-coverage": "since",
-      ...(windows ? { "matrix-reads": "windows", "matrix-quota": "limits" } : observed ? { "matrix-reads": "observed:" + observed } : {}),
+      ...(windows ? { "matrix-reads": "windows", "matrix-quota": "limits", "matrix-refresh": "state" } : observed ? { "matrix-reads": "observed:" + observed } : {}),
     } } : {}),
     signal,
   });
@@ -42,6 +42,14 @@ export async function snapshot<K extends keyof T_SettingsSnapshot>(
 
 const id = (name: string) => "bound-" + name;
 const answer = (data: unknown) => Response.json(data, { headers: { "cache-control": "no-store" } });
+// The page marks an old reading only on an account with an identity. There is
+// one per account here, and nothing to link.
+const VENDORS: Readonly<Record<string, string>> = { codex: "openai", antigravity: "google" };
+const identityGroup = (account: string, provider: string, handle: string) =>
+  VENDORS[provider] === undefined ? {} : { group: {
+    linkable: false, identity_id: account, primary_identity_id: null, revision: 1,
+    vendor: VENDORS[provider], handle, entitlement_id: account, kind: "subscription", quota_pool_ids: [],
+  } };
 const refusal = () => Response.json({ error: { code: "unavailable" } }, { status: 409 });
 export function hold(row: T_ProviderRow): string | undefined {
   return row.uncertain
@@ -89,6 +97,16 @@ function identity(row: T_ProviderRow): string {
   return JSON.stringify([row.provider, row.generation, clearable(row)]);
 }
 
+// The Machines that did not confirm yet, a removed or unreachable one too.
+const signedOut = (raw: unknown, waiting: readonly string[], signedIn: boolean) => ({
+  operation_id: "sign-out",
+  revision: 0,
+  requested_at_ms: 0, // not in the account snapshot
+  // Signed in: only a Machine without a place is to lose its copy.
+  state: signedIn ? "removing" : waiting.length ? "pending" : "signed_out",
+  targets: waiting.map((machine) => ({ machine_id: machineName(raw, machine), state: "pending" })),
+});
+
 function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
   presented.set(dataset, new Map(rows.filter(clearable).map((row) => [row.label, identity(row)])));
   const defaults = Object.fromEntries(
@@ -127,6 +145,7 @@ function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
         label: accountName(raw, r.label),
         provider_id: r.provider,
         enabled: true,
+        ...identityGroup(id(r.label), r.provider, accountName(raw, r.label)),
       })),
     },
     account_controls: {
@@ -137,6 +156,8 @@ function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
         admitted: !r.holds.some((reason) => reason === "Account not admitted"),
         requires_admission: false,
         supports_logout: r.can_logout,
+        ...(r.sign_out === undefined ? {} : { shared_sign_in: true }),
+        ...(r.sign_out?.waiting === undefined ? {} : { logout: signedOut(raw, r.sign_out.waiting, r.signed_in) }),
         state: hold(r) ? "needs_attention" : "ok",
         reason: hold(r),
         revision: Number(clearable(r)?.id ?? 0),
@@ -261,11 +282,17 @@ export async function dashboard(
   };
   if (req.method === "POST" && path.endsWith("/controls")) {
     const body: unknown = await req.json();
-    if (!record(body) || body["action"] !== "clear" || Object.keys(body).length !== 2)
+    const out = record(body) && body["action"] === "logout" && body["confirm"] === true;
+    if (!record(body) || (!out && (body["action"] !== "clear" || Object.keys(body).length !== 2)))
       return refusal();
     const row = (await providers()).find(
       (r) => path === "/api/provider-accounts/" + id(r.label) + "/controls",
     );
+    if (out) {
+      if (!row?.can_logout || req.signal.aborted) return refusal();
+      await accountActionForPerson(row, { tag: "logout", operation: crypto.randomUUID(), generation: row.generation }, call);
+      return new Response(null, { status: 204 });
+    }
     const item = row && clearable(row);
     if (!row || !item || body["expected_revision"] !== Number(item.id) || req.signal.aborted)
       return refusal();
@@ -338,6 +365,7 @@ export async function dashboard(
         const provider = row?.provider ?? "codex";
         const read = usage.find((r) => r.label === label);
         const report = provider === "codex" ? read : undefined;
+        const failed = row?.holds.length ? undefined : unread(read?.refresh);
         const t = report?.turn;
         const since = report?.since_ms;
         const coverage = since !== undefined && Number.isFinite(new Date(since).getTime())
@@ -348,16 +376,16 @@ export async function dashboard(
           account_id: id(label),
           provider_id: provider,
           machine_id: machine,
-          refreshing: false,
-          ...(quota && provider === "codex" ? { available: true, usage: limits(report?.quota) } : {}),
-          ...(google && provider === "antigravity" ? { available: true, usage: limits(read?.quota, provider) } : {}),
+          refreshing: read?.refresh?.busy === true,
+          ...(quota && provider === "codex" ? { available: true, usage: limits(report?.quota, provider, report?.refresh) } : {}),
+          ...(google && provider === "antigravity" ? { available: true, usage: limits(read?.quota, provider, read?.refresh) } : {}),
           signed_in: row && !row.uncertain && !row.pending ? row.signed_in : undefined,
           reason: row?.pending
             ? "native_login_pending"
             : row && !row.signed_in && !row.uncertain
               ? "native_login_required"
-              : undefined,
-          message: [row && hold(row), t && reading(t), report && coverage].filter(Boolean).join(" · ") || undefined,
+              : failed?.reason,
+          message: [row && hold(row), failed?.message, t && reading(t), report && coverage].filter(Boolean).join(" · ") || undefined,
         };
       }),
     });

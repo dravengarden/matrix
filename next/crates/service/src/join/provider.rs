@@ -111,7 +111,7 @@ impl Joined {
 
     /// The vault of the service keeps the credential of this account.
     pub(super) fn one_sign_in(&self) -> bool {
-        (self.first_login)().is_some()
+        self.vault
     }
 
     /// The name under which the authority keeps the account of this scope.
@@ -126,6 +126,12 @@ impl Joined {
         current: impl Fn() -> Option<u64> + Send + Sync + 'static,
     ) -> Self {
         self.login_generation = Arc::new(current);
+        self
+    }
+
+    /// True for an account of the vault, also while nobody is signed in.
+    pub fn with_vault(mut self, vault: bool) -> Self {
+        self.vault = vault;
         self
     }
 
@@ -199,6 +205,23 @@ impl Joined {
                 "The login changed. The old conversation stays readable. Start a new session to continue.",
             ),
         }
+    }
+
+    /// This session began with a sign-in that lives on its Machine only.
+    pub(super) fn pinned_native(&self, session: &str) -> Result<bool> {
+        self.db.read_with(|tx| {
+            let pinned =
+                machine::view(tx, session)?.and_then(|v| v.binding.launch.provider_auth_generation);
+            if pinned.is_none() || !tx.table_exists(None, "native_logins")? {
+                return Ok(false);
+            }
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM native_logins
+                 WHERE scope=? AND generation=? AND state='completed')",
+                (&self.scope, pinned),
+                |r| r.get(0),
+            )?)
+        })
     }
 
     pub(super) fn login_block(

@@ -135,6 +135,36 @@ test("the runner bounds concurrency, dedupes in-flight work and preempts on canc
 });
 
 
+test("a weak line reads one tail at a time and drops queued work immediately on a tap", async () => {
+  let weak = true;
+  const started: string[] = [];
+  const aborted: string[] = [];
+  const pending = new Map<string, () => void>();
+  const runner = createPrefetchRunner({
+    get concurrency() { return weak ? 1 : 2; },
+    start(id) {
+      started.push(id);
+      return new Promise<void>((done) => pending.set(id, done));
+    },
+    abort(id) { aborted.push(id); },
+  });
+  runner.schedule(["last", "older", "oldest"]);
+  assertEquals(started, ["last"]);
+  pending.get("last")!();
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(started, ["last", "older"]);
+  runner.cancel();
+  assertEquals(aborted, ["older"]);
+  pending.get("older")!();
+  await Promise.resolve();
+  await Promise.resolve();
+  assertEquals(started, ["last", "older"]);
+  weak = false;
+  runner.schedule(["a", "b"]);
+  assertEquals(started.slice(-2), ["a", "b"]);
+});
+
 test("authoritative hydration freshness is bounded by generation, epoch, gap and age", () => {
   const stamp = { at: 100, generation: 2, epoch: 3, gap: 0 };
   assertEquals(isFreshHydration(stamp, { ...stamp, at: 101 }), true);

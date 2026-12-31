@@ -250,11 +250,7 @@ fn memory_answer_waits_for_partial_prompt_on_its_own_line() {
         peer.stall_after(1);
         run(async {
             let mut write = std::pin::pin!(link.write(&a, "hello"));
-            std::future::poll_fn(|cx| {
-                assert!(write.as_mut().poll(cx).is_pending());
-                std::task::Poll::Ready(())
-            })
-            .await;
+            stalled(write.as_mut(), &peer, 1).await;
             assert_eq!(peer.bytes(), 1);
             let grant = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
             let check = grant.clone();

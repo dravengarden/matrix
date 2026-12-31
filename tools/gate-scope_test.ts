@@ -31,8 +31,8 @@ const START: Record<string, string> = {
   "web/src/protocol.ts": "protocol\n",
   "web/src/protocol.fixtures.generated.ts": "fixtures\n",
   "web/src/shipped.ts": "shipped\n",
-  "storybook/bun.lock": "lock\n",
-  "storybook/src/a.tsx": "story\n",
+  "stories/bun.lock": "lock\n",
+  "stories/src/a.tsx": "story\n",
   "tests/visual/app.ts": "visual\n",
   "ops/namespace-baseline.jsonl":
     '["W2-client","web/src/App.tsx",{"x":1}]\n["W1","src/lib.rs",{"x":1}]\n',
@@ -102,7 +102,7 @@ test("client files alone are web-only", () => {
     after((r) => {
       r.write("web/src/App.tsx", "new\n"); // the signal table names it as an owner
       r.write("web/src/New.test.tsx", "new\n");
-      r.write("storybook/src/a.tsx", "new\n");
+      r.write("stories/src/a.tsx", "new\n");
       r.write("tests/visual/baselines/a.png", "new\n");
     }),
     "web-only",
@@ -147,8 +147,8 @@ test("files that Rust, Nix or a generator uses are a full gate", () => {
     "web/src/data.json",
     "web/src/noextension",
     "web/srcs/a.ts",
-    "storybook/bun.lock",
-    "storybook/package.json",
+    "stories/bun.lock",
+    "stories/package.json",
     "tests/session_deletion_releases.rs",
     "bun.lock",
     "justfile",

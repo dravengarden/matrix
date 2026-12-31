@@ -291,7 +291,9 @@ async fn one_sign_in_serves_two_machines_and_ends_no_session() -> Result<()> {
     let snap = snapshot(&here);
     send(&mut near, json!({"type":"snapshot","worker":snap})).await?;
     turn(&mut near, "n-new", 1, json!({"event":"ready"})).await?;
-    prompted(&host, &mut near, "n-new", "still").await?;
+    let id = prompted(&host, &mut near, "n-new", "still").await?;
+    let began = json!({"event":"turn_started","turn_id":id,"command_id":id});
+    turn(&mut near, "n-new", 2, began).await?;
 
     // The far Machine refreshes. The near one gets it, and so does a line that
     // was not there, after a restart of the service.
@@ -315,5 +317,326 @@ async fn one_sign_in_serves_two_machines_and_ends_no_session() -> Result<()> {
     let vault = root.path().join("account-vault/accounts").join(UUID);
     let refused: Value = serde_json::from_slice(&fs::read(vault.join("refused.json"))?)?;
     assert!(refused.to_string().contains("\"sessions\":1"), "{refused}");
+    host.stop().await
+}
+
+async fn row(host: &Process) -> Result<Value> {
+    let list = page(host, "/v1/settings/providers").await?;
+    Ok(list["providers"][0].clone())
+}
+/// These Machines did not confirm the end of the sign-in.
+async fn waits(host: &Process, names: Value) -> Result<()> {
+    let mut last = Value::Null;
+    for _ in 0..200 {
+        last = row(host).await?;
+        if last["sign_out"]["waiting"] == names {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    anyhow::bail!("expected {names}: {last}")
+}
+
+/// The person ends the sign-in while a Machine is away, and that Machine loses
+/// its place in the settings. It is named until it comes back and confirms.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    let mut far = second_line(&host, root.path()).await?;
+    installed(&mut near).await?;
+    installed(&mut far).await?;
+    sign_in(&host, &mut near, "all", "one").await?;
+    applied(&mut near).await?;
+    applied(&mut far).await?;
+    create(&host, &mut far, "other", "n-far").await?;
+    drop(far);
+    let near_start = create(&host, &mut near, "fixture", "n-near").await?;
+    let mut refused = snapshot(&near_start);
+    send(&mut near, json!({"type":"snapshot","worker":refused})).await?;
+
+    let before = row(&host).await?;
+    assert_eq!(before["can_logout"], true, "{before}");
+    assert_eq!(before["sign_out"], json!({}), "{before}");
+    let out = json!({"tag":"logout","operation":"out","generation":before["generation"]});
+    let person = format!(
+        "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nx-matrix-account: fixture\r\n"
+    );
+    let (status, seen) = host
+        .request("/v1/account", Some(&out.to_string()), &person)
+        .await?;
+    assert_eq!(status, 200, "{seen}");
+    waits(&host, json!(["fixture", "second"])).await?;
+    let frame = asked(&mut near, "apply_provider_auth").await?;
+    assert_eq!(frame["envelope"]["action"], "wipe");
+    let gone = |frame: &Value| {
+        json!({"event":"provider_auth_receipt","request_id":frame["request_id"],
+        "provider_id":"codex","account_id":UUID,"auth_generation":frame["envelope"]["auth_generation"],
+        "replica_state":"current","materialization_state":"not_installed"})
+    };
+    // A session that still ran is refused. That is about this session alone.
+    refused["state"] = json!("crashed");
+    refused["exit_detail"] = json!(r#"Internal error: {"codexErrorInfo":"unauthorized"}"#);
+    send(&mut near, json!({"type":"snapshot","worker":refused})).await?;
+    say(&mut near, gone(&frame)).await?;
+    waits(&host, json!(["second"])).await?;
+    let after = row(&host).await?;
+    assert_eq!(
+        (
+            &after["can_logout"],
+            &after["signed_in"],
+            &after["can_login"]
+        ),
+        (&json!(false), &json!(false), &json!(true)),
+        "{after}"
+    );
+    assert_eq!(after["holds"], json!([]), "{after}");
+    drop(near);
+    host.stop().await?;
+
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["accounts"].as_object_mut().unwrap().remove("other");
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    installed(&mut near).await?;
+    waits(&host, json!(["second"])).await?;
+    let mut far = second_again(&host, root.path()).await?;
+    let frame = asked(&mut far, "apply_provider_auth").await?;
+    assert_eq!(frame["envelope"]["action"], "wipe");
+    say(&mut far, gone(&frame)).await?;
+    waits(&host, json!([])).await?;
+    host.stop().await
+}
+
+/// Its Machine replaces a worker because of another credential.
+fn replaced(old: &Value, epoch: &str) -> Value {
+    let mut w = snapshot(old);
+    w["worker_epoch"] = json!(epoch);
+    w["last_runtime_seq"] = json!(0);
+    w["launch"]["agent_session_id"] = json!("thread");
+    w["agent_session_id"] = json!("thread");
+    w
+}
+/// The replacement goes to sleep before the session starts again.
+async fn asleep(ws: &mut Socket, w: &Value) -> Result<()> {
+    let epoch = w["worker_epoch"].as_str().unwrap();
+    let ask = workers::next(ws, "hibernate_session")
+        .await
+        .context("replacement asked to sleep")?;
+    assert_eq!(ask["command_id"], format!("roll:{epoch}"));
+    assert_eq!(ask["expected_worker_epoch"], epoch);
+    let session = &w["session_id"];
+    send(ws, json!({"type":"command_ack","session_id":session,"command_id":ask["command_id"],"accepted":true})).await?;
+    let mut gone = w.clone();
+    gone["state"] = json!("exited");
+    gone["exit_detail"] = json!("hibernated");
+    send(ws, json!({"type":"snapshot","worker":gone})).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_worker_its_machine_replaced_sleeps_and_the_session_goes_on() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    let mut far = second_line(&host, root.path()).await?;
+    installed(&mut near).await?;
+    installed(&mut far).await?;
+    sign_in(&host, &mut near, "all", "one").await?;
+    applied(&mut near).await?;
+    applied(&mut far).await?;
+    let start = create(&host, &mut near, "fixture", "n-a").await?;
+    let old = snapshot(&start);
+    send(&mut near, json!({"type":"snapshot","worker":old})).await?;
+    event(&mut near, 1, json!({"event":"ready"})).await?;
+    event(
+        &mut near,
+        2,
+        json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
+    )
+    .await?;
+    let id = prompted(&host, &mut near, "n-a", "one").await?;
+    event(
+        &mut near,
+        3,
+        json!({"event":"turn_started","turn_id":id,"command_id":id}),
+    )
+    .await?;
+
+    // A prompt waits behind a turn. Then the worker drains, and ends with it.
+    let two = json!({"tag":"prompt","session":"n-a","operation":"two","text":"two"});
+    api(&host, &two).await?;
+    let mut drain = old.clone();
+    drain["drain_requested"] = json!(true);
+    drain["state"] = json!("busy");
+    drain["last_runtime_seq"] = json!(3);
+    send(&mut near, json!({"type":"snapshot","worker":drain})).await?;
+    event(
+        &mut near,
+        4,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+    )
+    .await?;
+    event(&mut near, 5, json!({"event":"status","state":"draining"})).await?;
+    event(&mut near, 6, json!({"event":"status","state":"exited"})).await?;
+    let next = replaced(&start, "x");
+    send(&mut near, json!({"type":"snapshot","worker":next})).await?;
+    // What it says of itself has no place in the session.
+    send(&mut near, json!({"type":"worker_event","session_id":"n-a","worker_epoch":"x","runtime_seq":1,"event":{"event":"status","state":"running"}})).await?;
+    asleep(&mut near, &next).await?;
+    let again = workers::next(&mut near, "ensure_session")
+        .await
+        .context("start after the replacement")?;
+    assert_eq!(again["session"]["agent_session_id"], "thread");
+    let prompt = workers::ready(&mut near, &again, "y").await?;
+    assert_eq!(prompt["content"][0]["text"], "two");
+    let id = &prompt["command_id"];
+    let say = |seq: u64, body: Value| json!({"type":"worker_event","session_id":"n-a","worker_epoch":"y","runtime_seq":seq,"event":body});
+    send(
+        &mut near,
+        say(
+            2,
+            json!({"event":"turn_started","turn_id":id,"command_id":id}),
+        ),
+    )
+    .await?;
+    send(
+        &mut near,
+        say(
+            3,
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+        ),
+    )
+    .await?;
+    timeout(Duration::from_secs(4), async {
+        while !api(&host, &json!({"tag":"history","session":"n-a"})).await?["items"][1]["state"]
+            .to_string()
+            .contains("ended")
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+
+    // The next one is replaced while the line is down.
+    drop(near);
+    let next = replaced(&again, "z");
+    let mut near = waits::idle_recovery::line(&host, &key, &enc, vec![next.clone()]).await?;
+    asleep(&mut near, &next).await?;
+    let three = json!({"tag":"prompt","session":"n-a","operation":"three","text":"three"});
+    api(&host, &three).await?;
+    let again = workers::next(&mut near, "ensure_session")
+        .await
+        .context("start after the replacement")?;
+    let prompt = workers::ready(&mut near, &again, "last").await?;
+    assert_eq!(prompt["content"][0]["text"], "three");
+    let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
+    assert!(page["summary"]["issue"].is_null(), "{page}");
+    host.stop().await
+}
+
+/// Its Machine ends the workers of an account while it takes a credential. A
+/// prompt sent into that moment would come back unsent, for a person to decide.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_prompt_waits_while_its_machine_takes_a_credential() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    installed(&mut near).await?;
+    sign_in(&host, &mut near, "all", "one").await?;
+    applied(&mut near).await?;
+    let start = create(&host, &mut near, "fixture", "n-new").await?;
+    let snap = snapshot(&start);
+    send(&mut near, json!({"type":"snapshot","worker":snap})).await?;
+    turn(&mut near, "n-new", 1, json!({"event":"ready"})).await?;
+
+    // The other way round: a prompt that is on its way arrives first.
+    let id = prompted(&host, &mut near, "n-new", "first").await?;
+    sign_in(&host, &mut near, "more", "two").await?;
+    let early = timeout(
+        Duration::from_millis(1500),
+        asked(&mut near, "apply_provider_auth"),
+    );
+    assert!(early.await.is_err(), "sent before the prompt began");
+    let began = json!({"event":"turn_started","turn_id":id,"command_id":id});
+    turn(&mut near, "n-new", 2, began).await?;
+    let frame = asked(&mut near, "apply_provider_auth").await?;
+    let ended = json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"});
+    turn(&mut near, "n-new", 3, ended).await?;
+    let text = json!({"tag":"prompt","session":"n-new","operation":"text","text":"text"});
+    while let Err(e) = api(&host, &text).await {
+        // The page repeats a busy answer with the same operation too.
+        ensure!(e.to_string().contains("session busy"), "{e}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let early = timeout(
+        Duration::from_millis(1500),
+        workers::next(&mut near, "prompt"),
+    );
+    assert!(early.await.is_err(), "sent while the Machine takes it");
+    say(&mut near, json!({"event":"provider_auth_receipt","request_id":frame["request_id"],"provider_id":"codex",
+        "account_id":UUID,"auth_generation":frame["envelope"]["auth_generation"],"replica_state":"current",
+        "materialization_state":"current"})).await?;
+    // Its Machine can name the workers it ends a moment later.
+    let early = timeout(
+        Duration::from_millis(500),
+        workers::next(&mut near, "prompt"),
+    );
+    assert!(early.await.is_err(), "sent right after the receipt");
+    let sent = workers::next(&mut near, "prompt").await?;
+    assert_eq!(sent["content"][0]["text"], "text");
+    host.stop().await
+}
+
+/// The first worker of a session can meet that moment too. It ends before it
+/// said that it is ready, and the message goes on with the next one.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_start_its_machine_replaced_at_once_goes_on_with_its_message() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    installed(&mut near).await?;
+    sign_in(&host, &mut near, "all", "one").await?;
+    applied(&mut near).await?;
+    let start = create(&host, &mut near, "fixture", "n-a").await?;
+    api(
+        &host,
+        &json!({"tag":"prompt","session":"n-a","operation":"text","text":"text"}),
+    )
+    .await?;
+    let mut born = snapshot(&start);
+    born["state"] = json!("starting");
+    born["drain_requested"] = json!(true);
+    send(&mut near, json!({"type":"snapshot","worker":born})).await?;
+    event(
+        &mut near,
+        1,
+        json!({"event":"agent_session_id","agent_session_id":"thread","materialized":false}),
+    )
+    .await?;
+    event(&mut near, 2, json!({"event":"status","state":"draining"})).await?;
+    event(&mut near, 3, json!({"event":"status","state":"exited"})).await?;
+    let next = replaced(&start, "x");
+    send(&mut near, json!({"type":"snapshot","worker":next})).await?;
+    asleep(&mut near, &next).await?;
+    let again = workers::next(&mut near, "ensure_session")
+        .await
+        .context("start after the replacement")?;
+    let prompt = workers::ready(&mut near, &again, "y").await?;
+    assert_eq!(prompt["content"][0]["text"], "text");
     host.stop().await
 }

@@ -1,4 +1,4 @@
-use super::storage::{Adapter, Route};
+use super::storage::{Adapter, Route, login::Shared};
 use super::{Config, now, trust::Keys};
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -52,6 +52,7 @@ const SILENCE: Duration = Duration::from_secs(30);
 // The account lease covers the actual socket poll. A buffered Sink could
 // accept a command before the first byte leaves. The rest of a short leased
 // frame leaves only under the same lease, see wire.rs.
+pub(super) mod browser;
 mod floor;
 mod memory;
 mod wire;
@@ -131,10 +132,14 @@ struct Presence {
     preparing: workspace::Pending,
     searches: search::Searches,
     views: search::Searches,
+    /// Its key from the proof, for the wipe of an account without a place here.
+    recipient: Option<String>,
+    programs: search::Searches,
     active: Option<Connection>,
     away: Option<u64>,
 }
 struct Peer {
+    browsers: browser::Browsers,
     view_waiters: tokio::sync::Semaphore,
     policy: Option<super::config::FloorPolicy>,
     routes: Vec<Route>,
@@ -148,6 +153,7 @@ pub(super) struct Machines {
     keys: Keys,
     db: Journal,
     stop: watch::Receiver<bool>,
+    shared: Vec<Arc<Shared>>,
     reclaims: Mutex<reclaim::Reclaims>,
 }
 impl Machines {
@@ -155,6 +161,7 @@ impl Machines {
         cfg: &Config,
         db: Journal,
         stop: watch::Receiver<bool>,
+        shared: Vec<Arc<Shared>>,
         make: impl Fn(&str) -> Adapter,
     ) -> Result<Arc<Self>> {
         let keys = Keys::open(cfg)?;
@@ -167,6 +174,7 @@ impl Machines {
                 (
                     id.clone(),
                     Arc::new(Peer {
+                        browsers: Default::default(),
                         view_waiters: tokio::sync::Semaphore::new(search::WAITERS),
                         policy: cfg.floors.get(id).cloned(),
                         link: Link::new(id.clone(), adapter, keys.clone()),
@@ -180,6 +188,8 @@ impl Machines {
                             preparing: Default::default(),
                             searches: search::Searches::names(),
                             views: search::Searches::views(),
+                            recipient: None,
+                            programs: search::Searches::programs(),
                             active: None,
                             away: Some(now()),
                         }),
@@ -194,6 +204,7 @@ impl Machines {
             keys,
             db,
             stop,
+            shared,
             reclaims: Default::default(),
         }))
     }
@@ -231,26 +242,41 @@ impl Machines {
         })
     }
     /// Send the current credential of an account to each Machine that is there
-    /// and does not have it. What fails concerns that Machine only.
-    pub(super) fn deliver(&self, account: &super::storage::login::Shared) {
-        for peer in self.peers.values() {
+    /// and does not have it. What fails concerns that Machine only. After a
+    /// sign-out also to one that has no place for the account any more.
+    pub(super) fn deliver(&self, account: &Shared) {
+        for (machine, peer) in &self.peers {
             let state = peer.presence.lock().unwrap();
             let Some(id) = state.active.filter(|_| {
                 state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review()
             }) else {
                 continue;
             };
-            for login in peer.routes.iter().filter_map(Route::login) {
-                if login.stands_for() == Some(&account.scope)
-                    && login.deliver(&|c| peer.link.login(id, c).is_ok()).is_err()
-                {
-                    eprintln!("Credential not delivered, tried again later");
-                }
+            let send = |c| peer.link.login(id, c).is_ok();
+            let mut places = peer
+                .routes
+                .iter()
+                .filter_map(|route| Some((route, route.login()?)))
+                .filter(|(_, login)| login.stands_for() == Some(&account.scope))
+                .peekable();
+            let sent = if places.peek().is_none() {
+                account.wipe(machine, state.recipient.as_deref(), &send)
+            } else {
+                places.try_for_each(|(route, login)| {
+                    let sent = login.deliver(&send);
+                    if login.released() {
+                        route.wake();
+                    }
+                    sent
+                })
+            };
+            if sent.is_err() {
+                eprintln!("Credential not delivered, tried again later");
             }
         }
     }
     /// Ask the Machine of a Google account for its limits, once. `None` says
-    /// that the minute of this account is not over.
+    /// that the interval of this account is not over.
     pub(super) fn read_limits(
         &self,
         route: &Route,
@@ -347,6 +373,7 @@ impl Machines {
             .get(&hello.machine_id)
             .context("unknown Machine")?
             .clone();
+        let name: Arc<str> = hello.machine_id.as_str().into();
         let (session, access) = spawn_blocking(move || {
             // An unproven challenger must never evict the live connection.
             let (access, key) = keys.check(&challenge, &hello)?;
@@ -400,6 +427,7 @@ impl Machines {
                 login.inventory(&hello.plugins);
                 login.recipient(hello.encryption_public_key.as_deref());
             }
+            state.recipient = hello.encryption_public_key.clone();
             state.extensions = extensions::Inventory::from_hello(&hello);
             state.preparing.clear();
             state.searches.disconnected();
@@ -426,6 +454,8 @@ impl Machines {
             });
             state.maximum = Some(hello.capacity.max_sessions);
             state.views.disconnected();
+            state.programs.disconnected();
+            peer.browsers.connected(id, hello.browser);
             state.active = Some(id);
             drop(state);
             Ok::<_, anyhow::Error>((Session { peer, id }, access))
@@ -451,7 +481,7 @@ impl Machines {
                             let floor=text.starts_with(machine_link::FLOOR_PREFIX);
                             let peer=session.peer.clone();
                             let id=session.id;
-                            let host=self.clone();
+                            let host=self.clone();let name=name.clone();
                             let relay=self.memory.clone();let home=self.memory_home.as_ref().and_then(|m|self.peers.get(m).cloned());
                             spawn_blocking(move||{
                                 let mut state=peer.presence.lock().unwrap();
@@ -464,12 +494,14 @@ impl Machines {
                                     drop(state);relay.event(home,peer,id,event); return Ok(())
                                 }
                                 if let Ok(MachineFrame::Event{event})=&decoded {
+                                    if peer.browsers.received(event) {return Ok(())}
                                     if state.extensions.receive(event) {return Ok(())}
-                                    if state.searches.answered(event) || state.views.answered(event) {return Ok(())}
+                                    if state.searches.answered(event) || state.views.answered(event) || state.programs.answered(event) {return Ok(())}
                                     if let Some(work)=workspace::response(&mut state.preparing,event)? {
                                         work.wake_dispatch();
                                         return Ok(())
                                     }
+                                    for one in &host.shared {let _=one.wiped(&name,event);}
                                     for route in &peer.routes {
                                         if let Some(login)=route.login(){let _=login.receive(route,event,&text,&|c|route.send_login(&peer.link,id,c));}
                                     }
@@ -478,6 +510,7 @@ impl Machines {
                                     if matches!(frame,machine_wire::Frame::Welcome{..}) {
                                         if state.away.is_some(){state.connected_since=now();}
                                         state.away=None;
+                                        for one in &host.shared {one.reconnected(&name);}
                                         for login in peer.routes.iter().filter_map(Route::login){
                                             let _=login.reconnect(&|c|peer.link.login(id,c).is_ok());
                                         }
@@ -528,8 +561,10 @@ impl Drop for Session {
                 login.disconnected()
             }
             state.active = None;
+            self.peer.browsers.disconnected();
             state.searches.disconnected();
             state.views.disconnected();
+            state.programs.disconnected();
             state.away.get_or_insert_with(now);
         }
     }

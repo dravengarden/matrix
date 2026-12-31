@@ -198,7 +198,24 @@ async fn lost_second_line_does_not_recover_first_account() -> Result<()> {
     })
     .await?;
     assert!(host.health().await?["machine_away_since_ms"]["fixture"].is_null());
-    start(&host, &mut first, "n-a", true, UUID).await?;
+    timeout(Duration::from_secs(10), async {
+        let running = start(&host, &mut first, "n-a", true, UUID).await?;
+        send(
+            &mut first,
+            json!({"type":"snapshot","worker":snapshot(&running)}),
+        )
+        .await?;
+        event(&mut first, 1, json!({"event":"ready"})).await?;
+        api(
+            &host,
+            &json!({"tag":"prompt","session":"n-a","operation":"ask","text":"still here"}),
+        )
+        .await?;
+        let prompt = workers::next(&mut first, "prompt").await?;
+        assert_eq!(prompt["session_id"], "n-a");
+        anyhow::Ok(())
+    })
+    .await??;
     host.stop().await
 }
 
@@ -564,7 +581,14 @@ pub(super) async fn second_line(host: &Process, root: &Path) -> Result<Socket> {
     let receipt: Value = serde_json::from_str(&reply)?;
     assert_eq!(receipt["service_id"], SERVICE);
     assert_eq!(receipt["machine_id"], "second");
-    let mut second = prove_on(host, &second_key, &encryption, false, "second").await?;
+    second_again(host, root).await
+}
+
+/// The same Machine with a new line.
+pub(super) async fn second_again(host: &Process, root: &Path) -> Result<Socket> {
+    let encryption = STANDARD.encode([2; 32]);
+    let key = root.join("second-key");
+    let mut second = prove_on(host, &key, &encryption, false, "second").await?;
     let hello = read(&mut second).await?;
     read(&mut second).await?;
     let mut inv = frame("runtime");

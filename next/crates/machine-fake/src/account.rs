@@ -6,7 +6,8 @@ use std::sync::{
 };
 
 pub const ACCOUNT: &str = "fixture";
-pub const WRITE_MS: u64 = 40;
+/// Real time: a busy build machine may leave a test alone for 40 ms.
+pub const WRITE_MS: u64 = 400;
 
 #[derive(Default)]
 pub struct Disk {

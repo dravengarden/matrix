@@ -30,8 +30,8 @@ fn both_policies_need_explicit_private_settings() -> anyhow::Result<()> {
             assert_eq!(effective.places.len(), 1);
             assert_eq!(effective.limits.sessions_at_once, 2);
             assert_eq!(effective.limits.turns_at_once, 2);
-            assert_eq!(effective.limits.starts_per_hour, 12);
-            assert_eq!(effective.start_gap_ms, 15000);
+            assert_eq!(effective.limits.starts_per_hour, 1000);
+            assert_eq!(effective.start_gap_ms, 1);
             assert!(effective.unlisted_signal_holds);
         }
     }

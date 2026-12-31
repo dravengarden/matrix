@@ -1,4 +1,5 @@
 import { sessionPlanKey } from "./accountControls";
+import { lastKnownRows } from "./lastKnownRows";
 import type { MachineSummary, SessionMeta } from "./protocol";
 import { managedChildParent } from "./managedCalls";
 import { isReasoningOptionId } from "./runConfigPresets";
@@ -35,6 +36,7 @@ export function useSessionModelOption(sessionId: string | undefined): string | u
     const value = sessionId
       ? state.configOptions.get(sessionId)?.find((option) => option.id === "model")?.currentValue
       : undefined;
+    if (sessionId && !state.configOptions.has(sessionId)) return lastKnownRows()?.models[sessionId];
     return typeof value === "string" ? value : undefined;
   });
 }

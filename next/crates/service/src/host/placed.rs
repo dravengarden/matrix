@@ -12,6 +12,7 @@ pub(in crate::host) struct Placed {
     pub routes: BTreeMap<String, Route>,
     pub db: Journal,
     pub auth: Arc<Authority>,
+    pub shared: Vec<Arc<login::Shared>>,
 }
 type Lane = MachineJournal<Route>;
 impl Placed {
@@ -64,6 +65,11 @@ impl Ledger for Placed {
             .filter_map(Route::login)
             .any(|login| login.has_account(provider, account))
     }
+    fn vaulted(&self, provider: &str, account: &machine_wire::ProviderAccountId) -> bool {
+        self.shared
+            .iter()
+            .any(|one| one.matches_account(provider, account))
+    }
     fn observe_subagents(&self, session: &Session) -> bool {
         self.target(session)
             .is_ok_and(|lane| lane.observe_subagents(session))
@@ -113,6 +119,9 @@ impl Ledger for Placed {
     }
     fn questions_ended(&self, v: &View, requests: &[String]) -> Result<bool, Error> {
         self.target(&v.binding)?.questions_ended(v, requests)
+    }
+    fn rolled(&self, v: &View, exit: Option<u64>) -> Result<(), Error> {
+        self.target(&v.binding)?.rolled(v, exit)
     }
     fn hibernated(&self, v: &View, last: u64) -> Result<(), Error> {
         self.target(&v.binding)?.hibernated(v, last)

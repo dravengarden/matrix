@@ -66,6 +66,7 @@ expired
 explain
 extensionManagement
 finishedDialog
+firstVisitSlow
 fleetRelease
 folders
 fork
@@ -294,6 +295,7 @@ thinStart
 thinUpdate
 tierTools
 trash
+trashAllKept
 trashWrite
 trashedTarget
 typeAfterSend
@@ -312,8 +314,13 @@ updateInstalled
 updateLoads
 updateMissing
 updateNearlyFull
+updateOldFile
+updateReload
+updateReloadSlow
 updateSent
+updateSlow
 updateTabs
+updateTap
 updateTyped
 uploadRefusal
 viewRefused

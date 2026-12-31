@@ -27,6 +27,8 @@ pub struct Config {
     pub(super) pi_anthropic: bool,
     pub(super) push: Option<session_push::Config>,
     pub(super) agent_calls: Option<super::calls::Policy>,
+    #[serde(skip)]
+    pub(super) everyday: super::everyday::Everyday,
     #[serde(default)]
     pub(super) reviews: bool,
     #[serde(default)]
@@ -116,6 +118,25 @@ pub struct Config {
     pub(super) review_explain: bool,
     #[serde(default)]
     pub(super) selection_review: BTreeSet<String>,
+    /// Machines whose package has the sandbox for the read programs of agents.
+    #[serde(default)]
+    pub(super) agent_programs: BTreeSet<String>,
+    /// A session may write to others of its owner on its own Machine.
+    #[serde(default)]
+    pub(super) agent_messages: bool,
+    /// A session may publish widgets in its own conversation.
+    #[serde(default)]
+    pub(super) agent_widgets: bool,
+    /// Machines whose sessions may write to sessions on every Machine, as
+    /// those on the host of the old Controller. Others stay on their own.
+    #[serde(default)]
+    pub(super) agent_reach: BTreeSet<String>,
+    /// A session may cancel, wake, hibernate and trash others of its owner.
+    #[serde(default)]
+    pub(super) agent_sessions: bool,
+    /// Whether a session may create others through control.apply.
+    #[serde(default)]
+    pub(super) agent_create: bool,
     /// Each device can choose which notifications it gets.
     #[serde(default)]
     pub(super) notification_choices: bool,
@@ -229,6 +250,10 @@ pub struct Config {
     /// Machines which have the file search program.
     #[serde(default)]
     pub(super) file_search: BTreeSet<String>,
+    /// The Machine where an account scope opens its browser. The Machine needs
+    /// no sign-in, worker or project of that account.
+    #[serde(default)]
+    pub(super) machine_browsers: BTreeMap<String, String>,
     /// Machines whose program also shows directories and files.
     #[serde(default)]
     pub(super) file_view: BTreeSet<String>,
@@ -419,6 +444,11 @@ impl Config {
             tree: self.file_view.clone(),
             changes: self.change_view.clone(),
             selection: self.selection_review.clone(),
+            reach: self.agent_reach.clone(),
+            agent_messages: self.agent_messages,
+            agent_widgets: self.agent_widgets,
+            agent_sessions: self.agent_sessions,
+            agent_create: self.agent_create,
             pulls: self.pull_view.clone(),
             extensions: self.extension_view.clone(),
             project_checks: self.project_checks.clone(),
@@ -430,10 +460,25 @@ impl Config {
     /// For the operator, before an installation: names also what a start would
     /// only report and go on without.
     pub fn check(path: &Path) -> Result<()> {
-        if let Some(raw) = &Self::read(path)?.settings_translation {
+        let cfg = Self::read(path)?;
+        super::everyday::Everyday::read(&cfg.ledger)?;
+        if let Some(raw) = &cfg.settings_translation {
             super::translation::Settings::read(raw)?;
         }
         Ok(())
+    }
+
+    pub(super) fn browser_accounts(
+        &self,
+    ) -> impl Iterator<Item = (&str, &str, &machine_wire::ProviderAccountId)> {
+        self.machine_browsers.iter().filter_map(|(scope, machine)| {
+            let account = if *scope == self.scope {
+                self.account.as_ref()
+            } else {
+                self.accounts.get(scope)
+            }?;
+            Some((scope.as_str(), machine.as_str(), account.browser_id()))
+        })
     }
 
     pub fn read(path: &Path) -> Result<Self> {
@@ -540,12 +585,24 @@ impl Config {
         ensure!(
             (cfg.file_search.iter())
                 .chain(&cfg.file_view)
+                .chain(cfg.machine_browsers.values())
                 .chain(&cfg.change_view)
                 .chain(&cfg.project_checks)
                 .chain(&cfg.repository_view)
                 .chain(&cfg.extension_view)
+                .chain(&cfg.agent_programs)
                 .all(|id| cfg.machines.contains_key(id)),
-            "unknown Machine for file search"
+            "unknown Machine for file search or browser"
+        );
+        ensure!(
+            cfg.browser_accounts().count() == cfg.machine_browsers.len(),
+            "unknown account for a Machine browser"
+        );
+        ensure!(
+            cfg.agent_reach
+                .iter()
+                .all(|id| cfg.machines.contains_key(id)),
+            "unknown Machine in agent_reach"
         );
         ensure!(
             cfg.worktree_view.is_subset(&cfg.repository_view),

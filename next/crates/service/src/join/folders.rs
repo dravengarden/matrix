@@ -319,9 +319,68 @@ pub(super) fn beside(tx: &Transaction<'_>, source: &str, copy: &str) -> Result<(
     Ok(())
 }
 
+/// The folder in which the list shows this session, empty for the top level.
+fn home(tx: &Transaction<'_>, session: &str) -> Result<String> {
+    let reg = Joined::registration_in(tx, session)?.context("unknown session")?;
+    Ok(tx.query_row(
+        "SELECT coalesce((SELECT folder FROM service_places WHERE session=?1),
+           (SELECT id FROM service_folders WHERE project=?2
+             AND id NOT IN (SELECT folder FROM service_folder_trash)),?3)",
+        (session, reg.project().unwrap_or(&reg.provider), TOP),
+        |r| r.get(0),
+    )?)
+}
+
+/// A session that another one asked for goes into the named folder, or beside
+/// that one: directly behind it and what it asked for before.
+pub(super) fn spawned(
+    tx: &Transaction<'_>,
+    creator: &str,
+    session: &str,
+    folder: Option<&str>,
+) -> Result<()> {
+    let to = match folder {
+        Some(folder) => {
+            let id = Some(folder.to_owned()).filter(|id| !id.is_empty());
+            exists(tx, id.as_ref())?;
+            folder.to_owned()
+        }
+        None => home(tx, creator)?,
+    };
+    let moves = home(tx, session)? != to;
+    if moves {
+        tx.execute("INSERT INTO service_places VALUES(?,?)", (session, to))?;
+    }
+    let mut keys = order(tx, "sessions")?;
+    let at = keys.iter().position(|key| key == creator);
+    let at = at.filter(|_| folder.is_none());
+    if let Some(at) = at {
+        let mut asked = tx.prepare(
+            "SELECT 1 FROM agent_operations WHERE caller=? AND json_extract(receipt,'$.result.session_id')=?",
+        )?;
+        let mut next = at + 1;
+        while next < keys.len() && asked.exists((creator, &keys[next]))? {
+            next += 1;
+        }
+        keys.insert(next, session.into());
+        sort(tx, "sessions", &keys)?;
+    }
+    if moves || at.is_some() {
+        tx.execute(
+            "INSERT INTO service_folder_ops(operation,intent) VALUES(?,'')",
+            [format!("spawn/{session}")],
+        )?;
+    }
+    Ok(())
+}
+
 impl Joined {
     fn arranges(&self, caller: &Caller) -> bool {
         self.offers.folders && matches!(caller, Caller::Person { .. })
+    }
+
+    pub(crate) fn observed_folders(&self, tx: &Transaction<'_>) -> Result<Folders> {
+        read(tx, &self.offers)
     }
 
     pub(crate) fn folders(&self, caller: &Caller) -> Result<Folders> {
@@ -329,32 +388,43 @@ impl Joined {
         self.db.read_with(|tx| read(tx, &self.offers))
     }
 
+    /// One change with its receipt, as a part of a larger write.
+    pub(super) fn arrange_in(
+        &self,
+        tx: &Transaction<'_>,
+        caller: &Caller,
+        q: &FolderAsk,
+    ) -> Result<()> {
+        let intent: String = Sha256::digest(serde_json::to_vec(&q.change)?)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let prior: Option<String> = tx
+            .query_row(
+                "SELECT intent FROM service_folder_ops WHERE operation=?",
+                [&q.operation],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(prior) = prior {
+            ensure!(prior == intent, "operation conflict");
+            return Ok(());
+        }
+        apply(tx, q, self, caller)?;
+        tx.execute(
+            "INSERT INTO service_folder_ops(operation,intent) VALUES(?,?)",
+            (&q.operation, &intent),
+        )?;
+        Ok(())
+    }
+
     /// The receipt and the change are one write. The same operation with the
     /// same content changes nothing again and answers what is true now.
     pub(crate) fn arrange(&self, caller: &Caller, q: &FolderAsk) -> Result<Folders> {
         ensure!(self.arranges(caller), "not accepted: person required");
         ensure!(!self.db.needs_review(), "review required");
-        let intent: String = Sha256::digest(serde_json::to_vec(&q.change)?)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
         let change = |tx: &Transaction<'_>| {
-            let prior: Option<String> = tx
-                .query_row(
-                    "SELECT intent FROM service_folder_ops WHERE operation=?",
-                    [&q.operation],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(prior) = prior {
-                ensure!(prior == intent, "operation conflict");
-            } else {
-                apply(tx, q, self, caller)?;
-                tx.execute(
-                    "INSERT INTO service_folder_ops(operation,intent) VALUES(?,?)",
-                    (&q.operation, &intent),
-                )?;
-            }
+            self.arrange_in(tx, caller, q)?;
             let mut result = read(tx, &self.offers)?;
             if matches!(&q.change,FolderChange::FolderTrash(t) if t.only==Some(true)) {
                 result.lifted_drafts = Some(folder_trash::lifted(tx, &q.operation, caller)?);

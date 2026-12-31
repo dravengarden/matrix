@@ -193,7 +193,7 @@ Source: `components/server-accounts/src/server/provider_accounts/browser/network
 - Verified-by: `test:components/machine/src/machine_browser/manager/tests/network.rs::per_unit_support_requires_enforcement_without_disabling_regular_browsing`
 - Verified-by: `test:components/machine/src/machine_browser/manager/tests/network.rs::per_unit_announcement_precedes_state_and_legacy_peers_can_only_clean_up`
 - Verified-by: `test:components/machine/src/machine_browser/manager/tests/network.rs::policy_replacement_publishes_only_flushed_snapshots_in_both_directions`
-- Verified-by: `test:src/config/tests.rs::browser_policy_switches_only_on_restart`
+- Verified-by: `test:components/config/src/tests.rs::browser_policy_switches_only_on_restart`
 
 ### req-tz2gen: Named-account release acceptance is scope- and native-contract-specific
 

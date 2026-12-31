@@ -21,6 +21,12 @@ const CONFIRM: Partial<Record<ControlAction, { title: string; body: string; butt
   },
 };
 
+const SHARED_LOGOUT = {
+  title: "Sign out this account?",
+  body: "Removes the sign-in of this account from Matrix and from every Machine. Its sessions stop until you sign in again, and their history stays. An offline Machine signs out when it reconnects, and stays listed here until it confirms. If a Machine was stolen, also end its sign-in at the Provider, if the Provider offers that.",
+  button: "Sign out",
+};
+
 /** Debounce for reloading account controls after a session reports a plan. */
 const PLAN_REFRESH_MS = 1_000;
 
@@ -64,7 +70,8 @@ export function AccountControlsPanel({ control, observation, disabled, onChange 
     finally { setBusy(false); onChange(); }
   }
   const off = disabled || busy;
-  const confirm = confirming ? CONFIRM[confirming] : undefined;
+  const confirm = !confirming ? undefined
+    : confirming === "logout" && control.shared_sign_in === true ? SHARED_LOGOUT : CONFIRM[confirming];
   return <Stack spacing={0.75} data-account-controls={control.account_id} data-account-state={control.state}>
     {(requiresAdmission || control.state !== "ok") && <ProviderAccountStatus label={badge.label} tone={badge.tone === "success" ? "success" : badge.tone === "default" ? "default" : "warning"}
       {...(badge.detail ? { detail: badge.detail } : {})} />}

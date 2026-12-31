@@ -58,9 +58,10 @@ pub struct Admission {
     pub provider_account_id: machine_wire::ProviderAccountId,
     pub place: account_authority::Place,
     pub login: u64,
-    /// The newest generation a session of this login may be pinned to. It is
-    /// above `login` only where one sign-in serves several Machines: there a
-    /// new sign-in does not end what the one before it started.
+    /// The generations a session may be pinned to. They differ from `login`
+    /// only where one sign-in serves several Machines: there a new sign-in
+    /// does not end what the one before it started.
+    pub first: u64,
     pub credential: u64,
     pub by: account_authority::By,
     pub groups: Option<std::collections::BTreeSet<String>>,
@@ -68,7 +69,7 @@ pub struct Admission {
 }
 impl Admission {
     pub(crate) fn accepts(&self, pinned: u64) -> bool {
-        (self.login..=self.credential).contains(&pinned)
+        (self.first..=self.credential).contains(&pinned)
     }
 }
 
@@ -116,6 +117,16 @@ pub trait Ledger: Send {
     /// The vault of the service holds the credential of this account.
     fn one_sign_in(&self, _provider: &str, _account: &machine_wire::ProviderAccountId) -> bool {
         false
+    }
+    /// The vault holds this account, with or without a place on this Machine. A
+    /// Machine without one still gets the wipe of its copy, and nothing else.
+    fn vaulted(&self, _provider: &str, _account: &machine_wire::ProviderAccountId) -> bool {
+        false
+    }
+    /// The Machine replaced the worker of `view` because of the vault. With a
+    /// position its exit follows there. Without one the replacement was seen.
+    fn rolled(&self, _view: &View, _exit: Option<u64>) -> Result<(), Error> {
+        Ok(())
     }
     fn side_result(
         &self,
@@ -320,8 +331,22 @@ impl<L: Ledger> Link<L> {
     pub fn hibernate(&self, attempt: &Attempt) -> Outcome {
         self.perform(attempt, Action::Hibernate)
     }
-    pub async fn aside(&self, a: &Attempt, worker: String, question: String) -> Outcome {
-        self.deliver(a, Action::Aside { worker, question }).await
+    pub async fn aside(
+        &self,
+        a: &Attempt,
+        worker: String,
+        question: String,
+        history: Vec<machine_wire::SideExchange>,
+    ) -> Outcome {
+        self.deliver(
+            a,
+            Action::Aside {
+                worker,
+                question,
+                history,
+            },
+        )
+        .await
     }
     pub async fn wrap_hint(&self, a: &Attempt, worker: String, turn: String) -> Outcome {
         self.deliver(a, Action::Wrap { worker, turn }).await

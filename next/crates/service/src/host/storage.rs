@@ -3,11 +3,13 @@
 mod admin;
 mod agents;
 mod dashboard;
-mod layout;
+pub(super) mod layout;
 #[path = "login.rs"]
 pub(crate) mod login;
 #[path = "protected.rs"]
 mod protected;
+mod ui_history;
+use super::everyday::Everyday;
 use super::{Config, machine::Machines, now};
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
 use account_authority::{self as ac, Clock};
@@ -32,6 +34,8 @@ pub(super) struct Account {
     provider_policy: std::path::PathBuf,
     auth_contract_fingerprint: String,
     #[serde(skip)]
+    everyday: Everyday,
+    #[serde(skip)]
     native: Option<Arc<login::Login>>,
     admitted: bool,
     /// One sign-in serves several Machines: the scope of the place where a
@@ -51,6 +55,9 @@ pub(super) struct Account {
 // first authenticated snapshot arrives after the refusal.
 const END_WORKERS: &str = "end_account_workers";
 impl Account {
+    pub(super) fn public_state(&self) -> (&str, bool) {
+        (&self.provider, self.admitted)
+    }
     pub(super) fn uses_relay(&self, target: &crate::execution::Target) -> bool {
         target.routes(&self.place.machine, &self.provider)
     }
@@ -68,6 +75,20 @@ impl Account {
             && self.generation().is_some_and(|current| {
                 login.generation == current || (shared && login.generation < current)
             })
+    }
+    /// The Claude policy has to equal its reviewed file.
+    fn extras(&self) -> Vec<ac::Extra> {
+        let own = !protected::covers(&self.provider);
+        own.then(|| self.everyday.account()).into_iter().collect()
+    }
+    /// The policy that the authority applies now.
+    fn current(&self) -> ac::Policy {
+        self.extras()
+            .iter()
+            .fold(self.policy.clone(), |policy, extra| policy.with(extra))
+    }
+    pub(super) fn browser_id(&self) -> &machine_wire::ProviderAccountId {
+        &self.provider_account_id
     }
     pub(super) fn uuid(&self) -> &str {
         self.provider_account_id.as_str()
@@ -288,6 +309,12 @@ pub(super) struct Route {
     places: Arc<std::sync::OnceLock<Vec<Joined>>>,
 }
 impl Route {
+    pub(super) fn current_login(&self) -> Option<std::sync::Weak<login::Login>> {
+        self.account.as_ref()?.native.as_ref().map(Arc::downgrade)
+    }
+    pub(super) fn active_sessions(&self) -> Result<usize> {
+        Ok(dashboard::holders(self)?.len())
+    }
     fn groups(&self, a: &Account, session: &str) -> Option<std::collections::BTreeSet<String>> {
         a.groups(self.service.journal(), session)
     }
@@ -296,7 +323,8 @@ impl Route {
     }
     /// Only where one sign-in serves several Machines.
     fn first_login(&self) -> Option<u64> {
-        first_login(self.account.as_ref()?, &self.authority, &self.scope)
+        let login = signed_in(self.account.as_ref()?, &self.authority, &self.scope)?;
+        self.login()?.first(login)
     }
     pub fn journal(&self) -> MachineJournal<Route> {
         MachineJournal::new(self.service.clone(), self.clone(), self.authority.clone())
@@ -324,7 +352,7 @@ impl MachineRoute for Route {
         &self.machine
     }
     fn policy(&self) -> Option<(ac::Policy, ac::Now)> {
-        Some((self.account.as_ref()?.policy.clone(), self.time.now()))
+        Some((self.account.as_ref()?.current(), self.time.now()))
     }
     fn guard(&self, r: &Request) -> Result<Guard, Error> {
         let a = self.account.as_ref().ok_or(Error::Account)?;
@@ -348,6 +376,13 @@ impl MachineRoute for Route {
                     || !protected::moved(a, &state)
             })
             && !self.service.is_denial(r).unwrap_or(false)
+        {
+            return Err(Error::Busy);
+        }
+        if matches!(r.action, Action::Prompt(_))
+            && self
+                .login()
+                .is_some_and(|l| !l.may_prompt(&r.attempt.attempt_id))
         {
             return Err(Error::Busy);
         }
@@ -376,7 +411,10 @@ impl MachineRoute for Route {
             provider: a.provider.clone(),
             provider_account_id: a.provider_account_id.clone(),
             place: a.place.clone(),
-            login: self
+            login: signed_in(a, &self.authority, &self.scope)
+                .or(a.generation())
+                .ok_or(Error::Account)?,
+            first: self
                 .first_login()
                 .or(a.generation())
                 .ok_or(Error::Account)?,
@@ -405,7 +443,8 @@ impl MachineRoute for Route {
     }
 }
 
-fn first_login(a: &Account, authority: &Authority, scope: &str) -> Option<u64> {
+/// The login that the authority holds for the place of one sign-in.
+fn signed_in(a: &Account, authority: &Authority, scope: &str) -> Option<u64> {
     a.native.as_ref()?.shared()?;
     let state = authority.state(scope).ok()?;
     let login = state.logins.get(&a.place.machine)?;
@@ -475,6 +514,7 @@ fn choices(
         .map(|(name, machine)| json!({"name":name,"machine":machine}))
         .collect();
     let mut portable = Vec::new();
+    let browsers = !db.needs_review();
     let mut further = Vec::new();
     let accounts: Vec<_> = routes
         .values()
@@ -488,6 +528,9 @@ fn choices(
             if cfg.offers().session_login {
                 row["version"] = json!(a.provider_version);
                 row["digest"] = json!(a.provider_generation_digest);
+            }
+            if browsers && cfg.machine_browsers.contains_key(&r.scope) {
+                row["machine_browser"] = json!(true);
             }
             if cfg.access_modes
                 && let Some(modes) = crate::join::modes::offer(&a.provider)
@@ -507,6 +550,9 @@ fn choices(
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if browsers && super::browser::left_behind(cfg) {
+        list["machine_browser_left"] = json!(true);
+    }
     if !cfg.display_names.is_empty() {
         list["display_names"] = json!(cfg.display_names);
     }
@@ -527,8 +573,12 @@ fn choices(
     if cfg.settings_maintenance {
         list["settings_maintenance"] = json!(true);
     }
+    if cfg.push.is_some() && !db.needs_review() {
+        list["notification_presence"] = json!(true);
+    }
     if cfg.settings_observability {
         list["settings_observability"] = json!(true);
+        list["ui_history"] = json!(true);
     }
     if cfg.settings_evals {
         list["settings_evals"] = json!(true);
@@ -542,6 +592,7 @@ fn choices(
     let routing = cfg.review_routing;
     let agent_profiles = cfg.agent_profiles && !db.needs_review();
     let agent_settings = agents::settings(cfg, routes);
+    let live = cfg.everyday.clone();
     if cfg.tools_enabled() {
         list["session_tools"] = json!(true);
         if cfg.session_tiers {
@@ -864,7 +915,7 @@ fn choices(
                     }
                     list["settings_agents"] = json!(true);
                     list["agent_catalog"] = settings
-                        .catalog(&db, &subject)
+                        .catalog(&live, &db, &subject)
                         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
                 }
                 Ok(Json(list))
@@ -912,13 +963,16 @@ pub(super) fn connect(
         configured.values().filter_map(|a| a.native.as_deref()),
     );
     let authority = Arc::new(Authority::new(store, time.clone()));
+    for a in configured.values_mut() {
+        a.everyday = cfg.everyday.clone();
+    }
     // The account opens under its own name before its other places join it.
     let mut opened = std::collections::BTreeSet::new();
     for (scope, a) in &configured {
         if a.native.is_some()
             && !a.another_place(scope)
             && authority
-                .open(scope, a.policy.clone(), &[], db.older(scope)?)
+                .open(scope, a.policy.clone(), &a.extras(), db.older(scope)?)
                 .is_ok()
             && authority.admission(scope, Some(a.admitted)).is_ok()
         {
@@ -940,6 +994,7 @@ pub(super) fn connect(
     // Worker and code connections must share one router, including on a
     // Machine with no local account routes.
     let mut execution = None;
+    let limits = cfg.everyday.account().limits;
     for (scope, a) in configured {
         let provider = a.provider.clone();
         let machine = a.place.machine.clone();
@@ -954,6 +1009,10 @@ pub(super) fn connect(
         let configured = account.clone();
         let logins = account.clone();
         let firsts = (account.clone(), authority.clone(), scope.clone());
+        let vault = account
+            .as_ref()
+            .and_then(|a| a.native.as_ref()?.shared())
+            .is_some();
         let notices_account = account.clone();
         let notices_auth = authority.clone();
         let notices_key = scope.clone();
@@ -983,11 +1042,18 @@ pub(super) fn connect(
             .with_projects(&cfg.projects, &machine)
             .with_idle_plugins(cfg.provider_kinds().map(|(digest, _)| digest))
             .with_idle_delay(cfg.idle_hibernate_ms)
+            .with_everyday(cfg.everyday.handle())
             .with_options(cfg.session_options)
             .with_modes(cfg.access_modes)
             .with_offers(cfg.offers())
             .with_login_generation(move || logins.as_ref()?.generation())
-            .with_first_login(move || first_login(firsts.0.as_ref()?, &firsts.1, &firsts.2))
+            .with_vault(vault)
+            .with_first_login(move || {
+                let a = firsts.0.as_ref()?;
+                a.native
+                    .as_ref()?
+                    .first(signed_in(a, &firsts.1, &firsts.2)?)
+            })
             .with_provider_kinds(cfg.provider_kinds())
             .with_gateway_account(account.as_ref().is_some_and(|a| {
                 a.provider == "claude-deepseek"
@@ -996,12 +1062,13 @@ pub(super) fn connect(
             .with_clock(now)
             .hosted(&cfg.scope)
             .with_notice_gate(move |session| {
-                preview(session)
-                    .is_some_and(|(a, state, now, turn)| state.notice_fits(&a.policy, &now, &turn))
+                preview(session).is_some_and(|(a, state, now, turn)| {
+                    state.notice_fits(&a.current(), &now, &turn)
+                })
             })
             .with_notice_places(move |session| {
                 let (a, state, now, turn) = places(session).ok_or(ac::Reason::NotOpen)?;
-                state.notice_waits_for(&a.policy, &now, &turn)
+                state.notice_waits_for(&a.current(), &now, &turn)
             })
             .with_admission(move |session| {
                 let Some(a) = &configured else {
@@ -1172,35 +1239,47 @@ pub(super) fn connect(
     service.settings_agents = cfg.settings_agents;
     service.session_tiers = cfg.session_tiers;
     service.settings_integration = super::skills::enabled(cfg);
-    let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
-        original: cfg.scope.clone(),
-        execution: execution.clone().filter(|network| network.participates(id)),
-        machine: id.into(),
-        db: db.clone(),
-        auth: authority.clone(),
-        routes: routes
-            .iter()
-            .filter(|(_, r)| r.account.is_some() && r.machine == id)
-            .map(|(k, r)| (k.clone(), r.clone()))
-            .collect(),
+    let machines = Machines::new(cfg, db.clone(), stop.clone(), shared.clone(), |id| {
+        Adapter {
+            shared: shared.clone(),
+            original: cfg.scope.clone(),
+            execution: execution.clone().filter(|network| network.participates(id)),
+            machine: id.into(),
+            db: db.clone(),
+            auth: authority.clone(),
+            routes: routes
+                .iter()
+                .filter(|(_, r)| r.account.is_some() && r.machine == id)
+                .map(|(k, r)| (k.clone(), r.clone()))
+                .collect(),
+        }
     })?;
     if let Some(policy) = cfg.agent_calls {
-        super::mcp::install(cfg, policy, &machines, &service)?;
+        super::mcp::install(cfg, policy, &machines, &service, &routes)?;
     }
     let translation = super::translation::routes(cfg, db.clone(), stop.clone())?;
     let mut controls = choices(pins, cfg, db.clone(), &routes, translation.is_some());
     controls = controls.merge(dashboard::fleet::routes(cfg, &routes, machines.clone()));
+    if cfg.settings_observability {
+        controls = controls.merge(ui_history::routes(cfg));
+    }
     controls = controls.merge(agents::profiles(cfg, &routes, db.clone())?);
     controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
     controls = controls.merge(super::skills::routes(cfg, db.clone()));
     if let Some(translation) = translation {
         controls = controls.merge(translation);
     }
+    let quotas = (cfg.settings_usage && cfg.settings_quota).then(|| {
+        let quotas = dashboard::quotas::Quotas::new(&routes, machines.clone(), db.clone());
+        tokio::spawn(quotas.clone().run(stop.clone()));
+        quotas
+    });
     controls = controls.merge(dashboard::routes(
         cfg,
         &routes,
         db.clone(),
         machines.clone(),
+        quotas,
     ));
     let mut tasks = Vec::new();
     for one in shared {
@@ -1217,6 +1296,12 @@ pub(super) fn connect(
             }
         });
     }
+    tokio::spawn(follow_limits(
+        cfg.everyday.clone(),
+        limits,
+        routes.values().cloned().collect(),
+        stop.clone(),
+    ));
     for (scope, route) in routes {
         if !cfg.projects.is_empty() || scope != cfg.scope || !cfg.accounts.is_empty() {
             controls = controls.nest(
@@ -1282,6 +1367,39 @@ pub(super) fn connect(
     });
     Ok((service, machines, controls))
 }
+/// An edit of the everyday file reaches the authority without a restart.
+async fn follow_limits(
+    everyday: Everyday,
+    mut applied: Option<ac::Limits>,
+    routes: Vec<Route>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut edits = everyday.handle().subscribe_live_changes();
+    let mut again = false;
+    loop {
+        let limits = everyday.account().limits;
+        if again || limits != applied {
+            again = false;
+            for route in routes.iter().filter(|r| r.account.is_some()) {
+                let r = route.clone();
+                let done = tokio::task::spawn_blocking(move || {
+                    let a = r.account.as_ref()?;
+                    r.authority.configure(&r.scope, &a.extras()).ok()
+                });
+                // Until it is stored the account is closed, so try again.
+                again |= !matches!(done.await, Ok(Some(())));
+                route.wake();
+            }
+            applied = limits;
+        }
+        tokio::select! {
+            _ = stop.changed() => return,
+            _ = tokio::time::sleep(Duration::from_secs(1)), if again => {},
+            edit = edits.changed() => if edit.is_err() { return },
+        }
+    }
+}
+
 fn prepare(
     a: &mut Account,
     scope: &str,
@@ -1347,7 +1465,18 @@ fn share(
     for (scope, login) in prepared.iter() {
         let a = &accounts[scope];
         if a.one_sign_in.as_ref() == Some(scope) {
-            match login::Shared::open(login, a, db.clone(), scope, vault.as_ref()) {
+            let places = accounts
+                .values()
+                .filter(|place| place.one_sign_in.as_ref() == Some(scope))
+                .map(|place| place.place.machine.clone())
+                .collect();
+            let packages = cfg
+                .provider_kinds()
+                .filter(|(_, kind)| *kind == join::ProviderKind::Codex)
+                .map(|(digest, _)| digest)
+                .collect();
+            let db = db.clone();
+            match login::Shared::open(login, a, db, scope, vault.as_ref(), places, packages) {
                 Ok(shared) => found.push(Arc::new(shared)),
                 Err(e) if a.provider != "codex" => return Err(e),
                 Err(_) => eprintln!("One sign-in for all Machines unavailable"),

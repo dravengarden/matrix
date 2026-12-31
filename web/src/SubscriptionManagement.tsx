@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { AccountControlsPanel } from "./AccountControlsPanel";
 import { accountControl } from "./accountControls";
 import { BrowserShareSettings } from "./machineBrowser/BrowserShareSettings";
+import { LeftBrowsers } from "./machineBrowser/LeftBrowsers";
 import { sharedBrowser } from "./machineBrowser/shareRules";
 import { ProviderAccountIdentity, providerAccountCardSx } from "./ProviderAccountIdentity";
 import { providerSubscriptionEnabled } from "./SessionSubscription";
@@ -89,6 +90,13 @@ export function SubscriptionManagement({
         >
           {error}
         </Alert>
+      )}
+      {snapshot && (
+        <LeftBrowsers
+          profiles={snapshot.left_browsers}
+          dataset={snapshot.dataset.dataset_id}
+          onChange={() => void load()}
+        />
       )}
       {adding && (
         <Stack spacing={1}>

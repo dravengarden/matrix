@@ -16,6 +16,15 @@ pub(crate) struct Binding {
     pub fingerprint: String,
 }
 impl Binding {
+    // Package versions can change while an existing login stays in use.
+    pub(super) fn same_account(&self, b: &Self) -> bool {
+        self.machine == b.machine
+            && self.provider == b.provider
+            && self.account_id == b.account_id
+            && self.method == b.method
+            && self.fingerprint == b.fingerprint
+    }
+
     pub(super) fn automation_subscription(&self) -> bool {
         self.provider == "codex" && self.method == "chatgpt-subscription"
     }
@@ -208,13 +217,7 @@ impl Records {
     fn current(&self, b: &Binding) -> Result<u64> {
         let row = self.db.read_with(|tx| self.select(tx, None, true))?;
         Ok(row
-            .filter(|r| {
-                r.binding.machine == b.machine
-                    && r.binding.provider == b.provider
-                    && r.binding.account_id == b.account_id
-                    && r.binding.method == b.method
-                    && r.binding.fingerprint == b.fingerprint
-            })
+            .filter(|r| r.binding.same_account(b))
             .map_or(0, |r| r.generation))
     }
     pub fn check_identity(&self, hash: &str) -> Result<()> {
@@ -334,15 +337,37 @@ impl Records {
                 .optional()?)
         })
     }
-    /// The native sign-ins of the account named the same person.
+    /// The last sign-in of the account, here or native, named the same person.
     pub fn agrees(&self, native: &str, hash: &str) -> Result<bool> {
         self.db.read_with(|tx| {
-            Ok(tx.query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM native_logins
-                 WHERE scope IN (?,?) AND state='completed' AND identity_hash IS NOT ?)",
-                params![self.scope, native, hash],
-                |row| row.get(0),
-            )?)
+            let last: Option<String> = tx
+                .query_row(
+                    "SELECT identity_hash FROM native_logins
+                     WHERE scope IN (?,?) AND state='completed' ORDER BY generation DESC LIMIT 1",
+                    [&self.scope, native],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(last.is_none_or(|last| last == hash))
+        })
+    }
+    /// Keep `number` if it is the highest one so far.
+    pub fn above(&self, b: &Binding, number: u64) -> Result<()> {
+        if self.read(None)?.is_some_and(|row| row.generation >= number) {
+            return Ok(());
+        }
+        let key = self.key(&format!("{}-{number}", self.scope.replace(':', "-")), false);
+        let binding = serde_json::to_string(b)?;
+        self.db.write_with(|tx| {
+            tx.execute(
+                "DELETE FROM native_logins WHERE scope=? AND generation<=?",
+                params![self.scope, number],
+            )?;
+            tx.execute(
+                "INSERT INTO native_logins VALUES(?,?,?,?,'',?,'failed',NULL)",
+                params![self.scope, key, number, binding, now()],
+            )?;
+            Ok(())
         })
     }
     pub fn finish(&self, row: &Row, hash: &str) -> Result<()> {

@@ -150,8 +150,13 @@ impl Login {
         self.live.try_lock().is_ok_and(|live| live.installed)
     }
     pub fn current(&self) -> Option<u64> {
+        if self.shared().is_some_and(|s| s.signed_out()) {
+            return None;
+        }
         let n = self.generation.load(Ordering::Acquire);
-        (n != 0).then_some(n)
+        // What it had is wiped, although it has a place again.
+        let gone = self.wiped_up_to();
+        (n > gone).then_some(n)
     }
     pub fn inventory(&self, plugins: &[PluginInventory]) {
         let r = &self.package.desired().release;
@@ -170,6 +175,7 @@ impl Login {
         }
     }
     pub fn disconnected(&self) {
+        self.taken();
         *self.live.lock().unwrap() = Live::default();
         // A lost line ends the reading. It is never repeated on the next one.
         *self.limits.lock().unwrap() = None;

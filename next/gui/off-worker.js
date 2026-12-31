@@ -24,20 +24,28 @@ self.addEventListener("fetch", (event) => {
 
 // A cached navigation can precede the adapter. Keep the original recovery
 // check if the page never starts. A tap interrupts a speculative check.
-const openingPages = new Set();
+const openingPages = new Map();
 let checkingShell;
 self.addEventListener("message", event => {
   if (event.data?.type !== "matrix.opening" || !event.source?.id) return;
   if (event.data.busy) {
-    openingPages.add(event.source.id);
+    openingPages.set(event.source.id, Date.now());
     checkingShell?.abort();
+    yieldLine();
   } else openingPages.delete(event.source.id);
 });
+
+/** Whether a conversation is on its way. A page can end without saying so. */
+self.matrixOpening = async () => {
+  for (const [id, since] of openingPages)
+    if (Date.now() - since > 30_000 || !await self.clients.get(id)) openingPages.delete(id);
+  return openingPages.size > 0;
+};
 
 async function refreshAfterOpening() {
   await pause(3000);
   for (let i = 0; openingPages.size && i < 60; i++) {
-    for (const id of openingPages) if (!await self.clients.get(id)) openingPages.delete(id);
+    for (const id of openingPages.keys()) if (!await self.clients.get(id)) openingPages.delete(id);
     if (openingPages.size) await pause(500);
   }
   if (shellRefresh || checkingShell || await rollbackAttempts() > 0 || openingPages.size) return;
@@ -46,7 +54,12 @@ async function refreshAfterOpening() {
   const timeout = setTimeout(() => check.abort(), 20000);
   try {
     const response = await conditionalShell(check.signal);
-    if (!check.signal.aborted) await refreshShell(response);
+    if (check.signal.aborted) return;
+    // A new page is on its way. Neither the next tap nor the time limit may
+    // throw it away: on a slow line it would never arrive.
+    clearTimeout(timeout);
+    checkingShell = undefined;
+    await refreshShell(response);
   } catch {
     // Offline or a new selection. The page also checks on return.
   } finally {
@@ -55,8 +68,20 @@ async function refreshAfterOpening() {
   }
 }
 
+// The deployed document as this device has read it last, also while its files
+// are still on their way. The page and the worker share it, so neither reads
+// what the other one has just read. The service confirms it each time.
+self.matrixSeen = undefined;
+self.matrixSee = (response) => {
+  self.matrixSeen = response;
+  void caches.open("matrix-seen").then((cache) => cache.put("/matrix-seen", response.clone())).catch(() => undefined);
+};
+self.matrixHeld = async () =>
+  await caches.match("/matrix-seen", { cacheName: "matrix-seen" }).catch(() => undefined) ??
+    self.matrixSeen?.clone() ?? await cachedShell();
+
 async function conditionalShell(signal) {
-  const cached = await cachedShell();
+  const cached = await self.matrixHeld();
   const tag = cached?.headers.get("etag");
   const response = await fetch("/", {
     signal, cache: "no-store", credentials: "same-origin",

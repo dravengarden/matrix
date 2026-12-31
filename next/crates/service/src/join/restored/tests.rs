@@ -81,6 +81,9 @@ impl Lost {
                VALUES('open-{s}','{s}','o1','d','task','scope','{s}-child','p','t-{s}',1);
              INSERT INTO agent_calls VALUES('owed-{s}','{s}','o2','d',NULL,NULL,'task','scope','{s}-child','p2','u-{s}',1,'finished',2,'done','owed'),
                ('queued-{s}','{s}','o3','d',NULL,NULL,'task','scope','{s}-child','p3','v-{s}',1,'finished',2,'done','queued');
+             INSERT INTO agent_watches VALUES('watch-{s}','{s}','{s}-child','p4',1,'open',NULL,'none'),
+               ('watch-owed-{s}','{s}','{s}-child','p5',1,'ended','done','owed'),
+               ('watch-queued-{s}','{s}','{s}-child','p6',1,'ended','done','queued');
              INSERT INTO automations VALUES('owner','{s}','Daily',2,'active','scope',x'7b7d',60000,60000,'b',10,'c',9,NULL),
                ('owner','{s}-asked','New',1,'pending','scope',x'7b7d',60000,60000,'b',NULL,NULL,NULL,NULL),
                ('owner','{s}-b','B',1,'active','scope',x'7b7d',0,60000,'b',NULL,NULL,NULL,NULL);
@@ -197,6 +200,11 @@ const LEFT: &[(&str, &str, &str)] = &[
         "agent_calls",
         "SELECT call FROM agent_calls WHERE state='open' OR notice='owed'",
         "SELECT call FROM agent_calls WHERE (state='unclear' AND ended_ms=5000) OR notice IN ('dropped','queued')",
+    ),
+    (
+        "agent_watches",
+        "SELECT call FROM agent_watches WHERE state='open' OR notice='owed'",
+        "SELECT call FROM agent_watches WHERE notice='dropped' UNION ALL SELECT call FROM agent_watches WHERE notice='queued'",
     ),
     (
         "automations",

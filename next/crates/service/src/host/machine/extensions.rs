@@ -1,15 +1,14 @@
 //! Replies belong only to the authenticated connection that received the request.
 use super::Machines;
 use axum::http::StatusCode;
-use machine_wire::{
-    MachineCommand as Cmd, MachineEvent as Event, MachineHello, PluginInventory, PluginKind,
-};
+use machine_wire::{MachineCommand as Cmd, MachineEvent as Event, MachineHello, PluginInventory};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::oneshot;
 
 #[derive(Default)]
 pub(super) struct Inventory {
+    observation: Value,
     platform: Value,
     plugins: Vec<PluginInventory>,
     pending: BTreeMap<String, oneshot::Sender<Event>>,
@@ -18,6 +17,7 @@ pub(super) struct Inventory {
 impl Inventory {
     pub(super) fn from_hello(h: &MachineHello) -> Self {
         Self {
+            observation: json!({"name":h.display_name,"capacity":h.capacity,"workspaces":h.workspaces.iter().map(|w|json!({"id":w.id,"display_name":w.display_name})).collect::<Vec<_>>()}),
             platform: json!({"platform":h.platform,"architecture":h.arch,"plugin_contracts":h.plugin_contracts}),
             plugins: h.plugins.clone(),
             pending: BTreeMap::new(),
@@ -63,6 +63,7 @@ impl Machines {
         machine: &str,
         request_id: String,
         command: Cmd,
+        limit: Duration,
         authorize: impl FnOnce(&Value) -> Result<Option<std::fs::File>, StatusCode> + Send + 'static,
     ) -> Result<Event, StatusCode> {
         let unavailable = StatusCode::SERVICE_UNAVAILABLE;
@@ -94,7 +95,7 @@ impl Machines {
         })
         .await
         .map_err(|_| unavailable)??;
-        tokio::time::timeout(Duration::from_secs(20), wait)
+        tokio::time::timeout(limit, wait)
             .await
             .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
             .map_err(|_| unavailable)
@@ -104,11 +105,37 @@ impl Machines {
 pub(in crate::host) fn visible(plugins: Vec<PluginInventory>) -> Vec<PluginInventory> {
     plugins
         .into_iter()
-        .filter(|p| p.plugin_kind == PluginKind::WorkspaceExtension)
+        .filter(|p| p.plugin_kind.managed())
         .map(|mut p| {
             p.detail = None;
             p.auth_generation = None;
             p
         })
         .collect()
+}
+
+impl Machines {
+    /// The public observations of the authenticated hello only. No challenge,
+    /// workspace paths, account identities or free-form plugin diagnostics.
+    pub(in crate::host) fn observed_machines(&self) -> anyhow::Result<Vec<Value>> {
+        self.peers.iter().map(|(id,peer)| {
+            let used=peer.routes.iter().try_fold(0usize, |n,r| r.active_sessions().map(|v| n+v))?;
+            let p=peer.presence.lock().unwrap();
+            let data=&p.extensions;
+            let connected=p.active.is_some() && p.away.is_none();
+            let mut row=data.observation.clone();
+            if row.is_null(){row=json!({"workspaces":[]});}
+            row["plugins"]=Value::Array(data.plugins.iter().map(|v|json!({
+                "plugin_id":v.plugin_id,"plugin_version":v.plugin_version,"plugin_kind":v.plugin_kind,
+                "generation_digest":v.generation_digest,"state":v.state,"active_session_leases":v.active_session_leases
+            })).collect());
+            row["capabilities"]=data.platform.clone();
+            row["active_sessions"]=json!(used);
+            row["id"]=json!(id);
+            row["connected"]=json!(connected);
+            row["schedulable"]=json!(connected && row["capacity"]["draining"]==false && p.maximum.is_some_and(|n|used<n as usize));
+            row["status"]=json!(if connected{"online"}else{"offline"});
+            Ok(row)
+        }).collect()
+    }
 }

@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod browser;
 mod codec;
 mod connection;
 pub mod execution;
@@ -64,6 +65,10 @@ pub enum MachineFrame {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineCommand {
+    Browser {
+        request_id: String,
+        browser: browser::Command,
+    },
     MemoryRelay {
         request_id: String,
         identity: MemoryIdentity,
@@ -161,6 +166,9 @@ pub enum MachineCommand {
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineEvent {
+    Browser {
+        browser: browser::Event,
+    },
     MemoryRelayRequest {
         request_id: String,
         session_id: String,
@@ -372,6 +380,37 @@ pub enum AdapterPayload {
     Retire(RetireCheckout),
     Files(FileSearch),
     View(CheckoutView),
+    Program(ProgramRequest),
+}
+
+/// A read program of one session, in the sandbox of the Machine.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProgramRequest {
+    Program { session: String, step: ProgramStep },
+}
+
+/// The service starts a run and answers the operations its program asks for.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProgramStep {
+    Start {
+        source: String,
+        typescript: bool,
+        timeout_ms: u64,
+        sdk: String,
+    },
+    Poll {
+        run: String,
+    },
+    Reply {
+        run: String,
+        call: u64,
+        reply: serde_json::Value,
+    },
+    Cancel {
+        run: String,
+    },
 }
 
 /// No prepare fields. An older workspace adapter must refuse this.

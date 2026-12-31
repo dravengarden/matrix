@@ -164,8 +164,8 @@ requests, signs in, submits credentials, changes accounts, or widens a session's
 
 ## Verification
 
-`nix develop -c just visual-test` runs the production Web app on the Storybook
-mock server, with the clock, data, fonts and browsers fixed: iPhone 402x874 and
+`nix develop -c just visual-test` runs the production Web app on the mock
+server of the stories, with the clock, data, fonts and browsers fixed: iPhone 402x874 and
 iPad 834x1194 in WebKit, desktop 1512x982 in Chromium.
 
 - Images, light and dark: session, session list, Review, a sheet, a dialog, and

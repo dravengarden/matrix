@@ -337,7 +337,18 @@ test("the heartbeat recovers lost notices over 20,000 positions and two epochs",
   let count = 0;
   const line = new Matrix(
     new Service(async (path, init) => {
-      if (path === "/v1/watch") return new Response("{}\n{}\n{}\n");
+      if (path === "/v1/watch") {
+        // The greeting and two successive heartbeats arrive in separate reads.
+        // Adjacent list hints in one read intentionally trigger only one refresh.
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (let i = 0; i < 3; i++) controller.enqueue(new TextEncoder().encode("{}\n"));
+              controller.close();
+            },
+          }),
+        );
+      }
       const body = parse(init.body);
       if (body["tag"] === "list")
         return Response.json({ ...listing, sessions: [{ ...summary, last: count }] });
@@ -1471,5 +1482,49 @@ test("a busy conversation leaves room for a permission question and scrolls back
     expect([...earlier, ...tail].map(e => object(e)["seq"])).toEqual(chunks.map(c => c.position));
   } finally {
     line.close();
+  }
+});
+
+test("opening follows an active permission before the saved tail", async () => {
+  const line = client(body => {
+    if (body["tag"] === "history") return {...history,items:[{prompt:"op",text:"question",
+      state:{tag:"running",approval:{tag:"approval",epoch:2,sequence:4,request:"q",question:"ask",options:["yes"]}}}]};
+    if (body["before"] === 2) return page([frame(1,{event:"permission_request",request_id:"q",
+      tool_call:{toolCallId:"a"},options:[{optionId:"yes"}]})],2);
+    return page([frame(2,update)],2);
+  });
+  const result = await line.bootstrap(session,undefined,undefined,true);
+  const snapshot = (result?.["messages"] as Json[])[0];
+  expect(snapshot?.["events"]).toMatchObject([{kind:"permission_request",request_id:"q"},{seq:2}]);
+});
+
+test("tail overlap restores exactly one copy and cannot cross sign-in or ledger", async () => {
+  const old = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  const entries = new Map<string,string>();
+  Object.defineProperty(globalThis,"sessionStorage",{ configurable:true,value:{
+    getItem:(k:string)=>entries.get(k),setItem:(k:string,v:string)=>entries.set(k,v),
+    removeItem:(k:string)=>entries.delete(k),
+  }});
+  try {
+    let owner = "one";
+    const events = [frame(1,update),frame(2,update)];
+    const hints: (string|null)[] = [];
+    const service = new Service(async (_,init) => {
+      hints.push(new Headers(init.headers).get("matrix-tail"));
+      if (hints.length === 2) return Response.json({...page([events[1]],2),reuse:1});
+      if (hints.length === 3) return Response.json({...page([],2),reuse:3});
+      return Response.json(page(events.slice(0,1)));
+    },undefined,undefined,undefined,undefined,undefined,()=>owner);
+    await service.transcript(session,{});
+    expect((await service.transcript(session,{})).events).toEqual(events);
+    await expect(service.transcript(session,{})).rejects.toThrow();
+    owner = "two";
+    await service.transcript(session,{});
+    expect(hints[0]).toBeNull();
+    expect(hints[1]).toBe("1-1:"+createHash("sha256").update(JSON.stringify(events.slice(0,1))).digest("hex"));
+    expect(hints[3]).toBeNull();
+  } finally {
+    if (old) Object.defineProperty(globalThis,"sessionStorage",old);
+    else Reflect.deleteProperty(globalThis,"sessionStorage");
   }
 });

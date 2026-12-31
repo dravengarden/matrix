@@ -1,6 +1,12 @@
 //! Native call receipts for the gateway and authenticated review requests.
 use super::*;
+pub(crate) mod managed;
 pub(crate) mod selection;
+
+enum Plan {
+    Native(Option<Box<selection::Plan>>),
+    Managed(Box<managed::Start>, String),
+}
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
@@ -16,7 +22,7 @@ impl std::error::Error for PresetDenied {}
 /// Only a policy refusal inside the admission transaction produces this
 /// error. The caller rechecks the receipt before propagating it.
 #[derive(Debug)]
-pub(crate) struct ToolLimit(pub(super) &'static str);
+pub(crate) struct ToolLimit(pub(crate) &'static str);
 
 impl std::fmt::Display for ToolLimit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -37,9 +43,9 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             open: 3,
-            children: 8,
-            hourly: 12,
-            total_hourly: 40,
+            children: u32::MAX,
+            hourly: u32::MAX,
+            total_hourly: u32::MAX,
         }
     }
 }
@@ -99,6 +105,7 @@ pub(super) struct Record {
     authority: Authority,
     cancel: Option<String>,
     selected: Option<selection::Plan>,
+    mode: Option<&'static str>,
 }
 #[derive(Clone)]
 enum Authority {
@@ -123,6 +130,21 @@ impl Authority {
 }
 
 impl Record {
+    // Only a validated managed call owns this record. Long text and literal
+    // digest-shaped text use the native prompt sidecar, never upload rights.
+    pub(super) fn long_text(&self, request: &Request) -> Option<uploads::More> {
+        self.mode?;
+        let text = match request {
+            Request::Create(q) => q.first.as_ref()?,
+            Request::Prompt(q) if q.content.is_none() => &q.text,
+            _ => return None,
+        };
+        (text.chars().count() > 8192 || uploads::reference(text)).then(|| uploads::More {
+            text: text.clone(),
+            content: None,
+        })
+    }
+
     pub(super) fn save(
         &self,
         tx: &Transaction<'_>,
@@ -165,7 +187,7 @@ impl Record {
             r.check(tx)?;
         }
         if let Some((owner, provider, target)) = &self.defaults {
-            agent_defaults::admit(tx, owner, provider, caller, target, l.open)?;
+            agent_defaults::admit(tx, owner, provider, caller, target, l.open.min(3))?;
             if create {
                 ensure!(
                     self.preset
@@ -198,15 +220,13 @@ impl Record {
         }
         let count = |sql: &str| tx.query_row(sql, [caller], |r| r.get::<_, u32>(0));
         ensure!(
-            count("SELECT count(*) FROM agent_calls WHERE caller=? AND state='open'")? < l.open,
+            count("SELECT count(*) FROM agent_calls WHERE caller=? AND state='open'")?
+                < l.open.min(3),
             ToolLimit("open call limit")
         );
-        if create {
-            ensure!(
-                count("SELECT count(DISTINCT child) FROM agent_calls WHERE caller=?")? < l.children,
-                ToolLimit("child limit")
-            );
-        } else {
+        // "children" stays readable in old configurations, but settled
+        // children never consume a lifetime allowance.
+        if !create {
             let last:String=tx.query_row("SELECT state FROM agent_calls WHERE caller=? AND child=? AND account=? ORDER BY rowid DESC LIMIT 1",(caller,child,scope),|r|r.get(0))?;
             ensure!(
                 matches!(last.as_str(), "finished" | "failed" | "stopped"),
@@ -215,19 +235,21 @@ impl Record {
         }
         let after = i64::try_from(now)? - 3_600_000;
         ensure!(
-            tx.query_row(
-                "SELECT count(*) FROM agent_calls WHERE caller=? AND created_ms>?",
-                (caller, after),
-                |r| r.get::<_, u32>(0)
-            )? < l.hourly,
+            l.hourly == u32::MAX
+                || tx.query_row(
+                    "SELECT count(*) FROM agent_calls WHERE caller=? AND created_ms>?",
+                    (caller, after),
+                    |r| r.get::<_, u32>(0)
+                )? < l.hourly,
             ToolLimit("hourly call limit")
         );
         ensure!(
-            tx.query_row(
-                "SELECT count(*) FROM agent_calls WHERE created_ms>?",
-                [after],
-                |r| r.get::<_, u32>(0)
-            )? < l.total_hourly,
+            l.total_hourly == u32::MAX
+                || tx.query_row(
+                    "SELECT count(*) FROM agent_calls WHERE created_ms>?",
+                    [after],
+                    |r| r.get::<_, u32>(0)
+                )? < l.total_hourly,
             ToolLimit("service call limit")
         );
         ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_calls WHERE account=? AND text_digest=? AND state='open')",(scope,&self.text_digest),|r|r.get::<_,bool>(0))?,"same request still open");
@@ -240,6 +262,11 @@ impl Record {
                 (child, self.preset.map(|p| p.id)),
             )?;
             options::launch_options(tx, child)?;
+        }
+        if let Some(mode) = self.mode {
+            tx.execute("INSERT INTO service_modes(session,name,desired,revision) VALUES(?,'mode',?,1)
+                ON CONFLICT(session,name) DO UPDATE SET desired=excluded.desired, revision=revision+1
+                WHERE desired<>excluded.desired",(child,json!(mode).to_string()))?;
         }
         if let Some(plan) = &self.selected {
             plan.save(tx, caller, child, &id)?;
@@ -390,7 +417,7 @@ fn route<'a>(root: &'a Joined, reg: &Registration) -> Result<&'a Joined> {
     root.member(reg).context("unavailable account")
 }
 
-fn live(tx: &Transaction<'_>, parent: &str, hosted: bool) -> Result<()> {
+pub(super) fn live(tx: &Transaction<'_>, parent: &str, hosted: bool) -> Result<()> {
     if hosted {
         let v = machine::view(tx, parent)?.context("worker unavailable")?;
         ensure!(
@@ -454,7 +481,7 @@ async fn invoke_with(
         args,
         operation,
         limits,
-        selected,
+        Plan::Native(selected.map(Box::new)),
     )
     .await
 }
@@ -477,7 +504,7 @@ pub(crate) async fn person_stop(
         json!({"call": q.call}),
         Some(q.operation),
         limits,
-        None,
+        Plan::Native(None),
     )
     .await
 }
@@ -489,7 +516,7 @@ async fn invoke_as(
     args: Value,
     operation: Option<String>,
     limits: Limits,
-    selected: Option<selection::Plan>,
+    plan: Plan,
 ) -> Result<Value> {
     ensure!(
         parent.starts_with("n-")
@@ -520,6 +547,25 @@ async fn invoke_as(
     root.db.read_with(|tx| authority.check(tx, &parent))?;
     let get = |id: &str| lookup(root, &parent, id)?.context("unknown call");
     match action {
+        "managed.list" => {
+            return managed::page(
+                root,
+                &parent,
+                args["before"].as_str(),
+                args["limit"]
+                    .as_u64()
+                    .filter(|n| (1..=100).contains(n))
+                    .context("invalid limit")? as usize,
+            );
+        }
+        "managed.capabilities" => return managed::capabilities(root, &parent, &reg, limits),
+        "managed.result" => {
+            return managed::answer(
+                root,
+                &get(args["call_id"].as_str().context("missing call")?)?,
+                args["offset"].as_u64().context("missing offset")?,
+            );
+        }
         "calls.list" => {
             return list(
                 root,
@@ -546,9 +592,13 @@ async fn invoke_as(
     let op = operation.context("operation required")?;
     ensure!(crate::id("operation", &op).is_ok(), "invalid operation");
     let id = call_id(&parent, &op)?;
-    let input_digest = match &selected {
-        Some(plan) => plan.digest.clone(),
-        None => digest((action, &args))?,
+    let (selected, managed, input_digest) = match plan {
+        Plan::Native(Some(p)) => {
+            let hash = p.digest.clone();
+            (Some(*p), None, hash)
+        }
+        Plan::Native(None) => (None, None, digest((action, &args))?),
+        Plan::Managed(q, hash) => (None, Some(q), hash),
     };
     if let Some(row) = receipt(root, &parent, &op)? {
         ensure!(row.digest == input_digest, "operation conflict");
@@ -572,7 +622,10 @@ async fn invoke_as(
             )
         }
         "calls.start" => {
-            let mut q: CallStart = serde_json::from_value(args)?;
+            let mut q: CallStart = match &managed {
+                Some(input) => input.request(root, &parent, &reg.provider)?,
+                None => serde_json::from_value(args)?,
+            };
             if q.purpose == CallPurpose::Task && q.preset.is_some() {
                 ensure!(
                     root.settings_agents
@@ -586,7 +639,12 @@ async fn invoke_as(
             if review.is_some() {
                 requested_preset = q.preset.take();
             }
-            let (purpose, mut text) = instruction(&q, reg.project())?;
+            let (purpose, mut text) = if managed.is_some() && q.purpose == CallPurpose::Review {
+                ensure!(reg.project().is_some(), "review requires a project");
+                ("review", q.text.clone())
+            } else {
+                instruction(&q, reg.project())?
+            };
             if let Some(plan) = &selected {
                 text = plan.prompt(&q.text)?;
             }
@@ -637,9 +695,16 @@ async fn invoke_as(
             )
         }
         "calls.continue" => {
-            let mut q: CallContinue = serde_json::from_value(args)?;
+            let mut q: CallContinue = match &managed {
+                Some(input) => Row::continuation(root, &parent, input)?,
+                None => serde_json::from_value(args)?,
+            };
             let row = get(&q.call)?;
-            if row.purpose == "review" {
+            ensure!(
+                row.digest.contains(':') == managed.is_some(),
+                "different call contract"
+            );
+            if managed.is_none() && row.purpose == "review" {
                 ensure!(
                     root.db
                         .read_with(|tx| Ok(selection::read(tx, &row.id)?.is_none()))?,
@@ -674,21 +739,6 @@ async fn invoke_as(
     };
     ensure!(request.validate().is_ok(), "invalid call");
     let child = request.key().context("missing child")?.1;
-    // Turning off the editor cannot withdraw limits a person already set.
-    // The disabled editor has no writer. When enabled, admission always
-    // rereads the current policy in the receipt transaction.
-    let saved_limits = if !root.settings_agents
-        && cancel.is_none()
-        && let Principal::Person(owner) = &reg.owner
-    {
-        root.db.read_with(|tx| {
-            Ok(agent_defaults::read(tx, owner, &reg.provider)?
-                .settings
-                .is_some())
-        })?
-    } else {
-        false
-    };
     let policy = call_presets::Policy {
         review: review.as_ref().map(|r| r.fallback),
         tiers: root.session_tiers,
@@ -728,12 +778,26 @@ async fn invoke_as(
         allowed(&target, child)?;
         allowed(route(root, &reg)?, &parent)?;
     }
+    let mode = if managed.is_some() {
+        let provider = match &request {
+            Request::Create(q) => q.provider.clone(),
+            _ => root.registration(child)?.provider,
+        };
+        Some(match provider.as_str() {
+            "codex" => "read-only",
+            "antigravity" => "plan",
+            _ => bail!("provider refused"),
+        })
+    } else {
+        None
+    };
     let record = Record {
+        mode,
         policy,
         requested_preset,
         review,
         preset,
-        defaults: if (root.settings_agents || saved_limits) && cancel.is_none() {
+        defaults: if cancel.is_none() {
             let Principal::Person(owner) = &reg.owner else {
                 bail!("person required")
             };

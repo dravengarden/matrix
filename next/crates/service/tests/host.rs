@@ -80,7 +80,7 @@ fn setup(root: &Path) -> Result<PathBuf> {
     let secret = root.join("client");
     fs::write(&secret, include_bytes!("../../signin/testdata/client.json"))?;
     fs::set_permissions(&secret, fs::Permissions::from_mode(0o600))?;
-    let config = root.join("config");
+    let config = root.join("settings.json");
     fs::write(&config,json!({
         "listen":SocketAddr::from((Ipv4Addr::LOCALHOST,0)),"public_name":NAME,"service_id":SERVICE_ID,"scope":"fixture",
         "signin":{"issuer":"https://issuer.test/oauth2/v4","client_id":"AQEBAQEBAQEBAQEBAQEBAQ","owner":"person",
@@ -949,6 +949,21 @@ async fn only_verified_callers_read_data_and_admin_names_are_separate() -> Resul
             403
         );
     }
+    // A stranger is refused after 64 KiB, long before the announced end.
+    for path in ["/v1/drafts/library/mutations", "/v1/folders", "/v1/trash"] {
+        let mut stream = TcpStream::connect(host.addr).await?;
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: {NAME}\r\nContent-Length: 900000\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await?;
+        stream.write_all(&[b'x'; 65537]).await?;
+        let mut status = [0; 12];
+        timeout(Duration::from_secs(2), stream.read_exact(&mut status)).await??;
+        assert_eq!(&status, b"HTTP/1.1 401", "{path}");
+    }
+    let large = "x".repeat(70_000);
+    let (status, _) = host.request("/v1/commands", Some(&large), &cli).await?;
+    assert!(![401, 413].contains(&status), "{status}");
     admin(&cfg, "revoke", "host", "n-same").await?;
     assert_eq!(host.request("/v1/commands", Some("{}"), &cli).await?.0, 401);
     assert_eq!(
@@ -1044,7 +1059,7 @@ async fn removal_never_reopens_a_spent_token() -> Result<()> {
     assert_eq!(host.http(path, Some(&body)).await?.0, 200);
     fs::write(root.join("witness.machines"), "{}")?;
     host.stop().await?;
-    let next = Process::start(&root.join("config")).await?;
+    let next = Process::start(&root.join("settings.json")).await?;
     assert_eq!(next.http(path, Some(&body)).await?.0, 403);
     next.stop().await
 }
@@ -1307,7 +1322,7 @@ async fn component_selection_precedes_recovery_and_survives_boot() -> Result<()>
     let initial = fresh(root).await?;
     assert!(!root.join("component.sock").exists());
     initial.stop().await?;
-    let cfg = root.join("config");
+    let cfg = root.join("settings.json");
     let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     let updates = root.join("updates");
     settings["component_updates"] = json!(updates);

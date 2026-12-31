@@ -4,8 +4,12 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 const PIN: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+/// A package that this service knows and does not name for new work.
+const OLDER: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const NEAR: usize = 0;
 const FAR: usize = 1;
+const THIRD: usize = 2;
+const TWO: [&str; 2] = ["node", "far"];
 
 /// The package of Codex with the right and the pin that open the vault.
 fn package(root: &Path) -> Result<(Value, String)> {
@@ -37,9 +41,15 @@ struct World {
 impl World {
     /// Both Machines connected. The same directory again is a restart.
     fn open(root: &Path) -> Result<Self> {
-        Self::provider(root, "codex")
+        Self::with(root, &TWO)
+    }
+    fn with(root: &Path, machines: &[&str]) -> Result<Self> {
+        Self::placed(root, "codex", machines)
     }
     fn provider(root: &Path, provider: &str) -> Result<Self> {
+        Self::placed(root, provider, &TWO)
+    }
+    fn placed(root: &Path, provider: &str, machines: &[&str]) -> Result<Self> {
         let (version, digest) = if provider == "codex" {
             package(root)?
         } else {
@@ -64,11 +74,17 @@ impl World {
         let vaults = account_vault::Vault::open(root)?;
         let mut policy = settings::policy();
         policy.own_login_allowed = true;
-        let mut far = settings::place();
-        far.machine = "far".into();
-        policy.places = [settings::place(), far.clone()].into();
+        let places: Vec<_> = machines
+            .iter()
+            .map(|machine| {
+                let mut place = settings::place();
+                place.machine = (*machine).into();
+                place
+            })
+            .collect();
+        policy.places = places.iter().cloned().collect();
         let mut accounts = Vec::new();
-        for place in [settings::place(), far] {
+        for place in places {
             accounts.push(serde_json::from_value::<Account>(json!({
                 "policy":policy,"place":place,"plugin":{},"one_sign_in":"scope",
                 "service_signer":signer,"provider_policy":root.join("grant"),"provider_directory":root,
@@ -76,22 +92,36 @@ impl World {
                 "provider_account_id":UUID,"provider_version":version,
                 "provider_generation_digest":digest,"generation":"build","cwd":"/"}))?);
         }
-        let scopes = ["scope", "scope-far"];
-        let mut near = Login::open(&accounts[NEAR], db.clone(), scopes[NEAR])?;
+        let scopes: Vec<String> = machines
+            .iter()
+            .map(|machine| match *machine {
+                "node" => "scope".into(),
+                other => format!("scope-{other}"),
+            })
+            .collect();
+        let near = Login::open(&accounts[NEAR], db.clone(), "scope")?;
         let shared = Arc::new(Shared::open(
             &near,
             &accounts[NEAR],
             db.clone(),
-            scopes[NEAR],
+            "scope",
             Some(&vaults),
+            machines.iter().map(|m| (*m).to_owned()).collect(),
+            [digest.clone(), OLDER.to_owned()].into(),
         )?);
-        let mut far = Login::open(&accounts[FAR], db.clone(), scopes[FAR])?;
-        db.share(scopes[FAR], scopes[NEAR])?;
-        near.join(shared.clone(), db.clone(), scopes[NEAR])?;
-        far.join(shared, db.clone(), scopes[FAR])?;
+        drop(near);
+        let mut logins = Vec::new();
+        for (a, scope) in accounts.iter().zip(&scopes) {
+            let mut login = Login::open(a, db.clone(), scope)?;
+            if scope != "scope" {
+                db.share(scope, "scope")?;
+            }
+            login.join(shared.clone(), db.clone(), scope)?;
+            logins.push(login);
+        }
         let time = Time::new();
         let auth = Arc::new(Authority::new(
-            Login::store(db.clone(), [&near, &far].into_iter()),
+            Login::store(db.clone(), logins.iter()),
             time.clone(),
         ));
         auth.open("scope", policy, &[], None).unwrap();
@@ -101,15 +131,17 @@ impl World {
                 .unwrap();
         }
         auth.admission("scope", Some(true)).unwrap();
-        auth.share("scope-far", "scope").unwrap();
+        for scope in scopes.iter().filter(|scope| *scope != "scope") {
+            auth.share(scope, "scope").unwrap();
+        }
         let mut routes = Vec::new();
-        for ((mut a, login), scope) in accounts.into_iter().zip([near, far]).zip(scopes) {
+        for ((mut a, login), scope) in accounts.into_iter().zip(logins).zip(scopes) {
             a.native = Some(Arc::new(login));
             let (_, stop) = tokio::sync::watch::channel(false);
             routes.push(Route {
                 machine: a.place.machine.clone(),
-                scope: scope.into(),
-                service: Joined::new(db.clone(), Arc::default(), scope.into()),
+                service: Joined::new(db.clone(), Arc::default(), scope.clone()),
+                scope,
                 guard: Guard { stop },
                 time: time.clone(),
                 account: Some(Arc::new(a)),
@@ -119,11 +151,12 @@ impl World {
         }
         let world = Self {
             routes,
-            sent: vec![RefCell::default(), RefCell::default()],
+            sent: machines.iter().map(|_| RefCell::default()).collect(),
             vault: vaults.account(&UUID.to_owned().try_into().unwrap())?,
         };
-        world.connect(NEAR)?;
-        world.connect(FAR)?;
+        for at in 0..machines.len() {
+            world.connect(at)?;
+        }
         Ok(world)
     }
     fn login(&self, at: usize) -> &Login {
@@ -137,7 +170,7 @@ impl World {
             "generation_digest":b.generation_digest,"contract_fingerprint":"contract",
             "state":"active","active_session_leases":0,"replica_state":"absent",
             "materialization_state":"not_installed"}))?]);
-        login.recipient(Some(&STANDARD.encode([7 + at as u8; 32])));
+        login.recipient(Some(&STANDARD.encode([b.machine.as_bytes()[0]; 32])));
         login.reconnect(&|_| panic!("nothing to ask"))
     }
     fn send(&self, at: usize) -> impl Fn(Out) -> bool {
@@ -525,6 +558,21 @@ fn a_refused_credential_of_one_session_is_only_counted() -> Result<()> {
 }
 
 #[test]
+fn a_shared_place_does_not_inherit_a_different_provider_on_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let w = World::open(dir.path())?;
+    w.sign_in("first", "one")?;
+    assert_eq!(w.settle(NEAR)?, Some(1));
+    drop(w);
+    let same = World::open(dir.path())?;
+    assert_eq!(same.login(NEAR).current(), Some(1));
+    drop(same);
+    let other = World::provider(dir.path(), "grok")?;
+    assert_eq!(other.login(NEAR).current(), None);
+    Ok(())
+}
+
+#[test]
 fn grok_shares_only_the_verified_subscription() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let w = World::provider(dir.path(), "grok")?;
@@ -553,8 +601,28 @@ fn grok_shares_only_the_verified_subscription() -> Result<()> {
     assert!(w.receive(FAR, v.clone()).is_err());
     assert_eq!(w.generation(), first);
     v["native_identity"]["authority"] = json!("x-ai");
+    let mut wrong = v.clone();
+    wrong["generation_digest"] = json!(OLDER);
+    assert!(w.receive(FAR, wrong).is_err(), "retained Codex package");
+    assert_eq!(w.generation(), first);
     w.receive(FAR, v)?;
     assert!(w.generation() > first);
+    let shared = w.login(NEAR).shared().unwrap();
+    assert!(!shared.matches_account("codex", &shared.account));
+    assert!(shared.matches_account("grok", &shared.account));
+    assert!(w.sign_out("person:owner", w.generation()).is_err());
+    for at in [NEAR, FAR] {
+        assert_eq!(w.settle(at)?, Some(w.generation()));
+    }
+    assert_eq!(w.login(NEAR).current(), Some(first));
+    w.sign_out("person:owner", first)?;
+    for at in [NEAR, FAR] {
+        let frame = w.deliver(at)?.unwrap();
+        assert_eq!(frame["envelope"]["action"], "wipe");
+        assert_eq!(frame["envelope"]["provider_id"], "grok");
+        w.answer(at, &frame, "not_installed")?;
+    }
+    assert_eq!(w.waiting(), Some(Vec::new()));
     Ok(())
 }
 
@@ -620,6 +688,15 @@ fn check_shared_key(provider: &str) -> Result<()> {
             .is_ok()
     );
     assert_eq!(w.generation(), generation);
+    assert!(w.sign_out("local", generation).is_err());
+    w.sign_out("person:owner", generation)?;
+    for at in [NEAR, FAR] {
+        let frame = w.deliver(at)?.unwrap();
+        assert_eq!(frame["envelope"]["action"], "wipe");
+        assert_eq!(frame["envelope"]["provider_id"], provider);
+        w.answer(at, &frame, "not_installed")?;
+    }
+    assert_eq!(w.waiting(), Some(Vec::new()));
     Ok(())
 }
 #[test]
@@ -643,6 +720,342 @@ fn claude_deepseek_uses_only_a_persons_key() -> Result<()> {
     for provider in ["claude-code", "matrix-pi-anthropic"] {
         let root = tempfile::tempdir()?;
         assert!(World::provider(root.path(), provider).is_err());
+    }
+    Ok(())
+}
+
+impl World {
+    fn sign_out(&self, who: &str, generation: u64) -> Result<()> {
+        let cmd = json!({"tag":"logout","operation":"out","generation":generation});
+        let (route, send) = (&self.routes[NEAR], self.send(NEAR));
+        let cmd = serde_json::from_value(cmd)?;
+        self.login(NEAR).operate(route, cmd, who, false, &send)?;
+        Ok(())
+    }
+    fn waiting(&self) -> Option<Vec<String>> {
+        self.login(NEAR).shared().unwrap().waiting()
+    }
+}
+
+#[test]
+fn a_person_signs_out_everywhere_and_a_machine_is_named_until_it_confirms() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    let shared = || world.login(NEAR).shared().unwrap().clone();
+    assert!(!shared().can_sign_out()?);
+    world.sign_in("first", "one")?;
+    let near = world.settle(NEAR)?.unwrap();
+    world.settle(FAR)?;
+    for (who, seen) in [
+        ("agent:one", near),
+        ("local", near),
+        ("person:", near),
+        ("person:owner", near + 1),
+    ] {
+        assert!(world.sign_out(who, seen).is_err(), "{who} {seen}");
+    }
+    assert!(world.waiting().is_none() && shared().can_sign_out()?);
+    // Not in the middle of another sign-in.
+    world.op(json!({"tag":"begin_login","operation":"second"}))?;
+    assert!(world.sign_out("person:owner", near).is_err());
+    world.receive(
+        NEAR,
+        json!({"event":"command_result","request_id":"second","accepted":false}),
+    )?;
+
+    // The far Machine is away, and one never confirmed what it was sent.
+    world.login(FAR).disconnected();
+    world.vault.offered("codex", ("gone", "earlier"))?;
+    let before = world.generation();
+    world.sign_out("person:owner", near)?;
+    world.sign_out("person:owner", near)?;
+    assert_eq!(world.generation(), before + 1);
+    assert_eq!(world.waiting().unwrap(), ["far", "gone", "node"]);
+    assert!(!shared().can_sign_out()?);
+    let state = world.routes[NEAR].authority.state("scope").unwrap();
+    assert!(state.logins.values().all(|l| !l.usable) && state.holds.is_empty());
+    assert!(world.login(NEAR).current().is_none() && world.login(FAR).current().is_none());
+    assert!(
+        world.op(json!({"tag":"login_status"})).is_err(),
+        "no sign-in"
+    );
+    let file = fs::read_to_string(
+        root.path()
+            .join("account-vault/accounts")
+            .join(UUID)
+            .join("providers/codex.json"),
+    )?;
+    let stored: Value = serde_json::from_str(&file)?;
+    assert_eq!(
+        STANDARD
+            .decode(stored["ciphertext"].as_str().unwrap())?
+            .len(),
+        16
+    );
+
+    let wipe = world.deliver(NEAR)?.unwrap();
+    assert_eq!(wipe["envelope"]["action"], "wipe");
+    // A failed wipe keeps the Machine on the list.
+    world.answer(NEAR, &wipe, "failed")?;
+    assert_eq!(world.waiting().unwrap(), ["far", "gone", "node"]);
+    drop(world);
+
+    let world = World::open(root.path())?;
+    assert_eq!(world.waiting().unwrap(), ["far", "gone", "node"]);
+    let wipe = world.deliver(NEAR)?.unwrap();
+    world.answer(NEAR, &wipe, "not_installed")?;
+    assert_eq!(world.waiting().unwrap(), ["far", "gone"]);
+    let wipe = world.deliver(FAR)?.unwrap();
+    assert_eq!(wipe["envelope"]["action"], "wipe");
+    world.answer(FAR, &wipe, "not_installed")?;
+    assert_eq!(world.waiting().unwrap(), ["gone"]);
+
+    // The next sign-in opens every place again. A Machine without one is still
+    // to confirm, and stays named.
+    world.sign_in("third", "two")?;
+    assert_eq!(world.waiting().unwrap(), ["gone"]);
+    assert_eq!(world.settle(NEAR)?, Some(world.generation()));
+    assert_eq!(world.settle(FAR)?, Some(world.generation()));
+    assert_eq!(world.holds(), 0);
+    assert!(world.login(FAR).current().is_some());
+    Ok(())
+}
+
+#[test]
+fn a_machine_without_a_place_gets_the_wipe_and_never_the_credential() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    let shared = world.login(NEAR).shared().unwrap().clone();
+    let key = STANDARD.encode([9; 32]);
+    let sent = RefCell::new(Vec::new());
+    let send = |frame| {
+        sent.borrow_mut().push(serde_json::to_value(frame).unwrap());
+        true
+    };
+    let answer = |id: &Value, generation: u64, files: &str| -> Result<()> {
+        let event = json!({"event":"provider_auth_receipt","request_id":id,"provider_id":"codex",
+            "account_id":UUID,"auth_generation":generation,"replica_state":"current",
+            "materialization_state":files});
+        shared.wiped("gone", &serde_json::from_value(event)?)
+    };
+    world.sign_in("first", "one")?;
+    let near = world.settle(NEAR)?.unwrap();
+    world.vault.offered("codex", ("gone", "earlier"))?;
+    shared.wipe("node", Some(&key), &send)?;
+    assert!(sent.borrow().is_empty(), "it has a place");
+    world.sign_out("person:owner", near)?;
+    shared.wipe("never", Some(&key), &send)?;
+    assert!(shared.wipe("gone", None, &send).is_err() && sent.borrow().is_empty());
+    shared.wipe("gone", Some(&key), &send)?;
+    shared.wipe("gone", Some(&key), &send)?;
+    assert_eq!(sent.borrow().len(), 1, "one at a time");
+    assert_eq!(sent.borrow()[0]["envelope"]["action"], "wipe");
+    // A cut line, then a refusal, then the confirmation.
+    shared.reconnected("gone");
+    shared.wipe("gone", Some(&key), &send)?;
+    let wipe = world.generation();
+    let last = || sent.borrow().last().unwrap()["request_id"].clone();
+    answer(&json!("another"), wipe, "not_installed")?;
+    for (provider, account) in [
+        ("grok", UUID),
+        ("codex", "11111111-2222-3333-4444-666666666666"),
+    ] {
+        let other = json!({"event":"provider_auth_receipt","request_id":last(),
+            "provider_id":provider,"account_id":account,"auth_generation":wipe,
+            "replica_state":"current","materialization_state":"not_installed"});
+        shared.wiped("gone", &serde_json::from_value(other)?)?;
+        assert!(world.waiting().unwrap().contains(&"gone".to_owned()));
+    }
+    answer(&last(), wipe, "failed")?;
+    shared.wipe("gone", Some(&key), &send)?;
+    assert_eq!(sent.borrow().len(), 2, "it waits before the next try");
+    shared.deliver_again("gone");
+    shared.wipe("gone", Some(&key), &send)?;
+    assert!(world.waiting().unwrap().contains(&"gone".to_owned()));
+    answer(&last(), wipe, "not_installed")?;
+    assert!(!world.waiting().unwrap().contains(&"gone".to_owned()));
+    shared.wipe("gone", Some(&key), &send)?;
+    assert_eq!(sent.borrow().len(), 3);
+    Ok(())
+}
+
+/// One frame of a Machine without a place, and its answer.
+fn wipe(world: &World, machine: &str, files: Option<&str>) -> Result<Option<u64>> {
+    let shared = world.login(NEAR).shared().unwrap();
+    let sent = RefCell::new(None);
+    shared.wipe(machine, Some(&STANDARD.encode([8; 32])), &|frame| {
+        *sent.borrow_mut() = Some(serde_json::to_value(frame).unwrap());
+        true
+    })?;
+    let Some(frame) = sent.take() else {
+        return Ok(None);
+    };
+    assert_eq!(frame["envelope"]["action"], "wipe");
+    let number = frame["envelope"]["auth_generation"].as_u64();
+    if let Some(files) = files {
+        let event = json!({"event":"provider_auth_receipt","request_id":frame["request_id"],
+            "provider_id":"codex","account_id":UUID,"auth_generation":number,
+            "replica_state":"current","materialization_state":files});
+        shared.wiped(machine, &serde_json::from_value(event)?)?;
+    }
+    Ok(number)
+}
+
+#[test]
+fn a_place_taken_away_is_wiped_while_the_others_go_on_and_can_come_back() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let all = ["node", "far", "third"];
+    let world = World::with(root.path(), &all)?;
+    world.sign_in("first", "one")?;
+    for at in [NEAR, FAR, THIRD] {
+        assert_eq!(world.settle(at)?, Some(1));
+    }
+    assert!(world.waiting().is_none());
+    drop(world);
+
+    let world = World::with(root.path(), &["node", "third"])?;
+    assert_eq!(world.waiting().unwrap(), ["far"]);
+    assert_eq!(wipe(&world, "third", None)?, None);
+    // Refused once, then the line is cut. It stays named.
+    let first = wipe(&world, "far", Some("failed"))?.unwrap();
+    assert!(first > 1, "its Machine takes only a higher number");
+    assert_eq!(wipe(&world, "far", None)?, None, "it waits");
+    world.login(NEAR).shared().unwrap().reconnected("far");
+    assert!(wipe(&world, "far", None)?.unwrap() > first);
+    assert_eq!(world.waiting().unwrap(), ["far"]);
+    // The others notice nothing, and what one refreshed meanwhile is taken.
+    for at in [NEAR, 1] {
+        assert_eq!(world.settle(at)?, None);
+        assert_eq!(world.login(at).current(), Some(1));
+    }
+    world.refresh(NEAR, 1, "two")?;
+    let two = world.generation();
+    assert!(two > first);
+    assert_eq!(
+        (world.settle(NEAR)?, world.settle(1)?),
+        (Some(two), Some(two))
+    );
+    world.login(NEAR).shared().unwrap().reconnected("far");
+    let last = wipe(&world, "far", Some("not_installed"))?.unwrap();
+    assert!(last > two && world.waiting().is_none());
+    assert_eq!(wipe(&world, "far", None)?, None);
+    drop(world);
+
+    // With its place again it gets the same credential with a higher number.
+    let world = World::with(root.path(), &all)?;
+    assert_eq!(world.login(FAR).current(), None, "nothing is there yet");
+    assert!(world.routes[FAR].first_login().is_none_or(|n| n > last));
+    let again = world.settle(FAR)?.unwrap();
+    assert!(again > last);
+    assert_eq!(world.login(FAR).current(), Some(again));
+    assert_eq!(world.routes[FAR].first_login(), Some(again));
+    for at in [NEAR, THIRD] {
+        assert_eq!(world.settle(at)?, None, "not touched");
+        assert_eq!(world.routes[at].first_login(), Some(1));
+    }
+    // One that refreshed what it already had is still the first one.
+    world.refresh(THIRD, two, "three")?;
+    assert_eq!(world.vault.refused("codex", "third").refreshes, 0);
+    for at in [NEAR, FAR, THIRD] {
+        assert_eq!(world.settle(at)?, Some(world.generation()));
+    }
+    assert_eq!(world.holds(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_refresh_counts_while_its_machine_runs_another_codex_package() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    world.op(json!({"tag":"begin_login","operation":"other"}))?;
+    let with = |event: &str, digest: &str, fingerprint: &str| {
+        let mut value = world.candidate("other", "two", "someone");
+        let map = value.as_object_mut().unwrap();
+        map.insert("provider_version".into(), json!("0.0.1"));
+        map.insert("generation_digest".into(), json!(digest));
+        map.insert("auth_contract_fingerprint".into(), json!(fingerprint));
+        if event == "refresh" {
+            map.insert("event".into(), json!("provider_auth_refresh_candidate"));
+            map.insert("auth_method".into(), json!("chatgpt"));
+            map.insert("expected_generation".into(), json!(1));
+        }
+        value
+    };
+    // A sign-in only with the package that the service names.
+    world.receive(NEAR, with("sign-in", OLDER, "native"))?;
+    assert_eq!(world.state(), "failed");
+    let last = world.sent[NEAR].borrow().last().unwrap().clone();
+    world.receive(
+        NEAR,
+        json!({"event":"command_result","accepted":true,"request_id":last["request_id"]}),
+    )?;
+    world.sign_in("first", "one")?;
+    let one = world.generation();
+    let offer = |digest: &str, fingerprint: &str| {
+        let mut value = with("refresh", digest, fingerprint);
+        value["expected_generation"] = json!(one);
+        world.receive(FAR, value)
+    };
+    let unknown = format!("sha256:{}", "c".repeat(64));
+    assert!(offer(&unknown, "native").is_err());
+    assert!(offer(OLDER, "another").is_err());
+    assert_eq!(world.generation(), one);
+    offer(OLDER, "native")?;
+    assert_eq!(world.generation(), one + 1);
+    Ok(())
+}
+
+#[test]
+fn after_the_vault_is_lost_a_sign_in_is_above_all_that_a_machine_ever_had() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    world.sign_in("first", "one")?;
+    for from in 1..5 {
+        world.refresh(NEAR, from, &format!("token-{from}"))?;
+        assert_eq!(world.settle(FAR)?, Some(from + 1));
+    }
+    drop(world);
+    fs::remove_dir_all(root.path().join("account-vault"))?;
+    let world = World::open(root.path())?;
+    world.sign_in("second", "fresh")?;
+    assert!(world.generation() > 5);
+    for at in [NEAR, FAR] {
+        assert_eq!(world.settle(at)?, Some(world.generation()));
+    }
+    // Nothing was wiped, so the sessions of before go on.
+    assert_eq!(world.routes[FAR].first_login(), Some(2));
+    Ok(())
+}
+
+#[test]
+fn a_further_sign_in_after_a_lost_login_ends_no_session_and_a_sign_out_does() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    world.sign_in("first", "one")?;
+    world.settle(NEAR)?;
+    world.settle(FAR)?;
+    let login = || world.routes[FAR].authority.state("scope").unwrap().logins["far"];
+    world.routes[FAR]
+        .authority
+        .logged_out("scope", "far")
+        .unwrap();
+    assert_eq!(world.routes[FAR].first_login(), None);
+    world.sign_in("second", "two")?;
+    let new = world.generation();
+    assert_eq!(world.settle(FAR)?, Some(new));
+    assert!(login().usable && login().generation == new);
+    assert_eq!(world.routes[FAR].first_login(), Some(1));
+    world.settle(NEAR)?;
+
+    world.sign_out("person:owner", world.login(NEAR).current().unwrap())?;
+    for at in [NEAR, FAR] {
+        let frame = world.deliver(at)?.unwrap();
+        world.answer(at, &frame, "not_installed")?;
+    }
+    world.sign_in("third", "three")?;
+    for at in [NEAR, FAR] {
+        assert_eq!(world.settle(at)?, Some(world.generation()));
+        assert_eq!(world.routes[at].first_login(), Some(world.generation()));
     }
     Ok(())
 }

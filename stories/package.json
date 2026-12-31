@@ -1,0 +1,23 @@
+{
+  "name": "matrix-stories",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "construct-build --stories src/stories --public ../web/public:/ --serve 5176",
+    "build": "construct-build --stories src/stories --public ../web/public:/ --out site",
+    "check": "construct-stories --site site --canvas src/stories",
+    "typecheck": "../node_modules/.bin/tsc --noEmit",
+    "verify": "bun run typecheck && bun run build"
+  },
+  "devDependencies": {
+    "@construct/core": "https://github.com/dravengarden/construct/releases/download/packages-v0.4.0/construct-core-0.4.0.tgz",
+    "@construct/device-catalogue": "https://github.com/dravengarden/construct/releases/download/packages-v0.4.0/construct-device-catalogue-0.4.0.tgz",
+    "@construct/react": "https://github.com/dravengarden/construct/releases/download/packages-v0.4.0/construct-react-0.4.0.tgz",
+    "@construct/runtime": "https://github.com/dravengarden/construct/releases/download/packages-v0.4.0/construct-runtime-0.4.0.tgz",
+    "@effect/atom-react": "4.2.1",
+    "@types/node": "26.6.11",
+    "effect": "4.2.1",
+    "typescript": "6.0.3",
+    "vite": "8.4.0"
+  }
+}
