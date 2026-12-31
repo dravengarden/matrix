@@ -193,6 +193,45 @@ pub fn event(provider: &str, event: &RuntimeEvent) -> Option<Decision> {
     }
 }
 
+/// The provider refused the credential that one worker works with. Where the
+/// service keeps the newest credential of an account, this says nothing about
+/// the account: another Machine can have used up the older one.
+pub fn credential_refused(provider: &str, event: &RuntimeEvent) -> bool {
+    match event {
+        RuntimeEvent::Status {
+            state: machine_wire::WorkerState::Crashed,
+            detail,
+        } => credential_failure(provider, detail.as_deref()),
+        RuntimeEvent::Error { message } => provider == "codex" && unauthorized(message),
+        RuntimeEvent::TurnEnded { stop_reason, .. } => {
+            provider == "codex"
+                && stop_reason
+                    .strip_prefix("error: ")
+                    .is_some_and(unauthorized)
+        }
+        _ => false,
+    }
+}
+
+/// The same for a rejected start or a crash.
+pub fn credential_failure(provider: &str, detail: Option<&str>) -> bool {
+    provider == "codex" && detail.is_some_and(|raw| unauthorized(claude::unwrapped(raw)))
+}
+
+fn unauthorized(raw: &str) -> bool {
+    // Only what the rules below already took for a refusal of the account.
+    codex(raw) == Some(UNKNOWN)
+        && serde_json::from_str::<Value>(raw.strip_prefix("Internal error: ").unwrap_or(raw))
+            .is_ok_and(|data| {
+                let info = &data["codexErrorInfo"];
+                let nested = info.as_object().and_then(|tag| tag.values().next());
+                info == "unauthorized"
+                    || info.get("unauthorized").is_some()
+                    || data["httpStatusCode"] == 401
+                    || nested.is_some_and(|detail| detail["httpStatusCode"] == 401)
+            })
+}
+
 // Matrix 68e580ad7a, src/acp_session_conformance_tests.rs, and Codex v2.
 fn codex(raw: &str) -> Option<Decision> {
     let data: Value =

@@ -153,7 +153,7 @@ export default defineConfig({
       enforce: "pre",
       transform(code, id) {
         const root = webRoot + "/src/";
-        if (!id.startsWith(root) || !/cowboy/i.test(code)) return;
+        if (!id.startsWith(root)) return;
         const updated = productName(id.slice(root.length), code);
         if (updated !== code) return updated;
       },

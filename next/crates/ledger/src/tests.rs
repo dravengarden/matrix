@@ -223,6 +223,36 @@ fn numbers_span_destinations_and_survive_restart() {
 }
 
 #[test]
+fn two_places_of_an_account_take_their_numbers_from_one_sequence() {
+    let (_dir, path, mut db) = fixture();
+    prepared(&mut db);
+    db.share("other", "s").unwrap();
+    assert!(db.share("third", "other").is_err());
+    assert!(db.share("s", "third").is_err());
+    assert_eq!(db.account("other"), "s");
+    assert_eq!(db.account("z"), "z");
+    let clone = db.clone();
+    assert_eq!(claim(&db).number, 1);
+    for (key, scope, number) in [("q", "other", 2), ("r", "z", 1), ("t", "s", 3)] {
+        let mut t = turn();
+        t.actor = key.into();
+        t.proposal.messages.clear();
+        t.proposal.effects[0].effect_id = key.into();
+        db.accept(key, "i", &input()).unwrap();
+        db.commit(t).unwrap();
+        let mut dest = reference(key);
+        dest.session = key.into();
+        let next = clone.read_with(|tx| clone.next_number(tx, scope)).unwrap();
+        assert_eq!(next, number);
+        assert_eq!(db.claim(scope, key, None, &dest).unwrap().0.number, number);
+        assert_eq!(db.attempt(key).unwrap().unwrap().0, scope);
+    }
+    drop(clone);
+    drop(db);
+    Journal::open(&path, &witness(&path)).unwrap();
+}
+
+#[test]
 fn snapshot_take_replaces_the_previous_owner() {
     let (_dir, path, db) = fixture();
     let first = db.take("s").unwrap();

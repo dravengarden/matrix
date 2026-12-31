@@ -181,6 +181,41 @@ test("clear only releases the displayed single hold, never a renewed or ambiguou
     globalThis.fetch = original;
   }
 });
+test("one sign-in ends on every Machine, and the card names who did not confirm", async () => {
+  const path = api + "/bound-personal/controls";
+  const sent: unknown[] = [];
+  let current: Record<string, unknown> = { ...row, holds: [], can_logout: true, sign_out: {} };
+  const call = async (url: string, init?: RequestInit) => {
+    if (url === "/v1/settings/providers") return Response.json({ providers: [current] });
+    sent.push([url, JSON.parse(String(init?.body))]);
+    return Response.json({ owner: "new", login_confirmed: false, brake_unseen: false, holds: [] });
+  };
+  const control = async () => {
+    const view = await dashboard(new Request("https://example.test" + api), api, raw, dataset, call);
+    return (await view?.json()).account_controls.accounts[0];
+  };
+  const press = (body: unknown) =>
+    dashboard(new Request("https://example.test" + path, { method: "POST", body: JSON.stringify(body) }), path, raw, dataset, call);
+  expect(await control()).toMatchObject({ supports_logout: true, shared_sign_in: true });
+  expect(await control()).not.toHaveProperty("logout");
+  expect((await press({ action: "logout" }))?.status).toBe(409);
+  expect((await press({ action: "logout", confirm: true }))?.status).toBe(204);
+  expect(sent).toEqual([["/v1/account", { tag: "logout", operation: expect.any(String), generation: 3 }]]);
+  current = { ...current, signed_in: false, can_logout: false, sign_out: { waiting: ["work"] } };
+  expect((await press({ action: "logout", confirm: true }))?.status).toBe(409);
+  expect(await control()).toMatchObject({ supports_logout: false,
+    logout: { state: "pending", targets: [{ machine_id: "work", state: "pending" }] } });
+  current = { ...current, sign_out: { waiting: [] } };
+  expect((await control()).logout).toMatchObject({ state: "signed_out", targets: [] });
+  // Signed in, and a Machine that lost its place still has a copy.
+  current = { ...current, signed_in: true, can_logout: true, sign_out: { waiting: ["work"] } };
+  expect(await control()).toMatchObject({ supports_logout: true,
+    logout: { state: "removing", targets: [{ machine_id: "work", state: "pending" }] } });
+  // Without one sign-in nothing is new on the card.
+  current = { ...row, can_logout: true };
+  expect(await control()).not.toHaveProperty("shared_sign_in");
+  expect(sent).toHaveLength(1);
+});
 test("layout edits stay with this dataset and leave skill preferences untouched", async () => {
   const path = "/api/preferences";
   const rawLayout = { ...raw, settings_layout: true };

@@ -686,9 +686,9 @@ impl Joined {
         };
         // Journal::claim_with allocates the authoritative number and rolls
         // back if the preview is stale.
-        let number=self.db.read_with(|tx| Ok(tx.query_row(
-            "SELECT max(coalesce(max(number),0),(SELECT coalesce(max(floor),0) FROM reviews))+1 FROM attempts WHERE scope=?",
-            [&self.scope],|r|r.get(0))?))?;
+        let number = self
+            .db
+            .read_with(|tx| self.db.next_number(tx, &self.scope))?;
         let attempt = a::Attempt {
             session: checked.reference.session,
             epoch: checked.reference.epoch,

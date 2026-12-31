@@ -268,7 +268,7 @@ impl Joined {
             if let Some(v)=machine::view(tx,s)?.filter(|v|!v.exited)
                 && let Some(id)=tx.query_row("SELECT effect FROM service_ends WHERE session=? AND epoch=? AND worker=?
                   AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)",(s,v.binding.epoch,v.end_epoch()),|r|r.get::<_,String>(0)).optional()? {
-                let suspended=super::end::suspended(tx,&self.scope)?;
+                let suspended=super::end::suspended(tx, &self.account_scope())?;
                 if !v.unreachable && let Some(n)=v.uncertain_sequence
                     && !v.drain_ack.as_ref().is_some_and(|(effect,seq)|effect==&id && *seq==n) {
                     let option=if suspended {"Account suspension requires End."} else {"Ask the operator for help if you cannot acknowledge this action."};
@@ -542,7 +542,13 @@ pub(super) fn finish_hibernation(tx: &Transaction<'_>, v: &View) -> Result<()> {
     Ok(())
 }
 
-fn close(tx: &Transaction<'_>, s: &str, id: &str, v: &View, confirmed: bool) -> Result<()> {
+pub(super) fn close(
+    tx: &Transaction<'_>,
+    s: &str,
+    id: &str,
+    v: &View,
+    confirmed: bool,
+) -> Result<()> {
     let epoch_key = v.end_epoch();
     let w = epoch_key.as_str();
     let stream = Stream::new(s, w)?;

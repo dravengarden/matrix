@@ -20,7 +20,9 @@ interface ListState {
 const list = (page: Page): Promise<ListState> =>
   page.evaluate(() => {
     const element = document.querySelector<HTMLElement>("ul[data-mobile-overflow-layer]");
-    const rail = document.querySelector('[role="navigation"][aria-label="Sessions"]')?.parentElement;
+    const rail = document.querySelector(
+      '[role="navigation"][aria-label="Sessions"]',
+    )?.parentElement;
     if (!element || !rail) throw new Error("no Sessions list");
     const view = element.getBoundingClientRect();
     const seen = (node: Element): number => {
@@ -30,7 +32,10 @@ const list = (page: Page): Promise<ListState> =>
     return {
       closed: rail.getAttribute("aria-hidden") === "true",
       rows: element.querySelectorAll("[data-desktop-item]").length,
-      hole: [...element.querySelectorAll("[data-rows-gap]")].reduce((sum, gap) => sum + seen(gap), 0),
+      hole: [...element.querySelectorAll("[data-rows-gap]")].reduce(
+        (sum, gap) => sum + seen(gap),
+        0,
+      ),
       top: element.scrollTop,
       height: element.scrollHeight,
     };
@@ -41,7 +46,8 @@ const scrollTo = (page: Page, top: number): Promise<void> =>
   page.evaluate(async (value) => {
     const element = document.querySelector<HTMLElement>("ul[data-mobile-overflow-layer]");
     if (element) element.scrollTop = value;
-    for (let frame = 0; frame < 3; frame += 1) await new Promise((done) => requestAnimationFrame(done));
+    for (let frame = 0; frame < 3; frame += 1)
+      await new Promise((done) => requestAnimationFrame(done));
   }, top);
 
 async function fill(page: Page): Promise<void> {
@@ -107,7 +113,9 @@ test("a drag by the grip lands where it is dropped in a partly mounted list", as
   await page.locator(`[data-desktop-item="${extra(SESSIONS - 1)}"]`).scrollIntoViewIfNeeded();
   await page.waitForTimeout(200);
   const row = (index: number) => page.locator(`[data-desktop-item="${extra(index)}"]`);
-  const from = await row(SESSIONS - 1).locator(".matrix-session-grip").boundingBox();
+  const from = await row(SESSIONS - 1)
+    .locator(".matrix-session-grip")
+    .boundingBox();
   const to = await row(SESSIONS - 4).boundingBox();
   if (!from || !to) throw new Error("rows are not on screen");
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
@@ -149,7 +157,13 @@ test("a drag that scrolls past the mounted rows drops under the finger", async (
 test("opening the list far from the current session never shows a gap", async ({ page }) => {
   await fill(page);
   await openList(page);
+  // useSessionListCommands positions the current session on the second frame
+  // after opening. Let that finish before setting up the distant selection.
+  await page.evaluate(async () => {
+    for (let frame = 0; frame < 3; frame += 1) await new Promise(requestAnimationFrame);
+  });
   await scrollTo(page, 9000);
+  expect((await list(page)).top).toBe(9000);
   const deep = page.locator(`[data-desktop-item="${extra(SESSIONS - 170)}"]`);
   await deep.click();
   await expect.poll(async () => (await list(page)).closed).toBe(true);
@@ -163,7 +177,8 @@ test("opening the list far from the current session never shows a gap", async ({
       const view = element?.getBoundingClientRect();
       for (const gap of element?.querySelectorAll("[data-rows-gap]") ?? []) {
         const box = gap.getBoundingClientRect();
-        if (view) hole = Math.max(hole, Math.min(box.bottom, view.bottom) - Math.max(box.top, view.top));
+        if (view)
+          hole = Math.max(hole, Math.min(box.bottom, view.bottom) - Math.max(box.top, view.top));
       }
     }
     return hole;

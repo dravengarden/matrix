@@ -18,7 +18,8 @@ export async function copyId(source: string, operation: string): Promise<string>
   return "n-" + Array.from(bytes.slice(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function fork(service: Service, source: string, body: unknown, linked = false, pinned?: T_Summary["agent"]): Promise<Copied> {
+export async function fork(service: Service, source: string, body: unknown, linked = false, pinned?: T_Summary["agent"],
+  place: (account: string, project: unknown) => string = (account) => account): Promise<Copied> {
   if (!record(body) || typeof body["operation"] !== "string") return refused("Invalid fork.");
   const { operation, message_id: message, agent_id, ...rest } = body;
   // Native copies inherit the source's saved revision in the service. Never
@@ -29,6 +30,8 @@ export async function fork(service: Service, source: string, body: unknown, link
   const target = forkTarget(inherit ? rest : { ...rest, agent_id }, linked);
   if (target === false || (message != null && (linked || typeof message !== "string")))
     return refused("This fork target or workspace copy is unavailable. Nothing was sent.");
+  if (typeof target?.["account"] === "string")
+    target["account"] = place(target["account"], target["project"]);
   const session = await copyId(source, operation);
   const request = {
     tag: "fork",

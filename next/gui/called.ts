@@ -52,16 +52,17 @@ function configuration({ options }: T_Summary): Json | null {
 export interface Placed {
   readonly id: string | undefined;
   readonly name: string | undefined;
+  readonly account: string | undefined;
 }
 
-function shown(row: Called, { id: machine, name }: Placed): Json {
+function shown(row: Called, { id: machine, name, account }: Placed): Json {
   const { call, session } = row;
   const { purpose } = call;
   return {
     call_id: call.id,
     request_id: call.id,
     provider: row.provider,
-    ...(row.login_scope === undefined ? {} : { provider_account_id: "bound-" + row.login_scope }),
+    ...(account === undefined ? {} : { provider_account_id: "bound-" + account }),
     purpose,
     ...(call.preset ? {preset:call.preset} : {}),
     labels: { title: (row.title || session) + (call.preset ? " · " + call.preset : ""),

@@ -131,7 +131,11 @@ impl Joined {
             return Ok(Some(InputIssue {
                 input_id,
                 state: IssueState::Held,
-                reason: if reg.provider == "antigravity" {
+                reason: if reg.provider == "codex" && self.pinned_native(session)? {
+                    "The provider refused the sign-in of this session. It began with an earlier sign-in of its Machine, which a new one does not replace. Start a new session to continue."
+                } else if reg.provider == "codex" {
+                    "The provider refused the sign-in of this session. The account and its other sessions go on. Reload this session to use the current sign-in, then dismiss this warning. If it is refused again, start a new session."
+                } else if reg.provider == "antigravity" {
                     "The outcome of the last turn is not proven. Review this session before continuing its queue."
                 } else {
                     "The model refused to answer. Review this session before continuing its queue."

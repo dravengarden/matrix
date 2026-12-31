@@ -85,6 +85,7 @@ test("kill switch actions follow the block, the confirmed stop and the logout", 
     targets: [{ machine_id: "ovh", state: "pending" }] } };
   assertEquals(controlActions(signingOut).logout, false);
   assertEquals(logoutStatus(signingOut.logout), "Signing out · waiting for ovh");
+  assertEquals(logoutStatus({ ...signingOut.logout, state: "removing" }), "Removing the sign-in from ovh");
   assertEquals(logoutStatus({ ...signingOut.logout, state: "signed_out" }), "Signed out · history kept");
   // A logout of an earlier block does not hide the action of this one.
   assertEquals(controlActions({ ...signingOut, revision: 5 }).logout, true);
@@ -375,6 +376,20 @@ test("the account card summarises the collected quota or says why there is none"
     control: control(), observation: { available: true, signed_in: true, usage }, disabled: false, onChange: () => undefined,
   }));
   assertStringIncludes(markup, "Gemini Flash 100% left");
+});
+
+test("one sign-in for every Machine signs out without a block and names who did not confirm", () => {
+  const shared = control({ provider_id: "codex", requires_admission: false, supports_logout: true, shared_sign_in: true });
+  assertEquals(controlActions(shared).logout, true);
+  assertEquals(controlActions({ ...shared, supports_logout: false }).logout, false);
+  assertEquals(controlActions({ ...shared, shared_sign_in: false }).logout, false);
+  const panel = (value: AccountControl) => render(createElement(AccountControlsPanel, {
+    control: value, observation: {}, disabled: false, onChange: () => undefined,
+  }));
+  const html = panel({ ...shared, supports_logout: false, logout: { operation_id: "op", revision: 0, requested_at_ms: 0, state: "pending",
+    targets: [{ machine_id: "falcon", state: "pending" }] } });
+  assertStringIncludes(html, "Signing out · waiting for falcon");
+  assertStringIncludes(panel(shared), "Sign out…");
 });
 
 test("Phase 3B: named Claude account controls omit Antigravity notice, admission switch, and persistent-home logout", () => {

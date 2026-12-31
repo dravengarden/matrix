@@ -21,6 +21,7 @@ function placements(raw: unknown): Placement[] {
   const result: Placement[] = [];
   for (const item of raw["accounts"]) {
     if (!record(item)) return [];
+    if (item["account"] !== undefined && item["account"] !== item["scope"]) continue;
     const { provider, scope, machine, version, digest } = item;
     if (provider !== "codex" && provider !== "antigravity" && provider !== "grok") continue;
     if (typeof scope !== "string" || !/^[A-Za-z0-9_-]{1,48}$/.test(scope) ||
@@ -72,7 +73,8 @@ export function initialInventory(raw: unknown, dataset: Json): Response | undefi
   if (!record(raw) || raw["settings_providers"] !== true || started.has(dataset)) return undefined;
   started.add(dataset);
   const rows = placements(raw);
-  if (!rows.length || !array(raw["accounts"]) || rows.length !== raw["accounts"].length) return undefined;
+  if (!rows.length || !array(raw["accounts"]) || rows.length !== raw["accounts"].filter(a =>
+    !record(a) || a["account"] === undefined || a["account"] === a["scope"]).length) return undefined;
   return json({
     dataset,
     session_admission: "enabled",

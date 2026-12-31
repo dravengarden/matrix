@@ -15,6 +15,22 @@ use std::collections::BTreeMap;
 
 type Routes = BTreeMap<String, Route>;
 
+/// Every place of the account with this label, its own first.
+fn places<'a>(all: &'a Routes, label: &str) -> Vec<(&'a String, &'a Route)> {
+    let further = |r: &Route| {
+        let a = r.account.as_ref();
+        a.is_some_and(|a| a.another_place(&r.scope) && a.one_sign_in.as_deref() == Some(label))
+    };
+    all.get_key_value(label)
+        .into_iter()
+        .chain(all.iter().filter(|(_, r)| further(r)))
+        .collect()
+}
+
+fn newer<T>(a: Option<T>, b: Option<T>, at: impl Fn(&T) -> u64) -> Option<T> {
+    a.into_iter().chain(b).max_by_key(at)
+}
+
 fn read<T: serde::Serialize + Send + 'static>(
     path: &str,
     snapshot: impl Fn() -> Result<T> + Send + Sync + 'static,
@@ -106,47 +122,59 @@ pub(super) fn routes(
                     }
                     continue;
                 };
-                let generation = a.generation();
-                let text: Option<String> = db.read_with(|tx| {
-                    Ok(tx
-                        .query_row(
-                            "SELECT reading FROM settings_turn WHERE scope=? AND generation=?",
-                            (label, generation),
-                            |r| r.get(0),
-                        )
-                        .optional()?)
-                })?;
+                if a.another_place(label) {
+                    continue;
+                }
+                let windows = quota
+                    && headers
+                        .get(crate::http::READS)
+                        .is_some_and(|v| v == "windows");
                 // A separate opt-in preserves both older strict decoders and
                 // the existing observed/window requests on an older service.
-                let since_ms = generation
-                    .filter(|_| headers.get("matrix-coverage").is_some_and(|v| v == "since"))
-                    .map(|g| db.read_with(|tx| crate::join::usage_totals::first(tx, label, g, at)))
-                    .transpose()?
-                    .flatten();
-                usage.push(AccountReading {
-                    since_ms,
+                let coverage = headers.get("matrix-coverage").is_some_and(|v| v == "since");
+                let mut reading = AccountReading {
+                    since_ms: None,
                     refresh: paced(label)?,
-                    quota: if quota
-                        && headers
-                            .get(crate::http::READS)
-                            .is_some_and(|v| v == "windows")
-                    {
-                        generation
-                            .map(|g| db.read_with(|tx| crate::join::quota::latest(tx, label, g)))
-                            .transpose()?
-                            .flatten()
-                    } else {
-                        None
-                    },
+                    quota: None,
                     label: label.clone(),
-                    observed: generation
-                        .filter(|_| label_requested == Some(label.as_str()))
-                        .map(|g| {
-                            db.read_with(|tx| crate::join::usage_totals::windows(tx, label, g, at))
-                        })
-                        .transpose()?,
-                    turn: text.map(|s| serde_json::from_str(&s)).transpose()?,
-                });
+                    observed: None,
+                    turn: None,
+                };
+                for (scope, place) in places(&accounts, label) {
+                    let Some(g) = place.account.as_ref().and_then(|a| a.generation()) else {
+                        continue;
+                    };
+                    let text: Option<String> = db.read_with(|tx| {
+                        Ok(tx
+                            .query_row(
+                                "SELECT reading FROM settings_turn WHERE scope=? AND generation=?",
+                                (scope, g),
+                                |r| r.get(0),
+                            )
+                            .optional()?)
+                    })?;
+                    let turn: Option<TurnReading> =
+                        text.map(|s| serde_json::from_str(&s)).transpose()?;
+                    reading.turn = newer(reading.turn, turn, |t| t.read_ms);
+                    if coverage {
+                        let first =
+                            db.read_with(|tx| crate::join::usage_totals::first(tx, scope, g, at))?;
+                        reading.since_ms = reading.since_ms.into_iter().chain(first).min();
+                    }
+                    if windows {
+                        let quota = db.read_with(|tx| crate::join::quota::latest(tx, scope, g))?;
+                        reading.quota = newer(reading.quota, quota, |q| q.read_ms);
+                    }
+                    if label_requested == Some(label.as_str()) {
+                        let more = db
+                            .read_with(|tx| crate::join::usage_totals::windows(tx, scope, g, at))?;
+                        reading.observed = Some(match reading.observed {
+                            Some(all) => crate::join::usage_totals::add_windows(all, more),
+                            None => more,
+                        });
+                    }
+                }
+                usage.push(reading);
             }
             Ok(SettingsSnapshot {
                 about: None,
@@ -166,15 +194,16 @@ pub(super) fn routes(
                 .values()
                 .filter(|r| {
                     r.account.as_ref().is_some_and(|a| {
-                        matches!(
-                            a.provider.as_str(),
-                            "codex"
-                                | "antigravity"
-                                | "grok"
-                                | "codex-deepseek"
-                                | "deepseek-harness"
-                                | "matrix-pi-openai"
-                        )
+                        !a.another_place(&r.scope)
+                            && matches!(
+                                a.provider.as_str(),
+                                "codex"
+                                    | "antigravity"
+                                    | "grok"
+                                    | "codex-deepseek"
+                                    | "deepseek-harness"
+                                    | "matrix-pi-openai"
+                            )
                     })
                 })
                 .map(|r| provider(r, &primary, sign_in))
@@ -194,7 +223,7 @@ pub(super) fn routes(
             let mut rows = machines.inventory(false);
             for account in accounts.values().filter(|r| r.account.is_some()) {
                 if let Some(row) = rows.iter_mut().find(|m| m.machine == account.machine) {
-                    row.used += holders(account)?.len() as u64;
+                    row.used += holders_on(account)?.len() as u64;
                 }
             }
             Ok(SettingsSnapshot {
@@ -212,6 +241,9 @@ pub(super) fn routes(
             let mut rows = Vec::new();
             for (label, route) in &accounts {
                 let Some(a) = &route.account else { continue };
+                if a.another_place(label) {
+                    continue;
+                }
                 rows.push(CapacityRow {
                     label: label.clone(),
                     machine: route.machine.clone(),
@@ -280,6 +312,23 @@ pub(super) fn holders(route: &Route) -> Result<Vec<String>> {
         .collect())
 }
 
+/// Only those on the Machine of this place.
+fn holders_on(route: &Route) -> Result<Vec<String>> {
+    let state = route
+        .authority
+        .state(&route.scope)
+        .map_err(|_| anyhow::anyhow!("account unavailable"))?;
+    let here = |s: &ac::Session| {
+        let place = s.start.as_ref().map(|e| &e.attempt.place);
+        place.is_some_and(|p| p.machine == route.machine)
+    };
+    Ok(state
+        .sessions
+        .into_iter()
+        .filter_map(|(id, s)| here(&s).then_some(id))
+        .collect())
+}
+
 fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
     let a = r.account.as_ref().context("missing account")?;
     let login = r.login().context("missing login")?;
@@ -292,7 +341,7 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
     let signed_in = state
         .logins
         .get(&r.machine)
-        .is_some_and(|l| l.usable && l.generation == generation);
+        .is_some_and(|l| a.holds_login(l));
     let available = installed && !uncertain && state.owner == ac::Owner::New;
     let mut holds: Vec<String> = state
         .holds
@@ -350,13 +399,24 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
         can_login: available
             && matches!(a.provider.as_str(), "codex" | "antigravity" | "grok")
             && sign_in
-            && (!signed_in || pending || state.holds.iter().any(|h| h.lift == ac::Lift::Login)),
-        can_logout: available
-            && !pending
-            && signed_in
-            && a.provider == "codex"
-            && login.can_logout()?
-            && state.sessions.values().all(|s| s.start.is_none()),
+            && (!signed_in
+                || pending
+                // The way to one sign-in for all Machines, and it ends nothing.
+                || a.one_sign_in.is_some()
+                || state.holds.iter().any(|h| h.lift == ac::Lift::Login)),
+        sign_out: login.shared().map(|one| SignOut {
+            waiting: one.waiting(),
+        }),
+        can_logout: if let Some(one) = login.shared() {
+            one.can_sign_out()?
+        } else {
+            available
+                && !pending
+                && signed_in
+                && a.provider == "codex"
+                && login.can_logout()?
+                && state.sessions.values().all(|s| s.start.is_none())
+        },
     })
 }
 

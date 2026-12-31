@@ -12,6 +12,8 @@ type Hook = dyn Fn(&rusqlite::Transaction, &str, &State) -> Result<()> + Send + 
 pub(crate) struct Owners {
     hook: Option<Arc<Hook>>,
     active: Arc<Mutex<BTreeMap<String, (u64, bool)>>>,
+    /// Scopes that share the account of another one, by their own name.
+    shared: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 impl Owners {
@@ -47,6 +49,57 @@ fn pending(db: &Connection, account: &str) -> Result<Option<u64>> {
 }
 
 impl Journal {
+    /// `scope` is another place of the account that `account` names. Its
+    /// attempts take their numbers from the same sequence. Tell it at every
+    /// start, before the first claim.
+    pub fn share(&self, scope: &str, account: &str) -> Result<()> {
+        id(scope)?;
+        id(account)?;
+        let mut shared = self
+            .1
+            .shared
+            .lock()
+            .map_err(|_| anyhow::anyhow!("owner unavailable"))?;
+        ensure!(
+            scope != account
+                && !shared.contains_key(account)
+                && !shared.values().any(|name| name == scope),
+            "a shared account has one name"
+        );
+        shared.insert(scope.to_owned(), account.to_owned());
+        Ok(())
+    }
+
+    /// The name under which the account of this scope is kept.
+    pub fn account(&self, scope: &str) -> String {
+        let shared = self.1.shared.lock().unwrap();
+        shared.get(scope).map_or(scope, String::as_str).to_owned()
+    }
+
+    /// The number that the next claim of this scope gets.
+    pub fn next_number(&self, tx: &rusqlite::Transaction, scope: &str) -> Result<u64> {
+        let account = self.account(scope);
+        let mut scopes: Vec<String> = {
+            let shared = self.1.shared.lock().unwrap();
+            let same = shared.iter().filter(|(_, name)| **name == account);
+            same.map(|(scope, _)| scope.clone()).collect()
+        };
+        scopes.push(account);
+        let mut last: u64 =
+            tx.query_row("SELECT coalesce(max(floor),0) FROM reviews", [], |r| {
+                r.get(0)
+            })?;
+        for scope in scopes {
+            last = last.max(tx.query_row(
+                "SELECT coalesce(max(number),0) FROM attempts WHERE scope=?",
+                [scope],
+                |r| r.get(0),
+            )?);
+        }
+        ensure!(last < crate::MAX, "sequence exhausted");
+        Ok(last + 1)
+    }
+
     /// Attach private rows to each snapshot saved through this handle.
     /// As for write_with, no I/O, reentry or changes to journal-owned rows.
     pub fn with_snapshot(

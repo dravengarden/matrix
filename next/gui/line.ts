@@ -11,7 +11,7 @@ import { fileLink } from "./fileLinks.ts";
 import { ReplyRanges } from "./documents.ts";
 import { ReviewState } from "./reviewState.ts";
 import { branches } from "./branches.ts";
-import { machineName } from "./names.ts";
+import { accountOf, machineName } from "./names.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
 import { deliveryAttempt, endDelivery, launchAction, recoverLaunch, reload } from "./reload.ts";
@@ -27,7 +27,7 @@ import type { Drawn } from "./providerMarks.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
-import { agentId, homes, inventory, places, type Told } from "./placements.ts";
+import { agentId, homes, inventory, placeIn, places, type Told } from "./placements.ts";
 import { editFields, QueueLeases } from "./queueLease.ts";
 import { pageEdit, queueFrame, sameParts } from "./pageQueue.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
@@ -698,7 +698,7 @@ export class Matrix {
       provider: summary.provider,
       ...updateMeta(this.#updates ? summary.update : undefined,this.#automatic && summary.automatic?.enabled===true),
       ...(summary.login_scope === undefined ? {} : {
-        provider_account_id: "bound-" + summary.login_scope, owner_user_id: this.loginOwner(),
+        provider_account_id: "bound-" + accountOf(this.#choice, summary.login_scope), owner_user_id: this.loginOwner(),
       }),
       machine_id: machine ?? "local",
       ...(machine === undefined || label === machine ? {} : { machine_name: label }),
@@ -1177,7 +1177,12 @@ export class Matrix {
   }
   #placed(summary: T_Summary): Placed {
     const id = this.#machine(summary);
-    return { id, name: id === undefined ? undefined : machineName(this.#choice, id) };
+    const account = summary.login_scope;
+    return {
+      id,
+      name: id === undefined ? undefined : machineName(this.#choice, id),
+      account: account === undefined ? undefined : accountOf(this.#choice, account),
+    };
   }
   providers(): Drawn[] {
     return this.#actions.rows.map(({ provider, update }) =>
@@ -1886,7 +1891,8 @@ export class Matrix {
   async fork(source: string, body: unknown, linked = false): Promise<Copied & { readonly row?: Json }> {
     const copied = !linked && this.#actions.explain && record(body) && body["latest_completed"] === true
       ? await explain(this.#service, source, body)
-      : await fork(this.#service, source, body, linked, this.#actions.row(source)?.agent);
+      : await fork(this.#service, source, body, linked, this.#actions.row(source)?.agent,
+          (account, project) => placeIn(this.#choice, account, project ?? this.#actions.row(source)?.project));
     if (copied.state !== "done") return copied;
     const history = await this.#history(copied.session).catch(() => undefined);
     return history === undefined ? copied : { ...copied, row: this.#meta(history.summary) };
@@ -2915,7 +2921,12 @@ export class Matrix {
         // for this operation's receipt, never repeat the replacement.
         result = await editQueue(this.#service, session, record, { kind: "check", operation });
       }
-      if (result.state === "refused") reject(result.reason ?? "Queue change refused.");
+      // The original page recovers an edit of a departed row as a draft.
+      // Never infer this from a missing row, a lost answer or another refusal.
+      if (result.dispatched && this.#actions.drafts) {
+        this.#send?.({ type: "command_result", session_id: session, cmid, outcome: "stale",
+          message: result.reason });
+      } else if (result.state === "refused") reject(result.reason ?? "Queue change refused.");
       if (result.state === "unclear") this.#error(session, "Queue change unconfirmed. Check before acting again.");
       if (message["type"] === "edit_queued" && result.state === "done") {
         this.#known(session).savedEdits.add(operation);

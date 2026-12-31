@@ -5,18 +5,12 @@ import { desktop, settle } from "./app.ts";
 import { expect, test } from "./harness.ts";
 import { commands, dispatch, loseNext, openNewService, requests } from "./newService.ts";
 
-// The page of the new service keeps every function of the present page in its
-// place. What the service cannot do yet is held: visible, disabled, with its
-// reason, and without any request. `web/src/service/serviceFunctions.ts` decides.
-
-const LATER = "Not available in the new Matrix yet";
-const HELD = "[data-service-later]";
-
-/** All that this page asks for by itself. Sign-in, list, conversation, push. */
-const READS =
-  /^(GET \/v1\/(me|projects|push)|POST \/v1\/(watch|transcript)|POST \/v1\/commands (list|history))$/;
+// Looking around must never submit a command or contact the old service.
 async function expectQuiet(page: Page): Promise<void> {
-  expect((await requests(page)).filter((name) => !READS.test(name))).toEqual([]);
+  const reads =
+    /^(GET \/v1\/|POST \/v1\/(watch|transcript|session-tools|commands (list|history|drafts|lookup))$)/;
+  expect((await requests(page)).filter((name) => !reads.test(name))).toEqual([]);
+  expect(await commands(page)).toEqual([]);
 }
 
 async function start(page: Page, boot: NewServiceBoot = {}, path?: string): Promise<void> {
@@ -40,23 +34,25 @@ async function openSettings(page: Page): Promise<void> {
   await settle(page, 1_200);
 }
 const SURFACES: Record<string, (page: Page) => Promise<void>> = {
-  conversation: async () => {},
-  message: async (page) => {
-    await page.getByText("Step 1 is done").first().click();
-    await settle(page, 700);
-  },
   queue: async (page) => {
     if (desktop()) await page.getByRole("button", { name: /^Queue · messages waiting/ }).click();
+    else await page.getByRole("button", { name: /^Expand queued messages/i }).tap();
+    await expect(page.getByText("Waiting prompt 2", { exact: true }).first()).toBeVisible();
     await settle(page, 700);
   },
   sessions: openList,
   "session-menu": async (page) => {
     await openList(page);
     if (desktop()) {
-      await page.locator("[data-desktop-session-row]").nth(1).hover();
+      await page.locator('[data-desktop-item="n-second"]').first().focus();
+      await page.keyboard.press("s");
+      await expect(
+        page.getByRole("menu", { name: "Write the release notes actions" }),
+      ).toBeVisible();
     } else {
       await page.locator("button[aria-label='row actions n-second']").tap();
     }
+    await expect(page.getByRole("menuitem", { name: /^Rename/ })).toBeVisible();
     await settle(page, 900);
   },
   create: async (page) => {
@@ -74,9 +70,12 @@ const SURFACES: Record<string, (page: Page) => Promise<void>> = {
     } else await page.locator("textarea:visible").first().click();
     await page.keyboard.type("half a thought");
     await settle(page, 700);
-    const send = page.getByRole("button", { name: desktop() ? /Choose delivery mode/ : /^send$/i });
+    const send = page.getByRole("button", {
+      name: desktop() ? /Choose delivery mode/ : "Choose delivery",
+    });
     if (desktop()) await send.first().click();
     else await send.last().tap();
+    await expect(page.locator("[data-delivery-command=next]").first()).toBeVisible();
     await settle(page, 900);
   },
   settings: openSettings,
@@ -105,7 +104,7 @@ const SURFACES: Record<string, (page: Page) => Promise<void>> = {
 };
 
 test.beforeEach(() => {
-  test.skip(test.info().project.name === "ipad", "phone and desktop show every held control");
+  test.skip(test.info().project.name === "ipad", "these surfaces have phone and desktop layouts");
 });
 
 for (const theme of ["light", "dark"] as const)
@@ -122,125 +121,29 @@ for (const theme of ["light", "dark"] as const)
   ])
     test(`new service ${name} ${theme}`, async ({ page }) => {
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-      await start(page, { queued: 2 });
+      await start(
+        page,
+        name === "queue" || name === "delivery"
+          ? { queued: 2, running: true, offers: true }
+          : { offers: true, quota: name === "session" },
+      );
       await SURFACES[name]?.(page);
+      if (name === "account" && !desktop())
+        await expect(page.getByText(/This browser · Expires/)).toBeVisible();
+      if (name === "session") {
+        await expect(
+          page.getByText(/Tools unavailable|Could not load registered accounts/),
+        ).toHaveCount(0);
+        await expect(page.getByText("Memory", { exact: true }).first()).toBeVisible();
+      }
       await page.mouse.move(0, 0);
+      await expectQuiet(page);
       await expect(page).toHaveScreenshot(`new-service-${name}-${theme}.png`);
     });
 
-interface Seen {
-  name: string;
-  reason: string;
-  focusable: boolean;
-  x: number;
-  y: number;
-  hit: boolean;
-}
-/** Every held control on screen, brought into view and aimed at. */
-const heldControls = (page: Page, index: number): Promise<Seen | null> =>
-  page.evaluate(
-    ([selector, at]) => {
-      const controls =
-        "button, a[href], input, select, [role='button'], [role='menuitem'], [role='menuitemradio']";
-      const all = [...document.querySelectorAll<HTMLElement>(controls)].filter((node) => {
-        const box = node.getBoundingClientRect();
-        return (
-          node.closest(selector) !== null &&
-          node.closest("[aria-hidden='true'], [inert]") === null &&
-          box.width > 0 &&
-          getComputedStyle(node).opacity !== "0"
-        );
-      });
-      const node = all[at];
-      if (!node) return null;
-      node.scrollIntoView({ block: "nearest", inline: "nearest" });
-      const box = node.getBoundingClientRect();
-      const x = box.left + box.width / 2;
-      const y = box.top + box.height / 2;
-      const top = document.elementFromPoint(x, y);
-      return {
-        name: (node.getAttribute("aria-label") ?? node.textContent ?? "").trim().slice(0, 60),
-        reason: node.closest(selector)?.getAttribute("data-service-later") ?? "",
-        focusable: !node.matches(":disabled"),
-        x,
-        y,
-        hit: top !== null && (node.contains(top) || top.contains(node)),
-      };
-    },
-    [HELD, index] as const,
-  );
-/** What a control could have opened or changed. */
-const shape = (page: Page): Promise<string> =>
-  page.evaluate(() =>
-    [
-      location.href,
-      ...[...document.querySelectorAll("[role='dialog'], [role='menu'], [role='listbox']")].map(
-        (node) => node.getAttribute("aria-label") ?? node.getAttribute("role"),
-      ),
-      document
-        .querySelector("[data-mobile-settings-level]")
-        ?.getAttribute("data-mobile-settings-level"),
-      document.querySelector("[data-settings-section][aria-current]")?.getAttribute("aria-label"),
-    ].join("|"),
-  );
-
-// The notifications of this browser work, so nothing there is held.
-for (const name of Object.keys(SURFACES).filter((surface) => surface !== "notifications"))
-  test(`held controls on ${name} say why and send nothing`, async ({ page }) => {
-    test.setTimeout(120_000);
-    await start(page, { queued: 2 });
-    await SURFACES[name]?.(page);
-    if (process.env.OUT)
-      await page.screenshot({ path: `${process.env.OUT}/${test.info().project.name}-${name}.png` });
-    const before = await shape(page);
-    let used = 0;
-    for (let index = 0; index < 60; index += 1) {
-      const held = await heldControls(page, index);
-      if (held === null) break;
-      expect(held.focusable, `${held.name} can be reached`).toBe(true);
-      if (!held.hit) continue;
-      // Bringing it into view scrolls, and a scroll takes an open reason away.
-      await page.waitForTimeout(80);
-      if (desktop()) await page.mouse.click(held.x, held.y);
-      else await page.touchscreen.tap(held.x, held.y);
-      await expect(page.locator("[data-service-reason]").first(), held.name).toContainText(
-        held.reason,
-      );
-      if (desktop()) {
-        await page.keyboard.press("Enter");
-        await page.keyboard.press(" ");
-      }
-      expect(await shape(page), held.name).toBe(before);
-      used += 1;
-    }
-    expect(used, "the surface holds something").toBeGreaterThan(0);
-    await expectQuiet(page);
-  });
-
-test("no shortcut, address or event gets around a held function", async ({ page }) => {
+test("opening settings and deep links never changes service state", async ({ page }) => {
   test.setTimeout(120_000);
-  await start(page, { queued: 1 });
-  const before = await shape(page);
-  if (desktop()) {
-    await page.keyboard.press("Escape");
-    for (const chord of [
-      ["Control+Shift+Period"],
-      ["Control+Shift+L"],
-      ["Control+s"],
-      [" ", "t", "u"],
-      [" ", "t", "a"],
-      [" ", "t", "n"],
-      [" ", "t", "l"],
-      [" ", "t", "f"],
-      [" ", "w", "n"],
-      [" ", "x"],
-      [" ", "?"],
-    ]) {
-      for (const key of chord) await page.keyboard.press(key);
-      await settle(page, 250);
-      expect(await shape(page), chord.join(" ")).toBe(before);
-    }
-  }
+  await start(page, { queued: 1, running: true });
   for (const tab of [
     "machines",
     "providers",
@@ -268,7 +171,7 @@ test("no shortcut, address or event gets around a held function", async ({ page 
   ]) {
     await page.goto("about:blank");
     await page.goto(path);
-    await expect(page.getByText("Step 1 is done").first(), path).toBeVisible();
+    await expect.poll(() => requests(page), { message: path }).toContain("POST /v1/commands list");
     await settle(page, 1_000);
     await expectQuiet(page);
   }
@@ -277,8 +180,8 @@ test("no shortcut, address or event gets around a held function", async ({ page 
 test("the list shows the mark of each provider", async ({ page }) => {
   await start(page);
   await openList(page);
+  // A row is one button, so the mark has no role of its own there.
   for (const name of ["Codex", "Antigravity"])
-    // A row is one button, so the mark has no role of its own there.
     await expect(
       page.locator(`svg[aria-label="${name}"]`).filter({ visible: true }).first(),
     ).toBeVisible();
@@ -320,17 +223,6 @@ test("a starting worker is progress and a refused one tells its reason", async (
   await expect(page.getByText("The worker could not start.").first()).toBeVisible();
 });
 
-test("a lost connection is not called a missing function", async ({ page }) => {
-  // The pinned WebKit has no push of its own.
-  await page.addInitScript(() => {
-    if (!("PushManager" in window)) Object.assign(window, { PushManager: class {} });
-  });
-  await start(page, { pushLost: true });
-  await SURFACES["notifications"]?.(page);
-  await expect(page.getByText("Session notifications").first()).toBeVisible();
-  await expect(page.getByText(/^Connection problem/).first()).toBeVisible();
-});
-
 for (const theme of ["light", "dark"] as const)
   test(`new service login ${theme}`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
@@ -351,11 +243,24 @@ test("an ended sign-in locks the page and keeps the typed text", async ({ page }
     await page.keyboard.press("i");
   } else await page.locator("textarea:visible").first().click();
   await page.keyboard.type("half a thought");
+  const editor = page.locator(desktop() ? ".cm-content:visible" : "textarea:visible").first();
+  const text = () => (desktop() ? editor.innerText() : editor.inputValue());
+  await expect.poll(text).toBe("half a thought");
   await page.evaluate(() => {
     (window as unknown as { matrixNewService: { signOut(): void } }).matrixNewService.signOut();
+    window.dispatchEvent(new Event("online"));
   });
-  await expect(page.getByRole("dialog").getByText("Sign in again")).toBeVisible();
-  await expect(page.getByText("half a thought").first()).toBeAttached();
+  await expect(
+    page.locator("a[href='/auth/sign-in']").filter({ visible: true }).last(),
+  ).toBeVisible();
+  await expect(editor).toHaveCount(0);
+  await expect(page.getByText("Step 1 is done").first()).toHaveCount(0);
+  await expectQuiet(page);
+  // The same person returns after the service refreshes the sign-in.
+  await page.evaluate(() => sessionStorage.removeItem("visual-expired"));
+  await page.goto("/?session=n-first");
+  await expect.poll(text).toBe("half a thought");
+  await expectQuiet(page);
 });
 
 test("Start session stays within reach on a small phone", async ({ page }) => {
@@ -377,37 +282,90 @@ test("the account card invents nothing", async ({ page }) => {
   await SURFACES["account"]?.(page);
   const card = page.locator("[data-section-8-identity]");
   await expect(card).toContainText("Full sign-in");
-  await expect(card).not.toContainText(/Signed in as|Primary sign-in|Passkey|Idle/);
+  await expect(card).toContainText("Primary sign-in · Matrix");
+  await expect(card).not.toContainText(/Signed in as|Passkey|Idle|Password/);
 });
 
-test("a waiting message is edited, moved and withdrawn, one command each", async ({ page }) => {
-  await start(page, { queued: 3 });
-  await SURFACES["queue"]?.(page);
-  const list = page.getByRole("region", { name: "Queued messages" });
-  const press = (name: string, index: number) =>
-    list.getByRole("button", { name, exact: true }).nth(index).click();
-  await press("Edit message", 0);
-  await list.getByRole("textbox", { name: "Edit message" }).fill("Better words");
-  await loseNext(page, "replace");
-  await list.getByRole("button", { name: "Save" }).click();
-  // The answer was lost: look the change up, never send it again.
-  await list.getByRole("button", { name: "Check again" }).click();
-  await expect(list.getByText("Better words")).toBeVisible();
-  await expect(list.getByRole("textbox")).toHaveCount(0);
-  await press("Move down", 0);
-  await expect(list.getByText(/Better words|Waiting prompt/)).toHaveText([
-    "Waiting prompt 2",
-    "Better words",
-    "Waiting prompt 3",
-  ]);
-  await press("Withdraw message", 2);
-  await expect(list.getByText("Waiting prompt 3")).toHaveCount(0);
-  expect((await commands(page)).map(({ tag }) => tag)).toEqual(["replace", "reorder", "withdraw"]);
+async function editFirst(page: Page, late = false) {
+  const before = "Waiting prompt 1";
+  const text = before + " revised";
+  if (desktop()) {
+    await page.getByRole("button", { name: "Edit message", exact: true }).first().click();
+    const editor = page.locator(".cm-content:visible").first();
+    await expect(editor).toContainText(before);
+    await editor.click();
+    await editor.press("i");
+    await editor.press("End");
+    await expect(editor).toBeFocused();
+    await page.keyboard.insertText(" revised");
+    await expect(editor).toHaveText(text);
+    if (late) await dispatch(page, "q-1");
+    await page.locator('[data-composer-action="save-edit"]').click();
+  } else {
+    await page.getByRole("button", { name: "message actions", exact: true }).first().tap();
+    await page.getByRole("menuitem", { name: "Edit", exact: true }).tap();
+    const editor = page.locator("[data-mobile-pending-editor] textarea:visible").first();
+    await expect(editor).toHaveValue(before);
+    await editor.fill(text);
+    if (late) await dispatch(page, "q-1");
+    await page.getByRole("button", { name: "Hide keyboard" }).first().click();
+  }
 
-  // The worker is faster than the person: the typed text stays readable.
-  await press("Edit message", 1);
-  await list.getByRole("textbox", { name: "Edit message" }).fill("Too late");
-  await dispatch(page, "q-1");
-  await list.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByRole("textbox", { name: "Unsaved change" })).toHaveValue("Too late");
+  return text;
+}
+test("an edit with a lost answer is looked up once", async ({ page }) => {
+  await start(page, { queued: 3, running: true, offers: true });
+  await SURFACES["queue"]?.(page);
+  await loseNext(page, "replace");
+  const text = await editFirst(page);
+  await expect
+    .poll(async () => (await requests(page)).filter((r) => r.endsWith(" lookup")))
+    .toHaveLength(1);
+  expect(await commands(page)).toMatchObject([
+    { tag: "replace", prompt: "q-1", session: "n-first", text },
+  ]);
+  if (desktop()) {
+    const items = page.locator("[data-desktop-pending-list] [data-desktop-item]");
+    await expect(items.first()).toContainText(text);
+    const row = (id: string) => page.locator('[data-desktop-item="' + id + '"]');
+    await row("q-1").focus();
+    await row("q-1").getByRole("button", { name: "Move down" }).click();
+    await expect(items).toContainText(["Waiting prompt 2", text, "Waiting prompt 3"]);
+    await row("q-3").focus();
+    await row("q-3").getByRole("button", { name: "Remove message" }).click();
+    await page
+      .getByRole("dialog", { name: /Remove queued/ })
+      .getByRole("button", { name: /^Remove/ })
+      .click();
+    await expect(items).toHaveCount(2);
+    await expect(items).toContainText(["Waiting prompt 2", text]);
+    await page.getByRole("button", { name: /^Drafts · saved prompts/ }).click();
+    await expect(page.getByText(/No drafts yet/).first()).toBeVisible();
+    await expect(row("q-3")).toHaveCount(0);
+    expect(await commands(page)).toMatchObject([
+      { tag: "replace" },
+      { tag: "reorder", prompts: ["q-2", "q-1", "q-3"] },
+      { tag: "withdraw", prompt: "q-3" },
+    ]);
+  } else {
+    await expect(page.getByText(text, { exact: true }).first()).toBeVisible();
+    await expect(page.locator("[data-mobile-pending-editor]")).toHaveCount(0);
+    expect(await commands(page)).toHaveLength(1);
+  }
+});
+test("when the worker takes the row first, the edit stays readable", async ({ page }) => {
+  await start(page, { queued: 2, running: true, offers: true });
+  await SURFACES["queue"]?.(page);
+  const text = await editFirst(page, true);
+  await expect(
+    page.getByText("That message was already sent. Your edit is saved as a draft.").first(),
+  ).toBeVisible();
+  if (desktop()) await page.getByRole("button", { name: /^Drafts · saved prompts/ }).click();
+  await expect(page.getByText(text, { exact: true }).filter({ visible: true })).toHaveCount(1);
+  await expect
+    .poll(() => commands(page))
+    .toMatchObject([
+      { tag: "replace", prompt: "q-1", session: "n-first", text },
+      { tag: "save_draft", session: "n-first", text },
+    ]);
 });

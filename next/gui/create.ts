@@ -236,7 +236,7 @@ export class Creation {
     const placement = list.find(
       (o) =>
         o.project === body["project"] &&
-        o.account === body["provider_account_id"] &&
+        (o.of ?? o.account) === body["provider_account_id"] &&
         o.machine === body["machine_id"],
     );
     if (placement === undefined)

@@ -776,6 +776,33 @@ fn claude_codes_do_not_inherit_timed_holds_or_stops() {
         }
     }
 }
+#[test]
+fn only_codex_and_only_unauthorized_refuses_the_credential_of_a_worker() {
+    use crate::{credential_failure, credential_refused};
+    let turn = |raw: &str| RuntimeEvent::TurnEnded {
+        turn_id: "turn".into(),
+        stop_reason: format!("error: {raw}"),
+        usage: None,
+    };
+    for raw in [
+        r#"Internal error: {"codexErrorInfo":"unauthorized"}"#,
+        r#"Internal error: {"codexErrorInfo":{"responseStreamConnectionFailed":{"httpStatusCode":401}}}"#,
+    ] {
+        assert!(credential_refused("codex", &turn(raw)), "{raw}");
+        assert!(credential_failure("codex", Some(raw)), "{raw}");
+        assert!(!credential_refused("antigravity", &turn(raw)), "{raw}");
+    }
+    for raw in [
+        r#"Internal error: {"codexErrorInfo":"usageLimitExceeded"}"#,
+        r#"Internal error: {"codexErrorInfo":"misalignmentPolicyViolation"}"#,
+        r#"Internal error: {"codexErrorInfo":{"responseStreamConnectionFailed":{"httpStatusCode":403}}}"#,
+        "Internal error: unauthorized",
+    ] {
+        assert!(!credential_refused("codex", &turn(raw)), "{raw}");
+        assert!(!credential_failure("codex", Some(raw)), "{raw}");
+    }
+    assert!(!credential_failure("codex", None));
+}
 
 #[test]
 fn ordinary_failure_is_not_evidence_against_other_sessions() {

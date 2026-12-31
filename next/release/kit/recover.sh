@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# On ovh, as root, through systemd-run: after switch.sh, back.sh or setting.sh was killed (power, OOM, a person).
+#   recover.sh [--known]  reads what was under way, ends it on ONE side and says which. Without a mark it changes nothing
+# switch: the new version if it is the current one and healthy, otherwise the version before with its own configuration.
+# back: whichever version the link names. setting: the configuration that was there before.
+set -u
+KNOWN=; [ "$#" = 0 ] || exit 2
+. "$(dirname "$(readlink -f "$0")")/common.sh"
+[ "$(id -u)" = 0 ] || no "root is needed"
+lock; [ -s "$MARK" ] || no "no step was cut"
+read -r KIND A B PREVIOUS < "$MARK"; echo "cut: $KIND $A ${B:-}"; current=$(readlink $H/current); current=${current#releases/}
+to() { # to ID CONFIGURATION: this version with this file, whatever half is done
+  put "$2" $E/service.json || { echo "no copy of $2"; exit 3; }
+  [ "$1" = "$A" ] && before_link "$PREVIOUS"
+  bring "$1" && steady; }
+case $KIND in
+setting)
+  [ -s "$E/service.before-$A.json" ] || { echo "service.before-$A.json is missing"; exit 3; }
+  put "$E/service.before-$A.json" $E/service.json; mv "$E/service.before-$A.json" "$E/service.refused-$A.$(date +%s).json"
+  systemctl reset-failed matrix-next.service matrix-next-edge.service; systemctl restart matrix-next.service; systemctl start matrix-next-edge.service
+  if steady; then finish; machine_back; echo "UNCHANGED, the service answers with the configuration it had"; exit 0; fi ;;
+switch)
+  if [ "$current" = "$B" ]; then
+    if to "$B" "$E/service.to-$B.json"; then finish; machine_back; echo "SWITCHED to $B"; exit 0; fi
+    # It may have run for a while: the version before gets the ledger only if both checks say yes.
+    systemctl stop matrix-next.service; settled_ledger "$A" "$E/service.of-$A.json" || { systemctl start matrix-next.service; echo "$B is not healthy and $A may not take over, needs a person"; exit 3; }
+  fi
+  if to "$A" "$E/service.of-$A.json"; then finish; machine_back; echo "RETURNED to $A, it answers"; exit 0; fi ;;
+back)
+  if [ "$current" = "$B" ]; then
+    if to "$B" "$E/service.of-$B.json"; then finish; machine_back; echo "BACK on $B"; exit 0; fi
+  fi
+  if to "$A" "$E/service.of-$A.json"; then finish; machine_back; echo "STAYED on $A, started again"; exit 0; fi ;;
+*) echo "an unknown mark"; exit 3 ;;
+esac
+echo "IT DOES NOT ANSWER, needs a person"; exit 3

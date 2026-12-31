@@ -1,13 +1,14 @@
 // The form uses the stable agent id. Only the service resolves and pins the
 // selected revision under the session creation lock.
 import { array, record, decodeAgentRef, Refusal } from "../crates/service/contract.generated.ts";
-import { accountName, labelled } from "./names.ts";
+import { accountName, accountOf, labelled } from "./names.ts";
 import type { Json } from "./wire.ts";
 
 // The old page compares this ID with the provider account on the session
 // to choose a native fork. Keep service scopes in the catalog and on the wire.
 export function accountId(raw: unknown, scope: string): string {
-  return record(raw) && raw["session_login"] === true ? "bound-" + scope : scope;
+  const account = accountOf(raw, scope);
+  return record(raw) && raw["session_login"] === true ? "bound-" + account : account;
 }
 
 // Only the original staging picker needs the native subscription backend name.
@@ -102,7 +103,7 @@ export async function profileRequest(
     if (!array(accounts)) return error("Account unavailable.");
     const found = accounts.filter(record).filter(a =>
       a["provider"] === draft["runtime"] && typeof a["scope"] === "string" &&
-      accountId(raw, a["scope"]) === draft["account_id"]);
+      accountOf(raw, a["scope"]) === a["scope"] && accountId(raw, a["scope"]) === draft["account_id"]);
     if (found.length !== 1) return error("Account unavailable.");
     draft["account_id"] = found[0]?.["scope"];
   }

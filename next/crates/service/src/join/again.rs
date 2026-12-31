@@ -397,7 +397,7 @@ impl Joined {
         if matches!(gate, Some(StartGate::AccountHold)) {
             let reasons = self
                 .db
-                .read_with(|tx| super::end::hold_reasons(tx, &self.scope))?;
+                .read_with(|tx| super::end::hold_reasons(tx, &self.account_scope()))?;
             row.holds = (!reasons.is_empty()).then_some(reasons);
         }
         row.again = if wish {
