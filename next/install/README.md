@@ -583,6 +583,13 @@ checkout for the `file_view` and `change_view` lists. The unit supplies filtered
 it does not know. Pin a Machine built with the file socket first: an older one refuses to start with it. Without the variable the resident
 runs as before and the page shows the function disabled.
 
+The same program runs the read programs of agents (`matrix_read` with `code`) in
+a sandbox: bubblewrap, a seccomp filter and a control group of its own under
+`blitz.slice`, without network or files. The unit supplies its tools as
+`matrix-program-*` beside it. Name this Machine in `agent_programs` of the
+service only after the Machine runs this unit; without it `matrix_read` gives
+help only.
+
 `NEXT_EXECUTION` names the execution configuration in the store. Set it only on
 the Machine that serves files and commands for a worker on another Machine. The
 service names the digest of its executor in `execution.executor_digest`. Such a
