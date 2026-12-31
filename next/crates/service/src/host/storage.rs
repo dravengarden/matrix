@@ -68,6 +68,9 @@ impl Account {
             .iter()
             .fold(self.policy.clone(), |policy, extra| policy.with(extra))
     }
+    pub(super) fn browser_id(&self) -> &machine_wire::ProviderAccountId {
+        &self.provider_account_id
+    }
     pub(super) fn uuid(&self) -> &str {
         self.provider_account_id.as_str()
     }
@@ -384,6 +387,7 @@ fn choices(
         .map(|(name, machine)| json!({"name":name,"machine":machine}))
         .collect();
     let mut portable = Vec::new();
+    let browsers = !db.needs_review();
     let accounts: Vec<_> = routes
         .values()
         .filter_map(|r| {
@@ -392,6 +396,9 @@ fn choices(
             if cfg.offers().session_login {
                 row["version"] = json!(a.provider_version);
                 row["digest"] = json!(a.provider_generation_digest);
+            }
+            if browsers && cfg.machine_browsers.contains_key(&r.scope) {
+                row["machine_browser"] = json!(true);
             }
             if cfg.access_modes
                 && let Some(modes) = crate::join::modes::offer(&a.provider)
@@ -410,6 +417,9 @@ fn choices(
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if browsers && super::browser::left_behind(cfg) {
+        list["machine_browser_left"] = json!(true);
+    }
     if !cfg.display_names.is_empty() {
         list["display_names"] = json!(cfg.display_names);
     }

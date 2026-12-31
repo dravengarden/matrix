@@ -1,6 +1,7 @@
 //! Process boundary. The join owns all session decisions.
 mod access;
 mod activity;
+mod browser;
 mod call_stop;
 mod mcp;
 use mcp::calls;
@@ -208,6 +209,11 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let files = files::routes(service.clone(), peers.clone())
         .merge(checkout::routes(service.clone(), peers.clone()))
         .merge(checks::routes(service.clone(), peers.clone())?);
+    let (browser, pictures) = if blocked {
+        Default::default()
+    } else {
+        browser::routes(cfg, peers.clone(), stop.clone())?
+    };
     let activity = activity::routes(cfg, service.clone(), peers.clone());
     let side = side::routes(cfg, service.clone(), peers.clone());
     let folders = folders::routes(service.clone(), cfg.folders && !blocked);
@@ -285,6 +291,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         )
         .merge(service.read_routes().layer(axum::Extension(stop.clone())))
         .merge(files)
+        .merge(browser)
         .merge(activity)
         .merge(side)
         .merge(folders)
@@ -300,6 +307,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let router = doors
         .merge(browser_end)
         .merge(routes)
+        .merge(pictures)
         .route("/healthz", get(health));
     let guard = auth.clone();
     let app = requests(

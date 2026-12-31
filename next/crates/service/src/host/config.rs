@@ -237,6 +237,10 @@ pub struct Config {
     /// Machines which have the file search program.
     #[serde(default)]
     pub(super) file_search: BTreeSet<String>,
+    /// The Machine where an account scope opens its browser. The Machine needs
+    /// no sign-in, worker or project of that account.
+    #[serde(default)]
+    pub(super) machine_browsers: BTreeMap<String, String>,
     /// Machines whose program also shows directories and files.
     #[serde(default)]
     pub(super) file_view: BTreeSet<String>,
@@ -449,6 +453,19 @@ impl Config {
         Ok(())
     }
 
+    pub(super) fn browser_accounts(
+        &self,
+    ) -> impl Iterator<Item = (&str, &str, &machine_wire::ProviderAccountId)> {
+        self.machine_browsers.iter().filter_map(|(scope, machine)| {
+            let account = if *scope == self.scope {
+                self.account.as_ref()
+            } else {
+                self.accounts.get(scope)
+            }?;
+            Some((scope.as_str(), machine.as_str(), account.browser_id()))
+        })
+    }
+
     pub fn read(path: &Path) -> Result<Self> {
         let mut cfg: Self = serde_json::from_slice(&fs::read(path)?)
             .map_err(|_| anyhow::anyhow!("missing or invalid configuration field"))?;
@@ -553,13 +570,18 @@ impl Config {
         ensure!(
             (cfg.file_search.iter())
                 .chain(&cfg.file_view)
+                .chain(cfg.machine_browsers.values())
                 .chain(&cfg.change_view)
                 .chain(&cfg.project_checks)
                 .chain(&cfg.repository_view)
                 .chain(&cfg.extension_view)
                 .chain(&cfg.agent_programs)
                 .all(|id| cfg.machines.contains_key(id)),
-            "unknown Machine for file search"
+            "unknown Machine for file search or browser"
+        );
+        ensure!(
+            cfg.browser_accounts().count() == cfg.machine_browsers.len(),
+            "unknown account for a Machine browser"
         );
         ensure!(
             cfg.agent_reach

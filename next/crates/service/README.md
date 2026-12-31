@@ -920,10 +920,15 @@ All four settings default to false. The page discovers each from the project lis
 
   A release without these three refuses a configuration that names them. Remove
   them before you go back.
+* `machine_browsers` is empty by default. It names the Machine where an account
+  scope opens its browser; see `next/install/README.md`. Remove it before going
+  back to a release without it.
 * `extension_catalog` is empty by default. Each entry pins `plugin_id`,
   `artifact_digest`, `publisher_public_key` (OpenSSH Ed25519) and `file`,
   the absolute path to a local `DesiredPlugin` JSON envelope. Only signed,
-  data-only workspace extensions are accepted. The service reads up to 64
+  data-only workspace extensions and the signed `machine-browser` package are
+  accepted. The Machine downloads the browser itself and has up to five minutes
+  for it. The service reads up to 64
   envelopes of at most 2 MiB each at startup. If any pin fails verification
   or ssh-keygen is unavailable, the service omits the entire management offer
   and reports the reason on startup and in `/v1/projects`. Machine challenges

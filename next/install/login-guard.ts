@@ -1,5 +1,5 @@
-// The original dialog opens the sign-in page in a Machine browser, which does
-// not exist here yet, and shows the address as one raw text. These steps stand
+// The original dialog opens the sign-in page in a Machine browser. For an
+// account without one it shows the address as one raw text. These steps stand
 // in front of that text. Only this panel is added: the text stays the page's
 // own element and leaves with it when the attempt ends. The address is read
 // from there on a press, never kept, stored, logged or opened on this device.
@@ -9,8 +9,8 @@ const DEVICE = "\nDevice code ";
 
 const CSS = `
   ${PANEL}:not(:has(> button)):has(> code) > .MuiTypography-body2,
-  ${PANEL}:has(> code) > [data-link-browser-unavailable],
-  ${PANEL}:has(> code) > .MuiTypography-caption,
+  ${PANEL}:has(> [${STEPS}]) > [data-link-browser-unavailable],
+  ${PANEL}:has(> [${STEPS}]) > .MuiTypography-caption,
   ${PANEL}:has(> [${STEPS}]) > code { display: none }
   ${PANEL} > code {
     white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
