@@ -149,7 +149,7 @@ pub struct Profile {
     sets: Sets,
     http: reqwest::Client,
     // Short-lived status poll limits and request URI replay cache.
-    polls: parking_lot::Mutex<HashMap<String, Instant>>,
+    polls: parking_lot::Mutex<HashMap<String, review::PollSlot>>,
     pushed: parking_lot::Mutex<HashMap<String, Instant>>,
     #[cfg(test)]
     fixture: parking_lot::Mutex<Option<tests::Worker>>,
@@ -552,6 +552,28 @@ impl Profile {
         if status == reqwest::StatusCode::GONE {
             return Err(invalid(status).context(cardea_authorization::Error::Expired));
         }
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            && self.key.interface() == Interface::V1
+            && res.url().path().starts_with("/v1/actions/")
+            && res.url().path().ends_with("/status")
+            && res
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| {
+                    matches!(
+                        v.split(';').next(),
+                        Some("application/problem+json" | "application/json")
+                    )
+                })
+        {
+            let body = read_bounded_bytes(res, 1024, "Cardea").await?;
+            if matches!(Interface::V1.classify(429,&body),ActionHttpError::RateLimited(Some(code)) if code=="slow_down")
+            {
+                return Err(anyhow::anyhow!("status poll throttled").context(Unavailable));
+            }
+            anyhow::bail!(INVALID);
+        }
         if status == reqwest::StatusCode::CONFLICT {
             let body = read_bounded_bytes(res, 1024, "Cardea").await?;
             let refusal = self.key.interface().classify(status.as_u16(), &body);
@@ -711,7 +733,7 @@ pub fn cardea_v4_loopback_provider(root: &Path, port: u16) -> std::sync::Arc<Oid
     loopback_provider(cardea_v4_provider(root), port)
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub fn loopback_provider(
     mut provider: std::sync::Arc<OidcProvider>,
     port: u16,

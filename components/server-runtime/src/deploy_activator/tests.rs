@@ -96,10 +96,7 @@ struct Client {
     online: Option<bool>,
 }
 impl DeployConsumeClient for Client {
-    fn consume(
-        &mut self,
-        c: &Consumption,
-    ) -> cardea_authorization::Result<ConsumptionConfirmation> {
+    fn consume(&self, c: &Consumption) -> cardea_authorization::Result<ConsumptionConfirmation> {
         let online = self.online.expect("unexpected online consume");
         let state: serde_json::Value =
             serde_json::from_slice(&fs::read(&self.path).unwrap()).unwrap();
@@ -340,10 +337,7 @@ fn snapshot(path: &Path) -> serde_json::Value {
 
 struct ReconcileOnly;
 impl DeployConsumeClient for ReconcileOnly {
-    fn consume(
-        &mut self,
-        _: &Consumption,
-    ) -> cardea_authorization::Result<ConsumptionConfirmation> {
+    fn consume(&self, _: &Consumption) -> cardea_authorization::Result<ConsumptionConfirmation> {
         panic!("cannot repeat consume")
     }
     fn reconcile(&self, c: &Consumption) -> cardea_authorization::Result<ConsumptionConfirmation> {

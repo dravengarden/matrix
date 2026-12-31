@@ -89,7 +89,17 @@ impl CardeaV4DeployConsumeClient {
 }
 
 impl DeployConsumeClient for CardeaV4DeployConsumeClient {
-    fn consume(&mut self, c: &Consumption) -> AuthorizationResult<ConsumptionConfirmation> {
+    fn preflight_consume(&self) -> Result<(), DeployApprovalError> {
+        let profile = self
+            .provider
+            .v4()
+            .ok_or(DeployApprovalError::InvalidRequest)?;
+        tokio::runtime::Handle::current()
+            .block_on(profile.preflight_deploy())
+            .map_err(|_| DeployApprovalError::PersistenceFailed)
+    }
+
+    fn consume(&self, c: &Consumption) -> AuthorizationResult<ConsumptionConfirmation> {
         self.execute(c, ConsumeStep::Consume)
     }
 

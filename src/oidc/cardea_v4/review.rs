@@ -12,6 +12,17 @@ use cardea_oidc_client::actions::{
     VerifiedActionReceipt, build_action_create_body, verify_action_status_receipt,
 };
 
+pub(super) type PollSlot = std::sync::Arc<tokio::sync::Mutex<tokio::time::Instant>>;
+
+// Keep the lock through proof journaling, signing and the entire HTTP call.
+// Even an error or cancellation starts a fresh cooldown before unlocking.
+struct PollGuard(tokio::sync::OwnedMutexGuard<tokio::time::Instant>);
+impl Drop for PollGuard {
+    fn drop(&mut self) {
+        *self.0 = tokio::time::Instant::now() + Duration::from_secs(3);
+    }
+}
+
 pub const OP_DEPLOY_ACTIVATE: &str = "deploy.activate";
 pub const OP_PLUGIN_INSTALL: &str = "plugin.install";
 pub const OP_PREFERENCE_UPDATE: &str = "preference.update";
@@ -365,25 +376,26 @@ impl Profile {
         Ok(verified)
     }
 
-    // The browser can wake early or send a second poll from another tab.
-    // Space v1 requests locally, including the final status before consumption.
-    async fn pace_status(&self, request_id: &str) -> Result<()> {
-        let wait = {
+    async fn pace_status(&self, request_id: &str) -> Result<PollGuard> {
+        let slot = {
             let mut polls = self.polls.lock();
-            let now = Instant::now();
-            let spacing = Duration::from_secs(3);
-            polls.retain(|_, until| *until > now);
-            let next = polls.get(request_id).copied().unwrap_or(now);
-            if next > now + spacing || polls.len() >= MAX_TRANSACTIONS {
+            let now = tokio::time::Instant::now();
+            // A waiter owns a reference even before acquiring the per-ID lock.
+            polls.retain(|_, slot| {
+                std::sync::Arc::strong_count(slot) > 1
+                    || slot.try_lock().map_or(true, |next| *next > now)
+            });
+            if polls.len() >= MAX_TRANSACTIONS && !polls.contains_key(request_id) {
                 return Err(anyhow::anyhow!("poll pending").context(Unavailable));
             }
-            polls.insert(request_id.to_owned(), next + spacing);
-            next - now
+            polls
+                .entry(request_id.to_owned())
+                .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(now)))
+                .clone()
         };
-        if !wait.is_zero() {
-            tokio::time::sleep(wait).await;
-        }
-        Ok(())
+        let next = slot.lock_owned().await;
+        tokio::time::sleep_until(*next).await;
+        Ok(PollGuard(next))
     }
 
     async fn poll_status(&self, store: &Store, request_id: &str) -> Result<ActionStatusResponse> {
@@ -392,9 +404,10 @@ impl Profile {
             .interface()
             .action_status_path(request_id)
             .map_err(invalid)?;
-        if self.key.interface() == Interface::V1 {
-            self.pace_status(request_id).await?;
-        }
+        let _poll = match self.key.interface() {
+            Interface::V1 => Some(self.pace_status(request_id).await?),
+            Interface::V4 => None,
+        };
         let raw_reply = self.post_raw(store, &path, b"{}".to_vec()).await?;
         let Decision::Known(status) = self
             .key
@@ -755,16 +768,21 @@ impl Profile {
 }
 
 impl Profile {
+    /// Before the deployment gate fences a fresh consume, check the pinned
+    /// receipt key against the live v1 sets. Reconciliation needs no refresh.
+    pub async fn preflight_deploy(&self) -> Result<()> {
+        if self.key.interface() == Interface::V1 {
+            self.check_machine_sets().await?;
+        }
+        Ok(())
+    }
+
     pub async fn consume_deploy(
         &self,
         store: &Store,
         c: &DeployConsumption<'_>,
     ) -> cardea_authorization::Result<ActionConsumeResponse> {
         c.check_deadline()?;
-        if self.key.interface() == Interface::V1 {
-            self.check_sets().await.map_err(deploy_error)?;
-            c.check_deadline()?;
-        }
         let path = self
             .key
             .interface()

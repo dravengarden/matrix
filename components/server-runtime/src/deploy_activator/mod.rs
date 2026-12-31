@@ -23,10 +23,14 @@ pub use pack_host::{ActorPackArtifact, LocalPackDeployHost, PackProvenance, Pack
 mod tests;
 
 /// Authenticate the pending request and reconcile a single consume against
-/// Cardea. Called synchronously after the durable local reservation.
+/// Cardea. Only consume and reconcile run after the durable reservation.
 pub trait DeployConsumeClient: Send {
+    fn preflight_consume(&self) -> Result<(), DeployApprovalError> {
+        Ok(())
+    }
+
     fn consume(
-        &mut self,
+        &self,
         consumption: &Consumption,
     ) -> cardea_authorization::Result<ConsumptionConfirmation>;
     /// Return only an authenticated matching consumed result from /reconcile.
@@ -341,7 +345,7 @@ impl State {
             request,
             *now,
             store,
-            |outcome| {
+            |outcome, step| {
                 if candidate.reader_version < candidate.dataset_floor
                     || (TrialMode::from(outcome) == TrialMode::Forward
                         && candidate.writer_version < candidate.installed_writer)
@@ -353,6 +357,9 @@ impl State {
                         return Err(DeployApprovalError::TargetMismatch);
                     }
                     pool.preflight(spec, lkg || TrialMode::from(outcome) == TrialMode::Recovery)?;
+                }
+                if step == Some(ConsumeStep::Consume) {
+                    client.preflight_consume()?;
                 }
                 Ok(())
             },

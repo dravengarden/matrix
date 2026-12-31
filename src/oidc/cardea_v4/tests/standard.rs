@@ -176,3 +176,62 @@ async fn cardea_v1_deployment_loopback() -> Result<()> {
     let _ = server.await;
     Ok(())
 }
+
+#[tokio::test]
+async fn cardea_v1_concurrent_status_waits_after_slow_down_and_stays_pending() -> Result<()> {
+    use axum::http::StatusCode;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let dir = tempfile::tempdir()?;
+    let provider = loopback_provider(
+        Arc::new(load(&serde_json::to_vec(&standard(dir.path()))?)?),
+        listener.local_addr()?.port(),
+    );
+    let profile = provider.v4().unwrap();
+    let db = store().await?;
+    let action = sample_install_action(profile);
+    let id = intent();
+    let approval = polled_approval();
+    db.reserve_v4_intent(&id, action.binding()).await?;
+    db.bind_v4_request(&id, action.binding(), &approval.request_id)
+        .await?;
+
+    let calls = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let observed = calls.clone();
+    let app = Router::new().fallback(move |uri: Uri| {
+        let times = observed.clone();
+        async move {
+            assert_eq!(uri.path(), format!("/v1/actions/{}/status", request_id()));
+            let first = {
+                let mut events = times.lock();
+                events.push(Instant::now());
+                events.len() == 1
+            };
+            if first {
+                tokio::time::sleep(Duration::from_millis(450)).await;
+                times.lock().push(Instant::now());
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(CONTENT_TYPE, "application/problem+json")],
+                    Json(json!({"code":"slow_down","request_id":"trace"})),
+                );
+            }
+            (
+                StatusCode::OK,
+                [(CONTENT_TYPE, "application/json")],
+                Json(json!({"phase":"pending","revision":0})),
+            )
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let poll = || profile.admit(&db, &id, &action, &approval);
+    let (first, second) = tokio::join!(poll(), poll());
+    server.abort();
+    let _ = server.await;
+    assert!(first?.is_none() && second?.is_none());
+    assert!(db.v4_intent(&id).await?.receipt_jti.is_none());
+    let events = calls.lock();
+    assert_eq!(events.len(), 3);
+    assert!(events[2].duration_since(events[1]) >= Duration::from_secs(3));
+    Ok(())
+}

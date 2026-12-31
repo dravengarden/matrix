@@ -678,7 +678,7 @@ fn confirmed_deadline_is_durable_before_start_and_expiry_blocks_dispatch() {
         &req,
         || clock.get(),
         &mut store,
-        |_| Ok(()),
+        |_, _| Ok(()),
         |c, step| {
             assert_eq!(step, ConsumeStep::Consume);
             clock.set(NOW + 120_000);
@@ -699,7 +699,7 @@ fn confirmed_deadline_is_durable_before_start_and_expiry_blocks_dispatch() {
             &req,
             || clock.get(),
             &mut store,
-            |_| Ok(()),
+            |_, _| Ok(()),
             |_, _| panic!("expired reconciliation")
         )
         .err(),
