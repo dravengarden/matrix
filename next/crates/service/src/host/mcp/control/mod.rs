@@ -33,11 +33,14 @@ struct Part {
 
 const PARTS: &[Part] = &[queue::PART, sessions::PART];
 
-const READS: &[Operation] = &[Operation {
-    name: "operations.receipt",
-    write: false,
-    input: "{operation:string}; full durable result for this parent; select/paginate large results",
-}];
+const READS: &[Operation] = &[
+    Operation {
+        name: "operations.receipt",
+        write: false,
+        input: "{operation:string}; full durable result for this parent; select/paginate large results",
+    },
+    queue::OPTIONS,
+];
 
 pub(super) const FAMILY: Family = Family {
     operations: &[
@@ -74,6 +77,7 @@ impl Write {
             digest: self.digest.clone(),
             receipt,
             watch: None,
+            turn: None,
         }
     }
 
@@ -294,19 +298,20 @@ fn read(door: &Door, op: &str, args: &Value) -> Result<Value, Error> {
         }
         _ => {
             errors::only_keys(args, &["name", "input", "selection"])?;
-            if find(errors::text(args, "name")?)
-                .ok_or("unknown_operation")?
-                .write
-            {
+            let op = find(errors::text(args, "name")?).ok_or("unknown_operation")?;
+            if op.write {
                 return Err("read_only".into());
             }
             let input = &args["input"];
-            errors::only_keys(input, &["operation"])?;
-            let value = door
-                .root
-                .operation(caller, errors::text(input, "operation")?)
-                .map_err(|_| Error::from("unavailable"))?
-                .map_or_else(unknown, |(_, receipt)| receipt);
+            let value = if op.name == queue::OPTIONS.name {
+                queue::options(door, input)?
+            } else {
+                errors::only_keys(input, &["operation"])?;
+                door.root
+                    .operation(caller, errors::text(input, "operation")?)
+                    .map_err(|_| Error::from("unavailable"))?
+                    .map_or_else(unknown, |(_, receipt)| receipt)
+            };
             let all = json!({"describe":true});
             if args.get("selection").is_some_and(|s| !s.is_object()) {
                 return Err(errors::argument("selection must be an object"));

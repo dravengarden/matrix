@@ -4,6 +4,8 @@ use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 use std::collections::BTreeSet;
 
+pub(crate) mod past;
+
 /// A watch older than this stops silently; the sender can still read state.
 const MAX_WATCH_MS: u64 = 24 * 60 * 60 * 1000;
 const MAX_WATCHES: usize = 256;
@@ -73,6 +75,8 @@ pub(crate) struct Order {
     pub receipt: Value,
     /// The watch to open on the message.
     pub watch: Option<String>,
+    /// The turn that has to run still when the message is stored.
+    pub turn: Option<DeliveryTarget>,
 }
 
 impl Order {
@@ -112,6 +116,12 @@ impl Order {
             !service.wider_mode(tx, target, &self.caller, &sender)?,
             WIDER
         );
+        if let Some(turn) = &self.turn {
+            ensure!(
+                past::running(tx, target)?.is_some_and(|(_, now)| now == *turn),
+                past::TURN_CHANGED
+            );
+        }
         self.receipt(tx, now)?;
         if let Some(id) = &self.watch {
             ensure!(!full(tx)?, "too many watches");
@@ -138,6 +148,9 @@ pub(crate) enum Way {
     Queue {
         front: bool,
     },
+    /// First, and instead of the turn that runs. With a target only instead of
+    /// that turn, without one also past a pause of the queue.
+    Past(Option<DeliveryTarget>),
     /// Into the turn that runs, at the next checkpoint if the flag is set.
     Turn(Option<DeliveryTarget>, bool),
 }
@@ -327,8 +340,10 @@ impl Joined {
                 return Ok(None);
             };
             let mut receipt: Value = serde_json::from_str(&raw)?;
-            // An addition to a turn is settled by the worker, later.
-            if receipt["status"] == "pending" {
+            if receipt["status"] == "pending" && receipt["delivery"] == "interrupt" {
+                past::outcome(tx, &mut receipt)?;
+            } else if receipt["status"] == "pending" {
+                // An addition to a turn is settled by the worker, later.
                 let state: Option<String> = tx
                     .query_row(
                         "SELECT state FROM service_steers WHERE session=? AND operation=?",
@@ -370,7 +385,7 @@ impl Joined {
         prompt: &str,
         text: &str,
         way: Way,
-        order: Order,
+        mut order: Order,
     ) -> Result<()> {
         ensure!(!(self.full)(), present::NoRoom);
         let by = Principal::Agent(order.caller.clone());
@@ -399,8 +414,14 @@ impl Joined {
             service.steer_with(&by, &q, Some(&order))?;
             return Ok(());
         }
-        let Way::Queue { front } = way else {
-            bail!("no way")
+        let (front, past) = match way {
+            Way::Past(turn) => {
+                let before = self.before(session, turn.as_ref())?;
+                order.turn = turn;
+                (true, Some(before))
+            }
+            Way::Queue { front } => (front, None),
+            Way::Turn(..) => bail!("no way"),
         };
         let request = Request::Prompt(Prompt {
             wrap: None,
@@ -427,6 +448,9 @@ impl Joined {
             service.admit_prompt(session, admit).await?;
         } else {
             admit().await?;
+        }
+        if let Some(turn) = past {
+            service.push(session, prompt, turn.as_deref()).await;
         }
         Ok(())
     }

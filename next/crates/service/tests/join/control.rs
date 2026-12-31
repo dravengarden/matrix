@@ -30,6 +30,10 @@ impl Rig {
         let args = json!({"domain":"control","operation":op});
         Ok(self.ask("n-a", "", "receipts.get", args).await?["value"].clone())
     }
+    async fn options(&mut self, session: &str) -> Result<Value> {
+        let args = json!({"name":"queue.options","input":{"session_id":session},"selection":{"describe":false}});
+        Ok(self.ask("n-a", "", "control.read", args).await?["value"]["page"]["data"].clone())
+    }
     /// What the caller was told, without its own first prompt.
     fn told(&self) -> Vec<String> {
         self.texts("n-a")[1..]
@@ -268,6 +272,100 @@ async fn a_message_joins_the_running_turn_or_says_that_it_did_not() -> Result<()
         .await?;
     assert_eq!(late["value"]["status"], "not_delivered", "{late}");
     ensure!(r.other.len() == 1 && r.texts(TARGET) == ["keep"]);
+    r.host.stop().await
+}
+
+/// It replaces the turn it names, once, and nothing else of the queue.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn an_interrupt_replaces_the_turn_it_names() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        v["send_first"] = json!(true);
+        v["queue_control"] = json!(true);
+    })
+    .await?;
+    r.pump(500).await?;
+    let options = r.options(TARGET).await?;
+    let target = options["target"].clone();
+    ensure!(target["turn_id"].is_string(), "{options}");
+    assert_eq!(options["paused"], false, "{options}");
+    r.apply("later", submit(TARGET, "later", json!({}))).await?;
+    let without = submit(TARGET, "x", json!({"delivery":"interrupt"}));
+    let without = r.apply("without", without).await?;
+    assert_eq!(
+        without["value"]["error"], "interrupt_requires_target_from_queue_options",
+        "{without}"
+    );
+    let mut other = target.clone();
+    other["turn_id"] = json!("another");
+    let other = submit(TARGET, "x", json!({"delivery":"interrupt","target":other}));
+    let other = r.apply("other", other).await?;
+    assert_eq!(other["value"]["status"], "not_delivered", "{other}");
+    assert_eq!(other["value"]["message"], "the captured turn has changed");
+    ensure!(r.other.is_empty(), "{:?}", r.other);
+    let ask = submit(
+        TARGET,
+        "now",
+        json!({"delivery":"interrupt","target":target}),
+    );
+    let sent = r.apply("now", ask.clone()).await?;
+    assert_eq!(sent["value"]["status"], "pending", "{sent}");
+    ensure!(
+        r.other.len() == 1 && r.other[0].contains("cancel"),
+        "{:?}",
+        r.other
+    );
+    ensure!(r.texts(TARGET) == ["keep"], "sent into the old turn");
+    r.finish(TARGET, "Cancelled").await?;
+    r.until("the message did not run", |r| r.texts(TARGET).len() == 2)
+        .await?;
+    let known = r.apply("now", ask).await?;
+    assert_eq!(known["value"]["status"], "submitted", "{known}");
+    assert_eq!(r.control_receipt("now").await?, known["value"]);
+    r.finish(TARGET, "EndTurn").await?;
+    r.until("the queue did not go on", |r| r.texts(TARGET).len() == 3)
+        .await?;
+    ensure!(r.texts(TARGET) == ["keep", "now", "later"] && r.other.len() == 1);
+    r.host.stop().await
+}
+
+/// It passes a pause alone. The others behind it wait on.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_forced_message_passes_the_turn_and_the_pause() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        v["send_first"] = json!(true);
+        v["queue_control"] = json!(true);
+    })
+    .await?;
+    r.pump(500).await?;
+    r.apply("later", submit(TARGET, "later", json!({}))).await?;
+    r.person(json!({"tag":"pause","session":TARGET,"operation":"rest","paused":true}))
+        .await?;
+    let sent = r
+        .apply("cut", submit(TARGET, "cut", json!({"force":true})))
+        .await?;
+    assert_eq!(sent["value"]["status"], "accepted", "{sent}");
+    ensure!(r.other.len() == 1, "{:?}", r.other);
+    r.finish(TARGET, "Cancelled").await?;
+    r.until("the first did not run", |r| r.texts(TARGET).len() == 2)
+        .await?;
+    r.finish(TARGET, "EndTurn").await?;
+    r.pump(1000).await?;
+    ensure!(r.texts(TARGET) == ["keep", "cut"], "the pause was lifted");
+    assert_eq!(r.options(TARGET).await?["paused"], true);
+    r.apply("idle", submit(TARGET, "idle", json!({"force":true})))
+        .await?;
+    r.until("the second did not run", |r| r.texts(TARGET).len() == 3)
+        .await?;
+    r.finish(TARGET, "EndTurn").await?;
+    r.pump(1000).await?;
+    ensure!(r.texts(TARGET) == ["keep", "cut", "idle"] && r.other.len() == 1);
+    let both = submit(TARGET, "x", json!({"force":true,"notify":true}));
+    let both = r.apply("both", both).await?;
+    assert_eq!(both["value"]["error"], "notify_requires_next_turn");
     r.host.stop().await
 }
 

@@ -1,12 +1,12 @@
 //! Messages to another session: the old names queue.*.
 use super::{
-    Operation, Part, Write,
+    Door, Operation, Part, Write,
     errors::{self, Error, argument, only_keys},
 };
 use crate::{
     generated::{DeliveryMode, DeliveryTarget},
     join::{
-        control::{INVALID, Target, Way, again},
+        control::{INVALID, Target, Way, again, past},
         present::NoRoom,
     },
 };
@@ -22,12 +22,35 @@ pub(super) const PART: Part = Part {
     answer: |write| Box::pin(submit(write)),
 };
 
-// The old text without what is missing here: content, force and interrupt,
-// the wait command of the CLI, and queue.options.
-const SUBMIT: &str = "{session_id:string,text:string,delivery?:'next_turn'|'current_turn'|'next_checkpoint'|'session_default',target?:{worker_epoch:string,turn_id:string},front?:boolean,notify?:boolean,wait_ms_before_async?:integer}; omitted delivery is next_turn. notify:true (next_turn, another session) queues one [Matrix] notice into this session when that prompt's turn ends (and a no-activity reminder): end your turn instead of polling; the receipt's next says what to do. wait_ms_before_async requires notify:true; the watch falls back to its notice. next_checkpoint consumes after foreground tools or at turn end. session_default resolves before self-steer checks. Observe pending/unknown receipts; never retry with a new operation. To correct a running target use current_turn; a not_delivered receipt means its turn already ended, so resubmit as next_turn with notify:true";
+pub(super) const OPTIONS: Operation = Operation {
+    name: "queue.options",
+    write: false,
+    input: "{session_id:string}",
+};
+
+/// The state and the running turn that a delivery needs.
+pub(super) fn options(door: &Door, input: &Value) -> Result<Value, Error> {
+    errors::only_keys(input, &["session_id"])?;
+    let session = errors::text(input, "session_id")?;
+    let caller = &door.binding.launch.session_id;
+    match door.root.message_target(caller, session) {
+        Ok(Target::Missing) => return Err("not_found".into()),
+        Ok(_) => {}
+        Err(_) => return Err("unavailable".into()),
+    }
+    door.root
+        .queue_options(session)
+        .map_err(|_| "unavailable".into())
+}
+
+// The old text without what is missing here: content and the wait command of
+// the CLI.
+const SUBMIT: &str = "{session_id:string,text:string,delivery?:'next_turn'|'current_turn'|'next_checkpoint'|'interrupt'|'session_default',target?:{worker_epoch:string,turn_id:string},front?:boolean,force?:boolean,notify?:boolean,wait_ms_before_async?:integer}; omitted delivery is next_turn. notify:true (next_turn, another session) queues one [Matrix] notice into this session when that prompt's turn ends (and a no-activity reminder): end your turn instead of polling; the receipt's next says what to do. wait_ms_before_async requires notify:true; the watch falls back to its notice. Read queue.options for exact target and native controls. next_checkpoint consumes after foreground tools or at turn end. interrupt requires target, cancels that turn and sends once while preserving Pause/other rows. session_default resolves before self-steer checks. Observe pending/unknown receipts; never retry with a new operation. To correct a running target use current_turn; a not_delivered receipt means its turn already ended, so resubmit as next_turn with notify:true";
 
 /// How long the answer waits for the worker to take an addition to its turn.
 const REPLY: Duration = Duration::from_millis(500);
+/// How long it waits for the end of the turn that a message replaces.
+const STOPPED: Duration = Duration::from_secs(4);
 
 fn rejected(code: &str, next: &str) -> Value {
     json!({"status":"rejected","error":code,"next":next})
@@ -120,12 +143,6 @@ fn message(input: &Value, delivery: &str) -> Result<(Way, String), Error> {
             "this command route takes queued delivery; consult queue.options for supported delivery modes",
         ));
     }
-    if force || delivery == "interrupt" {
-        return Err(Error {
-            code: "capability_disabled".into(),
-            detail: Some("delivery interrupt is not available in the new Matrix".into()),
-        });
-    }
     if input
         .get("content")
         .is_some_and(|content| content.as_array().is_none_or(|parts| !parts.is_empty()))
@@ -141,6 +158,9 @@ fn message(input: &Value, delivery: &str) -> Result<(Way, String), Error> {
     if text.trim().is_empty() {
         return Err(argument("text must not be empty"));
     }
+    if delivery == "interrupt" && input.get("delivery").is_none() {
+        return Ok((Way::Past(None), text));
+    }
     if !turn {
         return Ok((Way::Queue { front }, text));
     }
@@ -149,6 +169,10 @@ fn message(input: &Value, delivery: &str) -> Result<(Way, String), Error> {
         .map(|target| serde_json::from_value::<DeliveryTarget>(target.clone()))
         .transpose()
         .map_err(|_| argument(CHECK))?;
+    if delivery == "interrupt" {
+        let target = target.ok_or("interrupt_requires_target_from_queue_options")?;
+        return Ok((Way::Past(Some(target)), text));
+    }
     Ok((Way::Turn(target, delivery == "next_checkpoint"), text))
 }
 
@@ -217,7 +241,8 @@ async fn submit(mut write: Write) -> Value {
             return write.rejected(json!({"status":"rejected","error":said,"message":message}));
         }
     };
-    let turn = matches!(way, Way::Turn(..));
+    let interrupt = matches!(way, Way::Past(Some(_)));
+    let turn = interrupt || matches!(way, Way::Turn(..));
     let mut order = write.order(if turn {
         json!({"status":"pending","outcome":"unknown","delivery":delivery,"target":session})
     } else {
@@ -241,7 +266,7 @@ async fn submit(mut write: Write) -> Value {
         .await;
     let Err(error) = sent else {
         return if turn {
-            taken(&write).await
+            taken(&write, if interrupt { STOPPED } else { REPLY }).await
         } else {
             write.settled(None)
         };
@@ -259,9 +284,20 @@ async fn submit(mut write: Write) -> Value {
     if again(&said) {
         return write.settled(Some(error));
     }
+    let said = said
+        .strip_prefix("not accepted: ")
+        .filter(|said| past::is_reason(said))
+        .map_or(said.clone(), str::to_owned);
+    if said == past::NEEDS_PERSON {
+        return write.rejected(json!({"status":"rejected","error":said}));
+    }
     // A definite no of the service. Whatever got a receipt meanwhile wins.
     write.rejected(if turn {
-        json!({"status":"not_delivered","delivery":delivery,"message":said})
+        let mut receipt = json!({"status":"not_delivered","delivery":delivery,"message":said});
+        if interrupt {
+            receipt["reason"] = json!("turn_unavailable");
+        }
+        receipt
     } else {
         json!({"status":"rejected","completion":"observe domain state","message":said})
     })
@@ -277,8 +313,8 @@ fn next_step(notify: bool, own: bool) -> &'static str {
     }
 }
 
-async fn taken(write: &Write) -> Value {
-    let until = tokio::time::Instant::now() + REPLY;
+async fn taken(write: &Write, wait: Duration) -> Value {
+    let until = tokio::time::Instant::now() + wait;
     loop {
         let answer = write.settled(None);
         if answer["value"]["status"] != "pending" || tokio::time::Instant::now() >= until {
