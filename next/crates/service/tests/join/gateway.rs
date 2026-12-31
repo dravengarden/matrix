@@ -97,6 +97,8 @@ async fn agent_list_does_not_admit_tasks() -> Result<()> {
         json!({"source":{"kind":"workspace_file","path":"a.md"}}),
     );
     assert_eq!(ask(&mut ws, &g, present).await?["state"], "error");
+    let closed = help(&mut ws, &g, "sessions").await?;
+    assert_eq!(closed["error"]["code"], "capability_disabled", "{closed}");
     let list = ask(&mut ws, &g, invoke("calls.list", json!({}))).await?;
     assert_eq!(list["value"]["calls"], json!([]), "{list}");
     host.stop().await
@@ -202,7 +204,17 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             "calls.get",
             "calls.result",
             "calls.list",
-            "calls.cancel"
+            "calls.cancel",
+            "sessions.info",
+            "sessions.list",
+            "sessions.history",
+            "sessions.event",
+            "sessions.events",
+            "sessions.search",
+            "sessions.usage",
+            "sessions.queue",
+            "sessions.drafts",
+            "sessions.message"
         ])
     );
     let both = help(&mut ws, &g, "calls,review").await?["value"].take();
@@ -211,13 +223,16 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
         both["topics"]["calls"],
         help(&mut ws, &g, "calls").await?["value"]
     );
-    for missing in [
-        "widgets.publish",
-        "swarm",
-        "sessions.history",
-        "docs",
-        "calls,code",
-    ] {
+    let history = help(&mut ws, &g, "sessions.history").await?;
+    let types = history["value"]["types"]
+        .as_str()
+        .context("sessions help")?;
+    for name in index["actions"].as_array().context("actions")? {
+        if let Some(method) = name.as_str().and_then(|op| op.strip_prefix("sessions.")) {
+            assert!(types.contains(&format!("\n    {method}(")), "{method}");
+        }
+    }
+    for missing in ["widgets.publish", "swarm", "docs", "calls,code"] {
         let answer = help(&mut ws, &g, missing).await?;
         assert_eq!(answer["error"]["code"], "capability_disabled", "{answer}");
         assert!(
