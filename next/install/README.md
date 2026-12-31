@@ -634,8 +634,10 @@ The host must meet `docs/machine-browser.md`. The signed `machine-browser`
 plugin must be installed: pin its release in `extension_catalog` and install it
 under Manage extensions. Set `ipv4_per_unit = true` under `[browser]` in
 `config/matrix-device.toml` of the state directory. Without both switches no
-browser is offered or opened. Remove `machine_browsers` before going back to a
-service without it.
+browser is offered or opened. Before removing an
+account from `machine_browsers`, reset its browser in the page. Afterwards the
+page no longer reaches it and the saved sign-in stays on the Machine. Remove
+the whole setting before going back to a service without it.
 
 On ovh-us the old Machine keeps its browser. The new one runs as a system user
 of its own, so neither sees the units, sockets or profiles of the other, and
