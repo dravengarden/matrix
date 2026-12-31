@@ -59,12 +59,16 @@ type Setup = (
     Value,
 );
 async fn setup(root: &Path, mode: &str) -> Result<Setup> {
-    setup_with(root, mode, false).await
+    setup_with(root, mode, false, false).await
 }
-async fn setup_with(root: &Path, mode: &str, stopping: bool) -> Result<Setup> {
+async fn setup_with(root: &Path, mode: &str, stopping: bool, fork: bool) -> Result<Setup> {
     let cfg = config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     v["agent_calls"] = json!({"mode":mode});
+    if fork {
+        v["fork"] = json!(true);
+        v["fork_target"] = json!(true);
+    }
     if stopping {
         v["trash"] = json!(true);
         v["project_checks"] = json!(["fixture"]);
@@ -669,7 +673,7 @@ async fn stop_child(parent: Parent) -> Result<()> {
     let review = matches!(parent, Parent::Review);
     let mode = if review { "reviews" } else { "tasks" };
     let (mut host, mut ws, g, cfg, key, enc, original, prompt) =
-        setup_with(root.path(), mode, true).await?;
+        setup_with(root.path(), mode, true, false).await?;
     let args = if review {
         json!({"provider":"codex","title":"diff","purpose":"review","text":"check","base":"a".repeat(40),"commit":"b".repeat(40)})
     } else {
@@ -2302,6 +2306,26 @@ async fn widget_image_from_message_and_later_tool_result() -> Result<()> {
             "reader refused"
         );
         return Ok(());
+    }
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn managed_call_cannot_be_forked() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g, ..) = setup_with(root.path(), "tasks", false, true).await?;
+    let call = ask(&mut ws, &g, invoke("calls.start", task())).await?;
+    assert_eq!(call["state"], "ok", "{call}");
+    let mut q =
+        json!({"tag":"fork","source":call["value"]["child"],"operation":"copy","session":"n-copy"});
+    for target in [false, true] {
+        if target {
+            q["target"] =
+                json!({"linked":true,"project":"demo","provider":"codex","account":"fixture"})
+        }
+        let error = format!("{:?}", api(&host, &q).await.unwrap_err());
+        ensure!(error.contains("A managed call cannot be forked"), "{error}");
     }
     host.stop().await
 }

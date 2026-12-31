@@ -132,6 +132,16 @@ impl Joined {
             "session already exists"
         );
         self.db.read_with(|tx| shelved::open(tx, &q.source))?;
+        // As on the original duplicate-options path, refuse a managed
+        // child before preparing either a linked copy or a native fork.
+        let managed: bool = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE child=?)",
+                [&q.source],
+                |r| r.get(0),
+            )?)
+        })?;
+        ensure!(!managed, "not accepted: A managed call cannot be forked");
         let target = q.target.as_ref();
         ensure!(
             target.is_none() || self.offers.fork_target,
@@ -300,10 +310,7 @@ impl Joined {
             [s],
             |r| r.get(0),
         )?;
-        ensure!(
-            !special,
-            "not accepted: a session made by an agent call cannot be forked"
-        );
+        ensure!(!special, "not accepted: A managed call cannot be forked");
         let project::Checkout::Ready(_) = Self::checkout_in(tx, s)? else {
             bail!("not accepted: wait until the worktree of this session is ready")
         };
