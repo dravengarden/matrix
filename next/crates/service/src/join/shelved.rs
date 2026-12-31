@@ -163,8 +163,8 @@ mod tests {
             .collect()
     }
 
-    fn shelf() -> Result<Shelf> {
-        let shelf = Shelf::new()?.with(|service| {
+    fn configured(shelf: Shelf) -> Result<Shelf> {
+        shelf.with(|service| {
             let service = service.with_uploads().with_link("owner")?;
             Ok(service.with_offers(manage::Offers {
                 drafts: true,
@@ -182,7 +182,11 @@ mod tests {
                 empty_trash: true,
                 ..Default::default()
             }))
-        })?;
+        })
+    }
+
+    fn shelf() -> Result<Shelf> {
+        let shelf = configured(Shelf::new()?)?;
         for s in ["n-a", "n-b"] {
             shelf.add(s, &json!([]), &json!([]))?;
         }
@@ -219,8 +223,9 @@ mod tests {
                     .filter(|name| !name.is_empty())
             })
             .collect();
+        let seed = shelf()?.close();
         for (does, raw) in commands() {
-            let shelf = shelf()?;
+            let shelf = configured(Shelf::copy_from(&seed)?)?;
             let request: Request =
                 serde_json::from_value(raw.clone()).with_context(|| raw.to_string())?;
             let name = format!("{request:?}");
@@ -856,11 +861,13 @@ mod tests {
             ),
             (picture.as_str(), Value::Null),
         ];
+        let seed = shelf()?;
+        seed.add("n-c", &json!([]), &json!([]))?;
+        seed.lift("n-c")?;
+        let seed = seed.close();
         for (path, body) in ways {
             for s in ["n-a", "n-b"] {
-                let shelf = shelf()?;
-                shelf.add("n-c", &json!([]), &json!([]))?;
-                shelf.lift("n-c")?;
+                let shelf = configured(Shelf::copy_from(&seed)?)?;
                 let mut body = body.clone();
                 let text = if body.is_null() {
                     "picture".to_owned()
@@ -869,6 +876,7 @@ mod tests {
                     body.to_string()
                 };
                 let before = (holds(&shelf, "n-a")?, holds(&shelf, "n-c")?);
+                assert!(before.0.is_some() && before.1.is_some());
                 let (status, said) = send(&shelf, path, text, s).await?;
                 if s == "n-a" {
                     assert!(status == 409 || status == 503, "{path} {status}");
