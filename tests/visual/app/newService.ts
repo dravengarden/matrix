@@ -141,6 +141,17 @@ for (let index = 1; index <= (boot.queued ?? 0); index += 1)
     state: { tag: "waiting", reason: { tag: "queued" } },
   });
 
+if (boot.waking !== undefined) {
+  first.items.push({
+    prompt: "p-waking",
+    text: "Continue with the release.",
+    state: { tag: "waiting", reason: { tag: "queued" } },
+  });
+  first.summary["start"] =
+    boot.waking === "starting"
+      ? { tag: "starting", attempt_id: "a-2", reason: "Waiting for worker readiness." }
+      : { tag: "refused", reason: "The worker could not start." };
+}
 /** Stored readings: a five-hour and a weekly window of each account. */
 function settings(name: string): Response {
   const reset = Math.floor(Date.now() / 1000) + 7_200;
