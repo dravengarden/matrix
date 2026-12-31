@@ -1,3 +1,4 @@
+import { newServiceOnly } from "../auth/probeLater";
 import { forgetBtw, receiveBtw, reconcileBtw } from "../btw/btwStore";
 import { isContextClear } from "../contextBoundaries";
 import { networkDiagnostic } from "../networkUiTelemetry";
@@ -720,6 +721,12 @@ export function handle(msg: Outbound): void {
 }
 
 export function applyBootstrapMessage(message: Outbound, bootstrapGen: number, applyConfig: boolean, through: number | null = 0): void {
+  // The new adapter probes side questions separately. Its live worker
+  // decision can arrive while the opening response is being decoded.
+  if (message.type === "session_updated" && newServiceOnly() && rt.state.sessionsSource === "live") {
+    const btw = rt.state.sessionsById.get(message.session.id)?.btw;
+    if (btw && message.session.btw) message = { ...message, session: { ...message.session, btw } };
+  }
   if (message.type === "snapshot") return applySnapshot(message, through);
   if (message.type === "config_options" && !applyConfig) return;
   if (message.type === "sync_patch" && message.state.startsWith("queue:")) {
