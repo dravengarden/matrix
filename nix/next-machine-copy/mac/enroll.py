@@ -1,4 +1,4 @@
-"""Loopback-only registration in a disposable mac-matrix sandbox. No login or worker."""
+"""Loopback-only registration in a disposable mac-matrix sandbox. Real staged worker, scripted ACP peer, no account."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -10,6 +10,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 import threading
 
 sys.path.insert(0, sys.argv[2])  # verified pure Python wheel
@@ -46,13 +47,14 @@ class Register(BaseHTTPRequestHandler):
 
 
 def agent(root, binary, endpoint, token):
-    template = HERE.parents[2] / "packaging/xyz.stormbird.matrix-machine.plist"
+    template = binary.parent / "template.plist"
     job = plistlib.loads(template.read_bytes())
     job["Label"] += "." + SERVICE
     job["ProgramArguments"] = [
         str(binary), "--no-browser", "--spawn-mode", "direct", "--max-sessions", "1",
         "--service-id", SERVICE, "--machine-id", MACHINE, "--controller-url", endpoint,
-        "--worker-command", "/usr/bin/false", "--desired-generation", "fixture",
+        "--worker-command", str(binary.parent / "matrix-acp-worker"),
+        "--desired-generation", (binary.parent / "worker-generation").read_text().strip(),
         "--workspace-config", str(root / "projects.json"),
         "--state-dir", str(root / "state"), "--worktree-root", str(root / "worktrees"),
         "--socket", str(root / "broker"), "--provider-usage-socket", str(root / "usage"),
@@ -63,6 +65,101 @@ def agent(root, binary, endpoint, token):
     subprocess.run(["plutil", "-lint", str(plist)], check=True)
     # Execute the rendered arguments without loading any job into launchd.
     return plistlib.loads(plist.read_bytes())["ProgramArguments"]
+
+
+def fixture(root):
+    adapter = root / "npx"
+    adapter.write_text("#!" + sys.executable + " -I\n" + r"""
+import json, os, sys
+from pathlib import Path
+folder = Path(__file__).parent
+with (folder / "started").open("x") as log:
+    print(os.getppid(), os.getpid(), file=log)
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request:
+        continue
+    method = request["method"]
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {}}
+    elif method == "session/new":
+        result = {"sessionId": "fixture-thread"}
+        (folder / "ready").write_text(request["params"]["cwd"])
+    else:
+        raise RuntimeError("unexpected ACP request " + method)
+    print(json.dumps({"jsonrpc":"2.0", "id":request["id"], "result":result}), flush=True)
+""")
+    adapter.chmod(0o700)
+    return dict(HOME=str(root / "home"), PATH=str(root) + ":/usr/bin:/bin",
+                TMPDIR=str(root), COWBOY_ACP_CODEX_CMD=str(adapter))
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def until(test, detail):
+    limit = time.monotonic() + 15
+    while not test():
+        if time.monotonic() >= limit:
+            raise AssertionError(detail)
+        time.sleep(.1)
+
+
+def exercise(root, repo, binary, ws, events):
+    outside = root / "outside"
+    outside.mkdir()
+    ws.send(json.dumps(dict(type="command", command=dict(
+        command="adapter_request", request_id="outside", adapter="workspace",
+        payload=dict(session_id="n-outside", root=str(outside))))))
+    answer = events.get(timeout=10)
+    assert answer["request_id"] == "outside" and not answer["accepted"], answer
+    assert "not an advertised Machine root" in answer["detail"], answer
+    assert not (root / "started").exists()
+    print("PASS Machine refused unlisted project", flush=True)
+
+    def core(**cmd):
+        ws.send(json.dumps(dict(type="runtime", frame=dict(type="core_command", command=cmd))))
+
+    sid = "n-scripted"
+    generation = (binary.parent / "worker-generation").read_text().strip()
+    core(command="ensure_session", session=dict(session_id=sid, provider="codex",
+                                               cwd=str(repo), generation=generation))
+    until(lambda: (root / "ready").exists() and (root / "ready").read_text() == str(repo),
+          "no ACP session in selected project")
+    worker, adapter = map(int, (root / "started").read_text().split())
+    assert alive(worker) and alive(adapter)
+    command = subprocess.check_output(["/bin/ps", "-p", str(worker), "-o", "command="], text=True)
+    assert str(binary.parent / "matrix-acp-worker") in command and sid in command
+    core(command="stop_session", session_id=sid, command_id="finish-fixture")
+    until(lambda: not alive(worker) and not alive(adapter), "worker or adapter survived Stop")
+    print("PASS staged worker and scripted ACP started and exited", flush=True)
+
+
+def controller(ws):
+    class Observe:
+        def __getattr__(self, name):
+            return getattr(ws, name)
+
+        def __iter__(self):
+            for raw in ws:
+                data = json.loads(raw)
+                event = data.get("event", {})
+                if event.get("event") == "adapter_response":
+                    adapter_events.put(event)
+                if data.get("type") == "runtime":
+                    frame = data["frame"]
+                    print("runtime", frame.get("type"), str(frame)[:360], flush=True)
+                yield raw
+
+    guest.controller(Observe())
+
+
+adapter_events = queue.Queue()
 
 
 def check(root, binary):
@@ -81,20 +178,20 @@ def check(root, binary):
         except ValueError:
             continue
         raise AssertionError("non-project root accepted")
-    (root / "projects.json").write_text(json.dumps(projects.document(old, [], home)))
+    (root / "projects.json").write_text(json.dumps(projects.document(old, [str(repo)], home)))
     token = root / "enroll.once"
     token.write_text(TOKEN)
     guest.connections = queue.Queue()
     with HTTPServer(("127.0.0.1", 0), Register) as http:
         endpoint = "http://127.0.0.1:" + str(http.server_port)
         args = agent(root, binary, endpoint, token)
-        env = dict(HOME=str(root / "home"), PATH="/usr/bin:/bin", TMPDIR=str(root))
+        env = fixture(root)
         proc = subprocess.Popen(args, env=env, cwd=root, stdin=subprocess.DEVNULL)
         try:
             http.timeout = 20
             http.handle_request()
             assert getattr(http, "key", None), "no enrollment"
-            with serve(guest.controller, sock=http.socket.dup(), ping_interval=None) as server:
+            with serve(controller, sock=http.socket.dup(), ping_interval=None) as server:
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 try:
@@ -102,7 +199,7 @@ def check(root, binary):
                     assert info["machine_id"] == MACHINE
                     assert info["encryption_public_key"] == http.key
                     assert info["challenge_signature"] and info.get("browser") is None
-                    assert not info.get("workspaces")
+                    assert [w["canonical_path"] for w in info["workspaces"]] == [str(repo)]
                     assert not token.exists() and (root / "state/machine-id").read_text().strip() == MACHINE
                     ws.send(json.dumps(dict(type="command", command=dict(
                         command="browser", request_id="query",
@@ -116,7 +213,9 @@ def check(root, binary):
                     assert second is not ws and back["machine_id"] == MACHINE
                     assert back["encryption_public_key"] == http.key
                     assert back["challenge_signature"] and proc.poll() is None
-                    assert not token.exists() and not back.get("workspaces")
+                    assert not token.exists() and back["workspaces"] == info["workspaces"]
+                    print("PASS enrollment and reconnect with one project", flush=True)
+                    exercise(root, repo, binary, second, adapter_events)
                     second.close()
                 finally:
                     server.shutdown()
@@ -129,6 +228,10 @@ def check(root, binary):
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
+            assert not alive(proc.pid)
+            if (root / "started").exists():
+                assert not any(alive(int(p)) for p in (root / "started").read_text().split())
+            print("PASS test processes gone", flush=True)
 
 
 if __name__ == "__main__":
