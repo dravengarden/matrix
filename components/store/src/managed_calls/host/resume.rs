@@ -84,6 +84,31 @@ pub(super) fn eligible(grant: &Grant, action: &Action) -> bool {
     }
 }
 
+// Do not start a new seven-second poll just before the original client
+// expires. Leave invalid values untouched for the normal service validator.
+fn bounded(action: &Action, end: Instant) -> Action {
+    let mut request = action.clone();
+    let left = end.saturating_duration_since(Instant::now() + Duration::from_secs(1));
+    let limit = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+    match &mut request {
+        Action::Wait { timeout_ms, .. } if *timeout_ms <= 60000 => {
+            *timeout_ms = limit.min(*timeout_ms)
+        }
+        Action::AgentInvoke {
+            action, arguments, ..
+        } if action == "calls.wait" && limit < 7000 => {
+            if let Some(args) = arguments.as_object_mut()
+                && let Some(ms @ 0..=60000) =
+                    args.get("timeout_ms").map_or(Some(30000), Value::as_u64)
+            {
+                args.insert("timeout_ms".into(), json!(limit.min(ms)));
+            }
+        }
+        _ => {}
+    }
+    request
+}
+
 impl CallHost {
     async fn on_line(
         &self,
@@ -98,7 +123,13 @@ impl CallHost {
             {
                 let installed = self.installed.lock();
                 let entry = installed.get(&grant.parent_session_id)?;
-                if !same_scope(&grant.grant_id, &entry.grant_id) || Instant::now() >= until {
+                if Instant::now() >= until
+                    || (entry.grant_id != grant.grant_id
+                        && !entry
+                            .retired
+                            .as_ref()
+                            .is_some_and(|(id, _)| id == &grant.grant_id))
+                {
                     return None;
                 }
                 let line = self.uplink.lock();
@@ -114,7 +145,7 @@ impl CallHost {
                         .send(MachineEvent::ManagedCall {
                             request_id: id.to_owned(),
                             grant: grant.clone(),
-                            action: Box::new(action.clone()),
+                            action: Box::new(bounded(action, end)),
                         })
                         .is_err()
                     {
