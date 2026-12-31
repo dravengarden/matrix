@@ -99,10 +99,21 @@ class Policy(unittest.TestCase):
             BASE, HEAD, "--nightly", "--full", "--reason", policy.NIGHTLY_REASON
         )
 
+    def test_nix_check_is_independent(self):
+        import related
+
+        self.assertNotIn("nix:workspace", plan(BASE, HEAD)["checks"])
+        text = "  cargoTestFlags = [];\n  cargoBuildFlags = [];"
+        for line, expected in [(1, "nix:workspace"), (2, "build:service")]:
+            current = related.Plan()
+            related.route(current, "next/default.nix", text, [(line, 1)])
+            self.assertEqual(set(current.links), {expected, "real:walk"})
+
     def test_nightly_is_separate(self):
         p = plan(HEAD, HEAD, "--nightly", "--full", "--reason", policy.NIGHTLY_REASON)
         self.assertIn(policy.NIGHTLY_REASON, (policy.HERE / "nightly").read_text())
         self.assertEqual(p["kind"], "nightly")
+        self.assertIn("nix:workspace", p["checks"])
         self.assertNotIn("real:walk", p["checks"])
         self.assertEqual(set(p["cases"]), CASES)
         self.assertNotIn("pictures", p["checks"])

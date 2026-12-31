@@ -496,8 +496,28 @@ def route(plan, path, text, changes):
         plan.gap(path, "installer fixture " + Path(path).name)
     elif path == "flake.nix":
         plan.gap(path, "evaluate changed Nix output and compare source closure")
-    elif path == "next/default.nix":
-        plan.add("build:service", "release-package.nix calls next/default.nix")
+    elif path in ("next/default.nix", "next/tools/release-package.nix"):
+        lines = text.splitlines()
+        edits = [
+            line.strip()
+            for first, n in changes
+            for line in lines[first - 1 : first - 1 + n]
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        check = (
+            "cargoTestFlags ",
+            "preCheck ",
+            "nativeCheckInputs ",
+            "workspaceTests ",
+            "checkPhase ",
+        )
+        if any(line.startswith(check) for line in edits):
+            plan.add(
+                "nix:workspace",
+                "workspaceTests runs cargoCheckHook with these shared test inputs",
+            )
+        if any(not line.startswith(check) for line in edits):
+            plan.add("build:service", "release-package.nix calls next/default.nix")
     else:
         plan.gap(path, "input consumer check " + path)
 

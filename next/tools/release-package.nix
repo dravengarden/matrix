@@ -9,8 +9,9 @@ let
   rust = pkgs.rust-bin.fromRustupToolchainFile (root + "/rust-toolchain.toml");
   rustPlatform = pkgs.makeRustPlatform { cargo = rust; rustc = rust; };
   input = key: builtins.storePath (builtins.getEnv key);
-in {
+in rec {
   service = pkgs.callPackage (root + "/next") { inherit rustPlatform; };
+  workspaceTests = service.overrideAttrs (_: { doCheck = true; });
   installer = pkgs.callPackage (root + "/next/install") {
     package = input "SERVICE";
     page = input "PAGE";

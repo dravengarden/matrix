@@ -53,5 +53,7 @@ rustPlatform.buildRustPackage {
     wrapProgram "$out/bin/service" --prefix PATH : "${lib.makeBinPath serviceTools}"
   '';
   cargoBuildFlags = [ "--workspace" ] ++ gate;
+  # The release planner requests the checked derivation separately.
+  doCheck = false;
   cargoTestFlags = [ "--workspace" ] ++ gate;
 }

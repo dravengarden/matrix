@@ -120,7 +120,8 @@ class Costs:
                 else:
                     missing.append(test)
             elif test == "build:service":
-                # R16 cargoBuildHook + cargoCheckHook including its test bodies.
+                seconds += 112  # R16 cargoBuildHook only
+            elif test == "nix:workspace":
                 seconds += 112 + 166 + 40.07
             elif test in (
                 "check:types",

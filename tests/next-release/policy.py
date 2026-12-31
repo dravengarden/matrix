@@ -16,7 +16,7 @@ SCREENS = frozenset((HERE / "pictures.txt").read_text().splitlines())
 WALK = "real:walk"
 # Seconds from the reference round. Other figures below are planning allowances.
 PHASE = dict(
-    packages=362,
+    packages=155.93,
     types=4.08,
     bindings=1.08,
     parity=0.22,
@@ -33,7 +33,8 @@ PHASE = dict(
     **{"claude-guards": 344.75, "claude-extended": 969.92, "long-conversation": 221.10},
 )
 COST = {
-    "build:service": 318.07,
+    "build:service": 112,
+    "nix:workspace": 318.07,  # separate derivation, includes its own build
     "real:queueRows": 144.6,
     "measure:queue_gap": 221.1,
     "check:types": 4.08,
@@ -177,6 +178,8 @@ def build(args):
             if name != "pictures":
                 for path in paths or ["integrated revision " + head]:
                     add(name, path, why)
+        for path in paths or ["integrated revision " + head]:
+            add("nix:workspace", path, why)
         components = inventory.components
         cases = CASES
     else:
@@ -296,7 +299,7 @@ def build(args):
             )
     checks = sorted(links, key=lambda n: (not n.startswith(("build:", "packages")), n))
     choices = {k: group(files[k], links[k], k) for k in checks}
-    omitted = sorted(set(PHASE) | {"rehearsal", WALK})
+    omitted = sorted(set(PHASE) | {"nix:workspace", "rehearsal", WALK})
     omitted = [k for k in omitted if k not in links]
     receipt = dict(
         reason=why or None,

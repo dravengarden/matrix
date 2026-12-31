@@ -99,6 +99,22 @@ def execute(name, env, stream, args):
             HERE / "steps",
             {"measure:queue_gap": "long-conversation"}.get(name, name.split(":")[1]),
         )
+    elif name == "nix:workspace":
+        command(
+            "nix",
+            "build",
+            "--no-link",
+            "--print-out-paths",
+            "--impure",
+            "--cores",
+            "4",
+            "--max-jobs",
+            "1",
+            "-L",
+            "-f",
+            "next/tools/release-package.nix",
+            "workspaceTests",
+        )
     elif name == "check:selector":
         command(sys.executable, "-B", HERE / "test_selection.py")
         command(sys.executable, "-B", HERE / "test_policy.py")
