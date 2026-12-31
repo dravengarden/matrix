@@ -52,7 +52,7 @@ def run(*args, **more):
 
 def remote(command, stdin=None):
     """One command as root on the host. Returns the exit code and the output."""
-    done = subprocess.run(["ssh", "-o", "BatchMode=yes", "ovh", command], input=stdin, text=True, stdout=subprocess.PIPE)
+    done = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", "ovh", command], input=stdin, text=True, stdout=subprocess.PIPE)
     return done.returncode, done.stdout.strip()
 
 
