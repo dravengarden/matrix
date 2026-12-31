@@ -196,7 +196,10 @@ impl GoalReply {
 
 #[test]
 fn notification_urgency_does_not_complete_an_active_worker_goal() {
-    let mut p = Progress { active: true, ..Progress::default() };
+    let mut p = Progress {
+        active: true,
+        ..Progress::default()
+    };
     p.reply.text = format!("Status: blocked - waiting\n{}", "字".repeat(2000));
     p.observe(&serde_json::json!({"event":"turn_ended"}));
     assert!(!p.sealed);

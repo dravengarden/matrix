@@ -412,7 +412,10 @@ impl Reply {
     fn inline(&self) -> String {
         if let (true, Some(status)) = (self.clipped, self.urgent) {
             let skip = status.len() + 1;
-            return format!("{status}\n…{}", self.text.chars().skip(1 + skip).collect::<String>());
+            return format!(
+                "{status}\n…{}",
+                self.text.chars().skip(1 + skip).collect::<String>()
+            );
         }
         self.text.clone()
     }

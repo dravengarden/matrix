@@ -46,9 +46,11 @@ pub(super) fn urgent(text: &str) -> Option<&'static str> {
         if !key.eq_ignore_ascii_case("status") {
             continue;
         }
-        let status = value.trim_start()
+        let status = value
+            .trim_start()
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .next().unwrap_or_default();
+            .next()
+            .unwrap_or_default();
         if status.eq_ignore_ascii_case("blocked") {
             last = Some("STATUS: blocked");
         } else if status.eq_ignore_ascii_case("needs_context") {
@@ -182,7 +184,10 @@ fn waiting_ends_on_timeout_or_a_question() {
         assert!(member("EndTurn", &reply).may_wait(100));
     }
     let mut old = member("EndTurn", "STATUS: blocked");
-    old.text = old.text.replace(" STATUS: blocked.", "").replace("return await ", "");
+    old.text = old
+        .text
+        .replace(" STATUS: blocked.", "")
+        .replace("return await ", "");
     assert!(!old.may_wait(100));
     assert!(member("EndTurn", "").may_wait(100));
     let clean = member("EndTurn", "STATUS: done");
