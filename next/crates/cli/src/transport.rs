@@ -60,7 +60,7 @@ impl Endpoint {
     pub(super) fn prepare(&self, path: Option<&Path>) -> Result<Destination, &'static str> {
         match (self, path) {
             (Self::Fixture(a), None) => Ok(Destination {
-                url: format!("http://{a}{}", service::PATH),
+                url: format!("http://{a}{}", service_wire::PATH),
                 credential: None,
             }),
             (Self::Fixture(_), Some(_)) => Err("credentials require HTTPS"),
@@ -69,7 +69,11 @@ impl Endpoint {
                 let token = credential(path)
                     .ok_or("expected a private, user-owned credential file with one token")?;
                 Ok(Destination {
-                    url: format!("{}{}", url.origin().ascii_serialization(), service::PATH),
+                    url: format!(
+                        "{}{}",
+                        url.origin().ascii_serialization(),
+                        service_wire::PATH
+                    ),
                     credential: Some(token),
                 })
             }

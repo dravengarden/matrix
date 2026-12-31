@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-service = { path = "../service", default-features = false }
+service-wire = { path = "../service-wire" }
 serde_json.workspace = true
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
