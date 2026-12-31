@@ -3203,6 +3203,29 @@ const cases: Readonly<
     await panel.getByText("This service does not renew prompt caches.").waitFor();
     assert.equal(await toggle.isChecked(), false);
   },
+  async editingRail(context, url, phone) {
+    if (!phone) return;
+    const page = await openWorkSession(context, url, ["answered"]);
+    const row = page.locator("[data-mobile-focus-format-row]").first();
+    await row.waitFor({ state: "attached" });
+    assert.equal(await row.locator("button").count(), 0);
+    await type(page, phone, "first edit");
+    await page.evaluate(() => {
+      const viewport = window.visualViewport!;
+      Object.defineProperty(viewport, "height", { configurable: true, value: innerHeight - 300 });
+      viewport.dispatchEvent(new Event("resize"));
+    });
+    await row.getByRole("button", { name: "Customize toolbar" }).waitFor();
+    await row.getByRole("button", { name: "Hide keyboard" }).click();
+    await page.evaluate(() => {
+      const viewport = window.visualViewport!;
+      Reflect.deleteProperty(viewport, "height");
+      viewport.dispatchEvent(new Event("resize"));
+    });
+    await sendNext(page, phone);
+    await page.getByText("Answer to first edit").first().waitFor();
+    assert.deepEqual(prompts().map(row => row["text"]), ["first edit"]);
+  },
   // Smoke test of a page release: the stored quota, one answered message, a reload.
   async releaseSmoke(context, url, phone) {
     const page = await openWorkSession(context, url, ["settings", "quota", "commands", "answered"]);
