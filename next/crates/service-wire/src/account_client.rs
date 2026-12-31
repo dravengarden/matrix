@@ -1,6 +1,6 @@
 //! Both local operator commands use the running service's private socket.
 //! Never open a second ledger owner or accept a bearer token here.
-#[path = "../account/src/generated.rs"]
+#[path = "account.rs"]
 pub mod generated;
 use generated::{AccountCommand, AccountView};
 use serde_json::json;
@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-pub(crate) const PERSON_REQUIRED: &[u8] = b"sign-in required";
+pub const PERSON_REQUIRED: &[u8] = b"sign-in required";
 
 pub fn account(
     socket: &Path,

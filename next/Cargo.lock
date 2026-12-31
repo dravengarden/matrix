@@ -430,6 +430,7 @@ dependencies = [
  "rustix",
  "serde_json",
  "service",
+ "service-wire",
  "tokio",
 ]
 
@@ -2374,6 +2375,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "service-wire",
  "session-push",
  "sha2 0.10.9",
  "signin",
@@ -2384,6 +2386,16 @@ dependencies = [
  "tower",
  "tracing-subscriber",
  "transcript",
+]
+
+[[package]]
+name = "service-wire"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

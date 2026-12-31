@@ -545,8 +545,8 @@ cargo run -p cli -- --endpoint "$endpoint" wait s p --seconds 10
 
 Every command uses `POST /v1/commands` with a JSON body. See
 [contract.tsp](contract.tsp) for the tagged requests and replies. Regenerate
-both languages with `bun contract/build.ts crates/service` and verify with
-`bun contract/build.ts crates/service --check`. The CLI prints one JSON reply
+both languages from next/ with `just bindings` and verify with
+`just bindings --check`. The CLI prints one JSON reply
 and exits unsuccessfully on refusal. A transport failure during a change
 leaves its outcome unknown. Inspect the session before acting. The CLI refuses
 redirects. The CLI and page repeat a prompt only when HTTP 409 explicitly
