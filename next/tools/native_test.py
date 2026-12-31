@@ -1,4 +1,5 @@
 """Selection, receipts, build history. Run from next/ with python3 -B tools/native_test.py."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -152,6 +153,19 @@ class Native(unittest.TestCase):
                 else:
                     native.test_and_lint(*args)
                 self.assertTrue(reported.is_set())
+
+    def test_service_case_cost_without_names(self):
+        values = build_log.totals([
+            " PASS [ 0.035s] (1/3) service::host private_case\n",
+            " FAIL [ 1.250s] (2/3) service-core host::private_case",
+            " PASS [ 0.000s] (3/3) service-mcp host::private_case"])
+        def key(name):
+            return hashlib.sha256(name.encode()).hexdigest()[:24]
+        self.assertEqual(values["case_ms"], {
+            key("service::host private_case"): 35,
+            key("service-core host::private_case"): 1250,
+            key("service-mcp host::private_case"): 0})
+        self.assertNotIn("private", json.dumps(values))
 
     def test_only_numbers_and_names(self):
         values = build_log.totals([

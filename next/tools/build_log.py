@@ -1,6 +1,7 @@
 """Best-effort local build history. Never persist command lines or diagnostic text."""
 from collections import Counter
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,10 +18,16 @@ BUILD = re.compile(rf"\s*(?:Checking|Compiling) ({NAME}) v[0-9]")
 def totals(lines):
     seconds, counts, compiled = Counter(), Counter(), {}
     cache, timings = Counter(), []
+    case_ms = Counter()
     for line in lines:
         if match := TEST.match(line):
             duration, name = match.groups()
-            seconds[name] += round(float(duration) * 1000)
+            ms = round(float(duration) * 1000)
+            seconds[name] += ms
+            # Match to nextest list offline without writing test names or output.
+            if name in ("service", "service-core", "service-mcp"):
+                identity = line[match.start(2):].strip()
+                case_ms[hashlib.sha256(identity.encode()).hexdigest()[:24]] += ms
             counts[name] += 1
         elif match := BUILD.match(line):
             compiled.setdefault(match[1], None)
@@ -40,7 +47,7 @@ def totals(lines):
                     compiled[name] = round((compiled.get(name) or 0) + float(unit["duration"]), 3)
         except (OSError, IndexError, KeyError, ValueError, TypeError):
             continue
-    return dict(compiled_s=compiled, tests=counts,
+    return dict(compiled_s=compiled, tests=counts, case_ms=case_ms,
                 test_s={n: ms / 1000 for n, ms in seconds.items()}, cache=cache)
 
 
