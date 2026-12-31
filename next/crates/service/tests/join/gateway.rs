@@ -215,6 +215,10 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             "calls.result",
             "calls.list",
             "calls.cancel",
+            "widgets.publish",
+            "widgets.update",
+            "widgets.list",
+            "widgets.read",
             "configuration.read",
             "models.resolve",
             "accounts.list",
@@ -233,7 +237,6 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
     );
     for missing in [
         "review.start",
-        "widgets.publish",
         "swarm",
         "sessions.history",
         "docs",
@@ -247,10 +250,7 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
                 .is_some_and(|s| s.contains("is not available in the new Matrix"))
         );
     }
-    for (name, code) in [
-        ("widgets.publish", "capability_disabled"),
-        ("process.run", "unknown_operation"),
-    ] {
+    for (name, code) in [("process.run", "unknown_operation")] {
         let answer = ask(&mut ws, &g, invoke(name, json!({}))).await?;
         assert_eq!(answer["error"]["code"], code);
         assert_eq!(answer["error"]["admission"], "not_submitted");
@@ -2137,4 +2137,77 @@ async fn g3_configuration() -> Result<()> {
         assert_eq!(a["error"]["code"], error, "{a}");
     }
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn widget_decision_and_receipt_survive_return() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut host, mut ws, g) = parent(root.path(), "tasks").await?;
+    let q = invoke(
+        "widgets.publish",
+        json!({"widget_id":"q","document":{"schema":"cowboy.widget/1","title":"Cleanup","root":{"type":"button","id":"yes","label":"Approve","action":{"kind":"prompt"}}}}),
+    );
+    let r = ask(&mut ws, &g, q.clone()).await?;
+    assert_eq!(r["value"]["handle"], "w1", "{r}");
+    assert_eq!(ask(&mut ws, &g, q).await?, r);
+    let list = observation(&mut ws, &g, "widgets.list", json!({})).await?;
+    assert_eq!(list["value"]["widgets"][0]["widget_id"], "q", "{list}");
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let path = "/v1/widgets/n-a/q/interactions";
+    let mut req = json!({"node_id":"yes","revision":1,"values":[]});
+    let (code, body) = host.request(path, Some(&req.to_string()), &headers).await?;
+    assert_eq!(code, 200, "{body}");
+    let preview: Value = serde_json::from_str(&body)?;
+    req["message_sha256"] = json!("wrong");
+    assert_eq!(
+        host.request(path, Some(&req.to_string()), &headers)
+            .await?
+            .0,
+        409
+    );
+    req["message_sha256"] = preview["message_sha256"].clone();
+    let sent = host.request(path, Some(&req.to_string()), &headers).await?;
+    assert_eq!(sent.0, 200, "{sent:?}");
+    assert_eq!(
+        sent,
+        host.request(path, Some(&req.to_string()), &headers).await?
+    );
+    let read = observation(&mut ws, &g, "widgets.read", json!({"widget_id":"q"})).await?;
+    assert_eq!(
+        read["value"]["interactions"][0]["message"], preview["message"],
+        "{read}"
+    );
+    assert_eq!(read["value"]["state_version"], 2);
+    let mut update = invoke(
+        "widgets.update",
+        json!({"widget_id":"q","expected_revision":1,"change":{"type":"close"}}),
+    );
+    update["operation"] = json!("close");
+    assert_eq!(ask(&mut ws, &g, update).await?["value"]["closed"], true);
+    assert_eq!(
+        host.request(path, Some(&req.to_string()), &headers)
+            .await?
+            .0,
+        409
+    );
+    if let Some(bin) = std::env::var_os("READ_WIDGETS") {
+        host.child.kill().await?;
+        for (old, new) in [
+            ("witness", "generation"),
+            ("witness.lock", "generation.lock"),
+        ] {
+            fs::copy(root.path().join(old), root.path().join(new))?;
+        }
+        ensure!(
+            std::process::Command::new(bin)
+                .arg("--check-return")
+                .arg(root.path())
+                .status()?
+                .success(),
+            "reader refused"
+        );
+        return Ok(());
+    }
+    host.stop().await
 }

@@ -14,6 +14,7 @@ mod programs;
 mod reads;
 mod review;
 mod sessions;
+mod widgets;
 
 use super::{Config, machine::Machines};
 use crate::join::{Joined, calls::Limits};
@@ -67,6 +68,7 @@ struct Family {
 
 const FAMILIES: &[Family] = &[
     calls::FAMILY,
+    widgets::FAMILY,
     control::FAMILY,
     documents::FAMILY,
     own::FAMILY,
