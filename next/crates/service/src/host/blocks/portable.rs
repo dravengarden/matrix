@@ -39,10 +39,13 @@ pub(crate) trait Link: Send + Sync {
     ) -> Result<oneshot::Receiver<MachineEvent>, &'static str>;
 }
 
-type Failure = (&'static str, String);
+pub(super) enum Failure {
+    NotStarted(&'static str, String),
+    Unconfirmed(&'static str, String),
+}
 type Batch = (BTreeMap<String, String>, u64);
 impl Settings {
-    fn failure(&self, code: &str) -> Failure {
+    fn failure(&self, code: &str) -> (&'static str, String) {
         match code {
             "portable_usage_authentication_required" | "portable_credentials_required" => (
                 "sign_in_required",
@@ -85,7 +88,14 @@ impl Settings {
         r: &Reader,
         blocks: &[BlockInput],
     ) -> Result<Batch, Failure> {
-        let fail = |code| self.failure(code);
+        let fail = |code| {
+            let (reason, message) = self.failure(code);
+            Failure::NotStarted(reason, message)
+        };
+        let uncertain = |code| {
+            let (reason, message) = self.failure(code);
+            Failure::Unconfirmed(reason, message)
+        };
         let account = self
             .vault
             .existing(&self.account_id)
@@ -152,34 +162,34 @@ impl Settings {
                         ..
                     })) = tokio::time::timeout(Duration::from_secs(100), rx).await
                     else {
-                        return Err(fail("portable_usage_temporarily_unavailable"));
+                        return Err(uncertain("portable_usage_temporarily_unavailable"));
                     };
                     if request_id != id {
-                        return Err(fail("unknown"));
+                        return Err(uncertain("unknown"));
                     }
                     if accepted {
                         if !account.status("codex").is_some_and(|s| {
                             s.state == State::Ready && s.generation == status.generation
                         }) {
-                            return Err(fail("account_binding_changed"));
+                            return Err(uncertain("account_binding_changed"));
                         }
                         let reply = payload
                             .and_then(|p| project_translation_reply(&request, &p))
-                            .ok_or_else(|| fail("unknown"))?;
+                            .ok_or_else(|| uncertain("unknown"))?;
                         let texts: BTreeMap<String, String> =
                             serde_json::from_value(reply["translations"].clone())
-                                .map_err(|_| fail("unknown"))?;
+                                .map_err(|_| uncertain("unknown"))?;
                         if texts
                             .values()
                             .any(|v| v.trim().is_empty() || v.len() > 65536)
                         {
-                            return Err(fail("unknown"));
+                            return Err(uncertain("unknown"));
                         }
                         return Ok((texts, reply["tokens_used"].as_u64().unwrap_or(0)));
                     }
                     let code = detail.unwrap_or_default();
                     if started {
-                        return Err(fail(&code));
+                        return Err(uncertain(&code));
                     }
                     code
                 }
