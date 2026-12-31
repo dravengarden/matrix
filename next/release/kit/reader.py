@@ -30,7 +30,7 @@ def capture(work, *, watchdog=False):
 
     def progress(*_):
         if time.monotonic() >= until:
-            raise SystemExit("Live ledger copy too busy, release cancelled")
+            raise SystemExit("Live ledger copy too busy (10 s)")
         if watchdog:
             # Default SIGALRM terminates the dedicated copy process even
             # inside SQLite. A Python exception handler would wait for C.
@@ -57,6 +57,19 @@ def capture(work, *, watchdog=False):
         (work / "generation").write_bytes(stamp)
 
 
+def live_copy(work):
+    try:
+        result = subprocess.run(["runuser", "-u", "matrix-next", "--", sys.executable, "-IB",
+                                 Path(__file__).resolve(), "--capture", work], timeout=300)
+        if not result.returncode:
+            return True
+    except subprocess.TimeoutExpired:
+        pass
+    print("未能复制运行中的账本，已停止切换。复制总限时 10 秒，单步限时 1.5 秒。"
+          "升级前保留原版本，回退时保留新版本。请先检查服务状态，再在写入较少时重试。", file=sys.stderr)
+    return False
+
+
 def check(label, configuration, online=False):
     program = (HOME / "releases" / label / "service/bin/service").resolve(strict=True)
     os.umask(0o077)
@@ -72,9 +85,8 @@ def check(label, configuration, online=False):
         shutil.copyfile(configuration, work / "config")
         for path in [*work.rglob("*"), work]:
             shutil.chown(path, "matrix-next", "matrix-next")
-        if online:
-            subprocess.run(["runuser", "-u", "matrix-next", "--", sys.executable, "-IB",
-                            Path(__file__).resolve(), "--capture", work], check=True, timeout=300)
+        if online and not live_copy(work):
+            return 1
         run = subprocess.run([
             "systemd-run", "--quiet", "--wait", "--pipe", "--collect", "-p", "User=matrix-next", "-p", "NoNewPrivileges=yes",
             "-p", "PrivateNetwork=yes", "-p", "PrivateTmp=yes", "-p", "PrivateDevices=yes", "-p", "ProtectSystem=strict", "-p", "ProtectHome=yes",
