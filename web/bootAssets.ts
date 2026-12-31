@@ -52,6 +52,15 @@ const cockpitChunks = [
   "DesktopGlobalActions", "DesktopRegionShortcut", "DesktopSplitterHint", "DesktopStageMenus",
   "DesktopStatusLine", "DesktopTabStrip", "DesktopTopBarControls", "DesktopWorkspace",
 ];
+/** What agents write most, with what these build on. They are one file, stored
+ * with the app. Any other language is read when a block of code names it. */
+export const commonLanguages = new RegExp(`/node_modules/refractor/lang/(?:${[
+  "c", "clike", "cpp", "csharp", "css", "diff", "docker", "go", "graphql", "ini", "java", "javascript",
+  "jsx", "kotlin", "less", "lua", "makefile", "markdown", "markup", "markup-templating", "nix", "perl",
+  "php", "powershell", "protobuf", "python", "regex", "ruby", "rust", "scss", "sql", "swift", "toml",
+  "tsx", "typescript", "yaml",
+].join("|")})\\.js$`);
+
 const bootRoot = new RegExp(
   `(?:^|/)(?:MarkdownImpl|MobileApp|DesktopApp|DesktopCockpitShell|${cockpitChunks.join("|")})\\.tsx(?:\\?.*)?$`,
 );
@@ -63,7 +72,9 @@ export function isBootRoot(moduleId: string): boolean {
 export function bootAssetPaths(chunks: readonly BootChunk[], isRoot = isBootRoot): string[] {
   const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
   const pending = chunks.filter((chunk) =>
-    [chunk.facadeModuleId ?? "", ...Object.keys(chunk.modules)].some(isRoot)
+    [chunk.facadeModuleId ?? "", ...Object.keys(chunk.modules)].some(isRoot) ||
+    // The file itself, not the empty one that stands for each language.
+    (isRoot === isBootRoot && Object.keys(chunk.modules).some((id) => commonLanguages.test(id)))
   ).map((chunk) => chunk.fileName);
   const visited = new Set<string>();
   const assets = new Set<string>();
