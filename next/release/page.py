@@ -40,7 +40,6 @@ PAGE = re.compile(r"(web|next/gui|next/release|tests|docs)/|next/install/([\w-]+
 CAREFUL = re.compile(r"log-?in|sign-?(in|out)|account|claude|auth|device-?proof", re.I)
 # It only shows a browser. No session runs there, so its absence says nothing about a release.
 SPARE = {"ovh-browser-01"}
-GROWS = ("log ", "attempts ", "service_begin ", "service_end ", "service_ops ")
 started = time.time()
 
 
@@ -265,9 +264,24 @@ print(hashlib.sha256(data).hexdigest())
 
 
 def counts():
-    remote(f"sudo bash {KIT}/look.sh")      # a fresh copy to count
-    rows = asked(f"sudo python3 -I {KIT}/counts.py").splitlines()
-    return {k: int(v) for k, v in (r.rsplit(" ", 1) for r in rows if r.startswith(GROWS))}
+    # look.sh also reports busy (3) or writing (4) after a successful copy.
+    if remote(f"sudo bash {KIT}/look.sh")[0] not in (0,3,4):
+        no("cannot make a fresh copy")
+    return json.loads(asked(f"sudo python3 -I {KIT}/counts.py --sessions"))
+
+
+def lost(before, after):
+    for session, prior in before.items():
+        if session in after and after[session] is None:
+            continue
+        if prior is None:
+            yield f"{session}: deletion record lost"
+        elif session not in after:
+            yield f"{session}: disappeared without deletion"
+        else:
+            for table, n in prior.items():
+                if after[session].get(table, 0) < n:
+                    yield f"{session}: fewer rows in {table}"
 
 
 def rolling_ready(health):
@@ -289,8 +303,7 @@ def healthy(page, before, *, rolling=False):
         health["machine_away_since_ms"] = {name: since for name, since in rows.items() if name not in SPARE}
     if not (rolling_ready(health) if rolling else ready(health)):
         bad.append(f"health {health}")
-    after = counts()
-    bad += [f"{k}: {v} before, {after.get(k)} now" for k, v in before.items() if after.get(k, 0) < v]
+    bad.extend(lost(before, counts()))
     if subprocess.run(["node", HERE / "look.mts", SITE]).returncode:
         bad.append("the page does not open")
     return bad
@@ -326,7 +339,8 @@ def live(name, minutes, hot=False):
     else:
         step("page is on the host, waiting for a moment without a running turn")
         when_quiet(lambda: switch(f"{there}/page", f"page-{name}-{time.strftime('%H%M%S')}"), minutes)
-    remember({"commit": (out / "commit").read_text().strip(), "kind": "page", "before": base, "under": under, "alone": hot})
+    remember({"commit": (out / "commit").read_text().strip(), "kind": "page", "before": base, "under": under, "alone": hot,
+              **({"switches": state["switches"]} if not under and state.get("switches") else {})})
     check_or_back(out / "page", before)
 
 
@@ -353,6 +367,8 @@ def check_or_back(page, before, *, rolling=False):
         bad = [f"check failed: {error!r}"]
     if bad:
         print("FAULTS", *bad, sep="\n  ")
+        if rolling:
+            no("rolling service already switched; inspect before any further action")
         back()
         sys.exit(1)
     step("live and healthy")
@@ -374,7 +390,8 @@ def back():
     if live_page() != was:
         no("the host names another page")
     under = state.get("under")
-    remember(under if under and under["commit"] == state.get("before") else {"commit": state.get("before") or beside(was, "commit"), **({"under": under} if under else {})})
+    remember(under if under and under["commit"] == state.get("before") else {"commit": state.get("before") or beside(was, "commit"), **({"under": under} if under else {}),
+              **({"switches": state["switches"]} if not under and state.get("switches") else {})})
     step("BACK on " + was)
 
 
