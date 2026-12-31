@@ -3,6 +3,7 @@
 
   service.py build REV [--read FILE...]   build and pack it, and test the same commit beside it (--read: another file, or one with
                                           a name of lane 3, that you have read; --full: every native test, for the careful lane)
+  service.py test ID [--full]             the tests alone once more
   service.py live ID                      stage, rehearse on a copy of the ledger, switch, check; goes back when a check is red
 
 `page.py back` is the way back for this too. Page, Pack, settings, Machine and workers stay.
@@ -75,19 +76,35 @@ def build(rev, read, base=None, full=False):
     step(f"{len(changed)} files changed since {base[:12]}")
     out = KEEP / f"service-{rev[:12]}"
     out.mkdir(parents=True)
-    log = out / "tests.log"
-    with log.open("w") as text:
-        tests = subprocess.Popen(["bash", HERE / "tests.sh", rev, base, out / "tests", (KEEP / current()).resolve(), *(["full"] if full else [])], stdout=text, stderr=subprocess.STDOUT)
+    tests = testing(out, rev, base, full)
     try:
         pack(out, rev, base)
     except BaseException:
         tests.terminate()
         raise
-    if tests.wait() or log.read_text().splitlines()[-1:] != [f"GREEN {rev}"]:
-        no(f"the tests of {rev[:12]} are not green, see {log}\n" + "\n".join(log.read_text().splitlines()[-30:]))
+    prove(tests, out, rev, base, full)
+
+
+def testing(out, rev, base, full):
+    with (out / "tests.log").open("w") as text:
+        return subprocess.Popen(["bash", HERE / "tests.sh", rev, base, out / "tests", (KEEP / current()).resolve(), *(["full"] if full else [])],
+                                stdout=text, stderr=subprocess.STDOUT)
+
+
+def prove(tests, out, rev, base, full):
+    code, lines = tests.wait(), (out / "tests.log").read_text().splitlines()
+    if code or lines[-1:] != [f"GREEN {rev}"]:
+        no(f"the tests of {rev[:12]} are not green, see {out}/tests.log\n" + "\n".join(lines[-30:]))
     (out / "tested.json").write_text(json.dumps({"commit": rev, "base": base, "green": True, "full": full, "at": time.time()}))
-    label = json.loads((out / "pack/manifest.json").read_text())["id"]
-    step(f"tested: service.py live {label}")
+    step("tested: service.py live " + json.loads((out / "pack/manifest.json").read_text())["id"])
+
+
+def again(label, full):
+    """The tests alone once more, for a release that is packed."""
+    out = (KEEP / label).resolve()
+    made = json.loads((out / "from.json").read_text())
+    (out / "tested.json").unlink(missing_ok=True)
+    prove(testing(out, made["commit"], made["base"], full), out, made["commit"], made["base"], full)
 
 
 def pack(out, rev, base):
@@ -171,6 +188,9 @@ if __name__ == "__main__":
     one.add_argument("--base", metavar="REV", help="the page that goes live before this, so that both can be built at once")
     one.add_argument("--read", nargs="*", default=[])
     one.add_argument("--full", action="store_true", help="careful lane: every native test too")
+    more = does.add_parser("test")
+    more.add_argument("id")
+    more.add_argument("--full", action="store_true")
     two = does.add_parser("live")
     two.add_argument("id")
     two.add_argument("--wait", type=int, default=15, help="minutes")
@@ -178,6 +198,8 @@ if __name__ == "__main__":
     a = parser.parse_args()
     if a.do == "build":
         build(a.rev, a.read, a.base, a.full)
+    elif a.do == "test":
+        again(a.id, a.full)
     else:
         with page.locked(f"service release {a.id}"):
             live(a.id, a.wait, a.hide_projects)
