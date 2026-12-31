@@ -1,9 +1,7 @@
 //! Replies belong only to the authenticated connection that received the request.
 use super::Machines;
 use axum::http::StatusCode;
-use machine_wire::{
-    MachineCommand as Cmd, MachineEvent as Event, MachineHello, PluginInventory, PluginKind,
-};
+use machine_wire::{MachineCommand as Cmd, MachineEvent as Event, MachineHello, PluginInventory};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::sync::oneshot;
@@ -63,6 +61,7 @@ impl Machines {
         machine: &str,
         request_id: String,
         command: Cmd,
+        limit: Duration,
         authorize: impl FnOnce(&Value) -> Result<Option<std::fs::File>, StatusCode> + Send + 'static,
     ) -> Result<Event, StatusCode> {
         let unavailable = StatusCode::SERVICE_UNAVAILABLE;
@@ -94,7 +93,7 @@ impl Machines {
         })
         .await
         .map_err(|_| unavailable)??;
-        tokio::time::timeout(Duration::from_secs(20), wait)
+        tokio::time::timeout(limit, wait)
             .await
             .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
             .map_err(|_| unavailable)
@@ -104,7 +103,7 @@ impl Machines {
 pub(in crate::host) fn visible(plugins: Vec<PluginInventory>) -> Vec<PluginInventory> {
     plugins
         .into_iter()
-        .filter(|p| p.plugin_kind == PluginKind::WorkspaceExtension)
+        .filter(|p| p.plugin_kind.managed())
         .map(|mut p| {
             p.detail = None;
             p.auth_generation = None;
