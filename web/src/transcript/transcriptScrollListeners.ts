@@ -177,6 +177,10 @@ export function createInputScrollHandlers(
   );
   const onWheel = (event: WheelEvent): void => {
     const geom = sGeom();
+    // The 360 ms settle timer can outlive the smooth scroll. At the edge
+    // there is no motion left to interrupt. Treat this as a fresh gesture
+    // so a trailing wheel tick cannot leave following paused at the bottom.
+    if (state.magneticSettling && geom.fromBottom <= 1) state.magneticSettling = false;
     markNativeScrollActive("wheel", geom);
     if (!wheelLeavesLatest(event.deltaY, event.deltaX)) return;
     const paging = refs.pagingRef.current;
