@@ -179,14 +179,15 @@ def publish(out, old):
     from urllib.error import HTTPError
     look = tool.verify
 
-    def verify(origin, site, hashes):
+    def verify(origin, site, hashes, packed):
         have = {"assets/" + f.name for f in (old / "assets").iterdir()}
         some = {k: v for i, (k, v) in enumerate(sorted(hashes.items())) if k not in have or i % 50 == 0}
+        small = {k: v for k, v in packed.items() if k in some}
         for pause in (0, 20, 60, None):
             try:
                 time.sleep(pause or 0)
-                look(origin, site, some)
-                return step(f"{len(some)} of {len(hashes)} public files read back")
+                look(origin, site, some, small)
+                return step(f"{len(some)} of {len(hashes)} public files read back, {len(small)} of them packed too")
             except (HTTPError, TimeoutError) as error:
                 if pause is None:
                     raise
