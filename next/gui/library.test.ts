@@ -47,3 +47,19 @@ test("session Trash and Undo use the bound library and preserve the page's condi
   expect((await library.request(req("drafts/sd-x/restore-to-session",undo),on)).status).toBe(200);
   expect(calls).toEqual([{...trash,action:"trash",session:"n-a",id:"d"},{...undo,action:"restore",id:"sd-x"}]);
 });
+
+test("a refused scheduled draft removal warns that the timer may still fire", async () => {
+  const library = new Library(async () => Response.json({ error: "Draft conflict" }, { status: 409 }));
+  await library.bind("reader", "mine");
+  const remove = (expected_schedule: unknown) => library.request(
+    new Request("https://local/api/sessions/n-a/drafts/d/trash", {
+      method: "POST", headers: { "x-cowboy-dataset": "mine" },
+      body: JSON.stringify({ expected_schedule }),
+    }),
+    { draft_library: true, drafts: true },
+  );
+  const result = await remove({ fire_at_ms: 10, delivery: "back" });
+  expect(result.status).toBe(409);
+  expect(await result.json()).toEqual({ error: "Could not move this draft to Trash. It may still send at its scheduled time." });
+  expect(await (await remove(null)).json()).toEqual({ error: "Draft conflict" });
+});
