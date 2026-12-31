@@ -48,6 +48,12 @@ impl Placed {
     }
 }
 impl Ledger for Placed {
+    fn one_sign_in(&self, account: &machine_wire::ProviderAccountId) -> bool {
+        self.routes
+            .values()
+            .filter_map(Route::login)
+            .any(|login| login.has_account(account))
+    }
     fn observe_subagents(&self, session: &Session) -> bool {
         self.target(session)
             .is_ok_and(|lane| lane.observe_subagents(session))

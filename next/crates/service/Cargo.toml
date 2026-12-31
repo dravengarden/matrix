@@ -32,6 +32,7 @@ transcript = { path = "../transcript", optional = true }
 anyhow = { version = "1", optional = true }
 pack-host = { path = "../pack-host", optional = true }
 account-authority = { path = "../account-authority", optional = true }
+account-vault = { path = "../account-vault", optional = true }
 machine-floor = { path = "../machine-floor", optional = true }
 machine-link = { path = "../machine-link", optional = true }
 serde.workspace = true
@@ -45,7 +46,7 @@ default = ["server"]
 # Only a reviewed release for the end of the handover, and its tests. Even
 # then the account needs a recorded handover before anything can start.
 claude-open = ["server", "machine-link/claude-open"]
-server = ["dep:semver", "dep:flate2","dep:session-push", "dep:machine-floor","dep:provider-plugins", "dep:provider-signals", "dep:hyper","dep:hyper-util","dep:tokio-tungstenite","dep:signin", "dep:futures-util", "dep:machine-wire", "dep:base64", "dep:sha2", "dep:rustix", "dep:tempfile", "dep:getrandom", "dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:rusqlite"]
+server = ["dep:semver", "dep:flate2","dep:session-push", "dep:machine-floor","dep:provider-plugins", "dep:provider-signals", "dep:hyper","dep:hyper-util","dep:tokio-tungstenite","dep:signin", "dep:futures-util", "dep:machine-wire", "dep:base64", "dep:sha2", "dep:rustix", "dep:tempfile", "dep:getrandom", "dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:account-vault", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:rusqlite"]
 
 [[bin]]
 name = "service"

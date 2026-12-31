@@ -2205,6 +2205,7 @@ name = "service"
 version = "0.1.0"
 dependencies = [
  "account-authority",
+ "account-vault",
  "actor-contract",
  "anyhow",
  "axum",

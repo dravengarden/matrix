@@ -123,7 +123,8 @@ pub(super) fn profiles(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal)
     let accounts: profiles::Accounts = all
         .values()
         .filter_map(|r| {
-            let a = r.account.as_ref()?;
+            // An agent belongs to an account, not to one of its Machines.
+            let a = r.account.as_ref().filter(|a| !a.another_place(&r.scope))?;
             matches!(
                 a.provider.as_str(),
                 "codex"

@@ -475,7 +475,7 @@ impl Ledger for Host {
                     )?;
                     linked::save(tx, session, &i.caller, &i.sources)?;
                     if let Some(agent)=&i.profile {
-                        profiles::bind(tx,session,&i.caller,&service.scope,&i.registration.provider,&i.initial,agent)?;
+                        profiles::bind(tx,session,&i.caller,&service.account_scope(),&i.registration.provider,&i.initial,agent)?;
                     }
                     options::create(tx, session, &i.initial)?;
                     // An implicit default must gate the worker without becoming

@@ -53,6 +53,10 @@ pub struct Config {
     pub(super) call_clear: bool,
     pub listen: SocketAddr,
     pub ledger: PathBuf,
+    /// Where the credentials of accounts with one sign-in are kept, below a
+    /// directory `account-vault`. A copy of it never holds a `vault.key`
+    /// together with the credentials that it opens.
+    pub(super) account_vault: Option<PathBuf>,
     pub backup: PathBuf,
     pub witness: PathBuf,
     pub public_name: String,
@@ -607,8 +611,12 @@ impl Config {
                 );
             }
             account.validate(&cfg)?;
-            ensure!(names.insert(account.uuid()), "repeated named account");
+            ensure!(
+                names.insert(account.uuid()) || account.another_place(scope),
+                "repeated named account"
+            );
         }
+        super::storage::one_sign_in(&cfg)?;
         Ok(cfg)
     }
 

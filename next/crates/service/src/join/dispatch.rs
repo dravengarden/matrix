@@ -669,7 +669,7 @@ impl Joined {
         // back if the preview is stale.
         let number = self
             .db
-            .read_with(|tx| Ok(self.db.next_number(tx, &self.scope)?))?;
+            .read_with(|tx| self.db.next_number(tx, &self.scope))?;
         let attempt = a::Attempt {
             session: checked.reference.session,
             epoch: checked.reference.epoch,

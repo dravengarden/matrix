@@ -91,18 +91,34 @@ impl Joined {
         Ok(())
     }
 
-    /// Read the current confirmed login for this placement, including after
-    /// a new login while the service is running.
+    /// The vault of the service keeps the credential of this account.
+    pub(super) fn one_sign_in(&self) -> bool {
+        (self.first_login)().is_some()
+    }
+
     /// The name under which the authority keeps the account of this scope.
     pub(super) fn account_scope(&self) -> String {
         self.db.account(&self.scope)
     }
 
+    /// Read the current confirmed login for this placement, including after
+    /// a new login while the service is running.
     pub fn with_login_generation(
         mut self,
         current: impl Fn() -> Option<u64> + Send + Sync + 'static,
     ) -> Self {
         self.login_generation = Arc::new(current);
+        self
+    }
+
+    /// Where one sign-in serves several Machines: the login that the account
+    /// began with here. A session pinned to it, or to any sign-in since, goes
+    /// on. Everywhere else only the current one does.
+    pub fn with_first_login(
+        mut self,
+        first: impl Fn() -> Option<u64> + Send + Sync + 'static,
+    ) -> Self {
+        self.first_login = Arc::new(first);
         self
     }
 
@@ -148,6 +164,13 @@ impl Joined {
         let pinned = binding.launch.provider_auth_generation;
         match (self.login_generation)() {
             current if current == pinned => None,
+            Some(current)
+                if pinned.is_some_and(|pinned| {
+                    pinned < current && (self.first_login)().is_some_and(|first| first <= pinned)
+                }) =>
+            {
+                None
+            }
             None => {
                 Some("The original login could not be verified. The conversation stays readable.")
             }

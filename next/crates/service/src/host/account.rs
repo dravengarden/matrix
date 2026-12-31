@@ -182,7 +182,7 @@ impl Route {
             login_confirmed: state
                 .logins
                 .get(&a.place.machine)
-                .is_some_and(|l| l.usable && Some(l.generation) == a.generation()),
+                .is_some_and(|l| a.holds_login(l)),
             brake_unseen: state.brake_unseen,
             holds: state
                 .holds

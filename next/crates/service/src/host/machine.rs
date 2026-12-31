@@ -230,6 +230,25 @@ impl Machines {
             active.is_some_and(|id| peer.link.login(id, c).is_ok())
         })
     }
+    /// Send the current credential of an account to each Machine that is there
+    /// and does not have it. What fails concerns that Machine only.
+    pub(super) fn deliver(&self, account: &super::storage::login::Shared) {
+        for peer in self.peers.values() {
+            let state = peer.presence.lock().unwrap();
+            let Some(id) = state.active.filter(|_| {
+                state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review()
+            }) else {
+                continue;
+            };
+            for login in peer.routes.iter().filter_map(Route::login) {
+                if login.stands_for() == Some(&account.scope)
+                    && login.deliver(&|c| peer.link.login(id, c).is_ok()).is_err()
+                {
+                    eprintln!("Credential not delivered, tried again later");
+                }
+            }
+        }
+    }
     /// Ask the Machine of a Google account for its limits, once. `None` says
     /// that the minute of this account is not over.
     pub(super) fn read_limits(

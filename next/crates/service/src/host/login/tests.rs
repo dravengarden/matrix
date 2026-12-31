@@ -6,6 +6,8 @@ const UUID: &str = "11111111-2222-3333-4444-555555555555";
 const URL: &str = "https://auth.openai.com/codex/device";
 #[path = "../../../tests/join/native.rs"]
 mod native;
+#[path = "shared_tests.rs"]
+mod shared_tests;
 fn fixture(root: &Path) -> Result<(Route, Journal)> {
     provider_fixture(root, "codex")
 }
@@ -75,6 +77,7 @@ fn provider_fixture(root: &Path, provider: &str) -> Result<(Route, Journal)> {
             time,
             account: Some(Arc::new(a)),
             authority: auth,
+            places: Arc::default(),
         },
         db,
     ))
@@ -1647,6 +1650,7 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
         time: time.clone(),
         account: Some(Arc::new(a)),
         authority: auth,
+        places: Arc::default(),
     });
     let frames = RefCell::new(Vec::new());
     let send = |f| {

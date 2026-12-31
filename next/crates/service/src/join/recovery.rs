@@ -131,9 +131,12 @@ impl Joined {
             return Ok(Some(InputIssue {
                 input_id,
                 state: IssueState::Held,
-                reason:
+                reason: if self.registration(session)?.provider == "codex" {
+                    "The provider refused the sign-in of this session. The account and its other sessions go on. Reload this session to use the current sign-in, then dismiss this warning. If it is refused again, start a new session."
+                } else {
                     "The model refused to answer. Review this session before continuing its queue."
-                        .into(),
+                }
+                .into(),
             }));
         }
         if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {
