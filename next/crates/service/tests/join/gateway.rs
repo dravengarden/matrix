@@ -2539,3 +2539,115 @@ async fn release_socket_is_private_and_the_caller_holds_the_gate() -> Result<()>
     assert_eq!(list["value"]["calls"], json!([]), "{list}");
     host.stop().await
 }
+
+async fn restart_reply(ws: &mut Socket) -> Result<Value> {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let text = ws.next().await.context("closed")??;
+            let value: Value = serde_json::from_str(text.to_text()?)?;
+            if value["command"]["command"] == "managed_call_reply" {
+                return Ok::<_, anyhow::Error>(value["command"].clone());
+            }
+        }
+    })
+    .await?
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn restart_read_waits_for_the_new_grant() -> Result<()> {
+    restart_poll(0).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn restart_read_charges_authorization_to_the_original_wait() -> Result<()> {
+    restart_poll(50000).await
+}
+
+async fn restart_poll(ms: u64) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, old, cfg, key, enc, start, _) = setup(root.path(), "tasks").await?;
+    let started = ask(&mut ws, &old, invoke("calls.start", task())).await?;
+    let child = started["value"]["call"].as_str().context("missing call")?;
+    drop(ws);
+    host.stop().await?;
+    let mut worker = snapshot(&start);
+    worker["generation"] = start["session"]["generation"].clone();
+    let host = Process::start(&cfg).await?;
+    let mut ws = workers::inventory(&host, &key, &enc, worker).await?;
+    let install = control(&mut ws).await?;
+    let fresh = &install["request"]["action"]["grant"];
+    assert_ne!(fresh["grant_id"], old["grant_id"]);
+    let ack = |id: &Value| {
+        Message::Text(json!({"type":"event","event":{"event":"execution_response","request_id":id,"response":{"kind":"call_gateway"}}}).to_string().into())
+    };
+    let frame = |id: &str, grant: &Value, action: Value| {
+        Message::Text(json!({"type":"event","event":{"event":"managed_call","request_id":id,"grant":grant,"action":action}}).to_string().into())
+    };
+    let wait = invoke("calls.wait", json!({"call_id":child,"timeout_ms":ms}));
+    ws.send(frame("stale", &old, wait.clone())).await?;
+    assert_eq!(
+        control(&mut ws).await?["response"]["error"]["code"],
+        "gateway_unavailable"
+    );
+    ws.send(frame("retry", fresh, wait)).await?;
+    ws.send(ack(&old["grant_id"])).await?;
+    // A write is an ordering barrier. It must fail immediately, never run after ACK.
+    let mut write = invoke("calls.start", task());
+    write["operation"] = json!("second");
+    ws.send(frame("write", fresh, write)).await?;
+    let refused = control(&mut ws).await?;
+    assert_eq!(refused["request_id"], "write", "{refused}");
+    assert_eq!(refused["response"]["error"]["admission"], "not_submitted");
+    if ms != 0 {
+        // A full seven-second poll would now exceed the eight-second deadline.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    ws.send(ack(&install["request_id"])).await?;
+    let read = restart_reply(&mut ws).await?;
+    assert_eq!(read["request_id"], "retry");
+    assert_eq!(read["response"]["value"]["call_id"], child, "{read}");
+    let list = ask(&mut ws, fresh, invoke("calls.list", json!({}))).await?;
+    assert_eq!(list["value"]["calls"].as_array().unwrap().len(), 1);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn restart_read_cannot_outlive_or_override_the_grant() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, ws, _, cfg, key, enc, start, _) = setup(root.path(), "tasks").await?;
+    drop(ws);
+    host.stop().await?;
+    let mut worker = snapshot(&start);
+    worker["generation"] = start["session"]["generation"].clone();
+    let host = Process::start(&cfg).await?;
+    let mut ws = workers::inventory(&host, &key, &enc, worker).await?;
+    let install = control(&mut ws).await?;
+    let fresh = &install["request"]["action"]["grant"];
+    let read = invoke("calls.list", json!({}));
+    let send_read = |id: &str| {
+        Message::Text(json!({"type":"event","event":{"event":"managed_call","request_id":id,"grant":fresh,"action":read}}).to_string().into())
+    };
+    let ack = |kind: &str| {
+        Message::Text(json!({"type":"event","event":{"event":"execution_response","request_id":install["request_id"],"response":{"kind":kind}}}).to_string().into())
+    };
+    ws.send(send_read("expired")).await?;
+    let before = std::time::Instant::now();
+    let reply = restart_reply(&mut ws).await?;
+    assert!(before.elapsed() >= Duration::from_secs(7));
+    assert_eq!(reply["request_id"], "expired");
+    assert_eq!(reply["response"]["error"]["code"], "gateway_unavailable");
+    ws.send(send_read("denied")).await?;
+    ws.send(ack("closed")).await?;
+    ws.send(ack("call_gateway")).await?;
+    let denied = control(&mut ws).await?;
+    assert_eq!(denied["request_id"], "denied");
+    assert_eq!(denied["response"]["error"]["admission"], "not_submitted");
+    assert_eq!(
+        ask(&mut ws, fresh, read).await?["error"]["code"],
+        "gateway_unavailable"
+    );
+    host.stop().await
+}

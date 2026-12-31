@@ -3,18 +3,22 @@ use super::*;
 use machine_wire::{Grant, MachineCommand, MachineEvent, WorkerState, execution as ex};
 use serde_json::{Value, json};
 use std::time::Duration;
+use tokio::sync::watch;
 use tokio::task::AbortHandle;
+use tokio::time::{Instant, timeout_at};
 
 struct Job {
     line: Connection,
     id: String,
     grant: Grant,
     action: Value,
+    pending: Option<watch::Receiver<Option<bool>>>,
+    deadline: Instant,
 }
 struct Installed {
     grant: Grant,
     epoch: u64,
-    confirmed: Option<bool>,
+    confirmed: watch::Sender<Option<bool>>,
 }
 struct Running {
     write: bool,
@@ -122,18 +126,49 @@ fn patience(action: &Value) -> Duration {
     }
 }
 
+// Spend the original poll budget once, reserving time for the reply.
+// Invalid values must reach the normal validator unchanged.
+fn shorten_wait(action: &mut Value, end: Instant) {
+    let left = end.saturating_duration_since(Instant::now() + Duration::from_secs(1));
+    let limit = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+    let args = match action["kind"].as_str() {
+        Some("agent_invoke")
+            if action["action"] == "calls.wait"
+                && limit < 7000
+                && action.get("arguments").is_some() =>
+        {
+            &mut action["arguments"]
+        }
+        Some("wait") if action.get("timeout_ms").is_some() => action,
+        _ => return,
+    };
+    if let Some(args) = args.as_object_mut()
+        && let Some(ms @ 0..=60000) = args.get("timeout_ms").map_or(Some(30000), Value::as_u64)
+    {
+        args.insert("timeout_ms".into(), json!(ms.min(limit)));
+    }
+}
+
 async fn answer<L: Ledger, F, Fut>(weak: std::sync::Weak<Shared<L>>, invoke: Arc<F>, job: Job)
 where
     F: Fn(crate::Session, Value) -> Fut,
     Fut: Future<Output = Value>,
 {
+    // Never hold the line lock while the same socket must receive the ACK.
+    // A grant replacement drops the sender. Even after a positive ACK,
+    // caller() must still verify the connection, epoch, worker and policy.
+    let mut action = job.action;
+    if let Some(mut pending) = job.pending {
+        let _ = timeout_at(job.deadline, pending.changed()).await;
+        shorten_wait(&mut action, job.deadline);
+    }
     let Some(shared) = weak.upgrade() else { return };
     let Ok(session) = shared.with(|i| Ok(i.caller(job.line, &job.grant))) else {
         return;
     };
     drop(shared);
-    let reply = if let Some(s) = session {
-        tokio::time::timeout(patience(&job.action), invoke(s, job.action))
+    let reply = if let Some(s) = session.filter(|_| Instant::now() < job.deadline) {
+        timeout_at(job.deadline, invoke(s, action))
             .await
             .unwrap_or_else(|_| {
                 json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown","message":r#"Check matrix_receipt with the original operation and domain calls. Never retry under a new ID. See matrix_read({help:"actions"})."#}})
@@ -245,7 +280,7 @@ impl<L: Ledger> Inner<L> {
             Installed {
                 grant,
                 epoch: v.binding.epoch,
-                confirmed: None,
+                confirmed: watch::channel(None).0,
             },
         );
         Ok(())
@@ -276,16 +311,20 @@ impl<L: Ledger> Inner<L> {
             .values_mut()
             .find(|g| g.grant.grant_id == *request_id)
         {
-            entry
-                .confirmed
-                .get_or_insert(matches!(**response, ex::Response::CallGateway));
+            entry.confirmed.send_if_modified(|ack| {
+                if ack.is_some() {
+                    return false;
+                }
+                *ack = Some(matches!(**response, ex::Response::CallGateway));
+                true
+            });
         }
         true
     }
     fn caller(&self, line: Connection, g: &Grant) -> Option<crate::Session> {
         let id = &g.parent_session_id;
         let entry = self.calls.grants.get(id)?;
-        if self.connection != line || entry.confirmed != Some(true) || entry.grant != *g {
+        if self.connection != line || *entry.confirmed.borrow() != Some(true) || entry.grant != *g {
             return None;
         }
         let w = self.workers.get(id)?;
@@ -324,7 +363,19 @@ impl<L: Ledger> Inner<L> {
         else {
             unreachable!()
         };
-        if id.len() > 256 || id.is_empty() || self.caller(self.connection, &grant).is_none() {
+        let write = !crate::gateway_read(&action);
+        // A Machine can expose its newly installed gateway before the
+        // installation reply reaches us. Wait only on that exact offer.
+        let pending = self
+            .calls
+            .grants
+            .get(&grant.parent_session_id)
+            .filter(|g| !write && g.grant == grant && g.confirmed.borrow().is_none())
+            .map(|g| g.confirmed.subscribe());
+        if id.len() > 256
+            || id.is_empty()
+            || (pending.is_none() && self.caller(self.connection, &grant).is_none())
+        {
             return self.call_reply(id, refused("gateway_unavailable"));
         }
         let parent = grant.parent_session_id.clone();
@@ -344,8 +395,9 @@ impl<L: Ledger> Inner<L> {
         let Some(spawn) = &self.calls.spawn else {
             return self.call_reply(id, refused("gateway_unavailable"));
         };
-        let write = !crate::gateway_read(&action);
         let task = spawn(Job {
+            pending,
+            deadline: Instant::now() + patience(&action),
             line: self.connection,
             id: id.clone(),
             grant,
