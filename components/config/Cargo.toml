@@ -1,0 +1,49 @@
+[package]
+name = "matrix-config"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "One declarative configuration schema: check, explain, diff, apply, history and reload"
+license = "MIT"
+rust-version = "1.102.0"
+
+# Standalone, and compiled into the old programs by path (src/lib.rs), like
+# components/session-rules: a dependency would change the root manifest and
+# lock, which decide the worker generation. README.md has the details.
+[workspace]
+
+# `matrix config ...` for hosts that do not have the old program.
+[[bin]]
+name = "matrix"
+path = "src/main.rs"
+test = false
+
+[features]
+default = ["ordered"]
+# The old programs print fields in the order of the declaration. The new
+# service turns it off: it would change the order in every map it stores.
+ordered = ["serde_json/preserve_order"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+fs2 = "0.4"
+libc = "0.2"
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }
+
+[lints.rust]
+warnings = "deny"
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

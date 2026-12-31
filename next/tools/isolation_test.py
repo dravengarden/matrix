@@ -55,6 +55,20 @@ edition = "2024"
         self.package("next", "demo", '[dependencies]\noutside = {path="../old"}')
         self.verify("outside package")
 
+    def test_shared_configuration(self):
+        use = '[dependencies]\nmatrix-config = {path="../%s"}'
+        self.package("components/config", "matrix-config")
+        self.package("next", "demo", use % "components/config")
+        self.verify()
+        self.package("components/other", "matrix-config")
+        self.package("next", "demo", use % "components/other")
+        self.verify("outside package")
+        self.package("components/other", "outside")
+        self.package("components/config", "matrix-config",
+                     '[dependencies]\noutside = {path="../other"}')
+        self.package("next", "demo", use % "components/config")
+        self.verify("outside package")
+
     def test_reserved_names(self):
         for name in ("cowboy", "cowboy-test", "matrix-test"):
             with self.subTest(name=name):

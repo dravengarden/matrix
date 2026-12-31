@@ -8,6 +8,19 @@ import subprocess
 import sys
 
 
+# The one exception (owner, 31 December 2026): the configuration framework
+# that both systems share. Everything else of the old side stays outside.
+SHARED = {"matrix-config": "components/config"}
+
+
+def shared(root, package):
+    folder = SHARED.get(package["name"])
+    return (folder is not None and package["source"] is None
+            and Path(package["manifest_path"]).resolve() == root.parent / folder / "Cargo.toml"
+            and all(Path(t["src_path"]).resolve().is_relative_to(root.parent / folder)
+                    for t in package["targets"]))
+
+
 def cargo(root):
     data = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--format-version=1", "--locked"], cwd=root))
@@ -15,6 +28,8 @@ def cargo(root):
         yield "shared target directory"
     for package in data["packages"]:
         name = package["name"]
+        if shared(root, package):
+            continue
         if name.startswith(("cowboy", "matrix-")):
             yield f"reserved package: {name}"
         if package["source"] is None:

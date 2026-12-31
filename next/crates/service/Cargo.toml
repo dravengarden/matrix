@@ -39,13 +39,17 @@ serde_json.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "ws"], optional = true }
 tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "signal", "time", "sync"], optional = true }
 
+clap = { version = "4", features = ["derive"], optional = true }
+matrix-config = { path = "../../../components/config", default-features = false, optional = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"], optional = true }
+
 [features]
 test-fixture = ["server"]
 default = ["server"]
 # Only a reviewed release for the end of the handover, and its tests. Even
 # then the account needs a recorded handover before anything can start.
 claude-open = ["server", "machine-link/claude-open"]
-server = ["dep:semver", "dep:flate2","dep:session-push", "dep:machine-floor","dep:provider-plugins", "dep:provider-signals", "dep:hyper","dep:hyper-util","dep:tokio-tungstenite","dep:signin", "dep:futures-util", "dep:machine-wire", "dep:base64", "dep:sha2", "dep:rustix", "dep:tempfile", "dep:getrandom", "dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:rusqlite"]
+server = ["dep:clap", "dep:matrix-config", "dep:tracing-subscriber", "dep:semver", "dep:flate2","dep:session-push", "dep:machine-floor","dep:provider-plugins", "dep:provider-signals", "dep:hyper","dep:hyper-util","dep:tokio-tungstenite","dep:signin", "dep:futures-util", "dep:machine-wire", "dep:base64", "dep:sha2", "dep:rustix", "dep:tempfile", "dep:getrandom", "dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:rusqlite"]
 
 [[bin]]
 name = "service"

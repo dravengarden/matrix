@@ -1,8 +1,7 @@
 //! Matrix skills are guidance. Only an existing person-owned parent with a
 //! live gateway grant may load its own configuration. No code is evaluated.
-use super::{Joined, Principal};
 use crate::preferences::*;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -62,7 +61,7 @@ pub(crate) fn requested(code: &str) -> Option<&'static str> {
             .then_some(*id)
     })
 }
-fn directory() -> Directory {
+pub(crate) fn directory() -> Directory {
     SKILLS
         .iter()
         .map(|(id, group, description, text)| {
@@ -238,30 +237,31 @@ pub(crate) fn write(
     Ok(None)
 }
 
-impl Joined {
-    pub(crate) fn load_skill(&self, session: &str, id: &str) -> Result<Value> {
-        ensure!(
-            self.settings_integration && !self.db.needs_review(),
-            "unavailable"
-        );
-        let reg = self.registration(session)?;
-        let Principal::Person(owner) = reg.owner else {
-            anyhow::bail!("parent required")
-        };
-        let skill = directory()
-            .into_iter()
-            .find(|s| s.id == id)
-            .context("unknown skill")?;
-        let (revision, c) = self.db.read_with(|tx| read(tx, &owner))?;
-        let config = if skill.config_group == "review" {
-            json!(c.review)
-        } else {
-            json!(c.delegation)
-        };
-        Ok(
-            json!({"id":id,"skill_md":skill.skill_md,"digest":skill.digest,"uri":format!("cowboy://skills/{id}/SKILL.md"),"config":config,"config_revision":revision,"routing_source":"skills","migrated":true}),
-        )
+pub(crate) fn group(skill: &Skill) -> &str {
+    match skill.id.as_str() {
+        "perf" | "upgrade" => &skill.id,
+        _ => &skill.config_group,
     }
+}
+pub(crate) fn configuration(c: &Configs, group: &str) -> Option<Value> {
+    Some(match group {
+        "review" => json!(c.review),
+        "delegation" => json!(c.delegation),
+        "perf" => json!({"default_window":"24h","default_surface":"all","include_lab_checks":true}),
+        "upgrade" => {
+            json!({"default_mode":"dry_run_first","canary_strategy":"controller_host_first_then_registry","preserve_busy_workers":true,"include_session_drift":true})
+        }
+        _ => return None,
+    })
+}
+pub(crate) fn uri(skill: &Skill) -> String {
+    format!("skill://{}@{}/SKILL.md", skill.id, &skill.digest[7..19])
+}
+pub(crate) fn load(skill: &Skill, revision: u64, c: &Configs) -> Value {
+    let id = &skill.id;
+    let group = group(skill);
+    json!({"id":id,"slash_command":format!("/matrix:{id}"),"legacy_slash_commands":[format!("/cowboy:{id}")],
+ "skill_md":skill.skill_md,"digest":skill.digest,"uri":uri(skill),"config_group":group,"config":configuration(c,group),"config_revision":revision,"routing_source":"skills","migrated":true})
 }
 
 #[cfg(test)]

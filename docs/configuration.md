@@ -5,7 +5,7 @@
 
 Matrix owns its configuration. The Service (Controller) and every Device
 (Machine) each read one independent TOML file through the same framework
-(`src/config.rs`). Settings that need no UI are changed by editing that file;
+(`components/config/src/lib.rs`). Settings that need no UI are changed by editing that file;
 nothing about them belongs in Columbus host configuration or the database.
 
 ## Files
@@ -229,14 +229,14 @@ the host's Machine maintenance boundary.
 ### Behaviour settings
 
 1. Append a `Field` to `SERVICE_FIELDS` or `DEVICE_FIELDS` in
-   `src/config/schema.rs`: dotted key inside a section, kind with bounds,
+   `components/config/src/schema.rs`: dotted key inside a section, kind with bounds,
    default, reload class and documentation.
 2. Add a typed `Key` constant beside it and read it with `Config::get` (startup)
    or `Handle::get` (live). Re-read live values where they are used rather than
    caching them.
 3. Regenerate the template:
    `matrix config init --scope <scope> --print > config/cowboy-<scope>.example.toml`.
-4. Add the key to the typed-key test in `src/config/tests.rs`.
+4. Add the key to the typed-key test in `components/config/src/tests.rs`.
 
 Never add a new behavioural environment variable or a separate JSON policy
 file. Existing ones move into these files one at a time, keeping the old input
@@ -291,6 +291,14 @@ remains available to remove an admission. See the
 | Service | `delegation.sol_max_active_per_parent` | `3` | live (deprecated) |
 | Service | `sessions.reclaim_on_capacity` | `false` | live |
 | Service | `sessions.reclaim_min_idle` | `"1h"` | live |
+| Service | `sessions.hibernate_after` | `"0s"` | live (new Service only) |
+| Service | `accounts.max_sessions_per_account` | `1024` | live (new Service only) |
+| Service | `accounts.max_turns_per_account` | `1024` | live (new Service only) |
+| Service | `accounts.max_starts_per_hour_per_account` | `1024` | live (new Service only) |
+| Service | `calls.max_active_per_parent` | `3` | live (new Service only) |
+| Service | `calls.max_children_per_parent` | `1024` | live (new Service only) |
+| Service | `calls.max_per_hour_per_parent` | `1024` | live (new Service only) |
+| Service | `calls.max_per_hour` | `1024` | live (new Service only) |
 | Service | `widgets.html_apps` | `false` | live |
 | Service | `widgets.html_bytes_total` | `"4GiB"` | live |
 | Service | `widgets.html_bytes_per_hour` | `"64MiB"` | live |
