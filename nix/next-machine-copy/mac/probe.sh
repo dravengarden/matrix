@@ -126,11 +126,11 @@ for key, (identity, edges) in graph(lock.read_text()):
 PYTHON
 }
 project_lock
-export CARGO_PROFILE_DEV_DEBUG=0
-cargo build --locked --no-default-features --features machine-host \
+export CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_PROFILE_RELEASE_OPT_LEVEL=s
+cargo build --release --locked --no-default-features --features machine-host \
     --jobs 4 -p matrix-machine --bin matrix-machine
 bin=$scratch/next-machine-copy
-cp "$CARGO_TARGET_DIR/debug/matrix-machine" "$bin"
+cp "$CARGO_TARGET_DIR/release/matrix-machine" "$bin"
 lipo -verify_arch arm64 "$bin"
 codesign --force --options runtime --sign - "$bin"
 codesign --verify --strict --verbose=2 "$bin"
@@ -195,14 +195,14 @@ replace('src/logs/wait_cache.rs','#[cfg(feature = "full")]\npub fn record_notice
 replace('components/store/src/store/cache_events/collector/passive.rs','mod limits;', '#[path="passive/limits.rs"] mod limits;')
 PYTHON
 project_lock
-cargo build --locked --no-default-features --features machine-host \
+cargo build --release --locked --no-default-features --features machine-host \
     --jobs 4 -p cowboy --bin matrix-acp-worker
 worker=$scratch/matrix-acp-worker
-cp "$CARGO_TARGET_DIR/debug/matrix-acp-worker" "$worker"
+cp "$CARGO_TARGET_DIR/release/matrix-acp-worker" "$worker"
 unset CODE_SIGN_IDENTITY
 codesign --force --options runtime --sign - "$worker"
 sha=$(shasum -a 256 "$worker" | cut -d ' ' -f1)
-# Fixture generation only. A production generation requires a signed receipt.
+# Bind the candidate to its pre-signing bytes. Activation needs a separate signed receipt.
 generation=worker-${sha:0:20}
 out=$scratch/package
 if bash "$probe/stage.sh" "$bin" "$worker" "${sha//?/0}" "$generation" "$out"; then
@@ -215,3 +215,4 @@ cmp "$probe/../../../packaging/xyz.stormbird.matrix-machine.plist" "$out/templat
 (cd "$out" && shasum -a 256 -c SHA256SUMS && cat SHA256SUMS)
 "$out/matrix-acp-worker" --check-capability local-mcp-v1
 python3 -IB "$probe/enroll.py" "$out/next-machine-copy" "$CARGO_HOME/$wheel"
+mv "$out" "${PACKAGE_DIR:?}"
