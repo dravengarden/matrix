@@ -144,12 +144,13 @@ export function createInputScrollHandlers(
     const cached = refs.lastLayoutGeometryRef.current;
     const geom = cached ? { ...cached, fromBottom: columnReverseDistanceFromLatest(cached.scrollTop) } : sGeom();
     markNativeScrollActive("touch", geom);
-    // At the hard stop there may be no scroll event. Wait for direction.
+    // Do not unfollow on finger-down. A Sessions/Review swipe starts as a
+    // transcript touch. Wait for direction.
     edgeTouch = !stick.current && event?.touches.length === 1 &&
       geom.scrollHeight - geom.clientHeight - geom.fromBottom <= 2 ? event.touches[0] : undefined;
   };
   const onTouchEnd = (event?: TouchEvent): void => {
-    const end = event?.type === "touchend" && event.changedTouches[0];
+    const end = event?.type === "touchend" && event.changedTouches?.[0];
     if (edgeTouch && end && !state.directManipulationCount && historyPrefetchArmedRef.current &&
         end.clientY - edgeTouch.clientY > Math.max(8, Math.abs(end.clientX - edgeTouch.clientX))) {
       const geom = sGeom();
@@ -268,7 +269,6 @@ function updateHistoryEdge(refs: TranscriptSharedRefs, fromTop: number, clientHe
     refs.historyPrependDeferredRef.current = false;
     startTransition(() => refs.setDrawerCatchupStep((step) => step + 1));
   }
-  // Re-arm on the way back out, but never start a read in that direction.
   const threshold = clientHeight * 5;
   if (!towardHistory && fromTop < threshold) return;
   const prefetch = historyPrefetchTransition({

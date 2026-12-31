@@ -88,8 +88,8 @@ test("drawer swipe does not React-render on transcript finger-down", () => {
     ),
   );
   assert(transcriptSource.includes("if (readerOwned && fromBottom > 1 && stick.current) detach("));
-  const touchStart = transcriptSource.indexOf("const onTouchStart = (): void => {");
-  const touchStartEnd = transcriptSource.indexOf("const onTouchEnd = (): void => {", touchStart);
+  const touchStart = transcriptSource.indexOf("const onTouchStart = (event?: TouchEvent): void => {");
+  const touchStartEnd = transcriptSource.indexOf("const onTouchEnd = (event?: TouchEvent): void => {", touchStart);
   assert(touchStart >= 0 && touchStartEnd > touchStart);
   assertEquals(transcriptSource.slice(touchStart, touchStartEnd).includes("detach("), false);
 });
