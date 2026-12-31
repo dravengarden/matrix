@@ -8,6 +8,7 @@ mod call_presets;
 mod call_visibility;
 pub mod calls;
 mod calls_notice;
+pub(crate) mod capacity;
 mod delivery_policy;
 mod direct;
 mod documents;
@@ -43,6 +44,7 @@ mod commands;
 mod dismiss;
 mod dispatch;
 mod machine;
+pub(crate) use machine::starting;
 pub(crate) mod manage;
 pub(crate) mod models;
 pub(crate) mod modes;
@@ -171,6 +173,7 @@ pub struct Joined {
     pub(crate) automation_account: Option<(String, String)>,
     idle_delay: Option<std::time::Duration>,
     everyday: matrix_config::Handle,
+    pub(crate) capacity: Option<Arc<capacity::Capacity>>,
     person_window: std::time::Duration,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
@@ -343,6 +346,7 @@ impl Joined {
             link_owner: None,
             automation_account: None,
             idle_delay: None,
+            capacity: None,
             everyday: matrix_config::Handle::new(matrix_config::Config::defaults(
                 matrix_config::Scope::Service,
             )),

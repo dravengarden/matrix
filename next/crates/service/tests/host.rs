@@ -26,6 +26,11 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
+/// What the next connection reports. It is said once, as by a real Machine.
+fn capacity(root: &Path, max_sessions: u32, draining: bool) -> Result<()> {
+    let text = json!({"max_sessions":max_sessions,"draining":draining}).to_string();
+    Ok(fs::write(root.join("capacity"), text)?)
+}
 const BIN: &str = env!("CARGO_BIN_EXE_service");
 const SERVICE_ID: &str = "svc-0123456789abcdef0123456789abcdef";
 const NAME: &str = "service.invalid";
@@ -427,6 +432,11 @@ async fn prove_roots(
     let mut hello = frame("hello");
     hello["hello"]["machine_id"] = json!(machine);
     hello["hello"]["host_build"] = json!(build);
+    // More than any account of a test, unless it says what the Machine takes.
+    hello["hello"]["capacity"] = fs::read(key.with_file_name("capacity"))
+        .map_or(json!({"max_sessions":128,"draining":false}), |text| {
+            serde_json::from_slice(&text).unwrap()
+        });
     hello["hello"]["workspaces"]=json!(roots.iter().enumerate().map(|(i,p)|json!({"id":format!("project-{i}"),"display_name":"Demo","canonical_path":p})).collect::<Vec<_>>());
     let fields = [
         id,

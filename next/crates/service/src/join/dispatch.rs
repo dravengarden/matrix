@@ -815,13 +815,18 @@ impl Joined {
         held: bool,
         bind: &impl Fn(&machine_link::Request) -> bool,
     ) -> Result<()> {
-        let Some(candidate) = self.reserve(session)? else {
+        let candidate = self.reserve(session);
+        if !matches!(candidate, Ok(Some(_))) {
+            self.wait_is_over(session);
+        }
+        let Some(candidate) = candidate? else {
             return Ok(());
         };
         if held && !matches!(candidate.request.action, Action::Cancel | Action::Hibernate) {
             return Ok(());
         }
         if !bind(candidate.request()) {
+            self.wait_is_over(session);
             return Ok(());
         }
         let id = candidate.request.attempt.attempt_id.clone();

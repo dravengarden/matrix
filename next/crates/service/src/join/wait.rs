@@ -49,11 +49,20 @@ impl Flight {
     }
 }
 
+pub(super) fn occupied(holders: &[String]) -> String {
+    format!(
+        "Waiting for a free start place. Occupied by {}",
+        holders.join(", ")
+    )
+}
+
 #[derive(Default)]
 pub(super) struct Runtime {
     pub(super) direct: Option<super::direct::Permit>,
     pub(super) automation_wait: BTreeMap<String, automations::StartWait>,
     pub(super) waiting: BTreeMap<String, (String, String, Vec<String>)>,
+    /// Those of `waiting` that lack a place on the Machine, not on the account.
+    pub(super) on_machine: std::collections::BTreeSet<String>,
     // Only diagnostic suppression, never proof that a command took effect.
     pub(super) prompts: BTreeMap<String, Flight>,
     pub(super) ending: BTreeMap<String, Flight>,
@@ -65,6 +74,8 @@ pub(super) struct Runtime {
     pub(super) gates: BTreeMap<String, std::mem::Discriminant<StartGate>>,
     pub(super) retry_idle: BTreeMap<String, Instant>,
     pub(super) idle: BTreeMap<String, (String, u64, Instant)>,
+    /// The last start of a worker, for `WAKE_PROTECTION`.
+    pub(super) woken: BTreeMap<String, Instant>,
     pub(super) person: BTreeMap<String, person_send::Sent>,
 }
 
@@ -124,6 +135,7 @@ impl Joined {
             let old = std::mem::take(&mut *rt);
             rt.prompts = old.prompts;
             rt.ending = old.ending;
+            rt.woken = old.woken;
             let grace = DeliveryInstant::now() + DELIVERY_GRACE;
             let rt = &mut *rt;
             for f in rt.prompts.values_mut().chain(rt.ending.values_mut()) {
@@ -179,10 +191,7 @@ impl Joined {
                     .filter(|(_, s)| s.start.is_some())
                     .map(|(k, _)| k.clone())
                     .collect();
-                format!(
-                    "Waiting for a free start place. Occupied by {}",
-                    holders.join(", ")
-                )
+                occupied(&holders)
             }
             ac::Reason::Pace | ac::Reason::StartsPerHour => {
                 let why = if r.why == ac::Reason::StartsPerHour {
@@ -203,6 +212,28 @@ impl Joined {
             }
             _ => return,
         };
+        self.waits(a, &reason, holders);
+    }
+    /// Something else than a place holds this start. It asks for none.
+    pub(super) fn wait_is_over(&self, session: &str) {
+        let mut rt = self.runtime.lock().unwrap();
+        rt.waiting.remove(session);
+        rt.on_machine.remove(session);
+        drop(rt);
+        if let Some(c) = &self.capacity {
+            c.held(session);
+        }
+    }
+    /// The same wait for a place on the Machine, over all of its accounts.
+    pub(super) fn wait_for_machine(&self, a: &ac::Attempt, full: super::capacity::Full) {
+        // Draining, a place that somebody gives would not help.
+        if !full.holders.is_empty() {
+            let mut rt = self.runtime.lock().unwrap();
+            rt.on_machine.insert(a.session.clone());
+        }
+        self.waits(a, &full.reason, full.holders);
+    }
+    fn waits(&self, a: &ac::Attempt, reason: &str, holders: Vec<String>) {
         self.runtime.lock().unwrap().waiting.insert(
             a.session.clone(),
             (a.id.clone(), reason.chars().take(512).collect(), holders),
