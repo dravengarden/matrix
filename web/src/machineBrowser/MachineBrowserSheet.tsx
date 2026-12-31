@@ -506,7 +506,9 @@ function usePanelFrame(props: MachineBrowserPanelProps) {
   usePanelAttachment(props, browser, commands, areaRef, linkUpgradeRequired);
   useCapWarning(open, browser);
   const ui = useBrowserChrome(account.id, model);
-  const paste = useDevicePaste(ui.controls);
+  const paste = useDevicePaste(ui.controls, (url, controls) =>
+    browser.navigate(url, controls.target, controls.attachmentId),
+  );
   const clipboard = useRemoteClipboard(model, browser.dispatch);
   // Copies are held while the panel is open; closing it forgets them.
   const { dispatch } = browser;
