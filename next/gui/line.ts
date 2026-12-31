@@ -2367,6 +2367,21 @@ export class Matrix {
         });
         return;
       }
+      // Like the old socket, ResumeTurn is inert. Only explicit Resume
+      // (set_paused) can lift a hold. CancelSubmitted never stops a turn.
+      case "resume_turn":
+        return;
+      case "cancel_submitted": {
+        const cmid = message["cmid"];
+        if (typeof cmid !== "string" || !cmid) return;
+        const history = this.#known(session).record ?? await this.#history(session);
+        const edit = await pageEdit({ type: "remove_queued", id: cmid }, history, [], this.#actions);
+        if (edit?.kind !== "withdraw") return;
+        const result = await editQueue(this.#service, session, history, edit);
+        if (result.state === "unclear") this.#error(session, "Queue change unconfirmed. Check before acting again.");
+        await this.changed(session);
+        return;
+      }
       case "cancel": {
         this.#known(session).hold++;
         // An older page may still show an idle snapshot. Keep an explicit
