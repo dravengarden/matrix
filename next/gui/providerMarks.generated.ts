@@ -322,10 +322,10 @@ export const MARKS = [
   },
   {
     "id": "codex",
-    "version": "3.7.28",
+    "version": "3.7.29",
     "publisher": "cowboy-first-party",
     "sdk_version": "3.11.0",
-    "source": "sha256:f266aee61c22fe27e9961a3a3d57f5440ba681348711d86b665f65f71ba5c46e",
+    "source": "sha256:6c01bfb5504648facb2c96ba3f7291d3a5dcf219995af950d9bee641c02350d2",
     "display": {
       "name": "Codex",
       "vendor": "OpenAI",
@@ -464,8 +464,8 @@ export const MARKS = [
       "max_controller_contract": 2,
       "min_machine_contract": 4,
       "max_machine_contract": 4,
-      "ui_component_fingerprint": "sha256:f266aee61c22fe27e9961a3a3d57f5440ba681348711d86b665f65f71ba5c46e",
-      "auth_contract_fingerprint": "sha256:f266aee61c22fe27e9961a3a3d57f5440ba681348711d86b665f65f71ba5c46e"
+      "ui_component_fingerprint": "sha256:6c01bfb5504648facb2c96ba3f7291d3a5dcf219995af950d9bee641c02350d2",
+      "auth_contract_fingerprint": "sha256:6c01bfb5504648facb2c96ba3f7291d3a5dcf219995af950d9bee641c02350d2"
     }
   },
   {
