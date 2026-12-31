@@ -1,0 +1,776 @@
+{
+  "schema": 1,
+  "note": "Which remote execution checks a change needs. tools/remote_impact.py reads it; the flow is in docs/upgrades/claude-remote-and-remote-checks.md. A suite runs when a changed file matches its paths, its entry's tools/ import closure, or a native set it uses changed. Inert entries are research probes and plugin files no remote path loads.",
+  "lanes": [
+    "plugins/claude-code/",
+    "plugins/codex/",
+    "components/provider-runtime/",
+    "components/execution-runtime/",
+    "src/execution_",
+    "components/store/src/execution_",
+    "components/wire/src/execution_",
+    "src/worker_execution",
+    "src/remote_runtime",
+    "components/wire/src/runtime_wire.rs",
+    "src/machine_",
+    "components/wire/src/machine_",
+    "tools/claude",
+    "tools/execution_",
+    "tools/remote_",
+    "tools/zion_execution_fixture.py",
+    "tools/zion_native_conformance.py",
+    "plugins/zion/",
+    "components/server-runtime/src/server/execution.rs",
+    "components/server-runtime/src/server/execution/",
+    "src/bin/cowboy-acp-worker.rs",
+    "src/worker.rs",
+    "components/cli/src/acp_bridge.rs",
+    "src/acp.rs",
+    "components/machine/src/bin/matrix-execution-host.rs",
+    "components/machine/src/bin/matrix-machine.rs",
+    "components/machine/src/bin/matrix-machine-install.rs",
+    "components/memory-client/",
+    "third_party/",
+    "tools/third-party.ts",
+    "tools/lib/third-party.ts"
+  ],
+  "native": {
+    "claude": {
+      "pins": [
+        {
+          "file": "plugins/claude-code/provider.json",
+          "path": [
+            "runtime",
+            "dependencies"
+          ]
+        },
+        {
+          "file": "components/provider-runtime/lock.json",
+          "path": [
+            "components",
+            "anthropic-claude-code"
+          ]
+        },
+        {
+          "file": "components/provider-runtime/lock.json",
+          "path": [
+            "components",
+            "claude-agent-acp"
+          ]
+        }
+      ]
+    },
+    "codex": {
+      "pins": [
+        {
+          "file": "plugins/codex/provider.json",
+          "path": [
+            "runtime",
+            "dependencies"
+          ]
+        },
+        {
+          "file": "components/provider-runtime/lock.json",
+          "path": [
+            "components",
+            "openai-codex"
+          ]
+        },
+        {
+          "file": "components/provider-runtime/lock.json",
+          "path": [
+            "components",
+            "codex-acp"
+          ]
+        }
+      ]
+    },
+    "exec-server": {
+      "inputs": [
+        "components/execution-runtime/lock.json"
+      ]
+    },
+    "node": {
+      "pins": [
+        {
+          "file": "components/provider-runtime/lock.json",
+          "path": [
+            "node"
+          ]
+        }
+      ]
+    },
+    "zion": {
+      "pins": [
+        {
+          "file": "flake.lock",
+          "path": [
+            "nodes",
+            "zion"
+          ]
+        }
+      ]
+    }
+  },
+  "manifests": {
+    "plugins/claude-code/provider.json": {
+      "inert": [
+        "version",
+        "display",
+        "card_layout",
+        "activity",
+        "configuration_presets"
+      ]
+    },
+    "plugins/claude-code/plugin.json": {
+      "inert": [
+        "version",
+        "component_release"
+      ]
+    },
+    "plugins/claude-code/host.json": {
+      "inert": [
+        "ui",
+        "visual",
+        "usage"
+      ]
+    },
+    "plugins/codex/provider.json": {
+      "inert": [
+        "version",
+        "display",
+        "card_layout",
+        "activity",
+        "configuration_presets"
+      ]
+    },
+    "plugins/codex/plugin.json": {
+      "inert": [
+        "version",
+        "component_release"
+      ]
+    },
+    "plugins/codex/host.json": {
+      "inert": [
+        "ui",
+        "visual",
+        "usage"
+      ]
+    }
+  },
+  "inert": [
+    "tools/claude_permission_replay.py",
+    "tools/claude-boundary-baseline.json",
+    "plugins/claude-code/USAGE.md",
+    "plugins/claude-code/collector/",
+    "plugins/claude-code/usage.test.js",
+    "plugins/claude-code/resets.test.js",
+    "tools/claude-remote-shell-fixture.mjs",
+    "tools/claude_native_agent_probe.py",
+    "tools/claude_native_shell_probe.py",
+    "tools/claude_native_task_stop_probe.py",
+    "plugins/codex/collector/",
+    "plugins/codex/runtime/README.md",
+    "tools/remote_impact.py",
+    "tools/remote_check_map.json",
+    "components/provider-runtime/packages/deepseek-harness/",
+    "components/provider-runtime/packages/matrix-pi/",
+    "components/provider-runtime/packages/antigravity-launch/",
+    "components/provider-runtime/packages/antigravity-acp/",
+    "plugins/antigravity/relay/",
+    "plugins/antigravity/runtime/",
+    "tools/antigravity-relay.test.mjs",
+    "components/provider-runtime/check.ts",
+    "components/provider-runtime/build-helpers.test.ts",
+    "components/provider-runtime/build.test.ts",
+    "components/provider-runtime/cache.test.ts",
+    "tools/claude-build-scratch_test.ts",
+    "plugins/codex/runtime/resume_conformance.py",
+    "third_party/claude-agent-acp/"
+  ],
+  "suites": {
+    "claude-remote-check": {
+      "kind": "unit",
+      "command": "just claude-remote-check",
+      "paths": [
+        "plugins/claude-code/runtime/",
+        "plugins/claude-code/relay/",
+        "tools/claude-build-scratch_test.ts",
+        "tools/claude-mcp-relay.test.mjs",
+        "components/memory-client/",
+        "tools/claude-remote-",
+        "tools/claude_native_behavior_baseline.json",
+        "tools/remote_impact.py",
+        "tools/remote_check_map.json",
+        "tools/remote_impact_test.py",
+        "tools/register-memory-client.mjs",
+        "tools/claude_hooks_native_baseline.json",
+        "tools/claude_mods_native_baseline.json",
+        "tools/claude_permissions_native_baseline.json",
+        "tools/claude_context_native_baseline.json",
+        "tools/claude_tools_native_baseline.json",
+        "components/provider-runtime/diagnostics-client.mjs",
+        "components/provider-runtime/post-edit-notes.mjs"
+      ],
+      "native": [
+        "claude"
+      ],
+      "manifests": [
+        "plugins/claude-code/provider.json",
+        "plugins/claude-code/plugin.json",
+        "plugins/claude-code/host.json"
+      ]
+    },
+    "codex-adapter-check": {
+      "kind": "unit",
+      "command": "just provider-check (its codex-acp launch_test and codex runtime checks)",
+      "paths": [
+        "components/provider-runtime/packages/codex-acp/",
+        "plugins/codex/runtime/",
+        "third_party/codex-acp/",
+        "tools/third-party.ts",
+        "tools/lib/third-party.ts",
+        "tools/lib/command.ts"
+      ],
+      "native": [
+        "codex"
+      ],
+      "manifests": [
+        "plugins/codex/provider.json",
+        "plugins/codex/plugin.json",
+        "plugins/codex/host.json"
+      ]
+    },
+    "execution-rust-tests": {
+      "kind": "unit",
+      "command": "cargo test --locked --all-features --workspace --lib -- worker_execution execution_ remote_runtime runtime_wire machine_ server::execution worker acp_bridge",
+      "paths": [
+        "src/worker_execution",
+        "src/execution_relay.rs",
+        "components/machine/src/execution_host",
+        "components/wire/src/execution_protocol.rs",
+        "components/wire/src/execution_environment",
+        "components/store/src/execution_target_environment.rs",
+        "src/remote_runtime",
+        "components/wire/src/runtime_wire.rs",
+        "src/machine_transport",
+        "src/machine_lanes",
+        "components/wire/src/machine_protocol",
+        "components/wire/src/machine_command_protocol.rs",
+        "Cargo.toml",
+        "components/store/Cargo.toml",
+        "Cargo.lock",
+        "flake.nix",
+        "flake.lock",
+        "components/machine/src/machine_broker",
+        "src/machine_control",
+        "components/wire/src/machine_auth.rs",
+        "src/machine_auth.rs",
+        "components/machine/src/machine_cli",
+        "components/cli/src/machine_install",
+        "components/cli/src/machine_components",
+        "src/machine_convergence",
+        "components/machine/src/machine_plugins",
+        "components/machine/src/machine_code_plugins",
+        "components/server-runtime/src/server/execution.rs",
+        "components/server-runtime/src/server/execution/",
+        "src/bin/cowboy-acp-worker.rs",
+        "src/worker.rs",
+        "components/cli/src/acp_bridge.rs",
+        "src/acp.rs",
+        "components/machine/src/bin/matrix-execution-host.rs",
+        "components/machine/src/bin/matrix-machine.rs",
+        "components/machine/src/bin/matrix-machine-install.rs"
+      ]
+    },
+    "claude-worker": {
+      "kind": "packaged",
+      "command": "just execution-worker-conformance <claude input> <new receipt>",
+      "entry": "tools/execution_claude_worker_conformance.py",
+      "paths": [
+        "plugins/claude-code/runtime/launch.mjs",
+        "plugins/claude-code/runtime/steering.mjs",
+        "plugins/claude-code/runtime/native-cycle.mjs",
+        "plugins/claude-code/runtime/one-turn.mjs",
+        "plugins/claude-code/runtime/configuration.mjs",
+        "plugins/claude-code/runtime/idle-compaction.mjs",
+        "plugins/claude-code/runtime/context-mod.js",
+        "plugins/claude-code/runtime/tools.mjs",
+        "plugins/claude-code/runtime/connection.mjs",
+        "plugins/claude-code/runtime/mod-bridge.mjs",
+        "plugins/claude-code/runtime/mod-bridge-ledger.mjs",
+        "plugins/claude-code/runtime/keeper-mirrors.mjs",
+        "tools/execution_claude_v2_conformance.py",
+        "plugins/claude-code/runtime/build.ts",
+        "plugins/claude-code/runtime/build-scratch.ts",
+        "plugins/claude-code/relay/",
+        "tools/execution_claude_worker_conformance.py",
+        "tools/execution_environment_claude_probe.py",
+        "plugins/claude-code/runtime/memory.mjs",
+        "plugins/claude-code/runtime/managed.mjs",
+        "plugins/claude-code/runtime/agent-calls.mjs",
+        "src/worker_execution",
+        "src/execution_relay.rs",
+        "components/machine/src/execution_host",
+        "components/wire/src/execution_protocol.rs",
+        "components/wire/src/execution_environment",
+        "components/store/src/execution_target_environment.rs",
+        "src/remote_runtime",
+        "components/wire/src/runtime_wire.rs",
+        "src/machine_transport",
+        "src/machine_lanes",
+        "components/wire/src/machine_protocol",
+        "Cargo.toml",
+        "components/store/Cargo.toml",
+        "Cargo.lock",
+        "flake.nix",
+        "flake.lock",
+        "components/provider-runtime/packages/claude-agent-acp/",
+        "components/provider-runtime/build.ts",
+        "components/provider-runtime/build-helpers.ts",
+        "components/provider-runtime/cache.ts",
+        "components/provider-runtime/owned-sources.ts",
+        "components/provider-runtime/package.json",
+        "src/bin/cowboy-acp-worker.rs",
+        "src/worker.rs",
+        "components/cli/src/acp_bridge.rs",
+        "src/acp.rs",
+        "components/machine/src/bin/matrix-execution-host.rs",
+        "components/memory-client/",
+        "components/provider-runtime/execution-connection.mjs",
+        "components/provider-runtime/execution-probe.mjs",
+        "components/provider-runtime/mcp-bindings.mjs",
+        "components/provider-runtime/diagnostics-client.mjs",
+        "components/provider-runtime/post-edit-notes.mjs",
+        "plugins/zion/contract.json",
+        "plugins/zion/plugin.json"
+      ],
+      "native": [
+        "claude",
+        "exec-server",
+        "node"
+      ],
+      "manifests": [
+        "plugins/claude-code/provider.json",
+        "plugins/claude-code/plugin.json",
+        "plugins/claude-code/host.json"
+      ],
+      "phases": {
+        "shell": [
+          "tools/claude_shell_cases.py",
+          "tools/claude_shell_native_baseline.json"
+        ],
+        "notifications": [
+          "plugins/claude-code/runtime/task-wait.mjs"
+        ],
+        "lifecycle": [
+          "plugins/claude-code/runtime/task-wait.mjs",
+          "tools/claude_lifecycle_cases.py",
+          "tools/claude_lifecycle_native_baseline.json"
+        ],
+        "context": [
+          "plugins/claude-code/runtime/instructions.mjs"
+        ],
+        "files": [
+          "tools/claude_file_cases.py",
+          "tools/claude_file_native_baseline.json",
+          "tools/claude-range-native-probe.mjs"
+        ],
+        "pdf": [
+          "tools/claude_pdf_cases.py",
+          "tools/claude_pdf_native_baseline.json"
+        ],
+        "skills": [
+          "plugins/claude-code/runtime/skills.mjs",
+          "tools/claude_skill_cases.py",
+          "tools/claude_skill_native_baseline.json"
+        ],
+        "mcp": [
+          "plugins/claude-code/runtime/mcp.mjs",
+          "plugins/claude-code/runtime/mcp-proxy.mjs",
+          "tools/claude_mcp_cases.py"
+        ],
+        "agent_background": [
+          "plugins/claude-code/runtime/task-wait.mjs"
+        ],
+        "hooks": [
+          "plugins/claude-code/runtime/hook-proxy.mjs"
+        ],
+        "agents": [],
+        "permissions": []
+      },
+      "native_probes": {
+        "tools/claude_native_behavior_probe.py": {
+          "baseline": "tools/claude_native_behavior_baseline.json",
+          "phases": [
+            "notifications",
+            "lifecycle",
+            "mcp",
+            "agent_background"
+          ]
+        },
+        "tools/claude_shell_native_probe.py": {
+          "baseline": "tools/claude_shell_native_baseline.json",
+          "phases": [
+            "shell"
+          ]
+        },
+        "tools/claude_lifecycle_native_probe.py": {
+          "baseline": "tools/claude_lifecycle_native_baseline.json",
+          "phases": [
+            "lifecycle"
+          ]
+        },
+        "tools/claude_file_native_probe.py": {
+          "baseline": "tools/claude_file_native_baseline.json",
+          "phases": [
+            "files"
+          ]
+        },
+        "tools/claude_pdf_native_probe.py": {
+          "baseline": "tools/claude_pdf_native_baseline.json",
+          "phases": [
+            "pdf"
+          ]
+        },
+        "tools/claude_skill_native_probe.py": {
+          "baseline": "tools/claude_skill_native_baseline.json",
+          "phases": [
+            "skills"
+          ]
+        },
+        "tools/claude_hooks_native_probe.py": {
+          "baseline": "tools/claude_hooks_native_baseline.json",
+          "phases": [
+            "hooks"
+          ]
+        },
+        "tools/claude_mods_native_probe.py": {
+          "baseline": "tools/claude_mods_native_baseline.json",
+          "phases": [
+            "agents",
+            "notifications",
+            "agent_background",
+            "hooks"
+          ]
+        },
+        "tools/claude_permissions_native_probe.py": {
+          "baseline": "tools/claude_permissions_native_baseline.json",
+          "phases": [
+            "permissions"
+          ]
+        },
+        "tools/claude_context_native_probe.py": {
+          "baseline": "tools/claude_context_native_baseline.json",
+          "phases": [
+            "context"
+          ]
+        },
+        "tools/claude_tools_native_probe.py": {
+          "baseline": "tools/claude_tools_native_baseline.json",
+          "phases": [
+            "agent_background",
+            "agents",
+            "context",
+            "files",
+            "hooks",
+            "lifecycle",
+            "mcp",
+            "notifications",
+            "pdf",
+            "permissions",
+            "shell",
+            "skills"
+          ]
+        }
+      },
+      "native_covered": [
+        "agent_background",
+        "context",
+        "files",
+        "lifecycle",
+        "mcp",
+        "notifications",
+        "pdf",
+        "permissions",
+        "shell",
+        "skills"
+      ]
+    },
+    "codex-worker": {
+      "kind": "packaged",
+      "command": "just execution-worker-conformance <codex input> <new receipt>",
+      "entry": "tools/execution_worker_conformance.py",
+      "paths": [
+        "src/worker_execution",
+        "src/execution_relay.rs",
+        "components/machine/src/execution_host",
+        "components/wire/src/execution_protocol.rs",
+        "components/wire/src/execution_environment",
+        "components/store/src/execution_target_environment.rs",
+        "src/remote_runtime",
+        "components/wire/src/runtime_wire.rs",
+        "src/machine_transport",
+        "src/machine_lanes",
+        "components/wire/src/machine_protocol",
+        "components/wire/src/machine_command_protocol.rs",
+        "Cargo.toml",
+        "components/store/Cargo.toml",
+        "Cargo.lock",
+        "flake.nix",
+        "flake.lock",
+        "plugins/codex/runtime/launch.mjs",
+        "third_party/codex-acp/",
+        "plugins/codex/runtime/memory.mjs",
+        "plugins/codex/runtime/execution-mcp.mjs",
+        "plugins/codex/runtime/package.json",
+        "plugins/codex/runtime/package-lock.json",
+        "plugins/codex/runtime/build.ts",
+        "tools/lib/third-party.ts",
+        "components/provider-runtime/packages/codex-acp/",
+        "components/provider-runtime/build.ts",
+        "components/provider-runtime/build-helpers.ts",
+        "components/provider-runtime/cache.ts",
+        "components/provider-runtime/owned-sources.ts",
+        "components/provider-runtime/package.json",
+        "src/bin/cowboy-acp-worker.rs",
+        "src/worker.rs",
+        "components/cli/src/acp_bridge.rs",
+        "src/acp.rs",
+        "components/machine/src/bin/matrix-execution-host.rs",
+        "components/memory-client/",
+        "components/provider-runtime/execution-connection.mjs",
+        "components/provider-runtime/execution-probe.mjs",
+        "components/provider-runtime/mcp-bindings.mjs",
+        "plugins/codex/runtime/bindings.mjs",
+        "plugins/codex/runtime/otel-observation.mjs",
+        "plugins/codex/runtime/otel-headers.mjs",
+        "tools/third-party.ts",
+        "tools/lib/command.ts",
+        "plugins/zion/contract.json",
+        "plugins/zion/plugin.json"
+      ],
+      "native": [
+        "codex",
+        "exec-server",
+        "node"
+      ],
+      "manifests": [
+        "plugins/codex/provider.json",
+        "plugins/codex/plugin.json",
+        "plugins/codex/host.json"
+      ]
+    },
+    "session": {
+      "kind": "packaged",
+      "command": "just execution-session-conformance <input> <new receipt>",
+      "entry": "tools/execution_session_conformance.py",
+      "paths": [
+        "src/worker_execution",
+        "src/execution_relay.rs",
+        "components/machine/src/execution_host",
+        "components/wire/src/execution_protocol.rs",
+        "components/wire/src/execution_environment",
+        "components/store/src/execution_target_environment.rs",
+        "src/remote_runtime",
+        "components/wire/src/runtime_wire.rs",
+        "src/machine_transport",
+        "src/machine_lanes",
+        "components/wire/src/machine_protocol",
+        "components/wire/src/machine_command_protocol.rs",
+        "Cargo.toml",
+        "components/store/Cargo.toml",
+        "Cargo.lock",
+        "flake.nix",
+        "flake.lock",
+        "components/machine/src/machine_broker",
+        "src/machine_control",
+        "components/wire/src/machine_auth.rs",
+        "src/machine_auth.rs",
+        "components/machine/src/machine_cli",
+        "components/cli/src/machine_install",
+        "components/cli/src/machine_components",
+        "src/machine_convergence",
+        "components/machine/src/machine_plugins",
+        "components/machine/src/machine_code_plugins",
+        "components/server-runtime/src/server/execution.rs",
+        "components/server-runtime/src/server/execution/",
+        "src/bin/cowboy-acp-worker.rs",
+        "src/worker.rs",
+        "components/cli/src/acp_bridge.rs",
+        "src/acp.rs",
+        "components/machine/src/bin/matrix-execution-host.rs",
+        "components/machine/src/bin/matrix-machine.rs",
+        "components/machine/src/bin/matrix-machine-install.rs"
+      ],
+      "native": [
+        "exec-server"
+      ],
+      "manifests": [
+        "plugins/codex/provider.json",
+        "plugins/codex/plugin.json"
+      ]
+    },
+    "keeper": {
+      "kind": "packaged",
+      "command": "just execution-keeper-conformance KEEPER CLI VERSION SHA256 <new receipt>",
+      "entry": "tools/execution_keeper_conformance.py",
+      "paths": [
+        "components/machine/src/execution_host",
+        "components/wire/src/execution_protocol.rs",
+        "components/wire/src/execution_environment",
+        "components/store/src/execution_target_environment.rs",
+        "Cargo.toml",
+        "components/store/Cargo.toml",
+        "Cargo.lock",
+        "components/machine/src/bin/matrix-execution-host.rs"
+      ],
+      "native": [
+        "exec-server"
+      ]
+    },
+    "claude-task-stop": {
+      "kind": "packaged",
+      "command": "just execution-claude-task-stop-conformance KEEPER CLAUDE CLAUDE_SHA EXECUTOR EXECUTOR_SHA <new receipt>",
+      "entry": "tools/claude_native_task_stop_probe.py",
+      "paths": [
+        "components/machine/src/execution_host",
+        "components/wire/src/execution_protocol.rs",
+        "components/machine/src/bin/matrix-execution-host.rs"
+      ],
+      "native": [
+        "claude",
+        "exec-server"
+      ]
+    },
+    "lifetime": {
+      "kind": "native",
+      "command": "just execution-lifetime-conformance CLI VERSION SHA256 <new receipt>",
+      "entry": "tools/execution_environment_lifetime_probe.ts",
+      "native": [
+        "exec-server"
+      ]
+    },
+    "codex-turn": {
+      "kind": "native",
+      "command": "just execution-codex-turn-conformance CLI VERSION SHA256 <new receipt>",
+      "entry": "tools/execution_environment_codex_turn_probe.py",
+      "native": [
+        "codex",
+        "exec-server"
+      ]
+    },
+    "child-stop": {
+      "kind": "native",
+      "command": "just execution-child-stop-conformance CLI SHA256 <new receipt>",
+      "entry": "tools/execution_native_child_stop_probe.py",
+      "native": [
+        "codex",
+        "exec-server"
+      ]
+    },
+    "codex-hooks": {
+      "kind": "native",
+      "command": "tools/remote_native_hooks_probe.py under the isolation wrapper",
+      "entry": "tools/remote_native_hooks_probe.py",
+      "native": [
+        "codex",
+        "exec-server"
+      ]
+    },
+    "handshake-recovery": {
+      "kind": "native",
+      "command": "tools/execution_handshake_recovery_probe.py (docs/execution-connection-recovery.md)",
+      "entry": "tools/execution_handshake_recovery_probe.py",
+      "native": [
+        "exec-server",
+        "node"
+      ],
+      "paths": [
+        "components/provider-runtime/packages/codex-acp/launch.mjs"
+      ]
+    },
+    "claude-managed": {
+      "kind": "packaged",
+      "command": "just execution-managed-conformance <claude input> <new receipt>",
+      "entry": "tools/execution_claude_managed_conformance.py",
+      "paths": [
+        "plugins/claude-code/runtime/configuration.mjs",
+        "plugins/claude-code/runtime/managed.mjs",
+        "plugins/claude-code/runtime/launch.mjs",
+        "plugins/claude-code/runtime/context-mod.js",
+        "plugins/claude-code/runtime/tools.mjs",
+        "tools/execution_claude_managed_conformance.py",
+        "components/machine/src/worker_execution_tests/native_managed.rs",
+        "components/machine/src/execution_host/read_only.rs",
+        "components/store/src/managed_calls/snapshot.rs",
+        "components/machine/src/machine_cli/execution.rs"
+      ]
+    },
+    "codex-image": {
+      "kind": "packaged",
+      "command": "just execution-image-conformance <codex input> <new receipt>",
+      "entry": "tools/execution_managed_image_conformance.py",
+      "paths": [
+        "plugins/codex/runtime/launch.mjs",
+        "third_party/codex-acp/",
+        "components/machine/src/worker_execution_tests/native_managed.rs",
+        "components/store/src/managed_calls/media.rs",
+        "components/store/src/managed_calls/snapshot.rs",
+        "components/store/src/managed_calls/snapshot/images.rs",
+        "components/machine/src/machine_cli/execution.rs",
+        "components/server-runtime/src/server/managed_calls/runner.rs",
+        "tools/third-party.ts",
+        "tools/lib/third-party.ts",
+        "tools/lib/command.ts"
+      ],
+      "manifests": [
+        "plugins/codex/provider.json"
+      ],
+      "native": [
+        "codex",
+        "exec-server",
+        "node"
+      ]
+    },
+    "zion-native": {
+      "kind": "packaged",
+      "command": "just zion-native-conformance [<zion source>] <native-root> <new receipt>",
+      "entry": "tools/zion_native_conformance.py",
+      "paths": [
+        "components/memory-client/",
+        "components/plugin-contract/memory-backend.schema.json",
+        "components/plugin-sdk/src/session_extension.rs",
+        "components/provider-runtime/build.ts",
+        "components/provider-runtime/build-helpers.ts",
+        "components/provider-runtime/cache.ts",
+        "components/provider-runtime/owned-sources.ts",
+        "components/provider-runtime/packages/claude-agent-acp/",
+        "components/provider-runtime/packages/codex-acp/",
+        "plugins/zion/contract.json",
+        "plugins/zion/plugin.json",
+        "plugins/claude-code/runtime/launch.mjs",
+        "plugins/claude-code/runtime/configuration.mjs",
+        "plugins/claude-code/runtime/context-mod.js",
+        "plugins/claude-code/runtime/mcp.mjs",
+        "plugins/claude-code/runtime/memory.mjs",
+        "plugins/claude-code/runtime/build.ts",
+        "plugins/claude-code/runtime/build-scratch.ts",
+        "plugins/codex/runtime/build.ts",
+        "plugins/codex/runtime/launch.mjs",
+        "plugins/codex/runtime/memory.mjs",
+        "third_party/codex-acp/",
+        "third_party/claude-agent-acp/",
+        "tools/third-party.ts",
+        "tools/lib/third-party.ts",
+        "tools/lib/command.ts"
+      ],
+      "native": [
+        "codex",
+        "claude",
+        "node",
+        "zion"
+      ]
+    }
+  }
+}

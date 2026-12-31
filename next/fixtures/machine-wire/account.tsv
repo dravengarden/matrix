@@ -1,0 +1,12 @@
+controller	{"command":{"auth_method":"test","command":"begin_login","provider":"sample","request_id":"l"},"type":"command"}
+machine	{"event":{"event":"login_challenge","expires_at_ms":99,"input_required":true,"provider":"sample","request_id":"l","secret_input":true,"verification_url":"https://example.invalid/test"},"type":"event"}
+controller	{"command":{"code":"fake","command":"submit_login_code","request_id":"l"},"type":"command"}
+machine	{"event":{"event":"login_state","provider":"sample","request_id":"l","state":"pending"},"type":"event"}
+machine	{"event":{"auth_contract_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","auth_method":"test","bundle":{"sample":"dGVzdA=="},"event":"service_auth_candidate","generation_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","portable_schema":"test","provider_id":"sample","provider_version":"1.0.0","request_id":"l"},"type":"event"}
+controller	{"command":{"command":"apply_provider_auth","envelope":{"action":"apply","auth_contract_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","auth_generation":1,"ciphertext":"fake","envelope_schema":2,"ephemeral_public_key":"fake","nonce":"fake","projection_schema":"test","provider_id":"sample","service_public_key":"fake","signature":"fake"},"request_id":"a"},"type":"command"}
+machine	{"event":{"auth_generation":1,"event":"provider_auth_receipt","materialization_state":"current","provider_id":"sample","replica_state":"current","request_id":"a"},"type":"event"}
+controller	{"command":{"auth_method":"test","candidate_request_id":"l","command":"finalize_provider_auth_candidate","provider_id":"sample","request_id":"f"},"type":"command"}
+machine	{"event":{"accepted":true,"event":"command_result","request_id":"f"},"type":"event"}
+machine	{"event":{"auth_contract_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","auth_method":"test","bundle":{"sample":"dGVzdA=="},"event":"provider_auth_refresh_candidate","expected_generation":1,"generation_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","portable_schema":"test","provider_id":"sample","provider_version":"1.0.0","request_id":"r"},"type":"event"}
+controller	{"command":{"command":"cancel_login_request","login_request_id":"l2","request_id":"c"},"type":"command"}
+machine	{"event":{"accepted":false,"event":"command_result","request_id":"c"},"type":"event"}

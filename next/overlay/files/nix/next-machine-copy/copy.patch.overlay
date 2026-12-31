@@ -1,0 +1,302 @@
+# Isolated Machine source delta from 68e580ad7ad79c634f211474a3e522253b27a265
+--- a/components/machine/src/machine_cli.rs
++++ b/components/machine/src/machine_cli.rs
+@@ -39,4 +39,5 @@
+ mod auth_watch;
+ mod command_browser;
++mod isolated;
+ mod command_login;
+ use command_login::login_account_store;
+@@ -93,5 +94,5 @@
+     components: Arc<ComponentStore>,
+     providers: Arc<MachinePluginStore>,
+-    browsers: Arc<crate::machine_browser::BrowserManager>,
++    browsers: Option<Arc<crate::machine_browser::BrowserManager>>,
+     zed_adapter_socket: Option<PathBuf>,
+     code_adapter_socket: Option<PathBuf>,
+@@ -118,5 +119,5 @@
+         LoginSessions,
+         LoginConnection,
+-        crate::machine_browser::UplinkGuard,
++        Option<crate::machine_browser::UplinkGuard>,
+     ) {
+         let login_sessions: LoginSessions = Arc::default();
+@@ -124,5 +125,6 @@
+         let uplink = self
+             .browsers
+-            .attach(events.clone(), endpoint.clone(), protocol);
++            .as_ref()
++            .map(|manager| manager.attach(events.clone(), endpoint.clone(), protocol));
+         (login_sessions, login_connection, uplink)
+     }
+@@ -146,5 +148,5 @@
+             components: Arc::clone(&self.components),
+             providers: Arc::clone(&self.providers),
+-            browsers: Arc::clone(&self.browsers),
++            browsers: self.browsers.clone(),
+             zed_adapter_socket: self.zed_adapter_socket.clone(),
+             code_adapter_socket: self.code_adapter_socket.clone(),
+@@ -286,4 +288,7 @@
+ #[command(name = "matrix-machine", version)]
+ pub struct Args {
++    /// Run without browser inventory, commands or display streams.
++    #[arg(long)]
++    no_browser: bool,
+     /// Immutable host policy for vendor custody and execution.
+     #[arg(long)]
+@@ -557,4 +562,5 @@
+         return Ok(());
+     }
++    let (runtime, usage) = isolated::bind(&args)?;
+     args.state_dir = crate::machine_state::canonical_root(&args.state_dir)?;
+     // An invalid Device configuration refuses startup before any state is
+@@ -760,5 +766,5 @@
+         components: Arc::clone(&components),
+         providers,
+-        browsers: Arc::clone(&browsers),
++        browsers: browsers.clone(),
+         zed_adapter_socket: zed_adapter_socket.clone(),
+         code_adapter_socket: code_adapter_socket.clone(),
+@@ -773,5 +779,5 @@
+     });
+     let provider_usage_listener =
+-        crate::provider_usage_spool::serve(args.provider_usage_socket, provider_usage);
++        crate::provider_usage_spool::serve(usage, provider_usage);
+     let code_adapter = supervise_code_adapter(
+         Arc::clone(&components),
+@@ -790,5 +796,5 @@
+     let result = tokio::try_join!(
+         crate::machine_broker::run_with_deletion_reader(
+-            browsers,
++            (browsers, runtime),
+             broker,
+             args.state_dir.join("session-deletions"),
+@@ -2514,5 +2520,5 @@
+     components: Arc<ComponentStore>,
+     providers: Arc<MachinePluginStore>,
+-    browsers: Arc<crate::machine_browser::BrowserManager>,
++    browsers: Option<Arc<crate::machine_browser::BrowserManager>>,
+     zed_adapter_socket: Option<PathBuf>,
+     code_adapter_socket: Option<PathBuf>,
+--- a/components/machine/src/machine_cli/startup.rs
++++ b/components/machine/src/machine_cli/startup.rs
+@@ -19,5 +19,5 @@
+     Arc<MachinePluginStore>,
+     tokio::task::JoinHandle<()>,
+-    Arc<crate::machine_browser::BrowserManager>,
++    Option<Arc<crate::machine_browser::BrowserManager>>,
+ )> {
+     let state_dir = &args.state_dir;
+@@ -31,4 +31,7 @@
+     }
+     let code_maintenance = providers.configure_code_maintenance(device_config.clone())?;
++    if args.no_browser {
++        return Ok((providers, code_maintenance, None));
++    }
+     let browsers = crate::machine_browser::BrowserManager::new(
+         state_dir,
+@@ -39,4 +42,4 @@
+     browsers.reconcile_at_start().await;
+     host_resources::log_browser_pressure(Arc::downgrade(&browsers));
+-    Ok((providers, code_maintenance, browsers))
++    Ok((providers, code_maintenance, Some(browsers)))
+ }
+--- a/components/machine/src/machine_cli/host_resources.rs
++++ b/components/machine/src/machine_cli/host_resources.rs
+@@ -403,5 +403,5 @@
+             .get(&crate::config::schema::DEVICE_DISK_LOW_WATERMARK),
+     );
+-    resources.browser = config.browsers.resources();
++    resources.browser = config.browsers.as_ref().and_then(|manager| manager.resources());
+     Some(resources)
+ }
+--- a/components/machine/src/machine_cli/handshake_frames.rs
++++ b/components/machine/src/machine_cli/handshake_frames.rs
+@@ -23,5 +23,10 @@
+         collect_inventory(&config.components, config.zed_adapter_socket.as_deref()),
+         config.providers.inventory_for_hello(),
+-        config.browsers.hello_capability_async(),
++        async {
++            match &config.browsers {
++                Some(manager) => manager.hello_capability_async().await,
++                None => None,
++            }
++        },
+     );
+     Ok(PreDialHelloSnapshot {
+--- a/components/machine/src/machine_cli/command_browser.rs
++++ b/components/machine/src/machine_cli/command_browser.rs
+@@ -16,4 +16,13 @@
+         return;
+     };
+-    browsers.dispatch(request_id, command, context.protocol);
++    if let Some(manager) = browsers {
++        manager.dispatch(request_id, command, context.protocol);
++    } else {
++        let _ = context.events.send(MachineEvent::CommandResult {
++            request_id,
++            accepted: false,
++            busy: None,
++            detail: Some("browser disabled".into()),
++        });
++    }
+ }
+--- a/components/machine/src/machine_broker.rs
++++ b/components/machine/src/machine_broker.rs
+@@ -6,5 +6,5 @@
+
+ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+-use std::os::fd::{AsFd as _, FromRawFd as _, OwnedFd};
++use std::os::fd::{AsFd as _, OwnedFd};
+ use std::os::unix::process::CommandExt as _;
+ use std::path::{Path, PathBuf};
+@@ -3256,5 +3256,5 @@
+ /// pass its component owner's exact selection and reader-floor admission.
+ pub async fn run_with_deletion_reader(
+-    browsers: Arc<crate::machine_browser::BrowserManager>,
++    inputs: (Option<Arc<crate::machine_browser::BrowserManager>>, UnixListener),
+     args: MachineBrokerArgs,
+     path: PathBuf,
+@@ -3342,5 +3342,5 @@
+         Some(incarnations),
+         runtime_cleanup,
+-        Some(browsers),
++        inputs,
+         durable_state,
+     )
+@@ -3356,4 +3356,5 @@
+     durable_state: DurableStateView,
+ ) -> Result<()> {
++    let listener = UnixListener::bind(&args.socket)?;
+     run_broker_with_runtime_cleanup(
+         args,
+@@ -3362,5 +3363,5 @@
+         incarnations,
+         None,
+-        None,
++        (None, listener),
+         durable_state,
+     )
+@@ -3374,5 +3375,5 @@
+     incarnations: Option<incarnations::Store>,
+     runtime_cleanup: Option<runtime_cleanup::RuntimeCleanup>,
+-    browsers: Option<Arc<crate::machine_browser::BrowserManager>>,
++    (browsers, listener): (Option<Arc<crate::machine_browser::BrowserManager>>, UnixListener),
+     durable_state: DurableStateView,
+ ) -> Result<()> {
+@@ -3403,6 +3404,5 @@
+         }
+     }
+-    let inherited = inherited_systemd_listener()?;
+-    let custody = broker.establish_direct_custody(inherited.is_some());
++    let custody = broker.establish_direct_custody(false);
+     durable_state.attach(&broker);
+     broker.watch_provider_custody(durable_state.clone()).await?;
+@@ -3418,8 +3418,4 @@
+     }
+     broker.resume_deleted_runtime_cleanup();
+-    let listener = match inherited {
+-        Some(listener) => listener,
+-        None => bind_runtime_listener(&broker.args.socket).await?,
+-    };
+     broker.complete_direct_custody(custody);
+     // A cancelled server must not retain the durable namespace's owner lock
+@@ -3531,17 +3527,4 @@
+ }
+
+-async fn bind_runtime_listener(socket: &Path) -> Result<UnixListener> {
+-    if let Some(parent) = socket.parent() {
+-        tokio::fs::create_dir_all(parent)
+-            .await
+-            .with_context(|| format!("creating runtime socket dir {}", parent.display()))?;
+-    }
+-    remove_stale_socket(socket).await?;
+-    let listener = UnixListener::bind(socket)
+-        .with_context(|| format!("binding Machine broker socket {}", socket.display()))?;
+-    tracing::info!(socket = %socket.display(), "cowboy Machine broker listening");
+-    Ok(listener)
+-}
+-
+ async fn accept_runtime_peers(
+     socket: PathBuf,
+@@ -3559,35 +3542,4 @@
+         tracing::trace!(socket = %socket.display(), "accepted Machine runtime peer");
+     }
+-}
+-
+-/// Adopt fd 3 when launched by a systemd `.socket` unit. Socket ownership then
+-/// stays outside Machine broker, so connections queue while the broker binary rolls.
+-#[allow(
+-    unsafe_code,
+-    reason = "systemd transfers ownership of the inherited socket descriptor"
+-)]
+-fn inherited_systemd_listener() -> Result<Option<UnixListener>> {
+-    let listen_pid = std::env::var("LISTEN_PID")
+-        .ok()
+-        .and_then(|value| value.parse::<u32>().ok());
+-    let listen_fds = std::env::var("LISTEN_FDS")
+-        .ok()
+-        .and_then(|value| value.parse::<u32>().ok())
+-        .unwrap_or(0);
+-    if listen_pid != Some(std::process::id()) || listen_fds == 0 {
+-        return Ok(None);
+-    }
+-    if listen_fds != 1 {
+-        anyhow::bail!("expected exactly one systemd socket, received {listen_fds}");
+-    }
+-    // SAFETY: systemd's socket-activation contract assigns the first inherited
+-    // descriptor to fd 3 and transfers ownership to this process.
+-    let listener = unsafe { std::os::unix::net::UnixListener::from_raw_fd(3) };
+-    listener
+-        .set_nonblocking(true)
+-        .context("setting inherited Machine broker socket nonblocking")?;
+-    UnixListener::from_std(listener)
+-        .map(Some)
+-        .context("adopting inherited Machine broker socket")
+ }
+
+@@ -3643,14 +3595,4 @@
+                 .worker_disconnected(session_id, peer, Some(detail))
+                 .await;
+-        }
+-    }
+-}
+-
+-async fn remove_stale_socket(path: &Path) -> Result<()> {
+-    match tokio::fs::remove_file(path).await {
+-        Ok(()) => Ok(()),
+-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+-        Err(error) => {
+-            Err(error).with_context(|| format!("removing stale socket {}", path.display()))
+         }
+     }
+--- a/components/machine/src/provider_usage_spool.rs
++++ b/components/machine/src/provider_usage_spool.rs
+@@ -10,6 +10,7 @@
+
+ use std::collections::BTreeMap;
+-use std::os::unix::fs::PermissionsExt as _;
+-use std::path::{Path, PathBuf};
++use std::path::Path;
++#[cfg(test)]
++use std::path::PathBuf;
+ use std::sync::Arc;
+ use std::time::{SystemTime, UNIX_EPOCH};
+@@ -805,16 +806,5 @@
+ }
+
+-pub async fn serve(socket: PathBuf, spool: ProviderUsageSpool) -> Result<()> {
+-    if let Some(parent) = socket.parent() {
+-        tokio::fs::create_dir_all(parent).await?;
+-    }
+-    if socket.exists() {
+-        tokio::fs::remove_file(&socket).await?;
+-    }
+-    let listener = UnixListener::bind(&socket)
+-        .with_context(|| format!("binding provider usage socket {}", socket.display()))?;
+-    tokio::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o660))
+-        .await
+-        .with_context(|| format!("setting provider usage socket mode {}", socket.display()))?;
++pub async fn serve(listener: UnixListener, spool: ProviderUsageSpool) -> Result<()> {
+     loop {
+         let (mut stream, _) = listener.accept().await?;

@@ -1,0 +1,132 @@
+"""Synthetic Machine packaging checks. Never start a resident on the build host."""
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+here = Path(__file__).parent
+unit = (here / "matrix-next-machine.service").read_text().splitlines()
+for line in ("Restart=on-failure", "RestartSec=15s", "StartLimitBurst=6",
+             "StartLimitIntervalSec=5min", "WantedBy=default.target", "PrivateTmp=no",
+             "RuntimeDirectoryPreserve=no", "RuntimeDirectoryMode=0700"):
+    assert line in unit, line
+
+# The code Machine differs only in its name, root and sockets.
+code = (here / "matrix-next-code.service").read_text().splitlines()
+assert [a for a, b in zip(unit, code, strict=True) if a != b] == [
+    "Description=Separate Machine resident for the new service",
+    "WorkingDirectory=%h/.config/matrix-next-machine", "RuntimeDirectory=matrix-next-01",
+    "EnvironmentFile=%h/.config/matrix-next-machine/config/resident.env"]
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    source = root / "service.json"
+    output = root / "workspaces.json"
+
+    def generate(config, ok=True):
+        source.write_text(json.dumps(config))
+        result = subprocess.run([sys.executable, "-I", here / "workspaces.py",
+                                 source, "one", output], capture_output=True)
+        assert (result.returncode == 0) == ok, result.stderr
+        assert b"private-value" not in result.stderr + result.stdout
+        assert output.stat().st_mode & 0o777 == 0o600
+        return json.loads(output.read_text())
+
+    legacy = {"place": {"machine": "one"}, "cwd": "/legacy"}
+    cfg = {"machines": {"one": "private-value", "two": ""}, "account": legacy}
+    old = generate(cfg)
+    assert old["version"] == 1 and old["revision"]
+    assert [s.split("=", 1)[1] for s in old["workspaces"]] == ["/legacy"]
+    del cfg["account"]
+    cfg["accounts"] = {"a": legacy, "b": legacy, "c": {"place": {"machine": "two"}, "cwd": "/other"}}
+    cfg["projects"] = [{"name": "demo", "machine": "one", "source_path": "/source tree"},
+                       {"name": "elsewhere", "machine": "two", "source_path": "/foreign"}]
+    new = generate(cfg)
+    assert new == generate(cfg) and new["revision"] != old["revision"]
+    assert sorted(s.split("=", 1)[1] for s in new["workspaces"]) == ["/legacy", "/source tree"]
+    assert len({s.split("=", 1)[0] for s in new["workspaces"]}) == 2
+    assert "private-value" not in output.read_text()
+    cfg["execution"] = {"code": "one", "worker": "two", "workspace": "demo", "source_path": "/far"}
+    assert "demo=/far" in generate(cfg)["workspaces"]
+    cfg["execution"]["code"] = "two"
+    assert generate(cfg) == new
+    for path in ("/", "relative", "/source/../other", "/a\nb", "//a"):
+        cfg["projects"][0]["source_path"] = path
+        assert generate(cfg, False) == new
+    assert generate({"machines": {"one": ""}}, False) == new
+    assert generate({"machines": {}, "account": legacy}, False) == new
+
+    # Inspect the exec boundary with an inert resident, before any enrollment.
+    import os
+    import runpy
+    from unittest.mock import patch
+    launcher = (here / "machine.py").resolve()
+    os.chdir(root)
+    for directory in ("pins/machine/bin", "state", "worktrees", "config"):
+        Path(directory).mkdir(parents=True)
+    resident = Path("pins/machine/bin/next-machine-copy").resolve()
+    resident.touch(mode=0o700)
+    Path("state/machine-id").write_text("one")
+    output.rename("config/workspaces.json")
+    settings = dict(NEXT_SERVICE_ID="service", NEXT_MACHINE_ID="one", NEXT_URL="fixture",
+                    NEXT_GENERATION="test", NEXT_WORKER=str(resident), UNRELATED="excluded")
+
+    launched = []
+
+    def launch(**overrides):
+        with patch.dict(os.environ, {**settings, **overrides}, clear=True), \
+                patch.object(sys, "argv", [str(launcher), tmp, "fixture", tmp]), \
+                patch.object(os, "execve") as execute:
+            runpy.run_path(str(launcher))
+            _, args, env = execute.call_args.args
+            assert "UNRELATED" not in env and "NEXT_WORKER" not in env
+            launched.append(args)
+            return args[args.index("--max-sessions") + 1], env
+
+    assert launch()[0] == "2"
+    places, env = launch(NEXT_MAX_SESSIONS="4", NEXT_TMPDIR=tmp, NEXT_XDG_CACHE_HOME=tmp,
+                         NEXT_CARGO_BUILD_JOBS="3")
+    assert places == "4" and env["TMPDIR"] == env["XDG_CACHE_HOME"] == tmp
+    assert env["CARGO_BUILD_JOBS"] == "3"
+    # Without the file search program the resident starts as before.
+    assert not any("code-adapter" in arg for args in launched for arg in args)
+    link = Path("state/bootstrap/cowboy-code-adapter")
+    assert not link.parent.exists()
+    for _ in range(2):
+        launch(NEXT_FILES=str(resident))
+        assert f"--code-adapter-socket={tmp}/matrix-next-01/files.sock" in launched[-1]
+        assert link.readlink() == resident
+    # Another unit on the same host has sockets of its own.
+    launch(RUNTIME_DIRECTORY=tmp + "/matrix-next-code")
+    assert f"--socket={tmp}/matrix-next-code/broker.sock" in launched[-1]
+    assert not any("--execution-config" in arg for args in launched for arg in args)
+    stored = next(p for p in Path("/nix/store").iterdir() if p.is_file() and not p.is_symlink())
+    launch(NEXT_EXECUTION=str(stored))
+    assert launched[-1].count(f"--execution-config={stored}") == 1
+    for wrong in ("", str(resident), str(stored) + "-missing"):
+        try:
+            launch(NEXT_EXECUTION=wrong)
+        except SystemExit as error:
+            assert error.code == 78
+        else:
+            raise AssertionError(wrong)
+    assert not any("floor" in arg for args in launched for arg in args)
+    launch(NEXT_FLOOR="/nix/store/fixture-floor.toml")
+    assert "--machine-floor=/nix/store/fixture-floor.toml" in launched[-1]
+    for floor in ("", "relative", "/etc/floor.toml", "/nix/store/a/b", "/nix/store/../floor"):
+        try:
+            launch(NEXT_FLOOR=floor)
+        except SystemExit as error:
+            assert error.code == 78
+        else:
+            raise AssertionError(floor)
+    for invalid in (dict(NEXT_MAX_SESSIONS="7"), dict(NEXT_TMPDIR="relative"),
+                    dict(NEXT_CARGO_BUILD_JOBS="0"), dict(NEXT_FILES="relative"),
+                    dict(NEXT_FILES=tmp + "/missing")):
+        try:
+            launch(**invalid)
+        except SystemExit as error:
+            assert error.code == 78
+        else:
+            raise AssertionError(invalid)

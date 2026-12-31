@@ -1,0 +1,519 @@
+{
+  "authoring_schema": 2,
+  "id": "claude-code",
+  "version": "3.20.191",
+  "publisher": "cowboy-first-party",
+  "sdk_version": "3.11.0",
+  "display": {
+    "name": "Claude Code",
+    "vendor": "Anthropic",
+    "summary": "Claude Code with its standard Anthropic account and configuration",
+    "accent": "#D97757",
+    "secondary_accent": "#B95F43",
+    "mark_view_box": "0 0 24 24",
+    "mark_path": "M4.7 15.95 9.43 13.3l.08-.23-.08-.12H9.2l-6.87-.3L0 11.78l.05-.35.48-.32 8.59.67h.39l.05-.16-7.21-4.94-.36-.46-.16-1.01.65-.72.88.06 6.25 4.36h.16L5.96 1.91l-.17-.62L6.28.13 6.7 0l1 .13.42.37 3.87 8.4h.16l.36-6.4.08-.75.38-.91.75-.49.58.28.48.69-1.21 7.69h.21l4.95-5.34.55-.43h1.03l.76 1.13-.34 1.16-4.68 6.01.07.11 6.43-1.2.83.39.09.39-.33.81-8.16 1.76.05.06 6.85.42.79.52.47.64-.08.49-1.21.62-7.42-1.78h-.18v.11l7.11 6.86.13.58-.32.45-.34-.05-6.42-5.02h-.13v.17l3.03 4.49.12 1.08-.17.35-.61.22-.67-.12-3.93-6.04-.14.08-.67 7.25-.32.37-.73.28-.61-.46-.32-.75 1.49-7.46-.01-.04-.14.02-5.34 6.76-.42.16-.72-.37.07-.66.4-.59 4.76-6.01-.01-.16h-.05l-5.3 3.21-1.13.15-.49-.46.06-.75.23-.24Z",
+    "mark_fill": "#D97757"
+  },
+  "card_layout": "mark_above",
+  "activity": {
+    "indicator": {
+      "kind": "glyph_cycle",
+      "frames": [
+        "·",
+        "✢",
+        "*",
+        "✶",
+        "✻",
+        "✽"
+      ],
+      "interval_ms": 200
+    },
+    "label": {
+      "kind": "phrase_cycle",
+      "phrases": [
+        "Analyzing",
+        "Thinking",
+        "Exploring",
+        "Reasoning",
+        "Planning",
+        "Reading",
+        "Writing",
+        "Reviewing",
+        "Refining",
+        "Verifying",
+        "Synthesizing",
+        "Working"
+      ],
+      "interval_ms": 3500,
+      "suffix": "…",
+      "effect": "shimmer"
+    },
+    "accessible_label": "Claude Code is working"
+  },
+  "configuration_presets": [
+    {
+      "id": "sonnet-xhigh",
+      "name": "Sonnet · XHigh",
+      "detail": "Sonnet 5.6 · Extra high effort",
+      "is_default": false,
+      "values": {
+        "model": "sonnet",
+        "effort": "xhigh"
+      }
+    },
+    {
+      "id": "sonnet-medium",
+      "name": "Sonnet · Medium",
+      "detail": "Sonnet 5.6 · Medium effort",
+      "is_default": false,
+      "values": {
+        "model": "sonnet",
+        "effort": "medium"
+      }
+    },
+    {
+      "id": "opus-max",
+      "name": "Opus · Max",
+      "detail": "Opus 5.6 (1M context) · Max effort",
+      "is_default": false,
+      "values": {
+        "model": "opus",
+        "effort": "max"
+      }
+    },
+    {
+      "id": "opus-high",
+      "name": "Opus · High",
+      "detail": "Opus 5.6 (1M context) · High effort",
+      "is_default": false,
+      "values": {
+        "model": "opus",
+        "effort": "high"
+      }
+    },
+    {
+      "id": "opus-default",
+      "name": "Opus · Recommended",
+      "detail": "Opus 5.6 (1M context) · Model default effort",
+      "is_default": true,
+      "values": {
+        "model": "opus",
+        "effort": "default"
+      }
+    },
+    {
+      "id": "fable-high",
+      "name": "Fable · High",
+      "detail": "Fable 5.2 (1M context) · High effort",
+      "is_default": false,
+      "values": {
+        "model": "claude-fable-5-2[1m]",
+        "effort": "high"
+      }
+    },
+    {
+      "id": "fable-max",
+      "name": "Fable · Max",
+      "detail": "Fable 5.2 (1M context) · Max effort",
+      "is_default": false,
+      "values": {
+        "model": "claude-fable-5-2[1m]",
+        "effort": "max"
+      }
+    }
+  ],
+  "host": {
+    "schema_version": 2,
+    "conversation_compaction": {
+      "aliases": [
+        "compact",
+        "summarise",
+        "summarize"
+      ],
+      "fallback_command": "compact"
+    },
+    "account_usage": {
+      "provider": "anthropic"
+    },
+    "transcript": {
+      "schema_version": 1,
+      "thought": {
+        "variant": "timeline",
+        "density": "comfortable",
+        "active_label": "Thinking",
+        "current_surface": "plain"
+      }
+    },
+    "features": [],
+    "tool_presentations": [
+      {
+        "tool_name": "TodoWrite",
+        "renderer": "todo_list_v1"
+      }
+    ]
+  },
+  "runtime": {
+    "network": "ipv4_only_v1",
+    "driver_schema": 1,
+    "protocol": "agent-client-protocol-1.3",
+    "entrypoint": "claude-agent-acp",
+    "behavior": {
+      "schema_version": 1,
+      "permission": "acp_session_mode_bypass_permissions_v1",
+      "session": "stable_preset_system_prompt_v1",
+      "turn_end": "portable_v1",
+      "configuration": "portable_v1",
+      "default_preferences": {
+        "mode": "bypassPermissions",
+        "model": "opus",
+        "effort": "default"
+      },
+      "error_rules": [
+        {
+          "when": {
+            "op": "contains",
+            "value": "maximum context length"
+          },
+          "classification": "provider-context-limit",
+          "keep_worker_alive": true,
+          "retry_once_without_visible_update": false
+        },
+        {
+          "when": {
+            "op": "contains",
+            "value": "prompt is too long"
+          },
+          "classification": "provider-context-limit",
+          "keep_worker_alive": true,
+          "retry_once_without_visible_update": false
+        },
+        {
+          "when": {
+            "op": "all",
+            "values": [
+              {
+                "op": "contains",
+                "value": "context window"
+              },
+              {
+                "op": "any",
+                "values": [
+                  {
+                    "op": "contains",
+                    "value": "exceed"
+                  },
+                  {
+                    "op": "contains",
+                    "value": "full"
+                  },
+                  {
+                    "op": "contains",
+                    "value": "limit reached"
+                  }
+                ]
+              }
+            ]
+          },
+          "classification": "provider-context-limit",
+          "keep_worker_alive": true,
+          "retry_once_without_visible_update": false
+        },
+        {
+          "when": {
+            "op": "contains",
+            "value": "stream ended without receiving any events"
+          },
+          "classification": "provider-empty-stream",
+          "keep_worker_alive": true,
+          "retry_once_without_visible_update": false
+        },
+        {
+          "when": {
+            "op": "all",
+            "values": [
+              {
+                "op": "contains",
+                "value": "api error:"
+              },
+              {
+                "op": "any",
+                "values": [
+                  {
+                    "op": "contains",
+                    "value": "connection lost mid-response"
+                  },
+                  {
+                    "op": "contains",
+                    "value": "server error mid-response"
+                  },
+                  {
+                    "op": "contains",
+                    "value": "the response stopped arriving"
+                  },
+                  {
+                    "op": "contains",
+                    "value": "your computer went to sleep mid-response"
+                  }
+                ]
+              },
+              {
+                "op": "contains",
+                "value": "the response above may be incomplete"
+              }
+            ]
+          },
+          "classification": "provider-stream-interrupted",
+          "keep_worker_alive": true,
+          "retry_once_without_visible_update": false
+        },
+        {
+          "when": {
+            "op": "contains",
+            "value": "incomplete_tool_call"
+          },
+          "classification": "provider-incomplete-tool-call",
+          "keep_worker_alive": true,
+          "retry_once_without_visible_update": false
+        }
+      ],
+      "execution": {
+        "interface": "jsonrpc_v1",
+        "executor_digests": [
+          "sha256:8bf204b36a2f6dd0dab73aa2f639892e67ef9ac8befccb4a05b1496ebf25c479"
+        ]
+      }
+    },
+    "arguments": [],
+    "managed_profiles": {
+      "read_only_v1": {
+        "arguments": [
+          "--cowboy-managed-profile=read-only-v1"
+        ]
+      }
+    },
+    "delegation_profiles": {
+      "executor_v1": {
+        "arguments": [
+          "--cowboy-delegation-profile=executor-v1"
+        ]
+      }
+    },
+    "environment": {
+      "CLAUDE_CODE_EXECUTABLE": {
+        "source": "component_command",
+        "component": {
+          "kind": "provider_cli",
+          "slot": "claude"
+        }
+      },
+      "CLAUDE_CODE_RETRY_WATCHDOG": "1",
+      "MATRIX_LOCAL_MCP_BINDINGS": "v1",
+      "CLAUDE_SECURESTORAGE_CONFIG_DIR": {
+        "source": "credential_directory",
+        "bundle_key": "credentials_json"
+      },
+      "COWBOY_CLAUDE_ACP_V2": "1"
+    },
+    "remove_environment": [
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "ALL_PROXY",
+      "NO_PROXY",
+      "FTP_PROXY",
+      "NODE_TLS_REJECT_UNAUTHORIZED"
+    ],
+    "remove_environment_prefixes": [
+      "ANTHROPIC_",
+      "CLAUDE_"
+    ],
+    "dependencies": [
+      {
+        "id": "claude-agent-acp",
+        "version": "0.119.0",
+        "source": "https://registry.npmjs.org/@agentclientprotocol/claude-agent-acp/-/claude-agent-acp-0.119.0.tgz",
+        "integrity": "sha512-WNUv2JCsADNzQMbjTCGmmVc+ToMwQ3onGBgIIEs4Jbg7hlpmi5KkJensVFef8rHbwNfGYmuyH3INEWPZgBfJ5g==",
+        "private": true
+      },
+      {
+        "id": "anthropic-claude-code",
+        "version": "2.1.354",
+        "source": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.354.tgz",
+        "integrity": "sha512-dAmxxACA5GCdVTKSOaCAVYEQE6Ni7rDi9eDGBHdIIP0psf/d4u3IobnpmMTINtMmbu6Svkn4My8G01H5PjhOGA==",
+        "private": true
+      },
+      {
+        "id": "nodejs",
+        "version": "24.24.0",
+        "source": "https://nodejs.org/dist/v24.24.0/",
+        "integrity": "sha256:cb2f72fd7474c04b694968b94ddd112b0195f7771ed7e9339f613c2aec0d030e",
+        "private": true
+      }
+    ],
+    "platforms": [
+      {
+        "os": "linux",
+        "architecture": "x86_64",
+        "payload_digest": "",
+        "launch_command": "claude-agent-acp",
+        "private_components": [
+          {
+            "kind": "acp_runtime",
+            "slot": "node",
+            "dependency": "nodejs",
+            "command": "node"
+          },
+          {
+            "kind": "provider_cli",
+            "slot": "claude",
+            "dependency": "anthropic-claude-code",
+            "command": "claude"
+          },
+          {
+            "kind": "provider_adapter",
+            "slot": "claude",
+            "dependency": "claude-agent-acp",
+            "command": "claude-agent-acp"
+          }
+        ]
+      },
+      {
+        "os": "macos",
+        "architecture": "aarch64",
+        "payload_digest": "",
+        "launch_command": "claude-agent-acp",
+        "private_components": [
+          {
+            "kind": "acp_runtime",
+            "slot": "node",
+            "dependency": "nodejs",
+            "command": "node"
+          },
+          {
+            "kind": "provider_cli",
+            "slot": "claude",
+            "dependency": "anthropic-claude-code",
+            "command": "claude"
+          },
+          {
+            "kind": "provider_adapter",
+            "slot": "claude",
+            "dependency": "claude-agent-acp",
+            "command": "claude-agent-acp"
+          }
+        ]
+      }
+    ],
+    "required_capabilities": [
+      "provider.runtime.v1",
+      "provider.execution-jsonrpc.v1",
+      "provider.mcp-bindings.v1",
+      "provider.managed-profiles.v1"
+    ]
+  },
+  "authentication": {
+    "schema_version": 1,
+    "required": true,
+    "portable_schema": "claude-code-auth-v1",
+    "projection_schema": "claude-config-v1",
+    "refresh": "compare_and_swap",
+    "methods": [
+      {
+        "id": "claude-account",
+        "label": "Claude subscription",
+        "flow": "browser_code",
+        "executor": {
+          "kind": "command_v1",
+          "component": {
+            "kind": "provider_cli",
+            "slot": "claude"
+          },
+          "arguments": [
+            "auth",
+            "login"
+          ],
+          "terminal": "pipes",
+          "challenge": "browser_code",
+          "environment": {},
+          "preflight": []
+        },
+        "required_bundle_keys": [
+          "credentials_json"
+        ]
+      },
+      {
+        "id": "api-key",
+        "label": "Anthropic API key",
+        "flow": "secret_input",
+        "executor": {
+          "kind": "secret_input_v1",
+          "bundle_key": "api_key",
+          "verification_url": "https://console.anthropic.com/settings/keys"
+        },
+        "required_bundle_keys": [
+          "api_key"
+        ]
+      },
+      {
+        "id": "claude-subscription",
+        "label": "Personal Claude subscription",
+        "flow": "browser_code",
+        "native_identity": {
+          "kind": "fresh_login_json_v1",
+          "authority": "claude-ai",
+          "relative_path": ".claude.json",
+          "subject_path": [
+            "oauthAccount",
+            "accountUuid"
+          ],
+          "tenant_path": [
+            "oauthAccount",
+            "organizationUuid"
+          ]
+        },
+        "native_logout": {
+          "kind": "command_v1",
+          "arguments": [
+            "auth",
+            "logout"
+          ]
+        },
+        "executor": {
+          "kind": "command_v1",
+          "component": {
+            "kind": "provider_cli",
+            "slot": "claude"
+          },
+          "arguments": [
+            "auth",
+            "login"
+          ],
+          "terminal": "pipes",
+          "challenge": "browser_code",
+          "environment": {},
+          "preflight": []
+        },
+        "required_bundle_keys": [
+          "credentials_json"
+        ]
+      }
+    ],
+    "credential_files": [
+      {
+        "bundle_key": "credentials_json",
+        "relative_path": ".claude/.credentials.json",
+        "required": false
+      }
+    ],
+    "environment_projection": {
+      "ANTHROPIC_API_KEY": "api_key"
+    }
+  },
+  "compatibility": {
+    "min_controller_contract": 2,
+    "max_controller_contract": 2,
+    "min_machine_contract": 4,
+    "max_machine_contract": 4,
+    "ui_component_fingerprint": "",
+    "auth_contract_fingerprint": ""
+  }
+}

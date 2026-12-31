@@ -1,0 +1,13 @@
+{
+  "id": "matrix-pi-openai",
+  "version": "0.1.39",
+  "actors": [],
+  "contract_version": "1",
+  "requested_rights": [
+    "start_worker",
+    "login",
+    "service_login"
+  ],
+  "settings_schema": "{}",
+  "machine_program": "program.json"
+}

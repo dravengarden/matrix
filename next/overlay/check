@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# check [BASE]: which system do the commits since BASE change, and which of its
+# products? Builds nothing. BASE is where this branch left main. The last line
+# is `sides:` with old, new, both or none.
+source "$(dirname "$0")/lib.sh"
+head=$(git rev-parse HEAD)
+base=$(git rev-parse --verify "${1:-$(git merge-base HEAD origin/main)}^{commit}")
+[[ -z $(git status --porcelain) ]] || echo "note: only commits count, this checkout has other changes"
+work=$(mktemp -d)
+trap 'chmod -R u+w "$work"; rm -rf "$work"; rm -f "$index" "$index.lock"' EXIT
+
+new() { if git cat-file -e "$1:next/overlay/new" 2>/dev/null; then composed "$1"; fi; }
+# products SIDE TREE NAME
+products() {
+  mkdir "$work/$3.tree" && git archive "$2" | tar -xC "$work/$3.tree" || return 1
+  nix eval --impure --json --expr \
+    "import $here/products.nix { directory = $work/$3.tree; side = \"$1\"; }" >"$work/$3" 2>"$work/$3.log" ||
+    { grep -v warning "$work/$3.log" >&2; return 1; }
+}
+changed() {
+  jq -rn --slurpfile a "$work/$1" --slurpfile b "$work/$2" \
+    '[($a[0] + $b[0]) | keys[] | select($a[0][.] != $b[0][.])] | if . == [] then "  none" else "  " + join("\n  ") end'
+}
+
+old_before=$(old_tree "$base") old_after=$(old_tree "$head")
+# A conflict that main already holds must not stop the next repair.
+new_before=$(new "$base") || (($? == 1))
+joined=0
+new_after=$(new "$head") || joined=$?
+((joined <= 1)) || exit "$joined"
+if ((joined)); then
+  echo "The new system needs a hand: an old change conflicts with the overlay. See next/overlay/README.md"
+fi
+sides=none
+if [[ $old_before == "$old_after" ]]; then
+  echo "Old system: the same tree, so every product keeps its derivation."
+else
+  sides=old
+  products old "$old_before" old.before & a=$!
+  products old "$head" old.after & b=$!
+  wait $a; wait $b
+  echo "Old system, products with other inputs:"
+  changed old.before old.after
+  git diff --name-only "$old_before" "$old_after" | sed -n 's#^plugins/\([^/]*\)/.*#  plugin \1#p' | sort -u
+  if git diff --quiet "$old_before" "$old_after" -- site; then :; else echo "  website"; fi
+  # Without next/ the old products must come out the same, or they read it.
+  if ! git diff --quiet "$old_before" "$old_after" -- '*.nix'; then
+    products old "$old_after" old.alone
+    if [[ $(changed old.after old.alone) != "  none" ]]; then
+      echo "These old products read next/:" >&2
+      changed old.after old.alone >&2
+      exit 1
+    fi
+  fi
+fi
+if [[ $new_before == "$new_after" ]]; then
+  if [[ $sides == none ]] && ! git diff --quiet "$base" "$head" -- next; then
+    sides=new
+    echo "New system: the same, only the tools in next/overlay changed."
+  else
+    echo "New system: unchanged."
+  fi
+elif [[ $sides == none ]]; then
+  sides=new
+  echo "New system: changed in $(git diff --name-only "$base" "$head" -- next | wc -l) files. Test what they reach."
+else
+  if [[ -n $new_before ]]; then products new "$new_before" new.before; else echo '{}' >"$work/new.before"; fi & a=$!
+  products new "$new_after" new.after & b=$!
+  evaluated=1
+  wait $a || evaluated=0
+  wait $b || evaluated=0
+  if ((evaluated)); then
+    echo "New system, products with other inputs:"
+    changed new.before new.after
+  else
+    # Conflict marks in a manifest, for example. The old repair goes ahead.
+    echo "warning: the new system does not evaluate, so all its products count as changed"
+  fi
+  # The commit that brings the new system has no new one before it.
+  before=${new_before:-$old_before}
+  git diff --name-only "$before" "$new_after" |
+    sed -n 's#^plugins/\([^/]*\)/provider.json$#  adapter and package of \1#p' | sort -u
+  if ((!evaluated)) || [[ $(changed new.before new.after) != "  none" ]] ||
+    ! git diff --quiet "$(old_tree "$before")" "$(old_tree "$new_after")" -- plugins; then
+    sides=both
+  fi
+fi
+echo "sides: $sides"
+# A repair of the old system goes ahead. A change of the new one must fit.
+[[ $sides != new ]] || exit "$joined"

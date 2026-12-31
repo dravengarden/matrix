@@ -1,0 +1,99 @@
+import { expect, test } from "bun:test";
+import { array, record } from "../crates/service/contract.generated.ts";
+import { catalog, hosts } from "./providerMarks.ts";
+
+const drawn = (choice: unknown, sessions: string[] = []) =>
+  new Map(catalog(choice, sessions.map((provider) => ({ provider }))).filter(record).map((row) => [row["provider_id"], row]));
+
+test("every provider of an account or a session has a mark", () => {
+  const choice = {
+    accounts: [
+      { machine: "m-one", provider: "codex", scope: "one" },
+      { machine: "m-one", provider: "antigravity", scope: "two" },
+    ],
+    projects: [],
+  };
+  const rows = drawn(choice, ["claude-code", "codex", "not-known"]);
+  expect([...rows.keys()].sort()).toEqual(["antigravity", "claude-code", "codex"]);
+  for (const row of rows.values()) {
+    const manifest = record(row["manifest"]) ? row["manifest"] : {};
+    const ui = record(manifest["ui"]) ? manifest["ui"] : {};
+    const icon = array(ui["assets"])
+      ? ui["assets"].filter(record).find((asset) => asset["role"] === "icon")
+      : undefined;
+    expect(icon?.["content"]).toMatchObject({ kind: "vector_path" });
+    // The page drops an entry without these digests, and then draws nothing.
+    expect(manifest["compatibility"]).toMatchObject({
+      ui_component_fingerprint: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
+      auth_contract_fingerprint: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
+    });
+    // Nothing can be installed or signed in from an entry which only draws.
+    expect(row["supported_platforms"]).toEqual([]);
+    expect(manifest["authentication"]).toMatchObject({ required: false, methods: [] });
+  }
+  expect(drawn(undefined).size).toBe(0);
+});
+
+test("the display the service sends itself stays the only one of its provider", () => {
+  const rows = catalog({
+    settings_quota: true,
+    compact: true,
+    context_display: { version: "9.9.9" },
+    accounts: [{ machine: "m-one", provider: "codex", scope: "one" }],
+  }).filter(record);
+  expect(rows.map((row) => row["provider_version"])).toEqual(["9.9.9"]);
+});
+
+test("a session pinned to another release has an entry of exactly that release", () => {
+  const digest = "sha256:" + "a".repeat(64);
+  const pinned = { provider: "codex", version: "1.2.3", digest };
+  const rows = catalog({}, [pinned, pinned, { provider: "codex" }]).filter(record);
+  expect(rows).toHaveLength(2);
+  expect(rows[1]).toMatchObject({
+    provider_id: "codex",
+    provider_version: "1.2.3",
+    artifact_digest: digest,
+    manifest: { version: "1.2.3", display: { name: "Codex" } },
+  });
+});
+
+test("the status bar can show the quota of an account, and of a session on another release", () => {
+  const digest = "sha256:" + "a".repeat(64);
+  const rows = hosts(
+    { accounts: [{ machine: "m-one", provider: "codex", scope: "one" }] },
+    [{ provider: "codex", version: "1.2.3", digest }],
+  ).filter(record);
+  // The page draws no quota for an entry without a shape or without this renderer.
+  for (const row of rows)
+    expect(row).toMatchObject({
+      id: "codex",
+      usage: { account: "openai", widget_shape: "percent", top_bar_windows: [300, 10080] },
+      ui: { renderers: { "provider.usage": "provider-usage-v1" } },
+    });
+  expect(rows.map((row) => row["default_for_id"])).toEqual([true, false]);
+  expect(rows[1]).toMatchObject({ plugin_version: "1.2.3", artifact_digest: digest });
+  expect(hosts(undefined)).toEqual([]);
+});
+
+test("Create can resolve the original presets on both catalogs and the actual account default", () => {
+  for (const compact of [false,true]) {
+    const rows = drawn({
+      settings_quota:true, compact, context_display:{version:"1"}, context_display_antigravity:{version:"2"},
+      session_options:true, accounts:[{provider:"codex"},{provider:"antigravity",models:[
+        {value:"chosen",name:"Chosen",default:"low",efforts:[{value:"low",name:"Low"}]},
+      ]}],
+    });
+    const presets = (id: string) => {
+      const manifest = rows.get(id)?.["manifest"];
+      const config = record(manifest) && manifest["configuration"];
+      const list = record(config) && config["presets"];
+      return array(list) ? list.filter(record) : [];
+    };
+    expect(presets("codex").filter(p => p["is_default"])).toMatchObject([
+      {name:"Astra 6.3 · Medium",values:{model:"gpt-6.3-astra",reasoning_effort:"medium"}},
+    ]);
+    expect(presets("antigravity").filter(p => p["is_default"])).toMatchObject([
+      {name:"Chosen · Low",values:{model:"chosen",thought_level:"low"}},
+    ]);
+  }
+});

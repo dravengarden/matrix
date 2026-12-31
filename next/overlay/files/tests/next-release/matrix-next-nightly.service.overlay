@@ -1,0 +1,8 @@
+[Unit]
+Description=Fleet offline Matrix full round
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/matrix-next-nightly.env
+ExecStart=/usr/bin/env fleet run --profile full-gate --require-isolation --time-limit-secs 18000 -- bash %h/.local/libexec/matrix-next-nightly
+TimeoutStartSec=6h

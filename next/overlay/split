@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# split COMMIT [MESSAGE]: take the new system at COMMIT back into next/ and the
+# overlay of this checkout, and commit it. The old system stays as it is here.
+source "$(dirname "$0")/lib.sh"
+new=$(git rev-parse --verify "$1^{commit}")
+head=$(git rev-parse HEAD)
+test -z "$(git status --porcelain)" || { echo "commit or remove local changes first" >&2; exit 1; }
+# With a conflict on main this is the commit that holds the marks.
+present=$(composed "$head") || (($? == 1))
+# A merge of main itself puts the old text back in every file of the overlay.
+if holds_main "$head" "$new"; then
+  cat >&2 <<END
+$new holds a merge of main itself. That puts the text of the old system back in
+the files of the overlay. Go back to your commit before that merge, then merge
+the composed commit in its place and split again:
+  git merge $present
+END
+  exit 1
+fi
+if ! git merge-base --is-ancestor "$present" "$new"; then
+  echo "main moved on. Merge $present into your work, then split again" >&2
+  exit 1
+fi
+line=$(git show "$head:next/overlay/new")
+marked=$(git diff --no-renames --diff-filter=d --name-only -z "$line" "$new" |
+  { xargs -0r git --literal-pathspecs grep -lE '^(<{7}|>{7}) ' "$new" -- || true; } | sed "s/^$new://")
+if [[ -n $marked ]]; then
+  printf 'these files still hold conflict marks, resolve and commit them first:\n%s\n' "$marked" >&2
+  exit 1
+fi
+old=$(old_tree "$head")
+changed=$(old_tree "$new")
+gone=$(git diff --no-renames --diff-filter=D --name-only "$old" "$changed")
+if [[ -n $gone ]]; then
+  printf 'the old system still needs these files, keep them in the new one:\n%s\n' "$gone" >&2
+  exit 1
+fi
+# Text copied from main gives no merge to see. Name what leaves the overlay.
+back=$(comm -13 <(git diff --no-renames --name-only "$old" "$changed" | sort) \
+  <(git diff --no-renames --diff-filter=MT --name-only "$old" "$(old_tree "$present")" | sort))
+if [[ -n $back && ${OVERLAY_DROP:-} != 1 ]]; then
+  printf 'these files are back at the text of the old system:\n%s\n' "$back" >&2
+  echo "If that is meant, run split again with OVERLAY_DROP=1. If not, take them from $present" >&2
+  exit 1
+fi
+staged read-tree --empty
+git diff --no-renames --raw --no-abbrev -z "$old" "$changed" |
+  while IFS= read -r -d '' row && IFS= read -r -d '' path; do
+    read -r _ mode _ object _ <<<"$row"
+    printf '%s %s\t%s.overlay\0' "$mode" "$object" "$path"
+  done | staged update-index -z --index-info
+files=$(staged write-tree)
+tools=$(git ls-tree -z "$head:next/overlay" | { grep -zvP '\t(files|old|new)$' || true; } | git mktree -z)
+overlay=$({
+  git ls-tree -z "$tools"
+  printf '040000 tree %s\tfiles\0' "$files"
+  printf '100644 blob %s\told\0' "$(git hash-object -w --stdin <<<"$head")"
+  printf '100644 blob %s\tnew\0' "$(git hash-object -w --stdin <<<"$new")"
+} | git mktree -z)
+next=$({ git ls-tree -z "$new:next"; printf '040000 tree %s\toverlay\0' "$overlay"; } | git mktree -z)
+tree=$(with_next "$old" "$next")
+commit=$(git commit-tree "$tree" -p "$head" -p "$new" -m "${2:-Take the new system from $new}
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>")
+git merge --ff-only --quiet "$commit"
+echo "$commit"
