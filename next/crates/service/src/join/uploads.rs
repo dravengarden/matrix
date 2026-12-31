@@ -395,7 +395,12 @@ impl Joined {
         let text = self.effective_text(session, id, more.map_or(source, |m| &m.text))?;
         let mut text = text;
         let sender = self.command_sender(session, id, intake)?;
-        if sender.signed_in() && !intake.is_some_and(|i| i.id == id && i.notice.is_some()) {
+        // The first text of a new session, whoever asked for it.
+        let opens = control::is_message(id)
+            && id.strip_prefix("command:") == Some(self.registration(session)?.creation.as_str());
+        if (sender.signed_in() || opens)
+            && !intake.is_some_and(|i| i.id == id && i.notice.is_some())
+        {
             self.db
                 .read_with(|tx| linked::attach(tx, session, &mut text))?;
         }

@@ -8,7 +8,7 @@ fn trash(sessions: &[&str]) -> Value {
     json!({"name":"sessions.trash","input":{"session_ids":sessions}})
 }
 
-async fn arrange(host: &Process, operation: &str, change: Value) -> Result<()> {
+pub(super) async fn arrange(host: &Process, operation: &str, change: Value) -> Result<()> {
     let body = json!({"operation":operation,"change":change}).to_string();
     let head = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
     let (status, now) = host.request("/v1/folders", Some(&body), &head).await?;

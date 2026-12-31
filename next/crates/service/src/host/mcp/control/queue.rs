@@ -53,14 +53,12 @@ const REPLY: Duration = Duration::from_millis(500);
 /// How long it waits for the end of the turn that a message replaces.
 const STOPPED: Duration = Duration::from_secs(4);
 
-fn rejected(code: &str, next: &str) -> Value {
+pub(super) fn rejected(code: &str, next: &str) -> Value {
     json!({"status":"rejected","error":code,"next":next})
 }
 
-/// The `notify` option. `Err` is a definite refusal receipt: nothing was
-/// submitted, and the same operation cannot run later.
-fn notify(write: &Write, delivery: &str) -> Result<bool, Value> {
-    let input = &write.input;
+/// Whether the input asks for a notice, and in the right form.
+pub(super) fn asks_notice(input: &Value) -> Result<bool, Value> {
     if let Some(wait) = input.get("wait_ms_before_async")
         && (wait.as_u64().is_none() || input["notify"] != true)
     {
@@ -72,10 +70,26 @@ fn notify(write: &Write, delivery: &str) -> Result<bool, Value> {
     let Some(notify) = input.get("notify") else {
         return Ok(false);
     };
-    let Some(notify) = notify.as_bool() else {
-        return Err(rejected("invalid_argument", "notify is a boolean."));
-    };
-    if !notify {
+    notify
+        .as_bool()
+        .ok_or_else(|| rejected("invalid_argument", "notify is a boolean."))
+}
+
+pub(super) fn room_for_notice(write: &Write) -> Result<(), Value> {
+    if write.door.root.watches_full().unwrap_or(true) {
+        return Err(rejected(
+            "capacity",
+            "Too many pending notices; retry with a new operation later.",
+        ));
+    }
+    Ok(())
+}
+
+/// The `notify` option. `Err` is a definite refusal receipt: nothing was
+/// submitted, and the same operation cannot run later.
+fn notify(write: &Write, delivery: &str) -> Result<bool, Value> {
+    let input = &write.input;
+    if !asks_notice(input)? {
         return Ok(false);
     }
     if input["session_id"] == write.caller() {
@@ -96,12 +110,7 @@ fn notify(write: &Write, delivery: &str) -> Result<bool, Value> {
             "This prompt cannot run as its own turn of that session.",
         ));
     }
-    if write.door.root.watches_full().unwrap_or(true) {
-        return Err(rejected(
-            "capacity",
-            "Too many pending notices; retry with a new operation later.",
-        ));
-    }
+    room_for_notice(write)?;
     Ok(true)
 }
 
@@ -300,7 +309,7 @@ fn next_step(notify: bool, own: bool) -> &'static str {
     if own {
         "This prompt runs after you end this turn."
     } else if notify {
-        "End your turn; Matrix posts a notice into this session when that turn ends."
+        super::NEXT_NOTICE
     } else {
         "To act on its result, send with notify:true and end your turn."
     }

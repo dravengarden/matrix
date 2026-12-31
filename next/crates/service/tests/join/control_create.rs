@@ -1,0 +1,254 @@
+// A session creates another one for its owner.
+use super::*;
+
+fn open(v: &mut Value) {
+    for flag in [
+        "agent_create",
+        "session_options",
+        "rename",
+        "create_context",
+        "folders",
+    ] {
+        v[flag] = json!(true);
+    }
+}
+fn make(body: Value, more: Value) -> Value {
+    let mut input = json!({"body":body});
+    for (key, value) in more.as_object().unwrap() {
+        input[key] = value.clone();
+    }
+    json!({"name":"sessions.create","input":input})
+}
+fn job(text: &str) -> Value {
+    json!({"preset":"codex/astra-6-3-medium","initial_prompt":text,"title":"Made"})
+}
+fn born(answer: &Value) -> Result<String> {
+    ensure!(answer["value"]["status"] == "accepted", "{answer}");
+    let id = answer["value"]["result"]["session_id"].as_str();
+    Ok(id.context("no session")?.to_owned())
+}
+
+/// The answer is lost and the service dies. The repeat finds the one session.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_session_is_created_once_when_the_answer_is_lost() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), open).await?;
+    // The account runs two turns at once.
+    r.finish(TARGET, "EndTurn").await?;
+    let ask = make(job("do it"), json!({"notify":true}));
+    let mut action = invoke("control.apply", ask.clone());
+    action["operation"] = json!("make");
+    let grant = r.grants["n-a"].clone();
+    let lost = json!({"type":"event","event":{"event":"managed_call","request_id":"lost","grant":grant,"action":action}});
+    r.ws.send(Message::Text(lost.to_string().into())).await?;
+    r.until("nothing was created", |r| {
+        r.prompts.iter().any(|p| p.1 == "do it")
+    })
+    .await?;
+    r.host.child.kill().await?;
+    r.host = Process::start_with(&r.cfg, Path::new(BIN)).await?;
+    let child = r.launched().last().context("no start")?.to_string();
+    r.join(&["n-a", TARGET, &child]).await?;
+    r.granted().await?;
+    let sent = r.apply("make", ask.clone()).await?;
+    assert_eq!(born(&sent)?, child);
+    let receipt = &sent["value"];
+    assert_eq!(receipt["http_status"], 201);
+    assert_eq!(receipt["target"], json!(child));
+    assert_eq!(receipt["prompt"], receipt["result"]["initial_prompt_id"]);
+    assert_eq!(r.apply("make", ask).await?, sent);
+    assert_eq!(r.control_receipt("make").await?, *receipt);
+    let other = r.apply("make", make(job("other"), json!({}))).await?;
+    assert_eq!(other["error"]["code"], "operation_conflict", "{other}");
+    ensure!(r.launched().len() == 3 && r.texts(&child) == ["do it"]);
+    let start = r.starts.last().context("no start")?;
+    let options = &start["session"]["initial_config_preferences"];
+    assert_eq!(options["model"], "gpt-6.3-astra", "{start}");
+    assert_eq!(options["reasoning_effort"], "medium", "{start}");
+    // It is a session of the person, under the title of its creator.
+    let shown = r.hist(&child).await?["summary"].clone();
+    assert_eq!(shown["title"], "Made", "{shown}");
+    let more = r.apply("more", submit(&child, "more", json!({}))).await?;
+    assert_eq!(more["value"]["status"], "accepted", "{more}");
+
+    r.finish(&child, "EndTurn").await?;
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the caller was not told", |r| r.told().len() == 1)
+        .await?;
+    ensure!(
+        r.told()[0].starts_with(&format!(
+            "[Matrix] Session {child} (Made) finished the turn"
+        )),
+        "{:?}",
+        r.told()
+    );
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_created_session_waits_for_a_place_of_a_full_account() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = ready(root.path(), |v| {
+        open(v);
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(1);
+    })
+    .await?;
+    let sent = r.apply("make", make(job("do it"), json!({}))).await?;
+    let child = born(&sent)?;
+    r.pump(2000).await?;
+    ensure!(r.launched() == ["n-a"], "started without a place");
+    r.finish("n-a", "EndTurn").await?;
+    r.until("it did not start", |r| !r.texts(&child).is_empty())
+        .await?;
+    ensure!(r.slept == ["n-a"] && r.launched() == ["n-a", child.as_str()]);
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_creation_stays_within_what_the_caller_may_do() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), open).await?;
+    let code = |answer: &Value| {
+        let error = &answer["error"]["code"];
+        let said = if error.is_null() {
+            &answer["value"]["error"]
+        } else {
+            error
+        };
+        said.as_str().unwrap_or_default().to_owned()
+    };
+    for (n, (body, more, expected)) in [
+        (json!({}), json!({}), "invalid_argument"),
+        (
+            json!({"provider":"codex","owner_user_id":"x"}),
+            json!({}),
+            "invalid_argument",
+        ),
+        (
+            json!({"provider":"codex","parent_session_id":"n-b"}),
+            json!({}),
+            "invalid_argument",
+        ),
+        (
+            json!({"provider":"codex","title":" "}),
+            json!({}),
+            "invalid_argument",
+        ),
+        (
+            json!({"provider":"codex"}),
+            json!({"notify":true}),
+            "notify_requires_initial_prompt",
+        ),
+        (
+            job("x"),
+            json!({"wait_ms_before_async":5}),
+            "invalid_argument",
+        ),
+        (
+            json!({"provider":"claude-code"}),
+            json!({}),
+            "provider_refused",
+        ),
+        (
+            json!({"preset":"codex/astra-6-3-max"}),
+            json!({}),
+            "astra_max_approval_required",
+        ),
+        (
+            json!({"preset":"codex/sol-6-2-high"}),
+            json!({}),
+            "model_retired",
+        ),
+        (
+            json!({"provider":"antigravity"}),
+            json!({}),
+            "provider_not_installed",
+        ),
+        (
+            json!({"provider":"codex","cwd":"nowhere"}),
+            json!({}),
+            "unknown_workspace",
+        ),
+        (
+            json!({"provider":"codex","machine_id":"far"}),
+            json!({}),
+            "machine_scope_denied",
+        ),
+        (
+            json!({"provider":"codex","runtime_machine_id":"far"}),
+            json!({}),
+            "runtime_policy",
+        ),
+        (
+            json!({"provider":"codex","provider_account_id":"x"}),
+            json!({}),
+            "unavailable",
+        ),
+        (json!({"agent":"@review"}), json!({}), "agent_not_found"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let answer = r.apply(&format!("no{n}"), make(body.clone(), more)).await?;
+        assert_eq!(code(&answer), expected, "{body} {answer}");
+    }
+    for (op, body) in [
+        ("folder", json!({"provider":"codex","folder_id":"f-none"})),
+        (
+            "source",
+            json!({"provider":"codex","context_sources":["n-none"]}),
+        ),
+    ] {
+        let answer = r.apply(op, make(body, json!({}))).await?;
+        assert_eq!(answer["value"]["status"], "rejected", "{answer}");
+        assert_eq!(answer["value"]["http_status"], 409, "{answer}");
+    }
+    r.pump(1000).await?;
+    ensure!(r.launched() == ["n-a", TARGET], "{:?}", r.launched());
+    let all = r.person(json!({"tag":"list"})).await?;
+    assert_eq!(all["sessions"].as_array().map(Vec::len), Some(2), "{all}");
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_created_session_is_filed_behind_its_creator() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), open).await?;
+    for (n, change) in [
+        json!({"tag":"create","id":"f-a","name":"One"}),
+        json!({"tag":"file","sessions":["n-a"],"folder":"f-a"}),
+        json!({"tag":"sort_sessions","order":["n-a",TARGET]}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sessions::arrange(&r.host, &format!("file{n}"), change).await?;
+    }
+    let plain = |folder: Option<&str>| {
+        let mut body = json!({"provider":"codex"});
+        if let Some(folder) = folder {
+            body["folder_id"] = json!(folder);
+        }
+        make(body, json!({}))
+    };
+    let one = born(&r.apply("one", plain(None)).await?)?;
+    let two = born(&r.apply("two", plain(None)).await?)?;
+    let top = born(&r.apply("top", plain(Some(""))).await?)?;
+    let head = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (_, now) = r.host.request("/v1/folders", None, &head).await?;
+    let now: Value = serde_json::from_str(&now)?;
+    assert_eq!(now["sessions"], json!(["n-a", one, two, TARGET]), "{now}");
+    let filed = |s: &str| {
+        let places = now["places"].as_array()?;
+        let place = places.iter().find(|p| p["session"] == s)?;
+        Some(place["folder"].as_str().unwrap_or_default().to_owned())
+    };
+    assert_eq!(filed(&one).as_deref(), Some("f-a"), "{now}");
+    assert_eq!(filed(&two).as_deref(), Some("f-a"), "{now}");
+    ensure!(filed(&top).is_none_or(|folder| folder.is_empty()), "{now}");
+    r.host.stop().await
+}
