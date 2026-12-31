@@ -106,6 +106,24 @@ pub(super) fn hint(code: &str) -> String {
         "capability_disabled" => {
             "use the native tool if available, or discover the capabilities permitted in this session with matrix_status and matrix_read({help:\"index\"})"
         }
+        "invalid_preset" => {
+            "give preset as provider/preset; see matrix.control.describe('sessions.delegate') and matrix_read({help:\"models\"}) for available presets"
+        }
+        "invalid_task_id" => {
+            "task_id must be 1 to 64 letters, digits, dots, underscores or hyphens"
+        }
+        "invalid_base" => {
+            "base must be {commit: full 40- or 64-hex SHA} or {branch: valid branch name}, not a bare ref"
+        }
+        "model_retired" => {
+            "GPT 6.2 is retired for new Codex work: name an astra-6-3-* preset (astra-6-3-medium by default, astra-6-3-high only for the critical class); existing 6.2 children can still be continued"
+        }
+        "astra_max_approval_required" => {
+            "Astra efforts above high (xhigh, max, ultra, persistent) need the owner's explicit request or approval in this turn; use astra-6-3-medium (or astra-6-3-high for the critical class), or ask the owner in chat first"
+        }
+        "unknown_workspace" | "provider_not_installed" => {
+            "inspect current allowed project placements and Provider presets before retrying"
+        }
         "unavailable" | "capacity" => {
             "the dependency or capacity is temporarily unavailable; check matrix_status and try later; use the original operation/receipt for a submitted write"
         }
