@@ -1147,11 +1147,27 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                             | Action::Wrap { .. }
                             | Action::Aside { .. }
                     ) {
-                        if matches!(v.binding.launch.execution_binding.as_deref(),Some(machine_wire::execution::LaunchBinding::Image(_))) {
-                            ensure!(self.service.offers.image_generations.contains(&v.binding.launch.provider_generation_digest),"image generation disabled");
-                            ensure!(matches!(request.action,Action::Start|Action::Prompt(_)) &&
-                                tx.prepare("SELECT 1 FROM agent_image_rounds JOIN agent_calls USING(call) WHERE child=? AND state='open' AND cancel_operation IS NULL")?.exists([&a.session])?,
-                                "image round unavailable");
+                        let launch = &v.binding.launch;
+                        if matches!(
+                            launch.execution_binding.as_deref(),
+                            Some(machine_wire::execution::LaunchBinding::Image(_))
+                        ) && !(self
+                            .service
+                            .offers
+                            .image_generations
+                            .contains(&launch.provider_generation_digest)
+                            && matches!(request.action, Action::Start | Action::Prompt(_))
+                            && tx
+                                .prepare(
+                                    "SELECT 1 FROM agent_image_rounds JOIN agent_calls USING(call)
+                                WHERE child=? AND state='open' AND cancel_operation IS NULL",
+                                )?
+                                .exists([&a.session])?)
+                        {
+                            // A disabled or closed round is local to this child.
+                            // A failed ledger read above is still a storage error.
+                            refused = Some(Error::Busy);
+                            anyhow::bail!("image round unavailable");
                         }
                         match Joined::checkout_in(tx, &a.session)? {
                             super::project::Checkout::Legacy => {}

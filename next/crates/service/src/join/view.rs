@@ -669,6 +669,11 @@ impl Joined {
     // completed turns and their transcript pages to accept a command.
     fn check_prompt(&self, session: &str, text: &str) -> Result<()> {
         use rusqlite::OptionalExtension;
+        // Called only for new prompts and replacements, after receipt lookup.
+        ensure!(
+            !self.db.read_with(|tx| calls::image_child(tx, session))?,
+            "not accepted: start a new picture call from the parent session"
+        );
         let mut after = 0;
         loop {
             let page = self.db.unresolved(after, 64)?;
