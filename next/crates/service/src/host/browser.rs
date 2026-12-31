@@ -23,6 +23,7 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::StreamExt;
+use machine_link::Connection;
 use machine_wire::{
     BrowserNetwork, ProviderAccountId, Reason,
     browser::{
@@ -261,7 +262,7 @@ impl Door {
         instance: &InstanceRef,
         viewport: Viewport,
         takeover: bool,
-    ) -> Result<(Held, String, StateEvent), Refused> {
+    ) -> Result<(Held, Taken, StateEvent), Refused> {
         let seen = self.machines.browser_named(&place.machine, instance)?;
         self.verified(place, &seen)?;
         let token = random().ok_or("unavailable")?;
@@ -273,6 +274,15 @@ impl Door {
             token.clone(),
             takeover,
         )?;
+        // From here on the display comes back, also when the viewer leaves
+        // while the Machine still answers.
+        let taken = Taken {
+            machines: self.machines.clone(),
+            machine: place.machine.clone(),
+            instance: instance.clone(),
+            attachment: attachment.clone(),
+            line: held.line,
+        };
         let command = Command::Attach {
             instance: instance.clone(),
             attachment_id: attachment.clone(),
@@ -293,17 +303,10 @@ impl Door {
             {
                 self.machines
                     .browser_confirm(&place.machine, key, &attachment);
-                Ok((held, attachment, event))
+                Ok((held, taken, event))
             }
-            other => {
-                self.machines
-                    .browser_release(&place.machine, key, &attachment);
-                Err(if other.is_some() {
-                    "browser_attach_refused"
-                } else {
-                    "browser_attach_failed"
-                })
-            }
+            Some(_) => Err("browser_attach_refused"),
+            None => Err("browser_attach_failed"),
         }
     }
 }
@@ -531,17 +534,14 @@ async fn stream(
         instance_id: q.instance_id,
         incarnation: q.incarnation,
     };
-    let (held, attachment, event) = match door.attach(place, &instance, viewport, q.takeover).await
-    {
+    let (held, taken, event) = match door.attach(place, &instance, viewport, q.takeover).await {
         Ok(attached) => attached,
         Err(code) => return refuse(code),
     };
     let view = View {
         door: door.clone(),
-        machine: place.machine.clone(),
         account,
-        instance,
-        attachment,
+        taken,
         held,
         first: Some(event),
         access,
@@ -554,23 +554,30 @@ async fn stream(
 
 struct View {
     door: Arc<Door>,
-    machine: String,
     account: String,
-    instance: InstanceRef,
-    attachment: String,
+    taken: Taken,
     held: Held,
     first: Option<StateEvent>,
     access: Access,
 }
-impl Drop for View {
+
+/// The display of one browser, held for one viewer until this is dropped.
+struct Taken {
+    machines: Arc<Machines>,
+    machine: String,
+    instance: InstanceRef,
+    attachment: String,
+    line: Connection,
+}
+impl Drop for Taken {
     fn drop(&mut self) {
-        let machines = self.door.machines.clone();
+        let machines = self.machines.clone();
         machines.browser_release(
             &self.machine,
             self.instance.account_id.as_str(),
             &self.attachment,
         );
-        let (machine, line) = (self.machine.clone(), self.held.line);
+        let (machine, line) = (self.machine.clone(), self.line);
         let detach = Command::Detach {
             instance: self.instance.clone(),
             attachment_id: self.attachment.clone(),
@@ -679,7 +686,8 @@ impl View {
     /// The only text a viewer sends: it is still there, or its screen turned.
     async fn control(&self, viewer: &mut WebSocket, text: &str) -> bool {
         let machines = &self.door.machines;
-        let (instance, attachment_id) = (self.instance.clone(), self.attachment.clone());
+        let (instance, attachment_id) =
+            (self.taken.instance.clone(), self.taken.attachment.clone());
         match serde_json::from_str(text) {
             Ok(Control::Lease) => {
                 let lease = Command::Lease {
@@ -688,7 +696,7 @@ impl View {
                     expires_at_ms: (now() as i64).saturating_add(LEASE_EXPIRY_MS),
                 };
                 machines
-                    .browser_lease(&self.machine, self.held.line, lease)
+                    .browser_lease(&self.taken.machine, self.held.line, lease)
                     .await
             }
             Ok(Control::Resize { width, height }) => {
@@ -705,7 +713,7 @@ impl View {
                 };
                 let answer = if viewport.valid() {
                     machines
-                        .browser_command(&self.machine, Some(self.held.line), resize, COMMAND)
+                        .browser_command(&self.taken.machine, Some(self.held.line), resize, COMMAND)
                         .await
                 } else {
                     None

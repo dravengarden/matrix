@@ -255,6 +255,18 @@ async fn browsers_stay_with_their_person_and_account() -> Result<()> {
             .0,
         400
     );
+    // A viewer that leaves while the Machine still answers gives the display
+    // back. The next one does not have to take over.
+    let (_, asked) = tokio::select! {
+        early = viewer(&host, "bound-fixture", &one, "") => anyhow::bail!("{early:?}"),
+        asked = next(&mut ws) => asked?,
+    };
+    assert_eq!(asked["kind"], "attach");
+    let (_, left) = timeout(Duration::from_secs(5), next(&mut ws)).await??;
+    assert_eq!(
+        (&left["kind"], &left["attachment_id"]),
+        (&json!("detach"), &asked["attachment_id"])
+    );
     let (mut page1, mut half1, token) =
         attach(&host, &mut ws, "bound-fixture", UUID, &one, "").await?;
     let (mut page2, mut half2, _) =
