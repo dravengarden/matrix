@@ -18,7 +18,6 @@ use serde::Deserialize;
 use std::{
     collections::HashMap,
     io,
-    net::IpAddr,
     sync::{Arc, Mutex, PoisonError},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -34,8 +33,6 @@ const MAX_STARTS: usize = 4;
 /// The last place is for a browser with a session. A new sign-in is its only
 /// way to "sign out everywhere".
 const SIGNED_IN_STARTS: usize = 1;
-/// So one device cannot take what the others need.
-const STARTS_PER_SOURCE: usize = 2;
 const TOO_MANY: &str = "too many started, wait five minutes";
 /// A little longer than the issuer counts, because clocks differ.
 const START_WINDOW: u64 = 320;
@@ -58,7 +55,7 @@ struct Starts {
     approvals: HashMap<String, u64>,
     /// By digest of the browser's cookie. Lost in a restart: start again.
     pending: HashMap<String, Pending>,
-    recent: Vec<(u64, Option<IpAddr>)>,
+    recent: Vec<u64>,
     push: std::collections::HashSet<String>,
 }
 
@@ -121,31 +118,18 @@ impl Inner {
         self.starts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn begin(
-        &self,
-        origin: &str,
-        signed_in: bool,
-        source: Option<IpAddr>,
-    ) -> Result<Response, Refusal> {
+    async fn begin(&self, origin: &str, signed_in: bool) -> Result<Response, Refusal> {
         let now = (self.clock)();
         {
             let mut starts = self.starts();
             starts.pending.retain(|_, p| p.expires > now);
-            starts
-                .recent
-                .retain(|(at, _)| now.abs_diff(*at) < START_WINDOW);
-            let same = starts.recent.iter().filter(|(_, from)| *from == source);
-            let full = if signed_in {
-                starts.recent.len() >= MAX_STARTS
-            } else {
-                starts.recent.len() >= MAX_STARTS - SIGNED_IN_STARTS
-                    || source.is_some() && same.count() >= STARTS_PER_SOURCE
-            };
-            if full {
+            starts.recent.retain(|at| now.abs_diff(*at) < START_WINDOW);
+            let kept = if signed_in { 0 } else { SIGNED_IN_STARTS };
+            if starts.recent.len() >= MAX_STARTS - kept {
                 return Err(Refusal::Unavailable(TOO_MANY));
             }
             // Counted before the issuer is asked, and also if that fails.
-            starts.recent.push((now, source));
+            starts.recent.push(now);
         }
         let (address, started) = self.issuer.push(now, origin).await?;
         let secret = Secret::random().map_err(|_| Refusal::Unavailable("random numbers"))?;
@@ -305,14 +289,6 @@ fn opened(headers: &HeaderMap) -> bool {
         && all("sec-fetch-dest", |v| v == b"document")
 }
 
-/// The address the edge saw, as in the old Matrix: the last one, because the
-/// edge writes it. A program on this host can go past the edge and invent one.
-/// So it only makes a limit smaller; the total holds for everybody.
-fn source(headers: &HeaderMap) -> Option<IpAddr> {
-    let last = headers.get_all("x-forwarded-for").iter().next_back()?;
-    last.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
-}
-
 async fn begin(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Response, Refusal> {
     signin.origin(&headers)?;
     if !opened(&headers) {
@@ -322,7 +298,7 @@ async fn begin(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Respo
     let signed_in = matches!(person, Ok(crate::Who::Person { .. }));
     Ok(signin
         .0
-        .begin(signin.address(&headers)?, signed_in, source(&headers))
+        .begin(signin.address(&headers)?, signed_in)
         .await
         .unwrap_or_else(page))
 }

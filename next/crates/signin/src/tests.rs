@@ -814,26 +814,20 @@ async fn only_a_person_who_opens_the_address_starts_a_sign_in() {
 }
 
 #[tokio::test]
-async fn strangers_leave_a_start_to_a_signed_in_browser_and_to_other_devices() {
+async fn strangers_have_three_starts_and_leave_one_to_a_signed_in_browser() {
     let w = World::new();
     let token = w.sign_in().await;
     w.pass(WINDOW);
     let begin = |ask| call(w.signin.routes(), Method::GET, SIGN_IN, ask);
-    let at = |from: &str| Ask::default().with("x-forwarded-for".parse().unwrap(), from);
     let busy = StatusCode::SERVICE_UNAVAILABLE;
-    // The edge writes the last address; what a caller put before it is nothing.
-    w.start_at(at("100.64.0.9")).await;
-    w.start_at(at("1.2.3.4, 100.64.0.9")).await;
-    for from in ["100.64.0.9", "5.6.7.8, 100.64.0.9"] {
-        assert_eq!(begin(at(from)).await.status(), busy);
+    for _ in 0..3 {
+        w.start().await;
     }
-    w.start_at(at("100.64.0.7")).await;
-    // Neither a new address nor a made-up session gets the last one.
-    assert_eq!(begin(at("100.64.0.5")).await.status(), busy);
+    // A made-up session does not get the last one either.
     assert_eq!(begin(Ask::default()).await.status(), busy);
     let made_up = Ask::default().session(&"x".repeat(token.len()));
     assert_eq!(begin(made_up).await.status(), busy);
-    w.start_at(at("100.64.0.9").session(&token)).await;
+    w.start_at(Ask::default().session(&token)).await;
     // The issuer has five. Nobody gets more than four of them.
     for _ in 0..5 {
         assert_eq!(begin(Ask::default().session(&token)).await.status(), busy);
