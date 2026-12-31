@@ -1019,8 +1019,11 @@ test("Codex translation accepts only the requested structured output", () => {
   const plain = JSON.stringify({ translations: [row] });
   const parse = (raw) => parseCodexTranslations(raw, translateRequest.blocks);
   equal(parse(plain), { b0: "甲" }, "plain");
+  equal(parse("```json\n" + plain + "\n```"), { b0: "甲" }, "json fence");
+  equal(parse("  ```\n" + plain + "\n```  "), { b0: "甲" }, "plain fence");
   for (const raw of [
-    "```json\n" + plain + "\n```",
+    "```json\n" + plain + "\n```extra",
+    "```json\n" + JSON.stringify({ translations: [row, row] }) + "\n```",
     JSON.stringify({ translations: [row, row] }),
     JSON.stringify({ translations: [row, { id: 1 }] }),
     JSON.stringify({ translations: [{ ...row, id: "other" }] }),

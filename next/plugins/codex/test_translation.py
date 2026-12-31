@@ -93,6 +93,8 @@ class Model(BaseHTTPRequestHandler):
             content = json.dumps(
                 {"translations": [{"id": "b0", "translated_md": text}]}
             )
+            if self.server.attack == "fence":
+                content = "```json\n" + content + "\n```"
             if self.server.attack == "free-text":
                 content = "plain text"
             if self.server.attack == "extra-field":
@@ -120,6 +122,20 @@ class Model(BaseHTTPRequestHandler):
                 },
             },
         ]
+        if self.server.attack in ("remark", "remark-tool"):
+            events.insert(
+                1,
+                {
+                    "type": "response.output_item.done",
+                    "item": {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [
+                            {"type": "output_text", "text": "Here is the translation."}
+                        ],
+                    },
+                },
+            )
         if self.server.attack == "double":
             events.insert(-1, events[1])
         if self.server.attack == "metadata":
@@ -131,9 +147,9 @@ class Model(BaseHTTPRequestHandler):
                 "future.event",
             ):
                 events.insert(-1, {"type": kind})
-        if self.server.attack == "after-text":
+        if self.server.attack in ("after-text", "remark-tool"):
             events.insert(
-                -1,
+                2 if self.server.attack == "remark-tool" else -1,
                 {
                     "type": "response.output_item.done",
                     "item": {
@@ -254,13 +270,14 @@ def run(binary, attack):
         else:
             assert len(api.calls) == 1
 
-        if attack and attack != "metadata":
+        success = attack in (None, "metadata", "remark", "fence")
+        if not success:
             assert proc.returncode != 0 and not proc.stdout
         if attack == "unauthorized":
             assert "authentication required" in proc.stderr, proc.stderr
         if attack == "throttled":
             assert "HTTP 429" in proc.stderr, proc.stderr
-        if not attack or attack == "metadata":
+        if success:
             assert proc.returncode == 0 and json.loads(proc.stdout)["translations"] == {
                 "b0": "翻译"
             }
@@ -277,6 +294,9 @@ if __name__ == "__main__":
     ] != ["lo"]:
         raise RuntimeError("use a loopback-only network namespace")
     modes = (
+        "remark",
+        "fence",
+        "remark-tool",
         "command",
         "file",
         "image",
