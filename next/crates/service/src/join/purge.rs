@@ -3586,14 +3586,19 @@ pub(crate) mod tests {
         let shelf = Shelf::new()?;
         shelf.add("asks", &json!([]), &json!([]))?;
         let child = "n-c-unanswered";
-        shelf.db().write_with(|tx| image_cleanup::remember(tx, "asks", child, "fixture"))?;
+        shelf
+            .db()
+            .write_with(|tx| image_cleanup::remember(tx, "asks", child, "fixture"))?;
         shelf.joined.image_closed(child, "fixture")?;
         assert_eq!(shelf.count("service_image_cleanup")?, 1);
         assert!(shelf.joined.image_debts()?.is_empty());
         shelf.erase(&["asks"])?;
         // The reader release preserves the original debt without marking it retired.
         shelf.run("UPDATE service_image_cleanup SET retired=0,parent='asks'")?;
-        assert_eq!(shelf.joined.image_debts()?, [(child.into(), "fixture".into())]);
+        assert_eq!(
+            shelf.joined.image_debts()?,
+            [(child.into(), "fixture".into())]
+        );
         shelf.joined.image_closed(child, "other")?;
         assert_eq!(shelf.count("service_image_cleanup")?, 1);
         shelf.joined.image_closed(child, "fixture")?;

@@ -66,18 +66,22 @@ pub(super) fn retire(tx: &Transaction<'_>, s: &str) -> Result<()> {
     Ok(())
 }
 
+// A purge on the reader release leaves the original parent ID behind.
+// Trash keeps its session row. Check both placement guards again at acknowledgement.
+const READY: &str = "(c.retired=1 OR NOT EXISTS(
+    SELECT 1 FROM service_sessions WHERE session=c.parent))
+    AND NOT EXISTS(SELECT 1 FROM service_sessions WHERE session=c.child)
+    AND NOT EXISTS(SELECT 1 FROM service_deletions WHERE session=c.child AND cleaned=0)";
+
 impl Joined {
     pub(crate) fn image_debts(&self) -> Result<Vec<(String, String)>> {
         self.db.read_with(|tx| {
             if !tx.table_exists(None, "service_image_cleanup")? {
                 return Ok(vec![]);
             }
-            let mut query = tx.prepare(
-                "SELECT child,machine FROM service_image_cleanup c WHERE retired=1
-                AND NOT EXISTS(SELECT 1 FROM service_sessions WHERE session=c.child)
-                AND NOT EXISTS(SELECT 1 FROM service_deletions WHERE session=c.child AND cleaned=0)
-                ORDER BY child",
-            )?;
+            let mut query = tx.prepare(&format!(
+                "SELECT child,machine FROM service_image_cleanup c WHERE {READY} ORDER BY child"
+            ))?;
             Ok(query
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?)
@@ -86,7 +90,9 @@ impl Joined {
     pub(crate) fn image_closed(&self, child: &str, machine: &str) -> Result<()> {
         self.db.write_with(|tx| {
             tx.execute(
-                "DELETE FROM service_image_cleanup WHERE child=? AND machine=? AND retired=1",
+                &format!(
+                    "DELETE FROM service_image_cleanup AS c WHERE child=? AND machine=? AND {READY}"
+                ),
                 (child, machine),
             )?;
             Ok(())
