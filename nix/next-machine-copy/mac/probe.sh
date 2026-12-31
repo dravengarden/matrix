@@ -73,6 +73,45 @@ component cargo 4d1470ad222a203fec3c27a262ba372dde83d8209424ca106a6eec401cc95bda
 export PATH="$prefix/bin:$PATH"
 wheel=f7a866fbc1e97b5c617ee4116daaa09b722101d4a3c170c787450ba409f9736f
 fetch https://files.pythonhosted.org/packages/fa/a8/5b41e0da817d64113292ab1f8247140aac61cbf6cfd085d6a0fa77f4984f/websockets-15.0.1-py3-none-any.whl "$wheel"
+# Cargo resolves unrelated server members even for a single binary. Project the
+# lock down by deletion only. No resolver update, private checkout or substitute.
+python3 -I - <<'PYTHON'
+import re
+from pathlib import Path
+for root in (".", "components/cli", "components/store", "components/server-auth",
+             "components/server-runtime"):
+    manifest = Path(root) / "Cargo.toml"
+    text = manifest.read_text()
+    text = re.sub(r'(?m)^  "dep:cardea-[a-z-]+",\n', '', text)
+    text = re.sub(r'(?m)^cardea-[a-z-]+ = .*\n', '', text)
+    text = text.replace("[profile.dev.package.cardea-core]\nopt-level = 3\n", "")
+    manifest.write_text(text)
+lock = Path("Cargo.lock")
+header, *blocks = lock.read_text().split("[[package]]")
+packages = {}
+for block in blocks:
+    name, version = re.match(r'\nname = "([^"]+)"\nversion = "([^"]+)"', block).groups()
+    if name.startswith("cardea-"):
+        continue
+    key = (name, version)
+    if key in packages:
+        raise ValueError("ambiguous package source")
+    if "\nsource = " not in block:
+        block = re.sub(r'(?m)^ "cardea-[a-z-]+",\n', '', block)
+    packages[key] = block
+todo = [k for k, block in packages.items() if "\nsource = " not in block]
+seen = set()
+while todo:
+    key = todo.pop()
+    if key in seen:
+        continue
+    seen.add(key)
+    for dep in re.findall(r'(?m)^ "([^"]+)",$', packages[key]):
+        parts = dep.split()
+        match, = [k for k in packages if k[:len(parts)] == tuple(parts)]
+        todo.append(match)
+lock.write_text(header + "".join("[[package]]" + block for k, block in packages.items() if k in seen))
+PYTHON
 CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --no-default-features --features machine-host \
     --jobs 2 -p matrix-machine --bin matrix-machine
 bin=$scratch/next-machine-copy
