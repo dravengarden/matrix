@@ -59,7 +59,10 @@ pub(super) fn own(tx: &Transaction<'_>, worker: &Session) -> Result<bool> {
             .is_some_and(|reg| reg["provider"] == worker.launch.provider))
 }
 
-pub(super) fn caller(tx: &Transaction<'_>, worker: &Session) -> Result<Option<String>> {
+pub(in crate::host::mcp) fn caller(
+    tx: &Transaction<'_>,
+    worker: &Session,
+) -> Result<Option<String>> {
     let id = &worker.launch.session_id;
     if !bound(tx, worker)? {
         return Ok(None);
@@ -77,7 +80,7 @@ pub(super) fn caller(tx: &Transaction<'_>, worker: &Session) -> Result<Option<St
 }
 
 impl Reader<'_> {
-    pub(super) fn visible(&self, id: &str) -> Result<bool> {
+    pub(in crate::host::mcp) fn visible(&self, id: &str) -> Result<bool> {
         Ok(
             registered(self.tx, id)?.is_some_and(|r| r["owner"] == json!({"Person":self.owner}))
                 && binding(self.tx, id)?.is_none_or(|v| !v.binding.launch.system),
@@ -91,6 +94,60 @@ impl Reader<'_> {
             .query_map([after], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
+    /// Provider, Machine and pause of each visible session, for the Cards.
+    pub(in crate::host::mcp) fn index(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(String, String, String, bool)>> {
+        let mut found = Vec::new();
+        for id in self.ids("")? {
+            if found.len() == limit {
+                break;
+            }
+            if !self.visible(&id)? {
+                continue;
+            }
+            let reg = registered(self.tx, &id)?.context("missing session")?;
+            let (machine, paused) = self.tx.query_row(
+                "SELECT coalesce((SELECT machine FROM service_projects WHERE session=?1),''),
+                 EXISTS(SELECT 1 FROM service_paused WHERE session=?1)",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let provider = reg["provider"].as_str().unwrap_or_default().to_owned();
+            found.push((id, provider, machine, paused));
+        }
+        Ok(found)
+    }
+    /// First and last event, by the sequence that the event reads use.
+    pub(in crate::host::mcp) fn event_bounds(
+        &self,
+        id: &str,
+    ) -> Result<(Option<u64>, Option<u64>)> {
+        Ok(self.tx.query_row(
+            "SELECT min(position)-1,max(position)-1 FROM service_frames WHERE session=? AND position>?",
+            (id, self.cleared(id)?),
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+    /// Positions only. Nothing of a private event is told.
+    pub(in crate::host::mcp) fn event_positions(
+        &self,
+        id: &str,
+        from: u64,
+        to: u64,
+        take: usize,
+    ) -> Result<Vec<u64>> {
+        let mut found = self.tx.prepare(
+            "SELECT position-1 FROM service_frames WHERE session=?1 AND position>?2
+             AND position>?3 AND position<=?3+?4 ORDER BY position",
+        )?;
+        let count = (to.saturating_add(1).saturating_sub(from)).min(take as u64);
+        let from = from.min(i64::MAX as u64 / 2);
+        Ok(found
+            .query_map((id, self.cleared(id)?, from, count), |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
     fn cleared(&self, id: &str) -> Result<u64> {
         Ok(self
             .tx
@@ -102,7 +159,7 @@ impl Reader<'_> {
             .optional()?
             .unwrap_or_default())
     }
-    pub(super) fn info(&self, id: &str, usage_only: bool) -> Result<Value> {
+    pub(in crate::host::mcp) fn info(&self, id: &str, usage_only: bool) -> Result<Value> {
         let tx = self.tx;
         let reg = registered(tx, id)?.context("missing session")?;
         let provider = &reg["provider"];
