@@ -28,7 +28,7 @@ import type { Drawn } from "./providerMarks.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
-import { agentId, homes, inventory, placeIn, places, type Told } from "./placements.ts";
+import { agentId, homes, inventory, places, type Told } from "./placements.ts";
 import { editFields, QueueLeases } from "./queueLease.ts";
 import { pageEdit, queueFrame, sameParts } from "./pageQueue.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
@@ -1947,7 +1947,7 @@ export class Matrix {
     const copied = !linked && this.#actions.explain && record(body) && body["latest_completed"] === true
       ? await explain(this.#service, source, body)
       : await fork(this.#service, source, body, linked, this.#actions.row(source)?.agent,
-          (account, project) => placeIn(this.#choice, account, project ?? this.#actions.row(source)?.project));
+          this.#choice, this.#actions.row(source)?.project);
     if (copied.state !== "done") return copied;
     const history = await this.#history(copied.session).catch(() => undefined);
     return history === undefined ? copied : { ...copied, row: this.#meta(history.summary) };
