@@ -1,5 +1,5 @@
 """Loopback-only registration in a disposable mac-matrix sandbox. No login or worker."""
-import http.server
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -26,7 +26,7 @@ MACHINE = "fixture-mac"
 TOKEN = secrets.token_hex(32)
 
 
-class Register(http.server.BaseHTTPRequestHandler):
+class Register(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
@@ -85,7 +85,7 @@ def check(root, binary):
     token = root / "enroll.once"
     token.write_text(TOKEN)
     guest.connections = queue.Queue()
-    with http.server.HTTPServer(("127.0.0.1", 0), Register) as http:
+    with HTTPServer(("127.0.0.1", 0), Register) as http:
         endpoint = "http://127.0.0.1:" + str(http.server_port)
         args = agent(root, binary, endpoint, token)
         env = dict(HOME=str(root / "home"), PATH="/usr/bin:/bin", TMPDIR=str(root))
