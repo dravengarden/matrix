@@ -118,6 +118,14 @@ impl Machines {
         let mut blocked = Vec::new();
         for (id, peer) in &self.peers {
             let state = peer.presence.lock().unwrap();
+            if peer
+                .routes
+                .iter()
+                .filter_map(Route::login)
+                .any(|l| l.exchanging())
+            {
+                blocked.push("credential exchange");
+            }
             if state.active.is_none() || state.away.is_some() {
                 away.push(id);
                 continue;
@@ -171,8 +179,8 @@ impl Machines {
         if browser_login {
             blocked.push("browser sign-in");
         }
-        if !self.shared.is_empty() {
-            blocked.push("shared credential refresh not observable");
+        if self.shared.iter().any(|s| s.wiping()) {
+            blocked.push("credential wipe");
         }
         Ok(
             json!({"version":1,"pid":std::process::id(),"stable":stable,"online":online,"away":away,

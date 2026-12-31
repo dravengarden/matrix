@@ -1662,3 +1662,23 @@ async fn shared_google_pacing(w: &World, generation: u64) -> Result<()> {
     assert_eq!(serde_json::to_value(answer)?["limits"][0]["used"], 37);
     Ok(())
 }
+
+#[test]
+fn release_only_waits_for_an_exchange() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    let login = world.login(NEAR);
+    assert!(!login.exchanging());
+    world.sign_in("first", "one")?;
+    let frame = world.deliver(NEAR)?.unwrap();
+    assert!(login.exchanging());
+    world.answer(NEAR, &frame, "current")?;
+    assert!(login.exchanging());
+    login.taken();
+    assert!(!login.exchanging());
+    let live = login.live.lock().unwrap();
+    assert!(login.exchanging());
+    drop(live);
+    assert!(!login.exchanging());
+    Ok(())
+}
