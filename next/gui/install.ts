@@ -61,7 +61,7 @@ import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { creationOpen, creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
 import { conversationPaint, screen } from "../install/prompt-guard.ts";
-import { PromptTarget } from "./promptTarget.ts";
+import { openingSession, PromptTarget } from "./promptTarget.ts";
 import { Presses, withoutHolds } from "./pressed.ts";
 import { untilOffered } from "./offers.ts";
 import { dropCopies, dropScreen, PageLedger } from "./pageLedger.ts";
@@ -83,7 +83,8 @@ import { movedAccounts } from "../install/claude-guard.ts";
 const network = globalThis.fetch.bind(globalThis);
 const Native = globalThis.WebSocket;
 /** The conversation of the address. The page takes it out before its line starts. */
-const asked = globalThis.location?.search ? new URLSearchParams(location.search).get("session") ?? undefined : undefined;
+const asked = !migrating && main && globalThis.location ? openingSession(new URL(location.href)) :
+  globalThis.location?.search ? new URLSearchParams(location.search).get("session") ?? undefined : undefined;
 
 // Plain text, like the refusals of the old server. The page shows it as it is.
 const no = (error: string, status = 503): Response => new Response(error, { status });
