@@ -340,6 +340,29 @@ export function emptiableTrash(tree: TrashTree, value: SessionFoldersValue): Tra
   };
 }
 
+/** Use the service-adjusted countdown stamps, including collapsed contents.
+ * A draft moved with its folder shares that folder's clock. */
+export function retentionImpact(tree: TrashTree, days: number, now: number) {
+  const folders = new Map(tree.folders.map(folder => [folder.id, folder.trashed_at_ms]));
+  let due = 0;
+  let soon = 0;
+  let unknown = 0;
+  const count = (at: number | null | undefined): void => {
+    if (!at) {
+      unknown++;
+      return;
+    }
+    const left = trashDeadline(at, days) - now;
+    if (left <= 0) due++;
+    else if (left <= 7 * DAY_MS) soon++;
+  };
+  for (const session of tree.sessions) count(session.trashed_at_ms);
+  for (const folder of tree.folders) count(folder.trashed_at_ms);
+  for (const draft of tree.drafts) count(draft.trashed_at_ms ?? folders.get(draft.parent_id ?? ""));
+  for (const doc of tree.pinnedDocs ?? []) count(doc.trashed_at_ms ?? folders.get(doc.sidebar_folder_id ?? ""));
+  return { due, soon, unknown };
+}
+
 /** What deleting a folder would put in Trash: every live session and Draft
  *  filed anywhere below it, and the subfolders. */
 export interface FolderDeletePlan {

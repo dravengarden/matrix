@@ -17,6 +17,7 @@ import {
   type TrashRow,
   type TrashTree,
   emptiableTrash,
+  retentionImpact,
   trashDeadline,
 } from "./trashModel";
 import { openUndoHistory } from "./UndoHistorySheet";
@@ -301,6 +302,59 @@ export function TrashItemSheet({
   );
 }
 
+function ShorterRetention({
+  tree, days, previous, saving, cancel, confirm,
+}: {
+  tree: TrashTree;
+  days: number;
+  previous: number;
+  saving: boolean;
+  cancel: () => void;
+  confirm: () => void;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  const { due, soon, unknown } = retentionImpact(tree, days, now);
+  return (
+    <InAppRoot>
+      <ConfirmSheet
+        portal={false}
+        open
+        onClose={cancel}
+        title={`Shorten Trash retention from ${dayLabel(previous)} to ${dayLabel(days)}?`}
+        actions={
+          <>
+            <Button color="inherit" onClick={cancel}>Cancel</Button>
+            <Button
+              variant="contained"
+              color="error"
+              disabled={saving}
+              onClick={confirm}
+            >
+              Keep for {dayLabel(days)}
+            </Button>
+          </>
+        }
+      >
+        <Stack spacing={1}>
+          <Typography variant="body2">
+            {due} {due === 1 ? "item" : "items"} could be deleted at the next cleanup
+            {" "}and {soon} more {soon === 1 ? "item" : "items"} within the next 7 days.
+          </Typography>
+          {unknown > 0 && <Typography variant="body2">Missing countdowns for {unknown} more.</Typography>}
+          <Typography variant="body2" color="text.secondary">
+            This changes the period on every device, including for items already in Trash.
+            Kept items are excluded from the estimate. Permanent deletion cannot be undone.
+          </Typography>
+        </Stack>
+      </ConfirmSheet>
+    </InAppRoot>
+  );
+}
+
 /** Trash-wide actions: retention and Empty Trash. */
 export function TrashMenuSheet({
   tree: all,
@@ -314,7 +368,11 @@ export function TrashMenuSheet({
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [days, setDays] = useState(retention.days);
-  useEffect(() => setDays(retention.days), [retention.days]);
+  const [shorter, setShorter] = useState<number | null>(null);
+  useEffect(() => {
+    setDays(retention.days);
+    setShorter(null);
+  }, [retention.days]);
   // Top-level trashed folders take their subtrees; every trashed session is
   // named so one outside any folder goes too.
   const trashFolders = useTrashFolders();
@@ -343,6 +401,21 @@ export function TrashMenuSheet({
     });
   };
   useConfirmEnter(confirming && !busy, empty);
+  if (shorter !== null) {
+    return (
+      <ShorterRetention
+        tree={tree}
+        days={shorter}
+        previous={retention.days}
+        saving={retention.saving}
+        cancel={() => setShorter(null)}
+        confirm={() => {
+          setShorter(null);
+          saveDays(shorter);
+        }}
+      />
+    );
+  }
   const count = tree.sessions.length;
   return (
     <InAppRoot>
@@ -389,7 +462,11 @@ export function TrashMenuSheet({
               label="Keep deleted items for"
               value={days}
               disabled={retention.saving}
-              onChange={(event): void => saveDays(Number(event.target.value))}
+              onChange={(event): void => {
+                const value = Number(event.target.value);
+                if (value < retention.days) setShorter(value);
+                else saveDays(value);
+              }}
               helperText="Applies to everything in Trash, including items already there. Every device and Matrix agents share this setting."
               size="small"
             >
