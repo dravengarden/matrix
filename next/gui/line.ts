@@ -3081,7 +3081,7 @@ export class Matrix {
 
   // Page-local only. A receipt confirms one attachment, never the prompt.
   readonly #uploads = new Map<string, { done: number; total: number }>();
-  uploadProgress(session: string, operation: string) {
+  uploadProgress(session: string, operation: string): { done: number; total: number } | undefined {
     const progress = this.#uploads.get(submitKey(session, operation));
     return progress && { ...progress };
   }
