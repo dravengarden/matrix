@@ -209,6 +209,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let files = files::routes(service.clone(), peers.clone())
         .merge(checkout::routes(service.clone(), peers.clone()))
         .merge(checks::routes(service.clone(), peers.clone())?);
+    let widgets = cfg.agent_widgets && cfg.agent_calls.is_some_and(|p| p.mode != calls::Mode::List);
     let (browser, pictures) = if blocked {
         Default::default()
     } else {
@@ -267,10 +268,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(service.linked_routes(cfg.create_context))
         .merge(service.handoff_routes(!blocked))
         .merge(service.pin_routes(cfg.message_pins))
-        .merge(
-            service.artifact_routes(cfg.agent_calls.is_some_and(|p| p.mode != calls::Mode::List)),
-        )
-        .merge(service.widget_routes(cfg.agent_calls.is_some_and(|p| p.mode != calls::Mode::List)))
+        .merge(service.artifact_routes(widgets))
+        .merge(service.widget_routes(widgets))
         .merge(service.lease_routes(cfg.queue_lease))
         .merge(service.delivery_policy_routes(cfg.delivery_policy))
         .merge(service.draft_order_routes(cfg.drafts && cfg.draft_order))
