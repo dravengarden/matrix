@@ -56,6 +56,8 @@ pub enum State {
 pub struct Status {
     pub provider: String,
     pub generation: u64,
+    /// The first number of this credential. Only a wipe elsewhere raised it.
+    pub made: u64,
     /// The generation of the sign-in that this one was refreshed from.
     pub sign_in: u64,
     /// The first sign-in after the last sign-out. No Machine with a place lost
@@ -105,6 +107,7 @@ impl Stored {
         Status {
             provider: self.provider.clone(),
             generation: self.generation,
+            made: self.made,
             sign_in: self.sign_in,
             since: self.since,
             used: self.used,

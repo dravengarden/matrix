@@ -332,6 +332,7 @@ export interface SessionMeta extends AgentBinding {
    *  none is waiting or an update is already in progress. Transient. */
   provider_update_available?: ProviderUpdateAvailable;
   resource_wait?: string;
+  next_wait_step?: string;
   /** What that wait is for: `start_turn` another session of the account just
    *  started, `transient` a Machine, memory, a workspace or a record being
    *  written. Both end by themselves. `stopped`: the session was interrupted

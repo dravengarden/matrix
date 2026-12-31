@@ -4,8 +4,11 @@
   service.py build REV [--read FILE...]   build and pack it, and test the same commit beside it (--read: another file, or one with
                                           a name of lane 3, that you have read; --full: every native test, for the careful lane)
   service.py test ID [--full]             the tests alone once more
+  service.py repack ID                    built before the release under it was live: pack it again on that one, the tests stay good
   service.py live ID                      stage, rehearse on a copy of the ledger, switch, check; goes back when a check is red
 
+  service.py on NAME=VALUE...             settings that were not there, for the program that runs; `back` takes them out again
+  service.py off NAME...                  the same out again, at once
   service.py back                         the service before, also when a page followed; the page stays
 
 `page.py back` is the way back for this too. Page, Pack, settings, Machine and workers stay.
@@ -14,6 +17,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import time
 
@@ -22,6 +26,7 @@ from page import KEEP, KIT, asked, no, remote, run, step
 
 HERE = Path(__file__).resolve().parent
 HOME = "/opt/matrix-next"
+LIST = "bundle-hashes.json"      # beside a page that names only its own files
 SERVICE = re.compile(r"next/crates/(service|machine-(wire|link|fake))/(src/|tests/)|(tests|docs|next/release)/|.*\.md$")
 CAREFUL = re.compile(r"log-?in|sign|account|claude|auth|access|trust|trash|purge|erase|deliver|dispatch|queue|steer|link|push|migrat|schema|restored", re.I)
 
@@ -123,10 +128,24 @@ def again(label, full):
     prove(testing(out, made["commit"], made["base"], full), out, made["commit"], made["base"], full)
 
 
+def repack(label):
+    """Packed while another release ran: once more for the one that runs now. The tests are of the commit and stay good."""
+    out = (KEEP / label).resolve()
+    made = json.loads((out / "from.json").read_text())
+    tested(out, made["commit"], made["base"])
+    if page.released()["commit"] != made["base"]:
+        no("the release under this one is not live")
+    if (KEEP / label).is_symlink():
+        (KEEP / label).unlink()
+    for name in ("tool", "pack"):
+        shutil.rmtree(out / name, ignore_errors=True)
+    pack(out, made["commit"], made["base"])
+
+
 def pack(out, rev, base):
     run("scp", "-q", HERE / "package.nix", "falcon:/tmp/matrix-next-package.nix")
     nix = "nix build --impure --no-link --print-out-paths --argstr rev " + rev
-    package = run("ssh", "falcon", f"cd columbus/matrix && git fetch -q origin && {nix} -f /tmp/matrix-next-package.nix package")
+    package = run("ssh", "falcon", f"cd columbus/matrix && flock .git/release-fetch git fetch -q origin && {nix} -f /tmp/matrix-next-package.nix package")
     run("nix-store", "-r", package, "--add-root", out / "package")
     step("program " + package)
     old = current()
@@ -147,13 +166,13 @@ def pack(out, rev, base):
     step(f"packed {label}, its tests may still run")
 
 
-def live(label, minutes, hidden=None, values=None):
+def live(label, minutes, hidden=None, values=None, unit=None):
     out = KEEP / label
     made = json.loads((out / "from.json").read_text())
     old, pack = made["old"], f"/var/tmp/matrix-next-{label}"
     tested(out, made["commit"], made["base"])
     if current() != old or page.released()["commit"] != made["base"]:
-        no("something else was released since this was built")
+        no("something else was released since this was built; if that is the release under it: service.py repack " + label)
     if remote(f"test -d {HOME}/releases/{label}")[0]:
         run("rsync", "-r", f"{out}/pack/", f"ovh:{pack}/")
         print(asked(f"sudo nice -n 15 ionice -c3 python3 {pack}/release.py stage {pack} --apply"))
@@ -177,7 +196,7 @@ def live(label, minutes, hidden=None, values=None):
 
     def switch():
         put(wanted(), f"service.to-{label}.json")
-        code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/switch.sh {old} {label}")
+        code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/switch.sh {old} {label}" + (f" --unit={unit}" if unit else ""))
         print(text)
         return code
     page.when_quiet(switch, minutes)
@@ -191,6 +210,9 @@ def back(state):
     if current() != new:
         no(f"{new} is not the release that runs")
     config = moved(live_config(), manifest(new)["service"], manifest(old)["service"])
+    if not remote(f"sudo test -e {config['page']}/{LIST}")[0] and LIST not in run("git", "show", state["before"] + ":next/crates/service/src/host/page.rs"):
+        no("the service before does not start with the page that is live: page.py back first")
+    config = closed(config, state.get("added", []))
     put(changed(config, state.get("values", {}))[0], f"service.of-{old}.json")
     code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/back.sh {old} {new} --busy")
     print(text)
@@ -198,6 +220,66 @@ def back(state):
         no(f"back.sh ended with {code}; 9 means an upload is near, repeat in three minutes")
     page.remember({"commit": state["before"]})
     step("BACK on " + old)
+
+
+def setting(name, change, minutes, busy=False):
+    """One changed service.json for the program that runs. The host refuses it when the file changed meanwhile."""
+    was = asked("sudo sha256sum /etc/matrix-next/service.json").split()[0]
+    put(change(live_config()), f"service.set-{name}.json")
+
+    def switch():
+        code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/setting.sh {name} {was}" + " --busy" * busy)
+        print(text)
+        return code
+    if not busy:
+        return page.when_quiet(switch, minutes)
+    if code := switch():
+        no(f"setting.sh ended with {code}; 9 means an upload is near, repeat in three minutes")
+
+
+def opened(config, values):
+    if there := sorted(set(values) & set(config)):
+        no(f"already in the settings: {there}")
+    return {**config, **values}
+
+
+def closed(config, names):
+    if missing := sorted(set(names) - set(config)):
+        no(f"not in the settings: {missing}")
+    return {k: v for k, v in config.items() if k not in names}
+
+
+def note(state, names):
+    """The release before may not know these settings, so the way back takes them out."""
+    of = state if state.get("kind") == "service" else state.get("under") or no("no service release is known that these settings belong to")
+    of["added"] = sorted(names)
+    page.remember(state)
+
+
+def turn_on(values, minutes):
+    state = page.released()
+    before, old = page.counts(), under().get("added", [])
+    stamp = time.strftime("%m%d%H%M%S")
+    setting(f"on-{stamp}", lambda config: opened(config, values), minutes)
+    note(state, {*old, *values})
+    try:
+        bad = page.healthy(page.local(live_config()["page"]), before)
+    except (Exception, SystemExit) as error:      # a check that cannot be made is red too
+        bad = [f"check failed: {error!r}"]
+    if bad:
+        print("FAULTS", *bad, sep="\n  ")
+        turn_off(list(values))
+        no("the settings are as before")
+    step("on and healthy: " + " ".join(values))
+
+
+def turn_off(names):
+    state, old = page.released(), under().get("added", [])
+    if strange := sorted(set(names) - set(old)):
+        no(f"not turned on with this tool: {strange}")
+    setting(f"off-{time.strftime('%m%d%H%M%S')}", lambda config: closed(config, names), 0, busy=True)
+    note(state, set(old) - set(names))
+    step("off: " + " ".join(names))
 
 
 def under():
@@ -216,20 +298,34 @@ if __name__ == "__main__":
     more = does.add_parser("test")
     more.add_argument("id")
     more.add_argument("--full", action="store_true")
+    does.add_parser("repack").add_argument("id")
     does.add_parser("back")
+    on = does.add_parser("on")
+    on.add_argument("--wait", type=int, default=15, help="minutes")
+    on.add_argument("values", nargs="+", metavar="NAME=VALUE")
+    does.add_parser("off").add_argument("names", nargs="+")
     two = does.add_parser("live")
     two.add_argument("id")
     two.add_argument("--wait", type=int, default=15, help="minutes")
     two.add_argument("--hide-projects", metavar="MACHINE", help="take the projects of this Machine out of the settings with the same restart")
     two.add_argument("--set", nargs="*", default=[], metavar="PATH=VALUE", help="other values with the same restart; the way back restores them")
+    two.add_argument("--unit", choices=["matrix-next-upload.service"], help="this unit differs from the one that runs, and you have read the difference")
     a = parser.parse_args()
     if a.do == "build":
         build(a.rev, a.read, a.base, a.full)
     elif a.do == "back":
         with page.locked("back to the service before"):
             back(under())
+    elif a.do == "on":
+        with page.locked("new settings"):
+            turn_on({n: json.loads(v) for n, v in (x.split("=", 1) for x in a.values)}, a.wait)
+    elif a.do == "off":
+        with page.locked("settings off"):
+            turn_off(a.names)
+    elif a.do == "repack":
+        repack(a.id)
     elif a.do == "test":
         again(a.id, a.full)
     else:
         with page.locked(f"service release {a.id}"):
-            live(a.id, a.wait, a.hide_projects, {p: json.loads(v) for p, v in (x.split("=", 1) for x in a.set)})
+            live(a.id, a.wait, a.hide_projects, {p: json.loads(v) for p, v in (x.split("=", 1) for x in a.set)}, a.unit)
