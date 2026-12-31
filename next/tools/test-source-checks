@@ -12,6 +12,9 @@ cat >"$trial/src/lib.rs" <<'RS'
 pub const TABLE: &str = "CREATE TABLE trial_unknown(id INTEGER)";
 pub const ROUTE: &str = "/v1/trial_unknown";
 pub const MESSAGE: &str = r#"{"tag":"trial_unknown"}"#;
+#[test]
+#[ignore = "staged Pack"]
+fn trial_staged() {}
 RS
 cargo metadata --format-version 1 --offline >/dev/null
 red=0
@@ -29,4 +32,6 @@ reject tag bash crates/service/generate-reader.sh --check
 for name in every_table_is_named_once every_table_of_the_service_is_known every_route_says_what_it_does_in_the_trash; do
   reject "$name" cargo nextest run --locked -p service --lib "$name"
 done
+cargo nextest list --locked --workspace --run-ignored only \
+  -E "$(grep -v '^#' tools/staged-filter) & package(=source-trial)" | grep -F trial_staged
 exit "$red"
