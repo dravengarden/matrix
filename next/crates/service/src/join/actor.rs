@@ -535,6 +535,10 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                     n.save(tx,&service.scope,session)?;
                     ensure!(!Joined::confirmed_idle(tx,session)? || start.is_some(),"idle restart not admitted");
                 }
+                if let Some(order) = &i.control {
+                    let prompt = i.id.strip_prefix("command:").context("invalid command")?;
+                    order.save(tx, &service, session, prompt, self.now)?;
+                }
                 service.direct_send(tx,session,i,link.as_ref())?;
                 reload::guard(tx,session,&i.id)?;
                 service.guard_update(tx,session,&i.id)?;

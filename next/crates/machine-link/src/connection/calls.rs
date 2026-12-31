@@ -74,8 +74,11 @@ where
     };
     drop(shared);
     let reply = if let Some(s) = session {
-        let wait = if job.action["kind"] == "wait" { 60 } else { 8 };
-        tokio::time::timeout(Duration::from_secs(wait), invoke(s, job.action))
+        // A message between sessions may wait for its result in the answer.
+        // The Machine then waits longer by the same time.
+        let result = job.action["peer_wait_ms"].as_u64().unwrap_or(0).min(60_000);
+        let wait = if job.action["kind"] == "wait" { 60_000 } else { 8000 + result };
+        tokio::time::timeout(Duration::from_millis(wait), invoke(s, job.action))
             .await
             .unwrap_or_else(|_| {
                 json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown","message":r#"Check matrix_receipt with the original operation and domain calls. Never retry under a new ID. See matrix_read({help:"actions"})."#}})

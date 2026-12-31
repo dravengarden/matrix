@@ -8,6 +8,7 @@ mod call_presets;
 mod call_visibility;
 pub mod calls;
 mod calls_notice;
+pub(crate) mod control;
 mod delivery_policy;
 mod direct;
 mod documents;
@@ -272,6 +273,7 @@ struct Intake {
     answer: Option<String>,
     call: Option<calls::Record>,
     notice: Option<calls_notice::Notice>,
+    control: Option<control::Order>,
     initial: serde_json::Map<String, Value>,
     limited: bool,
     edit: Option<Request>,
@@ -536,6 +538,18 @@ impl Joined {
         notice: Option<calls_notice::Notice>,
         fork: Option<fork::Order>,
     ) -> Result<Response> {
+        self.accept_all(caller, request, call, notice, fork, None)
+            .await
+    }
+    async fn accept_all(
+        &self,
+        caller: Principal,
+        request: &Request,
+        call: Option<calls::Record>,
+        notice: Option<calls_notice::Notice>,
+        fork: Option<fork::Order>,
+        control: Option<control::Order>,
+    ) -> Result<Response> {
         let (op, session) = request.key().context("expected command")?;
         let mut registration = self.find_registration(session)?;
         let create = matches!(request, Request::Create(_));
@@ -592,7 +606,7 @@ impl Joined {
             .filter(|r| {
                 editing
                     || r.owner == caller
-                    || (notice.is_some()
+                    || ((notice.is_some() || control.is_some())
                         && r.owner.signed_in()
                         && matches!(request, Request::Prompt(_)))
                     || (self.person_prompts
@@ -649,9 +663,11 @@ impl Joined {
             }));
         }
         let by = caller.sender();
+        // Its text is as long as one of the person for whom both sessions work.
+        let author = control.as_ref().map_or(&caller, |_| &reg.owner);
         let more = match call.as_ref().and_then(|c| c.long_text(request)) {
             Some(body) => Some(body),
-            None => self.prepare_more(&caller, request)?,
+            None => self.prepare_more(author, request)?,
         };
         let reference = more.as_ref().map(uploads::More::reference).transpose()?;
         let submit =
@@ -695,7 +711,7 @@ impl Joined {
                     );
                 }
                 if c.front == Some(true) {
-                    ensure!(by == "person", "person required");
+                    ensure!(by == "person" || control.is_some(), "person required");
                     ensure!(
                         self.offers.send_first
                             || self.db.item(&key(session), &command(op))?.is_some(),
@@ -842,8 +858,10 @@ impl Joined {
                 input_id = format!("command:notice-retry/{row}");
             }
         }
-        let limited =
-            notice.is_none() && matches!(request, Request::Create(_) | Request::Prompt(_));
+        // A message refuses a wider session instead, see `control::Order`.
+        let limited = notice.is_none()
+            && control.is_none()
+            && matches!(request, Request::Create(_) | Request::Prompt(_));
         let intake = Intake {
             pause_mark: match request {
                 Request::Resume(q) => q.pause_mark.clone(),
@@ -898,6 +916,7 @@ impl Joined {
             },
             call,
             notice,
+            control,
             initial,
             limited,
             // A cold start is several decisions, each checked by its own rules.
