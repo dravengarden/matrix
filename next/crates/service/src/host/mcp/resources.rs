@@ -186,7 +186,11 @@ fn automation(d: &Door, q: Ask) -> Value {
         "automations.check" | "automations.stage" => {
             let check = q.action == "automations.check";
             let Some(value) = plan::parse(args, &d.machine, check) else {
-                return no("invalid_automation_bundle");
+                return if check {
+                    ok(json!({"valid":false,"diagnostics":["invalid_automation_bundle"]}))
+                } else {
+                    no("invalid_automation_bundle")
+                };
             };
             if check {
                 return ok(json!({"valid":true,"diagnostics":[]}));
@@ -202,7 +206,11 @@ fn automation(d: &Door, q: Ask) -> Value {
             {
                 return no("invalid_argument");
             }
-            json!({"id":args["automation"],"action":if seen{"seen"}else{"pause"},"run":args["run_id"]})
+            if seen {
+                json!({"id":args["automation"],"action":"seen","run":args["run_id"]})
+            } else {
+                json!({"id":args["automation"],"action":"pause"})
+            }
         }
         "receipts.get" => Value::Null,
         _ => return no("unknown_operation"),
