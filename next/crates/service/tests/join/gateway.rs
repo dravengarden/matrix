@@ -890,6 +890,7 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     v["agent_calls"] = json!({"mode":"tasks"});
     v["settings_integration"] = json!(true);
     v["settings_usage"] = json!(true);
+    v["draft_library"] = json!(true);
     for flag in [
         "settings_about",
         "settings_layout",
@@ -917,6 +918,34 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     .await?;
     assert_eq!(r["value"]["id"], "review", "{r}");
     assert_eq!(r["value"]["config_revision"], 0);
+    {
+        let binding = format!(
+            "{:x}",
+            <sha2::Sha256 as sha2::Digest>::digest("matrix.gui.off:person")
+        );
+        let headers = format!(
+            "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nMatrix-Library: {binding}\r\n"
+        );
+        let create = json!({"document_id":"doc","operation_id":"create","expected_revision":0,"change":{"type":"create","kind":"document","body":"one","title":"Draft","parent_id":null,"attachments":[]}});
+        let (status, body) = host
+            .request(
+                "/v1/drafts/library/mutations",
+                Some(&create.to_string()),
+                &headers,
+            )
+            .await?;
+        assert_eq!(status, 200, "{body}");
+        let list = observation(&mut ws, &g, "documents.list", json!({})).await?;
+        assert_eq!(list["value"][0]["id"], "doc", "{list}");
+        let detail = observation(
+            &mut ws,
+            &g,
+            "documents.read",
+            json!({"id":"doc","offset":1}),
+        )
+        .await?;
+        assert_eq!(detail["value"]["body"], "ne", "{detail}");
+    }
     let schema = observation(&mut ws, &g, "preferences.schema", json!({})).await?;
     for scope in ["skills", "about", "code"] {
         assert!(schema["value"]["scopes"][scope].is_object(), "{schema}");

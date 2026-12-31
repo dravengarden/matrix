@@ -68,6 +68,7 @@ fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Valu
 pub(super) struct Sources {
     owner: String,
     names: Value,
+    drafts: bool,
     about: bool,
     code: bool,
     projects: Vec<Value>,
@@ -100,7 +101,7 @@ impl Sources {
                     )
                 })
                 .collect(),
-            about:cfg.settings_about && cfg.settings_layout,code:cfg.folders && cfg.folder_defaults,
+            drafts:cfg.draft_library,about:cfg.settings_about && cfg.settings_layout,code:cfg.folders && cfg.folder_defaults,
  projects:cfg.projects.iter().map(|p|json!({"directory":format!("workspace::{}::{}",p.machine,p.name),"machine":p.machine,"project":p.name,"path":p.source_path})).collect(),
  service: json!({"idle_hibernate_ms":cfg.idle_hibernate_ms,"session_options":cfg.session_options,"message_pins":cfg.message_pins,"draft_library":cfg.draft_library,"folders":cfg.folders}),
             usage: cfg.settings_usage,
@@ -121,6 +122,7 @@ macro_rules! family {
 // Families
 pub(super) mod accounts;
 pub(super) mod configuration;
+pub(super) mod documents;
 pub(super) mod machines;
 pub(super) mod models;
 pub(super) mod preferences;
