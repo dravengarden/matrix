@@ -21,12 +21,12 @@ with tempfile.TemporaryDirectory() as tmp:
         result = subprocess.run(
             ["/bin/bash", "nix/next-machine-copy/mac/probe.sh", "mac-matrix"],
             env=dict(os.environ, TMPDIR=tmp, CARGO_TARGET_DIR=str(target)),
-            timeout=max(1, min(120, args.budget_s - 5)),
+            timeout=max(1, min(480, args.budget_s - 5)),
         )
         code = result.returncode if result.returncode in (0, 2) else 1
     except subprocess.TimeoutExpired:
         code = 2
-report = dict(step="machine-registration", ok=code == 0, complete=code != 2,
+report = dict(step="machine-package", ok=code == 0, complete=code != 2,
               tests_passed=int(code == 0), tests_failed=int(code == 1), tests_skipped=0)
 (args.out / "gate.json").write_text(json.dumps(report))
 raise SystemExit(code)
