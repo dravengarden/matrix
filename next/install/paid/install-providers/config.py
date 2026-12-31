@@ -68,6 +68,10 @@ def build(previous,source,share,content,out,provider,scope,account,signer,*,mach
         provider_policy=str(policy), service_signer=str(signer))
     if shared:
         accounts[scope]["one_sign_in"] = scope
+    else:
+        # Preserve the original single-place installation on native sign-in.
+        for field in ("policy", "plugin"):
+            accounts[scope][field]["limits"].update(sessions_at_once=1, turns_at_once=1)
     return cfg
 
 

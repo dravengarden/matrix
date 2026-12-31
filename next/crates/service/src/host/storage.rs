@@ -78,7 +78,7 @@ impl Account {
     }
     /// The Claude policy has to equal its reviewed file.
     fn extras(&self) -> Vec<ac::Extra> {
-        let own = !protected::covers(&self.provider);
+        let own = !protected::covers(&self.provider) || self.gateway_account();
         own.then(|| self.everyday.account()).into_iter().collect()
     }
     /// The policy that the authority applies now.
@@ -130,8 +130,8 @@ impl Account {
             "matrix-pi-openai" | "matrix-pi-anthropic"
         ) {
             ensure!(
-                policy.limits.turns_at_once <= 1
-                    && policy.limits.sessions_at_once <= 1
+                ((self.provider == "matrix-pi-openai" && self.one_sign_in.is_some())
+                    || (policy.limits.turns_at_once <= 1 && policy.limits.sessions_at_once <= 1))
                     && policy.limits.starts_per_hour <= 6
                     && policy.alone.restarts == 0
                     && policy.alone.account.full == 0
@@ -1760,11 +1760,17 @@ fn pi_limits_require_a_person() -> Result<()> {
         "provider_version":"1","provider_generation_digest":"digest",
         "generation":"build","cwd":"/"
     }))?;
-    a.effective()?;
+    a.one_sign_in = Some("scope".into());
+    let concurrent = a.effective()?;
+    assert!(concurrent.limits.sessions_at_once > 1 && concurrent.limits.turns_at_once > 1);
     assert!(!a.paid_ready());
     a.policy.alone.restarts = 1;
     assert!(a.effective().is_err());
     a.policy.alone.restarts = 0;
+    a.one_sign_in = None;
+    a.policy.limits.sessions_at_once = 1;
+    a.policy.limits.turns_at_once = 1;
+    a.effective()?;
     a.policy.limits.turns_at_once = 2;
     assert!(a.effective().is_err());
     Ok(())
