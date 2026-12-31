@@ -98,8 +98,10 @@ def browser(plan, root, logs, jobs, shards):
         ["node", SCRIPT, "--inventory"], env=dict(env, BUNDLE_TEST="1")))
     if Counter(inventory) != Counter(CASES):
         raise RuntimeError(f"case inventory drift: {set(inventory) ^ CASES}")
-    full = "updateInstalled" in plan.cases
+    full = "updateInstalled" in plan.cases or any(c.startswith("bundle-") for c in plan.cases)
     package = logs / "packages" / "page"
+    if not package.is_dir() and os.environ.get("RETAINED_PAGE"):
+        package = Path(os.environ["RETAINED_PAGE"]).resolve(strict=True)
     if not full and package.is_dir():
         # Run the narrow page check on the exact Nix output built above.
         (root / "current").symlink_to(package.resolve(strict=True))
@@ -146,3 +148,17 @@ def run_groups(plan, root, logs, jobs, shards, env):
                                         serial.map(run, edge)))
     if not all(outcomes):
         raise RuntimeError(f"{outcomes.count(False)} browser groups failed or incomplete")
+
+
+def case_passes(plan, logs):
+    """A failed shard cannot erase evidence from the other completed shards."""
+    counts = Counter()
+    for file in logs.glob("*/result.json"):
+        if not file.parent.name.startswith(plan.layouts):
+            continue
+        row = json.loads(file.read_text())
+        if row["passed"] is True:
+            counts.update(row["labels"])
+    return {case for case in plan.cases
+            if all(counts[f"{layout} {case}"] == (2 if case == "updateInstalled" else 1)
+                   for layout in plan.layouts)}

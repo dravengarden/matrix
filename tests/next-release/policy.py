@@ -1,0 +1,331 @@
+"""Build a release receipt from positive links. No implicit all-tests route."""
+
+from collections import defaultdict
+import json
+from pathlib import Path
+import re
+import sys
+
+from selection import CASES, HERE, LAYOUTS, Plan, changed, git, revision, select
+
+sys.path.insert(0, str(HERE.parent / "related"))
+import related
+
+NIGHTLY_REASON = "Nightly integration baseline measures interactions across all components and refreshes coverage for every test."
+WALK = "real:walk"
+# Seconds from the reference round. Other figures below are planning allowances.
+PHASE = dict(
+    packages=362,
+    types=4.08,
+    bindings=1.08,
+    parity=0.22,
+    web=21.84,
+    adapter=63.80,
+    gate=211.84,
+    joined=157.64,
+    websocket=716.03,
+    exchange=7.87,
+    rollback=38.15,
+    seeds=234.31,
+    browser=3116,
+    pictures=270.32,
+    **{"claude-guards": 344.75, "claude-extended": 969.92, "long-conversation": 221.10},
+)
+COST = {
+    "build:service": 318.07,
+    "real:queueRows": 144.6,
+    "measure:queue_gap": 221.1,
+    "check:types": 4.08,
+    "check:bindings": 1.08,
+    **PHASE,
+}
+ALLOWANCE = {
+    WALK: 1.5,
+    "build:page": 1,
+    "rehearsal": 30,
+    "check:harness-types": 0.1,
+    "check:selector": 0.1,
+    "check:inventory": 0.1,
+}
+
+
+def estimate(name):
+    kind, _, case = name.partition(":")
+    if name in COST:
+        return round(COST[name] / 60, 3), "reference phase or proxy"
+    if kind == "stand":
+        if case.startswith("gap-"):
+            return round(
+                (int(case.split("-")[-2]) + 15) / 60, 3
+            ), "offline duration plus startup allowance"
+        if case.startswith("bundle-") or case == "updateInstalled":
+            return round(380.35 / 16 / 60, 3), "bundle mean"
+        return round(3104.73 / 254 / 60, 3), "ordinary mean across concurrent layouts"
+    if kind == "picture":
+        return round(270.32 / 148 / 60, 3), "picture mean excluding cold start"
+    if kind == "gate":
+        return round(211.84 / 920 / 60, 3), "workspace mean excluding rebuild"
+    if kind == "native":
+        return round(
+            (157.64 + 716.03) / 558 / 60, 3
+        ), "integration mean excluding rebuild"
+    return ALLOWANCE.get(name, 1), "unmeasured allowance"
+
+
+def reason_for(args, paths, base, head):
+    why = (args.reason or "").strip()
+    if args.nightly:
+        if not args.full or args.repair or base != head or why != NIGHTLY_REASON:
+            raise ValueError(
+                "nightly requires its fixed reason and one integrated revision"
+            )
+    elif args.full:
+        if args.repair:
+            raise ValueError("a repair uses only the changes since its last receipt")
+        # Require both a concrete shared input and a statement of universal impact.
+        lower = why.casefold()
+        subject = any(
+            Path(p).name.casefold() in lower for p in paths if len(Path(p).name) > 3
+        )
+        subject = subject or re.search(
+            r"\b(toolchain|compiler|runtime|abi|schema|protocol|lockfile|harness|build system|shared layout|dependency graph|test runner)\b",
+            lower,
+        )
+        scope = re.search(r"\b(all|every|each|entire|whole)\b", lower)
+        if (
+            not subject
+            or not scope
+            or why == NIGHTLY_REASON
+            or re.search(
+                r"\b(to be safe|just in case|unclear|unknown|not sure)\b", lower
+            )
+        ):
+            raise ValueError(
+                "--full requires --reason naming the shared change and why it reaches every check"
+            )
+    elif args.reason is not None:
+        raise ValueError("--reason applies only to --full")
+    return why
+
+
+def repair_state(path, base, head):
+    if not path:
+        return base, base, {}
+    prior = json.loads(path.read_text())
+    if prior.get("kind") != "release" or prior.get("schema") != 1:
+        raise ValueError("a repair requires a release receipt, never nightly evidence")
+    last = revision(prior["head"])
+    original = revision(prior["release_base"])
+    if base not in (original, last) or last != prior["head"] or last == head:
+        raise ValueError("repair must advance the tested head of this release")
+    git("merge-base", "--is-ancestor", last, head)
+    previous = prior["results"]
+    if not previous or set(previous) != set(prior["checks"]) | set(prior["carried"]):
+        raise ValueError("incomplete repair receipt")
+    for name, row in previous.items():
+        if type(row.get("passed")) is not bool or not re.fullmatch(
+            "[a-f0-9]{40}", row["tested_at"]
+        ):
+            raise ValueError("invalid test receipt for " + name)
+        if row["tested_at"] != last:
+            git("merge-base", "--is-ancestor", row["tested_at"], last)
+    if prior.get("passed") is not all(row["passed"] for row in previous.values()):
+        raise ValueError("inconsistent previous verdict")
+    if "browser" in previous and "cases_passed" in previous["browser"]:
+        batch = previous.pop("browser")
+        for case in prior["cases"]:
+            previous["stand:" + case] = dict(
+                passed=case in batch["cases_passed"],
+                tested_at=batch["tested_at"],
+                receipt=str(path),
+            )
+    return last, original, previous
+
+
+def group(files, links, name):
+    minutes, basis = estimate(name)
+    return dict(
+        files=sorted(files),
+        links=sorted(links),
+        estimated_minutes=minutes,
+        estimate_basis=basis,
+    )
+
+
+def build(args):
+    head = revision(args.head)
+    base, original, prior = repair_state(args.repair, revision(args.base), head)
+    paths = changed(base, head)
+    why = reason_for(args, paths, base, head)
+    files = defaultdict(set)
+    links = defaultdict(set)
+    gaps = {}
+
+    def add(key, path, proof):
+        files[key].add(path)
+        links[key].add(proof)
+
+    edges = (
+        [json.loads(line) for line in args.edges.read_text().splitlines()]
+        if args.edges
+        else []
+    )
+    if args.full:
+        inventory = select([], full=True)
+        for name in inventory.checks:
+            if name != "pictures":
+                for path in paths or ["integrated revision " + head]:
+                    add(name, path, why)
+        components = inventory.components
+        cases = CASES
+    else:
+        for path in paths:
+            one = related.select(base, head, edges, paths=[path])
+            gaps.update(one.unknown)
+            for key, proofs in one.links.items():
+                if key == WALK:
+                    continue
+                if key in PHASE or key == "rehearsal":
+                    raise ValueError("recorded links must name a focused case: " + key)
+                for proof in proofs:
+                    add(key, path, proof)
+        components = tuple(
+            c
+            for c, k in [
+                ("service", "build:service"),
+                ("web", "build:page"),
+                ("page", "build:page"),
+                ("session", "build:session"),
+                ("installer", "build:installer"),
+            ]
+            if k in links
+        )
+        cases = frozenset(k[6:] for k in links if k.startswith("stand:"))
+        if cases >= CASES:
+            raise ValueError(
+                "links cover the entire browser inventory. Review the shared input before a full run"
+            )
+    page = [
+        p
+        for p in paths
+        if p.startswith(("next/gui/", "web/", "next/install/"))
+        and not p.endswith((".test.ts", ".test.tsx", ".md"))
+        and "/fixture/" not in p
+        and p.endswith((".ts", ".tsx", ".js", ".css", ".html", ".woff", ".woff2"))
+    ]
+    picture_reason = (args.pictures_reason or "").strip()
+    if args.full and edges:
+        for path in page:
+            for key, proofs in related.select(
+                base, head, edges, paths=[path]
+            ).links.items():
+                if key.startswith("picture:"):
+                    for proof in proofs:
+                        add(key, path, proof)
+    screens = [k for k in links if k.startswith("picture:")]
+    if screens and (
+        not page
+        or any(not files[key].issubset(page) for key in screens)
+        or len(screens) >= 148
+        or any(
+            not re.fullmatch(r"picture:(desktop|phone)-(light|dark)-[\w-]+", k)
+            for k in screens
+        )
+    ):
+        raise ValueError(
+            "pictures require a changed page and individual baseline screens"
+        )
+    if picture_reason:
+        if not page or not re.search(
+            r"\b(theme|shared layout|base components?|fonts?)\b", picture_reason, re.I
+        ):
+            raise ValueError(
+                "all pictures require a changed page and a written shared UI reason"
+            )
+        for key in screens:
+            del links[key]
+        for path in page:
+            add("pictures", path, picture_reason)
+    elif page:
+        # There is no safe default screen. Require a named mapping or bounded
+        # offline review for this specific module, never invoke unfiltered parity.
+        for path in page:
+            if any(path in files[screen] for screen in screens):
+                continue
+            key = "screen mapping for " + path
+            gaps[key] = key
+            add("group:" + key, path, "missing picture link to the 148-pair baseline")
+    # Some fallback labels describe the same two prerequisite checks.
+    # Schedule the checks once, retaining each reason in the plan.
+    for key in (
+        "group:stand-in inventory + typecheck",
+        "group:stand-in fixture declarations + typecheck",
+    ):
+        for path in tuple(files.get(key, ())):
+            add("check:inventory", path, "fixture registration in " + key)
+            add("check:harness-types", path, "fixture declarations in " + key)
+    if not args.nightly and (
+        WALK not in prior
+        or prior[WALK].get("skipped")
+        or page
+        or any(
+            p.startswith("tests/slow-line/") and not p.endswith(".md") for p in paths
+        )
+        or any(k.startswith(("build:", "contract:")) for k in links)
+    ):
+        for path in paths or ["candidate " + head]:
+            add(
+                WALK,
+                path,
+                "one release walk on the real page and service with a scripted Machine",
+            )
+    carried = {k: v for k, v in prior.items() if k not in links}
+    # Keep a passing aggregate only for the portion outside this delta.
+    for name, prefix in [
+        ("gate", "gate:"),
+        ("adapter", "bun:next/"),
+        ("web", "bun:web/"),
+        ("packages", "build:"),
+        ("pictures", "picture:"),
+    ]:
+        touched = sorted(k for k in links if k.startswith(prefix))
+        if touched and name in carried and carried[name]["passed"]:
+            carried[name] = dict(
+                carried[name],
+                except_groups=sorted(
+                    set(touched + carried[name].get("except_groups", []))
+                ),
+            )
+    checks = sorted(links, key=lambda n: (not n.startswith(("build:", "packages")), n))
+    choices = {k: group(files[k], links[k], k) for k in checks}
+    omitted = sorted(set(PHASE) | {"rehearsal", WALK})
+    omitted = [k for k in omitted if k not in links]
+    receipt = dict(
+        reason=why or None,
+        schema=1,
+        kind="nightly" if args.nightly else "release",
+        release_base=original,
+        base=base,
+        head=head,
+        paths=paths,
+        tier="e" if args.full else "related",
+        checks=checks,
+        groups=choices,
+        unknown=gaps,
+        components=components,
+        cases=sorted(cases),
+        layouts=LAYOUTS if cases else (),
+        pictures_reason=picture_reason or None,
+        omitted=dict(
+            whole_lanes=omitted,
+            browser_cases=sorted(CASES - cases),
+            policy="All other tests lack a recorded link to this delta.",
+        ),
+        carried=carried,
+        previous_receipt=str(args.repair) if args.repair else None,
+        wait_jobs=args.wait_jobs,
+        shards=args.shards,
+    )
+    return receipt, Plan(
+        receipt["tier"], tuple(checks), cases, receipt["layouts"], components
+    )

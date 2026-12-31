@@ -22,11 +22,11 @@ cd "$root/tree"
 git fetch origin refs/heads/main:refs/remotes/origin/main
 head=$(git rev-parse HEAD)
 git checkout -q --detach "$head"
-nix develop "git+file://$PWD" -c python3 -B tests/next-release/release.py "$head" "$head" --full --out "$EVIDENCE/$id"
+nix develop "git+file://$PWD" -c python3 -B tests/next-release/release.py "$head" "$head" --nightly --full --reason "Nightly integration baseline measures interactions across all components and refreshes coverage for every test." --out "$EVIDENCE/$id"
 python3 - "$EVIDENCE/$id/result.json" "$head" <<'PY'
 import json, sys
 record=json.load(open(sys.argv[1]))
-if record["head"]!=sys.argv[2] or record["tier"]!="e" or record["passed"] is not True:
+if record["kind"]!="nightly" or record["head"]!=sys.argv[2] or record["tier"]!="e" or record["passed"] is not True:
     sys.exit("incomplete round")
 PY
 status green

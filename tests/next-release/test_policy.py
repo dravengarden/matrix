@@ -1,0 +1,286 @@
+"""CLI and runner regression tests. No live data, browsers, Nix builds or timer."""
+
+from contextlib import redirect_stdout, redirect_stderr
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+import release
+import policy
+from focused import verify_walk
+from selection import CASES, revision
+
+BASE = "d9f818d31e"
+FIRST = "2732c3c584"
+SECOND = "d00910ec9d"
+HEAD = "0b670d77b6"
+WHY = "A Rust toolchain replacement changes every executable and all test builds."
+
+
+def plan(*args):
+    out = StringIO()
+    with redirect_stdout(out):
+        assert release.main([*args, "--plan"]) == 0
+    return json.loads(out.getvalue())
+
+
+class Policy(unittest.TestCase):
+    def refused(self, *args):
+        with (
+            redirect_stderr(StringIO()),
+            patch("release.run") as run,
+            self.assertRaises(SystemExit),
+        ):
+            release.main(list(args))
+        run.assert_not_called()
+
+    def test_default_is_never_a_complete_round(self):
+        for base, head in [
+            (HEAD, HEAD),
+            (BASE, HEAD),
+            ("3b4a59d541^", "3b4a59d541"),
+            ("eb5051cbe1^", "eb5051cbe1"),
+        ]:
+            p = plan(base, head)
+            self.assertEqual(p["tier"], "related")
+            self.assertNotEqual(set(p["cases"]), CASES)
+            self.assertFalse(
+                set(p["checks"])
+                & {
+                    "browser",
+                    "gate",
+                    "adapter",
+                    "rehearsal",
+                    "pictures",
+                    "claude-guards",
+                }
+            )
+            self.assertIn("real:walk", p["checks"])
+        self.assertEqual(plan(BASE, HEAD)["browser_results"], 28)
+
+    def test_unclear_input_is_named_and_bounded(self):
+        with patch("policy.changed", return_value=["unknown.zzz"]):
+            p = plan(BASE, HEAD)
+        self.assertEqual(set(p["unknown"]), {"unknown.zzz"})
+        self.assertEqual(p["cases"], [])
+        self.assertEqual(
+            set(p["checks"]), {"group:" + p["unknown"]["unknown.zzz"], "real:walk"}
+        )
+
+    def test_group_explanations_and_exclusions(self):
+        p = plan(BASE, FIRST)
+        self.assertEqual(p["cases"], ["returnUnderLong", "returnUnderShort"])
+        self.assertEqual(p["omitted"]["browser_cases"], sorted(CASES - set(p["cases"])))
+        self.assertIn("websocket", p["omitted"]["whole_lanes"])
+        for k in p["checks"]:
+            row = p["groups"][k]
+            self.assertEqual(row["files"], ["tests/session-choice/select.mts"])
+            self.assertTrue(row["links"])
+            self.assertGreater(row["estimated_minutes"], 0)
+
+    def test_no_unexplained_full_run(self):
+        self.refused(BASE, HEAD, "--full")
+        for bad in (
+            "",
+            "   ",
+            "to be safe",
+            "unknown link",
+            "run every test again after repair",
+            policy.NIGHTLY_REASON,
+        ):
+            self.refused(BASE, HEAD, "--full", "--reason", bad)
+        self.refused(
+            BASE, HEAD, "--full", "--reason", WHY, "--pictures-reason", "shared layout"
+        )
+        self.refused(BASE, HEAD, "--require-green", "/missing")
+        self.refused(
+            BASE, HEAD, "--nightly", "--full", "--reason", policy.NIGHTLY_REASON
+        )
+
+    def test_nightly_is_separate(self):
+        p = plan(HEAD, HEAD, "--nightly", "--full", "--reason", policy.NIGHTLY_REASON)
+        self.assertIn(policy.NIGHTLY_REASON, (policy.HERE / "nightly").read_text())
+        self.assertEqual(p["kind"], "nightly")
+        self.assertNotIn("real:walk", p["checks"])
+        self.assertEqual(set(p["cases"]), CASES)
+        self.assertNotIn("pictures", p["checks"])
+
+    def test_full_reason_first_and_persisted_even_on_red(self):
+        with (
+            TemporaryDirectory() as tmp,
+            patch("release.pristine"),
+            patch("release.run", return_value={}),
+            redirect_stdout(StringIO()) as out,
+        ):
+            folder = Path(tmp) / "report"
+            self.assertEqual(
+                release.main(
+                    [BASE, HEAD, "--full", "--reason", WHY, "--out", str(folder)]
+                ),
+                1,
+            )
+            self.assertIn(WHY, out.getvalue().splitlines()[0])
+            p = json.loads((folder / "result.json").read_text())
+            self.assertEqual(p["reason"], WHY)
+            self.assertFalse(p["passed"])
+            self.assertEqual(set(p["cases"]), CASES)
+            self.assertNotIn("pictures", p["checks"])
+            self.assertEqual(set(p["groups"]), set(p["checks"]))
+
+    def test_delta_and_carried_passes(self):
+        def stub(chosen, *_):
+            return {name: {"passed": True} for name in chosen.checks}
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch("release.pristine"),
+            patch("release.run", side_effect=stub),
+            redirect_stdout(StringIO()),
+        ):
+            out = Path(tmp) / "one"
+            self.assertEqual(release.main([BASE, FIRST, "--out", str(out)]), 0)
+            receipt = out / "result.json"
+            p = plan(BASE, SECOND, "--repair", str(receipt))
+            self.assertEqual(p["base"], revision(FIRST))
+            self.assertEqual(p["cases"], plan(FIRST, SECOND)["cases"])
+            self.assertEqual(len(p["cases"]), 5)
+            self.assertNotIn("real:walk", p["checks"])
+            self.assertEqual(
+                p["carried"]["stand:returnUnderLong"]["tested_at"], revision(FIRST)
+            )
+            self.assertNotIn("check:harness-types", p["carried"])
+            self.refused(
+                BASE, SECOND, "--repair", str(receipt), "--full", "--reason", WHY
+            )
+            self.refused(BASE, BASE, "--repair", str(receipt))
+            previous = json.loads(receipt.read_text())
+            previous["results"]["stand:returnUnderShort"]["passed"] = False
+            previous["passed"] = False
+            receipt.write_text(json.dumps(previous))
+            next_dir = Path(tmp) / "two"
+            self.assertEqual(
+                release.main(
+                    [BASE, SECOND, "--repair", str(receipt), "--out", str(next_dir)]
+                ),
+                1,
+            )
+            result = json.loads((next_dir / "result.json").read_text())
+            self.assertFalse(result["results"]["stand:returnUnderShort"]["passed"])
+            self.assertTrue(result["results"]["stand:returnUnderLong"]["passed"])
+            self.assertIn(
+                "real:walk",
+                plan(BASE, HEAD, "--repair", str(next_dir / "result.json"))["checks"],
+            )
+            previous["kind"] = "nightly"
+            receipt.write_text(json.dumps(previous))
+            self.refused(BASE, SECOND, "--repair", str(receipt))
+
+    def test_dispatch_never_runs_unselected_lanes(self):
+        with (
+            TemporaryDirectory() as tmp,
+            patch("release.pristine"),
+            patch("release.prepare"),
+            patch("release.Path.unlink"),
+            patch("release.browser") as browser,
+            patch("release.execute") as exact,
+            patch("release.subprocess") as cmd,
+            redirect_stdout(StringIO()),
+        ):
+            self.assertEqual(
+                release.main([BASE, FIRST, "--out", str(Path(tmp) / "run")]), 0
+            )
+            self.assertEqual(
+                browser.call_args.args[0].cases, {"returnUnderLong", "returnUnderShort"}
+            )
+            self.assertEqual(
+                {c.args[0] for c in exact.call_args_list},
+                {"real:walk", "check:harness-types"},
+            )
+            cmd.run.assert_not_called()
+
+    def test_walk_checks_each_action(self):
+        names = ["cold", "read", "send", "stop", "approve"]
+        rows = [
+            json.dumps(dict(line="near", kind="desktop", name=n, round=1))
+            for n in names
+        ]
+        verify_walk("\n".join(rows), names)
+        for bad in (
+            rows[:-1],
+            rows + rows,
+            rows[::-1],
+            rows[:-1] + [json.dumps(dict(name="approve", failed=True))],
+        ):
+            with self.assertRaises(RuntimeError):
+                verify_walk("\n".join(bad), names)
+
+    def test_named_screen_only(self):
+        head = revision("3fef83f4b4")
+        edge = dict(
+            input="next/gui/selection.ts",
+            first=1,
+            last=999,
+            tree=head,
+            case="picture:desktop-light-approval",
+            proof="synthetic case to test the dispatch filter",
+        )
+        with TemporaryDirectory() as tmp:
+            file = Path(tmp) / "edges"
+            file.write_text(json.dumps(edge))
+            p = plan(head + "^", head, "--edges", str(file))
+            self.assertEqual(
+                [k for k in p["checks"] if k.startswith("picture")], [edge["case"]]
+            )
+            self.assertNotIn(
+                "group:screen mapping for next/gui/selection.ts", p["checks"]
+            )
+
+    def test_failed_shard_does_not_erase_other_passes(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            narrow = policy.Plan("related", (), {"one", "two"}, policy.LAYOUTS, ())
+            for layout in policy.LAYOUTS:
+                for name in narrow.cases:
+                    shard = root / (layout + "-" + name)
+                    shard.mkdir()
+                    (shard / "result.json").write_text(
+                        json.dumps(
+                            dict(
+                                labels=[layout + " " + name],
+                                passed=name == "one" or layout != policy.LAYOUTS[0],
+                            )
+                        )
+                    )
+            self.assertEqual(release.case_passes(narrow, root), {"one"})
+
+    def test_missing_driver_cannot_turn_unknown_green(self):
+        with (
+            TemporaryDirectory() as tmp,
+            patch("release.pristine"),
+            patch("release.prepare"),
+            patch("release.Path.unlink"),
+            patch("policy.changed", return_value=["unknown.zzz"]),
+            patch("focused.walk"),
+            redirect_stdout(StringIO()),
+        ):
+            folder = Path(tmp) / "out"
+            self.assertEqual(release.main([BASE, HEAD, "--out", str(folder)]), 1)
+            row = json.loads((folder / "result.json").read_text())
+            self.assertFalse(
+                row["results"]["group:metadata or binary input unknown.zzz"]["passed"]
+            )
+            self.assertTrue(row["results"]["real:walk"]["passed"])
+
+    def test_picture_scope(self):
+        base, head = "3fef83f4b4^", "3fef83f4b4"
+        self.assertNotIn("pictures", plan(base, head)["checks"])
+        self.refused(base, head, "--pictures-reason", "just in case")
+        p = plan(base, head, "--pictures-reason", "shared layout changes every panel")
+        self.assertIn("pictures", p["checks"])
+        self.assertNotIn("browser", p["checks"])
+
+
+if __name__ == "__main__":
+    unittest.main()

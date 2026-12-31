@@ -1,0 +1,179 @@
+"""Execution of named selections. No widening when a runner is unavailable."""
+
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from selection import HERE
+
+
+def walk(name, env, stream):
+    # The measurement tool normally reports failures and continues. Here
+    # every action must produce exactly one clean result in the expected order.
+    logs = Path(env["logs"])
+
+    def pin(key):
+        path = logs / "packages" / key
+        return (
+            path.resolve(strict=True)
+            if path.is_dir()
+            else Path(env["RETAINED_" + key.upper()]).resolve(strict=True)
+        )
+
+    env = dict(env, SERVICE=str(pin("service") / "bin/service"))
+    cmd = ["bash", "tests/slow-line/stand.sh", env["SLOW_LEDGER"], pin("page")]
+    if name == "real:queueRows":
+        for follow in [False, True]:
+            env["SLOW_CONFIG"] = json.dumps({"transcript_follow": follow})
+            subprocess.run(
+                [*cmd, logs / ("queue-" + str(follow)), "queueRows"],
+                env=env,
+                check=True,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+            )
+        return
+    actions = ["cold", "unread", "read", "send", "stop", "approve"]
+    if name.startswith("group:"):
+        actions = ["cold"]
+    out = logs / ("walk" if name == "real:walk" else "dispatcher")
+    subprocess.run(
+        [*cmd, out, "near", "desktop", "rounds=1", *actions],
+        env=env,
+        check=True,
+        stdout=stream,
+        stderr=subprocess.STDOUT,
+    )
+    verify_walk((out / "rows.jsonl").read_text(), actions)
+
+
+def verify_walk(text, actions):
+    rows = [json.loads(line) for line in text.splitlines()]
+    if [row["name"] for row in rows] != actions or any(
+        row.get("failed")
+        or (row["line"], row["kind"], row["round"]) != ("near", "desktop", 1)
+        for row in rows
+    ):
+        raise RuntimeError("incomplete or failed real-service walk")
+
+
+def execute(name, env, stream, args):
+    def command(*cmd):
+        subprocess.run(
+            cmd, env=env, stdout=stream, stderr=subprocess.STDOUT, check=True
+        )
+
+    if name in (
+        "real:walk",
+        "real:queueRows",
+        "group:slow-line near cold (dispatch control)",
+    ):
+        walk(name, env, stream)
+    elif name in (
+        "check:harness-types",
+        "check:inventory",
+    ):
+        if name != "check:inventory":
+            command(
+                "node_modules/.bin/tsc",
+                "--noEmit",
+                "-p",
+                "tests/session-choice/tsconfig.json",
+            )
+        if name != "check:harness-types":
+            from selection import CASES
+
+            observed = json.loads(
+                subprocess.check_output(
+                    ["node", "tests/session-choice/select.mts", "--inventory"],
+                    env=dict(env, PAGE="inventory", BUNDLE_TEST="1"),
+                )
+            )
+            if sorted(observed) != sorted(CASES):
+                raise RuntimeError("browser inventory mismatch")
+    elif name in ("check:types", "check:bindings", "measure:queue_gap"):
+        command(
+            "bash",
+            HERE / "steps",
+            {"measure:queue_gap": "long-conversation"}.get(name, name.split(":")[1]),
+        )
+    elif name == "check:selector":
+        command(sys.executable, "-B", HERE / "test_selection.py")
+        command(sys.executable, "-B", HERE / "test_policy.py")
+    elif name.startswith("selector:"):
+        command(
+            sys.executable,
+            "-B",
+            HERE / "test_selection.py",
+            "Selection." + name.split(":", 1)[1],
+        )
+    elif name.startswith("bun:"):
+        path, _, prefix = name[4:].partition("#")
+        output = subprocess.run(
+            [
+                "bun",
+                "test",
+                "./" + path,
+                *(["-t", "^" + re.escape(prefix)] if prefix else []),
+            ],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        stream.write(output.stdout)
+        output.check_returncode()
+        if not re.search(r"^\(pass\) " + re.escape(prefix), output.stdout, re.M):
+            raise RuntimeError("no named Bun pass")
+    elif name.startswith("picture:"):
+        screen = name.split(":")[1]
+        env = dict(env, FILTER="^" + re.escape(screen) + "$")
+        out = Path(env["logs"]) / screen
+        command(sys.executable, "-B", "tests/parity/build.py", out)
+        if {p.name for p in out.glob("*-old.png")} != {screen + "-old.png"} or not (
+            out / (screen + "-new.png")
+        ).is_file():
+            raise RuntimeError("unexpected picture selection")
+    elif name == "pictures":
+        command("bash", HERE / "steps", "pictures")
+    elif name.startswith("gate:") and name[5:] in {
+        "states_and_notices_have_one_order",
+        "an_open_conversation_is_sent_as_it_grows",
+        "quiet_record_preserves_notices_and_recovery_text",
+        "text_work_stops_at_a_control_and_at_the_received_prefix",
+    }:
+        exact = "join::gui_read::" + name[5:]
+        output = subprocess.run(
+            [env["SERVICE_LIB_TEST"], "--exact", exact],
+            env=env,
+            cwd="next/crates/service",
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        stream.write(output.stdout)
+        output.check_returncode()
+        if output.stdout.splitlines().count(f"test {exact} ... ok") != 1:
+            raise RuntimeError("no exact service test pass")
+    else:
+        if not args.driver:
+            raise RuntimeError(
+                f"no offline runner for {name}. Supply --driver for this group"
+            )
+        output = subprocess.run(
+            [args.driver, env["head"], name, env["logs"]],
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=stream,
+        )
+        stream.write(output.stdout)
+        output.check_returncode()
+        if json.loads(output.stdout) != {
+            "head": env["head"],
+            "group": name,
+            "passed": True,
+        }:
+            raise RuntimeError("wrong or missing focused receipt")

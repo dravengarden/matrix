@@ -502,12 +502,16 @@ def route(plan, path, text, changes):
         plan.gap(path, "input consumer check " + path)
 
 
-def select(base, head, edges=(), product_only=False):
+def select(base, head, edges=(), product_only=False, *, paths=None):
     plan = Plan()
     paths = (
-        git("diff", "--name-only", "--no-renames", "-z", base, head, "--")
-        .strip("\0")
-        .split("\0")
+        paths
+        if paths is not None
+        else (
+            git("diff", "--name-only", "--no-renames", "-z", base, head, "--")
+            .strip("\0")
+            .split("\0")
+        )
     )
     for path in filter(None, paths):
         if product_only and (

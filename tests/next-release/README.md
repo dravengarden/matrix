@@ -1,59 +1,38 @@
 # Offline release selection
 
-This is a candidate verification tool for the new system. It never installs a release or authorizes a switch. The existing application gate is unchanged. See the check contracts in [core principles](../../specs/architecture/core-principles.md#req-cp1a06-a-check-says-what-it-needs-what-it-makes-and-what-it-proves).
+Run only the tests reached by the change. The command prints the comparison revisions, files, recorded links, estimated minutes, unrecorded links and omitted lanes and cases. Each missing link gets a named local group. A missing runner leaves that group red. It cannot silently succeed or trigger a wider suite. Each release includes a short walk with the real page and service, a synthetic ledger and a scripted Machine. Safety checks follow the same evidence rule as other tests.
 
-From the repository root, inspect the exact two trees, or run in a clean dedicated checkout of the second revision. Use the last accepted base, including all intervening changes. A plan needs only Git and Python. Execution uses the pinned developer shell, the Wasm toolchain and the usual offline test inputs.
+Run at the repository root. Planning needs Python, Git and the reference history. Execution requires a clean, dedicated checkout of the candidate in the pinned shell with offline fixtures. Use a fresh absolute evidence directory outside the checkout. Keep the checkout and a short writable parent on the build volume for the temporary Unix sockets. Do not supply real provider credentials.
 
 ```sh
 python3 -B tests/next-release/release.py "$base" "$head" --plan
-fleet run --profile full-gate --require-isolation --time-limit-secs 18000 -- nix develop "git+file://$PWD" -c python3 -B tests/next-release/release.py "$base" "$head" --out "$evidence"
+python3 -B tests/next-release/release.py "$base" "$head" --edges "$links" --out "$evidence"
+python3 -B tests/next-release/release.py "$base" "$fix" --repair "$evidence/result.json" --edges "$links" --plan
 ```
 
-Use an absolute new evidence directory outside the checkout. Use a short, writable parent on the build volume. The runner creates a private temporary sibling of the checkout so staged Unix sockets fit even inside a nested Nix shell. Start without a target directory. The runner may reuse its own top-level target and temporarily moves it inside next for the workspace isolation check. Give the checkout exclusive use of loopback port 34871 for the bundle server. Use fakes only. No production settings or provider credentials are inputs.
+Omit `--plan` to run the printed choices. Use Fleet isolation for heavy jobs. The first comparison starts at the last accepted base. For a repair supply the previous release receipt, including a failed one. The command takes its head as the comparison base and requires the next head to descend from it. The positional base must match the original base or tested head. Chain each subsequent repair from the latest receipt. Unaffected results retain their tested revision and evidence path. An unrelated failure stays red. A changed group replaces the prior result. Test-only repairs reuse a successful walk unless its inputs changed. A skipped check cannot count as a pass. A nightly receipt cannot serve as repair evidence.
 
-* Every class builds the affected release artifacts first. A failed package leaves a red receipt with no long suites started. A page or GUI change builds cowboy-web and assembles the store page with the earlier chunks. A service edit builds the real next workspace. A session Pack change stages Wasm and JavaScript and builds the installer. A provider manifest feeds both the workspace and installer. Session-core changes build service, Pack and installer. E builds all of these plus the workers, isolated worker and Machine. The component list is in the plan and packages/components.txt. The six legacy pins stay in packages/pins.txt.
-* Every selection includes types, all adapter tests, serial Claude guards, an actual staged Stop with a waiting prompt and the core browser cases in selection.py on desktop Chromium and phone WebKit. The joined suite supplies Stop when selected. The short cut checks the two original operations and their accepted order after a real five seconds offline.
-* A adds web, parity and the affected browser cases. Only the diagnostics test is currently eligible. For each tree the selector checks for incoming edges by looking for the module stem across JS and TS sources, including type imports, re-exports and lazy imports. Any mention blocks A, as do unresolved GUI or Pack loaders. A file with no incoming edge cannot have a transitive caller. It must also pass the whole-file sensitive-path scan on both sides. All production page and adapter code stays D or E.
-* B requires a single numeric version edit to the session, Codex or Antigravity manifest. B adds session stories, native host and provider registry tests, Wasm replay, staged replacement with an occupied lane, rejection of a broken version and return. The external program has no actor replay. The registry tests exercise generation changes with a synthetic plugin.
-* C requires the isolated translation answer decoder with only reviewed namespaces on both sides. C adds binding checks, workspace gate, staged joined, all WebSocket cases, rollback and long conversations. The join modules that import parent internals are D or E.
-* D adds installer verification, web, parity, exchange, the extended open-build suite, all four layouts, real cuts, bundle transitions, pictures and seed batches. The gate includes session stories and Wasm replay. E includes the full package set and an offline guest rehearsal. Use `--full` to force E.
-* Changes to Claude, account controls, defaults, rights and provider programs widen D to E. Both removed and added lines and their surrounding context matter. New, moved, deleted or unknown files, mixed classes, multiple actors, changed imports on narrow paths, shared layout, toolchain and empty input also require E. Review imports and add a regression before expanding eligibility. The reverse search assumes the current relative module resolution. New aliases, loaders and code generators need an updated check before any narrow approval.
-* All routes require the 43 names in `next/crates/service/claude-guards.txt`. D and E also run the default `test-claude-open.sh` suite and require 39 extended entries plus 40 repeated service checks. The joined run verifies the closed-build restored-session refusal separately. Only exact pass lines count. Update reviewed lists and counts together when a guard changes. The optional fault-injection mode is separate.
+The coordinator tells the owner **before** starting a complete release round. Only an explicit `--full --reason "The compiler toolchain replacement affects every executable and test binary"` can request it. Supply the actual shared input or changed filename and explain the impact on every check. Generic precaution, uncertainty and repair are insufficient. The reason is the first field on the first output line and in result.json, even on failure. The command checks wording. The coordinator is responsible for the truth of the explanation. A repair cannot use this override.
 
-## Evidence and fixtures
+## Evidence and execution
 
-The initial result.json stays failed until all selected jobs finish successfully. Each step records seconds and a log. Each browser group records exact labels, duration, output and any failure screenshots. A red run stays red. Inspect picture differences separately against the approved visual exceptions. Keep the evidence and immutable roots through acceptance, then retire unneeded roots under the normal retention policy.
+* The command uses [the related-test planner](../related/README.md). The old A–E classification is retained for historical experiments and the explicit full inventory. It never chooses the normal release scope. Use `--edges` for additional per-revision JSONL coverage, fixture, setting and screen records. Review incomplete profiles and dynamic dependencies. Test membership alone cannot prove a regression is caught.
+* The group estimates use reference phase times and case means. An unmeasured allowance is a scheduling estimate only. Groups may share setup, cases or prerequisites, so do not sum them as wall time. Consult the logged seconds and exact labels after execution.
+* Build selected components first. A package failure stops later lanes. The current Nix service derivation itself checks the workspace. This remains a separate source of bundled work. This tool does not modify that derivation. Supply PAGE_INSTALLED and PAGE_OLDER for page builds. Supply RETAINED_SERVICE, RETAINED_PAGE and RETAINED_SESSION as exact accepted store inputs where unchanged. Match all fixtures and binaries to the candidate or to verified unchanged inputs.
+* For the real walk set SLOW_LEDGER to a clean seeded five-conversation fixture, HOST_TEST to the matching host test executable and CADDY to the isolated edge executable. Use the [slow-line stand](../slow-line/README.md) prerequisites, including the page's compatible bundle origin. The command reads the candidate service and page pins or the corresponding retained pins. It requires successful cold open, navigation, read, Send, Stop reaching the Machine and a permission decision in order. A selected queueRows check runs in stock desktop Chromium with follow off and on. Supply SERVICE_LIB_TEST for supported exact service-library checks.
+* Individual browser cases run on four layouts with exact receipts, using the pinned Playwright and font inputs. PAGE_BEFORE and PAGE_MIGRATION provide the appropriate earlier pages. Bundle cases need PAGE_INSTALLED_HASH, BUNDLE_ORIGIN and exclusive use of port 34871. Long conversation checks need MEASURE_FIXTURES and MEASURE_DATA_TMP. Timing and integrity fixtures must match the reference kit.
+* For a group with no built-in runner, `--driver /absolute/offline-runner` receives HEAD, the exact group name and the evidence directory as three arguments. It can read the initial result.json. It must execute only that group, write diagnostics to stderr, exit successfully and emit exactly one JSON object on stdout with head, group and passed=true. Never convert an unresolved group into a pass. The private guest rehearsal uses OFFLINE_REHEARSAL with the revision, package directory and output directory. It must verify pins and write the single line `<revision> passed` in receipt. Neither adapter is installed by this branch.
+* Pictures use the 148-pair baseline at 0b670d77b6. No page change means no pictures. A recorded edge can select one exact baseline label such as `picture:phone-dark-approval`. Missing links require local screen mapping. All pictures require a page change and a separate `--pictures-reason` describing the large theme, shared layout, base component or font change. Even `--full` does not imply this permission. Inspect selected differences against the approved exceptions.
 
-The full browser inventory in cases.txt must match the executable harness including bundle cases. Update it deliberately when adding a case. Each outage runs in a fresh Node process with its own stand-in, OS-assigned TLS port, browser profile and scratch directory. Only assembled files are shared. Real timers in gap.mts are unchanged. The ordinary cases use disjoint shards with fresh browser contexts. Bundle tests have a dedicated serial lane. Adjust `--wait-jobs` and `--shards` for admitted memory. Defaults allow twelve cut processes, eight ordinary groups and one bundle group at once on four layouts. Lower concurrency leaves all checks and deadlines intact.
+## Background comparison only
 
-For any page build, supply PAGE_INSTALLED and PAGE_OLDER for chunk retention. For B and D installer builds, supply every unchanged input by its exact accepted store path. RETAINED_PAGE is the earlier assembled page, RETAINED_SERVICE the unchanged service for a Pack or GUI edit, and RETAINED_SESSION the staged session for a provider, GUI or service edit. Any missing input fails closed.
+The inactive Fleet timer template proposes a daily 01:00 UTC job. The builder supplies the private environment with REPO, LINE, TREES, EVIDENCE, WASM_TOOLCHAIN, PATH and the fixtures above. The nightly script locks its own evidence root, resolves one integrated revision and passes its fixed written integration reason. It writes a separate nightly result and status. Its status never gates a release. No timer or service is activated by these files.
 
-For D and E, the builder supplies absolute immutable page roots and the measurement fixtures from the accepted integration kit.
-
-| Input | Meaning |
-|---|---|
-| PAGE_BEFORE | Prior unbundled page for ordinary updates |
-| PAGE_INSTALLED, PAGE_INSTALLED_HASH, BUNDLE_ORIGIN | Installed bundle, expected Nix SHA-256 path hash in base32 and exact asset origin. Only a temporary copy points to loopback. |
-| PAGE_MIGRATION | Original joined-draft writer for the four editor migration cases |
-| MEASURE_FIXTURES | Directory containing gap.rs and isolation.rs matching the hashes in long |
-| MEASURE_DATA_TMP | Private writable directory on the reference test-data filesystem. Keep compilation on the build volume. |
-
-E also needs OFFLINE_REHEARSAL, the absolute path of the private offline guest driver. It receives the exact revision, package directory with pins.txt and generation, and a fresh output path to create. The driver must verify the pins, run the complete accepted guest procedure with synthetic data, retain its evidence, exit zero and write a single line `<revision> passed` in receipt. Absence of that integration blocks green. The guest may start as soon as pins are ready and cannot authorize installation. This interface requires a private adapter before commissioning.
-
-## Nightly preparation only
-
-The proposed Fleet builder timer runs daily at 01:00 UTC and catches up after downtime. No unit is installed by this change. The files are user-unit templates. The builder owner provisions the reviewed nightly script at %h/.local/libexec/matrix-next-nightly and a private %h/.config/matrix-next-nightly.env with the inputs above, REPO, LINE (integrated branch without refs/heads), TREES, EVIDENCE, WASM_TOOLCHAIN and the builder PATH. Ensure Fleet propagates these variables and provides isolation. TREES is the build volume, EVIDENCE survives tree cleanup. The script takes a lock, resolves the integrated head once, fetches the main comparison ref, forces E even for an unchanged tree and removes its private tree on exit.
-
-Once adopted, `--require-green "$EVIDENCE"` checks latest at the end of a candidate run. Running, red, missing, mismatched or unrelated evidence blocks success. The owner investigates red results and requests a full rerun on the repaired integrated head. Check timer delivery separately, since a job that never starts cannot write a new status. Keep the release process independent of this flag until the guest and timer have been verified.
-
-## Selector regression checks
+## Focused verification
 
 ```sh
-nix develop "git+file://$PWD" -c python3 -B tests/next-release/test_selection.py
-nix develop "git+file://$PWD" -c python3 -B tests/next-release/history.py
-nix develop "git+file://$PWD" -c python3 -B tests/next-release/history.py "$head"
+python3 -B tests/next-release/test_policy.py
+python3 -B tests/next-release/test_selection.py
+python3 -B tests/related/test_related.py
+node tests/related/coverage.test.mjs
 ```
-
-The second command needs the repair commits and their first parents. It verifies routing with the current checks. A selected regression can only catch a fault if it asserts the failing behavior. An old revision may predate its regression test.
-
-The last command counts the most recent 60 commits against their first parents, then repeats with merges excluded.

@@ -10,7 +10,8 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from release import require_green, run
+from release import run
+from nightly_report import require_green
 from browser import complete, groups
 from selection import CASES, CORE, LAYOUTS, plan_for, select, version_only
 
@@ -169,7 +170,7 @@ class Selection(unittest.TestCase):
                     good+"FAILED webkit-phone reload 1", good+"Asset privacy failure"):
             self.assertFalse(complete(bad, labels))
 
-    def test_nightly_red_and_mismatched_head_block(self):
+    def test_nightly_diagnostic_detects_red_and_mismatched_head(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             key = "20261230T010000Z"
@@ -182,7 +183,7 @@ class Selection(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     require_green(root, commit)
             (root / "latest").write_text(f"green {key} {commit}")
-            with patch("release.git") as ancestry:
+            with patch("nightly_report.git") as ancestry:
                 self.assertEqual(require_green(root, commit), key)
                 ancestry.assert_called_once_with("merge-base", "--is-ancestor", commit, commit)
 

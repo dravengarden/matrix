@@ -1,9 +1,9 @@
 """Run from repository root in the pinned shell on a clean disposable checkout."""
+
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
-import re
 from pathlib import Path
 import subprocess
 import sys
@@ -11,12 +11,16 @@ import tempfile
 import time
 import traceback
 
-from browser import browser, groups
-from selection import HERE, git, plan_for, revision
+from browser import browser, groups, case_passes
+from selection import HERE, git, revision
+from policy import build
+from focused import execute
 
 
 def pristine(head):
-    if revision("HEAD") != head or git("status", "--porcelain", "--untracked-files=normal"):
+    if revision("HEAD") != head or git(
+        "status", "--porcelain", "--untracked-files=normal"
+    ):
         raise RuntimeError("run in a clean checkout of the selected head")
 
 
@@ -33,7 +37,11 @@ def prepare():
         raise RuntimeError("unexpected Playwright installation")
     target = Path("next/target")
     owned = Path("target/.release-build")
-    if (Path("target").exists() and not owned.is_file()) or target.exists() or target.is_symlink():
+    if (
+        (Path("target").exists() and not owned.is_file())
+        or target.exists()
+        or target.is_symlink()
+    ):
         raise RuntimeError("use a disposable build tree with its own target")
     Path("target").mkdir(exist_ok=True)
     owned.touch()
@@ -41,33 +49,117 @@ def prepare():
 
 
 def run(plan, head, logs, work, args):
-    env = dict(os.environ, TMPDIR=str(work), logs=str(logs), work=str(work), head=head, tier=plan.tier, components=" ".join(plan.components),
-               SESSION_FIXTURE=str(work / "session"), RUST_TEST_THREADS="3",
-               CARGO_BUILD_JOBS="4", MATRIX_VISUAL_WORKERS="4")
+    env = dict(
+        os.environ,
+        TMPDIR=str(work),
+        logs=str(logs),
+        work=str(work),
+        head=head,
+        tier=plan.tier,
+        components=" ".join(plan.components),
+        SESSION_FIXTURE=str(work / "session"),
+        RUST_TEST_THREADS="3",
+        CARGO_BUILD_JOBS="4",
+        MATRIX_VISUAL_WORKERS="4",
+    )
     for key in ("FILTER", "PRESS_SEEDS", "SLOW_ROOT", "GAP_BIN", "PYTHONOPTIMIZE"):
         env.pop(key, None)
     results = {}
 
-    def step(name):
+    def step(name, focused=False):
+        filename = f"focused-{plan.checks.index(name)}" if focused else name
         start = time.monotonic()
         ok = False
-        with (logs / f"{name}.log").open("w") as stream:
+        with (logs / f"{filename}.log").open("w") as stream:
             try:
-                if name == "browser":
+                if focused:
+                    execute(name, env, stream, args)
+                elif name == "browser":
                     browser(plan, work, logs, args.wait_jobs, args.shards)
                 else:
-                    subprocess.run(["bash", HERE / "steps", name], env=env, check=True,
-                                   stdout=stream, stderr=subprocess.STDOUT)
+                    subprocess.run(
+                        ["bash", HERE / "steps", name],
+                        env=env,
+                        check=True,
+                        stdout=stream,
+                        stderr=subprocess.STDOUT,
+                    )
                 ok = True
             except Exception:
                 traceback.print_exc(file=stream)
-        results[name] = dict(passed=ok, seconds=round(time.monotonic() - start, 2))
-        (logs / f"{name}.json").write_text(json.dumps(results[name]))
+        results[name] = dict(
+            passed=ok, log=filename + ".log", seconds=round(time.monotonic() - start, 2)
+        )
+        (logs / f"{filename}.json").write_text(json.dumps(results[name]))
         print(name, results[name], flush=True)
         return ok
 
     prepare()
     # An unbuildable component must fail before any long test lane starts.
+    if plan.tier == "related":
+        try:
+            if plan.components:
+                ok = step("packages")
+                packaged = results.pop("packages")
+                for name in plan.checks:
+                    if name.startswith("build:"):
+                        results[name] = packaged.copy()
+                if not ok:
+                    return results
+            if plan.cases:
+                step("browser")
+                outcome = results.pop("browser")
+                passes = (
+                    case_passes(plan, logs) if not outcome["passed"] else plan.cases
+                )
+                if not outcome["passed"] and passes == plan.cases:
+                    passes = set()  # Unattributed failure must stay visible.
+                for case in plan.cases:
+                    results["stand:" + case] = dict(outcome, passed=case in passes)
+            dependencies = {
+                "group:stand-in inventory + typecheck": [
+                    "check:inventory",
+                    "check:harness-types",
+                ],
+                "group:stand-in fixture declarations + typecheck": [
+                    "check:inventory",
+                    "check:harness-types",
+                ],
+                "group:HTTP reply + queueRows": [
+                    "gate:quiet_record_preserves_notices_and_recovery_text",
+                    "real:queueRows",
+                ],
+                "group:transcript/follow + queueRows": [
+                    "gate:an_open_conversation_is_sent_as_it_grows",
+                    "gate:states_and_notices_have_one_order",
+                    "real:queueRows",
+                ],
+            }
+            for name in plan.checks:
+                if name.startswith("group:direct importers of "):
+                    path = name.removeprefix("group:direct importers of ")
+                    dependencies[name] = [
+                        k
+                        for k, r in args.selection.items()
+                        if k.startswith("bun:") and path in r["files"]
+                    ]
+                elif name.startswith("group:page build + types for "):
+                    dependencies[name] = ["build:page", "check:types"]
+                if name in results or name in dependencies:
+                    continue
+                step(name, True)
+            for name, needs in dependencies.items():
+                if name in plan.checks:
+                    results[name] = dict(
+                        passed=bool(needs)
+                        and all(results.get(n, {}).get("passed") for n in needs),
+                        checks=needs,
+                        seconds=0,
+                    )
+        finally:
+            Path("next/target").unlink()
+        pristine(head)
+        return results
     if not step("packages"):
         Path("next/target").unlink()
         return results
@@ -81,8 +173,19 @@ def run(plan, head, logs, work, args):
         if "rehearsal" in plan.checks:
             # Independent Nix artifacts and an isolated guest. No shared web/dist.
             guest = pool.submit(step, "rehearsal")
-        native = ("gate", "claude-guards", "claude-extended", "stories", "replay", "stop", "joined",
-                  "websocket", "exchange", "rollback", "seeds")
+        native = (
+            "gate",
+            "claude-guards",
+            "claude-extended",
+            "stories",
+            "replay",
+            "stop",
+            "joined",
+            "websocket",
+            "exchange",
+            "rollback",
+            "seeds",
+        )
         step("adapter")
         for name in native:
             if name in plan.checks:
@@ -95,6 +198,13 @@ def run(plan, head, logs, work, args):
     for name in ("pictures", "long-conversation"):
         if name in plan.checks:
             step(name)
+    for name in plan.checks:
+        if name not in results:
+            step(name, True)
+    if "browser" in results:
+        results["browser"]["cases_passed"] = sorted(
+            plan.cases if results["browser"]["passed"] else case_passes(plan, logs)
+        )
     if os.readlink("next/target") != "../target":
         raise RuntimeError("unexpected build directory")
     Path("next/target").unlink()
@@ -102,59 +212,65 @@ def run(plan, head, logs, work, args):
     return results
 
 
-def require_green(directory, head):
-    state, key, commit = (directory / "latest").read_text().split()
-    if state != "green" or not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", key):
-        raise RuntimeError("nightly round incomplete or red")
-    receipt = json.loads((directory / key / "result.json").read_text())
-    if (receipt["head"] != commit or receipt["passed"] is not True or receipt["tier"] != "e"
-            or not re.fullmatch(r"[0-9a-f]{40}", commit)):
-        raise RuntimeError("invalid nightly receipt")
-    git("merge-base", "--is-ancestor", commit, head)
-    return key
+def publish(status, receipt):
+    tmp = status.with_suffix(".tmp")
+    tmp.write_text(json.dumps(receipt, indent=2) + "\n")
+    tmp.replace(status)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("base")
     parser.add_argument("head")
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--full", action="store_true")
+    parser.add_argument("--reason", "--full-reason")
+    parser.add_argument("--pictures-reason")
+    parser.add_argument("--nightly", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--repair", type=Path, metavar="PREVIOUS_RESULT_JSON")
+    parser.add_argument("--edges", type=Path)
+    parser.add_argument("--driver", type=Path, help="offline exact-group runner")
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--require-green", type=Path)
     parser.add_argument("--wait-jobs", type=int, choices=range(1, 33), default=12)
     parser.add_argument("--shards", type=int, choices=(1, 2, 3, 4), default=2)
-    args = parser.parse_args()
-    base, head = revision(args.base), revision(args.head)
-    paths, plan = plan_for(base, head, args.full)
-    jobs = groups(plan, args.shards)
-    receipt = dict(base=base, head=head, paths=paths, tier=plan.tier, checks=plan.checks,
-                   cases=sorted(plan.cases), layouts=plan.layouts, components=plan.components,
-                   browser_results=sum(len(labels) for lane in jobs for _, labels in lane),
-                   wait_jobs=args.wait_jobs, shards=args.shards)
-    print(json.dumps(receipt, indent=2), flush=True)
+    args = parser.parse_args(argv)
+    try:
+        receipt, plan = build(args)
+        args.selection = receipt["groups"]
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as exc:
+        parser.error(str(exc))
+    head = receipt["head"]
+    receipt["browser_results"] = sum(
+        len(labels) for lane in groups(plan, args.shards) for _, labels in lane
+    )
+    # Reason is the first field, on the first output line, before any setup.
+    print(json.dumps(receipt, indent=2).replace("{\n  ", "{", 1), flush=True)
     if args.plan:
         return 0
     pristine(head)
-    logs = (args.out or Path(tempfile.gettempdir()) / f"release-{head[:10]}-{time.time_ns()}").resolve()
+    logs = (
+        args.out
+        or Path(tempfile.gettempdir()) / f"release-{head[:10]}-{time.time_ns()}"
+    ).resolve()
     if logs.is_relative_to(Path.cwd()):
         raise ValueError("keep evidence outside the checkout")
     logs.mkdir(parents=True)
     print(f"Evidence in {logs}", flush=True)
     status = logs / "result.json"
-    status.write_text(json.dumps(dict(receipt, passed=False)))
+    publish(status, dict(receipt, passed=False))
     start = time.monotonic()
-    # Nix nests its own temporary directory below the caller's. That can
-    # overflow sockaddr_un before a staged service prints its listener.
     with tempfile.TemporaryDirectory(dir=Path.cwd().parent, prefix="r-") as root:
         results = run(plan, head, logs, Path(root), args)
-    passed = set(results) == set(plan.checks) and all(r["passed"] for r in results.values())
-    receipt.update(passed=passed, seconds=time.monotonic()-start, results=results)
-    if args.require_green:
-        receipt["nightly"] = require_green(args.require_green, head)
-    tmp = logs / ".result"
-    tmp.write_text(json.dumps(receipt, indent=2))
-    tmp.replace(status)
+    if set(results) - set(plan.checks):
+        raise RuntimeError("executed an unplanned group")
+    for name in plan.checks:
+        row = results.setdefault(name, dict(passed=False, skipped=True))
+        row["tested_at"] = head
+        row["receipt"] = str(status)
+    results.update(receipt["carried"])
+    passed = bool(results) and all(row["passed"] is True for row in results.values())
+    receipt.update(passed=passed, seconds=time.monotonic() - start, results=results)
+    publish(status, receipt)
     return 0 if passed else 1
 
 
