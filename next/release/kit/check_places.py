@@ -17,7 +17,8 @@ def check(cfg, approval):
     if selected and not selected <= machines(json.loads(approval.read_text())):
         raise ValueError("unapproved Machine")
     for account in [cfg.get("account") or {}, *cfg.get("accounts", {}).values()]:
-        if account.get("provider") not in PROVIDERS:
+        if account.get("provider") not in PROVIDERS and not (
+                account.get("provider") == "antigravity" and account.get("one_sign_in")):
             continue
         if not account.get("one_sign_in"):
             raise ValueError("shared sign-in required")

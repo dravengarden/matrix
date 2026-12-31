@@ -64,6 +64,7 @@ mod folders;
 mod fork;
 pub(crate) mod form;
 mod idle;
+mod image_cleanup;
 mod obsolete;
 mod provider;
 mod purge;

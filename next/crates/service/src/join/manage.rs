@@ -67,6 +67,7 @@ pub(crate) struct Offers {
     pub selection: BTreeSet<String>,
     /// A session may write to others of its owner.
     pub agent_messages: bool,
+    pub image_generations: BTreeSet<String>,
     /// A session may publish widgets in its own conversation.
     pub agent_widgets: bool,
     /// Machines whose sessions may write to sessions on every Machine.

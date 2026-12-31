@@ -510,7 +510,7 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                     drafts::keep(tx, session, prompt, body)?;
                 }
                 if let Some(mark) = &i.draft {
-                    drafts::take(tx, session, mark)?;
+                    timers::admit(tx, session, mark, &i.id)?;
                 }
                 if let Some(choice)=&i.choice && choice.action==QueueAction::Drop {
                     for op in &choice.prompts{

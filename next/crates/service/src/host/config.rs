@@ -130,6 +130,9 @@ pub struct Config {
     /// Allow only cosmetic About layout changes from an authorized worker.
     #[serde(default)]
     pub(super) agent_layout: bool,
+    /// Signed Codex generations verified for the native image profile. Empty disables it.
+    #[serde(default)]
+    pub(super) image_generations: BTreeSet<String>,
     /// A session may publish widgets in its own conversation.
     #[serde(default)]
     pub(super) agent_widgets: bool,
@@ -456,6 +459,7 @@ impl Config {
             selection: self.selection_review.clone(),
             reach: self.agent_reach.clone(),
             agent_messages: self.agent_messages,
+            image_generations: self.image_generations.clone(),
             agent_widgets: self.agent_widgets,
             agent_sessions: self.agent_sessions,
             agent_create: self.agent_create,

@@ -130,6 +130,7 @@ impl Joined {
                 )?;
             } else {
                 let mark = q.draft.as_ref().context("missing draft")?;
+                ensure!(!accepted(tx, s, &mark.id)?, ACCEPTED);
                 cancel(tx, s, mark)?;
             }
             tx.execute(
@@ -265,4 +266,32 @@ fn cancel(tx: &Transaction<'_>, s: &str, m: &DraftMark) -> Result<()> {
     );
     ensure!(tx.execute("UPDATE service_drafts SET revision=revision+1 WHERE session=? AND id=? AND revision=? AND body IS NOT NULL",key)?==1,"changed");
     Ok(())
+}
+
+pub(super) const ACCEPTED: &str =
+    "Matrix already accepted this draft for sending. Check the queue or conversation.";
+
+// A sent id cannot be reused, even after a move. Unlike a null body (also
+// used by removal and moves), this receipt proves prompt admission only.
+// The leading slash is outside the public operation alphabet.
+pub(super) fn admit(tx: &Transaction<'_>, s: &str, m: &DraftMark, command: &str) -> Result<()> {
+    if timed(tx, s, m)? {
+        tx.execute(
+            "INSERT INTO draft_timer_ops VALUES(?,?,?)",
+            (
+                s,
+                format!("/accepted/{}", m.id),
+                &Sha256::digest(command)[..],
+            ),
+        )?;
+    }
+    drafts::take(tx, s, m)
+}
+
+pub(super) fn accepted(tx: &Transaction<'_>, s: &str, id: &str) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM draft_timer_ops WHERE session=? AND operation=?)",
+        (s, format!("/accepted/{id}")),
+        |r| r.get(0),
+    )?)
 }

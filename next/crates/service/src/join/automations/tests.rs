@@ -447,7 +447,10 @@ fn owner_edit_after_rollback_skips_the_pending_proposal_revision() -> Result<()>
         "plan":{"title":"Edited","account":"one","project":"demo","machine":"local",
                 "text":"owner edit","every_ms":3600000,"window_ms":0}
     }));
+    // Recreate the reader's view. Only the writer knows the proposal pointer.
+    tx.execute_batch("ALTER TABLE automation_proposals RENAME TO later_proposals")?;
     change(&tx, "owner", "job", &edit, 10, false, Some("page".into()))?;
+    tx.execute_batch("ALTER TABLE later_proposals RENAME TO automation_proposals")?;
     let actual: (u64, String, String, u64, String) = tx.query_row(
         "SELECT a.revision,a.title,a.binding,p.revision,r.binding FROM automations a
          JOIN automation_proposals p USING(owner,id)
@@ -461,5 +464,143 @@ fn owner_edit_after_rollback_skips_the_pending_proposal_revision() -> Result<()>
         (4, "Edited".into(), "page".into(), 3, "proposal".into())
     );
     assert!(change(&tx, "owner", "job", &edit, 11, false, Some("page".into())).is_err());
+    // Coming forward must allow confirmation of the newer owner edit.
+    let q = command(json!({"action":"show","id":"job"}));
+    let view = read(&tx, "owner", &q, true)?;
+    assert_eq!(view.rows[0].proposal, None);
+    assert_eq!(view.plan.unwrap().text, "owner edit");
+    let mut accept = command(json!({"action":"challenge","expected":4,"operation":"accept-edit"}));
+    accept.token = change(&tx, "owner", "job", &accept, 20, true, None)?;
+    accept.action = A::Approve;
+    change(&tx, "owner", "job", &accept, 21, true, None)?;
+    assert_eq!(read(&tx, "owner", &q, true)?.rows[0].state, "active");
+    Ok(())
+}
+
+#[test]
+fn agent_proposal_preserves_approved_schedule_until_acceptance() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    install(&tx)?;
+    stage(&tx, "daily", 0)?;
+    let proposal = command(json!({"action":"stage","id":"daily","expected":2,"plan":{
+        "title":"Replacement","account":"one","project":"demo","machine":"local","text":"new",
+        "every_ms":7200000,"window_ms":0}}));
+    change(
+        &tx,
+        "owner",
+        "daily",
+        &proposal,
+        100,
+        false,
+        Some("new-pin".into()),
+    )?;
+    let approved = || {
+        tx.query_row(
+            "SELECT title,state,revision,due FROM automations WHERE owner='owner' AND id='daily'",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, u64>(2)?,
+                    r.get::<_, Option<u64>>(3)?,
+                ))
+            },
+        )
+    };
+    assert_eq!(
+        approved()?,
+        ("Morning".into(), "active".into(), 2, Some(3600000))
+    );
+    schedule::tick(&tx, "one", 3600000)?;
+    assert_eq!(
+        tx.query_row("SELECT title FROM automation_runs", [], |r| r
+            .get::<_, String>(0))?,
+        "Morning"
+    );
+    let read_proposal = || read(&tx, "owner", &proposal, false);
+    let first = read_proposal()?;
+    assert_eq!(first.rows[0].proposal, Some(3));
+    assert_eq!(first.plan.unwrap().text, "report");
+    assert_eq!(first.proposed_plan.unwrap().text, "new");
+    let mut confirm = command(json!({"action":"challenge","expected":3,"operation":"first"}));
+    confirm.token = change(&tx, "owner", "daily", &confirm, 3600001, true, None)?;
+    confirm.action = A::Approve;
+    change(
+        &tx,
+        "owner",
+        "daily",
+        &proposal,
+        3600002,
+        false,
+        Some("new-pin".into()),
+    )?;
+    assert!(change(&tx, "owner", "daily", &confirm, 3600003, true, None).is_err());
+    let mut reject =
+        command(json!({"action":"challenge_reject","expected":4,"operation":"reject"}));
+    reject.token = change(&tx, "owner", "daily", &reject, 3600004, true, None)?;
+    reject.action = A::Reject;
+    change(&tx, "owner", "daily", &reject, 3600005, true, None)?;
+    assert_eq!(
+        approved()?,
+        ("Morning".into(), "active".into(), 2, Some(7200000))
+    );
+    assert!(read_proposal()?.proposed_plan.is_none());
+    change(
+        &tx,
+        "owner",
+        "daily",
+        &proposal,
+        3600006,
+        false,
+        Some("new-pin".into()),
+    )?;
+    let mut accept = command(json!({"action":"challenge","expected":5,"operation":"accept-new"}));
+    accept.token = change(&tx, "owner", "daily", &accept, 3600007, true, None)?;
+    accept.action = A::Approve;
+    assert!(change(&tx, "owner", "daily", &accept, 3600008, false, None).is_err());
+    change(&tx, "owner", "daily", &accept, 3600008, true, None)?;
+    assert_eq!(
+        approved()?,
+        ("Replacement".into(), "active".into(), 6, Some(10800008))
+    );
+    assert!(change(&tx, "owner", "daily", &accept, 3600009, true, None).is_err());
+    Ok(())
+}
+
+#[test]
+fn pause_invalidates_proposal_confirmation_and_approval_does_not_resume() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    install(&tx)?;
+    stage(&tx, "daily", 0)?;
+    let proposal = command(json!({"action":"stage","id":"daily","expected":2,"plan":{
+        "title":"Replacement","account":"one","project":"demo","machine":"local","text":"new",
+        "every_ms":7200000,"window_ms":0}}));
+    change(
+        &tx,
+        "owner",
+        "daily",
+        &proposal,
+        100,
+        false,
+        Some("new-pin".into()),
+    )?;
+    let mut q = command(json!({"action":"challenge","expected":3,"operation":"approval"}));
+    q.token = change(&tx, "owner", "daily", &q, 101, true, None)?;
+    let pause = command(json!({"action":"pause","expected":2,"operation":"pause"}));
+    change(&tx, "owner", "daily", &pause, 102, false, None)?;
+    q.action = A::Approve;
+    assert!(change(&tx, "owner", "daily", &q, 103, true, None).is_err());
+    q.action = A::Challenge;
+    q.token = change(&tx, "owner", "daily", &q, 104, true, None)?;
+    q.action = A::Approve;
+    change(&tx, "owner", "daily", &q, 105, true, None)?;
+    let after = read(&tx, "owner", &proposal, true)?;
+    assert_eq!(after.rows[0].state, "paused");
+    assert_eq!(after.rows[0].due, None);
+    assert_eq!(after.plan.unwrap().text, "new");
+    assert!(after.proposed_plan.is_none());
     Ok(())
 }

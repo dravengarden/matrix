@@ -200,3 +200,33 @@ test("a managed call cannot be forked even when it has a worktree", () => {
   expect(reason({ ...source, parent: "n-source" })).toBeUndefined();
   expect(reason({ ...source, parent: "n-source", call: { id: "c-one" } })).toBe("A managed call cannot be forked");
 });
+
+test("the page can link a copy to a saved agent on the source project", async () => {
+  const profile = {
+    id: "agt_0123456789", revision: 3, name: "Editor", runtime: "codex", backend: "codex",
+    account_id: "a", model: "chosen", effort: "medium", archived: false, allow_session_override: false,
+  };
+  const offer = {
+    fork: true, fork_target: true, settings_agents: true, session_login: true,
+    agent_profiles: [profile], projects: [{ name: "demo", machine: "two" }],
+    accounts: [
+      { provider: "codex", scope: "a", machine: "one" },
+      { provider: "codex", scope: "a-two", account: "a", machine: "two" },
+    ],
+  };
+  const { it, asked } = service([row("n-a")], [accepted]);
+  const line = new Matrix(it);
+  await line.connect(() => {}, offer);
+  const body = { operation: "copy-1", agent_id: profile.id, before_seq: 19 };
+  for (const extra of [{ config: { model: "other" } }, { agent_revision: 2 },
+    { overrides: { effort: "high" } }, { provider_account_id: "other" }, { project: "other" },
+    { agent_id: "agt_012345678a" }, { include_uncommitted: true }]) {
+    expect((await line.fork("n-a", { ...body, ...extra }, true)).state).toBe("refused");
+  }
+  expect(asked).toHaveLength(0);
+  expect((await line.fork("n-a", body, true)).state).toBe("done");
+  expect(asked[0]?.["target"]).toEqual({
+    provider: "codex", account: "a-two", project: "demo", linked: true, before: 19,
+    agent: { id: profile.id, revision: 3 }, model: "chosen", effort: "medium",
+  });
+});

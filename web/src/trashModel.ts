@@ -22,6 +22,9 @@ import { isManagedChild } from "./managedCalls";
 import { waitingOnBackground } from "./backgroundActivity";
 
 export const DAY_MS = 86_400_000;
+export const TRASH_BACKUP_NOTICE =
+  "Backups may keep a copy for up to 30 days. A deleted conversation can be read only by manually opening a backup. It cannot be restored to Matrix.";
+
 /** The Controller's default (`preferences.trash.retention_days`). */
 export const DEFAULT_TRASH_RETENTION_DAYS = 30;
 /** Choices offered by the retention picker; any 1–365 value is accepted. */
@@ -335,6 +338,29 @@ export function emptiableTrash(tree: TrashTree, value: SessionFoldersValue): Tra
     drafts: tree.drafts.filter((draft) => !stays(draft.parent_id)),
     pinnedDocs: (tree.pinnedDocs ?? []).filter((doc) => !stays(doc.sidebar_folder_id || null)),
   };
+}
+
+/** Use the service-adjusted countdown stamps, including collapsed contents.
+ * A draft moved with its folder shares that folder's clock. */
+export function retentionImpact(tree: TrashTree, days: number, now: number) {
+  const folders = new Map(tree.folders.map(folder => [folder.id, folder.trashed_at_ms]));
+  let due = 0;
+  let soon = 0;
+  let unknown = 0;
+  const count = (at: number | null | undefined): void => {
+    if (!at) {
+      unknown++;
+      return;
+    }
+    const left = trashDeadline(at, days) - now;
+    if (left <= 0) due++;
+    else if (left <= 7 * DAY_MS) soon++;
+  };
+  for (const session of tree.sessions) count(session.trashed_at_ms);
+  for (const folder of tree.folders) count(folder.trashed_at_ms);
+  for (const draft of tree.drafts) count(draft.trashed_at_ms ?? folders.get(draft.parent_id ?? ""));
+  for (const doc of tree.pinnedDocs ?? []) count(doc.trashed_at_ms ?? folders.get(doc.sidebar_folder_id ?? ""));
+  return { due, soon, unknown };
 }
 
 /** What deleting a folder would put in Trash: every live session and Draft
