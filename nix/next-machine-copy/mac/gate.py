@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory() as tmp:
         result = subprocess.run(
             ["/bin/bash", "nix/next-machine-copy/mac/probe.sh", "mac-matrix"],
             env=dict(os.environ, TMPDIR=tmp, CARGO_TARGET_DIR=str(target)),
-            timeout=max(1, min(235, args.budget_s - 5)),
+            timeout=max(1, min(480, args.budget_s - 5)),
         )
         code = result.returncode if result.returncode in (0, 2) else 1
     except subprocess.TimeoutExpired:

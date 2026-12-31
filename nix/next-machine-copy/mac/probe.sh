@@ -128,7 +128,7 @@ PYTHON
 project_lock
 export CARGO_PROFILE_DEV_DEBUG=0
 cargo build --locked --no-default-features --features machine-host \
-    --jobs 2 -p matrix-machine --bin matrix-machine
+    --jobs 4 -p matrix-machine --bin matrix-machine
 bin=$scratch/next-machine-copy
 cp "$CARGO_TARGET_DIR/debug/matrix-machine" "$bin"
 lipo -verify_arch arm64 "$bin"
@@ -196,7 +196,7 @@ replace('components/store/src/store/cache_events/collector/passive.rs','mod limi
 PYTHON
 project_lock
 cargo build --locked --no-default-features --features machine-host \
-    --jobs 2 -p cowboy --bin matrix-acp-worker
+    --jobs 4 -p cowboy --bin matrix-acp-worker
 worker=$scratch/matrix-acp-worker
 cp "$CARGO_TARGET_DIR/debug/matrix-acp-worker" "$worker"
 unset CODE_SIGN_IDENTITY
