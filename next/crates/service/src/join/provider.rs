@@ -289,6 +289,7 @@ mod tests {
                 ("subscription".into(), ProviderKind::Claude),
             ]);
             let mut reg = Registration {
+                delegation: None,
                 scope: None,
                 owner: Principal::Person("owner".into()),
                 provider: "claude-deepseek".into(),
