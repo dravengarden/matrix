@@ -106,6 +106,7 @@ test("a slow answer to each request still connects, a missing one does not", asy
   };
   for (const key of [
     ...Object.keys(globals),
+    "window",
     "matrixNewAccess",
     "matrixOnlyNew",
     "matrixQueue",
@@ -135,6 +136,8 @@ test("a slow answer to each request still connects, a missing one does not", asy
   const sent = () => commands.some((body) => !body.includes('"list"'));
   try {
     Object.assign(globalThis, globals);
+    // Another test may have left a read-only one.
+    Object.defineProperty(globalThis, "window", { value: target, configurable: true, writable: true });
     AbortSignal.timeout = (ms) => limit(ms / FASTER);
     // Another test may have loaded the joined form of the same module already.
     // @ts-expect-error The query only makes this a second copy of the module.
