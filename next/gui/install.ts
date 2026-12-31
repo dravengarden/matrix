@@ -967,6 +967,25 @@ function conversation(session: string, req: Request): Promise<Response> {
   return answer.promise;
 }
 
+/** What this device holds of it. On a new device nothing is stored yet, and the
+ *  document that has just come from the service is not read a second time. */
+async function heldPage(): Promise<Response | undefined> {
+  const order = (name: string): number => Number(/^(?:matrix-v|cowboy-v)(\d+)-shell$/.exec(name)?.[1] ?? 0);
+  try {
+    // What the page or its worker has read last (off-worker.js).
+    const seen = await caches.match("/matrix-seen", { cacheName: "matrix-seen" });
+    if (seen) return seen;
+    const names = (await caches.keys()).filter((name) => order(name) > 0).sort((a, b) => order(b) - order(a));
+    for (const name of names) {
+      const page = await caches.match("/", { cacheName: name });
+      if (page) return page;
+    }
+  } catch {
+    // The page is asked for as a whole.
+  }
+  return undefined;
+}
+
 async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : input, location.href);
   if (!migrating && url.origin === location.origin && (url.pathname === "/sw.js" ||
@@ -978,13 +997,20 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     // A timestamp would discard the static shell's validator on each check.
     if (!migrating && !(input instanceof Request) && (init?.method ?? "GET") === "GET")
       return priority.background(async signal => {
-        const cached = await globalThis.caches?.match("/").catch(() => undefined);
+        const cached = await heldPage();
+        if (!cached && main && performance.now() < 120_000)
+          return new Response(`<script type="module" src="${main}"></script>`, { headers: { "content-type": "text/html" } });
         const tag = cached?.headers.get("etag");
         const headers = new Headers(init?.headers);
         if (tag) headers.set("If-None-Match", tag);
         const reply = await network("/", { ...init, headers, cache: "no-cache",
           signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
-        return cached && tag && reply.status === 304 ? cached : reply;
+        if (cached && tag && reply.status === 304) return cached;
+        if (reply.ok) {
+          const copy = reply.clone();
+          await globalThis.caches?.open("matrix-seen").then((cache) => cache.put("/matrix-seen", copy)).catch(() => undefined);
+        }
+        return reply;
       });
   }
   // Only its version is read. Asked with what is held, that is a few bytes.
