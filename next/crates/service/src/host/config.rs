@@ -196,6 +196,9 @@ pub struct Config {
     pub(super) settings_maintenance: bool,
     #[serde(default)]
     pub(super) settings_observability: bool,
+    /// The OTLP socket of the collector on this host. Without it nothing is
+    /// measured, here or in the page.
+    pub(super) timings: Option<PathBuf>,
     #[serde(default)]
     pub(super) settings_evals: bool,
     #[serde(default)]

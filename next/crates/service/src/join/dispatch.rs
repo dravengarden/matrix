@@ -844,12 +844,60 @@ impl Joined {
         if held && !matches!(candidate.request.action, Action::Cancel | Action::Hibernate) {
             return Ok(());
         }
-        if !bind(candidate.request()) {
+        use timings::runtime::{ResultCode, Stage};
+        let start = matches!(candidate.request.action, Action::Start);
+        let timing = self
+            .traces
+            .as_ref()
+            .filter(|_| start || matches!(candidate.request.action, Action::Prompt(_)))
+            .and_then(|t| {
+                Some((
+                    t,
+                    t.attempt(
+                        session,
+                        &candidate.item,
+                        &candidate.request.attempt.attempt_id,
+                    )?,
+                ))
+            });
+        let since = std::time::Instant::now();
+        let bound = bind(candidate.request());
+        if start && let Some((t, j)) = &timing {
+            let code = if bound {
+                ResultCode::Ok
+            } else {
+                ResultCode::Waiting
+            };
+            if j.first(Stage::Bind, code) {
+                t.emit(Some(j), Stage::Bind, code, since);
+            }
+        }
+        if !bound {
             return Ok(());
         }
         let id = candidate.request.attempt.attempt_id.clone();
         let action = candidate.request.action.clone();
-        let result = candidate.send(link).await?;
+        let sending = std::time::Instant::now();
+        let result = candidate.send(link).await;
+        if let Some((t, j)) = &timing {
+            let code = match &result {
+                Ok(Outcome::Written(_)) => ResultCode::Ok,
+                Ok(Outcome::Unknown(_)) => ResultCode::Unknown,
+                Ok(r) if waiting(r) => ResultCode::Waiting,
+                _ => ResultCode::Error,
+            };
+            let stage = if start { Stage::Start } else { Stage::Delivery };
+            if j.first(stage, code) {
+                t.emit(Some(j), stage, code, sending);
+            }
+            if !matches!(code, ResultCode::Waiting) {
+                t.emit(Some(j), Stage::Dispatch, code, since);
+                if let Some(at) = j.start {
+                    t.interval(Some(j), Stage::Queue, code, at, since);
+                }
+            }
+        }
+        let result = result?;
         if !waiting(&result) {
             self.person_send_used(session, &action, &result);
         }

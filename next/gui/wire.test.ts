@@ -1528,3 +1528,29 @@ test("tail overlap restores exactly one copy and cannot cross sign-in or ledger"
     else Reflect.deleteProperty(globalThis,"sessionStorage");
   }
 });
+
+test("only confirmed attachments count while a prompt waits, and a refusal clears progress", async () => {
+  const other = Promise.withResolvers<void>();
+  const seen: unknown[] = [];
+  const line: Matrix = new Matrix(
+    new Service(async (path, init) => {
+      if (init.method !== "PUT") return Response.json(listing);
+      seen.push(line.uploadProgress(session, "photos"));
+      // Hold the other lane while the first gets a receipt and starts the last file.
+      if (seen.length === 2) await other.promise;
+      else if (seen.length === 3) {
+        other.resolve();
+        return new Response(null, { status: 413 });
+      }
+      return Response.json({ digest: path.split("/").at(-1), bytes: 1, media: "image/png" });
+    }),
+  );
+  await line.connect(() => {}, { uploads: true });
+  await line.receive({
+    type: "submit", session_id: session, cmid: "photos", text: "look",
+    content: ["YQ==", "Yg==", "Yw=="].map(data => ({ type: "image", data, mimeType: "image/png" })),
+  });
+  expect(seen).toEqual([{ done: 0, total: 3 }, { done: 0, total: 3 }, { done: 1, total: 3 }]);
+  expect(line.uploadProgress(session, "photos")).toBeUndefined();
+  line.close();
+});

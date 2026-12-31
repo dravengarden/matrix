@@ -106,6 +106,13 @@ pub type CheckReady = Arc<dyn Fn(Option<&str>) -> bool + Send + Sync>;
 /// mutation must compare the supplied binding and position in its transaction.
 /// A recorded outcome and its actor inbox entry always commit together.
 pub trait Ledger: Send {
+    fn prompt_trace(
+        &self,
+        _session: &Session,
+        _attempt: &str,
+    ) -> Option<machine_wire::TraceCarrier> {
+        None
+    }
     /// Exact package, key account and Machine checked again at launch.
     fn deepseek_gateway(&self, _launch: &machine_wire::StartSession) -> bool {
         false

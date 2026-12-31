@@ -11,6 +11,7 @@ struct Rig {
     prompts: Vec<(String, String, String)>, // session, text, id
     /// The last prompt as the worker got it.
     blocks: Value,
+    trace: Value,
     replies: BTreeMap<String, Value>,
     other: Vec<String>,
     n: u64,
@@ -70,6 +71,7 @@ impl Rig {
             seq: Default::default(),
             prompts: vec![],
             blocks: Value::Null,
+            trace: Value::Null,
             replies: Default::default(),
             other: vec![],
             n: 0,
@@ -209,6 +211,7 @@ impl Rig {
                             assert_eq!(c["cmid"], format!("initial:{s}"));
                         }
                         self.blocks = c["content"].clone();
+                        self.trace = c["trace"].clone();
                         self.prompts.push((s.clone(), text.to_owned(), id.clone()));
                         if self.lag > 0 {
                             tokio::time::sleep(Duration::from_millis(self.lag)).await;
@@ -689,3 +692,116 @@ mod upgrade;
 
 #[path = "control.rs"]
 mod control;
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn worker_timings_follow_the_bound_prompt_without_text() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("collector");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let mut r = ready(root.path(), |v| v["timings"] = json!(path)).await?;
+    let mut context = r.trace["context"].clone();
+    let parent = context["traceparent"]
+        .as_str()
+        .context("missing prompt trace")?
+        .to_owned();
+    let trace = &parent[3..35];
+    context["traceparent"] = json!(format!("00-{trace}-123456789abcdef0-01"));
+    let record = json!({"context":context,"parent_span_id":&parent[36..52],"stage":"worker_first_output",
+        "started_ns":1_000_000,"duration_ns":3_000_000,"outcome":"ok"});
+    let s = "n-a";
+    let seq = r.seq[s] + 1;
+    let epoch = r.ep(s);
+    let event = json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"private output"}}});
+    send(&mut r.ws,json!({"type":"worker_event","session_id":s,"worker_epoch":epoch,"runtime_seq":seq,"event":event,
+        "diagnostics":[record,record]})).await?;
+    let mut reports = String::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !reports.contains("cowboy.worker.first_output") {
+            reports.push_str(&timing_batch(&listener).await?);
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    for name in [
+        "cowboy.machine.connect",
+        "cowboy.controller.bind",
+        "cowboy.worker.start",
+        "cowboy.controller.delivery",
+        "cowboy.controller.queue",
+        trace,
+    ] {
+        ensure!(reports.contains(name), "missing {name}");
+    }
+    ensure!(reports.matches("cowboy.worker.first_output").count() == 1);
+    ensure!(!reports.contains("private output") && !reports.contains("keep"));
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn waiting_checkout_reports_one_bind_during_streaming_and_disconnect() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("collector");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let mut binds = Vec::new();
+    let collect = async {
+        loop {
+            let batch = timing_batch(&listener).await?;
+            let report: Value = serde_json::from_str(&batch)?;
+            for resource in report["resourceLogs"].as_array().unwrap() {
+                for row in resource["scopeLogs"][0]["logRecords"].as_array().unwrap() {
+                    if row["eventName"] == "cowboy.controller.bind" {
+                        let attr = |key: &str| {
+                            row["attributes"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .find(|a| a["key"] == key)
+                                .unwrap()["value"]["stringValue"]
+                                .clone()
+                        };
+                        if attr("matrix.session.id") == "n-wait" {
+                            binds.push(attr("outcome"));
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let exercise = async {
+        let mut r = ready(root.path(), |v| v["timings"] = json!(path)).await?;
+        r.defer_checkout = true;
+        r.person(create("n-wait")).await?;
+        r.pump(1200).await?;
+        for _ in 0..24 {
+            r.ev("n-a", json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"chunk"}}})).await?;
+            r.pump(50).await?;
+        }
+        drop(r.ws);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        r.host.stop().await
+    };
+    tokio::select! {
+        result = collect => return result,
+        result = exercise => result?,
+    }
+    assert_eq!(binds, [json!("waiting")]);
+    Ok(())
+}
+
+async fn timing_batch(listener: &tokio::net::UnixListener) -> Result<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut socket, _) = listener.accept().await?;
+    let mut buf = Vec::new();
+    let report = loop {
+        ensure!(socket.read_buf(&mut buf).await? > 0);
+        if let Some((_, body)) = String::from_utf8_lossy(&buf).split_once("\r\n\r\n")
+            && serde_json::from_str::<Value>(body).is_ok()
+        {
+            break body.to_string();
+        }
+    };
+    socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?;
+    Ok(report)
+}
