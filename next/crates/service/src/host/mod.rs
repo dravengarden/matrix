@@ -325,7 +325,10 @@ fn requests(
                 || matches!(path, "/v1/commands/retry" | "/v1/drafts/time")
             {
                 crate::http::COMMAND_LIMIT
-            } else if path == "/v1/drafts/library/mutations" {
+            } else if matches!(
+                path,
+                "/v1/drafts/library/mutations" | "/v1/drafts/library/session/change"
+            ) {
                 16 * 1024 * 1024
             } else if path == "/v1/drafts/library/purge" {
                 256 * 1024

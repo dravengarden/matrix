@@ -20,7 +20,7 @@ import { located } from "./maintenance.ts";
 let allBrowsers = false;
 import { CheckoutReport } from "./checkouts.ts";
 import { TrashClock } from "./trashClock.ts";
-import { Library } from "./library.ts";
+import { Library, sessionDraftRequest } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
 import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
@@ -964,6 +964,14 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     // Never waits for the browser to list its notices.
     waiting.show().catch(() => undefined);
     return new Response(null, { status: 204 });
+  }
+  // The legacy archive and its Undo belong to the same signed-in dataset.
+  if (!migrating && sessionDraftRequest(url, req.method)) {
+    const matrix = active?.connected();
+    if (!matrix) return no(away("new"));
+    return library.request(req, choice, session => {
+      if (matrix === active?.connected()) void matrix.changed(session).catch(() => undefined);
+    });
   }
   const folderOnly = /^\/api\/folders\/([A-Za-z0-9_.:-]+)\/(undo-)?trash-only$/.exec(url.pathname);
   if (!migrating && folderOnly && !url.search && req.method === "POST") {
