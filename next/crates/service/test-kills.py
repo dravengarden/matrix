@@ -30,10 +30,13 @@ def run(binary, name, root, cut):
     raise RuntimeError(log)
 
 with tempfile.TemporaryDirectory() as folder:
-    root = Path(folder)
+    # The settings crate is shared and lies beside next/.
+    root = Path(folder)/"next"
+    root.mkdir()
+    shutil.copytree("../components/config",Path(folder)/"components/config")
     for name in ["Cargo.toml","Cargo.lock"]:
         shutil.copy(name,root)
-    for name in ["crates","contract"]:
+    for name in ["crates","contract","fixtures","host","plugins"]:
         shutil.copytree(name,root/name)
     db = root/"crates/ledger/src/database.rs"
     marker = '            #[cfg(test)]\n            crate::tests::cut("after");'
