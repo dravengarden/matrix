@@ -65,7 +65,7 @@ def program(env, role, stream, opened=False):
     root = work / "candidate-tests"
     if not receipt.exists():
         args = ["cargo", "test", "--locked", "--no-run", "--message-format=json",
-                "--target-dir", str(root), "-p", crate]
+                "--target-dir", str(root), "--config", "build.build-dir=" + json.dumps(str(root)), "-p", crate]
         args += ["--lib"] if kind == "lib" else ["--test", target]
         if opened:
             args += ["--features", "claude-open"]
@@ -83,7 +83,7 @@ def program(env, role, stream, opened=False):
         result.check_returncode()
         binary, = binaries
         if not binary.is_relative_to(root.resolve()) or revision("HEAD") != head:
-            raise ValueError("foreign test executable")
+            raise ValueError(f"foreign test executable {binary} outside {root}")
         # Freeze the executable before another Cargo invocation can replace it.
         dest = work / receipt.stem
         dest.hardlink_to(binary)
