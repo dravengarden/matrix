@@ -13,7 +13,7 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
         "Call {id} ended: {result}. Read it with matrix_execute, action calls.result and arguments {{\"call\":\"{id}\"}}."
     );
     let changed = tx.execute(
-        "UPDATE agent_calls SET state=?,ended_ms=?,notice_text=?,notice='owed'
+        "UPDATE agent_calls SET state=?,ended_ms=?,notice_text=?,notice=CASE WHEN input_digest LIKE 'silent:%' THEN 'dropped' ELSE 'owed' END
         WHERE call=? AND state='open'",
         (state, now, text, id),
     )?;
@@ -847,6 +847,36 @@ fn refusal_order_and_spacing_survive_clock_rollback() -> Result<()> {
         assert!(resting(&tx, "p", "c", now + 1000)?);
         assert!(resting(&tx, "p", "c", now + pause(number) - 1)?);
         assert!(!resting(&tx, "p", "c", now + pause(number))?);
+    }
+    Ok(())
+}
+
+#[test]
+fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE agent_calls(call,input_digest,state,ended_ms,notice_text,notice);",
+    )?;
+    for (tag, want) in [
+        ("silent:analysis:abc", "dropped"),
+        ("notify:design_review:abc", "owed"),
+        ("abcdef", "owed"),
+    ] {
+        tx.execute(
+            "INSERT INTO agent_calls VALUES(?1,?1,'open',NULL,NULL,'none')",
+            [tag],
+        )?;
+        rest(&tx, tag, "finished", 1)?;
+        rest(&tx, tag, "finished", 2)?;
+        assert_eq!(
+            tx.query_row(
+                "SELECT notice,ended_ms FROM agent_calls WHERE call=?",
+                [tag],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?))
+            )?,
+            (want.into(), 1)
+        );
     }
     Ok(())
 }

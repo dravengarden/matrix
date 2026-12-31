@@ -7,7 +7,9 @@ use super::{
     Door, FAMILIES,
     answer::{no, ok, refused},
     calls::{self, Mode},
-    control, documents, own, review, sessions,
+    control, documents, own,
+    programs::Program,
+    review, sessions,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
@@ -18,7 +20,7 @@ const PROFILE: &str = "v2_compact";
 
 /// Every read of the old Matrix, in its order.
 #[rustfmt::skip]
-const READ_OPERATIONS: &[&str] = &[
+pub(super) const READ_OPERATIONS: &[&str] = &[
     "control.list",
     "control.describe",
     "control.read",
@@ -152,7 +154,7 @@ const INVOKE_OPERATIONS: &[&str] = &[
 
 /// Every topic of the old Matrix.
 #[rustfmt::skip]
-const HELP_TOPICS: &[&str] = &[
+pub(super) const HELP_TOPICS: &[&str] = &[
     "query",
     "cards",
     "session",
@@ -237,12 +239,16 @@ const ACTIONS_END: &str =
     "// All mutations require a stable operation. Receipts are scoped to this parent session.\n";
 const NO_PROGRAMS: &str =
     "// General read programs are unavailable. Use help and matrix_execute.\n";
-// load returns fewer fields than the old one, and only this exact program runs.
+const EXAMPLE: &str =
+    "return (await matrix.sessions.list({query:'review'})).map(s=>({id:s.id,status:s.status}));";
+// load returns fewer fields than the old one.
 const SKILLS: &str = r#"export type SkillId="review"|"prepare-delegation"|"dispatch-plan"|"perf"|"upgrade";
 export type SkillLoad={id:SkillId;uri:string;digest:string;skill_md:string;config_revision:number;migrated:boolean;routing_source:"skills";config:unknown};
-// matrix_read({code:'return await matrix.skills.load("review");'}) -> SkillLoad. Exactly this program, with any SkillId.
+// matrix_read({code:'return await matrix.skills.load("review");'}) -> SkillLoad.
 // Explicit invocation only. load returns immutable skill text and live owner config together; reuse it.
 "#;
+
+type Card = (&'static str, fn(&Door) -> String);
 
 /// One topic of the help, declared by the family that answers its operations.
 pub(super) struct Topic {
@@ -254,7 +260,7 @@ pub(super) struct Topic {
     /// Its lines in the topic `actions`.
     pub(super) actions: fn(&Door) -> String,
     /// Exact help for one operation.
-    pub(super) cards: &'static [(&'static str, &'static str)],
+    pub(super) cards: &'static [Card],
 }
 
 const TOPICS: &[Topic] = &[
@@ -358,32 +364,40 @@ fn topics(topic: &str) -> Option<Vec<&str>> {
     Some(topics)
 }
 
-pub(super) fn read(
-    door: &Door,
-    code: &str,
-    language: Option<&str>,
-    timeout_ms: Option<u64>,
-) -> Value {
-    let programs = || {
-        refused(
-            "only_calls_help",
-            r#"Programs are not available in the new Matrix yet. matrix_read({help:"index"}) lists what works."#,
-        )
-    };
-    if language != Some("js") || !timeout_ms.is_none_or(|n| (1..=60000).contains(&n)) {
-        return programs();
+pub(super) fn no_programs() -> Value {
+    refused(
+        "only_calls_help",
+        r#"Programs are not available in the new Matrix yet. matrix_read({help:"index"}) lists what works."#,
+    )
+}
+
+/// The literal programs that need no sandbox, on every Machine.
+pub(super) fn read(door: &Door, program: &Program) -> Option<Value> {
+    if program.language.as_deref() != Some("js")
+        || program.format.as_deref() == Some("module")
+        || !program.timeout_ms.is_none_or(|n| (1..=60000).contains(&n))
+    {
+        return None;
     }
     if door.root.settings_integration
-        && let Some(id) = crate::join::skills::requested(code)
+        && let Some(id) = crate::join::skills::requested(&program.code)
     {
-        return match door.root.load_skill(&door.binding.launch.session_id, id) {
-            Ok(data) => ok(data),
-            Err(_) => no("skill_unavailable"),
-        };
+        return Some(skill(door, id));
     }
-    match requested(code) {
-        Some(topic) => help(door, &topic).map_or_else(|refusal| refusal, ok),
-        None => programs(),
+    requested(&program.code).map(|name| topic(door, &name))
+}
+
+pub(super) fn topic(door: &Door, name: &str) -> Value {
+    help(door, name).map_or_else(|refusal| refusal, ok)
+}
+
+pub(super) fn skill(door: &Door, id: &str) -> Value {
+    if !(SKILLS_TOPIC.open)(door) {
+        return missing("skills.load");
+    }
+    match door.root.load_skill(&door.binding.launch.session_id, id) {
+        Ok(data) => ok(data),
+        Err(_) => no("skill_unavailable"),
     }
 }
 
@@ -416,7 +430,7 @@ fn single(door: &Door, name: &str, revision: &str) -> Result<Value, Value> {
         .flat_map(|topic| topic.cards)
         .find(|(op, _)| *op == name);
     let mut value = if let Some((_, types)) = card {
-        json!({"operation":name,"types":types})
+        json!({"operation":name,"types":types(door)})
     } else {
         // Agents ask for the operation they are about to call; answer with
         // the topic that documents it.
@@ -449,12 +463,28 @@ fn open(door: &Door) -> impl Iterator<Item = &'static Topic> {
 
 fn index(door: &Door) -> Value {
     let skills = (SKILLS_TOPIC.open)(door).then_some("skills.load");
-    let read: Vec<_> = ["api.help"].into_iter().chain(skills).collect();
     let help: Vec<_> = open(door)
         .map(|topic| topic.name)
         .chain(["read", "actions"])
         .collect();
-    json!({"read":read,"actions":operations(door),"help":help,"note":NO_PROGRAMS.trim_start_matches("// ").trim_end()})
+    let working = operations(door);
+    if !door.programs {
+        let read: Vec<_> = ["api.help"].into_iter().chain(skills).collect();
+        return json!({"read":read,"actions":working,"help":help,"note":NO_PROGRAMS.trim_start_matches("// ").trim_end()});
+    }
+    let read: Vec<_> = READ_OPERATIONS
+        .iter()
+        .filter(|op| **op == "api.help" || skills == Some(**op) || working.contains(op))
+        .collect();
+    let actions: Vec<_> = working
+        .iter()
+        .filter(|op| !READ_OPERATIONS.contains(op) || INVOKE_OPERATIONS.contains(op))
+        .collect();
+    let mut value = json!({"read":read,"actions":actions,"help":help});
+    if working.contains(&"sessions.list") {
+        value["example"] = json!(EXAMPLE);
+    }
+    value
 }
 
 fn actions(door: &Door) -> String {
@@ -476,10 +506,39 @@ fn actions(door: &Door) -> String {
     text
 }
 
+/// The SDK of the operations that work, in one piece as in the old Matrix.
 fn read_types(door: &Door) -> String {
-    let mut text = String::from(NO_PROGRAMS);
-    if (SKILLS_TOPIC.open)(door) {
-        text.push_str(SKILLS);
+    let skills = (SKILLS_TOPIC.open)(door);
+    if !door.programs {
+        return NO_PROGRAMS.to_owned() + if skills { SKILLS } else { "" };
+    }
+    let mut text = String::from(SDK_HEADER);
+    let topics: Vec<_> = open(door)
+        .filter(|topic| {
+            let mut reads = operations(door).into_iter();
+            topic.name == "skills"
+                || reads.any(|op| {
+                    READ_OPERATIONS.contains(&op) && op.split('.').next() == Some(topic.name)
+                })
+        })
+        .map(|topic| {
+            (topic.value)(door)["types"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned()
+        })
+        .collect();
+    // Declarations that several topics share appear once.
+    for shared in [TEXT_TYPES, SESSION_VIEW, SESSION_TYPES] {
+        if topics.iter().any(|types| types.contains(shared)) {
+            text.push_str(shared);
+        }
+    }
+    for mut types in topics {
+        for shared in [SDK_HEADER, TEXT_TYPES, SESSION_VIEW, SESSION_TYPES] {
+            types = types.replace(shared, "");
+        }
+        text.push_str(&types);
     }
     text
 }
@@ -494,7 +553,7 @@ fn revision(door: &Door) -> String {
         hash.update((topic.value)(door).to_string());
         for (op, text) in topic.cards {
             hash.update(op);
-            hash.update(text);
+            hash.update(text(door));
         }
     }
     format!("{:x}", hash.finalize())[..16].to_owned()

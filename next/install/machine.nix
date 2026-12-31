@@ -1,6 +1,7 @@
 # Independent of the service closure and the separately pinned resident.
 { pkgs, runCommand, writeShellScript, python3, package, bubblewrap }:
 let
+  programs = pkgs.callPackage ./programs.nix { };
   readerGit = import ../../nix/next-machine-copy/checkout.nix { inherit pkgs; reader = true; };
   exportRoots = writeShellScript "matrix-next-workspaces" ''
     exec ${python3}/bin/python3 -I ${./workspaces.py} "$@"
@@ -17,4 +18,5 @@ in runCommand "matrix-next-machine-units" {
   cp ${package}/bin/matrix-next-files "$out/bin/matrix-next-files"
   ln -s ${readerGit} "$out/bin/matrix-checkout-git"
   ln -s ${bubblewrap}/bin/bwrap "$out/bin/matrix-check-sandbox"
+  ln -s ${programs}/bin/* "$out/bin/"
 ''
