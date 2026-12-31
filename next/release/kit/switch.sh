@@ -4,7 +4,7 @@
 # Takes a copy of the ledger, looks whether anybody works, puts service.to-NEW.json in place, activates the
 # release and returns to the old version WITH ITS OWN configuration when the new one is not healthy.
 set -u
-OLD=$1; NEW=$2; UNIT=; case ${3:-} in "") ;; --unit=matrix-next-upload.service) UNIT=${3#--unit=} ;; *) echo "refused: $3"; exit 2 ;; esac; . "$(dirname "$(readlink -f "$0")")/common.sh"
+OLD=$1; NEW=$2; UNIT=; MODE=; case ${3:-} in "") ;; --rolling) MODE=--rolling; NO_CLOSE=1 ;; --unit=matrix-next-upload.service) UNIT=${3#--unit=} ;; *) echo "refused: $3"; exit 2 ;; esac; . "$(dirname "$(readlink -f "$0")")/common.sh"
 [ "$(id -u)" = 0 ] || no "root is needed"
 lock; [ ! -e "$MARK" ] || no "a step was cut ($(cat "$MARK")): run recover.sh first"
 [ "$(readlink $H/current)" = "releases/$OLD" ] || no "release $OLD is not the current one"
@@ -13,11 +13,24 @@ lock; [ ! -e "$MARK" ] || no "a step was cut ($(cat "$MARK")): run recover.sh fi
 preflight "$NEW" "$E/service.to-$NEW.json" "$UNIT"
 health || no "the old version is not healthy"
 put $E/service.json "$E/service.of-$OLD.json" || no "copy failed" || exit 3
-quiet
+if [ "$MODE" = --rolling ]; then
+  fresh_copy || no "no fresh backup"
+  python3 -IB "$HERE/signins.py" || no "sign-in in progress"
+  python3 -IB "$HERE/rolling.py" || no "service cannot pause now"
+else
+  quiet
+fi
 window
 before=$(run_id); begin switch "$OLD" "$NEW" "$(readlink $H/previous || echo none)"   # from here a kill is found by recover.sh
 put "$E/service.to-$NEW.json" $E/service.json || exit 3
-if activate "$NEW" && steady; then
+activate "$NEW" "$MODE"; rc=$?
+if [ "$MODE" = --rolling ] && [ "$rc" = 78 ]; then
+  [ "$(run_id)" = "$before" ] && [ "$(readlink "$H/current")" = "releases/$OLD" ] || exit 3
+  read -r _ _ _ previous < "$MARK" || exit 3
+  put "$E/service.of-$OLD.json" "$E/service.json" && before_link "$previous" && finish || exit 3
+  no "release hold refused, old service still running"
+fi
+if [ "$rc" = 0 ] && steady; then
   finish; machine_back; echo "SWITCHED to $NEW"; exit 0
 fi
 echo "not accepted; the old configuration goes back into place"

@@ -172,7 +172,9 @@ def pack(out, rev, base, thin=False, upload=None):
     step(f"packed {label}, its tests may still run")
 
 
-def live(label, minutes, hidden=None, values=None, unit=None):
+def live(label, minutes, hidden=None, values=None, unit=None, rolling=False):
+    if rolling and (hidden or values or unit):
+        no("rolling is only for a service program with unchanged settings and units")
     out = KEEP / label
     made = json.loads((out / "from.json").read_text())
     old, pack = made["old"], f"/var/tmp/matrix-next-{label}"
@@ -198,14 +200,18 @@ def live(label, minutes, hidden=None, values=None, unit=None):
     put(wanted(), f"service.to-{label}.json")
     before = page.counts()
     print(asked(f"sudo python3 -IB {KIT}/rehearse.py {label} {old} /etc/matrix-next/service.to-{label}.json /etc/matrix-next/service.json"))
-    step("rehearsed forward and back, waiting for a moment without a running turn")
+    step("rehearsed forward and back" if rolling else "rehearsed forward and back, waiting for a moment without a running turn")
 
     def switch():
         put(wanted(), f"service.to-{label}.json")
-        code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/switch.sh {old} {label}" + (f" --unit={unit}" if unit else ""))
+        code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/switch.sh {old} {label}" + (" --rolling" if rolling else f" --unit={unit}" if unit else ""))
         print(text)
         return code
-    page.when_quiet(switch, minutes)
+    if rolling:
+        if code := switch():
+            no(f"rolling switch ended with {code}, see its last line")
+    else:
+        page.when_quiet(switch, minutes)
     page.remember({"commit": made["commit"], "kind": "service", "new": label, "old": old, "before": made["base"], **({"values": were} if were else {})})
     page.check_or_back(page.local(live_config()["page"]), before)
     remote(f"rm -r {pack}")      # this run's own upload; the release is staged and healthy
@@ -317,6 +323,7 @@ if __name__ == "__main__":
     two.add_argument("--wait", type=int, default=15, help="minutes")
     two.add_argument("--hide-projects", metavar="MACHINE", help="take the projects of this Machine out of the settings with the same restart")
     two.add_argument("--set", nargs="*", default=[], metavar="PATH=VALUE", help="other values with the same restart; the way back restores them")
+    two.add_argument("--rolling", action="store_true", help="only after independent acceptance and coordinator approval")
     two.add_argument("--unit", choices=["matrix-next-upload.service"], help="this unit differs from the one that runs, and you have read the difference")
     a = parser.parse_args()
     if a.do == "build":
@@ -336,4 +343,4 @@ if __name__ == "__main__":
         again(a.id, a.full)
     else:
         with page.locked(f"service release {a.id}"):
-            live(a.id, a.wait, a.hide_projects, {p: json.loads(v) for p, v in (x.split("=", 1) for x in a.set)}, a.unit)
+            live(a.id, a.wait, a.hide_projects, {p: json.loads(v) for p, v in (x.split("=", 1) for x in a.set)}, a.unit, a.rolling)
