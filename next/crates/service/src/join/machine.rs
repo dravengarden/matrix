@@ -1014,7 +1014,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         != next.binding.launch.provider_auth_generation
                 {
                     let reg = Joined::registration_in(tx, &old.binding.launch.session_id)?;
-                    if reg.is_none_or(|reg| self.service.pins_login(&reg)) {
+                    if reg.is_none_or(|reg| {
+                        self.service.pins_login(&reg)
+                            && self.service.google_home(&reg.digest, old.binding.launch.provider_auth_generation)
+                                .is_none_or(|home| Some(home) != next.binding.launch.provider_auth_generation)
+                    }) {
                         return Err(transcript::Error::Conflict.into());
                     }
                 }
