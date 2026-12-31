@@ -409,6 +409,9 @@ fn choices(
     if cfg.settings_observability {
         list["settings_observability"] = json!(true);
     }
+    if cfg.timings.is_some() {
+        list["timings"] = json!(true);
+    }
     if cfg.settings_evals {
         list["settings_evals"] = json!(true);
     }

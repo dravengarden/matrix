@@ -219,12 +219,12 @@ impl Joined {
         }
         let answers = self.offers.answer_history && crate::http::reads(&headers, "answers");
         let bounded = self.link_owner.is_some();
-        let result = tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(timings::carry_call(move || {
             let _slot = slot;
             self.check_read(identity.as_deref(), &q.session)?;
             let page = self.read_open(&q.session, |tx| transcript_page(tx, &q, answers))?;
             Ok::<_, anyhow::Error>(serde_json::to_vec(&page)?)
-        })
+        }))
         .await;
         match result {
             Ok(Ok(bytes)) if !bounded || within_page_limit(bytes.len()) => (

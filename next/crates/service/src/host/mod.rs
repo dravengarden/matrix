@@ -32,7 +32,10 @@ mod transfers;
 mod trust;
 mod updates;
 
-use crate::{http, join::Joined};
+use crate::{
+    http::{self, Caller},
+    join::Joined,
+};
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
@@ -246,6 +249,10 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         Router::new()
     };
     let mark = service.restore_mark()?;
+    let timings = cfg
+        .timings
+        .clone()
+        .map(|socket| timings::Timings::start(socket, ledger::spent));
     let api = http::commands(service.clone())
         .merge(browsers)
         .merge(extensions)
@@ -283,6 +290,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(trash)
         .merge(account.layer(axum::Extension(auth.clone())))
         .merge(notifications)
+        .merge(timings.as_ref().map(reports).unwrap_or_default())
         .fallback(|| async { StatusCode::NOT_FOUND });
     let doors = access::protect(auth.clone(), http::marked(api, mark), left);
     let doors = match device {
@@ -304,7 +312,24 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     } else {
         app
     };
-    Ok(limits::Places::new().guard(app, move |req| identify(req).is_some()))
+    let app = limits::Places::new().guard(app, move |req| identify(req).is_some());
+    Ok(match timings {
+        Some(timings) => timings.watch(app),
+        None => app,
+    })
+}
+
+/// What the page of the signed-in person measured.
+fn reports(timings: &timings::Timings) -> Router {
+    let timings = timings.clone();
+    let take = move |axum::Extension(who): axum::Extension<Caller>, body: axum::body::Bytes| {
+        let status = match who {
+            Caller::Person { .. } => timings.report(&body),
+            Caller::AgentSession { .. } => StatusCode::FORBIDDEN,
+        };
+        std::future::ready(status)
+    };
+    Router::new().route(timings::PATH, axum::routing::post(take))
 }
 
 fn requests(

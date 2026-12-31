@@ -2213,6 +2213,7 @@ dependencies = [
  "sha2 0.10.9",
  "signin",
  "tempfile",
+ "timings",
  "tokio",
  "tokio-tungstenite",
  "tower",
@@ -2525,6 +2526,20 @@ checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
 dependencies = [
  "num-conv",
  "time-core",
+]
+
+[[package]]
+name = "timings"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "http-body",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
 ]
 
 [[package]]

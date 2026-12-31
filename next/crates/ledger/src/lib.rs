@@ -18,6 +18,7 @@ mod pages;
 pub use packed::packed_bound;
 pub use pages::{Cause, Entry, Pending, Unresolved};
 mod snapshots;
+mod spent;
 mod turns;
 mod watch;
 
@@ -28,6 +29,7 @@ use std::sync::{Arc, Mutex};
 pub use attempts::{Item, Status};
 use database::Database;
 pub use erase::{ERASED, Table};
+pub use spent::spent;
 pub use watch::Watch;
 
 #[derive(Clone)]

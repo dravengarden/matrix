@@ -18,6 +18,7 @@ import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
 import { CheckoutReport } from "./checkouts.ts";
+import { Timings } from "./timings.ts";
 import { TrashClock } from "./trashClock.ts";
 import { Library } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
@@ -79,7 +80,9 @@ let descriptor: Json | undefined;
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
 import { movedAccounts } from "../install/claude-guard.ts";
-const network = globalThis.fetch.bind(globalThis);
+const timings = new Timings(globalThis.fetch.bind(globalThis),
+  /adapter-([0-9a-f]{12})/.exec(document.currentScript?.getAttribute?.("src") ?? "")?.[1] ?? "");
+const network = migrating ? globalThis.fetch.bind(globalThis) : timings.fetch;
 const Native = globalThis.WebSocket;
 /** The conversation of the address. The page takes it out before its line starts. */
 let asked = globalThis.location?.search ? new URLSearchParams(location.search).get("session") ?? undefined : undefined;
@@ -192,6 +195,7 @@ Object.assign(globalThis, {
   matrixExtensions: (session: string) => active?.connected()?.checkout.extensions(session) === true,
   matrixRepository: (session: string) => active?.connected()?.checkout.repository(session) === true,
   matrixSettings: settings,
+  matrixTimings: timings.monitor,
   matrixAccountAction: (account: unknown, action: unknown) => accountActionForPerson(account, action, call),
   matrixQueue: async (session: string, edit: Edit): Promise<Edited> =>
     (await active?.connected()?.edit(session, edit)) ?? { state: "refused", reason: away("new") },
@@ -258,6 +262,7 @@ function forgetPage(): void {
 function publish(next: Access, finishReply = false): void {
   if (next === "signed-out") {
     trashClock.clear();
+    timings.clear();
     if (!migrating) forgetPage();
   }
   if (next === state) return;
@@ -685,7 +690,9 @@ async function call(path: string, init: RequestInit): Promise<Response> {
   const wait = !migrating && foregroundRead(path, init);
   if (wait) {
     const generation = signOutGeneration;
+    const asked = performance.now();
     await wait;
+    init = Object.assign({ ...init }, { waited: performance.now() - asked });
     if (generation !== signOutGeneration || page.left) throw new Error("Sign in again.");
   }
   if (path !== "/v1/settings/providers" || (init.method ?? "GET") !== "GET")
@@ -1114,13 +1121,13 @@ class Line extends EventTarget {
   readonly #lostSides = new Set<Side>();
   /** What a line hands to the page comes from the ledger of the page. */
   #same(reply: Response): void {
-    try { same(reply); } catch (error) { this.#finish(1012, false); throw error; }
+    try { same(reply); } catch (error) { this.#finish(1012, false, "restored"); throw error; }
   }
   connected(): Matrix | undefined {
     return this.#both.up.has("new") && state === "ready" && !page.left ? this.#matrix : undefined;
   }
   expired(): void {
-    if (this.#both.up.has("new")) this.#finish(1012, false);
+    if (this.#both.up.has("new")) this.#finish(1012, false, "signed_out");
   }
   #old: WebSocket | undefined;
 
@@ -1128,6 +1135,7 @@ class Line extends EventTarget {
     super();
     activate(this);
     if (!migrating) {
+      timings.lineOpens();
       this.#matrix.navigation = () => leaving;
       this.#matrix.progress = () => {
         if (active === this && !this.#end.signal.aborted) listProgress = Date.now();
@@ -1169,7 +1177,7 @@ class Line extends EventTarget {
     this.#limit = setTimeout(
       () => {
         if (this.readyState === Line.CLOSED || this.#both.open) return;
-        if (this.#both.up.size === 0) return this.#finish(1006, false);
+        if (this.#both.up.size === 0) return this.#finish(1006, false, "no_answer");
         for (const side of sides) if (!this.#both.up.has(side)) this.#lost(side);
       },
       Math.max(this.#patience, this.#begun - cameBack < BACK_MS ? BACK_MS : ANSWER_MS),
@@ -1183,12 +1191,12 @@ class Line extends EventTarget {
    *  say something in time. */
   returned(): void {
     const since = this.#both.open ? this.#following.since : this.#begun;
-    if (since !== undefined && cameBack - since > 2000) return this.#finish(1006, false);
+    if (since !== undefined && cameBack - since > 2000) return this.#finish(1006, false, "slept");
     if (migrating || !this.#both.open) return;
     const heard = this.#heard;
     clearTimeout(this.#silence);
     this.#silence = setTimeout(() => {
-      if (this.#heard === heard && this.#following.since === undefined) this.#finish(1006, false);
+      if (this.#heard === heard && this.#following.since === undefined) this.#finish(1006, false, "silent_return");
     }, Math.max(WAKE_MS, heard + BEAT_MS - Date.now()));
   }
 
@@ -1203,6 +1211,7 @@ class Line extends EventTarget {
     if (!this.#both.up.has("new")) return;
     watchFirst = false;
     confirmed = 0;
+    if (!migrating) timings.lineOpened();
     globalThis.dispatchEvent(new Event(CONNECTED));
     // An open form then reads its choices anew.
     globalThis.dispatchEvent(new Event("cowboy:agents-updated"));
@@ -1215,10 +1224,10 @@ class Line extends EventTarget {
    *  and opens a new line after that, so the open conversations are read later. */
   #probe(message: Json): void {
     if (migrating || !this.#both.up.has("new")) return this.#emit(message);
-    if (Date.now() > this.#heard + QUIET_MS) return this.#finish(1012, false);
+    if (Date.now() > this.#heard + QUIET_MS) return this.#finish(1012, false, "silent");
     this.#matrix
       .refresh(this.#end.signal, () => this.#emit(message))
-      .catch(() => this.#finish(1012, false));
+      .catch(() => this.#finish(1012, false, "probe_failed"));
   }
 
   #emit(message: Json): void {
@@ -1334,6 +1343,7 @@ class Line extends EventTarget {
           clearOffered = told["call_clear"] === true;
           Object.assign(globalThis, { matrixOffers: { ...told, ...settingsOffers(list) } });
           offerRead(list);
+          if (!migrating && record(list)) timings.offer(list["timings"] === true);
           return list;
         });
       const [greeting, ready] = await Promise.all([
@@ -1433,8 +1443,10 @@ class Line extends EventTarget {
       this.#matrix.earlyConversation(session);
   }
 
-  #finish(code: number, wasClean: boolean): void {
+  /** `why` is one of a few fixed words, for the timings. */
+  #finish(code: number, wasClean: boolean, why = "lost"): void {
     if (this.readyState === Line.CLOSED) return;
+    if (!migrating && active === this) timings.lineCloses(why, Date.now() - this.#begun);
     // Resolve any open side panel as unconfirmed while the page still
     // accepts its matched event. A new connection must not resend it.
     this.#matrix.paid?.close();
@@ -1488,7 +1500,7 @@ class Line extends EventTarget {
   }
 
   close(): void {
-    this.#finish(1000, true);
+    this.#finish(1000, true, "page_closed");
   }
 }
 
@@ -1564,6 +1576,7 @@ if (!migrating) {
       if (event.newValue !== null && principal() === (descriptor?.["user_id"] ?? cachedUser)) return;
       publish("signed-out");
     });
+    timings.appOpens();
     if (returning) publish("away");
     opening = open();
     if (!ended) prepare();
