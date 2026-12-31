@@ -6,7 +6,7 @@ use super::{
 use crate::{
     generated::{DeliveryMode, DeliveryTarget},
     join::{
-        control::{INVALID, Target, Way, again, past},
+        control::{INVALID, Target, Way, again, content::Message, past},
         present::NoRoom,
     },
 };
@@ -43,9 +43,8 @@ pub(super) fn options(door: &Door, input: &Value) -> Result<Value, Error> {
         .map_err(|_| "unavailable".into())
 }
 
-// The old text without what is missing here: content and the wait command of
-// the CLI.
-const SUBMIT: &str = "{session_id:string,text:string,delivery?:'next_turn'|'current_turn'|'next_checkpoint'|'interrupt'|'session_default',target?:{worker_epoch:string,turn_id:string},front?:boolean,force?:boolean,notify?:boolean,wait_ms_before_async?:integer}; omitted delivery is next_turn. notify:true (next_turn, another session) queues one [Matrix] notice into this session when that prompt's turn ends (and a no-activity reminder): end your turn instead of polling; the receipt's next says what to do. wait_ms_before_async requires notify:true; the watch falls back to its notice. Read queue.options for exact target and native controls. next_checkpoint consumes after foreground tools or at turn end. interrupt requires target, cancels that turn and sends once while preserving Pause/other rows. session_default resolves before self-steer checks. Observe pending/unknown receipts; never retry with a new operation. To correct a running target use current_turn; a not_delivered receipt means its turn already ended, so resubmit as next_turn with notify:true";
+// The old text without the wait command of the CLI.
+const SUBMIT: &str = "{session_id:string,text:string,content?:unknown[],delivery?:'next_turn'|'current_turn'|'next_checkpoint'|'interrupt'|'session_default',target?:{worker_epoch:string,turn_id:string},front?:boolean,force?:boolean,notify?:boolean,wait_ms_before_async?:integer}; omitted delivery is next_turn. notify:true (next_turn, another session) queues one [Matrix] notice into this session when that prompt's turn ends (and a no-activity reminder): end your turn instead of polling; the receipt's next says what to do. wait_ms_before_async requires notify:true; the watch falls back to its notice. Read queue.options for exact target and native controls. next_checkpoint consumes after foreground tools or at turn end. interrupt requires target, cancels that turn and sends once while preserving Pause/other rows. session_default resolves before self-steer checks. Observe pending/unknown receipts; never retry with a new operation. To correct a running target use current_turn; a not_delivered receipt means its turn already ended, so resubmit as next_turn with notify:true";
 
 /// How long the answer waits for the worker to take an addition to its turn.
 const REPLY: Duration = Duration::from_millis(500);
@@ -113,7 +112,7 @@ fn flag(input: &Value, key: &str) -> Result<bool, Error> {
 const CHECK: &str = "check required fields, argument types and accepted enum options";
 
 /// The delivery, checked as in the old Matrix, and the text.
-fn message(input: &Value, delivery: &str) -> Result<(Way, String), Error> {
+fn message(input: &Value, delivery: &str) -> Result<(Way, Message), Error> {
     let turn = match delivery {
         "current_turn" | "next_checkpoint" | "interrupt" => true,
         "next_turn" | "wrap_up" => false,
@@ -143,20 +142,20 @@ fn message(input: &Value, delivery: &str) -> Result<(Way, String), Error> {
             "this command route takes queued delivery; consult queue.options for supported delivery modes",
         ));
     }
-    if input
-        .get("content")
-        .is_some_and(|content| content.as_array().is_none_or(|parts| !parts.is_empty()))
-    {
-        return Err(argument(
-            "content is not accepted in the new Matrix; send text",
-        ));
-    }
     let Some(text) = input.get("text") else {
         return Err(argument("text is required"));
     };
-    let text = text.as_str().ok_or_else(|| argument(CHECK))?.to_owned();
-    if text.trim().is_empty() {
+    let text = text.as_str().ok_or_else(|| argument(CHECK))?;
+    let content = match input.get("content") {
+        Some(content) => content.as_array().ok_or_else(|| argument(CHECK))?,
+        None => &Vec::new(),
+    };
+    let text = Message::new(text, content).map_err(argument)?;
+    if text.text.trim().is_empty() {
         return Err(argument("text must not be empty"));
+    }
+    if matches!(delivery, "current_turn" | "next_checkpoint") && !text.only_text() {
+        return Err(argument("a running turn takes only text blocks"));
     }
     if delivery == "interrupt" && input.get("delivery").is_none() {
         return Ok((Way::Past(None), text));

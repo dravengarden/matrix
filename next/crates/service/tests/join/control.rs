@@ -369,6 +369,39 @@ async fn a_forced_message_passes_the_turn_and_the_pause() -> Result<()> {
     r.host.stop().await
 }
 
+/// The blocks of the old Matrix arrive as text and attachments.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_message_carries_images_and_files() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| v["uploads"] = json!(true)).await?;
+    r.finish(TARGET, "EndTurn").await?;
+    let content = json!([
+        {"type":"text","text":"look"},
+        {"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="},
+        {"type":"resource","resource":{"uri":"file:///x/notes.md","mimeType":"text/markdown","text":"a note"}},
+    ]);
+    let ask = submit(TARGET, "title", json!({"content":content}));
+    let sent = r.apply("files", ask.clone()).await?;
+    assert_eq!(sent["value"]["status"], "accepted", "{sent}");
+    r.until("the message did not arrive", |r| r.texts(TARGET).len() == 2)
+        .await?;
+    ensure!(r.texts(TARGET)[1] == "look");
+    assert_eq!(r.blocks[0]["data"], "iVBORw0KGgo=", "{}", r.blocks);
+    assert_eq!(r.blocks[1]["resource"]["text"], "a note", "{}", r.blocks);
+    assert_eq!(r.apply("files", ask).await?, sent);
+    let audio = submit(
+        TARGET,
+        "x",
+        json!({"content":[{"type":"audio","data":"AAAA"}]}),
+    );
+    let audio = r.apply("audio", audio).await?;
+    assert_eq!(audio["value"]["status"], "rejected", "{audio}");
+    r.pump(500).await?;
+    ensure!(r.texts(TARGET).len() == 2);
+    r.host.stop().await
+}
+
 /// A person puts the waiting message into the running turn.
 #[tokio::test]
 #[ignore = "staged service"]

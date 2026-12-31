@@ -4,6 +4,7 @@ use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 use std::collections::BTreeSet;
 
+pub(crate) mod content;
 pub(crate) mod past;
 
 /// A watch older than this stops silently; the sender can still read state.
@@ -383,12 +384,13 @@ impl Joined {
         &self,
         session: &str,
         prompt: &str,
-        text: &str,
+        message: &content::Message,
         way: Way,
         mut order: Order,
     ) -> Result<()> {
         ensure!(!(self.full)(), present::NoRoom);
         let by = Principal::Agent(order.caller.clone());
+        let text = &*message.text;
         if let Way::Turn(target, checkpoint) = way {
             let probe = Request::Info(serde_json::from_value(
                 json!({"tag":"info","session":session}),
@@ -423,12 +425,13 @@ impl Joined {
             Way::Queue { front } => (front, None),
             Way::Turn(..) => bail!("no way"),
         };
+        let content = self.attach(session, message)?;
         let request = Request::Prompt(Prompt {
             wrap: None,
             held: None,
             pause_mark: None,
             own_holds: None,
-            content: None,
+            content,
             tag: PromptTag::Prompt,
             operation: prompt.into(),
             session: session.into(),

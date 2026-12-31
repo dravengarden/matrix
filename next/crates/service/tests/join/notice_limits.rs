@@ -9,6 +9,8 @@ struct Rig {
     grants: BTreeMap<String, Value>,
     seq: BTreeMap<String, u64>,
     prompts: Vec<(String, String, String)>, // session, text, id
+    /// The last prompt as the worker got it.
+    blocks: Value,
     replies: BTreeMap<String, Value>,
     other: Vec<String>,
     n: u64,
@@ -62,6 +64,7 @@ impl Rig {
             grants: Default::default(),
             seq: Default::default(),
             prompts: vec![],
+            blocks: Value::Null,
             replies: Default::default(),
             other: vec![],
             n: 0,
@@ -183,7 +186,13 @@ impl Rig {
                     "prompt" => {
                         let s = c["session_id"].as_str().unwrap().to_owned();
                         let id = c["command_id"].as_str().unwrap().to_owned();
-                        let text = c["content"][0]["text"].as_str().unwrap_or_default();
+                        // Attachments stand before the text.
+                        let text = c["content"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find_map(|block| block["text"].as_str())
+                            .unwrap_or_default();
                         if text.starts_with("Call ") && !self.refuse.is_empty() {
                             let reason = self.refuse.remove(0);
                             self.refused
@@ -191,11 +200,8 @@ impl Rig {
                             self.refusal(&s, &id, reason).await?;
                             continue;
                         }
-                        self.prompts.push((
-                            s.clone(),
-                            c["content"][0]["text"].as_str().unwrap().into(),
-                            id.clone(),
-                        ));
+                        self.blocks = c["content"].clone();
+                        self.prompts.push((s.clone(), text.to_owned(), id.clone()));
                         if self.lag > 0 {
                             tokio::time::sleep(Duration::from_millis(self.lag)).await;
                         }
