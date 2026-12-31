@@ -30,6 +30,10 @@ pub fn named(root: &Path, provider: &str) -> Result<(Value, String)> {
             include_bytes!("../../../../plugins/codex-deepseek/manifest.json"),
             include_bytes!("../../../../plugins/codex-deepseek/program.json"),
         ),
+        "claude-deepseek" => (
+            include_bytes!("../../../../plugins/claude-deepseek/manifest.json"),
+            include_bytes!("../../../../plugins/claude-deepseek/program.json"),
+        ),
         "deepseek-harness" => (
             include_bytes!("../../../../plugins/deepseek-harness/manifest.json"),
             include_bytes!("../../../../plugins/deepseek-harness/program.json"),

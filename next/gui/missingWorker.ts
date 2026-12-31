@@ -4,7 +4,7 @@ import { acknowledged, type Service } from "./service.ts";
 
 const marker = "worker:missing:confirm:";
 export function missingEnd(row?: {provider:string; issue?:{state:string;input_id:string} | undefined}): string | undefined {
-  if (!row || !["grok","deepseek-harness","codex-deepseek","matrix-pi-openai"].includes(row.provider) ||
+  if (!row || !["grok","deepseek-harness", "claude-deepseek","codex-deepseek","matrix-pi-openai"].includes(row.provider) ||
       row.issue?.state !== "held" || !row.issue.input_id.startsWith(marker)) return;
   return row.issue.input_id.slice(marker.length) || undefined;
 }

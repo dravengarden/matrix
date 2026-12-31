@@ -18,7 +18,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Every part of the recipe with which Codex signs in and proves who did.
+/// Device identity and the portable credential are separate package methods.
+fn native(provider: &str) -> Option<&'static str> {
+    match provider {
+        "codex" => Some(NATIVE),
+        "grok" => Some("xai-subscription"),
+        _ => None,
+    }
+}
+fn address(provider: &str, url: &str, code: &str) -> Option<String> {
+    let grok = "https://accounts.x.ai/oauth2/device";
+    match provider {
+        "codex" if ADDRESSES.contains(&url) => Some(url.into()),
+        "grok" if url == grok || url == format!("{grok}?user_code={code}") => Some(grok.into()),
+        _ => None,
+    }
+}
 const NATIVE: &str = "chatgpt-subscription";
 const PORTABLE: &str = "chatgpt";
 const VALUE: &str = "auth_json";
@@ -131,6 +146,13 @@ fn hash(identity: &NativeIdentity) -> Result<String> {
 }
 
 impl Shared {
+    pub(in crate::host) fn matches_account(
+        &self,
+        provider: &str,
+        account: &machine_wire::ProviderAccountId,
+    ) -> bool {
+        self.binding.provider == provider && self.account == *account
+    }
     /// `login` is the place where a person signs in. Without its vault the
     /// account keeps what its Machines already have, and takes no sign-in.
     pub fn open(
@@ -144,14 +166,40 @@ impl Shared {
     ) -> Result<Self> {
         let b = &login.binding;
         ensure!(
-            b.provider == "codex" && b.method == NATIVE && login.package.allows("service_login"),
+            matches!(
+                (b.provider.as_str(), b.method.as_str()),
+                ("codex", NATIVE)
+                    | ("grok", "xai-account")
+                    | ("matrix-pi-openai", "api-key")
+                    | ("deepseek-harness", "api-key")
+                    | ("claude-deepseek", "api-key")
+                    | ("codex-deepseek", "api-key")
+            ) && login.package.allows("service_login"),
             "no portable sign-in"
         );
-        let [portable_schema, projection_schema, fingerprint] = login
-            .package
-            .portable()
-            .context("no portable contract")?
-            .map(str::to_owned);
+        let [portable_schema, projection_schema, fingerprint] = if b.method == "api-key" {
+            let [schema, projection] = login.package.key_schemas().context("no key contract")?;
+            ensure!(
+                if b.provider == "matrix-pi-openai" {
+                    schema == "openai-api-key-v1" && projection == format!("{}-env-v1", b.provider)
+                } else {
+                    schema == "deepseek-api-key-v1"
+                        && projection == format!("{}-gateway-v1", b.provider)
+                },
+                "wrong key contract"
+            );
+            [
+                schema.to_owned(),
+                projection.to_owned(),
+                b.fingerprint.clone(),
+            ]
+        } else {
+            login
+                .package
+                .portable()
+                .context("no portable contract")?
+                .map(str::to_owned)
+        };
         let account = vault.and_then(|v| v.account(&b.account_id).ok());
         if account.is_none() {
             eprintln!("Account vault unavailable, no sign-in or refresh is kept");
@@ -166,8 +214,17 @@ impl Shared {
                 fingerprint,
                 portable_schema,
                 projection_schema,
-                method: PORTABLE.into(),
-                values: BTreeSet::from([VALUE.into()]),
+                method: if b.provider == "codex" {
+                    PORTABLE.into()
+                } else {
+                    b.method.clone()
+                },
+                values: BTreeSet::from([if b.method == "api-key" {
+                    "api_key"
+                } else {
+                    VALUE
+                }
+                .into()]),
             },
             signer: portable::SigningKey::open(a.service_signer.clone().context("no signer")?)?,
             sign_ins: Records::install(db.clone(), &format!("one:{scope}"), &b.machine)?,
@@ -259,6 +316,8 @@ impl Shared {
         let envelope = vault.seal_wipe(provider, machine, recipient, &self.signer)?;
         let (id, generation) = (nonce()?, envelope.auth_generation);
         self.sent.above(&self.binding, generation)?;
+        self.sent
+            .removed_floor(&self.binding, machine, generation)?;
         if send(Out::ApplyProviderAuth {
             request_id: id.clone(),
             envelope: Box::new(envelope),
@@ -271,7 +330,12 @@ impl Shared {
     /// The answer of such a Machine.
     pub fn wiped(&self, machine: &str, event: &Event) -> Result<()> {
         let id = match event {
-            Event::ProviderAuthReceipt { request_id, .. } => request_id,
+            Event::ProviderAuthReceipt {
+                request_id,
+                provider_id,
+                account_id,
+                ..
+            } if self.matches_account(provider_id, account_id) => request_id,
             Event::CommandResult {
                 request_id,
                 accepted: false,
@@ -327,7 +391,10 @@ impl Login {
         scope: &str,
     ) -> Result<()> {
         let first = Records::install(db.clone(), &format!("at:{scope}"), &self.binding.machine)?;
-        if let Some(row) = first.read(None)? {
+        if let Some(row) = first
+            .read(None)?
+            .filter(|row| row.binding.same_shared_account(&self.binding))
+        {
             self.generation.store(row.generation, Ordering::Release);
         }
         self.place = Some(Place {
@@ -418,8 +485,12 @@ impl Login {
     pub(in crate::host) fn stands_for(&self) -> Option<&str> {
         self.shared().map(|s| s.scope.as_str())
     }
-    pub(in crate::host) fn has_account(&self, id: &machine_wire::ProviderAccountId) -> bool {
-        self.place.is_some() && self.binding.account_id == *id
+    pub(in crate::host) fn has_account(
+        &self,
+        provider: &str,
+        id: &machine_wire::ProviderAccountId,
+    ) -> bool {
+        self.place.is_some() && self.binding.provider == provider && self.binding.account_id == *id
     }
 
     fn signs_in(&self, place: &Place, route: &Route) -> bool {
@@ -444,8 +515,12 @@ impl Login {
         send: &SendFrame,
     ) -> Result<Option<LoginView>> {
         ensure!(
-            who.strip_prefix("person:")
-                .is_some_and(|s| !s.trim().is_empty()),
+            (who == "local"
+                && self.binding.method == "api-key"
+                && !matches!(cmd, Command::Logout(_)))
+                || who
+                    .strip_prefix("person:")
+                    .is_some_and(|s| !s.trim().is_empty()),
             "person required"
         );
         ensure!(self.signs_in(place, route), "sign in at the account");
@@ -463,6 +538,9 @@ impl Login {
                 }
                 Some(q.operation.as_str())
             }
+            Command::SubmitLoginCode(q) if self.binding.method == "api-key" => {
+                Some(q.request_id.as_str())
+            }
             Command::LoginStatus(q) => q.request_id.as_deref(),
             Command::CancelLogin(q) => Some(q.request_id.as_str()),
             _ => anyhow::bail!("unsupported login command"),
@@ -476,6 +554,44 @@ impl Login {
             return Ok(None);
         }
         ensure!(row.who == who, "different requester");
+        if let Command::SubmitLoginCode(q) = cmd {
+            ensure!(
+                online
+                    && live.installed
+                    && row.binding == self.binding
+                    && live.cancel.is_none()
+                    && view(&row, &mut live, now()).input_required == Some(true)
+                    && authority_state(route)?.owner == ac::Owner::New,
+                "no active browser challenge"
+            );
+            let key = q.code.trim();
+            ensure!(
+                q.code.len() <= 4096
+                    && !key.is_empty()
+                    && !q.code.contains(['\r', '\n', '\0'])
+                    && key.bytes().all(|b| b.is_ascii_graphic()),
+                "invalid secret"
+            );
+            live.challenge = None;
+            let shared = &place.shared;
+            let bundle = Bundle {
+                portable_schema: shared.contract.portable_schema.clone(),
+                method_id: "api-key".into(),
+                values: BTreeMap::from([("api_key".into(), STANDARD.encode(key))]),
+            };
+            let identity = format!("{:x}", Sha256::digest(row.id.as_bytes()));
+            records.finish(&row, &identity)?;
+            if let Err(e) =
+                shared
+                    .vault()?
+                    .commit(&shared.contract, &bundle, None, row.generation - 1)
+            {
+                records.fail(&row)?;
+                return Err(e);
+            }
+            shared.changed.notify_one();
+            row.state = "completed".into();
+        }
         if matches!(cmd, Command::CancelLogin(_)) && row.open() {
             // Only the line that began it can still complete it.
             let begun = live.device.as_ref() == Some(&row.id);
@@ -561,9 +677,30 @@ impl Login {
             delivering: std::mem::take(&mut live.delivering),
             ..Default::default()
         };
-        let (begin, _) = self.pending(&row, live)?;
+        if self.binding.method == "api-key" {
+            live.challenge = Some((
+                row.id.clone(),
+                if self.binding.provider == "matrix-pi-openai" {
+                    "https://platform.openai.com/api-keys"
+                } else {
+                    "https://platform.deepseek.com/api_keys"
+                }
+                .into(),
+                None,
+                row.created.saturating_add(900000),
+            ));
+            return shared.sign_ins.mark(&row, "sent");
+        }
+        let (mut begin, _) = self.pending(&row, live)?;
+        if let Out::BeginLogin { auth_method, .. } = &mut begin {
+            *auth_method = Some(
+                native(&self.binding.provider)
+                    .context("unsupported subscription")?
+                    .into(),
+            );
+        }
         ensure!(
-            matches!(&begin, Out::BeginLogin { auth_method: Some(m), .. } if m == NATIVE),
+            matches!(&begin, Out::BeginLogin { auth_method: Some(m), .. } if Some(m.as_str()) == native(&self.binding.provider)),
             "unexpected login command"
         );
         if send(begin) {
@@ -673,13 +810,13 @@ impl Login {
                 && request_id == &row.id
                 && provider == &self.binding.provider
                 && live.cancel.is_none()
-                && ADDRESSES.contains(&verification_url.as_str())
                 && (1..=64).contains(&code.len())
                 && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') =>
             {
                 live.challenge = Some((
                     row.id,
-                    verification_url.clone(),
+                    address(provider, verification_url, code)
+                        .context("unexpected device address")?,
                     Some(code.clone()),
                     (*expires_at_ms).max(0) as u64,
                 ));
@@ -697,7 +834,9 @@ impl Login {
                     request_id: id.clone(),
                     provider_id: self.binding.provider.clone(),
                     account_id: self.binding.account_id.clone(),
-                    auth_method: NATIVE.into(),
+                    auth_method: native(&self.binding.provider)
+                        .context("unsupported subscription")?
+                        .into(),
                     candidate_request_id: row.id.clone(),
                 }) {
                     live.delivering.cleanup = Some((id, Instant::now()));
@@ -706,11 +845,14 @@ impl Login {
                     Ok(()) => shared.changed.notify_one(),
                     Err(error) => {
                         shared.sign_ins.fail(&row)?;
-                        let reason = if error.is::<OtherIdentity>() {
-                            "Another ChatGPT account. Sign in with the one used before."
-                        } else {
-                            "The sign-in was not kept. Sign in again."
-                        };
+                        let reason =
+                            if error.is::<OtherIdentity>() && self.binding.provider == "grok" {
+                                "Another xAI account. Sign in with the one used before."
+                            } else if error.is::<OtherIdentity>() {
+                                "Another ChatGPT account. Sign in with the one used before."
+                            } else {
+                                "The sign-in was not kept. Sign in again."
+                            };
                         live.reason = Some((row.id, reason.into()));
                     }
                 }
@@ -744,9 +886,9 @@ impl Login {
             method,
             bundle,
             ..
-        } = offer(raw)?;
+        } = offer(raw, &shared.contract.method)?;
         ensure!(
-            row.binding == self.binding && method == NATIVE,
+            row.binding == self.binding && Some(method.as_str()) == native(&self.binding.provider),
             "changed binding"
         );
         self.belongs(&contract)?;
@@ -755,7 +897,7 @@ impl Login {
                 && contract.digest == self.binding.generation_digest,
             "another package"
         );
-        let hash = proven(identity.as_ref())?;
+        let hash = proven(&self.binding.provider, identity.as_ref())?;
         ensure!(shared.sign_ins.agrees(&shared.scope, &hash)?, OtherIdentity);
         shared.sign_ins.finish(row, &hash)?;
         shared
@@ -776,23 +918,25 @@ impl Login {
     /// What the program of a Machine made of `expected`. The vault decides
     /// alone and at once, so two Machines never both win.
     fn refreshed(&self, shared: &Shared, raw: &str) -> Result<()> {
+        ensure!(self.binding.method != "api-key", "keys require a person");
         let Offer {
             identity,
             contract,
             method,
             bundle,
             expected,
-        } = offer(raw)?;
+        } = offer(raw, &shared.contract.method)?;
         self.belongs(&contract)?;
         ensure!(
-            contract.digest == self.binding.generation_digest
-                || shared.packages.contains(&contract.digest),
+            (contract.digest == self.binding.generation_digest
+                && contract.version == self.binding.provider_version)
+                || (self.binding.provider == "codex" && shared.packages.contains(&contract.digest)),
             "another package"
         );
         let vault = shared.vault()?;
-        let hash = proven(identity.as_ref())?;
+        let hash = proven(&self.binding.provider, identity.as_ref())?;
         ensure!(
-            method == PORTABLE && shared.sign_ins.identity()?.as_ref() == Some(&hash),
+            method == shared.contract.method && shared.sign_ins.identity()?.as_ref() == Some(&hash),
             OtherIdentity
         );
         let machine = &self.binding.machine;
@@ -854,7 +998,7 @@ impl Login {
             .missing(provider, &[(machine.clone(), enrolment.clone())])
             .is_empty();
         let signed_out = status.state == State::SignedOut;
-        if !(missing || !signed_out && !place.has(status.sign_in, &enrolment)?)
+        if !(missing || !signed_out && !place.has(&self.binding, status.sign_in, &enrolment)?)
             || !shared
                 .backoff
                 .lock()
@@ -880,6 +1024,7 @@ impl Login {
         };
         let (request_id, generation) = (nonce()?, envelope.auth_generation);
         shared.sent.above(&shared.binding, generation)?;
+        self.records.native_floor(&self.binding, generation)?;
         if !Self::take(place)? {
             shared.soon.store(true, Ordering::Release);
             return Ok(());
@@ -980,7 +1125,7 @@ impl Login {
             .vault()?
             .status(&self.binding.provider)
             .context("not signed in")?;
-        if place.has(status.sign_in, enrolment)? {
+        if place.has(&self.binding, status.sign_in, enrolment)? {
             return Ok(());
         }
         ensure!(generation >= status.sign_in, "an earlier sign-in");
@@ -1045,9 +1190,10 @@ impl Login {
 
 impl Place {
     /// Whether this Machine, as it is enrolled now, confirmed this sign-in.
-    fn has(&self, sign_in: u64, enrolment: &str) -> Result<bool> {
+    fn has(&self, binding: &Binding, sign_in: u64, enrolment: &str) -> Result<bool> {
         Ok(self.first.read(None)?.is_some_and(|row| {
-            row.generation >= sign_in
+            row.binding.same_shared_account(binding)
+                && row.generation >= sign_in
                 && row.who == enrolment
                 && self.shared.begins(&row.binding.machine) <= Some(row.generation)
         }))
@@ -1070,11 +1216,13 @@ impl std::fmt::Display for OtherIdentity {
 }
 impl std::error::Error for OtherIdentity {}
 
-fn proven(identity: Option<&NativeIdentity>) -> Result<String> {
+fn proven(provider: &str, identity: Option<&NativeIdentity>) -> Result<String> {
     let identity = identity.context("native_identity_evidence_required")?;
     ensure!(
-        identity.authority == PORTABLE
-            && !identity.subject.trim().is_empty()
+        matches!(
+            (provider, identity.authority.as_str()),
+            ("codex", PORTABLE) | ("grok", "x-ai")
+        ) && !identity.subject.trim().is_empty()
             && identity
                 .tenant
                 .as_ref()
@@ -1101,7 +1249,7 @@ struct Offer {
 
 /// The frame as this function's own, so that its credential is wiped with it.
 /// No error repeats a part of it.
-fn offer(raw: &str) -> Result<Offer> {
+fn offer(raw: &str, portable: &str) -> Result<Offer> {
     let Ok(MachineFrame::Event { event }) = machine_wire::decode(raw) else {
         anyhow::bail!("invalid candidate")
     };
@@ -1166,7 +1314,7 @@ fn offer(raw: &str) -> Result<Offer> {
         bundle: Bundle {
             portable_schema,
             // Only the portable method enters the credential of a Machine.
-            method_id: PORTABLE.into(),
+            method_id: portable.into(),
             values,
         },
         expected,

@@ -16,6 +16,15 @@ pub(crate) struct Binding {
     pub fingerprint: String,
 }
 impl Binding {
+    // Package versions can change while an existing login stays in use.
+    pub(super) fn same_shared_account(&self, b: &Self) -> bool {
+        self.machine == b.machine
+            && self.provider == b.provider
+            && self.account_id == b.account_id
+            && self.method == b.method
+            && (self.automation_subscription() || self.fingerprint == b.fingerprint)
+    }
+
     pub(super) fn automation_subscription(&self) -> bool {
         self.provider == "codex" && self.method == "chatgpt-subscription"
     }
@@ -32,7 +41,11 @@ impl Binding {
                 "xai-account"
             } else if matches!(
                 a.provider.as_str(),
-                "matrix-pi-anthropic" | "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness"
+                "matrix-pi-anthropic"
+                    | "matrix-pi-openai"
+                    | "codex-deepseek"
+                    | "deepseek-harness"
+                    | "claude-deepseek"
             ) {
                 "api-key"
             } else if a.provider == "antigravity" {
@@ -204,13 +217,7 @@ impl Records {
     fn current(&self, b: &Binding) -> Result<u64> {
         let row = self.db.read_with(|tx| self.select(tx, None, true))?;
         Ok(row
-            .filter(|r| {
-                r.binding.machine == b.machine
-                    && r.binding.provider == b.provider
-                    && r.binding.account_id == b.account_id
-                    && r.binding.method == b.method
-                    && r.binding.fingerprint == b.fingerprint
-            })
+            .filter(|r| r.binding.same_shared_account(b) && r.binding.fingerprint == b.fingerprint)
             .map_or(0, |r| r.generation))
     }
     pub fn check_identity(&self, hash: &str) -> Result<()> {
@@ -343,6 +350,56 @@ impl Records {
                 .optional()?;
             Ok(last.is_none_or(|last| last == hash))
         })
+    }
+    // The previous native Login::begin allocates above the last attempt.
+    // A failed marker carries no identity and never replaces a completed login.
+    pub fn native_floor(&self, binding: &Binding, number: u64) -> Result<()> {
+        if binding.automation_subscription() {
+            return Ok(());
+        }
+        let key = self.key(&format!("control-back-{}", self.scope), false);
+        self.db.write_with(|tx| {
+            if let Some(last) = self.select(tx, None, false)? {
+                ensure!(!last.open(), "native login unconfirmed");
+                if last.generation >= number {
+                    return Ok(());
+                }
+            }
+            ensure!(
+                tx.execute(
+                    "INSERT INTO native_logins VALUES(?,?,?,?,'',?,'failed',NULL)
+                 ON CONFLICT(request) DO UPDATE SET generation=excluded.generation,
+                    binding=excluded.binding, created=excluded.created
+                 WHERE native_logins.scope=excluded.scope AND native_logins.state='failed'",
+                    params![
+                        self.scope,
+                        key,
+                        number,
+                        serde_json::to_string(binding)?,
+                        now()
+                    ],
+                )? == 1,
+                "native login floor unavailable"
+            );
+            Ok(())
+        })
+    }
+    // A removed secondary place still has its immutable route in the ledger.
+    pub fn removed_floor(&self, b: &Binding, machine: &str, number: u64) -> Result<()> {
+        if b.automation_subscription() {
+            return Ok(());
+        }
+        let id = format!("{}@{machine}", b.account_id.as_str());
+        let scope: String = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT scope FROM service_routes WHERE account=? AND provider=? AND machine=?",
+                params![id, b.provider, machine],
+                |row| row.get(0),
+            )?)
+        })?;
+        let mut binding = b.clone();
+        binding.machine = machine.to_owned();
+        Self::install(self.db.clone(), &scope, machine)?.native_floor(&binding, number)
     }
     /// Keep `number` if it is the highest one so far.
     pub fn above(&self, b: &Binding, number: u64) -> Result<()> {

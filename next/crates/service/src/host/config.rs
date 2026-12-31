@@ -59,6 +59,9 @@ pub struct Config {
     /// directory `account-vault`. A copy of it never holds a `vault.key`
     /// together with the credentials that it opens.
     pub(super) account_vault: Option<PathBuf>,
+    /// Exact enrolled Machine IDs allowed to receive additional shared providers.
+    #[serde(default)]
+    pub(super) shared_provider_machines: BTreeSet<String>,
     pub backup: PathBuf,
     pub witness: PathBuf,
     pub public_name: String,

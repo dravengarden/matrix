@@ -167,7 +167,7 @@ impl Joined {
                     reason: "Worker crashed, still running. Resume ends it and starts the session again.".into(),
                 }));
             }
-            if !Self::permits_launch(&reg.provider, &v.binding.launch.provider) {
+            if !self.permits_session_launch(reg, &v.binding.launch.provider) {
                 return Ok(Some(InputIssue {
                     input_id: format!("provider:{}", v.binding.epoch),
                     state: IssueState::Held,

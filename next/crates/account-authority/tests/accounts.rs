@@ -169,10 +169,28 @@ fn each_policy_of_the_host_is_whole_and_opens_nothing_by_itself() {
         assert!(policy.places.is_empty(), "{name}: a place");
         assert!(!policy.own_login_allowed, "{name}: a sign-in");
         let limits = policy.limits;
-        assert!(
-            limits.sessions_at_once <= 2 && limits.turns_at_once <= 2,
-            "{name}"
-        );
+        if matches!(
+            name.as_str(),
+            "grok" | "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness" | "claude-deepseek"
+        ) {
+            for cap in [limits, policy.with(&plugin(&name)).limits] {
+                assert_eq!(
+                    (cap.sessions_at_once, cap.turns_at_once),
+                    (1000, 1000),
+                    "{name}"
+                );
+                assert_eq!(
+                    cap.starts_per_hour,
+                    if name == "matrix-pi-openai" { 6 } else { 12 },
+                    "{name}"
+                );
+            }
+        } else {
+            assert!(
+                limits.sessions_at_once <= 2 && limits.turns_at_once <= 2,
+                "{name}"
+            );
+        }
     }
 }
 
@@ -292,7 +310,8 @@ fn a_refusal_that_nobody_knows_closes_the_account_until_a_person_looks() {
     for (name, mut policy) in hosts() {
         policy = policy.with(&plugin(&name));
         policy.places.insert(place());
-        let one = policy.limits.sessions_at_once == 1;
+        let mut limits = policy.limits;
+        let one = limits.sessions_at_once == 1;
         let world = World::with(policy);
         world.worker("a", 1);
         world
@@ -314,7 +333,22 @@ fn a_refusal_that_nobody_knows_closes_the_account_until_a_person_looks() {
         }
         world.worker("b", 2);
         world.time.pass(MINUTE);
-        let refusal = world.ask(&start("c", 3)).unwrap_err();
+        if limits.sessions_at_once > 2 {
+            world.worker("c", 3);
+            world.time.pass(MINUTE);
+            limits.sessions_at_once = 2;
+            world
+                .accounts
+                .configure(
+                    ACCOUNT,
+                    &[Extra {
+                        limits: Some(limits),
+                        ..Default::default()
+                    }],
+                )
+                .unwrap();
+        }
+        let refusal = world.ask(&start("d", 4)).unwrap_err();
         assert_eq!(refusal.why, Reason::SessionsAtOnce, "{name}");
     }
 }

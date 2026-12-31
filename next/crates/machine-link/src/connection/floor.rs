@@ -31,6 +31,12 @@ impl<L: Ledger> Inner<L> {
     ) -> Result<Option<Vendor>, Error> {
         let named = vendor(&launch.provider);
         let pinned = self.ledger.plugin_vendor(&launch.session_id)?;
+        if launch.provider == "claude-deepseek"
+            && pinned.is_none()
+            && self.ledger.deepseek_gateway(launch)
+        {
+            return Ok(None);
+        }
         if named.is_some() && pinned.is_some() && named != pinned {
             return Err(Error::Untrusted);
         }

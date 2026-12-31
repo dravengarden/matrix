@@ -1,7 +1,7 @@
 {
   "limits": {
-    "sessions_at_once": 1,
-    "turns_at_once": 1,
+    "sessions_at_once": 1000,
+    "turns_at_once": 1000,
     "starts_per_hour": 6,
     "sessions_kept": 200
   },
