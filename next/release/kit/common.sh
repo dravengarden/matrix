@@ -1,5 +1,5 @@
 # Sourced by switch.sh, back.sh, setting.sh and recover.sh on ovh.
-E=/etc/matrix-next; H=/opt/matrix-next; HERE=$(dirname "$(readlink -f "$0")")
+E=/etc/matrix-next; H=/opt/matrix-next; HERE=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 B=/var/lib/matrix-next/backups; LEDGER=/var/lib/matrix-next/store/ledger
 no() { echo "refused, nothing was changed: $1"; exit 2; }
 run_id() { systemctl show -p InvocationID --value matrix-next.service; }
@@ -104,7 +104,8 @@ P
 put() { install -m 600 "$1" "$E/.new.tmp" && mv -f "$E/.new.tmp" "$2"; }
 MARK=$H/.sixteenth-step   # what is under way; a killed script leaves it, recover.sh reads it
 lock() { exec 9>/run/matrix-next-sixteenth.lock; flock -n 9 || no "another step of this kit is running"; }
-begin() { [ ! -e "$MARK" ] || no "a step was cut ($(cat "$MARK")): run recover.sh first"; echo "$*" > "$MARK.tmp" && mv -f "$MARK.tmp" "$MARK"; }
+page_pending() { local dir; dir=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("component_updates") or "")' "$E/service.json") || no "cannot check page decision"; [ -n "$dir" ] && [ -e "$dir/page.pending" ]; }
+begin() { page_pending && no "run recover.sh for pending page"; [ ! -e "$MARK" ] || no "a step was cut ($(cat "$MARK")): run recover.sh first"; echo "$*" > "$MARK.tmp" && mv -f "$MARK.tmp" "$MARK"; }
 finish() { rm -f "$MARK"; }
 bring() { # bring ID: use the slice-aware installer for either version, also when half of it is done already. Gap: some seconds
   close_pages; python3 -I - "$HERE" "$1" <<'P'
@@ -146,6 +147,10 @@ preflight() { # preflight ID CONFIGURATION [UNIT]: the units and the edge are th
   for name in Caddyfile matrix-next-edge.service matrixnext.slice matrix-next-upload.service matrix-next-upload.timer matrix-next-backup.timer; do
     [ "$name" = "${3:-}" ] || cmp -s "$d/host/$name" "$H/current/host/$name" || no "$name differs from the one that runs, that is not a release of the program alone"
   done
+  check_config "$1" "$file"
+}
+check_config() {
+  local d="$H/releases/$1" file=$2
   systemd-run --quiet --pipe --wait --collect -p User=matrix-next -p PrivateNetwork=yes -p ProtectSystem=strict -p "LoadCredential=probe:$file" --expand-environment=no "$(command -v sh)" -ec 'exec "$1" --check-config "$CREDENTIALS_DIRECTORY/probe"' check "$d/service/bin/service" || no "candidate configuration rejected"
 }
 

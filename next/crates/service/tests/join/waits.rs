@@ -260,7 +260,7 @@ mod purge;
 #[path = "restored.rs"]
 mod restored;
 #[path = "trash.rs"]
-mod trash;
+pub(super) mod trash;
 pub(super) use idle_recovery::frames;
 pub(super) use trash::{refused, soon};
 #[path = "delivery_recovery.rs"]

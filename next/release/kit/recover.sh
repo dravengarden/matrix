@@ -7,7 +7,9 @@ set -u
 KNOWN=; [ "$#" = 0 ] || exit 2
 . "$(dirname "$(readlink -f "$0")")/common.sh"
 [ "$(id -u)" = 0 ] || no "root is needed"
-lock; [ -s "$MARK" ] || no "no step was cut"
+lock
+if page_pending; then exec python3 -IB "$HERE/page_host.py"; fi
+[ -s "$MARK" ] || no "no step was cut"
 read -r KIND A B PREVIOUS < "$MARK"; echo "cut: $KIND $A ${B:-}"; current=$(readlink $H/current); current=${current#releases/}
 to() { # to ID CONFIGURATION: this version with this file, whatever half is done
   put "$2" $E/service.json || { echo "no copy of $2"; exit 3; }

@@ -15,6 +15,9 @@ def need(ok, message):
 
 def package(release):
     wrapper = release/"service/share/matrix-next/upload"
+    unit = release/"host/matrix-next-upload.service"
+    if unit.exists() and "ExecStart=/opt/matrix-next/upload-active/upload" in unit.read_text():
+        wrapper = Path("/opt/matrix-next/upload-active/upload")
     python, source = re.findall(r'^exec (/nix/store/[\w.-]+/bin/python3) -I (/nix/store/[\w.-]+-upload\.py) "\$@"$', wrapper.read_text(), re.M)[0]
     if not os.path.samefile(sys.executable, python):
         os.execv(python, [python, "-IB", str(Path(sys.argv[0]).resolve()), *sys.argv[1:]])
