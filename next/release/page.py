@@ -98,6 +98,9 @@ def locked(what):
         (LOCK / "who").write_text(f"release tool, {what}, since {time.strftime('%FT%TZ', time.gmtime())}\n")
         run("rsync", "-rc", "--delete", "--exclude=release.py", "--exclude=__pycache__", "--chmod=D755,F644", "--chown=root:root",
             "--rsync-path=sudo rsync", f"{HERE}/kit/", f"ovh:{KIT}/")
+        code, left = remote(f"sudo python3 -IB {KIT}/leftovers.py")
+        if code or left:
+            step(left or f"leftovers.py ended with {code}, look for old copies of the ledger")
         yield
     finally:
         shutil.rmtree(LOCK)
