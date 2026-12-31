@@ -5,6 +5,7 @@ import {
   deriveSyncPhase,
   deriveSyncStatus,
   ordinal,
+  mobileReconnectPending,
   presentedSyncPhase,
   relativeAge,
   SYNC_OFFLINE_NOTICE_MS,
@@ -219,4 +220,18 @@ test("an unanswered server is named apart from a device without network", () => 
   );
   assertEquals(offline.phase, "offline");
   assert(syncStatusDetail(offline, now).includes("check its network"));
+});
+
+test("a lost phone route shows reconnect progress between handoff and outage", () => {
+  const down = deriveSyncStatus(
+    { ...base, connected: false, socket: "none", attempts: 3, lastLiveAt: 90 },
+    undefined,
+    100,
+  );
+  assertEquals(mobileReconnectPending(down, 5099), false);
+  assertEquals(mobileReconnectPending(down, 5100), true);
+  assertEquals(mobileReconnectPending(down, 20100), false);
+  assertEquals(mobileReconnectPending({ ...down, failures: 1 }, 9000), false);
+  assertEquals(mobileReconnectPending({ ...down, phase: "auth_required" }, 9000), false);
+  assertEquals(mobileReconnectPending({ ...down, phase: "live" }, 9000), false);
 });

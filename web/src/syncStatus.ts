@@ -329,3 +329,17 @@ export function presentedSyncPhase(
   if (previousShown !== null && previousShown !== "live") return status.phase;
   return syncNoticeDelay(status, now) === 0 ? status.phase : null;
 }
+
+/** A phone can lose the route while the OS still reports a working network.
+ * Give the handoff and two retries time, then show progress until the usual
+ * outage notice takes over. Keep the underlying diagnosis in the detail sheet. */
+export function mobileReconnectPending(status: SyncStatus, now: number): boolean {
+  const elapsed = now - status.outageSince;
+  return (
+    (status.phase === "connecting" || status.phase === "unreachable") &&
+    status.lastLiveAt !== undefined &&
+    status.failures >= SYNC_OUTAGE_NOTICE_FAILURES &&
+    elapsed >= SYNC_OFFLINE_NOTICE_MS &&
+    elapsed < SYNC_OUTAGE_NOTICE_MS
+  );
+}
