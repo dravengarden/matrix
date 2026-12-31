@@ -339,6 +339,9 @@ test("an edit with a lost answer is looked up once", async ({ page }) => {
       .click();
     await expect(items).toHaveCount(2);
     await expect(items).toContainText(["Waiting prompt 2", text]);
+    await page.getByRole("button", { name: /^Drafts · saved prompts/ }).click();
+    await expect(page.getByText(/No drafts yet/).first()).toBeVisible();
+    await expect(row("q-3")).toHaveCount(0);
     expect(await commands(page)).toMatchObject([
       { tag: "replace" },
       { tag: "reorder", prompts: ["q-2", "q-1", "q-3"] },

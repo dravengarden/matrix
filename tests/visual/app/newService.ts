@@ -11,6 +11,7 @@ interface Item {
   readonly prompt: string;
   text: string;
   state: Json;
+  moved?: boolean;
   steers?: Json[];
 }
 interface Conversation {
@@ -250,7 +251,11 @@ function edit(row: Conversation, body: Json): Response | undefined {
   if (target === undefined || !waiting(target))
     return problem("prompt", "prompt already dispatched");
   if (body["tag"] === "replace") target.text = String(body["text"]);
-  else target.state = { tag: "kept", reason: "Removed from the queue by a person." };
+  else {
+    // join/view.rs distinguishes withdrawal from a retained, recoverable prompt.
+    target.moved = false;
+    target.state = { tag: "kept", reason: "Removed from the queue by a person." };
+  }
   return undefined;
 }
 
