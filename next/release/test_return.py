@@ -38,6 +38,8 @@ class Return(unittest.TestCase):
             (root/"previous").symlink_to("releases/old")
             for name in ("service", "service.of-old", "service.to-new"):
                 (root/(name+".json")).write_text("old" if "old" in name else "new")
+            if path == "rolling":
+                (root/"step").write_text("rolling old new none\n{}\n")
             if path == "recover":
                 (root/"step").write_text("switch old new none\n")
             for file in ("back.sh", "recover.sh", "between.sh"):
@@ -63,7 +65,7 @@ python3() {
     rm -f "$H/down"
 }
 """)
-            result = subprocess.run(["bash", root/(path+".sh"), *(["old","new"] if path=="back" else [])],
+            result = subprocess.run(["bash", root/("back.sh" if path=="back" else "recover.sh"), *(["old","new"] if path=="back" else [])],
                                     text=True, capture_output=True, env=dict(os.environ,ROOT=tmp,MODE=mode))
             self.assertFalse((root/"down").exists(), result)
             self.assertEqual((root/"service.json").read_text(), "new")
@@ -77,7 +79,7 @@ python3() {
                 self.assertTrue((root/"step").exists())
 
     def test_no_gap_on_refusal_and_restart_on_stopped_reader_failure(self):
-        for path in ("back","recover"):
+        for path in ("back","recover","rolling"):
             for mode in ("refuse","race"):
                 with self.subTest(path=path, mode=mode):
                     self.run_kit(path,mode)
