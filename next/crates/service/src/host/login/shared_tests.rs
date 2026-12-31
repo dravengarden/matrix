@@ -580,9 +580,7 @@ fn grok_shares_only_the_verified_subscription() -> Result<()> {
     grok_return(false)?;
     grok_return(true)
 }
-fn grok_return(wipe: bool) -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let w = World::provider(dir.path(), "grok")?;
+fn grok_sign_in(w: &World) -> Result<Value> {
     w.op(begin())?;
     assert_eq!(w.sent[NEAR].borrow()[0]["auth_method"], "xai-subscription");
     let mut v = w.candidate("first", "fake", "person");
@@ -599,6 +597,12 @@ fn grok_return(wipe: bool) -> Result<()> {
     )?;
     assert!(w.settle(NEAR)?.is_some());
     assert!(w.settle(FAR)?.is_some());
+    Ok(v)
+}
+fn grok_return(wipe: bool) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let w = World::provider(dir.path(), "grok")?;
+    let mut v = grok_sign_in(&w)?;
     let first = w.generation();
     v["event"] = json!("provider_auth_refresh_candidate");
     v["expected_generation"] = json!(first);
@@ -637,6 +641,24 @@ fn grok_return(wipe: bool) -> Result<()> {
             w.answer(at, &frame, "not_installed")?;
         }
         assert_eq!(w.waiting(), Some(Vec::new()));
+    }
+    for route in &w.routes {
+        let native = Login::open(
+            route.account.as_ref().unwrap(),
+            route.service.journal().clone(),
+            &route.scope,
+        )?;
+        let status = |who| {
+            native.operate(
+                route,
+                serde_json::from_value(json!({"tag":"login_status"}))?,
+                who,
+                false,
+                &|_| panic!("offline list"),
+            )
+        };
+        assert_eq!(status("person:owner")?.unwrap().generation, last);
+        assert!(status("person:other").is_err());
     }
     // The previous native Login::begin only knows its own records and the authority.
     for at in [NEAR, FAR] {
@@ -1311,5 +1333,56 @@ fn a_failed_delivery_after_a_late_refresh_never_wipes_a_machine_that_works() -> 
     // A refresh is no new sign-in: the sessions of before go on.
     assert_eq!(world.login(FAR).current(), Some(had));
     assert_eq!(world.settle(FAR)?, None);
+    Ok(())
+}
+
+#[test]
+fn grok_keeps_its_confirmed_place_after_a_package_change() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let w = World::provider(dir.path(), "grok")?;
+    grok_sign_in(&w)?;
+    drop(w);
+    for _ in 0..2 {
+        let w = World::contract(dir.path(), "grok", &TWO, "changed")?;
+        for at in [NEAR, FAR] {
+            let current = w.login(at).current();
+            let mut sent = 0;
+            for _ in 0..5 {
+                sent += usize::from(w.settle(at)?.is_some());
+            }
+            assert_eq!((current, sent), (Some(1), 0));
+        }
+    }
+    let w = World::contract(dir.path(), "grok", &TWO, "changed")?;
+    w.login(FAR).recipient(Some(&STANDARD.encode([42; 32])));
+    assert_eq!(w.settle(FAR)?, Some(1));
+    let confirmed = Records::install(
+        w.routes[FAR].service.journal().clone(),
+        "at:scope-far",
+        "far",
+    )?;
+    assert_eq!(
+        confirmed.read(None)?.unwrap().binding.fingerprint,
+        "changed"
+    );
+    assert_eq!(w.settle(FAR)?, None);
+    Ok(())
+}
+#[test]
+fn an_unfinished_native_login_cannot_block_or_replace_shared_delivery() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let w = World::provider(dir.path(), "grok")?;
+    let native = w.login(NEAR);
+    let old = native
+        .records
+        .reserve("unfinished", "person:owner", &native.binding, 0, None)?;
+    native.records.mark(&old, "sent")?;
+    grok_sign_in(&w)?;
+    assert!(native.current().unwrap() > old.generation);
+    assert_eq!(
+        native.records.read(Some("unfinished"))?.unwrap().state,
+        "cancelled"
+    );
+    assert_eq!(native.records.active(&native.binding)?, 0);
     Ok(())
 }
