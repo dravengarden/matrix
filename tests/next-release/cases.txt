@@ -257,6 +257,7 @@ sessionTools
 sessionToolsOpening
 sessionUpdate
 settings
+shorterTrash
 sideQuestion
 signInDevice
 signInSlowPress
