@@ -330,15 +330,18 @@ impl Records {
                 .optional()?)
         })
     }
-    /// The native sign-ins of the account named the same person.
+    /// The last sign-in of the account, here or native, named the same person.
     pub fn agrees(&self, native: &str, hash: &str) -> Result<bool> {
         self.db.read_with(|tx| {
-            Ok(tx.query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM native_logins
-                 WHERE scope IN (?,?) AND state='completed' AND identity_hash IS NOT ?)",
-                params![self.scope, native, hash],
-                |row| row.get(0),
-            )?)
+            let last: Option<String> = tx
+                .query_row(
+                    "SELECT identity_hash FROM native_logins
+                     WHERE scope IN (?,?) AND state='completed' ORDER BY generation DESC LIMIT 1",
+                    [&self.scope, native],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(last.is_none_or(|last| last == hash))
         })
     }
     pub fn finish(&self, row: &Row, hash: &str) -> Result<()> {
