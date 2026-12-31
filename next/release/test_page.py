@@ -84,6 +84,20 @@ class Test(unittest.TestCase):
         self.assertEqual(new, {"page": "/p/page", "places": 8, "plugins": [{"directory": "/b/session", "replay": "/b/replay", "digest": "d"}]})
         self.assertEqual(service.moved(new, "/b", "/a"), now)
 
+    def test_only_a_commit_with_green_tests_goes_live(self):
+        with tempfile.TemporaryDirectory() as home:
+            out = Path(home) / "x"
+            out.mkdir()
+            (out / "from.json").write_text(json.dumps({"commit": "new", "base": "old", "old": "r"}))
+            good = {"commit": "new", "base": "old", "green": True}
+            remote = Mock(side_effect=AssertionError("ovh was touched"))
+            for record in (None, {**good, "green": False}, {**good, "commit": "other"}, {**good, "base": "other"}):
+                with self.subTest(record), patch.multiple(service, KEEP=Path(home), remote=remote, asked=remote, run=remote), self.assertRaises(SystemExit):
+                    (out / "tested.json").write_text(json.dumps(record)) if record else None
+                    service.live("x", 1)
+            (out / "tested.json").write_text(json.dumps(good))
+            service.tested(out, "new", "old")
+
     def test_a_check_that_cannot_be_made_goes_back(self):
         with tempfile.TemporaryDirectory() as home:
             out = Path(home) / "b"

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Release only the service program of the new Matrix (lane 2). Run on Hawk inside `nix develop`.
 
-  service.py build REV [--read FILE...]   build and pack it (--read: another file, or one with a name of lane 3, that you have read)
+  service.py build REV [--read FILE...]   build and pack it, and test the same commit beside it (--read: another file, or one with
+                                          a name of lane 3, that you have read; --full: every native test, for the careful lane)
   service.py live ID                      stage, rehearse on a copy of the ledger, switch, check; goes back when a check is red
 
 `page.py back` is the way back for this too. Page, Pack, settings, Machine and workers stay.
@@ -10,6 +11,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import subprocess
 import time
 
 import page
@@ -55,7 +57,15 @@ def current():
     return Path(asked(f"readlink {HOME}/current")).name
 
 
-def build(rev, read, base=None):
+def tested(out, rev, base):
+    """The package holds no tests, so this record is what lets a commit go live."""
+    record = out / "tested.json"
+    made = json.loads(record.read_text()) if record.exists() else {}
+    if (made.get("commit"), made.get("base"), made.get("green")) != (rev, base, True):
+        no(f"no green tests are recorded for {rev[:12]} since {base[:12]}")
+
+
+def build(rev, read, base=None, full=False):
     rev = run("git", "rev-parse", rev + "^{commit}")
     base = run("git", "rev-parse", base + "^{commit}") if base else page.released()["commit"]
     run("git", "merge-base", "--is-ancestor", base, rev)
@@ -65,6 +75,22 @@ def build(rev, read, base=None):
     step(f"{len(changed)} files changed since {base[:12]}")
     out = KEEP / f"service-{rev[:12]}"
     out.mkdir(parents=True)
+    log = out / "tests.log"
+    with log.open("w") as text:
+        tests = subprocess.Popen(["bash", HERE / "tests.sh", rev, base, out / "tests", (KEEP / current()).resolve(), *(["full"] if full else [])], stdout=text, stderr=subprocess.STDOUT)
+    try:
+        pack(out, rev, base)
+    except BaseException:
+        tests.terminate()
+        raise
+    if tests.wait() or log.read_text().splitlines()[-1:] != [f"GREEN {rev}"]:
+        no(f"the tests of {rev[:12]} are not green, see {log}\n" + "\n".join(log.read_text().splitlines()[-30:]))
+    (out / "tested.json").write_text(json.dumps({"commit": rev, "base": base, "green": True, "full": full, "at": time.time()}))
+    label = json.loads((out / "pack/manifest.json").read_text())["id"]
+    step(f"tested: service.py live {label}")
+
+
+def pack(out, rev, base):
     run("scp", "-q", HERE / "package.nix", "falcon:/tmp/matrix-next-package.nix")
     nix = "nix build --impure --no-link --print-out-paths --argstr rev " + rev
     package = run("ssh", "falcon", f"cd columbus/matrix && git fetch -q origin && {nix} -f /tmp/matrix-next-package.nix package")
@@ -85,13 +111,14 @@ def build(rev, read, base=None):
     label = json.loads((out / "pack/manifest.json").read_text())["id"]
     (out / "from.json").write_text(json.dumps({"commit": rev, "old": old, "base": base}))
     (KEEP / label).symlink_to(out.name)
-    step(f"packed: service.py live {label}")
+    step(f"packed {label}, its tests may still run")
 
 
 def live(label, minutes, hidden=None):
     out = KEEP / label
     made = json.loads((out / "from.json").read_text())
     old, pack = made["old"], f"/var/tmp/matrix-next-{label}"
+    tested(out, made["commit"], made["base"])
     if current() != old or page.released()["commit"] != made["base"]:
         no("something else was released since this was built")
     if remote(f"test -d {HOME}/releases/{label}")[0]:
@@ -143,13 +170,14 @@ if __name__ == "__main__":
     one.add_argument("rev")
     one.add_argument("--base", metavar="REV", help="the page that goes live before this, so that both can be built at once")
     one.add_argument("--read", nargs="*", default=[])
+    one.add_argument("--full", action="store_true", help="careful lane: every native test too")
     two = does.add_parser("live")
     two.add_argument("id")
     two.add_argument("--wait", type=int, default=15, help="minutes")
     two.add_argument("--hide-projects", metavar="MACHINE", help="take the projects of this Machine out of the settings with the same restart")
     a = parser.parse_args()
     if a.do == "build":
-        build(a.rev, a.read, a.base)
+        build(a.rev, a.read, a.base, a.full)
     else:
         with page.locked(f"service release {a.id}"):
             live(a.id, a.wait, a.hide_projects)

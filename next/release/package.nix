@@ -6,7 +6,8 @@ let
   rust = pkgs.rust-bin.fromRustupToolchainFile (flake.outPath + "/rust-toolchain.toml");
   share = builtins.storePath before + "/share/matrix-next";
 in {
-  package = pkgs.callPackage (flake.outPath + "/next") { rustPlatform = pkgs.makeRustPlatform { cargo = rust; rustc = rust; }; };
+  # Only the program. service.py runs the tests of the same commit beside it and lets nothing go live without them.
+  package = (pkgs.callPackage (flake.outPath + "/next") { rustPlatform = pkgs.makeRustPlatform { cargo = rust; rustc = rust; }; }).overrideAttrs { doCheck = false; };
   # The page inside is that of the release before. service.json names the page that is shown.
   installation = pkgs.callPackage (flake.outPath + "/next/install") {
     package = builtins.storePath service; page = share + "/page"; session = share + "/session";
