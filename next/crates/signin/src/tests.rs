@@ -1544,3 +1544,11 @@ async fn selected_profile_only_and_sessions_are_bound_to_its_issuer() {
     settings["v1_profile"] = json!(false);
     assert!(accepts(&load(&settings).unwrap(), &v4));
 }
+
+#[test]
+fn sign_in_settings_reject_positional_arrays() {
+    let positional = serde_json::json!([
+        ORIGIN, OWNER, DAY, "/state", "v4", ISSUER, CLIENT, 5, 3, 2, "/secret", null, null
+    ]);
+    assert!(serde_json::from_value::<Config>(positional).is_err());
+}

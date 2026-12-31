@@ -11,6 +11,24 @@ use axum::{
 };
 use session_push::{Push, Request, ServerKey};
 
+pub(super) fn scope(signin: &signin::Config, service: &str) -> anyhow::Result<String> {
+    // Push::open clears devices on a scope change. Preserve the original v4
+    // tuple for this installation across sign-in upgrades and rollbacks.
+    let legacy;
+    let issuer = match signin.registration {
+        signin::Registration::V4 { .. } => &signin.issuer,
+        signin::Registration::V1 { .. } => {
+            let origin = signin
+                .issuer
+                .strip_suffix("/oidc/v1")
+                .ok_or_else(|| anyhow::anyhow!("invalid v1 issuer"))?;
+            legacy = format!("{origin}/oauth2/v4");
+            &legacy
+        }
+    };
+    Ok(serde_json::to_string(&(issuer, &signin.owner, service))?)
+}
+
 /// `choices`: a device can choose which notifications it gets.
 pub(super) fn routes(push: Push, choices: bool, auth: signin::SignIn) -> Router {
     Router::new()

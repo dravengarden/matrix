@@ -165,15 +165,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         cfg.push
             .as_ref()
             .map(|c| {
-                session_push::Push::open(
-                    db.clone(),
-                    c,
-                    &serde_json::to_string(&(
-                        &cfg.signin.issuer,
-                        &cfg.signin.owner,
-                        &cfg.service_id,
-                    ))?,
-                )
+                session_push::Push::open(db.clone(), c, &push::scope(&cfg.signin, &cfg.service_id)?)
             })
             .transpose()?
     };

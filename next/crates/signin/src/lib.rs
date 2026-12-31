@@ -56,8 +56,7 @@ pub enum Registration {
     },
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(try_from = "Settings")]
+#[derive(Clone, Debug)]
 pub struct Config {
     pub registration: Registration,
     pub issuer: String,
@@ -120,6 +119,28 @@ struct Settings {
     v1_profile: Option<generated::V1Profile>,
     #[serde(default, deserialize_with = "selected")]
     v1_seed_file: Option<PathBuf>,
+}
+
+// Derived struct decoders also accept positional arrays. Admit only a map
+// and let Settings check field names and duplicates on the original input.
+impl<'de> Deserialize<'de> for Config {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Object;
+        impl<'de> serde::de::Visitor<'de> for Object {
+            type Value = Config;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a sign-in settings object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Config, A::Error> {
+                let settings =
+                    Settings::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                Config::try_from(settings).map_err(serde::de::Error::custom)
+            }
+        }
+        d.deserialize_map(Object)
+    }
 }
 
 impl TryFrom<Settings> for Config {
