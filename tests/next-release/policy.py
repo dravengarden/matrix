@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import sys
 
+from merged import translate
 from selection import CASES, HERE, LAYOUTS, Plan, changed, git, revision, select
 
 sys.path.insert(0, str(HERE.parent / "related"))
@@ -189,7 +190,9 @@ def build(args):
     # New named cases are discoverable before the first recording. Runtime
     # still checks the complete inventory, including generated scenario names.
     registrations, _ = related.browser_index(related.source(head, related.HARNESS))
-    expected = CASES | frozenset(n for n, *_ in registrations if not n.startswith("@"))
+    ledger = "tests/next-release/cases.txt"
+    revision_with_cases = head if git("ls-tree", head, "--", ledger) else related.REF
+    expected = frozenset(related.source(revision_with_cases, ledger).splitlines()) | frozenset(n for n, *_ in registrations if not n.startswith("@"))
     if args.full:
         inventory = select([], full=True)
         for name in inventory.checks:
@@ -229,6 +232,7 @@ def build(args):
                     raise ValueError("recorded links must name a focused case: " + key)
                 for proof in proofs:
                     add(key, path, proof)
+        translate(links, files, expected)
         components = tuple(
             c
             for c, k in [

@@ -10,12 +10,13 @@ from unittest.mock import patch
 import release
 import policy
 from focused import verify_walk
-from selection import CASES, revision
+from selection import CASES, revision, git
 
 BASE = "d9f818d31e"
 FIRST = "2732c3c584"
 SECOND = "d00910ec9d"
 HEAD = "0b670d77b6"
+HISTORIC = set(git("show", HEAD + ":tests/next-release/cases.txt").decode().splitlines())
 WHY = "A Rust toolchain replacement changes every executable and all test builds."
 
 
@@ -45,7 +46,7 @@ class Policy(unittest.TestCase):
         ]:
             p = plan(base, head)
             self.assertEqual(p["tier"], "related")
-            self.assertNotEqual(set(p["cases"]), CASES)
+            self.assertNotEqual(set(p["cases"]), HISTORIC)
             self.assertFalse(
                 set(p["checks"])
                 & {
@@ -93,7 +94,7 @@ class Policy(unittest.TestCase):
     def test_group_explanations_and_exclusions(self):
         p = plan(BASE, FIRST)
         self.assertEqual(p["cases"], ["returnUnderLong", "returnUnderShort"])
-        self.assertEqual(p["omitted"]["browser_cases"], sorted(CASES - set(p["cases"])))
+        self.assertEqual(p["omitted"]["browser_cases"], sorted(HISTORIC - set(p["cases"])))
         self.assertIn("websocket", p["omitted"]["whole_lanes"])
         for k in p["checks"]:
             row = p["groups"][k]
@@ -136,7 +137,7 @@ class Policy(unittest.TestCase):
         self.assertEqual(p["kind"], "nightly")
         self.assertIn("nix:workspace", p["checks"])
         self.assertNotIn("real:walk", p["checks"])
-        self.assertEqual(set(p["cases"]), CASES)
+        self.assertEqual(set(p["cases"]), HISTORIC)
         self.assertNotIn("pictures", p["checks"])
 
     def test_full_reason_first_and_persisted_even_on_red(self):
@@ -157,7 +158,7 @@ class Policy(unittest.TestCase):
             p = json.loads((folder / "result.json").read_text())
             self.assertEqual(p["reason"], WHY)
             self.assertFalse(p["passed"])
-            self.assertEqual(set(p["cases"]), CASES)
+            self.assertEqual(set(p["cases"]), HISTORIC)
             self.assertNotIn("pictures", p["checks"])
             self.assertEqual(set(p["groups"]), set(p["checks"]))
 

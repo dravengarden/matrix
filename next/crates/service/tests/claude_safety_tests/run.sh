@@ -33,6 +33,7 @@ expect bun test gui/wire.test.ts -t claude_safety_tests -- \
   'claude_safety_tests: losing a side answer permits only a receipt read'
 expect cargo test --locked -p account-authority --test rules claude_safety_tests -- \
   claude_safety_tests_restored_settings_do_not_reopen_an_import
+if [[ ${1-} != --external ]]; then
 expect service --lib claude_safety_tests -- \
   claude_safety_tests_no_background_authority_or_substitution \
   claude_safety_tests_preferences_and_background_pass_leave_a_notice_owed \
@@ -48,6 +49,7 @@ expect service_ignored --test joined -- \
   claude_safety_tests::{revocation_after_claim_stops_first_byte,stored_resume_and_expired_lease_are_not_a_click} \
   claude_safety_tests::end_needs_a_clean_turn_and_exit_proof \
   claude_safety_tests_settings::{no_setting_sends_later_alone_or_together,a_due_message_of_another_provider_is_sent}
+fi
 # The worker of the same tree, against a fake ACP endpoint.
 worker() { (cd .. && cargo test --locked -p cowboy --lib claude_safety_tests); }
 expect worker -- claude_safety_tests::empty_stream_is_visible_and_never_resubmitted

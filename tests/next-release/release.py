@@ -217,13 +217,13 @@ def run(plan, head, logs, work, args):
             guest = pool.submit(step, "rehearsal")
         native = (
             "gate",
+            "joined",
+            "websocket",
             "claude-guards",
             "claude-extended",
             "stories",
             "replay",
             "stop",
-            "joined",
-            "websocket",
             "exchange",
             "rollback",
             "seeds",

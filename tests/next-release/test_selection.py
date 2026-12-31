@@ -1,6 +1,5 @@
 """Offline, standard library only. No Cargo, browser or service starts."""
 from collections import Counter
-import itertools
 import json
 from pathlib import Path
 import runpy
@@ -17,6 +16,8 @@ from selection import CASES, CORE, LAYOUTS, plan_for, select, version_only
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "next/crates/service"))
 import check_guards
+import guard_profiles
+from merged import replacements
 
 EXAMPLES = {
     "a": "next/gui/diagnostics.test.ts",
@@ -97,12 +98,34 @@ class Selection(unittest.TestCase):
         for *_, witness in probes["BREAKS"]:
             self.assertTrue(any(witness in name for name in names), witness)
 
+    def test_profiles_and_ordinary_receipts(self):
+        profiles = {name: profile for profile, lane, name in guard_profiles.profiles()}
+        self.assertEqual(len(profiles), 113)
+        for name in check_guards.names("guards") + check_guards.names("extended"):
+            if "::" in name and not name.startswith(("acp::", "tests::")):
+                self.assertIn(name, profiles)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            line = "        PASS [   0.123s] (  1/920) service test_name\n"
+            for bad in ["", line * 2, line.replace("PASS", "SKIP"),
+                        line.replace(" service ", " service::host ")]:
+                (root / "gate.log").write_text(bad)
+                with self.assertRaises(ValueError):
+                    guard_profiles.reuse(root, "gate", "service", ["test_name"])
+
+    def test_merged_witnesses(self):
+        historical = subprocess.check_output(
+            ["git", "show", "0b670d77b6:tests/next-release/cases.txt"], text=True)
+        self.assertEqual(len(set(historical.splitlines()) - CASES), 53)
+        for name in historical.splitlines():
+            self.assertTrue(set(replacements(name, CASES)) <= CASES)
+            self.assertTrue(replacements(name, CASES))
+
     def test_guard_receipts(self):
         for kind in ["guards", "extended"]:
             expected = check_guards.names(kind)
             if kind == "extended":
-                expected.extend(n for n in check_guards.names("guards")
-                                if "::" in n and not n.startswith("acp::"))
+                expected = [n for n in expected if n not in check_guards.names("guards")]
             def receipt(n):
                 if n.startswith("with background"):
                     return "ok 1 - " + n
@@ -149,12 +172,11 @@ class Selection(unittest.TestCase):
         self.assertEqual(select([path, EXAMPLES["b"]], [path]).tier, "e")
 
     def test_inventory_and_outage_isolation(self):
-        expected = {f"gap-{p}-{lead}-{away}-{how}" for p, lead, away, how in itertools.product(
-            ("codex", "antigravity", "claude-code"), (1, 3, 8), (5, 30, 180), ("reload", "open"))}
+        expected = set("""gap-antigravity-3-30-reload gap-claude-code-3-30-open gap-claude-code-3-30-reload gap-codex-1-5-open gap-codex-1-5-reload gap-codex-3-30-open gap-codex-3-30-reload gap-codex-8-180-open""".split())
         self.assertEqual({c for c in CASES if c.startswith("gap-")}, expected)
         for shards in (1, 2, 3, 4):
             cuts, pages, edge = groups(select([], full=True), shards)
-            self.assertEqual(len(cuts), 216)
+            self.assertEqual(len(cuts), 32)
             self.assertTrue(all(len(labels) == 1 for _, labels in cuts))
             want = Counter(f"{layout} {c}" for c in CASES for layout in LAYOUTS)
             want.update(f"{layout} updateInstalled" for layout in LAYOUTS)

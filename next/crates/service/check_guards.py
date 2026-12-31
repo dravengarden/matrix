@@ -29,9 +29,8 @@ def check(kind, output):
         elif line == "the strict package holds":
             actual.append(line)
     if kind == "extended":
-        # The full service suite also runs general tests. Require every one
-        # of the common Rust service guards again, including the staged ones.
-        expected += [name for name in names("guards") if "::" in name and not name.startswith("acp::")]
+        # Shared names are mandatory in the separately checked common receipt.
+        expected = [n for n in expected if n not in names("guards")]
         actual = [name for name in actual if name in expected]
     missing = Counter(expected) - Counter(actual)
     extra = Counter(actual) - Counter(expected)

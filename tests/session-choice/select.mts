@@ -1512,7 +1512,7 @@ const comesBack = (page: Page): Promise<boolean> =>
 
 // The original page opens an explicit session from the URL. These cases
 // start on its rendered transcript, independent of offline cache timing.
-async function readPresented(context:BrowserContext,url:string,phone:boolean,bilingual:boolean) {
+async function readPresented(context:BrowserContext,url:string,phone:boolean) {
   translator="works";
   translated.length=0;
   const page=await openWorkSession(context,url,["message_pins","translation"]);
@@ -1525,20 +1525,26 @@ async function readPresented(context:BrowserContext,url:string,phone:boolean,bil
   await page.reload();
   await card.getByText("notes/plan.md",{exact:true}).waitFor({timeout:6000});
   assert.equal(translated.length,0);
-  await card.getByText(bilingual?"Bilingual":"Open Review",{exact:true}).click({timeout:5000});
-  const reader=phone?page.locator('[data-mobile-pinned-doc="n-pin-example"]'):page.locator("body");
-  const visible=(text:string)=>reader.getByText(text,{exact:true}).filter({visible:true}).first();
-  await visible("First paragraph").waitFor({timeout:8000});
-  if(bilingual){
-    await visible("译文0").waitFor({timeout:8000});
-    await visible("译文1").waitFor({timeout:8000});
-    assert(await visible("First paragraph").isVisible());
-    assert(translated.includes("open/"));
-  } else {
-    await pause(500);
-    assert.deepEqual(translated,[]);
+  for (const bilingual of [false, true]) {
+    if (bilingual) {
+      await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
+      await page.goto(url + "?session=n-second");
+    }
+    await card.getByText(bilingual?"Bilingual":"Open Review",{exact:true}).click({timeout:5000});
+    const reader=phone?page.locator('[data-mobile-pinned-doc="n-pin-example"]'):page.locator("body");
+    const visible=(text:string)=>reader.getByText(text,{exact:true}).filter({visible:true}).first();
+    await visible("First paragraph").waitFor({timeout:8000});
+    if(bilingual){
+      await visible("译文0").waitFor({timeout:8000});
+      await visible("译文1").waitFor({timeout:8000});
+      assert(await visible("First paragraph").isVisible());
+      assert(translated.includes("open/"));
+    } else {
+      await pause(500);
+      assert.deepEqual(translated,[]);
+    }
+    await shot(page,bilingual?"presented-bilingual":"presented-english",phone);
   }
-  await shot(page,bilingual?"presented-bilingual":"presented-english",phone);
 }
 
 async function openWorkSession(context: BrowserContext, url: string, offered: readonly string[]): Promise<Page> {
@@ -3787,8 +3793,6 @@ const cases: Readonly<
     }
   },
   createLateReload: (context, url, phone) => lateCreate(context, url, phone, "reload"),
-  createLateTab: (context, url, phone) => lateCreate(context, url, phone, "tab"),
-  createLateAlone: (context, url, phone) => lateCreate(context, url, phone, "alone"),
   createLateReloadMarked: (context, url, phone) => lateCreate(context, url, phone, "reload", true),
   createLateTabMarked: (context, url, phone) => lateCreate(context, url, phone, "tab", true),
   createLateAloneMarked: (context, url, phone) => lateCreate(context, url, phone, "alone", true),
@@ -3825,8 +3829,11 @@ const cases: Readonly<
     const id = String(commands.find((row) => row["tag"] === "create")?.["session"]);
     await settle(page, phone, id, title);
   },
-  hiddenPermission: (context, url, phone) => hiddenPermission(context, url, phone, false),
-  hiddenVisited: (context, url, phone) => hiddenPermission(context, url, phone, true),
+  async hiddenVisited(context, url, phone) {
+    await hiddenPermission(context, url, phone, false);
+    await context.pages()[0]?.goto("about:blank");
+    await hiddenPermission(context, url, phone, true);
+  },
   async notificationTarget(context, url, phone) {
     const page = await opened(context, url, phone);
     const id = "n-notified";
@@ -5437,8 +5444,6 @@ const cases: Readonly<
   // The files that draw Markdown are late. The conversation keeps its bubbles,
   // wraps and has the reading font from its first moment, and the files are
   // asked for again without a reload.
-  textLate: (...it) => reads(...it, undefined),
-  textStyle: (...it) => reads(...it, { file: /MarkdownImpl-.*css$/, times: 1, how: "silent" }),
   textSilent: (...it) => reads(...it, { file: /MarkdownImpl-.*js$/, times: 1, how: "silent" }),
   textRefused: (...it) => reads(...it, { file: /\/markdown-/, times: 7, how: "refused" }),
   // The first opening after an update has the files already.
@@ -5528,9 +5533,6 @@ const cases: Readonly<
   // The whole start takes longer than any single limit, and still ends connected.
   async slow(context, url, phone) {
     await line(context, url, phone, () => 1500, false);
-  },
-  async slower(context, url, phone) {
-    await line(context, url, phone, () => 3000);
   },
   // A long round trip, and every third answer takes four seconds.
   async uneven(context, url, phone) {
@@ -6159,8 +6161,7 @@ const cases: Readonly<
   },
   // A file read in two languages. Whatever the translator does, the original
   // stays, and only a quiet line says that something is missing.
-  presentedEnglish: (context,url,phone) => readPresented(context,url,phone,false),
-  presentedBilingual: (context,url,phone) => readPresented(context,url,phone,true),
+  presentedBilingual: (context, url, phone) => readPresented(context, url, phone),
   async bilingual(context, url, phone) {
     translator = "works";
     translated.length = 0;

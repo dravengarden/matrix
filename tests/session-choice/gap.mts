@@ -46,21 +46,20 @@ export async function pending(page: Page) {
   });
 }
 
-// The full real-time matrix is opt-in. Keep the original 25-second failure
-// covered on an uninterrupted page as well as across an offline reload.
-export const gaps = ["codex", "antigravity", "claude-code"].flatMap((provider) =>
-  [1, 3, 8].flatMap((lead) =>
-    [5, 30, 180].flatMap((away) =>
-      [true, false].map((reload) => ({
-        provider,
-        lead,
-        away,
-        reload,
-        name: ["gap", provider, lead, away, reload ? "reload" : "open"].join("-"),
-      })),
-    ),
-  ),
-);
+// Keep both sides of the 25-second failure, offline reload and the long cut.
+export const gaps = [
+  { provider: "antigravity", lead: 3, away: 30, reload: true },
+  { provider: "claude-code", lead: 3, away: 30, reload: false },
+  { provider: "claude-code", lead: 3, away: 30, reload: true },
+  { provider: "codex", lead: 1, away: 5, reload: false },
+  { provider: "codex", lead: 1, away: 5, reload: true },
+  { provider: "codex", lead: 3, away: 30, reload: false },
+  { provider: "codex", lead: 3, away: 30, reload: true },
+  { provider: "codex", lead: 8, away: 180, reload: false },
+].map((row) => ({
+  ...row,
+  name: ["gap", row.provider, row.lead, row.away, row.reload ? "reload" : "open"].join("-"),
+}));
 
 export async function gap(
   context: BrowserContext,

@@ -38,8 +38,13 @@ case "$step" in
     trap 'mv target ../target && ln -s ../target target' EXIT
     unset CARGO_TARGET_DIR
     just gate ;;
-  claude-guards) RUST_TEST_THREADS=1 just claude-guards ;;
-  claude-extended) bash tools/with-c-cache bash crates/service/test-claude-open.sh ;;
+  claude-guards)
+    if [[ -f "$logs/gate.log" ]]; then
+      RUST_TEST_THREADS=1 bash tools/with-c-cache bash crates/service/test-claude-open.sh --release-guards "$logs"
+    else
+      RUST_TEST_THREADS=1 just claude-guards
+    fi ;;
+  claude-extended) bash tools/with-c-cache bash crates/service/test-claude-open.sh --after-guards "$logs" ;;
   stories)
     node_modules/.bin/tsc -p packs/session/tsconfig.json
     bun test ./packs/session ;;
