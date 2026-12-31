@@ -233,7 +233,10 @@ def live(name, minutes):
     was = (out / "was").read_text().strip()
     if live_page() != was:
         no("another page is live than the one this was built on")
-    base = released()["commit"]
+    state = released()
+    base = state["commit"]
+    # The service below stays the one that `service.py back` can take back, also under this page.
+    under = state if state.get("kind") == "service" else state.get("under")
     if base and (out / "base").exists() and base != run("git", "rev-parse", (out / "base").read_text().strip()):
         no("this was built on another release than the one that is live")
     publish(out, local(was))
@@ -247,7 +250,7 @@ def live(name, minutes):
     before = counts()
     step("page is on the host, waiting for a moment without a running turn")
     when_quiet(lambda: switch(f"{there}/page", f"page-{name}-{time.strftime('%H%M%S')}"), minutes)
-    remember({"commit": (out / "commit").read_text().strip(), "kind": "page", "before": base})
+    remember({"commit": (out / "commit").read_text().strip(), "kind": "page", "before": base, "under": under})
     check_or_back(out / "page", before)
 
 
@@ -256,7 +259,7 @@ def when_quiet(change, minutes):
     end = time.time() + minutes * 60
     while True:
         code, text = remote(f"sudo python3 -IB {KIT}/window.py")
-        if code == 0 and int(text.split()[-2]) > 600 and remote(f"sudo bash {KIT}/look.sh")[0] == 0:
+        if code == 0 and int(text.split()[-2]) > 600 and remote(f"sudo bash {KIT}/look.sh")[0] == 0 and not remote(f"sudo python3 -IB {KIT}/signins.py")[0]:
             code = change()
             if code == 0:
                 return step("LIVE, checking")
@@ -292,7 +295,8 @@ def back():
         no(f"setting.sh ended with {code}; 9 means an upload is near, repeat in three minutes")
     if live_page() != was:
         no("the host names another page")
-    remember({"commit": state.get("before") or beside(was, "commit")})
+    under = state.get("under")
+    remember(under if under and under["commit"] == state.get("before") else {"commit": state.get("before") or beside(was, "commit"), **({"under": under} if under else {})})
     step("BACK on " + was)
 
 

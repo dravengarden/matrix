@@ -6,6 +6,8 @@
   service.py test ID [--full]             the tests alone once more
   service.py live ID                      stage, rehearse on a copy of the ledger, switch, check; goes back when a check is red
 
+  service.py back                         the service before, also when a page followed; the page stays
+
 `page.py back` is the way back for this too. Page, Pack, settings, Machine and workers stay.
 """
 import argparse
@@ -180,6 +182,11 @@ def back(state):
     step("BACK on " + old)
 
 
+def under():
+    state = page.released()
+    return state if state.get("kind") == "service" else state.get("under") or no("no service release is known that can be taken back")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     does = parser.add_subparsers(dest="do", required=True)
@@ -191,6 +198,7 @@ if __name__ == "__main__":
     more = does.add_parser("test")
     more.add_argument("id")
     more.add_argument("--full", action="store_true")
+    does.add_parser("back")
     two = does.add_parser("live")
     two.add_argument("id")
     two.add_argument("--wait", type=int, default=15, help="minutes")
@@ -198,6 +206,9 @@ if __name__ == "__main__":
     a = parser.parse_args()
     if a.do == "build":
         build(a.rev, a.read, a.base, a.full)
+    elif a.do == "back":
+        with page.locked("back to the service before"):
+            back(under())
     elif a.do == "test":
         again(a.id, a.full)
     else:

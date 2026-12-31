@@ -113,6 +113,18 @@ class Test(unittest.TestCase):
                 finally:
                     page.back.assert_called_once()
 
+    def test_the_service_under_a_page_can_still_be_taken_back(self):
+        service_state = {"commit": "b", "kind": "service", "new": "n", "old": "o", "before": "a"}
+        with patch.object(page, "released", lambda: {"commit": "c", "kind": "page", "before": "b", "under": service_state}):
+            self.assertEqual(service.under(), service_state)
+            kept = Mock()
+            pages = iter(["/p/c/page", "/p/b/page"])
+            with patch.multiple(page, live_page=lambda: next(pages), beside=lambda *_: "/p/b/page", switch=lambda *_, **__: 0, remember=kept):
+                page.back()
+            kept.assert_called_once_with(service_state)
+        with patch.object(page, "released", lambda: {"commit": "c", "kind": "page", "before": "b"}), self.assertRaises(SystemExit):
+            service.under()
+
     def test_no_way_back_from_a_full_release(self):
         with patch.object(page, "remote", lambda command, *_: (1, "") if page.STATE in command else (0, "/nix/store/x/share/matrix-next/page")), self.assertRaises(SystemExit):
             page.back()
