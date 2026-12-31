@@ -1,0 +1,1975 @@
+{
+  "components/app-shell/connection-banner.tsx": {
+    "empty_catch": 1
+  },
+  "components/app-shell/haptics.ts": {
+    "empty_catch": 2
+  },
+  "components/app-shell/native-app-version.ts": {
+    "empty_catch": 1
+  },
+  "components/app-shell/native-release-update.tsx": {
+    "empty_catch": 3
+  },
+  "components/cli/src/acp_bridge.rs": {
+    "empty_err_arm": 1,
+    "error_arm_without_cause": 1,
+    "map_err_ignore": 3
+  },
+  "components/cli/src/product_cli/accounts.rs": {
+    "map_err_ignore": 1
+  },
+  "components/codeact-runtime/src/bin/cowboy-codeact.rs": {
+    "map_err_ignore": 5
+  },
+  "components/codeact-runtime/src/bin/cowboy-sandbox-supervisor.rs": {
+    "map_err_ignore": 1
+  },
+  "components/codeact-runtime/src/blitz.rs": {
+    "map_err_ignore": 1
+  },
+  "components/codeact-runtime/src/supervisor.rs": {
+    "map_err_ignore": 13
+  },
+  "components/machine/src/account_admission.rs": {
+    "map_err_ignore": 3
+  },
+  "components/machine/src/background_commands/raw.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/background_commands/runner.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/background_commands/validate.rs": {
+    "map_err_ignore": 5
+  },
+  "components/machine/src/code_observer/linux.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/code_observer/worker.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/execution_host.rs": {
+    "error_arm_without_cause": 2,
+    "map_err_ignore": 4
+  },
+  "components/machine/src/execution_host/ledger.rs": {
+    "map_err_ignore": 3
+  },
+  "components/machine/src/execution_host/user_mcp.rs": {
+    "map_err_ignore": 4
+  },
+  "components/machine/src/machine_broker.rs": {
+    "error_arm_without_cause": 3,
+    "ok_statement": 1
+  },
+  "components/machine/src/machine_broker/deleted_session_cleanup.rs": {
+    "error_arm_without_cause": 1
+  },
+  "components/machine/src/machine_broker/liveness_counters.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_broker/liveness.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_browser/host.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_browser/state_file.rs": {
+    "error_arm_without_cause": 1
+  },
+  "components/machine/src/machine_browser/unit.rs": {
+    "error_arm_without_cause": 1
+  },
+  "components/machine/src/machine_browser/verify.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_cli.rs": {
+    "map_err_ignore": 3
+  },
+  "components/machine/src/machine_cli/execution.rs": {
+    "map_err_ignore": 50
+  },
+  "components/machine/src/machine_cli/execution/abandonment.rs": {
+    "map_err_ignore": 8
+  },
+  "components/machine/src/machine_cli/execution/automations.rs": {
+    "map_err_ignore": 12
+  },
+  "components/machine/src/machine_cli/execution/recovery.rs": {
+    "map_err_ignore": 19
+  },
+  "components/machine/src/machine_cli/execution/retention.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_cli/execution/risk_profile.rs": {
+    "map_err_ignore": 7
+  },
+  "components/machine/src/machine_cli/login_process.rs": {
+    "map_err_ignore": 5
+  },
+  "components/machine/src/machine_cli/login_process/output.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_cli/login_sessions.rs": {
+    "map_err_ignore": 1,
+    "ok_statement": 1
+  },
+  "components/machine/src/machine_cli/native_login.rs": {
+    "map_err_ignore": 7
+  },
+  "components/machine/src/machine_cli/native_logout.rs": {
+    "map_err_ignore": 5
+  },
+  "components/machine/src/machine_cli/telemetry_binding.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_cli/wrap_up_hint.rs": {
+    "map_err_ignore": 2
+  },
+  "components/machine/src/machine_code_plugins.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_code_plugins/agent_holdings.rs": {
+    "error_arm_without_cause": 3
+  },
+  "components/machine/src/machine_plugins.rs": {
+    "map_err_ignore": 3
+  },
+  "components/machine/src/machine_plugins/account_sandbox.rs": {
+    "empty_err_arm": 1
+  },
+  "components/machine/src/machine_plugins/account_stop.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_plugins/extensions.rs": {
+    "map_err_ignore": 5
+  },
+  "components/machine/src/machine_plugins/installation.rs": {
+    "map_err_ignore": 6
+  },
+  "components/machine/src/machine_plugins/mcp_servers/process.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_plugins/native_identity.rs": {
+    "map_err_ignore": 5
+  },
+  "components/machine/src/machine_plugins/native_usage.rs": {
+    "map_err_ignore": 5
+  },
+  "components/machine/src/machine_plugins/native_usage/portable.rs": {
+    "map_err_ignore": 2
+  },
+  "components/machine/src/machine_plugins/operations.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_plugins/operations/install_attempts.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_plugins/operations/installations.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_plugins/operations/lease.rs": {
+    "map_err_ignore": 2
+  },
+  "components/machine/src/machine_plugins/operations/lease/installation.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_plugins/operations/lease/telemetry_recovery.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_plugins/operations/telemetry_bindings.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_plugins/operations/telemetry_bindings/recovery.rs": {
+    "map_err_ignore": 1
+  },
+  "components/machine/src/machine_plugins/operations/telemetry_bindings/writer.rs": {
+    "map_err_ignore": 7
+  },
+  "components/machine/src/machine_plugins/telemetry.rs": {
+    "map_err_ignore": 2
+  },
+  "components/machine/src/workflows/mod.rs": {
+    "error_arm_without_cause": 1
+  },
+  "components/plugin-api/types.ts": {
+    "empty_catch": 1
+  },
+  "components/plugin-sdk/src/bin/cowboy-plugin-pack.rs": {
+    "map_err_ignore": 1
+  },
+  "components/provider-runtime/build-helpers.ts": {
+    "empty_catch": 2,
+    "empty_promise_catch": 2
+  },
+  "components/provider-runtime/build.ts": {
+    "empty_promise_catch": 1
+  },
+  "components/provider-runtime/cache.ts": {
+    "empty_catch": 2
+  },
+  "components/server-accounts/src/server/helpers.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-accounts/src/server/provider_accounts.rs": {
+    "map_err_ignore": 6
+  },
+  "components/server-accounts/src/server/provider_accounts/browser.rs": {
+    "map_err_ignore": 6
+  },
+  "components/server-accounts/src/server/provider_accounts/browser/legacy.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-accounts/src/server/provider_accounts/browser/network.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-accounts/src/server/provider_accounts/browser/shares.rs": {
+    "map_err_ignore": 9
+  },
+  "components/server-accounts/src/server/provider_accounts/browser/viewer.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-accounts/src/server/provider_accounts/controls.rs": {
+    "map_err_ignore": 7
+  },
+  "components/server-accounts/src/server/provider_accounts/controls/dispatch.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-accounts/src/server/provider_accounts/controls/http.rs": {
+    "map_err_ignore": 6
+  },
+  "components/server-accounts/src/server/provider_accounts/controls/logout.rs": {
+    "map_err_ignore": 4
+  },
+  "components/server-accounts/src/server/provider_accounts/lifecycle.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-accounts/src/server/provider_accounts/login/continuation.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-accounts/src/server/provider_accounts/login/discovery.rs": {
+    "map_err_ignore": 4
+  },
+  "components/server-accounts/src/server/provider_accounts/login/native_cancel.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-accounts/src/server/provider_accounts/login/native_events.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-accounts/src/server/provider_accounts/login/native_recovery.rs": {
+    "map_err_ignore": 8
+  },
+  "components/server-accounts/src/server/provider_accounts/login/native_status.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-accounts/src/server/provider_accounts/login/native.rs": {
+    "map_err_ignore": 4
+  },
+  "components/server-accounts/src/server/provider_accounts/login/operations.rs": {
+    "map_err_ignore": 15
+  },
+  "components/server-accounts/src/server/provider_accounts/login/options.rs": {
+    "map_err_ignore": 5
+  },
+  "components/server-accounts/src/server/provider_accounts/portable.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-accounts/src/server/provider_accounts/portable/promotion.rs": {
+    "map_err_ignore": 15
+  },
+  "components/server-accounts/src/server/provider_accounts/registration.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-accounts/src/server/provider_accounts/revocation.rs": {
+    "map_err_ignore": 18
+  },
+  "components/server-accounts/src/server/provider_accounts/revocation/recovery.rs": {
+    "error_arm_without_cause": 1
+  },
+  "components/server-accounts/src/server/provider_accounts/transitions.rs": {
+    "map_err_ignore": 4
+  },
+  "components/server-accounts/src/server/provider_accounts/usage.rs": {
+    "empty_err_arm": 1,
+    "map_err_ignore": 14
+  },
+  "components/server-accounts/src/server/provider_accounts/usage/reset.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-accounts/src/server/provider_accounts/usage/reset/schedule.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-agent-api/src/server/agent_api.rs": {
+    "map_err_ignore": 11
+  },
+  "components/server-agent-api/src/server/agent_api/account_actions.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-agent-api/src/server/agent_api/actions.rs": {
+    "map_err_ignore": 18
+  },
+  "components/server-agent-api/src/server/agent_api/automation_actions.rs": {
+    "map_err_ignore": 19
+  },
+  "components/server-agent-api/src/server/agent_api/code_reads.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-agent-api/src/server/agent_api/code_reads/hover.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-agent-api/src/server/agent_api/code_reads/post_edit_inspect.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-agent-api/src/server/agent_api/command_actions.rs": {
+    "map_err_ignore": 5
+  },
+  "components/server-agent-api/src/server/agent_api/control.rs": {
+    "map_err_ignore": 10
+  },
+  "components/server-agent-api/src/server/agent_api/control/apply.rs": {
+    "map_err_ignore": 8
+  },
+  "components/server-agent-api/src/server/agent_api/control/config_routes.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-agent-api/src/server/agent_api/control/delegate.rs": {
+    "map_err_ignore": 8
+  },
+  "components/server-agent-api/src/server/agent_api/control/experiments_control.rs": {
+    "map_err_ignore": 8
+  },
+  "components/server-agent-api/src/server/agent_api/control/spawn.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-agent-api/src/server/agent_api/event_reads.rs": {
+    "error_arm_without_cause": 1,
+    "map_err_ignore": 4
+  },
+  "components/server-agent-api/src/server/agent_api/json_reads.rs": {
+    "map_err_ignore": 4
+  },
+  "components/server-agent-api/src/server/agent_api/observations.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-agent-api/src/server/agent_api/result_window.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-agent-api/src/server/agent_api/review_defaults.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-agent-api/src/server/agent_api/session_reads.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-agent-api/src/server/agent_api/skills_reads.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-agent-api/src/server/agent_api/subagent_actions.rs": {
+    "map_err_ignore": 6
+  },
+  "components/server-agent-api/src/server/agent_api/swarm_actions.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-agent-api/src/server/agent_api/widget_images.rs": {
+    "map_err_ignore": 8
+  },
+  "components/server-agent-api/src/server/agent_api/widget_interactions.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-agent-api/src/server/agent_api/widgets.rs": {
+    "map_err_ignore": 8
+  },
+  "components/server-agent-api/src/server/agent_api/workflow_actions.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-auth/src/server/cardea_grant.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-auth/src/server/http_policy.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-auth/src/server/product_auth_api.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-auth/src/server/types.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-code-buffers/src/server/code_buffers.rs": {
+    "map_err_ignore": 5
+  },
+  "components/server-code-buffers/src/server/code_buffers/navigation.rs": {
+    "map_err_ignore": 4
+  },
+  "components/server-code-buffers/src/server/code_buffers/navigation/registry.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-code-buffers/src/server/code_buffers/reads.rs": {
+    "map_err_ignore": 4
+  },
+  "components/server-code-buffers/src/server/code_buffers/registry.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-code-buffers/src/server/code_buffers/synchronization.rs": {
+    "map_err_ignore": 4
+  },
+  "components/server-code-buffers/src/server/code_buffers/synchronization/registry.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-code/src/server/code_api/checks.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-code/src/server/code_api/search.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-code/src/server/code_api/structure.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-code/src/server/code_reads.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-code/src/server/code_reads/file_pages.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-plugins/src/server/plugin_install/interrupted.rs": {
+    "error_arm_without_cause": 1
+  },
+  "components/server-plugins/src/server/plugin_uninstall.rs": {
+    "map_err_ignore": 4
+  },
+  "components/server-plugins/src/server/plugin_uninstall/reconcile.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-plugins/src/server/plugin_uninstall/resolution.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/agent_api_bridge.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/artifact_browser.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/artifact_browser/local.rs": {
+    "map_err_ignore": 9
+  },
+  "components/server-runtime/src/server/artifact_browser/remote.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/automations/auth.rs": {
+    "map_err_ignore": 4
+  },
+  "components/server-runtime/src/server/automations/engine/launch.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-runtime/src/server/background_commands/reconcile.rs": {
+    "empty_err_arm": 1
+  },
+  "components/server-runtime/src/server/background_jobs.rs": {
+    "error_arm_without_cause": 2
+  },
+  "components/server-runtime/src/server/background_tasks.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/capability_exposure.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/cardea_authorization.rs": {
+    "map_err_ignore": 10
+  },
+  "components/server-runtime/src/server/client_ws.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-runtime/src/server/client_ws/legacy_bootstrap.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/cowboy_skills.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-runtime/src/server/execution/recovery.rs": {
+    "map_err_ignore": 9
+  },
+  "components/server-runtime/src/server/execution/sessions.rs": {
+    "map_err_ignore": 6
+  },
+  "components/server-runtime/src/server/experiments_api.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-runtime/src/server/folder_defaults.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-runtime/src/server/machine_connection.rs": {
+    "map_err_ignore": 5
+  },
+  "components/server-runtime/src/server/machine_connection/liveness.rs": {
+    "error_arm_without_cause": 1
+  },
+  "components/server-runtime/src/server/machine_lanes.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/managed_calls/coordinator.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/managed_calls/coordinator/observation.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/managed_calls/coordinator/readiness.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-runtime/src/server/managed_calls/coordinator/review_routing.rs": {
+    "map_err_ignore": 4
+  },
+  "components/server-runtime/src/server/managed_calls/coordinator/turn_budget.rs": {
+    "empty_err_arm": 1,
+    "map_err_ignore": 6
+  },
+  "components/server-runtime/src/server/managed_calls/history.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/managed_calls/notice_delivery.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/managed_calls/runner.rs": {
+    "empty_err_arm": 1,
+    "map_err_ignore": 9
+  },
+  "components/server-runtime/src/server/managed_calls/runner/configuration.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/mcp_bindings.rs": {
+    "map_err_ignore": 4
+  },
+  "components/server-runtime/src/server/mcp_bindings/defaults.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-runtime/src/server/mcp_bindings/generations.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/mcp_bindings/relay.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-runtime/src/server/mcp_bindings/relay/renewal.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/memory_relay.rs": {
+    "map_err_ignore": 5
+  },
+  "components/server-runtime/src/server/observability_api.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-runtime/src/server/peer_notices.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/peer_notices/inline.rs": {
+    "empty_err_arm": 1
+  },
+  "components/server-runtime/src/server/pinned_docs.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-runtime/src/server/pinned_docs/card.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/pinned_docs/http.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/pinned_docs/resource_snapshot.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-runtime/src/server/pinned_docs/workspace.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/preferences.rs": {
+    "map_err_ignore": 5
+  },
+  "components/server-runtime/src/server/provider_reset_timer.rs": {
+    "error_arm_without_cause": 2
+  },
+  "components/server-runtime/src/server/send_delivery.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/session_api.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/session_api/delegation_creation.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-runtime/src/server/session_context.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/session_context/fork.rs": {
+    "map_err_ignore": 9
+  },
+  "components/server-runtime/src/server/session_context/inheritance.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-runtime/src/server/session_context/lineage.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/session_maintenance.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-runtime/src/server/session_tasks.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-runtime/src/server/sol_delegation/delivery.rs": {
+    "map_err_ignore": 4
+  },
+  "components/server-runtime/src/server/sol_delegation/gate.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/spec_review/bundle.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/spec_review/read.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-runtime/src/server/spec_review/vasco.rs": {
+    "map_err_ignore": 10
+  },
+  "components/server-runtime/src/server/startup_tasks.rs": {
+    "error_arm_without_cause": 3
+  },
+  "components/server-runtime/src/server/static_web.rs": {
+    "error_arm_without_cause": 1
+  },
+  "components/server-runtime/src/server/subagents.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/superagent.rs": {
+    "map_err_ignore": 5
+  },
+  "components/server-runtime/src/server/superagent/actions.rs": {
+    "map_err_ignore": 12
+  },
+  "components/server-runtime/src/server/superagent/dispatch.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/superagent/scope.rs": {
+    "map_err_ignore": 6
+  },
+  "components/server-runtime/src/server/superagent/wake.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/swarms/spawn.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/server/upgrade_api.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/widgets.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-runtime/src/widgets/images.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-telemetry/src/server/telemetry_binding/http.rs": {
+    "map_err_ignore": 1
+  },
+  "components/server-telemetry/src/server/telemetry_binding/live.rs": {
+    "map_err_ignore": 2
+  },
+  "components/server-telemetry/src/server/telemetry_binding/recovery.rs": {
+    "map_err_ignore": 6
+  },
+  "components/server-telemetry/src/server/telemetry_binding/recovery/surface.rs": {
+    "map_err_ignore": 19
+  },
+  "components/server-telemetry/src/server/telemetry_binding/recovery/surface/audit.rs": {
+    "map_err_ignore": 6
+  },
+  "components/server-telemetry/src/server/telemetry_binding/resolution.rs": {
+    "map_err_ignore": 3
+  },
+  "components/server-telemetry/src/server/telemetry_binding/resolution/surface.rs": {
+    "map_err_ignore": 16
+  },
+  "components/server-telemetry/src/server/telemetry_binding/surface.rs": {
+    "map_err_ignore": 15
+  },
+  "components/state-store/owned-scope.ts": {
+    "empty_catch": 1
+  },
+  "components/state-store/store.ts": {
+    "empty_catch": 1
+  },
+  "components/state-sync-idb/idb.ts": {
+    "empty_catch": 1
+  },
+  "components/state-sync/src/client.ts": {
+    "empty_promise_catch": 2
+  },
+  "components/state-sync/src/mirrored.ts": {
+    "empty_catch": 1,
+    "empty_promise_catch": 4
+  },
+  "components/store/src/artifacts.rs": {
+    "map_err_ignore": 2
+  },
+  "components/store/src/client_auth.rs": {
+    "map_err_ignore": 1
+  },
+  "components/store/src/core_passkeys.rs": {
+    "map_err_ignore": 2,
+    "ok_statement": 3
+  },
+  "components/store/src/core_security.rs": {
+    "map_err_ignore": 2
+  },
+  "components/store/src/managed_calls/cli.rs": {
+    "map_err_ignore": 13
+  },
+  "components/store/src/managed_calls/gateway.rs": {
+    "map_err_ignore": 2
+  },
+  "components/store/src/managed_calls/media.rs": {
+    "map_err_ignore": 7
+  },
+  "components/store/src/managed_calls/snapshot.rs": {
+    "map_err_ignore": 22
+  },
+  "components/store/src/managed_calls/snapshot/documents.rs": {
+    "map_err_ignore": 7
+  },
+  "components/store/src/managed_calls/snapshot/images.rs": {
+    "map_err_ignore": 16
+  },
+  "components/store/src/managed_calls/snapshot/preflight.rs": {
+    "map_err_ignore": 8
+  },
+  "components/store/src/session_folders.rs": {
+    "map_err_ignore": 3
+  },
+  "components/store/src/session_workspace/colocated.rs": {
+    "map_err_ignore": 32
+  },
+  "components/store/src/session_workspace/colocated/advance.rs": {
+    "map_err_ignore": 20
+  },
+  "components/store/src/store.rs": {
+    "error_arm_without_cause": 2
+  },
+  "components/store/src/store/cardea_operations.rs": {
+    "map_err_ignore": 1
+  },
+  "components/store/src/store/plugin_installations.rs": {
+    "map_err_ignore": 6
+  },
+  "components/store/src/store/plugin_operations.rs": {
+    "map_err_ignore": 6
+  },
+  "components/store/src/store/preferences/skills.rs": {
+    "map_err_ignore": 3
+  },
+  "components/store/src/store/provider_accounts/browser_pending_navigations.rs": {
+    "map_err_ignore": 1
+  },
+  "components/store/src/store/session_lineage/mod.rs": {
+    "error_arm_without_cause": 1
+  },
+  "components/store/src/store/workflows/agent_queries.rs": {
+    "map_err_ignore": 2
+  },
+  "components/store/src/superagent.rs": {
+    "map_err_ignore": 1
+  },
+  "components/store/src/superagent/patterns.rs": {
+    "map_err_ignore": 1
+  },
+  "components/store/src/telemetry_binding.rs": {
+    "map_err_ignore": 1
+  },
+  "components/wire/src/automations.rs": {
+    "map_err_ignore": 3
+  },
+  "components/wire/src/automations/capture.rs": {
+    "map_err_ignore": 1
+  },
+  "components/wire/src/automations/schedule.rs": {
+    "map_err_ignore": 4
+  },
+  "components/wire/src/execution_environment.rs": {
+    "map_err_ignore": 1
+  },
+  "components/wire/src/machine_auth.rs": {
+    "empty_err_arm": 1
+  },
+  "components/wire/src/machine_protocol/telemetry_binding.rs": {
+    "map_err_ignore": 1
+  },
+  "components/wire/src/managed_calls/protocol.rs": {
+    "map_err_ignore": 2
+  },
+  "components/wire/src/provider_account.rs": {
+    "map_err_ignore": 1
+  },
+  "components/wire/src/runtime_wire/codec.rs": {
+    "map_err_ignore": 1
+  },
+  "plugins/claude-code/relay/src/main.rs": {
+    "map_err_ignore": 2
+  },
+  "plugins/machine-browser/launcher/src/control.rs": {
+    "map_err_ignore": 2
+  },
+  "plugins/machine-browser/launcher/src/supervisor.rs": {
+    "map_err_ignore": 1
+  },
+  "plugins/machine-browser/runtime/audit.ts": {
+    "empty_catch": 1
+  },
+  "plugins/machine-browser/runtime/lock.ts": {
+    "empty_catch": 1
+  },
+  "plugins/zed/adapter/src/buffer_leases.rs": {
+    "map_err_ignore": 1
+  },
+  "plugins/zed/adapter/src/main.rs": {
+    "map_err_ignore": 2
+  },
+  "plugins/zed/adapter/src/native_open.rs": {
+    "map_err_ignore": 2
+  },
+  "plugins/zed/adapter/src/sync_native.rs": {
+    "map_err_ignore": 3
+  },
+  "plugins/zed/adapter/src/sync_owners.rs": {
+    "map_err_ignore": 1
+  },
+  "plugins/zed/runtime/build.ts": {
+    "empty_catch": 1
+  },
+  "plugins/zed/runtime/server/cowboy_acquisition.rs": {
+    "map_err_ignore": 1
+  },
+  "plugins/zed/runtime/server/cowboy_navigation.rs": {
+    "map_err_ignore": 10
+  },
+  "plugins/zed/runtime/server/cowboy_replacement.rs": {
+    "map_err_ignore": 1
+  },
+  "plugins/zed/runtime/server/cowboy_sync.rs": {
+    "map_err_ignore": 6
+  },
+  "src/acp_memory.rs": {
+    "ok_statement": 1
+  },
+  "src/acp_v2.rs": {
+    "map_err_ignore": 2
+  },
+  "src/acp_v2/oneshot.rs": {
+    "map_err_ignore": 1
+  },
+  "src/acp.rs": {
+    "error_arm_without_cause": 1,
+    "map_err_ignore": 1
+  },
+  "src/agent_mcp/binding.rs": {
+    "map_err_ignore": 1
+  },
+  "src/agent_mcp/discovery.rs": {
+    "map_err_ignore": 3
+  },
+  "src/agent_mcp/observation.rs": {
+    "map_err_ignore": 1
+  },
+  "src/agent_mcp/overflow.rs": {
+    "map_err_ignore": 1
+  },
+  "src/agent_mcp/skills.rs": {
+    "map_err_ignore": 10
+  },
+  "src/analytical_query.rs": {
+    "map_err_ignore": 4
+  },
+  "src/cgroup/containment/linux.rs": {
+    "map_err_ignore": 1
+  },
+  "src/code_cache.rs": {
+    "map_err_ignore": 1
+  },
+  "src/code_review.rs": {
+    "map_err_ignore": 7
+  },
+  "src/code_review/content_search.rs": {
+    "map_err_ignore": 1
+  },
+  "src/code_review/git.rs": {
+    "map_err_ignore": 1
+  },
+  "src/code_review/git/blob.rs": {
+    "map_err_ignore": 6
+  },
+  "src/code_review/structure.rs": {
+    "map_err_ignore": 1
+  },
+  "src/composition/json.rs": {
+    "map_err_ignore": 2
+  },
+  "src/composition/mod.rs": {
+    "map_err_ignore": 1
+  },
+  "src/composition/telemetry.rs": {
+    "map_err_ignore": 2
+  },
+  "components/config/src/lib.rs": {
+    "map_err_ignore": 4
+  },
+  "src/core.rs": {
+    "map_err_ignore": 1
+  },
+  "src/core/experiments.rs": {
+    "map_err_ignore": 1
+  },
+  "src/core/hub_events.rs": {
+    "empty_err_arm": 1
+  },
+  "src/core/hub_managed_calls.rs": {
+    "error_arm_without_cause": 1
+  },
+  "src/core/hub_managed_calls/withdrawals.rs": {
+    "empty_err_arm": 1
+  },
+  "src/core/hub_sync.rs": {
+    "map_err_ignore": 1
+  },
+  "src/core/review_defaults.rs": {
+    "map_err_ignore": 3
+  },
+  "src/diff_snapshot.rs": {
+    "map_err_ignore": 1
+  },
+  "src/files.rs": {
+    "map_err_ignore": 3
+  },
+  "src/machine_auth.rs": {
+    "map_err_ignore": 1
+  },
+  "src/machine_control.rs": {
+    "map_err_ignore": 14
+  },
+  "src/machine_control/background_command.rs": {
+    "map_err_ignore": 2
+  },
+  "src/machine_control/code_buffer_navigation.rs": {
+    "map_err_ignore": 3
+  },
+  "src/machine_control/code_buffer_sync.rs": {
+    "map_err_ignore": 3
+  },
+  "src/machine_control/colocated.rs": {
+    "map_err_ignore": 1
+  },
+  "src/machine_control/installation.rs": {
+    "map_err_ignore": 6
+  },
+  "src/machine_control/mcp_transport.rs": {
+    "map_err_ignore": 1
+  },
+  "src/machine_control/native_reset.rs": {
+    "map_err_ignore": 1
+  },
+  "src/machine_control/session_agents.rs": {
+    "map_err_ignore": 2
+  },
+  "src/machine_control/session_reads.rs": {
+    "map_err_ignore": 4
+  },
+  "src/machine_control/telemetry_export.rs": {
+    "map_err_ignore": 2
+  },
+  "src/machine_control/telemetry_recovery.rs": {
+    "map_err_ignore": 6
+  },
+  "src/machine_control/workflow.rs": {
+    "map_err_ignore": 2
+  },
+  "src/machine_control/workspace.rs": {
+    "map_err_ignore": 2
+  },
+  "src/machine_transport.rs": {
+    "map_err_ignore": 4
+  },
+  "src/observability_overview.rs": {
+    "map_err_ignore": 8
+  },
+  "src/observability.rs": {
+    "map_err_ignore": 6
+  },
+  "src/oidc.rs": {
+    "map_err_ignore": 2
+  },
+  "src/remote_runtime/reset_admission.rs": {
+    "error_arm_without_cause": 1
+  },
+  "src/session_context.rs": {
+    "map_err_ignore": 1
+  },
+  "src/telemetry_plugin.rs": {
+    "map_err_ignore": 4
+  },
+  "src/ui_logs.rs": {
+    "map_err_ignore": 1
+  },
+  "src/usage/portable.rs": {
+    "map_err_ignore": 2
+  },
+  "src/worker_execution.rs": {
+    "empty_err_arm": 1,
+    "map_err_ignore": 1
+  },
+  "src/worker_execution/extension_broker.rs": {
+    "map_err_ignore": 2
+  },
+  "src/worker_execution/extension_broker/user_mcp.rs": {
+    "error_arm_without_cause": 2,
+    "map_err_ignore": 3
+  },
+  "src/worker_execution/invoke.rs": {
+    "map_err_ignore": 3
+  },
+  "src/worker_execution/ledger/reconcile.rs": {
+    "empty_err_arm": 1
+  },
+  "src/worker_execution/memory_bridge.rs": {
+    "map_err_ignore": 3
+  },
+  "src/worker.rs": {
+    "error_arm_without_cause": 1,
+    "map_err_ignore": 1
+  },
+  "src/workspace_extensions/runtime.rs": {
+    "map_err_ignore": 5
+  },
+  "src/workspace_extensions/runtime/discovery.rs": {
+    "map_err_ignore": 4
+  },
+  "src/workspace_extensions/runtime/review.rs": {
+    "map_err_ignore": 3
+  },
+  "web/src/aboutPreferences.ts": {
+    "floating_promise": 3
+  },
+  "web/src/AccountControlsPanel.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/app/AppDialogsHost.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/AppErrorBoundary.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/auth/authApi.ts": {
+    "empty_catch": 1,
+    "empty_promise_catch": 1
+  },
+  "web/src/auth/authStatus.ts": {
+    "empty_catch": 2
+  },
+  "web/src/auth/authTypes.ts": {
+    "empty_catch": 1
+  },
+  "web/src/auth/DeviceAuthorizationPage.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/auth/nativeOidcFlow.ts": {
+    "empty_catch": 3,
+    "empty_promise_catch": 2
+  },
+  "web/src/auth/passkeyExternalPage.ts": {
+    "empty_promise_catch": 3,
+    "floating_promise": 1
+  },
+  "web/src/auth/passkeyFlow.ts": {
+    "empty_catch": 1,
+    "empty_promise_catch": 1
+  },
+  "web/src/auth/ProductAccountMenu.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/auth/ProductAuthGate.tsx": {
+    "empty_catch": 1,
+    "empty_promise_catch": 1,
+    "floating_promise": 8
+  },
+  "web/src/auth/ProductSessionCapacityPanel.tsx": {
+    "floating_promise": 3
+  },
+  "web/src/auth/useCardeaPasskeyController.ts": {
+    "floating_promise": 4
+  },
+  "web/src/auth/useProductPasskeysController.ts": {
+    "empty_promise_catch": 4,
+    "floating_promise": 1
+  },
+  "web/src/backgroundTaskAuthority.ts": {
+    "empty_catch": 1
+  },
+  "web/src/bootSnapshot.ts": {
+    "empty_catch": 6,
+    "empty_promise_catch": 1,
+    "floating_promise": 2
+  },
+  "web/src/bundleRecovery.ts": {
+    "empty_catch": 2,
+    "empty_promise_catch": 1
+  },
+  "web/src/clientConnection.ts": {
+    "empty_catch": 2
+  },
+  "web/src/clientRuntimeMetrics.ts": {
+    "empty_catch": 1,
+    "empty_promise_catch": 1
+  },
+  "web/src/clipboard.ts": {
+    "empty_catch": 1
+  },
+  "web/src/codeBuffers/cleanup.ts": {
+    "empty_catch": 1
+  },
+  "web/src/codeBuffers/transport.ts": {
+    "empty_promise_catch": 2
+  },
+  "web/src/Composer.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/composer/composerInputDebug.ts": {
+    "floating_promise": 2
+  },
+  "web/src/composer/ComposerOverlays.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/composer/composerPasteHandler.ts": {
+    "floating_promise": 1
+  },
+  "web/src/composer/cursorMissingTelemetry.ts": {
+    "empty_catch": 1
+  },
+  "web/src/composer/mobileLineBreakCaretTelemetry.ts": {
+    "floating_promise": 1
+  },
+  "web/src/composer/mobileNativePasteTelemetry.ts": {
+    "floating_promise": 1
+  },
+  "web/src/composer/PlatformComposerEditor.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/composer/TextareaCompletionPopup.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/composer/useComposerDraftController.ts": {
+    "empty_promise_catch": 1,
+    "floating_promise": 2
+  },
+  "web/src/composer/useComposerSessionActions.ts": {
+    "empty_promise_catch": 1,
+    "floating_promise": 1
+  },
+  "web/src/ComposerSheet.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/ComposerTextarea.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/configRevert.ts": {
+    "empty_promise_catch": 2
+  },
+  "web/src/contextRolloverPreferences.ts": {
+    "floating_promise": 5
+  },
+  "web/src/ContextRolloverPreferencesSection.tsx": {
+    "floating_promise": 5
+  },
+  "web/src/crashDetail.ts": {
+    "empty_catch": 2
+  },
+  "web/src/currentTurnDelivery.ts": {
+    "empty_catch": 1
+  },
+  "web/src/deliveryPolicy.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/desktop/artifacts/DesktopArtifactBrowser.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/artifacts/useArtifactNotes.ts": {
+    "empty_catch": 1
+  },
+  "web/src/desktop/artifacts/useArtifactPaneController.ts": {
+    "floating_promise": 2
+  },
+  "web/src/desktop/attention/attentionAnswers.ts": {
+    "floating_promise": 2
+  },
+  "web/src/desktop/attention/attentionJump.ts": {
+    "floating_promise": 2
+  },
+  "web/src/desktop/attention/attentionReturn.ts": {
+    "empty_catch": 1
+  },
+  "web/src/desktop/attention/useDesktopCallCleanupController.ts": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/commands/commandPaletteModel.ts": {
+    "empty_catch": 1
+  },
+  "web/src/desktop/commands/DesktopCommandPalette.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/DesktopSessionGuardBridge.tsx": {
+    "empty_promise_catch": 1
+  },
+  "web/src/desktop/DesktopTopBarControls.tsx": {
+    "empty_promise_catch": 2,
+    "floating_promise": 1
+  },
+  "web/src/desktop/docReview/annotations.ts": {
+    "empty_catch": 4
+  },
+  "web/src/desktop/docReview/translationModel.ts": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/docReview/useAnnotations.ts": {
+    "empty_catch": 2
+  },
+  "web/src/desktop/docReview/useReviewTarget.ts": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/prompt/usePromptSessionActions.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/desktop/reader/useDesktopReaderController.ts": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/reader/useTranscriptVimSelect.ts": {
+    "empty_catch": 1,
+    "floating_promise": 1
+  },
+  "web/src/desktop/review/desktopReviewContextChoice.ts": {
+    "empty_catch": 1
+  },
+  "web/src/desktop/review/desktopReviewTabs.ts": {
+    "empty_catch": 1
+  },
+  "web/src/desktop/review/desktopWorkView.ts": {
+    "empty_catch": 1
+  },
+  "web/src/desktop/review/ReviewAllChangesStream.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/review/ReviewCodeEditor.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/review/reviewCommentsStore.ts": {
+    "empty_catch": 1
+  },
+  "web/src/desktop/review/reviewDelegation.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/desktop/review/reviewDelegations.ts": {
+    "empty_catch": 1
+  },
+  "web/src/desktop/review/reviewDiffLayout.ts": {
+    "empty_catch": 1
+  },
+  "web/src/desktop/review/ReviewInspector.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/review/ReviewNavigatorSplitter.tsx": {
+    "empty_catch": 1
+  },
+  "web/src/desktop/review/ReviewSplitMirror.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/review/useDesktopReviewChanges.ts": {
+    "floating_promise": 2
+  },
+  "web/src/desktop/review/useReviewFindings.ts": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/review/useReviewLanguage.ts": {
+    "empty_promise_catch": 3
+  },
+  "web/src/desktop/runConfig/useRunConfigDraft.ts": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/sessionVisits.ts": {
+    "empty_catch": 1
+  },
+  "web/src/desktop/shell/useDesktopAccountRecoveryController.ts": {
+    "floating_promise": 4
+  },
+  "web/src/desktop/shell/useDesktopPriorSendController.ts": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/stage/deviceLocalStore.ts": {
+    "empty_catch": 2
+  },
+  "web/src/desktop/stage/tilingStore.ts": {
+    "empty_catch": 1
+  },
+  "web/src/desktop/tiling/DesktopPinnedDocPill.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/tiling/StageArtifactPane.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/tiling/useCockpitCommands.ts": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/tiling/useStageNavigation.ts": {
+    "empty_catch": 1
+  },
+  "web/src/desktop/transcriptYank.ts": {
+    "floating_promise": 1
+  },
+  "web/src/desktop/useDesktopSessionActions.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/desktop/useDesktopShellChromeController.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/desktop/usePendingBufferController.ts": {
+    "empty_promise_catch": 1,
+    "floating_promise": 2
+  },
+  "web/src/desktop/vim/imeAutoInsertVim.ts": {
+    "empty_catch": 1
+  },
+  "web/src/desktop/vim/inputVim.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/desktop/workspaceTabs.ts": {
+    "empty_catch": 1
+  },
+  "web/src/diagnosticLogs.ts": {
+    "empty_catch": 1
+  },
+  "web/src/documents/draftAttachments.ts": {
+    "floating_promise": 1
+  },
+  "web/src/documents/DraftEditor.tsx": {
+    "empty_promise_catch": 2
+  },
+  "web/src/documents/DraftHistorySheet.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/documents/loadRecoveredDraft.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/documents/navigation.ts": {
+    "empty_catch": 2
+  },
+  "web/src/documents/repository.ts": {
+    "empty_promise_catch": 7,
+    "floating_promise": 5
+  },
+  "web/src/documents/repositoryOwner.ts": {
+    "empty_catch": 1,
+    "floating_promise": 2
+  },
+  "web/src/documents/sessionDraftTrash.ts": {
+    "floating_promise": 2
+  },
+  "web/src/documents/store.ts": {
+    "floating_promise": 4
+  },
+  "web/src/draftStore.ts": {
+    "empty_catch": 6,
+    "empty_promise_catch": 4,
+    "floating_promise": 3
+  },
+  "web/src/editorExtensions/EditorExtensionsDialog.tsx": {
+    "empty_catch": 1
+  },
+  "web/src/editorExtensions/runtime.ts": {
+    "empty_catch": 1
+  },
+  "web/src/editorPlugins/appHost.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/editorPlugins/EditorPluginManager.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/editorPlugins/instance.ts": {
+    "empty_catch": 1
+  },
+  "web/src/editorPlugins/registry.ts": {
+    "empty_catch": 2,
+    "empty_promise_catch": 2,
+    "floating_promise": 1
+  },
+  "web/src/explore/ExploreMobilePageDock.tsx": {
+    "floating_promise": 4
+  },
+  "web/src/explore/exploreStore.ts": {
+    "empty_catch": 1
+  },
+  "web/src/explore/ExploreSurface.tsx": {
+    "floating_promise": 6
+  },
+  "web/src/explore/useLineageExploreQuestionsController.ts": {
+    "floating_promise": 4
+  },
+  "web/src/extensions/ExtensionManager.tsx": {
+    "floating_promise": 3
+  },
+  "web/src/hydrationScheduler.ts": {
+    "empty_promise_catch": 1,
+    "floating_promise": 1
+  },
+  "web/src/InfoSheet.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/integration/useCowboySkills.ts": {
+    "floating_promise": 1
+  },
+  "web/src/legacyRecordsNotice.ts": {
+    "empty_catch": 1
+  },
+  "web/src/machineBrowser/BrowserShareSettings.tsx": {
+    "floating_promise": 3
+  },
+  "web/src/machineBrowser/desktopBrowserLayout.ts": {
+    "empty_catch": 1
+  },
+  "web/src/machineBrowser/MachineBrowserClipboard.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/machineBrowser/nativeTouch.ts": {
+    "empty_catch": 2
+  },
+  "web/src/machineBrowser/useMachineBrowser.ts": {
+    "floating_promise": 2
+  },
+  "web/src/MachineProjects.tsx": {
+    "floating_promise": 4
+  },
+  "web/src/main.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/mainThreadStalls.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/markdown/MarkdownImage.tsx": {
+    "empty_catch": 1
+  },
+  "web/src/MarkdownImpl.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/mdlive/inline-preview.ts": {
+    "empty_catch": 2
+  },
+  "web/src/MermaidDiagram.tsx": {
+    "empty_promise_catch": 1
+  },
+  "web/src/MessageActions.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/messageCopyInline.ts": {
+    "empty_catch": 1
+  },
+  "web/src/mobile/MobileConnectionBanner.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/mobile/mobileUpdateVersion.ts": {
+    "empty_catch": 1
+  },
+  "web/src/mobile/review/CodeViewer.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/mobile/review/DocumentView.tsx": {
+    "empty_promise_catch": 1
+  },
+  "web/src/mobile/review/RemotePullPicker.tsx": {
+    "floating_promise": 3
+  },
+  "web/src/mobile/review/RemoteReviewApp.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/mobile/review/ReviewChanges.tsx": {
+    "floating_promise": 3
+  },
+  "web/src/mobile/review/ReviewCheckActions.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/mobile/review/ReviewFileTree.tsx": {
+    "empty_promise_catch": 1,
+    "floating_promise": 7
+  },
+  "web/src/mobile/review/reviewMode.ts": {
+    "empty_catch": 1
+  },
+  "web/src/mobile/review/ReviewNavigation.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/mobile/review/ReviewRepository.tsx": {
+    "empty_promise_catch": 1,
+    "floating_promise": 3
+  },
+  "web/src/mobile/review/reviewScrollPosition.ts": {
+    "empty_catch": 1
+  },
+  "web/src/mobile/review/reviewTabs.ts": {
+    "empty_catch": 1
+  },
+  "web/src/mobile/review/useReviewBufferAndManifest.ts": {
+    "empty_promise_catch": 3
+  },
+  "web/src/mobile/review/useReviewContextActions.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/mobile/shell/MobileProductShell.tsx": {
+    "empty_catch": 1
+  },
+  "web/src/MobileComposerFormatActions.tsx": {
+    "floating_promise": 6
+  },
+  "web/src/nativeAccountUsage.ts": {
+    "floating_promise": 4
+  },
+  "web/src/network/bandwidth.ts": {
+    "empty_catch": 1
+  },
+  "web/src/NetworkActionFeedback.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/networkRecovery.ts": {
+    "empty_catch": 1,
+    "floating_promise": 3
+  },
+  "web/src/NewSessionActions.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/NextAgentCue.tsx": {
+    "empty_promise_catch": 1
+  },
+  "web/src/notificationPresence.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/observability.ts": {
+    "empty_catch": 3,
+    "floating_promise": 8
+  },
+  "web/src/observability/useObservabilityDashboard.ts": {
+    "floating_promise": 1
+  },
+  "web/src/openExternal.ts": {
+    "empty_catch": 3
+  },
+  "web/src/otelTransport.ts": {
+    "empty_catch": 1,
+    "floating_promise": 1
+  },
+  "web/src/peerWatchReads.ts": {
+    "floating_promise": 3
+  },
+  "web/src/pending/DraftDeliveryAction.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/pending/OptimisticDraftRow.tsx": {
+    "empty_promise_catch": 2
+  },
+  "web/src/pending/PendingRow.tsx": {
+    "empty_promise_catch": 2
+  },
+  "web/src/pending/PendingRowEditView.tsx": {
+    "empty_promise_catch": 5
+  },
+  "web/src/pending/pendingRowHelpers.ts": {
+    "floating_promise": 2
+  },
+  "web/src/pending/usePendingPanelController.ts": {
+    "floating_promise": 1
+  },
+  "web/src/pending/usePendingRowLifecycle.ts": {
+    "empty_promise_catch": 2
+  },
+  "web/src/pendingEditMirror.ts": {
+    "empty_catch": 4
+  },
+  "web/src/pendingEditStore.ts": {
+    "empty_catch": 1,
+    "empty_promise_catch": 3,
+    "floating_promise": 3
+  },
+  "web/src/performanceCapture.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/pinnedDocs/library.ts": {
+    "empty_promise_catch": 1,
+    "floating_promise": 2
+  },
+  "web/src/pinnedDocs/useDelegatedReviews.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/pinnedDocs/usePinnedDocDetail.ts": {
+    "floating_promise": 3
+  },
+  "web/src/pinnedDocs/usePinnedDocSwitcher.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/pinnedDocs/useReviewRecognizers.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/pluginLifecycle.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/productSyncDatabase.ts": {
+    "empty_catch": 2,
+    "empty_promise_catch": 1
+  },
+  "web/src/providerAuthenticationOwner.ts": {
+    "empty_catch": 1,
+    "floating_promise": 4
+  },
+  "web/src/providerDialogOwner.ts": {
+    "empty_catch": 2,
+    "empty_promise_catch": 2
+  },
+  "web/src/ProviderManagement.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/ProviderQuotaStatus.tsx": {
+    "empty_promise_catch": 1
+  },
+  "web/src/ProviderSurface.tsx": {
+    "empty_promise_catch": 1,
+    "floating_promise": 1
+  },
+  "web/src/providerUiOwner.ts": {
+    "empty_catch": 1
+  },
+  "web/src/providerUninstallOwner.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/ProviderUpdateCard.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/ProviderUpdateDialog.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/PutBackButton.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/readingSettings.ts": {
+    "empty_catch": 1,
+    "floating_promise": 1
+  },
+  "web/src/removedSessionFence.ts": {
+    "empty_catch": 2
+  },
+  "web/src/rename/renameController.ts": {
+    "floating_promise": 1
+  },
+  "web/src/replica.ts": {
+    "empty_promise_catch": 4,
+    "floating_promise": 7
+  },
+  "web/src/review/checkRequest.ts": {
+    "empty_catch": 1
+  },
+  "web/src/review/ownedReviewBuffer.ts": {
+    "empty_promise_catch": 2,
+    "floating_promise": 2
+  },
+  "web/src/review/reviewChecksStore.ts": {
+    "floating_promise": 2
+  },
+  "web/src/review/reviewProgress.ts": {
+    "empty_catch": 1
+  },
+  "web/src/review/useOwnedReviewBuffer.ts": {
+    "floating_promise": 4
+  },
+  "web/src/SessionAccountControl.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/sessionActionWait.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/sessionContext.ts": {
+    "empty_promise_catch": 1,
+    "floating_promise": 1
+  },
+  "web/src/SessionContextCue.tsx": {
+    "empty_promise_catch": 1
+  },
+  "web/src/SessionContextSettings.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/SessionFolderUi.tsx": {
+    "empty_catch": 1
+  },
+  "web/src/SessionHistoryPeek.tsx": {
+    "floating_promise": 3
+  },
+  "web/src/SessionMaintenancePanel.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/SessionReloadDialog.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/sessions/CreateSessionDialog.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/sessions/SessionListTopBar.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/sessions/SidebarPeekPath.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/sessions/useSessionChildFold.ts": {
+    "empty_catch": 1
+  },
+  "web/src/SessionStartSettings.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/SessionStatusBar.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/SessionTrash.tsx": {
+    "empty_catch": 1
+  },
+  "web/src/settings/v4/DocTranslationSettings.tsx": {
+    "floating_promise": 3
+  },
+  "web/src/settings/v4/leaderPanelPlacement.ts": {
+    "empty_catch": 1
+  },
+  "web/src/settings/v4/useDocTranslationSettings.ts": {
+    "floating_promise": 1
+  },
+  "web/src/settings/v4/useSettingsKeys.ts": {
+    "empty_catch": 1
+  },
+  "web/src/setup/MachineSetupGate.tsx": {
+    "empty_catch": 1,
+    "empty_promise_catch": 1
+  },
+  "web/src/setup/MachineSetupPrimitives.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/Sheet.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/shellFormatter.ts": {
+    "floating_promise": 1
+  },
+  "web/src/store.ts": {
+    "empty_promise_catch": 3,
+    "floating_promise": 2
+  },
+  "web/src/store/connection.ts": {
+    "floating_promise": 7
+  },
+  "web/src/store/history.ts": {
+    "floating_promise": 3
+  },
+  "web/src/store/inbound.ts": {
+    "empty_promise_catch": 1,
+    "floating_promise": 6
+  },
+  "web/src/store/queueActions.ts": {
+    "empty_promise_catch": 1,
+    "floating_promise": 1
+  },
+  "web/src/store/queueCore.ts": {
+    "floating_promise": 1
+  },
+  "web/src/store/queueParking.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/store/queueRecovery.ts": {
+    "empty_catch": 1,
+    "floating_promise": 1
+  },
+  "web/src/store/replica.ts": {
+    "floating_promise": 7
+  },
+  "web/src/store/sessionActions.ts": {
+    "floating_promise": 2
+  },
+  "web/src/SubagentTranscript.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/subscriptionAccounts.ts": {
+    "floating_promise": 2
+  },
+  "web/src/SubscriptionApiKey.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/SubscriptionAuthorization.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/SubscriptionLogin.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/subscriptionLoginController.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/SubscriptionLoginRecovery.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/SubscriptionLogins.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/SubscriptionRevocation.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/subscriptionSignInLink.ts": {
+    "empty_catch": 2
+  },
+  "web/src/systemNotifications.ts": {
+    "empty_catch": 3,
+    "floating_promise": 1
+  },
+  "web/src/TelemetryBindingPanel.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/TelemetryMutationPanel.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/themeDefault.ts": {
+    "empty_catch": 1
+  },
+  "web/src/tools/blocks.tsx": {
+    "floating_promise": 2
+  },
+  "web/src/tools/lineWrapPreference.ts": {
+    "empty_catch": 1
+  },
+  "web/src/tools/rowSummary.ts": {
+    "empty_catch": 2
+  },
+  "web/src/tools/ToolDetailsPanels.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/transcript/TranscriptBubbleViews.tsx": {
+    "empty_promise_catch": 2,
+    "floating_promise": 1
+  },
+  "web/src/transcript/transcriptHistoryHelpers.ts": {
+    "floating_promise": 2
+  },
+  "web/src/transcript/TranscriptRecoveryViews.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/transcript/useTranscriptAnchorEffects.ts": {
+    "floating_promise": 1
+  },
+  "web/src/transcript/useTranscriptHistoryPaging.ts": {
+    "floating_promise": 2
+  },
+  "web/src/TranscriptCachedCaption.tsx": {
+    "floating_promise": 1
+  },
+  "web/src/transcriptViewportStore.ts": {
+    "empty_catch": 1
+  },
+  "web/src/TriggerSessions.tsx": {
+    "empty_catch": 1,
+    "floating_promise": 1
+  },
+  "web/src/turnNotify.ts": {
+    "empty_catch": 1,
+    "floating_promise": 4
+  },
+  "web/src/ui/themes/runtime.ts": {
+    "empty_catch": 2
+  },
+  "web/src/ui/workbench/fuzzyPickerSearch.ts": {
+    "empty_catch": 1
+  },
+  "web/src/undoHistory.ts": {
+    "empty_catch": 2
+  },
+  "web/src/updateAttempt.ts": {
+    "empty_catch": 2
+  },
+  "web/src/updateReloadGuard.ts": {
+    "empty_catch": 1
+  },
+  "web/src/upgrades/useUpgradeHandoff.ts": {
+    "floating_promise": 1
+  },
+  "web/src/upgrades/useUpgradesDashboard.ts": {
+    "floating_promise": 1
+  },
+  "web/src/usage/providerUsageActivityModel.ts": {
+    "empty_catch": 2
+  },
+  "web/src/usage/useUsageLogsController.ts": {
+    "floating_promise": 3
+  },
+  "web/src/usageApi.ts": {
+    "empty_promise_catch": 3
+  },
+  "web/src/UsageResetFlow.tsx": {
+    "empty_promise_catch": 1
+  },
+  "web/src/useBackgroundTasks.ts": {
+    "floating_promise": 1
+  },
+  "web/src/useCompactionContext.ts": {
+    "empty_catch": 1
+  },
+  "web/src/useContextRolloverController.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/useProtectedImageLightbox.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/useProviderManagementDialogs.ts": {
+    "empty_promise_catch": 2
+  },
+  "web/src/useServiceMetricsController.ts": {
+    "floating_promise": 1
+  },
+  "web/src/useSessionLineage.ts": {
+    "floating_promise": 5
+  },
+  "web/src/useSessionMaintenanceController.ts": {
+    "floating_promise": 2
+  },
+  "web/src/useSessionSubscription.ts": {
+    "empty_promise_catch": 1,
+    "floating_promise": 1
+  },
+  "web/src/useSessionTrashController.ts": {
+    "empty_catch": 1,
+    "floating_promise": 2
+  },
+  "web/src/useSubscriptionApiKeyController.ts": {
+    "empty_promise_catch": 1
+  },
+  "web/src/useSubscriptionLoginFormController.ts": {
+    "floating_promise": 6
+  },
+  "web/src/useSubscriptionLoginsController.ts": {
+    "floating_promise": 4
+  },
+  "web/src/useSubscriptionManagementController.ts": {
+    "floating_promise": 2
+  },
+  "web/src/useSubscriptionSignInHandoff.ts": {
+    "floating_promise": 1
+  },
+  "web/src/useSwarm.ts": {
+    "floating_promise": 1
+  },
+  "web/src/useWorkflows.ts": {
+    "empty_catch": 1,
+    "floating_promise": 2
+  },
+  "web/src/uuid.ts": {
+    "empty_catch": 2
+  },
+  "web/src/widgets/apps/appMessages.ts": {
+    "empty_catch": 2,
+    "floating_promise": 2
+  },
+  "web/src/widgets/WidgetInputs.tsx": {
+    "floating_promise": 3
+  },
+  "web/src/WorkspacePicker.tsx": {
+    "empty_catch": 1
+  }
+}

@@ -204,3 +204,49 @@ async fn a_sign_out_forgets_the_device_it_names() -> Result<()> {
     assert!(!grant.exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn only_the_person_looking_at_their_own_session_can_defer_push() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let Fixture { db, push, .. } = fixture(dir.path())?;
+    crate::join::Joined::install_events(&db)?;
+    db.write_with(|tx| {
+        let reg = json!({"owner":{"Person":"reader"},"provider":"fixture","digest":"digest","creation":"one"});
+        tx.execute("INSERT INTO service_sessions VALUES('n-a',?)",[serde_json::to_vec(&reg)?])?;
+        Ok(())
+    })?;
+    let service = crate::join::Joined::new(db, std::sync::Arc::default(), "fixture".into());
+    let app = presence(push, service, "reader".into());
+    let person = Caller::Person {
+        subject: "reader".into(),
+    };
+    for (who, session, status) in [
+        (person.clone(), "n-a", 204),
+        (person, "n-absent", 400),
+        (
+            Caller::Person {
+                subject: "other".into(),
+            },
+            "n-a",
+            403,
+        ),
+        (
+            Caller::AgentSession {
+                session: "n-a".into(),
+            },
+            "n-a",
+            403,
+        ),
+    ] {
+        let r = Request::post("/v1/push/presence")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"device_id":"phone","session_id":session}).to_string(),
+            ))?;
+        assert_eq!(
+            app.clone().layer(Extension(who)).oneshot(r).await?.status(),
+            status
+        );
+    }
+    Ok(())
+}

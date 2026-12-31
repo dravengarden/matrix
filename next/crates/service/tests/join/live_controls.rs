@@ -124,7 +124,7 @@ async fn side_question_followup_and_cancel_are_bound_to_the_worker() -> Result<(
 async fn question(disconnect: bool, follow: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let (mut host, mut ws, start) = start(root.path(), "side_questions").await?;
-    let config_path = root.path().join("config");
+    let config_path = root.path().join("settings.json");
     let q = json!({"session":"n-a","operation":"side1","worker":"w","question":"why?"});
     let mut q = q;
     if follow {

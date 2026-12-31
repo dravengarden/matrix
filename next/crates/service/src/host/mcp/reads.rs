@@ -65,6 +65,7 @@ fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Valu
         Err(_) => answer::no("unavailable"),
     }
 }
+#[derive(Default)]
 pub(super) struct Sources {
     pub(super) owner: String,
     names: Value,

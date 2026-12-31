@@ -281,6 +281,46 @@ async fn sandboxed_program_of_an_agent() -> Result<()> {
     );
     eprintln!("below the SDK: {}", value["raw"]);
 
+    // Its own session through the SDK, and no other one by any argument.
+    let r = ask(json!({"code":r#"
+        const me = matrix.session, info = await me.info(), refused: string[] = [];
+        const pages = await Promise.all([me.usage(), me.events(), me.history(), me.search({query:"x"}), me.queue(), me.drafts()]);
+        for (const read of [() => me.events({session_id:"n-b"} as any), () => me.message("none"), () => me.event(999999)])
+          try { await read(); } catch (e: any) { refused.push(`${e.code} ${e.message}`); }
+        return { id: info.id, usage: (pages[0] as any).session_id, items: Array.isArray((pages[1] as any).items), refused };
+    "#}))
+    .await?;
+    let value = &r["value"];
+    assert_eq!(
+        (&value["id"], &value["usage"]),
+        (&json!("n-a"), &json!("n-a")),
+        "{r}"
+    );
+    assert_eq!(value["items"], true, "{r}");
+    for (i, start) in [
+        "invalid_argument session.events: invalid_argument: session_id is not accepted",
+        "not_found session.message: not_found: message reads queued/draft messages",
+        "not_found session.event: not_found: event seq not found in this session",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(
+            value["refused"][i].as_str().unwrap().starts_with(start),
+            "{r}"
+        );
+    }
+
+    // The line would not take these. It stays, as the next programs show.
+    let deep = "let v = 0; for (let i = 0; i < 80; i++) v = [v];";
+    let r = ask(json!({"code":format!("{deep} return v;")})).await?;
+    assert_eq!(r["error"]["code"], "result_not_json", "{r}");
+    let call = format!(
+        "{deep} try {{ await matrix.calls.list(v as any); }} catch (e: any) {{ return e.code; }}"
+    );
+    let r = ask(json!({"code":call})).await?;
+    assert_eq!(r["value"], "invalid_argument", "{r}");
+
     let r = ask(json!({"code":"return (","language":"js"})).await?;
     assert_eq!(r["error"]["code"], "compile_error", "{r}");
     let r = ask(json!({"code":"while (true) {}","timeout_ms":1500})).await?;

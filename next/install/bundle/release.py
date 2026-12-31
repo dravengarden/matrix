@@ -11,10 +11,12 @@ HERE = Path(__file__).parent
 
 
 def bind_entry(page, main):
-    """An open client compares the entry URL. Switching to verified delivery
-    must be visible even if the web build is identical to its predecessor."""
+    """An open client compares only the entry URL. Name it after the whole
+    page: most releases change the adapter or the document alone, and the
+    client would never hear of them."""
     data = (page / main[1:]).read_bytes()
-    entry = "/assets/main-" + hashlib.sha256(data).hexdigest() + ".js"
+    index = page / "index.html"
+    entry = "/assets/main-" + hashlib.sha256(data + index.read_bytes()).hexdigest() + ".js"
     target = page / entry[1:]
     if target.exists():
         if target.read_bytes() != data:
@@ -23,7 +25,6 @@ def bind_entry(page, main):
         target.write_bytes(data)
     # Preserve the original URL for readers of earlier pages. Change the
     # template, adapter and boot manifest together before computing integrity.
-    index = page / "index.html"
     index.write_text(index.read_text().replace(f'"{main}"', f'"{entry}"'))
 
 

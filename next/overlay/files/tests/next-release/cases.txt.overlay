@@ -294,6 +294,7 @@ thinStart
 thinUpdate
 tierTools
 trash
+trashAllKept
 trashWrite
 trashedTarget
 typeAfterSend
@@ -312,7 +313,10 @@ updateInstalled
 updateLoads
 updateMissing
 updateNearlyFull
+updateReload
+updateReloadSlow
 updateSent
+updateSlow
 updateTabs
 updateTyped
 uploadRefusal

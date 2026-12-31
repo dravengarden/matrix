@@ -148,6 +148,8 @@ const pages = new Set<ServerResponse>();
 let signedIn = true;
 /** Packed bytes per second for the files of the page, as over a mobile line. */
 let rate: number | undefined;
+/** Compressed bytes and answers per file on the slow line. */
+const lineBytes = new Map<string, [number, number]>();
 let free = 0;
 /** The connection is cut when the page asks for one of these files. */
 let cutAt: { readonly file: RegExp; times: number; readonly after: number; readonly returned?: Promise<void> } | undefined;
@@ -783,6 +785,15 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       { machine: "fixture", connected: true, since_ms: 1, version: "2.1", generation: "worker-report", maximum: 4, used: 1 },
     ] });
   }
+  if (path === "/v1/drafts/library/session/change") {
+    const asked: unknown = JSON.parse(body);
+    assert(record(asked) && asked["action"] === "trash");
+    const [id, row] = [String(asked["session"]), String(asked["id"])];
+    // Like the service, which has no draft of this name.
+    if (!drafted.get(id)?.delete(row)) return json({ error: "This draft was edited, attached, or rescheduled elsewhere; refresh and try again" }, 409);
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    return json({ archived: true, removed: true, draft: { id: "sd-" + row, title: asked["title"], revision: 1, trashed_at_ms: at } });
+  }
   if (offers.has("draft_library") && path.startsWith("/v1/drafts/library")) {
     if (path.endsWith("/mutations")) {
       const mutation: unknown = JSON.parse(body);
@@ -1287,11 +1298,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   const bytes = await readFile(join(dist, file)).catch(() => undefined);
   // The service knows no such address. Before it kept earlier parts it said 401 for them.
   if (bytes === undefined) return json({}, dist !== newest && file.startsWith("/assets/") ? 401 : 404);
-  if (offers.has("shellValidator") && file === "/index.html") {
+  if (offers.has("shellValidator") && (file === "/index.html" || file === "/sw.js")) {
     const tag = '"' + createHash("sha256").update(bytes).digest("hex") + '"';
     reply.setHeader("etag", tag);
     const held = reply.req.headers["if-none-match"] === tag;
-    shellBytes.push(held ? 0 : bytes.length);
+    if (file === "/index.html") shellBytes.push(held ? 0 : bytes.length);
     if (held) return void reply.writeHead(304).end();
   }
   if (gap !== undefined && gap.times > 0 && gap.file.test(path)) {
@@ -1357,6 +1368,7 @@ async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?
   await pause(bundle ? 300 : 200);
   if (closed || reply.destroyed) return;
   const packed = gzipSync(bytes);
+  lineBytes.set(file, [lineBytes.get(file)?.[0] ?? 0, (lineBytes.get(file)?.[1] ?? 0) + 1]);
   reply.writeHead(200, headers ? { ...headers, "content-encoding": "gzip" } : {
     "content-type": types[extname(file)] ?? "application/octet-stream",
     "content-encoding": "gzip",
@@ -1367,7 +1379,10 @@ async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?
     const part = packed.subarray(at, at + 4096);
     free = Math.max(free, Date.now()) + (part.length / (rate ?? Infinity)) * 1000;
     await pause(Math.max(1, free - Date.now()));
-    if (!closed && !reply.destroyed) reply.write(part);
+    if (closed || reply.destroyed) break;
+    reply.write(part);
+    const sent = lineBytes.get(file);
+    if (sent) sent[0] += part.length;
   }
   if (!closed && !reply.destroyed) reply.end();
 }
@@ -3761,8 +3776,16 @@ const cases: Readonly<
     await settings(page,phone);
     const card=page.locator("[data-session-tools] [data-call-target=codex]").filter({visible:true}).first();
     await card.locator("button[aria-expanded]").click();
-    const choice = card.locator(".MuiCollapse-entered").getByRole("radio", { name: "Luna 6 · Low", exact: true });
-    await clickExpanded(choice, 4000);
+    // On both pages the expanding card can scroll the label out from under
+    // a pressed pointer. Finish revealing it before waiting for motion to end.
+    const deadline = performance.now() + 4000;
+    const label = card.locator(":scope > .MuiCollapse-entered")
+      .getByRole("radio", { name: "Luna 6 · Low", exact: true })
+      .getByText("Luna 6 · Low", { exact: true });
+    await label.scrollIntoViewIfNeeded({ timeout: 4000 });
+    const remaining = deadline - performance.now();
+    assert(remaining > 0, "Luna preset did not settle in time");
+    await clickExpanded(label, remaining);
     await until("preset policy",()=>commands.some(c=>record(c["change"])));
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{targets:["codex"],codex_preset:"luna-6-low"}]);
   },
@@ -7093,6 +7116,27 @@ const cases: Readonly<
     assert.deepEqual([...erased], ["n-second"]);
     assert.equal(asks("erase").length, 1);
   },
+  // A prompt that the worker never got stands before the drafts. It is no draft
+  // and stays. The drafts after it go to the Trash all the same.
+  async trashAllKept(context, url, phone) {
+    start(["drafts", "draft_library", "withdrawnFixture"]);
+    drafted.set("n-first", new Map([["one", "First words"], ["two", "Second words"]]));
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, "n-first");
+    const open = page.getByRole("button", { name: phone ? /^Expand drafts/ : "Drafts · saved prompts" }).first();
+    if (!phone || await open.isVisible()) await open.click();
+    await page.getByText("Second words").filter({ visible: true }).first().waitFor();
+    if (phone) {
+      await page.getByRole("button", { name: "Draft actions" }).filter({ visible: true }).first().click();
+      await page.getByRole("menuitem", { name: "Clear all" }).click();
+    } else await page.getByRole("button", { name: /^Trash all/ }).filter({ visible: true }).first().click();
+    await page.getByRole("button", { name: /^Move to Trash/ }).filter({ visible: true }).last().click();
+    await until("both drafts in Trash", () => draftTexts("n-first").length === 0);
+    await page.getByText("Second words").filter({ visible: true }).first().waitFor({ state: "detached" });
+    await page.getByText("Recoverable").filter({ visible: true }).first().waitFor();
+    await page.getByText(/undelivered message .* stays here/).filter({ visible: true }).first().waitFor();
+  },
   // Another device moved the session a moment ago, and this page writes to it.
   // Nothing is added there. The text stays here, with the reason, until a restore.
   async trashWrite(context, url, phone) {
@@ -7558,6 +7602,80 @@ const cases: Readonly<
     await editorOf(page, phone).waitFor();
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     assert(await runs(page, newest));
+  },
+  // On a fast line the first reload is the deployed page.
+  async updateReload(context, url, phone) {
+    const page = await old(context, url, phone);
+    offers.add("shellValidator");
+    dist = newest;
+    await page.reload({ waitUntil: "commit" });
+    await editorOf(page, phone).waitFor();
+    // WebKit does not tell a worker that a navigation is a reload. There the
+    // stored page opens and takes the update by itself.
+    if (context.browser()?.browserType().name() === "webkit") {
+      await until("the new page", () => runs(page, newest));
+      await editorOf(page, phone).waitFor();
+    }
+    assert(await runs(page, newest));
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    await page.reload({ waitUntil: "commit" });
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    unreachable = false;
+  },
+  // On a slow line a reload shows the stored page after four seconds. More
+  // reloads and an opened conversation do not cancel the download, and the page
+  // offers the update once it is complete.
+  async updateReloadSlow(context, url, phone) {
+    const page = await old(context, url, phone);
+    offers.add("shellValidator");
+    await type(page, phone, "still typing");
+    await pause(1500);
+    rate = 35_000;
+    dist = newest;
+    lineBytes.clear();
+    const since = Date.now();
+    for (let press = 0; press < 3; press++) {
+      const pressed = Date.now();
+      await page.reload({ waitUntil: "commit" });
+      await editorOf(page, phone).waitFor();
+      const ms = Date.now() - pressed;
+      console.log("reload", press + 1, ms, "ms, new:", await runs(page, newest));
+      assert(ms < 9_000, `waited ${String(ms)} ms`);
+      await pause(1500);
+    }
+    if (!(await runs(page, newest))) {
+      await until("the bar", () => updateButton(page).isVisible(), 90_000);
+      console.log("bar after", Math.round((Date.now() - since) / 1000), "s");
+      assert(await runs(page, before ?? ""));
+      assert.equal(await read(page, phone), "still typing");
+      await updateButton(page).click();
+      await until("the new page", () => runs(page, newest));
+    }
+    await editorOf(page, phone).waitFor();
+    assert.equal(await read(page, phone), "still typing");
+    console.log("bytes", JSON.stringify([...lineBytes].filter(([path]) => !path.startsWith("/v1/"))));
+    rate = undefined;
+  },
+  // An open page hears of the release on a slow line within a minute or two
+  // checks, also when only the adapter changed, and keeps what was typed.
+  async updateSlow(context, url, phone) {
+    const page = await old(context, url, phone);
+    offers.add("shellValidator");
+    await type(page, phone, "still typing");
+    rate = 35_000;
+    dist = newest;
+    lineBytes.clear();
+    const since = Date.now();
+    await until("the bar", () => updateButton(page).isVisible(), 90_000);
+    console.log("bar after", Math.round((Date.now() - since) / 1000), "s");
+    assert(await runs(page, before ?? ""));
+    assert.equal(await read(page, phone), "still typing");
+    await updateButton(page).click();
+    await until("the new page", () => runs(page, newest));
+    await editorOf(page, phone).waitFor();
+    assert.equal(await read(page, phone), "still typing");
+    console.log("bytes", JSON.stringify([...lineBytes].filter(([path]) => !path.startsWith("/v1/"))));
   },
   async update(context, url, phone) {
     const page = await old(context, url, phone);

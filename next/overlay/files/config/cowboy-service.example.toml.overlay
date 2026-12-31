@@ -1,0 +1,408 @@
+# Matrix service configuration (`matrix-service.toml`).
+# Every setting is optional; the values below are the defaults.
+# Validate edits with `matrix config check --scope service`; see docs/configuration.md.
+schema = 1
+
+[memory]
+# The Machine that hosts the memory backend. Sessions on every other Machine
+# reach it over their Machine connection, with no network path or credential
+# of their own. Empty: those sessions run without memory.
+# array of at most 1 distinct lowercase slug identifiers; applies live.
+# home_machines = []
+
+[projects]
+# Keep matching project IDs out of default project picker lists. Use exact IDs
+# or prefixes ending in a single *, for example ["od-*"]. Matching is case-sensitive.
+# Search and the picker toggle reveal hidden projects. Sessions and admission are unaffected.
+# array of at most 64 exact project IDs or ID prefixes ending in a single `*` (A-Z, a-z, 0-9, ., _, -); applies live.
+# picker_hidden = []
+
+[capabilities]
+# Antigravity remote sessions that can start Matrix background commands. Other Providers and native sessions cannot enable them.
+# array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
+# commands = ["antigravity:remote"]
+# Sessions that can create Swarms or add Swarm workers.
+# array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
+# swarm = []
+# Sessions that can request Matrix diagnostics, hover and code summaries.
+# array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
+# code_reads = []
+# Sessions that can request Matrix code search, outlines, symbols and checks.
+# array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
+# code_extras = []
+# Sessions that measure post-edit diagnostics in shadow mode.
+# array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
+# post_edit_observe = []
+# Sessions that receive Matrix post-edit diagnostics. Implies observation.
+# array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
+# post_edit_inject = []
+
+[delegation]
+# Deprecated: only surviving legacy Sol contexts require more than this percent remaining in every account-level Codex usage window. Agents cannot change this Service setting.
+# integer from 0 to 100; applies live.
+# codex_min_remaining_percent = 1
+# Deprecated: maximum active Codex executors per planning session with surviving legacy Sol context. Agents cannot change this Service setting.
+# integer from 1 to 16; applies live.
+# sol_max_active_per_parent = 3
+
+[telemetry]
+# Allow the opted-in browser frontend performance pilot.
+# The Controller stores these histograms locally and never exports them.
+# boolean (true or false); applies live.
+# frontend_performance_pilot = false
+# Population allowed to collect and send local frontend performance data.
+# Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKit (including tablets).
+# one of "off", "desktop-blink", "desktop-webkit", "mobile-webkit", "all"; applies live.
+# frontend_performance_scope = "off"
+
+[diagnostics]
+# Run the built-in daily signal digest. No Provider run or Machine activation is needed.
+# boolean (true or false); applies live.
+# signal_digest_enabled = true
+# Zero or one exact triage Session id. Empty retains unread digests; notices include only that Session owner's UI evidence.
+# array of at most 1 distinct MCP server names (A-Z, a-z, 0-9, ., _, -, 1-64 characters); applies live.
+# signal_digest_triage_session = []
+# Host-owned existing diagnostic sources JSON catalog (source names equal Machine ids). Empty reports remote sources unavailable.
+# absolute path or an empty string; applies live.
+# signal_source_catalog = ""
+
+[usage]
+# Rolling admission window shared by every account of one usage Provider.
+# All Service quota collectors, manual and automatic, use this durable budget.
+# Passive session usage and reads of cached values do not consume it.
+# duration string such as "6h", from 2m to 1h; applies live.
+# provider_window = "2m"
+# Maximum quota collector invocations per Provider window across all accounts.
+# Starts are evenly spaced; only one collector per Provider runs at a time.
+# Native CLIs own internal HTTP; this is not a model-inference request limit.
+# integer from 1 to 10; applies live.
+# requests_per_window = 2
+# Minimum interval between quota queries for the same account, including
+# failures and manual refresh. Changing Machine or login does not reset it.
+# duration string such as "6h", from 5m to 1h; applies live.
+# account_interval = "5m"
+# Maximum exponential backoff after quota collection failures.
+# Authentication failures wait this long; cached reads remain available.
+# duration string such as "6h", from 1h to 1d; applies live.
+# failure_backoff_max = "1h"
+
+[accounts]
+# Allow new named Claude sessions with an admitted native login.
+# Does not start logins or bypass Machine, release, identity or runtime checks.
+# Disabling refuses new creation; existing sessions keep their lifecycle checks.
+# boolean (true or false); applies live.
+# native_claude_sessions = false
+# Allow explicit named Claude native logins on account-aware Machines.
+# Does not enable named session creation, copy credentials, or start a login.
+# Disabling refuses new logins; existing receipt recovery and cleanup remain available.
+# boolean (true or false); applies live.
+# native_claude_login = false
+# Antigravity account IDs admitted to sign in, create sessions and run turns.
+# Checked at login start and completion, session creation, every prompt dispatch
+# and every worker revival. Removing an ID parks its queues; nothing is deleted.
+# array of at most 16 distinct lowercase slug identifiers; applies live.
+# antigravity_admitted = []
+# Explicit `<account_id>@<agy_build>` acceptance grants for Antigravity
+# Orchestrator models on Provider releases >= 0.2.54. Without a matching grant
+# for the pinned release's bundled agy build, Orchestrator fails closed.
+# array of at most 64 glob strings (`*`, `**`, `?`), each up to 256 characters; applies live.
+# antigravity_orchestrator_grants = []
+# Hold each refused quota group of an Antigravity account by itself.
+# Off, a second group's refusal parks the whole account until the later reset.
+# Switching either way needs no repair; the account-wide limit is always recorded.
+# boolean (true or false); applies live.
+# quota_holds = true
+# Hold every named Claude account when a start finds that the main Store or the
+# Home ledger was restored from a backup, or cannot tell. Only the owner's clear
+# releases an account. Switching this off releases nothing.
+# Switching this on holds every named Claude account at once if a file was ever
+# restored before and these holds have not dealt with it, however long ago.
+# Look at the Home diagnostics first: `origins` names the last restore of each
+# file. Without a Home, or with PostgreSQL, no restore of the main Store is seen:
+# the accounts are held once, and a later restore holds nothing.
+# boolean (true or false); applies live.
+# hold_after_restore = false
+# Deprecated and ignored: replaced by accounts.antigravity_admitted.
+# Accepted so an older configuration still starts; it admits nothing.
+# Remove it from the file.
+# boolean (true or false); applies live.
+# antigravity_admission = false
+# Allow owners to open Machine browsers for accounts they enabled one for.
+# Requires the machine_browser Plugin and its host policy on the Machine.
+# Disabling refuses new opens and closes viewer streams; snapshots are kept.
+# boolean (true or false); applies live.
+# machine_browser = false
+# New Service only: sessions of one account that hold a worker at the same time.
+# The reviewed limit of an account applies when it is lower. Claude is not affected.
+# integer from 1 to 1024; applies live.
+# max_sessions_per_account = 1024
+# New Service only: turns of one account that run at the same time.
+# The reviewed limit of an account applies when it is lower. Claude is not affected.
+# integer from 1 to 1024; applies live.
+# max_turns_per_account = 1024
+# New Service only: workers that one account may start in an hour.
+# The reviewed limit of an account applies when it is lower. Claude is not affected.
+# integer from 1 to 1024; applies live.
+# max_starts_per_hour_per_account = 1024
+# Delay between bounded recovery pages of existing account revocation intents.
+# Does not start login, probe Providers, or declare upstream logout complete.
+# duration string such as "6h", from 30s to 1d; applies live.
+# revocation_retry_interval = "1m"
+
+[browsers]
+# Preferred Machine for new standalone browsers and unplaced account browsers. Empty leaves the choice to normal placement. Does not override identity restrictions.
+# Machine id or an empty string; applies live.
+# default_machine = ""
+# Allow owners to create and open standalone Machine browsers (not tied to any account).
+# Requires the machine_browser Plugin and its host policy on the Machine. Pages can reach
+# the Machine's network. Disabling refuses create and open and closes viewer streams;
+# hibernate, clear data and delete keep working. Independent of accounts.machine_browser.
+# boolean (true or false); applies live.
+# standalone = false
+
+[plugins]
+# How often the Controller asks every connected Device to retire Plugin
+# generations that no open, hibernated or unpurged session pins.
+# duration string such as "6h", from 10m to 7d; applies live.
+# generation_retention_interval = "6h"
+# Plugin IDs excluded from the Service Catalog, Provider discovery and host
+# activation. Also blocks new installations and login/session admission.
+# Uninstall idle Machine installations separately; history and credentials are retained.
+# array of at most 128 distinct lowercase slug identifiers; needs a restart.
+# disabled = []
+# Minimum time between extra retention passes for one Device whose
+# available disk is below its declared `disk.low_watermark`.
+# duration string such as "6h", from 5m to 7d; applies live.
+# urgent_retention_cooldown = "1h"
+# Newest releases of each Plugin the Service Catalog keeps beyond the ones a
+# recoverable session pins, a Device reports installed or targets in an install
+# operation, or the host policy selects. Each scheduled retention pass retires
+# the other releases once they are a day old, with the artifacts only they used.
+# `0` keeps every published release.
+# integer from 0 to 64; applies live.
+# catalog_keep_releases = 3
+# Move sessions that have been exited without a worker for
+# `plugins.repin_dormant_after` to their Device's installed Provider release,
+# when its native session contract is unchanged, so their old generation can be
+# retired. They resume on the new release when opened, like an explicit Reload.
+# boolean (true or false); applies live.
+# repin_dormant_sessions = false
+# How long a session must stay dormant before it is re-pinned. Measured
+# across Controller restarts from the first retention pass that saw it dormant.
+# duration string such as "6h", from 1h to 365d; applies live.
+# repin_dormant_after = "7d"
+# Move every idle, non-system session to its Device's newer installed
+# Provider release once it has had no event for `plugins.auto_update_idle_after`,
+# through the same gate and native resume as an explicit Reload. A session
+# without a worker is only re-pinned, so it opens on the new release. Sessions
+# that opted in, or asked to update after their turn, update as soon as idle.
+# boolean (true or false); applies live.
+# auto_update_idle_sessions = false
+# Idle time before the fleet policy updates a session. Keep it at or above the
+# longest Provider prompt-cache lifetime so the next prompt costs nothing extra.
+# duration string such as "6h", from 5m to 7d; applies live.
+# auto_update_idle_after = "1h"
+# Idle time after which the fleet policy stops restarting a session's worker
+# for each new release. The session then adopts the installed release when it
+# is next opened, so one nobody is using does not resume its native session on
+# every release. Workerless sessions are still re-pinned.
+# duration string such as "6h", from 1h to 30d; applies live.
+# auto_update_idle_limit = "12h"
+
+[notifications]
+# Deliver task notifications over Web Push. Turning this off stops delivery;
+# intents are still recorded and expire unsent. It exists for rollback.
+# boolean (true or false); applies live.
+# delivery = true
+
+[sessions]
+# When a new session targets a Device whose session slots are full, hibernate
+# the longest-idle eligible session on it first instead of refusing.
+# Hibernation sends no model request and the session resumes when opened.
+# boolean (true or false); applies live.
+# reclaim_on_capacity = false
+# A session is eligible for reclaim only after this long without any event.
+# A Provider prompt cache outlives the process only while unexpired and when
+# the resumed request repeats the same prefix, so below the cache lifetime a
+# resume can turn a cache read into a cache write.
+# duration string such as "6h", from 5m to 7d; applies live.
+# reclaim_min_idle = "1h"
+# Hibernate idle sessions on a Device whose reported memory headroom (the
+# tightest cgroup limit above its Agent workers, less their usage, plus
+# droppable file cache) falls below memory_reclaim_below, longest-idle first
+# and one at a time, until it is back above memory_reclaim_until.
+# boolean (true or false); applies live.
+# memory_reclaim = false
+# Headroom below which memory reclaim starts.
+# size string such as "1.5GiB", from 128MiB to 1TiB; applies live.
+# memory_reclaim_below = "1GiB"
+# Headroom at which memory reclaim stops; never below memory_reclaim_below.
+# size string such as "1.5GiB", from 128MiB to 1TiB; applies live.
+# memory_reclaim_until = "2GiB"
+# Memory reclaim only hibernates sessions this long without any event. Busy,
+# permission-waiting, background-working, system and cache-protected sessions
+# are never chosen.
+# duration string such as "6h", from 5m to 7d; applies live.
+# memory_reclaim_min_idle = "15m"
+# New Service only: hibernate every session after this long without work, even
+# while places are free. 0s hibernates only when another session needs the place.
+# duration string such as "6h", from 0s to 7d; applies live.
+# hibernate_after = "0s"
+# Live session configuration options known to preserve the Provider prompt
+# prefix cache when changed mid-session. Selectors are `<provider>:<option_id>`
+# or `<provider>:<option_id>@<model_glob>`, for example
+# `["claude-code:effort", "codex:reasoning_effort"]` or
+# `["codex:reasoning_effort@gpt-6*"]`. Matching options omit the cache-rebuild
+# marker and skip warm-cache confirmation unless overridden by
+# `sessions.cache_breaking_options`.
+# array of at most 128 selectors `<provider>:<option_id>` or `<provider>:<option_id>@<model_glob>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, an option ID (A-Z, a-z, 0-9, ., _, -, 1-64 characters) or `*`, and an optional printable ASCII model glob without whitespace (1-128 characters, supporting `*`); applies live.
+# cache_preserving_options = []
+# Live session configuration options forced to warn as prompt-cache-breaking
+# when changed mid-session. Uses the same `<provider>:<option_id>[@<model_glob>]`
+# selector syntax as `sessions.cache_preserving_options` and takes precedence
+# over both `sessions.cache_preserving_options` and Provider manifest metadata.
+# array of at most 128 selectors `<provider>:<option_id>` or `<provider>:<option_id>@<model_glob>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, an option ID (A-Z, a-z, 0-9, ., _, -, 1-64 characters) or `*`, and an optional printable ASCII model glob without whitespace (1-128 characters, supporting `*`); applies live.
+# cache_breaking_options = []
+# Global switch for optional per-session supervision. Individual sessions
+# remain off until explicitly opted in. Setting false disables all session
+# supervisor observation and notifications live.
+# boolean (true or false); applies live.
+# supervisor_enabled = true
+
+[providers.antigravity]
+# Allow best-effort wrap-up steering hints for verified Antigravity sessions.
+# Disabling stops new wrap-up hints live while preserving front-of-queue
+# Owner delivery.
+# boolean (true or false); applies live.
+# wrap_up_steering = true
+
+[calls]
+# New Service only: agent calls of one session that run at the same time.
+# The reviewed limit of the release applies when it is lower.
+# integer from 1 to 3; applies live.
+# max_active_per_parent = 3
+# New Service only: different sessions that one session may call.
+# The reviewed limit of the release applies when it is lower.
+# integer from 1 to 1024; applies live.
+# max_children_per_parent = 1024
+# New Service only: agent calls that one session may start in an hour.
+# The reviewed limit of the release applies when it is lower.
+# integer from 1 to 1024; applies live.
+# max_per_hour_per_parent = 1024
+# New Service only: agent calls that all sessions together may start in an hour.
+# The reviewed limit of the release applies when it is lower.
+# integer from 1 to 1024; applies live.
+# max_per_hour = 1024
+
+[automations]
+# Enable scheduled and manual Matrix Automations dispatch (docs/automations.md).
+# Disabling pauses scheduled dispatch immediately while keeping history, pending
+# approvals, and active runs intact for clean settlement.
+# boolean (true or false); applies live.
+# enabled = false
+# Minimum interval allowed between consecutive scheduled runs of one Automation.
+# duration string such as "6h", from 1m to 1d; applies live.
+# min_interval = "5m"
+# Minimum interval between manual `run_now` triggers for the same Automation.
+# duration string such as "6h", from 5s to 1d; applies live.
+# manual_run_min_interval = "1m"
+# Maximum non-archived Automations owned by one Matrix user.
+# integer from 1 to 512; applies live.
+# max_automations_per_owner = 64
+# Maximum concurrent active Automation runs across the entire Controller.
+# integer from 1 to 64; applies live.
+# max_concurrent_runs = 4
+# Maximum concurrent active Automation runs billed to one Provider account.
+# integer from 1 to 16; applies live.
+# max_concurrent_per_account = 2
+# Default run timeout when an Automation omits `budget.timeout`.
+# Clamped at runtime to `automations.max_timeout`.
+# duration string such as "6h", from 1m to 1h; applies live.
+# default_timeout = "15m"
+# Upper bound on per-run timeout declared in `automation.jsonc`.
+# duration string such as "6h", from 1m to 4h; applies live.
+# max_timeout = "1h"
+# Consecutive terminal failures before an Automation opens its circuit breaker
+# and requires human browser Resume.
+# integer from 1 to 50; applies live.
+# max_consecutive_failures = 5
+# How long terminal Automation run ledger records are retained before GC.
+# duration string such as "6h", from 7d to 365d; applies live.
+# run_ledger_retention = "90d"
+# Maximum unapproved pending revisions retained per Automation before older
+# pending revisions are rejected or superseded.
+# integer from 1 to 32; applies live.
+# max_pending_revisions_per_automation = 5
+# Maximum historical revisions retained per Automation (never pruning active,
+# pending, or recovery-pinned revisions).
+# integer from 1 to 128; applies live.
+# max_retained_revisions_per_automation = 20
+# Maximum total stored revision bundle bytes across all Automations for one owner.
+# size string such as "1.5GiB", from 1MiB to 1GiB; applies live.
+# max_revision_storage_bytes_per_owner = "32MiB"
+# Maximum total Automation run artifact bytes stored for one owner.
+# size string such as "1.5GiB", from 16MiB to 16GiB; applies live.
+# max_artifact_storage_bytes_per_owner = "256MiB"
+
+[experiments]
+# Enable session-open A/B experiment enrollment on the Controller.
+# Operator-only host setting; never editable via configuration.service_set.
+# boolean (true or false); applies live.
+# enabled = true
+# Maximum concurrent running experiments allowed across all layers for one owner.
+# Operator-only host setting; never editable via configuration.service_set.
+# integer from 0 to 32; applies live.
+# max_active_experiments = 8
+# AI control-plane authority over experiments: read_only permits reads only;
+# draft_and_pause also allows creating/updating drafts, proposing transitions,
+# creating debug sessions, and pausing active experiments. Live activations
+# always require explicit human operator approval.
+# Operator-only host setting; never editable via configuration.service_set.
+# one of "read_only", "draft_and_pause"; applies live.
+# ai_control_policy = "draft_and_pause"
+# Retention window in days for raw deduplicated experiment_mcp_call_facts rows.
+# Immutable aggregate decision snapshots are retained independently.
+# Operator-only host setting; never editable via configuration.service_set.
+# integer from 1 to 365; applies live.
+# facts_retention_days = 90
+# Hard lower bound on randomized sessions per arm before decision_rule_insitu_v1
+# can emit go. Experiment specs cannot lower this floor via DB, UI, or MCP.
+# Operator-only host setting; never editable via configuration.service_set.
+# integer from 10 to 1000; applies live.
+# hard_min_sessions_per_arm = 20
+# Hard lower bound on experiment horizon days before decision_rule_insitu_v1
+# can emit go. Experiment specs cannot lower this floor via DB, UI, or MCP.
+# Operator-only host setting; never editable via configuration.service_set.
+# integer from 1 to 90; applies live.
+# hard_min_days = 3
+# Hard sample-ratio-mismatch chi-square alpha threshold for decision_rule_insitu_v1.
+# Operator-only host setting; never editable via configuration.service_set.
+# one of "0.0001", "0.0005", "0.001", "0.005", "0.01"; applies live.
+# hard_srm_alpha = "0.001"
+
+[evals]
+# Controller Evals capture and projection. Off keeps existing experiment facts only.
+# Full currently runs the same lanes as monitor. Operator-only host setting.
+# one of "off", "monitor", "full"; needs a restart.
+# mode = "off"
+# Days that the Controller keeps an Evals fact after it was written and sent to Vela.
+# Facts that were not sent are always kept. Operator-only host setting.
+# integer from 7 to 365; applies live.
+# raw_retention_days = 14
+
+[doc_translation]
+# Maximum concurrent upstream document translation batches per provider account
+# across all connected tabs and devices.
+# integer from 1 to 8; applies live.
+# max_concurrency = 2
+# Daily UTC token budget for document translation per provider account so
+# reading documents cannot exhaust interactive coding quotas. Set 0 to disable
+# upstream translation calls while still serving cached blocks.
+# integer from 0 to 50000000; applies live.
+# daily_token_budget = 500000
+# Machines tried first, in order, for automatic Codex document translation on
+# the owner's named account; other qualifying Machines follow by Machine ID. A
+# batch moves to the next Machine at most once (offline, busy or replica
+# pending). An owner's pinned Machine ignores this list.
+# array of at most 16 distinct lowercase slug identifiers; applies live.
+# machine_order = ["ovh"]

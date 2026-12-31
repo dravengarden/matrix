@@ -102,7 +102,7 @@ export function remains(name: string, value: unknown): unknown {
   if (kind === "service") {
     if (id !== "sessions") return ["title", "order", "folders", "workspace-order", "machines", "drafts"].includes(id) ? undefined : value;
     return record(value) && array(value["sessions"])
-      ? { ...value, sessions: value["sessions"].filter(row => record(row) && !newSession(String(row["id"]))) } : undefined;
+      ? { ...value, known: undefined, sessions: value["sessions"].filter(row => record(row) && !newSession(String(row["id"]))) } : undefined;
   }
   if (kind !== "session" || !newSession(id)) return value;
   if (state === "tail") return undefined;

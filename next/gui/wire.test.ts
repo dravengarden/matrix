@@ -337,7 +337,18 @@ test("the heartbeat recovers lost notices over 20,000 positions and two epochs",
   let count = 0;
   const line = new Matrix(
     new Service(async (path, init) => {
-      if (path === "/v1/watch") return new Response("{}\n{}\n{}\n");
+      if (path === "/v1/watch") {
+        // The greeting and two successive heartbeats arrive in separate reads.
+        // Adjacent list hints in one read intentionally trigger only one refresh.
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (let i = 0; i < 3; i++) controller.enqueue(new TextEncoder().encode("{}\n"));
+              controller.close();
+            },
+          }),
+        );
+      }
       const body = parse(init.body);
       if (body["tag"] === "list")
         return Response.json({ ...listing, sessions: [{ ...summary, last: count }] });

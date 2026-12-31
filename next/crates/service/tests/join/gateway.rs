@@ -101,6 +101,8 @@ async fn agent_list_does_not_admit_tasks() -> Result<()> {
         json!({"source":{"kind":"workspace_file","path":"a.md"}}),
     );
     assert_eq!(ask(&mut ws, &g, present).await?["state"], "error");
+    let closed = help(&mut ws, &g, "sessions").await?;
+    assert_eq!(closed["error"]["code"], "capability_disabled", "{closed}");
     let list = ask(&mut ws, &g, invoke("calls.list", json!({}))).await?;
     assert_eq!(list["value"]["calls"], json!([]), "{list}");
     host.stop().await
@@ -270,6 +272,25 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             "control.describe",
             "control.read",
             "control.apply",
+            "session.info",
+            "session.usage",
+            "session.queue",
+            "session.drafts",
+            "session.message",
+            "session.events",
+            "session.history",
+            "session.event",
+            "session.search",
+            "sessions.info",
+            "sessions.list",
+            "sessions.history",
+            "sessions.event",
+            "sessions.events",
+            "sessions.search",
+            "sessions.usage",
+            "sessions.queue",
+            "sessions.drafts",
+            "sessions.message",
             "configuration.read",
             "models.resolve",
             "accounts.list",
@@ -286,10 +307,18 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
         both["topics"]["calls"],
         help(&mut ws, &g, "calls").await?["value"]
     );
+    let history = help(&mut ws, &g, "sessions.history").await?;
+    let types = history["value"]["types"]
+        .as_str()
+        .context("sessions help")?;
+    for name in index["actions"].as_array().context("actions")? {
+        if let Some(method) = name.as_str().and_then(|op| op.strip_prefix("sessions.")) {
+            assert!(types.contains(&format!("\n    {method}(")), "{method}");
+        }
+    }
     for missing in [
         "review.start",
         "swarm",
-        "sessions.history",
         "docs",
         "calls,code",
     ] {

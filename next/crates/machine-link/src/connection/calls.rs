@@ -94,8 +94,9 @@ fn patience(action: &Value) -> Duration {
             Duration::from_millis(time + 10_000)
         }
         _ => {
+            // A message between sessions may wait inline for a bounded result.
             let extra = action["peer_wait_ms"].as_u64().unwrap_or(0).min(60_000);
-            Duration::from_millis(8000 + extra)
+            Duration::from_millis(8_000 + extra)
         }
     }
 }
