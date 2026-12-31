@@ -108,13 +108,22 @@ receive WebSocket close code 1009. SIGTERM stops admission,
 closes links and allows ten seconds for draining, then up to two seconds
 for remaining blocking work.
 
-The `signin` object requires `issuer` in the form `https://name/oauth2/v4`,
-`client_id`, `account_epoch`, `key_generation`, `capability_generation`,
-`client_secret_file`, `public_origin`, `owner`, `session_seconds` and
-`state_dir`. Use the three counters from the registration. Update them
-when the registration changes. Use an absolute private state directory.
-Point `client_secret_file` at the absolute path of the private key export.
-Its issuer and principal ID must match `issuer` and `client_id` exactly.
+The `signin` object requires `public_origin`, `owner`, `session_seconds` and
+an absolute private `state_dir`. Set `signin.protocol` to `v4` (the default
+when absent) or `v1`. Both registrations can be staged. Only the selected
+one is loaded. Sessions remain bound to their original issuer and owner.
+
+- v4 requires `issuer` in the form `https://name/oauth2/v4`, `client_id`,
+  `account_epoch`, `key_generation`, `capability_generation` and the absolute
+  `client_secret_file` path of the matching key export. Update the three
+  counters when the registration changes.
+- v1 requires `v1_profile` with `issuer` set to `https://cardea.stormbird.xyz/oidc/v1`,
+  `principal_id`, Cardea's `kid`, `callback_uri` (primary public origin plus
+  `/auth/callback`) and `subject` equal to `owner`. Set `v1_seed_file` to the
+  absolute path of the matching 32-byte Ed25519 seed in unpadded base64url.
+  Switch after rotation approval. Returning to v4 requires a fresh hybrid
+  key, approval and updated counters.
+
 The public origin is `https://` followed by `public_name`. The owner is
 the permitted issuer subject. The static page opens `/auth/sign-in`,
 the issuer returns to `/auth/callback` and the browser signs out with
@@ -122,8 +131,9 @@ the issuer returns to `/auth/callback` and the browser signs out with
 
 The optional top-level `additional_origins` array defaults to empty. Supply
 distinct canonical HTTPS origins without a trailing slash. Register each
-origin plus `/auth/callback` on the same client. Forward Host and Origin
-unchanged. Each browser signs in and out on the address it used to enter.
+origin plus `/auth/callback` on the same v4 client. V1 sign-in uses only the
+primary origin. Forward Host and Origin unchanged. Each browser signs in
+and out on the address it used to enter.
 All addresses share the same sign-in rate limit and configured lifetime.
 `GET /v1/me` returns `person` and the fixed Unix expiry `expires_ms` in
 milliseconds. It returns 401 without a valid browser session, including

@@ -131,6 +131,7 @@ impl Fake {
         let status = if body.is_some() { good } else { 400 };
         Ok(axum::http::Response::builder()
             .status(status)
+            .header(header::CONTENT_TYPE, "application/json")
             .body(body.unwrap_or_default().to_string().into_bytes())
             .unwrap())
     }
@@ -174,8 +175,9 @@ impl Fake {
         let (id, token) = self.codes.lock().unwrap().remove(&form["code"])?;
         let pushed = self.pushed.lock().unwrap()[&id].0.clone();
         assert_eq!(form["redirect_uri"], pushed["redirect_uri"]);
-        let challenge = cardea_oidc_client::pkce_challenge(&form["code_verifier"]);
-        assert_eq!(challenge.as_ref(), Some(&pushed["code_challenge"]));
+        use sha2::Digest;
+        let challenge = URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(&form["code_verifier"]));
+        assert_eq!(challenge, pushed["code_challenge"]);
         let mut body = serde_json::json!({
             "access_token": "unused", "token_type": "PoP", "expires_in": 300,
         });
@@ -229,9 +231,11 @@ fn config(dir: &tempfile::TempDir) -> Config {
     Config {
         issuer: ISSUER.into(),
         client_id: CLIENT.into(),
-        account_epoch: 5,
-        key_generation: 3,
-        capability_generation: 2,
+        registration: Registration::V4 {
+            account_epoch: 5,
+            key_generation: 3,
+            capability_generation: 2,
+        },
         client_secret_file: dir.path().join("secret"),
         public_origin: ORIGIN.into(),
         owner: OWNER.into(),
@@ -1458,4 +1462,85 @@ async fn extension_proof_is_the_same_recent_browser_as_global_logout() {
         w.signin.recent_browser(&ask()),
         Err(StatusCode::PRECONDITION_REQUIRED)
     );
+}
+
+#[tokio::test]
+async fn selected_profile_only_and_sessions_are_bound_to_its_issuer() {
+    use cardea_core::{installation::STANDARD_ISSUER, kernel_v4::machine};
+    use serde_json::{Value, json};
+
+    let w = World::new();
+    let v4 = w.sign_in().await;
+    let seed = [17; 32];
+    let path = w.dir.path().join("v1");
+    fs::write(&path, URL_SAFE_NO_PAD.encode(seed)).unwrap();
+    mode(&path, 0o600);
+    let mut settings = json!({
+        "public_origin": ORIGIN, "owner": OWNER, "session_seconds": DAY,
+        "state_dir": w.dir.path().join("state"),
+        "issuer": ISSUER, "client_id": CLIENT, "client_secret_file": w.dir.path().join("secret"),
+        "account_epoch": 5, "key_generation": 3, "capability_generation": 2,
+        "v1_seed_file": path, "v1_profile": {
+            "issuer": STANDARD_ISSUER, "principal_id": CLIENT, "subject": OWNER,
+            "kid": machine::SigningKey::from_seed(&seed).public_key().key_id(),
+            "callback_uri": format!("{ORIGIN}{CALLBACK}")
+        }
+    });
+    let load = |raw: &Value| {
+        let cfg = serde_json::from_value(raw.clone()).ok()?;
+        open(&w.issuer, cfg).ok()
+    };
+    let accepts = |auth: &SignIn, token: &str| {
+        auth.identify(&Method::GET, &Ask::default().session(token).headers())
+            .is_ok()
+    };
+    let old = load(&settings).unwrap();
+    assert!(accepts(&old, &v4));
+    for bad in [json!("auto"), Value::Null, json!(1)] {
+        settings["protocol"] = bad;
+        assert!(load(&settings).is_none());
+    }
+    settings["protocol"] = json!("v1");
+    let new = load(&settings).unwrap();
+    assert!(!accepts(&new, &v4));
+    let v1 = store::Persons::open(&w.dir.path().join("state"))
+        .unwrap()
+        .create(
+            "",
+            &store::Person {
+                issuer: STANDARD_ISSUER.into(),
+                subject: OWNER.into(),
+                expires: w.issuer.now() + 60,
+            },
+        )
+        .unwrap();
+    assert!(accepts(&new, v1.expose()));
+    assert!(!accepts(&old, v1.expose()));
+    for field in [
+        "issuer",
+        "principal_id",
+        "kid",
+        "callback_uri",
+        "subject",
+        "extra",
+    ] {
+        let mut bad = settings.clone();
+        bad["v1_profile"][field] = json!("wrong");
+        assert!(load(&bad).is_none(), "{field}");
+    }
+    let mut single = settings.clone();
+    single["issuer"] = json!(false);
+    single.as_object_mut().unwrap().remove("client_secret_file");
+    assert!(load(&single).is_some());
+    for bad in [
+        URL_SAFE_NO_PAD.encode([3; 32]),
+        format!("{}=", URL_SAFE_NO_PAD.encode(seed)),
+        URL_SAFE_NO_PAD.encode([17; 31]),
+    ] {
+        fs::write(&path, bad).unwrap();
+        assert!(load(&settings).is_none());
+    }
+    settings["protocol"] = json!("v4");
+    settings["v1_profile"] = json!(false);
+    assert!(accepts(&load(&settings).unwrap(), &v4));
 }

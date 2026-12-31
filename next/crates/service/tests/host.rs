@@ -1352,3 +1352,18 @@ async fn component_selection_precedes_recovery_and_survives_boot() -> Result<()>
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn v1_browser_sign_in_through_service() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let cfg = setup(temp.path())?;
+    service::host::initialize(&Config::read(&cfg)?).await?;
+    let status = Command::new("node")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/signin.mjs"))
+        .arg(BIN)
+        .arg(cfg)
+        .current_dir(temp.path())
+        .status()?;
+    ensure!(status.success(), "local sign-in fixture failed");
+    Ok(())
+}
