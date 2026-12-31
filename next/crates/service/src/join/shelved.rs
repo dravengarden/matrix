@@ -50,6 +50,7 @@ pub(super) fn said(status: StatusCode, error: &anyhow::Error) -> Refused {
         match error.to_string().as_str() {
             FULL => return Refused(StatusCode::INSUFFICIENT_STORAGE, FULL),
             RESTORE => RESTORE,
+            timers::ACCEPTED => timers::ACCEPTED,
             "operation conflict" => "operation conflict",
             _ => "",
         },

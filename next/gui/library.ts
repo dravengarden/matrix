@@ -65,7 +65,7 @@ export class Library {
         signal: req.signal,
         body: JSON.stringify({ ...body, ...move }),
       });
-      // A scheduled row cannot currently move atomically with its timer.
+      // Older services refuse all scheduled moves. New ones return 410 after admission.
       // A conflict does not establish that the scheduled send was stopped.
       if (move.action === "trash" && record(body["expected_schedule"]) && result.status === 409) {
         return Response.json({

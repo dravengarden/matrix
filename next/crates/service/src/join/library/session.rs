@@ -146,12 +146,15 @@ impl Change {
                 let Some((mark, more)) = shown(
                     tx,
                     &s,
-                    id,
+                    &id,
                     &expected_text,
                     &expected_content,
-                    expected_schedule.is_some(),
+                    expected_schedule.as_ref(),
                 )?
                 else {
+                    if expected_schedule.is_some() && timers::accepted(tx, &s, &id)? {
+                        return Ok((Code::GONE, json!({"error":timers::ACCEPTED})));
+                    }
                     return Ok(conflict(CHANGED));
                 };
                 if attachments.len() != expected_content.len() {
@@ -303,24 +306,40 @@ fn put_back(
 fn shown(
     tx: &Transaction<'_>,
     s: &str,
-    id: String,
+    id: &str,
     expected_text: &str,
     expected_content: &[Value],
-    scheduled: bool,
+    expected_schedule: Option<&Value>,
 ) -> Result<Option<(DraftMark, uploads::More)>> {
-    let row = tx.query_row(
-        "SELECT revision,body FROM service_drafts WHERE session=? AND id=? AND body IS NOT NULL",
-        (s,&id),
-        |r|Ok((r.get(0)?,r.get::<_,Vec<u8>>(1)?)),
-    ).optional()?;
-    let Some((revision, bytes)) = row else {
+    let row = tx
+        .query_row(
+            "SELECT d.revision,d.body,t.schedule FROM service_drafts d
+         LEFT JOIN draft_timers t USING(session,id,revision)
+         WHERE d.session=? AND d.id=? AND d.body IS NOT NULL",
+            (s, id),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, Option<Vec<u8>>>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((revision, bytes, timer)) = row else {
         return Ok(None);
     };
-    let mark = DraftMark { id, revision };
+    let schedule = timer
+        .as_deref()
+        .map(serde_json::from_slice::<Value>)
+        .transpose()?;
+    let mark = DraftMark {
+        id: id.to_owned(),
+        revision,
+    };
     let more: uploads::More = serde_json::from_slice(&bytes)?;
     if more.text != expected_text
-        || scheduled
-        || timers::timed(tx, s, &mark)?
+        || schedule.as_ref() != expected_schedule
         || more.preview_blocks(tx)? != expected_content
     {
         return Ok(None);
