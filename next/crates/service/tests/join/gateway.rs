@@ -215,6 +215,8 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             "calls.result",
             "calls.list",
             "calls.cancel",
+            "accounts.list",
+            "accounts.usage",
             "machines.list",
             "machines.read"
         ])
@@ -1830,6 +1832,38 @@ async fn g3_machines() -> Result<()> {
     assert_eq!(
         observation(&mut ws, &g, "machines.read", json!({"id":"other"})).await?["error"]["code"],
         "not_found"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn g3_accounts() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_host, mut ws, g) = parent(root.path(), "tasks").await?;
+    let list = observation(&mut ws, &g, "accounts.list", json!({})).await?;
+    let a = &list["value"]["registry"]["accounts"][0];
+    assert_eq!(a["provider_id"], "codex", "{list}");
+    assert_eq!(a.as_object().unwrap().len(), 5);
+    for field in ["id", "label", "provider_id", "enabled", "revoking"] {
+        assert!(a.get(field).is_some())
+    }
+    let usage = observation(&mut ws, &g, "accounts.usage", json!({"account_id":a["id"]})).await?;
+    assert_eq!(
+        usage["value"],
+        json!({"account_id":a["id"],"provider_id":"codex","refreshing":false})
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "accounts.list", json!({"owner":"other"})).await?["error"]["code"],
+        "invalid_argument"
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "accounts.usage", json!({"account_id":"other"})).await?["error"]["code"],
+        "account_unavailable"
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "accounts.logins", json!({})).await?["error"]["code"],
+        "capability_disabled"
     );
     Ok(())
 }

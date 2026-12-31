@@ -66,6 +66,7 @@ const FAMILIES: &[Family] = &[
     own::FAMILY,
     review::FAMILY,
     sessions::FAMILY,
+    reads::accounts::FAMILY,
     reads::machines::FAMILY,
 ];
 
@@ -74,6 +75,7 @@ pub(super) fn install(
     policy: Policy,
     machines: &Arc<Machines>,
     root: &Joined,
+    routes: &std::collections::BTreeMap<String, super::storage::Route>,
 ) -> Result<()> {
     let max = Limits::default();
     let l = policy.limits;
@@ -84,7 +86,7 @@ pub(super) fn install(
             && l.total_hourly <= max.total_hourly,
         "call limits exceed policy"
     );
-    let sources = Arc::new(reads::Sources::new(cfg));
+    let sources = Arc::new(reads::Sources::new(cfg, routes));
     for id in cfg.machines.keys() {
         let sources = sources.clone();
         let root = root.clone();

@@ -13,6 +13,7 @@ mod json_reads;
 type Read = Result<Value, String>;
 struct Reader<'a> {
     door: &'a Door,
+    tx: &'a Transaction<'a>,
     machines: Vec<Value>,
 }
 fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Value {
@@ -43,7 +44,11 @@ fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Valu
         if owner != door.sources.owner {
             return Ok(Err("permission_denied".into()));
         }
-        let reader = Reader { door: &door, machines };
+        let reader = Reader {
+            door: &door,
+            machines,
+            tx,
+        };
         Ok(read(&reader, &ask.action, &ask.arguments))
     });
     match result {
@@ -57,11 +62,33 @@ fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Valu
 pub(super) struct Sources {
     owner: String,
     names: Value,
+    accounts: std::collections::BTreeMap<String, accounts::Account>,
 }
 impl Sources {
-    pub(super) fn new(cfg: &super::Config) -> Self {
+    pub(super) fn new(
+        cfg: &super::Config,
+        routes: &std::collections::BTreeMap<String, crate::host::storage::Route>,
+    ) -> Self {
         Self {
             owner: cfg.signin.owner.clone(),
+            accounts: cfg
+                .accounts
+                .iter()
+                .chain(cfg.account.iter().map(|a| (&cfg.scope, a)))
+                .map(|(id, a)| {
+                    let (provider, admitted) = a.public_state();
+                    let login = routes.get(id).and_then(|route| route.current_login());
+                    (
+                        id.clone(),
+                        accounts::Account {
+                            provider: provider.into(),
+                            enabled: admitted && login.is_some(),
+                            login,
+                            primary: *id == cfg.scope,
+                        },
+                    )
+                })
+                .collect(),
             names: json!(cfg.display_names),
         }
     }
@@ -77,6 +104,7 @@ macro_rules! family {
  }
 }
 // Families
+pub(super) mod accounts;
 pub(super) mod machines;
 fn binding(tx: &Transaction<'_>, id: &str) -> anyhow::Result<Option<View>> {
     let raw: Option<Vec<u8>> = tx

@@ -47,6 +47,9 @@ pub(super) struct Account {
 // first authenticated snapshot arrives after the refusal.
 const END_WORKERS: &str = "end_account_workers";
 impl Account {
+    pub(super) fn public_state(&self) -> (&str, bool) {
+        (&self.provider, self.admitted)
+    }
     pub(super) fn uses_relay(&self, target: &crate::execution::Target) -> bool {
         target.routes(&self.place.machine, &self.provider)
     }
@@ -247,6 +250,9 @@ pub(super) struct Route {
     authority: Arc<Authority>,
 }
 impl Route {
+    pub(super) fn current_login(&self) -> Option<std::sync::Weak<login::Login>> {
+        self.account.as_ref()?.native.as_ref().map(Arc::downgrade)
+    }
     pub(super) fn active_sessions(&self) -> Result<usize> {
         Ok(dashboard::holders(self)?.len())
     }
@@ -1016,7 +1022,7 @@ pub(super) fn connect(
             .collect(),
     })?;
     if let Some(policy) = cfg.agent_calls {
-        super::mcp::install(cfg, policy, &machines, &service)?;
+        super::mcp::install(cfg, policy, &machines, &service, &routes)?;
     }
     let translation = super::translation::routes(cfg, db.clone(), stop.clone())?;
     let mut controls = choices(pins, cfg, db.clone(), &routes, translation.is_some());
