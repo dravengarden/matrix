@@ -169,18 +169,20 @@ function createInteractionWatchdog(
     globalThis.clearTimeout(state.inputWatchdogTimer);
     state.inputWatchdogTimer = undefined;
   };
+  const saveReaderViewport = (): void => {
+    if (viewportRestoreActiveRef.current) return;
+    // A tab can hide or a session can switch before the 240 ms timer fires.
+    // Finish a released gesture before persisting a temporary pause.
+    const el = refs.parentRef.current;
+    if (el && !stick.current && checkpoint.hasPending() && state.nativeScrollSettleTimer !== undefined &&
+        !state.directManipulationCount && settleFollow(el, refs, state, sGeom(), sCtx) === "follow") {
+      pinTranscriptToLatest(el, freezeRef.current);
+      refs.scheduleHistoryRelease();
+    } else if (!stick.current) captureAnchor();
+    saveViewport();
+  };
   const resetStuckInteraction = (): void => {
-    if (checkpoint.hasPending() && !viewportRestoreActiveRef.current) {
-      // A tab can hide before the 240 ms timer fires. Finish a released
-      // gesture now, before persisting what would be a temporary pause.
-      const el = refs.parentRef.current;
-      if (el && !stick.current && state.nativeScrollSettleTimer !== undefined &&
-          !state.directManipulationCount && settleFollow(el, refs, state, sGeom(), sCtx) === "follow") {
-        pinTranscriptToLatest(el, freezeRef.current);
-        refs.scheduleHistoryRelease();
-      } else if (!stick.current) captureAnchor();
-      saveViewport();
-    }
+    if (checkpoint.hasPending()) saveReaderViewport();
     helpers.cancelMagneticSettle();
     state.magneticCancelled = false;
     clearInputWatchdog();
@@ -201,7 +203,7 @@ function createInteractionWatchdog(
       state.inputWatchdogTimer = globalThis.setTimeout(resetStuckInteraction, 8_000);
     }
   };
-  return { clearInputWatchdog, refreshInputWatchdog, resetStuckInteraction };
+  return { clearInputWatchdog, refreshInputWatchdog, resetStuckInteraction, saveReaderViewport };
 }
 
 function createScrollGeometry(el: HTMLDivElement) {
