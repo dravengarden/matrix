@@ -302,6 +302,7 @@ export class Pages {
 export class Matrix {
   readonly #receipts: Receipts | undefined;
   readonly #service: Service;
+  get weak(): boolean { return this.#service.weak; }
   get children(): Service["children"] { return this.#service.children; }
   #searching: Promise<Found> | undefined;
   #wanted: object | undefined;

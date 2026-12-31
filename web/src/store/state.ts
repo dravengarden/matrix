@@ -222,7 +222,7 @@ export function ensurePeeked(sessionId: string, refresh = false): void {
   if (rt.productSessionAbandoned || sessionId === rt.openedSessionId) return;
   rt.ops.prefetch.cancel(sessionId);
   touchTranscriptSession(sessionId);
-  if (refresh || (!rt.state.hydrated.has(sessionId) && !sessionHydrations.has(sessionId))) {
+  if (refresh || (!rt.state.hydrated.has(sessionId) && sessionHydrations.get(sessionId)?.controller.signal.aborted !== false)) {
     if (!rt.state.hydrated.has(sessionId)) void rt.ops.restoreReplicaTail(sessionId);
     void rt.ops.hydrateSession(sessionId, refresh);
   }

@@ -151,6 +151,7 @@ export class Service {
     this.#link = policy(offers);
   }
 
+  get weak(): boolean { return this.#link?.weak === true; }
   get adaptive(): boolean {
     return this.#link !== undefined;
   }
