@@ -13,6 +13,17 @@ function parsed(text: string | undefined): unknown {
   }
 }
 
+export function sessionDraftRequest(url: URL, method: string):
+  { action: "trash" | "restore"; id: string; session?: string } | undefined {
+  if (url.search || method !== "POST") return;
+  const path = url.pathname.replace(/%3a/gi, ":");
+  const trash = /^\/api\/sessions\/(n-[\w.:-]+)\/drafts\/([\w.:-]+)\/trash$/.exec(path);
+  if (trash?.[1] && trash[2]) return { action: "trash", session: trash[1], id: trash[2] };
+  const restore = /^\/api\/drafts\/([\w-]+)\/restore-to-session$/.exec(path);
+  if (restore?.[1]) return { action: "restore", id: restore[1] };
+  return undefined;
+}
+
 export class Library {
   #binding = "";
   #dataset = "";
@@ -34,12 +45,29 @@ export class Library {
     this.#dataset = dataset;
   }
 
-  async request(req: Request, offers: unknown): Promise<Response> {
+  async request(req: Request, offers: unknown, changed?: (session: string) => void): Promise<Response> {
     if (!record(offers) || offers["draft_library"] !== true)
       return new Response(null, { status: 503 });
     if (!this.#binding || req.headers.get("x-cowboy-dataset") !== this.#dataset)
       return new Response(null, { status: 428 });
     const url = new URL(req.url);
+    const move = sessionDraftRequest(url, req.method);
+    if (move) {
+      const body = parsed(await req.text());
+      if (!record(body) || offers["drafts"] !== true) return new Response(null, { status: 409 });
+      const session = move.session ?? body["session_id"];
+      if (typeof session !== "string" || !/^n-[\w.:-]+$/.test(session))
+        return new Response(null, { status: 409 });
+      this.#active = true;
+      const result = await this.#call("/v1/drafts/library/session/change", {
+        headers: { "matrix-library": this.#binding, "content-type": "application/json" },
+        method: "POST",
+        signal: req.signal,
+        body: JSON.stringify({ ...body, ...move }),
+      });
+      if (result.ok) changed?.(session);
+      return result;
+    }
     const path = url.pathname.slice("/api/drafts".length);
     const read = req.method === "GET" && /^(?:\/[a-zA-Z0-9_-]{1,128}(?:\/history\/(?:index|[0-9]+))?)?$/.test(path);
     const change = req.method === "POST" && (path === "/mutations" || path === "/purge");

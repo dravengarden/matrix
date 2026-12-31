@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, type T_Id, decodeId, type T_Flag, decodeFlag, type T_Count, decodeCount, type T_Detail, decodeDetail, array, type T_Holds, decodeHolds, type T_AccountReading, decodeAccountReading, type T_CapacityRows, decodeCapacityRows } from "./contract.part1.generated.ts";
+import { Refusal, record, refusal, type T_Id, decodeId, type T_Flag, decodeFlag, type T_Count, decodeCount, type T_Detail, decodeDetail, array, type T_Holds, decodeHolds, type T_AccountReading, decodeAccountReading, type T_CapacityRows, decodeCapacityRows, brand } from "./contract.part1.generated.ts";
 
 
 export type T_MachineRow = { readonly machine: T_Id; readonly connected: T_Flag; readonly since_ms: T_Count; readonly version?: T_Detail; readonly generation?: T_Id; readonly maximum?: T_Count; readonly used: T_Count };
@@ -144,4 +144,169 @@ export function decodeSettingsSnapshot(raw: unknown): T_SettingsSnapshot | Refus
   const v_usage = Object.hasOwn(raw, "usage") ? decodeReadings(raw["usage"]) : undefined;
   if (v_usage instanceof Refusal) return v_usage.at("usage");
   return { ...(v_about === undefined ? {} : { about: v_about }), ...(v_capacity === undefined ? {} : { capacity: v_capacity }), ...(v_machines === undefined ? {} : { machines: v_machines }), ...(v_providers === undefined ? {} : { providers: v_providers }), ...(v_usage === undefined ? {} : { usage: v_usage }) };
+}
+
+export type T_UiDigest = string & { readonly [brand]: "Account.UiDigest" };
+
+export function isUiDigest(raw: unknown): raw is T_UiDigest {
+  return typeof raw === "string" && raw.length > 0 && raw.length <= 64 && "0123456789abcdef".includes(raw.charAt(0)) && Array.from(raw.slice(1)).every(c => "0123456789abcdef".includes(c));
+}
+export function makeUiDigest(raw: unknown): T_UiDigest | Refusal {
+  return isUiDigest(raw) ? raw : new Refusal("", "UiDigest", raw);
+}
+
+export function decodeUiDigest(raw: unknown): T_UiDigest | Refusal {
+  return makeUiDigest(raw);
+}
+
+export type T_UiSurface = "desktop" | "mobile" | "tablet" | "other";
+
+export function decodeUiSurface(raw: unknown): T_UiSurface | Refusal {
+  return raw === "desktop" || raw === "mobile" || raw === "tablet" || raw === "other" ? raw : new Refusal("", "desktop | mobile | tablet | other", raw);
+}
+
+export type T_UiBuild = string & { readonly [brand]: "Account.UiBuild" };
+
+export function isUiBuild(raw: unknown): raw is T_UiBuild {
+  return typeof raw === "string" && raw.length > 0 && raw.length <= 128 && "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:+-".includes(raw.charAt(0)) && Array.from(raw.slice(1)).every(c => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:+-".includes(c));
+}
+export function makeUiBuild(raw: unknown): T_UiBuild | Refusal {
+  return isUiBuild(raw) ? raw : new Refusal("", "UiBuild", raw);
+}
+
+export function decodeUiBuild(raw: unknown): T_UiBuild | Refusal {
+  return makeUiBuild(raw);
+}
+
+export type T_UiIndex = number & { readonly [brand]: "Account.UiIndex" };
+
+export function isUiIndex(raw: unknown): raw is T_UiIndex {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 && raw <= 63;
+}
+export function makeUiIndex(raw: unknown): T_UiIndex | Refusal {
+  return isUiIndex(raw) ? raw : new Refusal("", "UiIndex", raw);
+}
+
+export function decodeUiIndex(raw: unknown): T_UiIndex | Refusal {
+  return makeUiIndex(raw);
+}
+
+export type T_UiCode = "delivery_dot_anomaly_dot_current_turn_failed" | "delivery_dot_anomaly_dot_delayed" | "delivery_dot_anomaly_dot_failed" | "delivery_dot_anomaly_dot_outbox_persist_failed" | "delivery_dot_anomaly_dot_parked" | "delivery_dot_anomaly_dot_send_error" | "delivery_dot_anomaly_dot_settle_skipped" | "delivery_dot_anomaly_dot_timeout" | "delivery_dot_current_turn" | "delivery_dot_echo_dot_reconcile" | "delivery_dot_outbox_dot_persist" | "delivery_dot_send_dot_attempt" | "delivery_dot_send_dot_blocked" | "delivery_dot_send_dot_captured" | "delivery_dot_settle" | "delivery_dot_ws_dot_dispatch" | "draft_dot_anomaly_dot_idb_write_failed" | "draft_dot_anomaly_dot_restore_orphan_refs" | "draft_dot_anomaly_dot_server_action_failed" | "draft_dot_anomaly_dot_source_vanished" | "draft_dot_anomaly_dot_storage_quota_fallback" | "draft_dot_buffer_dot_transition" | "draft_dot_local_dot_clear" | "draft_dot_local_dot_discard" | "draft_dot_local_dot_persist" | "draft_dot_local_dot_restore" | "draft_dot_server_dot_action" | "network_dot_anomaly_dot_bootstrap_failed" | "network_dot_anomaly_dot_bootstrap_slow" | "network_dot_anomaly_dot_bootstrap_timeout" | "network_dot_anomaly_dot_delivery_options_failed" | "network_dot_anomaly_dot_half_open_recovery" | "network_dot_anomaly_dot_history_page_failed" | "network_dot_anomaly_dot_history_page_slow" | "network_dot_anomaly_dot_image_load_failed" | "network_dot_anomaly_dot_image_load_slow" | "network_dot_anomaly_dot_replica_failed" | "network_dot_anomaly_dot_review_read_failed" | "network_dot_anomaly_dot_ws_bootstrap_timeout" | "network_dot_anomaly_dot_ws_close_abnormal" | "network_dot_anomaly_dot_ws_connect_timeout" | "network_dot_anomaly_dot_ws_error" | "network_dot_anomaly_dot_ws_probe_timeout" | "network_dot_connectivity" | "network_dot_http_completed" | "network_dot_http_failed" | "network_dot_load_dot_bootstrap" | "network_dot_load_dot_delivery_options" | "network_dot_load_dot_history_page" | "network_dot_load_dot_image" | "network_dot_load_dot_replica" | "network_dot_load_dot_review" | "network_dot_ws_dot_lifecycle" | "queue_dot_anomaly_dot_edit_hold_lost" | "queue_dot_anomaly_dot_hydrate_failed" | "queue_dot_anomaly_dot_mutation_failed" | "queue_dot_anomaly_dot_orphan_rescued" | "queue_dot_anomaly_dot_parked_stale_edit" | "queue_dot_anomaly_dot_resync_stale" | "queue_dot_edit_hold" | "queue_dot_mutation" | "queue_dot_outbox_dot_hydrate" | "queue_dot_sync_patch" | "richtext_dot_anomaly_dot_caret_repair" | "richtext_dot_anomaly_dot_caret_zero_after_paste" | "richtext_dot_anomaly_dot_caret_zero_after_swap" | "richtext_dot_anomaly_dot_caret_zero_unexpected" | "richtext_dot_anomaly_dot_cursor_missing" | "richtext_dot_anomaly_dot_focus_lost_after_swap" | "richtext_dot_anomaly_dot_ime_session" | "richtext_dot_anomaly_dot_mdlive_error" | "richtext_dot_anomaly_dot_mdlive_slow" | "richtext_dot_anomaly_dot_slow_update" | "richtext_dot_cm6_dot_activity" | "richtext_dot_cm6_dot_focus" | "richtext_dot_cm6_dot_step" | "richtext_dot_cm6_dot_transaction" | "richtext_dot_command" | "richtext_dot_host_swap" | "richtext_dot_ime_dot_session" | "richtext_dot_mdlive_dot_composing_defer" | "richtext_dot_mdlive_dot_composing_resume" | "richtext_dot_mdlive_dot_rebuild" | "richtext_dot_mdlive_dot_summary" | "richtext_dot_mode_dot_source" | "richtext_dot_paste" | "richtext_dot_remote_sync" | "richtext_dot_vim_dot_mode" | "signals_dot_action_completed" | "signals_dot_action_failed" | "signals_dot_client_dropped" | "signals_dot_continuity_dot_blank_page" | "signals_dot_continuity_dot_layout_jump" | "signals_dot_continuity_dot_placeholder_flash" | "signals_dot_continuity_dot_placeholder_reentry" | "signals_dot_spool_unavailable" | "signals_dot_unknown_code" | "transcript_dot_scroll_dot_anchor" | "transcript_dot_scroll_dot_anomaly_dot_detach_snapback" | "transcript_dot_scroll_dot_anomaly_dot_follow_drift" | "transcript_dot_scroll_dot_anomaly_dot_prepend_jump_recovered" | "transcript_dot_scroll_dot_anomaly_dot_render_pause_stuck" | "transcript_dot_scroll_dot_anomaly_dot_restore_timeout" | "transcript_dot_scroll_dot_anomaly_dot_scrollback_failed" | "transcript_dot_scroll_dot_anomaly_dot_stalled_swipe" | "transcript_dot_scroll_dot_anomaly_dot_unexpected_jump" | "transcript_dot_scroll_dot_follow" | "transcript_dot_scroll_dot_gesture" | "transcript_dot_scroll_dot_gesture_start" | "transcript_dot_scroll_dot_live_window" | "transcript_dot_scroll_dot_scrollback" | "transcript_dot_scroll_dot_viewport_restore" | "transcript_dot_viewport_restore_dot_offset_fallback" | "transcript_dot_viewport_restore_dot_timeout";
+
+export function decodeUiCode(raw: unknown): T_UiCode | Refusal {
+  return raw === "delivery_dot_anomaly_dot_current_turn_failed" || raw === "delivery_dot_anomaly_dot_delayed" || raw === "delivery_dot_anomaly_dot_failed" || raw === "delivery_dot_anomaly_dot_outbox_persist_failed" || raw === "delivery_dot_anomaly_dot_parked" || raw === "delivery_dot_anomaly_dot_send_error" || raw === "delivery_dot_anomaly_dot_settle_skipped" || raw === "delivery_dot_anomaly_dot_timeout" || raw === "delivery_dot_current_turn" || raw === "delivery_dot_echo_dot_reconcile" || raw === "delivery_dot_outbox_dot_persist" || raw === "delivery_dot_send_dot_attempt" || raw === "delivery_dot_send_dot_blocked" || raw === "delivery_dot_send_dot_captured" || raw === "delivery_dot_settle" || raw === "delivery_dot_ws_dot_dispatch" || raw === "draft_dot_anomaly_dot_idb_write_failed" || raw === "draft_dot_anomaly_dot_restore_orphan_refs" || raw === "draft_dot_anomaly_dot_server_action_failed" || raw === "draft_dot_anomaly_dot_source_vanished" || raw === "draft_dot_anomaly_dot_storage_quota_fallback" || raw === "draft_dot_buffer_dot_transition" || raw === "draft_dot_local_dot_clear" || raw === "draft_dot_local_dot_discard" || raw === "draft_dot_local_dot_persist" || raw === "draft_dot_local_dot_restore" || raw === "draft_dot_server_dot_action" || raw === "network_dot_anomaly_dot_bootstrap_failed" || raw === "network_dot_anomaly_dot_bootstrap_slow" || raw === "network_dot_anomaly_dot_bootstrap_timeout" || raw === "network_dot_anomaly_dot_delivery_options_failed" || raw === "network_dot_anomaly_dot_half_open_recovery" || raw === "network_dot_anomaly_dot_history_page_failed" || raw === "network_dot_anomaly_dot_history_page_slow" || raw === "network_dot_anomaly_dot_image_load_failed" || raw === "network_dot_anomaly_dot_image_load_slow" || raw === "network_dot_anomaly_dot_replica_failed" || raw === "network_dot_anomaly_dot_review_read_failed" || raw === "network_dot_anomaly_dot_ws_bootstrap_timeout" || raw === "network_dot_anomaly_dot_ws_close_abnormal" || raw === "network_dot_anomaly_dot_ws_connect_timeout" || raw === "network_dot_anomaly_dot_ws_error" || raw === "network_dot_anomaly_dot_ws_probe_timeout" || raw === "network_dot_connectivity" || raw === "network_dot_http_completed" || raw === "network_dot_http_failed" || raw === "network_dot_load_dot_bootstrap" || raw === "network_dot_load_dot_delivery_options" || raw === "network_dot_load_dot_history_page" || raw === "network_dot_load_dot_image" || raw === "network_dot_load_dot_replica" || raw === "network_dot_load_dot_review" || raw === "network_dot_ws_dot_lifecycle" || raw === "queue_dot_anomaly_dot_edit_hold_lost" || raw === "queue_dot_anomaly_dot_hydrate_failed" || raw === "queue_dot_anomaly_dot_mutation_failed" || raw === "queue_dot_anomaly_dot_orphan_rescued" || raw === "queue_dot_anomaly_dot_parked_stale_edit" || raw === "queue_dot_anomaly_dot_resync_stale" || raw === "queue_dot_edit_hold" || raw === "queue_dot_mutation" || raw === "queue_dot_outbox_dot_hydrate" || raw === "queue_dot_sync_patch" || raw === "richtext_dot_anomaly_dot_caret_repair" || raw === "richtext_dot_anomaly_dot_caret_zero_after_paste" || raw === "richtext_dot_anomaly_dot_caret_zero_after_swap" || raw === "richtext_dot_anomaly_dot_caret_zero_unexpected" || raw === "richtext_dot_anomaly_dot_cursor_missing" || raw === "richtext_dot_anomaly_dot_focus_lost_after_swap" || raw === "richtext_dot_anomaly_dot_ime_session" || raw === "richtext_dot_anomaly_dot_mdlive_error" || raw === "richtext_dot_anomaly_dot_mdlive_slow" || raw === "richtext_dot_anomaly_dot_slow_update" || raw === "richtext_dot_cm6_dot_activity" || raw === "richtext_dot_cm6_dot_focus" || raw === "richtext_dot_cm6_dot_step" || raw === "richtext_dot_cm6_dot_transaction" || raw === "richtext_dot_command" || raw === "richtext_dot_host_swap" || raw === "richtext_dot_ime_dot_session" || raw === "richtext_dot_mdlive_dot_composing_defer" || raw === "richtext_dot_mdlive_dot_composing_resume" || raw === "richtext_dot_mdlive_dot_rebuild" || raw === "richtext_dot_mdlive_dot_summary" || raw === "richtext_dot_mode_dot_source" || raw === "richtext_dot_paste" || raw === "richtext_dot_remote_sync" || raw === "richtext_dot_vim_dot_mode" || raw === "signals_dot_action_completed" || raw === "signals_dot_action_failed" || raw === "signals_dot_client_dropped" || raw === "signals_dot_continuity_dot_blank_page" || raw === "signals_dot_continuity_dot_layout_jump" || raw === "signals_dot_continuity_dot_placeholder_flash" || raw === "signals_dot_continuity_dot_placeholder_reentry" || raw === "signals_dot_spool_unavailable" || raw === "signals_dot_unknown_code" || raw === "transcript_dot_scroll_dot_anchor" || raw === "transcript_dot_scroll_dot_anomaly_dot_detach_snapback" || raw === "transcript_dot_scroll_dot_anomaly_dot_follow_drift" || raw === "transcript_dot_scroll_dot_anomaly_dot_prepend_jump_recovered" || raw === "transcript_dot_scroll_dot_anomaly_dot_render_pause_stuck" || raw === "transcript_dot_scroll_dot_anomaly_dot_restore_timeout" || raw === "transcript_dot_scroll_dot_anomaly_dot_scrollback_failed" || raw === "transcript_dot_scroll_dot_anomaly_dot_stalled_swipe" || raw === "transcript_dot_scroll_dot_anomaly_dot_unexpected_jump" || raw === "transcript_dot_scroll_dot_follow" || raw === "transcript_dot_scroll_dot_gesture" || raw === "transcript_dot_scroll_dot_gesture_start" || raw === "transcript_dot_scroll_dot_live_window" || raw === "transcript_dot_scroll_dot_scrollback" || raw === "transcript_dot_scroll_dot_viewport_restore" || raw === "transcript_dot_viewport_restore_dot_offset_fallback" || raw === "transcript_dot_viewport_restore_dot_timeout" ? raw : new Refusal("", "delivery_dot_anomaly_dot_current_turn_failed | delivery_dot_anomaly_dot_delayed | delivery_dot_anomaly_dot_failed | delivery_dot_anomaly_dot_outbox_persist_failed | delivery_dot_anomaly_dot_parked | delivery_dot_anomaly_dot_send_error | delivery_dot_anomaly_dot_settle_skipped | delivery_dot_anomaly_dot_timeout | delivery_dot_current_turn | delivery_dot_echo_dot_reconcile | delivery_dot_outbox_dot_persist | delivery_dot_send_dot_attempt | delivery_dot_send_dot_blocked | delivery_dot_send_dot_captured | delivery_dot_settle | delivery_dot_ws_dot_dispatch | draft_dot_anomaly_dot_idb_write_failed | draft_dot_anomaly_dot_restore_orphan_refs | draft_dot_anomaly_dot_server_action_failed | draft_dot_anomaly_dot_source_vanished | draft_dot_anomaly_dot_storage_quota_fallback | draft_dot_buffer_dot_transition | draft_dot_local_dot_clear | draft_dot_local_dot_discard | draft_dot_local_dot_persist | draft_dot_local_dot_restore | draft_dot_server_dot_action | network_dot_anomaly_dot_bootstrap_failed | network_dot_anomaly_dot_bootstrap_slow | network_dot_anomaly_dot_bootstrap_timeout | network_dot_anomaly_dot_delivery_options_failed | network_dot_anomaly_dot_half_open_recovery | network_dot_anomaly_dot_history_page_failed | network_dot_anomaly_dot_history_page_slow | network_dot_anomaly_dot_image_load_failed | network_dot_anomaly_dot_image_load_slow | network_dot_anomaly_dot_replica_failed | network_dot_anomaly_dot_review_read_failed | network_dot_anomaly_dot_ws_bootstrap_timeout | network_dot_anomaly_dot_ws_close_abnormal | network_dot_anomaly_dot_ws_connect_timeout | network_dot_anomaly_dot_ws_error | network_dot_anomaly_dot_ws_probe_timeout | network_dot_connectivity | network_dot_http_completed | network_dot_http_failed | network_dot_load_dot_bootstrap | network_dot_load_dot_delivery_options | network_dot_load_dot_history_page | network_dot_load_dot_image | network_dot_load_dot_replica | network_dot_load_dot_review | network_dot_ws_dot_lifecycle | queue_dot_anomaly_dot_edit_hold_lost | queue_dot_anomaly_dot_hydrate_failed | queue_dot_anomaly_dot_mutation_failed | queue_dot_anomaly_dot_orphan_rescued | queue_dot_anomaly_dot_parked_stale_edit | queue_dot_anomaly_dot_resync_stale | queue_dot_edit_hold | queue_dot_mutation | queue_dot_outbox_dot_hydrate | queue_dot_sync_patch | richtext_dot_anomaly_dot_caret_repair | richtext_dot_anomaly_dot_caret_zero_after_paste | richtext_dot_anomaly_dot_caret_zero_after_swap | richtext_dot_anomaly_dot_caret_zero_unexpected | richtext_dot_anomaly_dot_cursor_missing | richtext_dot_anomaly_dot_focus_lost_after_swap | richtext_dot_anomaly_dot_ime_session | richtext_dot_anomaly_dot_mdlive_error | richtext_dot_anomaly_dot_mdlive_slow | richtext_dot_anomaly_dot_slow_update | richtext_dot_cm6_dot_activity | richtext_dot_cm6_dot_focus | richtext_dot_cm6_dot_step | richtext_dot_cm6_dot_transaction | richtext_dot_command | richtext_dot_host_swap | richtext_dot_ime_dot_session | richtext_dot_mdlive_dot_composing_defer | richtext_dot_mdlive_dot_composing_resume | richtext_dot_mdlive_dot_rebuild | richtext_dot_mdlive_dot_summary | richtext_dot_mode_dot_source | richtext_dot_paste | richtext_dot_remote_sync | richtext_dot_vim_dot_mode | signals_dot_action_completed | signals_dot_action_failed | signals_dot_client_dropped | signals_dot_continuity_dot_blank_page | signals_dot_continuity_dot_layout_jump | signals_dot_continuity_dot_placeholder_flash | signals_dot_continuity_dot_placeholder_reentry | signals_dot_spool_unavailable | signals_dot_unknown_code | transcript_dot_scroll_dot_anchor | transcript_dot_scroll_dot_anomaly_dot_detach_snapback | transcript_dot_scroll_dot_anomaly_dot_follow_drift | transcript_dot_scroll_dot_anomaly_dot_prepend_jump_recovered | transcript_dot_scroll_dot_anomaly_dot_render_pause_stuck | transcript_dot_scroll_dot_anomaly_dot_restore_timeout | transcript_dot_scroll_dot_anomaly_dot_scrollback_failed | transcript_dot_scroll_dot_anomaly_dot_stalled_swipe | transcript_dot_scroll_dot_anomaly_dot_unexpected_jump | transcript_dot_scroll_dot_follow | transcript_dot_scroll_dot_gesture | transcript_dot_scroll_dot_gesture_start | transcript_dot_scroll_dot_live_window | transcript_dot_scroll_dot_scrollback | transcript_dot_scroll_dot_viewport_restore | transcript_dot_viewport_restore_dot_offset_fallback | transcript_dot_viewport_restore_dot_timeout", raw);
+}
+
+export type T_UiLevel = "warning" | "error" | "critical";
+
+export function decodeUiLevel(raw: unknown): T_UiLevel | Refusal {
+  return raw === "warning" || raw === "error" || raw === "critical" ? raw : new Refusal("", "warning | error | critical", raw);
+}
+
+export type T_UiFailure = { readonly index: T_UiIndex; readonly ts_ms: T_Count; readonly code: T_UiCode; readonly level: T_UiLevel; readonly trace_id?: T_UiDigest };
+
+export function decodeUiFailure(raw: unknown): T_UiFailure | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["index", "ts_ms", "code", "level", "trace_id"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "index")) return new Refusal("index", "required");
+  const v_index = decodeUiIndex(raw["index"]);
+  if (v_index instanceof Refusal) return v_index.at("index");
+  if (!Object.hasOwn(raw, "ts_ms")) return new Refusal("ts_ms", "required");
+  const v_ts_ms = decodeCount(raw["ts_ms"]);
+  if (v_ts_ms instanceof Refusal) return v_ts_ms.at("ts_ms");
+  if (!Object.hasOwn(raw, "code")) return new Refusal("code", "required");
+  const v_code = decodeUiCode(raw["code"]);
+  if (v_code instanceof Refusal) return v_code.at("code");
+  if (!Object.hasOwn(raw, "level")) return new Refusal("level", "required");
+  const v_level = decodeUiLevel(raw["level"]);
+  if (v_level instanceof Refusal) return v_level.at("level");
+  const v_trace_id = Object.hasOwn(raw, "trace_id") ? decodeUiDigest(raw["trace_id"]) : undefined;
+  if (v_trace_id instanceof Refusal) return v_trace_id.at("trace_id");
+  return { index: v_index, ts_ms: v_ts_ms, code: v_code, level: v_level, ...(v_trace_id === undefined ? {} : { trace_id: v_trace_id }) };
+}
+
+export type T_UiFailures = readonly T_UiFailure[];
+
+export function decodeUiFailures(raw: unknown): T_UiFailures | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 64) return new Refusal("", "length <= 64", raw.length);
+  const values = new Array<T_UiFailure>();
+  for (const item of raw) {
+    const value = decodeUiFailure(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_UiBatch = { readonly digest: T_UiDigest; readonly surface: T_UiSurface; readonly build: T_UiBuild; readonly items: T_UiFailures };
+
+export function decodeUiBatch(raw: unknown): T_UiBatch | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["digest", "surface", "build", "items"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "digest")) return new Refusal("digest", "required");
+  const v_digest = decodeUiDigest(raw["digest"]);
+  if (v_digest instanceof Refusal) return v_digest.at("digest");
+  if (!Object.hasOwn(raw, "surface")) return new Refusal("surface", "required");
+  const v_surface = decodeUiSurface(raw["surface"]);
+  if (v_surface instanceof Refusal) return v_surface.at("surface");
+  if (!Object.hasOwn(raw, "build")) return new Refusal("build", "required");
+  const v_build = decodeUiBuild(raw["build"]);
+  if (v_build instanceof Refusal) return v_build.at("build");
+  if (!Object.hasOwn(raw, "items")) return new Refusal("items", "required");
+  const v_items = decodeUiFailures(raw["items"]);
+  if (v_items instanceof Refusal) return v_items.at("items");
+  return { digest: v_digest, surface: v_surface, build: v_build, items: v_items };
+}
+
+export type T_UiRecord = { readonly digest: T_UiDigest; readonly surface: T_UiSurface; readonly build: T_UiBuild; readonly item: T_UiFailure };
+
+export function decodeUiRecord(raw: unknown): T_UiRecord | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["digest", "surface", "build", "item"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "digest")) return new Refusal("digest", "required");
+  const v_digest = decodeUiDigest(raw["digest"]);
+  if (v_digest instanceof Refusal) return v_digest.at("digest");
+  if (!Object.hasOwn(raw, "surface")) return new Refusal("surface", "required");
+  const v_surface = decodeUiSurface(raw["surface"]);
+  if (v_surface instanceof Refusal) return v_surface.at("surface");
+  if (!Object.hasOwn(raw, "build")) return new Refusal("build", "required");
+  const v_build = decodeUiBuild(raw["build"]);
+  if (v_build instanceof Refusal) return v_build.at("build");
+  if (!Object.hasOwn(raw, "item")) return new Refusal("item", "required");
+  const v_item = decodeUiFailure(raw["item"]);
+  if (v_item instanceof Refusal) return v_item.at("item");
+  return { digest: v_digest, surface: v_surface, build: v_build, item: v_item };
+}
+
+export type T_UiRecords = readonly T_UiRecord[];
+
+export function decodeUiRecords(raw: unknown): T_UiRecords | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 1024) return new Refusal("", "length <= 1024", raw.length);
+  const values = new Array<T_UiRecord>();
+  for (const item of raw) {
+    const value = decodeUiRecord(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_UiHistory = { readonly items: T_UiRecords; readonly truncated: T_Flag };
+
+export function decodeUiHistory(raw: unknown): T_UiHistory | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["items", "truncated"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "items")) return new Refusal("items", "required");
+  const v_items = decodeUiRecords(raw["items"]);
+  if (v_items instanceof Refusal) return v_items.at("items");
+  if (!Object.hasOwn(raw, "truncated")) return new Refusal("truncated", "required");
+  const v_truncated = decodeFlag(raw["truncated"]);
+  if (v_truncated instanceof Refusal) return v_truncated.at("truncated");
+  return { items: v_items, truncated: v_truncated };
 }

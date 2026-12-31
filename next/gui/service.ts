@@ -1,3 +1,4 @@
+import { savedTail } from "./tail.ts";
 import type { OpenFirst } from "./openFirst.ts";
 import { confirmedTakeBack } from "./dispatch.ts";
 import { type Hold, type Observed, validMark, receipt } from "./holds.ts";
@@ -105,7 +106,29 @@ import type { Shelved } from "./trash.ts";
  * the service confirms the same person, contents and page boundaries. */
 export type Listings = Map<string, {version:string; page:T_Listing}>;
 // A conditional list reply has no JSON body. Only its orders are new.
-type ReadBody = { reply: Response; text: string; listing?: unknown };
+// Only backwards references to literal menus on this page. Expand before
+// contract validation so early list reads and conditional reads agree.
+function expandChoices(view: unknown, bytes: number): unknown {
+  if (!record(view) || view["tag"] !== "listing" || !Array.isArray(view["sessions"])) return view;
+  const menus = new Map<number, { value: unknown; bytes: number }>();
+  for (const [i, row] of view["sessions"].entries()) {
+    if (!record(row)) throw new Error("Invalid list row");
+    if ("options_ref" in row) {
+      const ref = row["options_ref"];
+      const menu = typeof ref === "number" && menus.get(ref);
+      if (!menu || "options" in row || (bytes += menu.bytes) > 8_388_608)
+        throw new Error("Invalid list menu reference");
+      const {options_ref: _, ...literal} = row;
+      view["sessions"][i] = {...literal, options: structuredClone(menu.value)};
+    } else if ("options" in row) {
+      const value = row["options"];
+      menus.set(i, { value, bytes: new TextEncoder().encode(JSON.stringify(value)).length });
+    }
+  }
+  return view;
+}
+
+type ReadBody = { reply: Response; text: string; listing?: unknown; tail?: Awaited<ReturnType<typeof savedTail>> | undefined };
 
 export class Service {
   readonly children: Children;
@@ -128,6 +151,7 @@ export class Service {
     this.#link = policy(offers);
   }
 
+  get weak(): boolean { return this.#link?.weak === true; }
   get adaptive(): boolean {
     return this.#link !== undefined;
   }
@@ -145,8 +169,10 @@ export class Service {
       : restore(this.#call, item, session);
   }
   readonly #call: Call;
-  constructor(call: Call, cache: Attachments = new Attachments(), belongs?: (reply: Response) => void, lists: Listings = new Map(), focus?:string, priority?: OpenFirst) {
+  readonly tailScope: (() => string | undefined) | undefined;
+  constructor(call: Call, cache: Attachments = new Attachments(), belongs?: (reply: Response) => void, lists: Listings = new Map(), focus?:string, priority?: OpenFirst, tailScope?: () => string | undefined) {
     this.#priority = priority;
+    this.tailScope = tailScope;
     this.#focus = focus;
     this.#lists = lists;
     this.#belongs = belongs;
@@ -287,7 +313,11 @@ export class Service {
       return this.#priority.background(signal => this.#readBody(path, request, brief, call, signal));
     }
     cancel?.throwIfAborted();
-    const reads = brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent" : READS;
+    const reads = brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent,choices_once" : READS;
+    const tail = this.tailScope && path === "/v1/transcript" && record(request) &&
+      request["before"] === undefined && request["after"] === undefined && typeof request["session"] === "string"
+      ? await savedTail(request["session"],this.tailScope()) : undefined;
+    cancel?.throwIfAborted();
     const known = list ? this.#lists.get(JSON.stringify(request)) : undefined;
     const start = link ? performance.now() : 0;
     try {
@@ -295,6 +325,7 @@ export class Service {
         (signal) => {
           const init = post(request, cancel ? AbortSignal.any([signal, cancel]) : signal, reads);
           const headers = new Headers(init.headers);
+          if (tail?.hint) headers.set("matrix-tail",tail.hint);
           if (known) headers.set("matrix-known", known.version);
           if (list && this.#focus && /^n-[a-zA-Z0-9_.:-]{1,126}$/.test(this.#focus))
             headers.set("matrix-focus", this.#focus);
@@ -322,7 +353,9 @@ export class Service {
       const text = new TextDecoder().decode(data);
       if (reply.ok) link?.observe(performance.now() - start, data.byteLength);
       else if (reply.status >= 500) link?.failed();
-      return { reply, text };
+      if (list && reply.ok)
+        return { reply, text, listing: expandChoices(strictJson(text, 8_388_608, 64), data.byteLength) };
+      return { reply, text, tail };
     } catch (error) {
       if (!cancel?.aborted) link?.failed();
       throw error;
@@ -576,10 +609,11 @@ export class Service {
       (ask.after !== undefined && ask.before !== undefined)
     )
       throw new Error("Invalid transcript request.");
-    const { reply, text } = await this.#take("/v1/transcript" + JSON.stringify(ask)) ??
+    const { reply, text, tail } = await this.#take("/v1/transcript" + JSON.stringify(ask)) ??
       await this.#readBody("/v1/transcript", ask, false, this.#call, cancel);
     if (!reply.ok) throw new Error(`transcript ${String(reply.status)}`);
-    const rawPage = strictJson(text, 2 ** 27, 8);
+    const raw = strictJson(text, 2 ** 27, 8);
+    const rawPage = tail ? tail.expand(raw) : raw;
     const page = fromService(() => decodeTranscript(rawPage));
     if (
       page instanceof Refusal ||
@@ -607,6 +641,7 @@ export class Service {
         : range.after < page.last && page.events.length === 0
     )
       throw new Error("Incomplete transcript page.");
+    tail?.remember(rawPage);
     return page;
   }
 

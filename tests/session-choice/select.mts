@@ -785,6 +785,15 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       { machine: "fixture", connected: true, since_ms: 1, version: "2.1", generation: "worker-report", maximum: 4, used: 1 },
     ] });
   }
+  if (path === "/v1/drafts/library/session/change") {
+    const asked: unknown = JSON.parse(body);
+    assert(record(asked) && asked["action"] === "trash");
+    const [id, row] = [String(asked["session"]), String(asked["id"])];
+    // Like the service, which has no draft of this name.
+    if (!drafted.get(id)?.delete(row)) return json({ error: "This draft was edited, attached, or rescheduled elsewhere; refresh and try again" }, 409);
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    return json({ archived: true, removed: true, draft: { id: "sd-" + row, title: asked["title"], revision: 1, trashed_at_ms: at } });
+  }
   if (offers.has("draft_library") && path.startsWith("/v1/drafts/library")) {
     if (path.endsWith("/mutations")) {
       const mutation: unknown = JSON.parse(body);
@@ -3767,8 +3776,16 @@ const cases: Readonly<
     await settings(page,phone);
     const card=page.locator("[data-session-tools] [data-call-target=codex]").filter({visible:true}).first();
     await card.locator("button[aria-expanded]").click();
-    const choice = card.locator(".MuiCollapse-entered").getByRole("radio", { name: "Luna 6 · Low", exact: true });
-    await clickExpanded(choice, 4000);
+    // On both pages the expanding card can scroll the label out from under
+    // a pressed pointer. Finish revealing it before waiting for motion to end.
+    const deadline = performance.now() + 4000;
+    const label = card.locator(":scope > .MuiCollapse-entered")
+      .getByRole("radio", { name: "Luna 6 · Low", exact: true })
+      .getByText("Luna 6 · Low", { exact: true });
+    await label.scrollIntoViewIfNeeded({ timeout: 4000 });
+    const remaining = deadline - performance.now();
+    assert(remaining > 0, "Luna preset did not settle in time");
+    await clickExpanded(label, remaining);
     await until("preset policy",()=>commands.some(c=>record(c["change"])));
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{targets:["codex"],codex_preset:"luna-6-low"}]);
   },
@@ -7098,6 +7115,27 @@ const cases: Readonly<
     await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
     assert.deepEqual([...erased], ["n-second"]);
     assert.equal(asks("erase").length, 1);
+  },
+  // A prompt that the worker never got stands before the drafts. It is no draft
+  // and stays. The drafts after it go to the Trash all the same.
+  async trashAllKept(context, url, phone) {
+    start(["drafts", "draft_library", "withdrawnFixture"]);
+    drafted.set("n-first", new Map([["one", "First words"], ["two", "Second words"]]));
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, "n-first");
+    const open = page.getByRole("button", { name: phone ? /^Expand drafts/ : "Drafts · saved prompts" }).first();
+    if (!phone || await open.isVisible()) await open.click();
+    await page.getByText("Second words").filter({ visible: true }).first().waitFor();
+    if (phone) {
+      await page.getByRole("button", { name: "Draft actions" }).filter({ visible: true }).first().click();
+      await page.getByRole("menuitem", { name: "Clear all" }).click();
+    } else await page.getByRole("button", { name: /^Trash all/ }).filter({ visible: true }).first().click();
+    await page.getByRole("button", { name: /^Move to Trash/ }).filter({ visible: true }).last().click();
+    await until("both drafts in Trash", () => draftTexts("n-first").length === 0);
+    await page.getByText("Second words").filter({ visible: true }).first().waitFor({ state: "detached" });
+    await page.getByText("Recoverable").filter({ visible: true }).first().waitFor();
+    await page.getByText(/undelivered message .* stays here/).filter({ visible: true }).first().waitFor();
   },
   // Another device moved the session a moment ago, and this page writes to it.
   // Nothing is added there. The text stays here, with the reason, until a restore.
