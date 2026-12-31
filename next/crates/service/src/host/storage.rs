@@ -3,6 +3,7 @@
 mod admin;
 mod agents;
 mod dashboard;
+pub(super) use dashboard::quotas::Quotas;
 pub(super) mod layout;
 #[path = "login.rs"]
 pub(crate) mod login;
@@ -1277,8 +1278,17 @@ pub(super) fn connect(
                 .collect(),
         },
     )?;
+    let quotas = (cfg.settings_usage && cfg.settings_quota)
+        .then(|| Quotas::new(&routes, machines.clone(), db.clone()));
     if let Some(policy) = cfg.agent_calls {
-        super::mcp::install(cfg, policy, &machines, &service, &routes)?;
+        super::mcp::install(
+            cfg,
+            policy,
+            &machines,
+            &service,
+            &routes,
+            quotas.as_ref().map(Arc::downgrade),
+        )?;
     }
     let translation = super::translation::routes(cfg, db.clone(), stop.clone())?;
     // No production binding until shared sign-in and Machine admission are live.
@@ -1308,11 +1318,9 @@ pub(super) fn connect(
     if let Some(translation) = translation {
         controls = controls.merge(translation);
     }
-    let quotas = (cfg.settings_usage && cfg.settings_quota).then(|| {
-        let quotas = dashboard::quotas::Quotas::new(&routes, machines.clone(), db.clone());
+    if let Some(quotas) = &quotas {
         tokio::spawn(quotas.clone().run(stop.clone()));
-        quotas
-    });
+    }
     controls = controls.merge(dashboard::routes(
         cfg,
         &routes,

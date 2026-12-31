@@ -48,6 +48,54 @@ pub(in crate::host::mcp) const OFFERED: Topic = Topic {
     },
     ..TOPIC
 };
+use crate::account_contract::QuotaRefresh;
+pub(super) type Schedules = std::collections::BTreeMap<String, QuotaRefresh>;
+// Take the same bounded snapshot as the page before the authorized read.
+// Quotas::state takes the ledger lock. It never asks a provider.
+pub(super) fn schedules(s: &Sources, q: &Ask) -> Schedules {
+    let mut out = Schedules::new();
+    let Some(quotas) = s.quotas.as_ref().and_then(std::sync::Weak::upgrade) else {
+        return out;
+    };
+    let args = &q.arguments;
+    let mut add = |id: &str| {
+        if s.accounts.contains_key(id)
+            && let Ok(Some(state)) = quotas.state(id)
+        {
+            out.insert(id.to_owned(), state);
+        }
+    };
+    match q.action.as_str() {
+        "usage.list" => {
+            if let (Ok(after), Ok(limit)) = (after_id(args), page_limit(args, 20, 100)) {
+                for id in s
+                    .accounts
+                    .keys()
+                    .filter(|id| after.is_none_or(|a| id.as_str() > a))
+                    .take(limit)
+                {
+                    add(id);
+                }
+            }
+        }
+        "usage.read" => {
+            if let Some(id) = args["account"].as_str() {
+                add(id);
+            }
+        }
+        "accounts.usage" => {
+            if let Some(id) = args["account_id"].as_str() {
+                add(id);
+            }
+        }
+        _ => {}
+    }
+    out
+}
+pub(super) fn schedule(state: &QuotaRefresh) -> Value {
+    json!({"last_attempt_at_ms":state.last_ms,"manual_refresh_after_ms":state.next_ms,"next_auto_refresh_at_ms":state.next_ms,"stale":state.failed.is_some()})
+}
+
 fn observation(r: &Reader, id: &str, section: &str) -> Result<(Value, Value, Value), String> {
     let a = r.door.sources.accounts.get(id).ok_or("not_found")?;
     let generation = a
@@ -56,7 +104,16 @@ fn observation(r: &Reader, id: &str, section: &str) -> Result<(Value, Value, Val
         .and_then(std::sync::Weak::upgrade)
         .and_then(|l| l.current())
         .filter(|_| a.enabled);
-    observed(r.tx, id, r.label(id), &a.provider, generation, section)
+    let (mut header, quota, activity) =
+        observed(r.tx, id, r.label(id), &a.provider, generation, section)?;
+    if generation.is_some()
+        && let Some(state) = r.refresh.get(id)
+    {
+        header["refresh"] = schedule(state);
+        header["refreshing"] = json!(state.busy);
+        header["error"] = json!(state.failed);
+    }
+    Ok((header, quota, activity))
 }
 
 fn observed(
@@ -167,8 +224,18 @@ fn read(r: &Reader, op: &str, args: &Value) -> Read {
             .next()
             .and_then(|_| accounts.last())
             .map(|a| &a["account"]);
+        let due = accounts
+            .iter()
+            .filter_map(|a| a["refresh"]["next_auto_refresh_at_ms"].as_u64())
+            .min()
+            .unwrap_or_default();
+        let interval = if r.door.sources.quotas.is_some() {
+            crate::join::quota::INTERVAL
+        } else {
+            0
+        };
         return Ok(
-            json!({"accounts":accounts,"next":next,"next_refresh_at_ms":0,"refresh_interval_ms":0}),
+            json!({"accounts":accounts,"next":next,"next_refresh_at_ms":due,"refresh_interval_ms":interval}),
         );
     }
     only_keys(
@@ -235,6 +302,15 @@ pub(super) fn limits(provider: &str, q: &Value) -> Value {
 #[test]
 fn windows_match_the_page() {
     assert_eq!(
+        schedule(&QuotaRefresh {
+            last_ms: 30,
+            next_ms: 300030,
+            busy: false,
+            failed: Some("no_reading".into())
+        }),
+        json!({"last_attempt_at_ms":30,"manual_refresh_after_ms":300030,"next_auto_refresh_at_ms":300030,"stale":true})
+    );
+    assert_eq!(
         limits("codex", &json!({"week":{"used":10},"read_ms":14}))["rate_limits"],
         json!({"rateLimits":{"secondary":{"usedPercent":10,"windowDurationMins":10080}}})
     );
@@ -253,6 +329,7 @@ fn diagnostics_are_paged_without_machine_details() -> anyhow::Result<()> {
     d.root.journal().read_with(|tx| {
         let reader = Reader {
             door: &d,
+            refresh: Default::default(),
             owner: "me",
             tx,
             machines: vec![json!({"id":"m","name":"desk","status":"online","health":"private"})],

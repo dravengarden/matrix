@@ -100,6 +100,7 @@ pub(super) fn install(
     machines: &Arc<Machines>,
     root: &Joined,
     routes: &std::collections::BTreeMap<String, super::storage::Route>,
+    quotas: Option<Weak<super::storage::Quotas>>,
 ) -> Result<()> {
     let max = Limits::default();
     let l = policy.limits;
@@ -110,7 +111,7 @@ pub(super) fn install(
             && l.total_hourly <= max.total_hourly,
         "call limits exceed policy"
     );
-    let sources = Arc::new(reads::Sources::new(cfg, routes));
+    let sources = Arc::new(reads::Sources::new(cfg, routes, quotas));
     for id in cfg.machines.keys() {
         let sources = sources.clone();
         let live = cfg.everyday.clone();
