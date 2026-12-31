@@ -7,7 +7,10 @@ use std::{path::PathBuf, time::Duration};
 use transport::{Destination, Endpoint};
 
 #[derive(Parser)]
-#[command(about = "Use the session service. Choose a unique operation ID for each change.")]
+#[command(
+    about = "Use the session service. Choose a unique operation ID for each change.",
+    after_help = "Also available: matrix session, call, calls, review, codex. Use each command with --help."
+)]
 pub struct Cli {
     /// HTTPS origin, or a bare loopback address for the local fixture.
     #[arg(long)]
