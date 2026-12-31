@@ -462,7 +462,7 @@ impl<L: Ledger> Inner<L> {
                 state: WorkerState::Draining,
                 ..
             }) => {
-                next.held = true;
+                next.held |= !(self.workers.get(source.session)).is_some_and(crate::wire::stays);
                 // Replaced before it could say that it is ready. It did start.
                 if v.ready.is_none()
                     && self.planned(v)

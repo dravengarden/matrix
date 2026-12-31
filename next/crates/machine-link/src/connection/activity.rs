@@ -8,7 +8,8 @@ impl<L: Ledger> Inner<L> {
         if self.phase != Phase::Online
             || !view.accepts(w)
             || view.cursor() != w.last_runtime_seq
-            || !matches!(w.state, WorkerState::Running | WorkerState::Busy)
+            || !(matches!(w.state, WorkerState::Running | WorkerState::Busy)
+                || w.state == WorkerState::Draining && wire::stays(w))
             || view.worker_fault
             || view.unreachable
             || view.exited

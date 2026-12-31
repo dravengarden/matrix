@@ -36,6 +36,17 @@ pub fn takes_more(worker: &WorkerSnapshot) -> bool {
     !worker.drain_requested || worker.delivery_controls.version >= 2
 }
 
+/// Work in the background keeps a worker that is to be replaced: its Machine
+/// waits for the end of that work, and gives it prompts until then.
+pub fn stays(worker: &WorkerSnapshot) -> bool {
+    let pins = if worker.reports_worker_pins {
+        worker.worker_pinned_background_tasks
+    } else {
+        worker.background_tasks
+    };
+    worker.drain_requested && pins != Some(0)
+}
+
 pub fn command(
     ledger: &impl crate::Ledger,
     req: &Request,
@@ -72,19 +83,20 @@ pub fn command(
                 && !match req.action {
                     Action::Cancel | Action::Permission { .. } => true,
                     Action::Steer { .. } | Action::Wrap { .. } => takes_more(s),
+                    Action::Prompt(_) => stays(s),
                     _ => false,
                 })
             || (stream.crashed && req.action != Action::Hibernate)
             || !matches!(
                 s.state,
                 WorkerState::Running | WorkerState::Busy | WorkerState::Crashed
-            )
+            ) && !(s.state == WorkerState::Draining && stays(s))
         {
             return Err(Error::Stale);
         }
         let worker_epoch = s.worker_epoch.clone();
         let idle = stream.turn().is_none()
-            && s.state == WorkerState::Running
+            && matches!(s.state, WorkerState::Running | WorkerState::Draining)
             && s.current_turn_id.is_none()
             && s.pending_prompt_count == 0
             // Cancel can end the turn without PermissionResolved. Even a

@@ -2678,6 +2678,30 @@ fn a_worker_to_be_replaced_keeps_the_controls_of_its_turn() {
     }
 }
 
+/// Its Machine keeps such a worker for as long as a task of it runs in the
+/// background, and passes on what the person writes. So does the service.
+#[test]
+fn a_worker_kept_by_its_background_work_still_takes_prompts() {
+    for (tasks, takes) in [(1, true), (0, false)] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let mut w = worker(0);
+        w["background_tasks"] = json!(tasks);
+        let c = open(&link, &peer, "active", vec![w.clone()]).unwrap();
+        w["drain_requested"] = json!(true);
+        peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+            .unwrap();
+        let waits = json!({"event":"status","state":"draining"});
+        peer.deliver(&link, c, &event(1, waits), 4).unwrap();
+        assert_eq!(link.activity_worker("n-a").is_ok(), takes);
+        assert_eq!(link.idle_workers(), []);
+        let a = commit(&store, "a", Action::Prompt("hello".into()));
+        let sent = run(link.write(&a, "hello"));
+        assert_eq!(matches!(sent, Outcome::Unknown(_)), takes);
+        assert_eq!(peer.commands().len(), usize::from(takes));
+    }
+}
+
 #[test]
 fn steer_capability_requires_live_evidence() {
     let mut view = machine_link::View::new(session("n-a", Some("w"))).unwrap();
