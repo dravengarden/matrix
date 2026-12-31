@@ -2,11 +2,12 @@
 use super::{
     Door, Operation, Part, Write,
     errors::{self, Error, argument, only_keys},
+    patient, protected,
 };
 use crate::{
     generated::{DeliveryMode, DeliveryTarget},
     join::{
-        control::{INVALID, Target, Way, again, busy, content::Message, past},
+        control::{INVALID, Target, Way, again, content::Message, past},
         present::NoRoom,
     },
 };
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 pub(super) const PART: Part = Part {
+    open: |_| true,
     operations: &[Operation {
         name: "queue.submit",
         write: true,
@@ -34,7 +36,7 @@ pub(super) fn options(door: &Door, input: &Value) -> Result<Value, Error> {
     let session = errors::text(input, "session_id")?;
     let caller = &door.binding.launch.session_id;
     match door.root.message_target(caller, session) {
-        Ok(Target::Missing) => return Err("not_found".into()),
+        Ok(Target::Missing | Target::Trashed) => return Err("not_found".into()),
         Ok(_) => {}
         Err(_) => return Err("unavailable".into()),
     }
@@ -186,12 +188,9 @@ async fn submit(mut write: Write) -> Value {
     let own = session == write.caller();
     let preferred = match root.message_target(write.caller(), &session) {
         Ok(Target::Open(mode)) => mode,
-        Ok(Target::Missing) => return write.refused("not_found".into()),
+        Ok(Target::Missing | Target::Trashed) => return write.refused("not_found".into()),
         Ok(Target::Elsewhere) => return write.refused("machine_scope_denied".into()),
-        Ok(Target::Protected) => {
-            return write.rejected(json!({
-                "status":"rejected","error":"subagent_or_managed_child_protected"}));
-        }
+        Ok(Target::Protected) => return write.rejected(protected()),
         Ok(Target::PersonOnly) => {
             return write.rejected(json!({"status":"rejected","error":"provider_refused",
                 "message":"This session's provider is closed for messages from other sessions in the new Matrix. Only a person can prompt it."}));
@@ -255,19 +254,9 @@ async fn submit(mut write: Write) -> Value {
     }
     // The state of the target can change while this is decided. Then nothing
     // is stored, and the same message is tried again.
-    let mut pauses = [100, 300, 800].into_iter();
-    let sent = loop {
-        let sent = root
-            .send_message(&session, &write.domain, &text, way.clone(), order.clone())
+    let sent =
+        patient(|| root.send_message(&session, &write.domain, &text, way.clone(), order.clone()))
             .await;
-        let retry = sent
-            .as_ref()
-            .is_err_and(|error| busy(&error.to_string()))
-            .then(|| pauses.next())
-            .flatten();
-        let Some(pause) = retry else { break sent };
-        tokio::time::sleep(Duration::from_millis(pause)).await;
-    };
     let Err(error) = sent else {
         return if turn {
             taken(&write, if interrupt { STOPPED } else { REPLY }).await

@@ -116,6 +116,9 @@ pub struct Config {
     /// those on the host of the old Controller. Others stay on their own.
     #[serde(default)]
     pub(super) agent_reach: BTreeSet<String>,
+    /// A session may cancel, wake, hibernate and trash others of its owner.
+    #[serde(default)]
+    pub(super) agent_sessions: bool,
     /// Each device can choose which notifications it gets.
     #[serde(default)]
     pub(super) notification_choices: bool,
@@ -420,6 +423,7 @@ impl Config {
             changes: self.change_view.clone(),
             selection: self.selection_review.clone(),
             reach: self.agent_reach.clone(),
+            agent_sessions: self.agent_sessions,
             pulls: self.pull_view.clone(),
             extensions: self.extension_view.clone(),
             project_checks: self.project_checks.clone(),

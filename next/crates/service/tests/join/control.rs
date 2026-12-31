@@ -1,6 +1,9 @@
 // Messages between sessions through control.apply, against the real service.
 use super::*;
 
+#[path = "control_sessions.rs"]
+mod sessions;
+
 const TARGET: &str = "n-b";
 
 /// Two running sessions of one person. Both work on their first prompt.
