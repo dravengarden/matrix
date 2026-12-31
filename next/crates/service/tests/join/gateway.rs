@@ -989,6 +989,24 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     let g = grant(&mut ws).await?;
     let start = workers::next(&mut ws, "ensure_session").await?;
     workers::ready(&mut ws, &start, "w").await?;
+    let code = r#"return await matrix.skills.load("dispatch-plan")"#;
+    let legacy = json!({"kind":"agent_read","code":code});
+    let plan = ask(&mut ws, &g, legacy.clone()).await?;
+    assert_eq!(plan["value"]["id"], "dispatch-plan", "{plan}");
+    assert_eq!(plan["value"]["config"]["default_max_parallel"], 3);
+    for change in [
+        json!({"language":"ts"}),
+        json!({"format":"module"}),
+        json!({"code":format!("{code}; return 1")}),
+    ] {
+        let mut unsupported = legacy.clone();
+        unsupported
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let result = ask(&mut ws, &g, unsupported).await?;
+        assert_eq!(result["error"]["code"], "only_calls_help", "{result}");
+    }
     let read = |code: &str| json!({"kind":"agent_read","language":"js","code":code});
     let r = ask(
         &mut ws,
