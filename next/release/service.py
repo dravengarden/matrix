@@ -4,6 +4,7 @@
   service.py build REV [--read FILE...]   build and pack it, and test the same commit beside it (--read: another file, or one with
                                           a name of lane 3, that you have read; --full: every native test, for the careful lane)
   service.py test ID [--full]             the tests alone once more
+  service.py repack ID                    built before the release under it was live: pack it again on that one, the tests stay good
   service.py live ID                      stage, rehearse on a copy of the ledger, switch, check; goes back when a check is red
 
   service.py back                         the service before, also when a page followed; the page stays
@@ -14,6 +15,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import time
 
@@ -123,6 +125,20 @@ def again(label, full):
     prove(testing(out, made["commit"], made["base"], full), out, made["commit"], made["base"], full)
 
 
+def repack(label):
+    """Packed while another release ran: once more for the one that runs now. The tests are of the commit and stay good."""
+    out = (KEEP / label).resolve()
+    made = json.loads((out / "from.json").read_text())
+    tested(out, made["commit"], made["base"])
+    if page.released()["commit"] != made["base"]:
+        no("the release under this one is not live")
+    if (KEEP / label).is_symlink():
+        (KEEP / label).unlink()
+    for name in ("tool", "pack"):
+        shutil.rmtree(out / name, ignore_errors=True)
+    pack(out, made["commit"], made["base"])
+
+
 def pack(out, rev, base):
     run("scp", "-q", HERE / "package.nix", "falcon:/tmp/matrix-next-package.nix")
     nix = "nix build --impure --no-link --print-out-paths --argstr rev " + rev
@@ -153,7 +169,7 @@ def live(label, minutes, hidden=None, values=None):
     old, pack = made["old"], f"/var/tmp/matrix-next-{label}"
     tested(out, made["commit"], made["base"])
     if current() != old or page.released()["commit"] != made["base"]:
-        no("something else was released since this was built")
+        no("something else was released since this was built; if that is the release under it: service.py repack " + label)
     if remote(f"test -d {HOME}/releases/{label}")[0]:
         run("rsync", "-r", f"{out}/pack/", f"ovh:{pack}/")
         print(asked(f"sudo nice -n 15 ionice -c3 python3 {pack}/release.py stage {pack} --apply"))
@@ -216,6 +232,7 @@ if __name__ == "__main__":
     more = does.add_parser("test")
     more.add_argument("id")
     more.add_argument("--full", action="store_true")
+    does.add_parser("repack").add_argument("id")
     does.add_parser("back")
     two = does.add_parser("live")
     two.add_argument("id")
@@ -228,6 +245,8 @@ if __name__ == "__main__":
     elif a.do == "back":
         with page.locked("back to the service before"):
             back(under())
+    elif a.do == "repack":
+        repack(a.id)
     elif a.do == "test":
         again(a.id, a.full)
     else:
