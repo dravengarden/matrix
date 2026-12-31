@@ -170,6 +170,27 @@ function card(row: T_AutomationInfo) {
   };
 }
 
+function revisions(current: T_AutomationInfo, result: T_AutomationResult) {
+  const revision = {
+    id: String(current.revision),
+    definition_digest: result.digest,
+    canonical_config_json: JSON.stringify(result.plan),
+    prompt_text: result.plan?.text,
+  };
+  return {
+    pending_revision: current.proposal !== undefined && result.proposed_plan !== undefined
+      ? {
+          id: String(current.proposal),
+          definition_digest: result.proposed_digest,
+          canonical_config_json: JSON.stringify(result.proposed_plan),
+          prompt_text: result.proposed_plan.text,
+        }
+      : current.state === "pending" ? revision : null,
+    active_revision:
+      current.state === "active" || stopped(current) ? revision : null,
+  };
+}
+
 function intent(data: T_AutomationResult, row: T_AutomationInfo, key: string) {
   const action = key.split("-")[0];
   const decision = action === "approve" || action === "reject";
@@ -292,26 +313,11 @@ export async function automationRequest(
         if (!current) return fail();
         const runs = result.runs.map((run) => receipt(id, run));
         if (what === "runs") return Response.json({ automation_id: id, runs });
-        const revision = {
-          id: String(current.revision),
-          definition_digest: result.digest,
-          canonical_config_json: JSON.stringify(result.plan),
-          prompt_text: result.plan?.text,
-        };
         return Response.json({
           automation: definition(current),
           recent_runs: runs,
           step_up_fresh: result.fresh,
-          pending_revision: current.proposal !== undefined && result.proposed_plan !== undefined
-            ? {
-                id: String(current.proposal),
-                definition_digest: result.proposed_digest,
-                canonical_config_json: JSON.stringify(result.proposed_plan),
-                prompt_text: result.proposed_plan.text,
-              }
-            : current.state === "pending" ? revision : null,
-          active_revision:
-            current.state === "active" || stopped(current) ? revision : null,
+          ...revisions(current, result),
         });
       }
       if (
