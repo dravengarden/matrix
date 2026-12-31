@@ -31,7 +31,7 @@ impl Joined {
                 Ok(if lookup(tx)?.is_some() {
                     json!({"status":"committed"})
                 } else {
-                    json!({"status":"not_found"})
+                    json!({"status":"unknown"})
                 })
             });
         };

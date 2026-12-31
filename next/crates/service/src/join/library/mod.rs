@@ -464,7 +464,7 @@ impl Joined {
                         Some(id) => {
                             json!({"status":"committed","document_id":String::from_utf8(id)?})
                         }
-                        None => json!({"status":"not_found"}),
+                        None => json!({"status":"unknown"}),
                     },
                 ));
             };
