@@ -396,7 +396,7 @@ async fn claude_safety_tests_preferences_and_background_pass_leave_a_notice_owed
         ))?;
     assert!(app.oneshot(req).await?.status().is_success());
     s.call_notices(3).await?;
-    s.fire_due().await?;
+    s.fire_due(0).await?;
     s.wake_queues().await?;
     s.reload_ready().await?;
     assert!(p.gone());
@@ -495,7 +495,7 @@ async fn claude_safety_tests_handoff_ends_with_the_sign_out() -> Result<()> {
     assert!(p.service.reserve(dest)?.is_none());
     p.service.expire_edits().await?;
     p.service.wake_queues().await?;
-    p.service.fire_due().await?;
+    p.service.fire_due(0).await?;
     p.service.start_again().await?;
     p.service.reload_ready().await?;
     let again = post("/v1/handoff", send).await;
