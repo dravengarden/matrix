@@ -250,6 +250,22 @@ impl Joined {
         }
     }
 
+    /// `first` goes on; so does this session if it began with a native sign-in
+    /// and the last one of those goes on.
+    pub(crate) fn first_for(&self, session: &str, first: u64) -> Result<u64> {
+        if self.native_numbers.is_empty() {
+            return Ok(first);
+        }
+        let own = self
+            .db
+            .read_with(|tx| machine::view(tx, session))?
+            .and_then(|v| v.binding.launch.provider_auth_generation);
+        Ok(match (own, self.last_native(own)) {
+            (Some(own), Some(last)) if first <= last => first.min(own),
+            _ => first,
+        })
+    }
+
     /// Where one sign-in serves several Machines, a session keeps the number it
     /// began with, and so its home with the conversation. A copy of a session
     /// begins in the home of its source.

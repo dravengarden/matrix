@@ -937,3 +937,52 @@ async fn block_case(safe: bool, limited: bool) -> Result<()> {
     );
     host.stop().await
 }
+
+/// The shared sign-in ends no native one, the earlier ones included.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_session_of_an_earlier_native_sign_in_goes_on() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["hibernate"] = json!(true);
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    installed(&mut near).await?;
+    let start = create(&host, &mut near, "fixture", "n-a").await?;
+    assert_eq!(start["session"]["provider_auth_generation"], 1);
+    lived(&host, &mut near, &start, "one", "hibernate").await?;
+    drop(near);
+    host.stop().await?;
+
+    // The person signed in on this Machine once more.
+    let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;
+    db.write_with(|tx| {
+        tx.execute(
+            "INSERT INTO native_logins SELECT scope,'newer',2,binding,who,created,state,identity_hash
+             FROM native_logins WHERE request='login'",
+            [],
+        )?;
+        Ok(())
+    })?;
+    let login = Login {
+        machine: "fixture".into(),
+        generation: 2,
+    };
+    let auth = Authority::new(db, Time);
+    auth.open("fixture", policy(), &[], None).unwrap();
+    auth.logged_in("fixture", login).unwrap();
+    auth.close().unwrap();
+    drop(auth);
+    let host = Process::start(&path).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    installed(&mut near).await?;
+    sign_in(&host, &mut near, "all", "one").await?;
+    assert_eq!(applied(&mut near).await?, 3);
+    let start = woken(&host, &mut near, "n-a", "hibernate", 1).await?;
+    assert_eq!(start["session"]["provider_auth_generation"], 1);
+    lived(&host, &mut near, &start, "two", "ended").await?;
+    host.stop().await
+}
