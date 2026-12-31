@@ -116,7 +116,13 @@ fn a_program_reaches_nothing_but_the_service() {
     let done = finish(&socket, &run);
     assert_eq!(
         done["frame"]["value"],
-        json!(["invalid_argument", "one", "not_found", "not_found", "not_found"]),
+        json!([
+            "invalid_argument",
+            "one",
+            "not_found",
+            "not_found",
+            "not_found"
+        ]),
         "{done}"
     );
     let run = start(
