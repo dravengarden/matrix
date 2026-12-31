@@ -1,0 +1,12 @@
+{
+  "id": "antigravity",
+  "version": "0.2.140",
+  "actors": [],
+  "contract_version": "1",
+  "requested_rights": [
+    "start_worker",
+    "login"
+  ],
+  "settings_schema": "{}",
+  "machine_program": "program.json"
+}

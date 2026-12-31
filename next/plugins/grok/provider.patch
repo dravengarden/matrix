@@ -1,0 +1,41 @@
+--- a/plugins/grok/provider.json
++++ b/plugins/grok/provider.json
+@@ -33,10 +33,10 @@
+     {
+       "id": "grok-high",
+-      "name": "High · Always approve",
++      "name": "High · Ask",
+       "detail": "High reasoning with Provider-managed approval policy",
+       "is_default": true,
+       "values": {
+         "reasoning_effort": "high",
+-        "permission_mode": "always-approve"
++        "permission_mode": "default"
+       }
+     }
+@@ -77,5 +77,5 @@
+       "configuration": "xai_session_v1",
+       "default_preferences": {
+-        "permission_mode": "always-approve",
++        "permission_mode": "default",
+         "reasoning_effort": "high"
+       },
+@@ -84,9 +84,7 @@
+     "arguments": [
+       "--no-auto-update",
+-      "--experimental-memory",
+       "--rules",
+       "Read and follow the closest AGENTS.md project instructions before taking any action.",
+       "agent",
+-      "--always-approve",
+       "--no-leader",
+       "stdio"
+@@ -93,5 +91,7 @@
+     ],
+     "environment": {
+-      "GROK_FOLDER_TRUST": "0"
++      "GROK_FOLDER_TRUST": "0",
++      "GROK_MAX_RETRIES": "0",
++      "GROK_TURN_TRANSIENT_RETRY": "false"
+     },
+     "remove_environment": [],

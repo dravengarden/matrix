@@ -1,0 +1,12 @@
+{
+  "id": "codex",
+  "version": "3.7.28",
+  "actors": [],
+  "contract_version": "1",
+  "requested_rights": [
+    "start_worker",
+    "login"
+  ],
+  "settings_schema": "{}",
+  "machine_program": "program.json"
+}

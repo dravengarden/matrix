@@ -1,0 +1,65 @@
+--- a/plugins/codex-deepseek/provider.json
++++ b/plugins/codex-deepseek/provider.json
+@@ -57,11 +57,11 @@
+   "configuration_presets": [
+     {
+-      "id": "deepseek-flash-max",
+-      "name": "Flash · Max",
+-      "detail": "DeepSeek-V4.1-Flash · Max reasoning",
++      "id": "deepseek-flash-low",
++      "name": "Flash · Low",
++      "detail": "DeepSeek-V4.1-Flash · Low reasoning",
+       "is_default": true,
+       "values": {
+         "model": "deepseek-flash",
+-        "reasoning_effort": "max"
++        "reasoning_effort": "low"
+       }
+     }
+@@ -122,5 +122,5 @@
+         "deepseek_cache_protection": false,
+         "collaboration_mode": "default",
+-        "reasoning_effort": "max"
++        "reasoning_effort": "low"
+       },
+       "error_rules": []
+@@ -132,5 +132,5 @@
+       "model_provider=\"deepseek-local\"",
+       "-c",
+-      "model_reasoning_effort=\"max\"",
++      "model_reasoning_effort=\"low\"",
+       "-c",
+       {
+@@ -147,7 +147,7 @@
+       "web_search=\"disabled\"",
+       "-c",
+-      "approval_policy=\"never\"",
+-      "-c",
+-      "sandbox_mode=\"danger-full-access\"",
++      "approval_policy=\"on-request\"",
++      "-c",
++      "sandbox_mode=\"read-only\"",
+       "-c",
+       "model_context_window=680000",
+@@ -172,5 +172,5 @@
+       "model_providers.deepseek-local.env_http_headers={\"X-Cowboy-Session-Id\"=\"COWBOY_DEEPSEEK_SESSION_ID\",\"X-Cowboy-Cache-Protection\"=\"COWBOY_DEEPSEEK_CACHE_PROTECTION\"}",
+       "-c",
+-      "model_providers.deepseek-local.request_max_retries=1",
++      "model_providers.deepseek-local.request_max_retries=0",
+       "-c",
+       "model_providers.deepseek-local.stream_max_retries=0",
+@@ -178,13 +178,5 @@
+       "model_providers.deepseek-local.stream_idle_timeout_ms=600000",
+       "-c",
+-      "features.memories=true",
+-      "-c",
+-      "memories.disable_on_external_context=true",
+-      "-c",
+-      "memories.extract_model=\"deepseek-flash\"",
+-      "-c",
+-      "memories.consolidation_model=\"deepseek-flash\"",
+-      "-c",
+-      "memories.min_rate_limit_remaining_percent=0"
++      "features.memories=false"
+     ],
+     "environment": {

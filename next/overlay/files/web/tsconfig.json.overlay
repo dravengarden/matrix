@@ -1,0 +1,43 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "paths": {
+      "@cowboy/app-shell": ["../components/app-shell/index.ts"],
+      "@cowboy/provider-authoring": ["../components/provider-authoring/index.ts"],
+      "@cowboy/provider-ui": ["../components/provider-ui/src/index.ts"],
+      "@cowboy/state-store": ["../components/state-store/index.ts"],
+      "@cowboy/state-store/scope": ["../components/state-store/owned-scope.ts"],
+      "@cowboy/state-sync": ["../components/state-sync/index.ts"],
+      "@cowboy/state-sync-idb": ["../components/state-sync-idb/index.ts"],
+      "react": ["./node_modules/@types/react"],
+      "react/jsx-runtime": ["./node_modules/@types/react/jsx-runtime"],
+      "react-dom": ["./node_modules/@types/react-dom"]
+    },
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "types": ["vite/client"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "allowUnusedLabels": false,
+    "allowUnreachableCode": false,
+    "useUnknownInCatchVariables": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "allowImportingTsExtensions": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["src", "composerDraft.ts", "draftArrival.ts", "WaitingDecision.tsx", "ReviewModel.tsx", "steerQueue.ts", "steerDraft.ts", "promptRecovery.ts", "checkedPrompt.ts", "sidebarArrivals.ts"],
+  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/**/*.isolated.ts"]
+}

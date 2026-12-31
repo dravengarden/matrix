@@ -1,0 +1,6 @@
+controller	{"reason":"test refusal","type":"reject"}
+machine	{"frame":{"reason":"test refusal","type":"reject"},"type":"runtime"}
+machine	{"frame":{"accepted":false,"command_id":"f","reason":"unavailable","session_id":"n-1","type":"command_ack"},"type":"runtime"}
+machine	{"frame":{"event":{"cmid":"f","command_id":"f","content":[{"text":"test","type":"text"}],"error":"undelivered","event":"undelivered_prompt"},"runtime_seq":9,"session_id":"n-1","type":"worker_event","worker_epoch":"worker-1"},"type":"runtime"}
+machine	{"frame":{"event":{"command_id":"f","event":"command_rejected","message":"test refusal"},"runtime_seq":10,"session_id":"n-1","type":"worker_event","worker_epoch":"worker-1"},"type":"runtime"}
+machine	{"frame":{"event":{"event":"error","message":"test error"},"runtime_seq":11,"session_id":"n-1","type":"worker_event","worker_epoch":"worker-1"},"type":"runtime"}

@@ -1,0 +1,7 @@
+{
+  "publisher": "cowboy-first-party",
+  "release": "release.json",
+  "method": "google-subscription",
+  "portable_schema": "antigravity-auth-v1",
+  "projection_schema": "antigravity-home-v1"
+}

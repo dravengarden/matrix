@@ -1,0 +1,40 @@
+--- a/components/machine/src/machine_broker.rs
++++ b/components/machine/src/machine_broker.rs
+@@ -511,9 +511,14 @@
+     next_lease: AtomicU64,
+ }
+
++// Only the isolated package can register a second worker. It is selected
++// by an explicit service launch, never by an implicit fallback.
++const REGISTERED: &str = "@NEXT_GENERATION@";
++
+ impl Broker {
+     fn new(args: MachineBrokerArgs) -> Self {
+         let mut generation_commands = HashMap::new();
++        generation_commands.insert(REGISTERED.to_owned(), PathBuf::from("@NEXT_WORKER@"));
+         if !args.desired_generation.is_empty() {
+             generation_commands
+                 .insert(args.desired_generation.clone(), args.worker_command.clone());
+@@ -1274,7 +1279,7 @@
+         }
+         if let Some(executable) = executable.as_ref() {
+             let mut commands = self.generation_commands.lock();
+-            if generation != desired || !commands.contains_key(&generation) {
++            if generation != REGISTERED && (generation != desired || !commands.contains_key(&generation)) {
+                 commands.insert(generation.clone(), PathBuf::from(executable));
+             }
+         }
+--- a/components/machine/src/machine_broker/provider_roll.rs
++++ b/components/machine/src/machine_broker/provider_roll.rs
+@@ -65,7 +65,10 @@
+             .lock()
+             .get(session)
+             .is_some_and(|pin| pin == generation);
+-        let stale = !desired.is_empty() && generation != desired && !pinned;
++        let stale = !desired.is_empty()
++            && generation != desired
++            && generation != super::REGISTERED
++            && !pinned;
+         if stale {
+             self.previous_generation
+                 .lock()

@@ -1,0 +1,289 @@
+[package]
+name = "cowboy"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Drive coding-agent CLIs from anywhere over ACP, with one shared live progress."
+license = "MIT"
+rust-version = "1.102.0"
+
+[workspace]
+resolver = "3"
+members = ["components/cli", "components/codeact-runtime", "components/integration-tests", "components/machine", "components/plugin-sdk", "components/provider-sdk", "components/server", "components/server-accounts",
+  "components/server-auth", "components/server-code",
+  "components/server-code-buffers", "components/server-plugins", "components/server-agent-api", "components/server-routes", "components/server-runtime", "components/server-telemetry", "components/store", "components/wire", "components/sqlite-observe", "components/signal-codes", "components/evals-stats"]
+exclude = ["plugins/zed/adapter", "next"]
+
+[workspace.dependencies]
+matrix-evals-stats = { version = "0.1.0", path = "components/evals-stats" }
+blitz-protocol = { git = "https://github.com/dravengarden/blitz-mcp.git", rev = "09a6b08d5f2859eabc66e355703757f11b1cfe04", version = "=2.0.0" }
+blitz-discovery = { git = "https://github.com/dravengarden/blitz-mcp.git", rev = "09a6b08d5f2859eabc66e355703757f11b1cfe04", version = "=2.0.0" }
+blitz-skills = { git = "https://github.com/dravengarden/blitz-mcp.git", rev = "09a6b08d5f2859eabc66e355703757f11b1cfe04", version = "=2.0.0" }
+blitz-resources = { git = "https://github.com/dravengarden/blitz-mcp.git", rev = "09a6b08d5f2859eabc66e355703757f11b1cfe04", version = "=2.0.0" }
+blitz-observability = { git = "https://github.com/dravengarden/blitz-mcp.git", rev = "09a6b08d5f2859eabc66e355703757f11b1cfe04", version = "=2.0.0" }
+blitz-security = { git = "https://github.com/dravengarden/blitz-mcp.git", rev = "09a6b08d5f2859eabc66e355703757f11b1cfe04", version = "=2.0.0" }
+
+[features]
+default = ["full"]
+# The control plane and Machine host are separate compile-time boundaries.
+full = [
+  "dep:blitz-protocol",
+  "dep:blitz-discovery",
+  "dep:blitz-skills",
+  "dep:blitz-observability",
+  "dep:blitz-security",
+  "dep:agent-client-protocol",
+  "dep:axum",
+  "dep:cardea-authorization",
+  "dep:cardea-core",
+  "dep:cardea-oidc-client",
+  "dep:cowboy-plugin-sdk",
+  "dep:cowboy-provider-sdk",
+  "dep:matrix-store",
+  "dep:matrix-wire",
+  "dep:ed25519-dalek",
+  "dep:flate2",
+  "dep:futures",
+  "dep:ignore",
+  "dep:notify",
+  "dep:nucleo-matcher",
+  "dep:p256",
+  "dep:png",
+  "dep:reqwest",
+  "dep:ring",
+  "dep:rustls",
+  "dep:semver",
+  "dep:shell-words",
+  "dep:sqlx",
+  "dep:sqlite-observe",
+  "dep:tokio-util",
+  "dep:toml",
+  "dep:tree-sitter",
+  "dep:tree-sitter-go",
+  "dep:tree-sitter-javascript",
+  "dep:tree-sitter-python",
+  "dep:tree-sitter-rust",
+  "dep:tree-sitter-tags",
+  "dep:tree-sitter-typescript",
+  "dep:url",
+  "dep:web-push-native",
+  "dep:x25519-dalek",
+  "dep:zeroize",
+  "matrix-wire/full",
+  "matrix-store/full",
+]
+machine-host = [
+  "dep:blitz-protocol",
+  "dep:blitz-discovery",
+  "dep:blitz-skills",
+  "dep:blitz-observability",
+  "dep:blitz-security",
+  "dep:axum",
+  "dep:cowboy-plugin-sdk",
+  "dep:cowboy-provider-sdk",
+  "dep:matrix-store",
+  "dep:matrix-wire",
+  "dep:flate2",
+  "dep:futures",
+  "dep:notify",
+  "dep:reqwest",
+  "dep:ring",
+  "dep:rustls",
+  "dep:semver",
+  "dep:shell-words",
+  "dep:toml",
+  "dep:url",
+  "matrix-wire/machine-host",
+  "matrix-store/machine-host",
+]
+# Test helpers that downstream crates (matrix-server) also need.
+test-support = ["matrix-wire?/test-fixtures", "matrix-store?/test-support"]
+code-adapter = [
+  "dep:ignore",
+  "dep:nucleo-matcher",
+  "dep:tree-sitter",
+  "dep:tree-sitter-go",
+  "dep:tree-sitter-javascript",
+  "dep:tree-sitter-python",
+  "dep:tree-sitter-rust",
+  "dep:tree-sitter-tags",
+  "dep:tree-sitter-typescript",
+]
+
+[[bin]]
+name = "matrix-acp-worker"
+path = "src/bin/cowboy-acp-worker.rs"
+test = false
+
+[[bin]]
+name = "matrix-code-adapter"
+path = "src/bin/matrix-code-adapter.rs"
+required-features = ["code-adapter"]
+test = false
+
+[dependencies]
+signal-codes = { version = "0.1.0", path = "components/signal-codes" }
+sqlite-observe = { version = "0.1.0", path = "components/sqlite-observe", optional = true }
+blitz-protocol = { workspace = true, optional = true }
+blitz-discovery = { workspace = true, optional = true }
+blitz-skills = { workspace = true, optional = true }
+blitz-observability = { workspace = true, optional = true }
+blitz-security = { workspace = true, optional = true }
+cardea-authorization = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "bb74850ac54ff0b2ee7fb2108ecdcf7fac655302", version = "=0.1.0", optional = true }
+cardea-core = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "bb74850ac54ff0b2ee7fb2108ecdcf7fac655302", version = "=0.1.0", optional = true }
+cardea-oidc-client = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "bb74850ac54ff0b2ee7fb2108ecdcf7fac655302", version = "=0.1.0", optional = true }
+agent-client-protocol = { version = "5.6", features = ["stdio", "unstable_end_turn_token_usage", "unstable_protocol_v2", "unstable_session_fork", "unstable_session_options"], optional = true }
+clap = { version = "4", features = ["derive", "env"] }
+futures = { version = "0.3", optional = true }
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["compat", "io"], optional = true }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
+# SQLx already selects rustls' ring provider. Keep Reqwest provider-neutral so
+# the build does not compile AWS-LC alongside ring for the same TLS stack.
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "query", "rustls-no-provider", "stream"], optional = true }
+# GHSA-2mjx-qc3c-rqvc: older 0.23 handshakes can cross encryption boundaries.
+rustls = { version = "0.23.45", default-features = false, features = ["ring"], optional = true }
+sqlx = { version = "0.9.1", default-features = false, features = [
+  "runtime-tokio",
+  "postgres",
+  "sqlite",
+  "macros",
+  "chrono",
+  "json",
+  "migrate",
+  "tls-rustls",
+], optional = true }
+chrono = { version = "0.4", features = ["serde"] }
+axum = { version = "0.8", features = ["ws"], optional = true }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+opentelemetry-proto = { version = "=0.32.0", default-features = false, features = ["gen-tonic-messages", "with-serde", "trace", "metrics", "logs"] }
+prost = "0.14"
+anyhow = "1"
+base64 = "0.22"
+png = { version = "0.18", optional = true }
+sha2 = "0.10"
+url = { version = "2", optional = true }
+uuid = { version = "1", default-features = false, features = ["std", "v4"] }
+flate2 = { version = "1", optional = true }
+# parking_lot Mutex: non-poisoning. A panic inside a critical section drops the
+# guard and frees the lock instead of poisoning it, which would otherwise make
+# every other task's lock-acquire panic too — a daemon-wide cascade. Hub holds
+# shared session/order/sync state behind these locks (src/core.rs), so this
+# converts "no cascade as long as no critical section ever panics" (a hand-held
+# invariant) into "no cascade, structurally".
+parking_lot = "0.12"
+rusqlite = { version = "0.42", features = ["bundled", "fallible_uint", "hooks"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = { version = "1", optional = true }
+shell-words = { version = "1", optional = true }
+notify = { version = "8", optional = true }
+web-push-native = { version = "0.5", default-features = false, optional = true }
+p256 = { version = "0.13", features = ["ecdsa", "pem", "pkcs8"], optional = true }
+ring = { version = "0.17", optional = true }
+rand = "0.8"
+cowboy-provider-sdk = { version = "=3.11.0", path = "components/provider-sdk", optional = true }
+matrix-wire = { version = "0.1.0", path = "components/wire", optional = true }
+matrix-store = { version = "0.1.0", path = "components/store", default-features = false, optional = true }
+tempfile = "3"
+cowboy-plugin-sdk = { version = "=1.30.0", path = "components/plugin-sdk", optional = true }
+x25519-dalek = { version = "2", features = ["static_secrets"], optional = true }
+ed25519-dalek = { version = "2", optional = true }
+zeroize = { version = "1", optional = true }
+fs2 = "0.4"
+libc = "0.2"
+rustix = { version = "1", features = ["process", "fs", "net"] }
+regex = "1"
+# `@`-picker file search: gitignore-aware walk + fuzzy ranking (the matcher
+# Helix / Zed use). See src/files.rs.
+ignore = { version = "0.4", optional = true }
+nucleo-matcher = { version = "0.3", optional = true }
+# Review structure (outline/symbols) without a language server: static,
+# MIT-licensed grammars and their upstream tag queries. See
+# src/code_review/structure.rs.
+tree-sitter = { version = "0.27", optional = true }
+tree-sitter-tags = { version = "0.27", optional = true }
+tree-sitter-rust = { version = "0.24", optional = true }
+tree-sitter-typescript = { version = "0.23", optional = true }
+tree-sitter-javascript = { version = "0.25", optional = true }
+tree-sitter-python = { version = "0.25", optional = true }
+tree-sitter-go = { version = "0.25", optional = true }
+toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std"], optional = true }
+
+# The long-lived control plane handles bursty restore/transcript allocations.
+# jemalloc returns those pages to the OS more predictably than glibc malloc;
+# the controller release supplies the memory-first compile-time configuration.
+[target.'cfg(all(not(target_env = "msvc"), not(target_family = "wasm")))'.dependencies]
+tikv-jemallocator = "0.7"
+
+[dev-dependencies]
+matrix-wire = { version = "0.1.0", path = "components/wire", features = ["test-fixtures"] }
+matrix-store = { version = "0.1.0", path = "components/store", default-features = false, features = ["test-support"] }
+syn = { version = "2", features = ["full"] }
+tokio = { version = "1", features = ["test-util"] }
+
+[lints.rust]
+warnings = "deny"
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+# Cowboy predates the machine-wide pedantic baseline. Keep the ordinary Clippy
+# gate strict while its existing pedantic debt is reduced separately.
+pedantic = { level = "allow", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+# Lanes `just check` compiles beside the shared test graph. A profile of their
+# own gives each its own directory and build lock inside the workspace's build
+# directory: they run concurrently with the graph, and the host's build cache
+# retention still manages their state. Neither changes any setting.
+[profile.gate-clippy]
+inherits = "dev"
+
+[profile.gate-slices]
+inherits = "dev"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
+# Hashing, TLS root parsing, signatures, compression and SQLite dominate the
+# CPU-bound tests; unoptimized they run an order of magnitude slower.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.rustls-pki-types]
+opt-level = 3
+
+[profile.dev.package.ring]
+opt-level = 3
+
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.ed25519-dalek]
+opt-level = 3
+
+[profile.dev.package.ml-dsa]
+opt-level = 3
+
+[profile.dev.package.module-lattice]
+opt-level = 3
+
+[profile.dev.package.cardea-core]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+# Keep the callback microbenchmark representative of the optimized hot path.
+[profile.dev.package.sqlite-observe]
+opt-level = 3

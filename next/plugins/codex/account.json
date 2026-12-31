@@ -1,0 +1,26 @@
+{
+  "limits": {
+    "sessions_at_once": 2,
+    "turns_at_once": 2,
+    "starts_per_hour": 12,
+    "sessions_kept": 200
+  },
+  "admission_needed": false,
+  "unlisted_signal_holds": true,
+  "signals": {
+    "serverOverloaded": {
+      "reason": "overloaded",
+      "lift": "time",
+      "least_ms": 60000,
+      "untold_ms": 60000,
+      "by_group": false
+    },
+    "usageLimitExceeded": {
+      "reason": "usage_limit",
+      "lift": "time",
+      "least_ms": 0,
+      "untold_ms": 3600000,
+      "by_group": false
+    }
+  }
+}

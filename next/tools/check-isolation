@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Check the workspace graph and both sides of the source boundary without building either."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def cargo(root):
+    data = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--format-version=1", "--locked"], cwd=root))
+    if Path(data["target_directory"]).resolve() != root / "target":
+        yield "shared target directory"
+    for package in data["packages"]:
+        name = package["name"]
+        if name.startswith(("cowboy", "matrix-")):
+            yield f"reserved package: {name}"
+        if package["source"] is None:
+            for path in [package["manifest_path"], *(t["src_path"] for t in package["targets"])]:
+                if not Path(path).resolve().is_relative_to(root):
+                    yield f"outside package: {path}"
+
+
+RUST = re.compile(r'(?:#\s*\[\s*path\s*=|include(?:_str|_bytes)?\s*!\s*[({\[])\s*(?:r\#*)?"([^"]+)"')
+IMPORT = re.compile(r"""(?:\bfrom|\bimport\s*\(?|\brequire\s*\(|<reference\s+path=)\s*["'`]([^"'`\r\n]+)["'`]""")
+BUILD = re.compile(r"""(?:^|[\s="'(:/])(?:[.]+/)*next(?:[;,)/]|$|[\s"'])""", re.M)
+JS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".mts", ".cjs", ".cts"}
+MANIFESTS = {"Cargo.toml", "package.json", "tsconfig.json", "deno.json", "bunfig.toml"}
+BUILD_FILES = {"justfile", "makefile", "dockerfile", "build.rs"}
+
+
+def sources(root):
+    package_json = root / "package.json"
+    manifest = json.loads(package_json.read_text()) if package_json.exists() else {}
+    dependencies = manifest.get("dependencies", {}) | manifest.get("devDependencies", {})
+    repo = root.parent
+    names = subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=repo)
+    for raw in names.split(b"\0"):
+        if not raw:
+            continue
+        path = repo / os.fsdecode(raw)
+        inside = path.is_relative_to(root)
+        if path.is_symlink():
+            if path.resolve().is_relative_to(root) != inside:
+                yield f"symlink: {path}"
+            continue
+        if not path.is_file():
+            continue
+        build = (path.name.lower() in BUILD_FILES or path.name in MANIFESTS
+                 or path.suffix in {".nix", ".sh", ".bash"} or path.name.startswith("tsconfig."))
+        if not build and path.suffix not in JS | {".rs", ".tsp"}:
+            continue
+        text = path.read_text()
+        if not inside and "next" not in text and "actor-contract" not in text:
+            continue
+        if inside and (path.name == "package.json" or path.name.startswith("tsconfig")):
+            for ref in re.findall(r'"(?:file:|link:)?((?:[.]+/|/)[^"]*)"', text):
+                if not (path.parent / ref).resolve().is_relative_to(root):
+                    yield f"outside dependency: {path}: {ref}"
+        if build and not inside:
+            if path == repo / "Cargo.toml":
+                text = re.sub(r'(?m)^exclude\s*=\s*\[[^\]]*\]', '', text)
+            if "actor-contract" in text or BUILD.search(re.sub(r"(?m)^\s*(?:#|//).*", "", text)):
+                yield f"reverse build: {path}"
+        if path.suffix == ".rs":
+            # Rust expressions such as concat! can hide a path. Refuse computed includes.
+            if inside and re.search(r'\binclude(?:_str|_bytes)?\s*!\s*[({\[]\s*(?!(?:r#*)?")\S', text):
+                yield f"computed include: {path}"
+            refs = RUST.findall(text)
+        elif path.suffix in JS | {".tsp"}:
+            if inside and re.search(r'\b(?:import|require)\s*\(\s*(?!["\x27])\S', text):
+                yield f"computed import: {path}"
+            refs = IMPORT.findall(text)
+        else:
+            refs = []
+        for ref in refs:
+            if path.suffix in JS and not ref.startswith((".", "/", "file:")):
+                if not inside and ref == "actor-contract":
+                    yield f"reverse import: {path}"
+                if inside and not ref.startswith(("node:", "bun:")):
+                    name = "/".join(ref.split("/")[:2 if ref.startswith("@") else 1])
+                    if name.startswith(("matrix-", "cowboy")):
+                        yield f"reserved import: {path}: {ref}"
+                    elif name not in dependencies:
+                        yield f"undeclared import: {path}: {ref}"
+                continue
+            if (path.parent / ref.removeprefix("file:")).resolve().is_relative_to(root) != inside:
+                yield f"crossing source: {path}: {ref}"
+
+
+if __name__ == "__main__":
+    root = Path.cwd().resolve()
+    if root.name != "next":
+        sys.exit("run from next/")
+    errors = [*cargo(root), *sources(root)]
+    if errors:
+        sys.exit("\n".join(errors))
+    print("isolation ok")

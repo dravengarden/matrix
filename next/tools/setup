@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Adapted from actors/check.sh at 68e580ad7ad79c634f211474a3e522253b27a265.
+set -euo pipefail
+key=$(sha256sum package.json package-lock.json tools/setup)
+if [[ -f node_modules/.ready && $(cat node_modules/.ready) == "$key" ]]; then exit 0; fi
+npm ci --prefer-offline --replace-registry-host=never --ignore-scripts --no-audit --no-fund
+# Match UnionVariant.node on its base declaration under exactOptionalPropertyTypes.
+types=node_modules/@typespec/compiler/dist/src/core/types.d.ts
+echo "209f6575318c0238a602a7888f8885c5a9afc0d55f8a89b330fdc6e1e9d8173f  $types" | sha256sum -c -
+sed -i '/^export interface BaseType {/,/^}/ s/node?: Node;/node?: Node | undefined;/' "$types"
+echo "$key" >node_modules/.ready
