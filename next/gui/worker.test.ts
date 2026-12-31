@@ -15,7 +15,7 @@ function listener(file: string, kind?: string) {
   return { receive };
 }
 test("retired worker blocks image requests locally without another read", () => {
-  const { receive } = listener("off-worker.js");
+  const { receive } = listener("off-worker.js", "fetch");
   const replies: number[] = [];
   receive({
     request: new Request("https://fixture.invalid/api/artifacts/" + "a".repeat(64) + ".png"),
