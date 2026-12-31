@@ -166,7 +166,7 @@ def pack(out, rev, base):
     step(f"packed {label}, its tests may still run")
 
 
-def live(label, minutes, hidden=None, values=None):
+def live(label, minutes, hidden=None, values=None, unit=None):
     out = KEEP / label
     made = json.loads((out / "from.json").read_text())
     old, pack = made["old"], f"/var/tmp/matrix-next-{label}"
@@ -196,7 +196,7 @@ def live(label, minutes, hidden=None, values=None):
 
     def switch():
         put(wanted(), f"service.to-{label}.json")
-        code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/switch.sh {old} {label}")
+        code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/switch.sh {old} {label}" + (f" --unit={unit}" if unit else ""))
         print(text)
         return code
     page.when_quiet(switch, minutes)
@@ -309,6 +309,7 @@ if __name__ == "__main__":
     two.add_argument("--wait", type=int, default=15, help="minutes")
     two.add_argument("--hide-projects", metavar="MACHINE", help="take the projects of this Machine out of the settings with the same restart")
     two.add_argument("--set", nargs="*", default=[], metavar="PATH=VALUE", help="other values with the same restart; the way back restores them")
+    two.add_argument("--unit", choices=["matrix-next-upload.service"], help="this unit differs from the one that runs, and you have read the difference")
     a = parser.parse_args()
     if a.do == "build":
         build(a.rev, a.read, a.base, a.full)
@@ -327,4 +328,4 @@ if __name__ == "__main__":
         again(a.id, a.full)
     else:
         with page.locked(f"service release {a.id}"):
-            live(a.id, a.wait, a.hide_projects, {p: json.loads(v) for p, v in (x.split("=", 1) for x in a.set)})
+            live(a.id, a.wait, a.hide_projects, {p: json.loads(v) for p, v in (x.split("=", 1) for x in a.set)}, a.unit)
