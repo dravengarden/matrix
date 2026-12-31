@@ -352,21 +352,23 @@ function SessionContextMeter({
 function useSessionExperimentRows(
   sessionId: string,
 ): { label: string; value: string; mono?: boolean }[] {
-  const [assignments, setAssignments] = useState<SessionExperimentAssignment[]>([]);
+  const [assignments, setAssignments] = useState<SessionExperimentAssignment[] | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     void fetchSessionExperiments(sessionId, controller.signal)
       .then((resp) => {
         if (!controller.signal.aborted) {
-          setAssignments(resp.assignments.filter((a) => a.arm_id !== null));
+          const active = resp.assignments.filter((a) => a.arm_id !== null);
+          // Empty is the initial state. Avoid rendering all fields again.
+          setAssignments(active.length ? active : null);
         }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setAssignments([]);
+        if (!controller.signal.aborted) setAssignments(null);
       });
     return (): void => controller.abort();
   }, [sessionId]);
-  return assignments.map((assignment) => ({
+  return (assignments ?? []).map((assignment) => ({
     label: `Experiment (${assignment.layer})`,
     value: formatSessionAssignmentBadge(assignment),
     mono: true,
