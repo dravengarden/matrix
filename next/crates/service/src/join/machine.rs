@@ -1539,3 +1539,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .map_err(storage)
     }
 }
+
+#[cfg(test)]
+#[path = "claim_isolation.rs"]
+mod claim_isolation;

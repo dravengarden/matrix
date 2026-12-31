@@ -106,6 +106,22 @@ async fn scenario(whole: &str) -> Result<()> {
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
 }
+#[tokio::test]
+#[ignore = "staged session"]
+async fn claim_isolation_steer_mode() -> Result<()> {
+    scenario("changed-mode").await
+}
+#[tokio::test]
+#[ignore = "staged session"]
+async fn claim_isolation_wrap_revision() -> Result<()> {
+    scenario("google-wrap-revision").await
+}
+#[tokio::test]
+#[ignore = "staged session"]
+async fn claim_isolation_storage_cuts() -> Result<()> {
+    scenario("failed-write").await
+}
+
 async fn run(whole: &str) -> Result<()> {
     eprintln!("case {whole}");
     let (source, case) = whole.split_once(':').unwrap_or((
@@ -216,6 +232,32 @@ async fn run(whole: &str) -> Result<()> {
         front["wrap"] = target.clone();
         call(&service, front.clone()).await?;
         call(&service, front).await?;
+        if case == "google-wrap-revision" {
+            service.recover(4).await?;
+            let early = service.reserve("n-a")?.unwrap();
+            call(
+                &service,
+                json!({"tag":"prompt","session":"n-a","operation":"another","text":"one more"}),
+            )
+            .await?;
+            early.send(&link).await?;
+            feed(json!({"type":"ping"}).to_string());
+            assert_eq!(peer.commands().len(), 2);
+            service.recover(5).await?;
+            assert!(service.reserve("n-a")?.is_none());
+            let page = history(&service).await?;
+            assert_eq!(page["queue"]["prompts"], json!(["front", "two", "another"]));
+            for body in ["next", "one more"] {
+                assert!(
+                    page["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|item| item["text"] == body)
+                );
+            }
+            return Ok(());
+        }
         if case == "google-wrap-cut" {
             link.disconnect(c).unwrap();
             service.recover(4).await?;
@@ -424,6 +466,30 @@ async fn run(whole: &str) -> Result<()> {
         verify(true).await?;
         // Its attempt is on record, although nothing was sent.
         assert!(blocks_return(&path)?);
+        return Ok(());
+    }
+    if matches!(case, "changed-mode" | "failed-write") {
+        service.recover(5).await?;
+        let early = service.reserve("n-a")?.unwrap();
+        db.write_with(|tx| {
+            if case == "failed-write" {
+                tx.execute_batch("CREATE TRIGGER fail_claim BEFORE UPDATE OF state ON service_steers WHEN NEW.state='sending' BEGIN SELECT RAISE(ABORT,'write failed'); END;")?;
+            } else {
+                tx.execute("INSERT INTO service_modes(session,name,desired,revision) VALUES('n-a','mode',?,1)",[json!("read-only").to_string()])?;
+            }
+            Ok(())
+        })?;
+        early.send(&link).await?;
+        assert_eq!(peer.commands().len(), 2);
+        let ping = link.receive(c, &json!({"type":"ping"}).to_string(), 1);
+        if case == "failed-write" {
+            assert!(matches!(ping, Err(machine_link::Error::Closed)));
+        } else {
+            ping.unwrap();
+            assert!(service.reserve("n-a")?.is_none());
+            service.recover(6).await?;
+            assert_eq!(state().await?, "not_delivered");
+        }
         return Ok(());
     }
     let more = send().await?;
