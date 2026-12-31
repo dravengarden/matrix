@@ -353,6 +353,11 @@ mod tests {
         (Reads, "/v1/documents", "join/documents.rs"),
         // Drafts of the library belong to a person and to no session.
         (Else, "/v1/drafts/library", "join/library/mod.rs"),
+        (
+            Adds,
+            "/v1/drafts/library/session/change",
+            "join/library/session.rs",
+        ),
         (Else, "/v1/drafts/library/mutations", "join/library/mod.rs"),
         (Else, "/v1/drafts/library/purge", "join/library/mod.rs"),
         (Else, "/v1/drafts/library/{id}", "join/library/mod.rs"),
@@ -395,6 +400,7 @@ mod tests {
         (Else, "/v1/projects", "host/storage.rs"),
         (Reads, "/v1/pulls", "host/checkout.rs"),
         (Else, "/v1/push", "host/push.rs"),
+        (Else, "/v1/push/presence", "host/push.rs"),
         (Adds, "/v1/queue/lease", "join/queue_lease.rs"),
         (Reads, "/v1/repository/commit", "host/checkout.rs"),
         (Reads, "/v1/repository/explain", "join/explain.rs"),
@@ -587,6 +593,98 @@ mod tests {
         let new = send(&shelf, &path("other"), "other".into(), "n-b").await?;
         assert_eq!(new, (507, FULL.into()));
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn session_draft_trash_and_undo_are_conditional_and_replay_once() -> Result<()> {
+        let shelf = shelf()?;
+        let send_as = async |q: Value, subject: &str| {
+            let request = axum::http::Request::post("/v1/drafts/library/session/change")
+                .header("content-type", "application/json")
+                .header(
+                    "matrix-library",
+                    format!("{:x}", Sha256::digest(format!("matrix.gui.off:{subject}"))),
+                )
+                .extension(Caller::Person {
+                    subject: subject.into(),
+                })
+                .body(axum::body::Body::from(q.to_string()))?;
+            let reply = shelf
+                .service()
+                .library_routes(true)
+                .oneshot(request)
+                .await?;
+            let status = reply.status().as_u16();
+            let bytes = axum::body::to_bytes(reply.into_body(), 65536).await?;
+            anyhow::Ok((
+                status,
+                serde_json::from_slice::<Value>(&bytes).unwrap_or_default(),
+            ))
+        };
+        let post = async |q| send_as(q, "owner").await;
+        let mut q = json!({"action":"trash","session":"n-b","id":"kept","operation_id":"archive","expected_text":"old","expected_content":[],"expected_schedule":null,"title":"Kept","attachments":[]});
+        assert_eq!(post(q.clone()).await?.0, 409);
+        q["expected_text"] = json!("kept");
+        q["session"] = json!("n-a");
+        assert_eq!(post(q.clone()).await?.0, 409);
+        q["session"] = json!("n-b");
+        assert_eq!(send_as(q.clone(), "another").await?.0, 403);
+        let hash = format!("{:x}", Sha256::digest("abc"));
+        let more = json!({"text":"kept","content":[{"type":"file","digest":hash,"name":"a!.txt"}]});
+        shelf.db().write_with(|tx| {
+            tx.execute(
+                "INSERT INTO service_uploads(digest,media,data) VALUES(?,'text/plain',?)",
+                (&hash, b"abc".as_slice()),
+            )?;
+            tx.execute(
+                "UPDATE service_drafts SET body=? WHERE session='n-b' AND id='kept'",
+                [serde_json::to_vec(&more)?],
+            )?;
+            Ok(())
+        })?;
+        assert_eq!(post(q.clone()).await?.0, 409);
+        let block = json!({"type":"resource","resource":{"uri":"attachment:///a!.txt","mimeType":"text/plain","blob":"YWJj"}});
+        q["expected_content"] = json!([block]);
+        q["attachments"] = json!([{"id":"att-1","block":{}}]);
+        assert_eq!(post(q.clone()).await?.0, 409);
+        q["attachments"][0]["block"] = block;
+        let archived = post(q.clone()).await?;
+        q["attachments"][0]["id"] = json!("att-2");
+        assert_eq!(archived.0, 200, "{archived:?}");
+        assert_eq!(post(q.clone()).await?, archived);
+        let doc = &archived.1["draft"];
+        let mut undo = json!({"action":"restore","operation_id":"undo","id":doc["id"],"session_id":"n-b","expected_revision":doc["revision"],"expected_trashed_at_ms":0});
+        assert_eq!(post(undo.clone()).await?.0, 409);
+        undo["expected_trashed_at_ms"] = doc["trashed_at_ms"].clone();
+        assert_eq!(send_as(undo.clone(), "another").await?.0, 403);
+        shelf.run("DELETE FROM service_uploads")?;
+        let restored = post(undo.clone()).await?;
+        assert_eq!(restored.0, 200, "{restored:?}");
+        assert_eq!(post(undo).await?, restored);
+        assert_eq!(post(q).await?.0, 410);
+        shelf.db().read_with(|tx| {
+            assert_eq!(uploads::read(tx, &hash)?.1, b"abc");
+            let bytes: Vec<u8> = tx.query_row(
+                "SELECT body FROM service_drafts WHERE session='n-b' AND id GLOB 'restore-*'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(serde_json::from_slice::<Value>(&bytes)?, more);
+            assert_eq!(
+                tx.query_row(
+                    "SELECT count(*) FROM service_drafts WHERE session='n-b' AND body IS NOT NULL",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )?,
+                2
+            );
+            assert_eq!(
+                tx.query_row("SELECT count(*) FROM library_documents", [], |r| r
+                    .get::<_, i64>(0))?,
+                0
+            );
+            Ok(())
+        })
     }
 
     #[tokio::test]
