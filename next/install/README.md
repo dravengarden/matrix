@@ -228,6 +228,29 @@ space can leave `blocked=true` and 503. Free space and restart the service.
 This case needs no restore review. If the block persists or the cause is
 unclear, keep sends blocked and investigate before any release.
 
+## Permanent deletion and Empty Trash
+
+Both are off by default. For a standalone installation with Trash already on,
+prepare a private candidate from the current configuration. Have an independent
+reader check the deletion paths before release. Use a fresh output file.
+
+```sh
+umask 077
+jq -f next/install/enable-trash-deletion.jq service.json >candidate.json
+"$installation/bin/service" --check-config candidate.json
+```
+
+This also starts automatic expiry. Check the retention shown in Trash before
+switching. It defaults to 30 days and accepts 1 through 365 days. Existing
+items can be due already. No manual confirmation appears for expiry.
+For manual deletion, check the second question on both a single session
+and Empty Trash. A change to the confirmed set must leave it intact.
+Test on a disposable copy with a kept session and a second tab changing
+the proposed items. Never test deletion on a person's data.
+
+Returning to the previous configuration stops future deletion after restart.
+It cannot recover anything already deleted.
+
 ## Translation
 
 Off unless `service.json` has `settings_translation`. English text of an
