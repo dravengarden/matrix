@@ -105,7 +105,11 @@ class Test(unittest.TestCase):
                 service.note(state, ["agent_messages"])
                 self.assertEqual(service.under(), {**below, "added": ["agent_messages"]})
                 with patch.multiple(service, current=lambda: "n", manifest=lambda _: {"service": "/s"}, live_config=lambda: {**new, "plugins": []},
-                                    put=lambda config, name: files.update({name: config}), remote=lambda *_: (0, "")):
+                                    put=lambda config, name: files.update({name: config}), remote=lambda *_: (0, ""), run=lambda *_: "the older page.rs"):
+                    with self.assertRaises(SystemExit):      # the page beside its list needs the newer program
+                        service.back(service.under())
+                    self.assertEqual(files, {})
+                    service.remote = lambda command, *_: (int("test -e" in command), "")
                     service.back(service.under())
                 self.assertEqual(files, {"service.of-o.json": {**kept, "plugins": []}})
 
@@ -132,7 +136,7 @@ class Test(unittest.TestCase):
             (out / "was").write_text("/opt/a/page")
             with patch.multiple(page, KEEP=Path(home), publish=Mock(), run=Mock(), counts=Mock(), released=lambda: {"commit": "a"}, remember=Mock(), live_page=lambda: "/opt/a/page",
                                 remote=lambda *_: (0, "next timer in 3000 s"), switch=lambda *_: 0,
-                                healthy=Mock(side_effect=ValueError), back=Mock()), self.assertRaises(SystemExit):
+                                healthy=Mock(side_effect=ValueError), back=Mock()), patch("shutil.which", return_value="there"), self.assertRaises(SystemExit):
                 try:
                     page.live("b", 1)
                 finally:

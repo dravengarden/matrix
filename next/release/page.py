@@ -230,6 +230,9 @@ def live(name, minutes):
     out = KEEP / name
     if not (out / "tried").exists():
         no("this page was not built and tried")
+    # The upload to the static host calls it. The development shell has none.
+    if not shutil.which("wrangler"):
+        os.environ["PATH"] += ":" + run("nix", "build", "--no-link", "--print-out-paths", "--inputs-from", HERE.parents[1], "nixpkgs#wrangler").splitlines()[-1] + "/bin"
     was = (out / "was").read_text().strip()
     if live_page() != was:
         no("another page is live than the one this was built on")

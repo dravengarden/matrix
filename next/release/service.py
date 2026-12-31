@@ -26,6 +26,7 @@ from page import KEEP, KIT, asked, no, remote, run, step
 
 HERE = Path(__file__).resolve().parent
 HOME = "/opt/matrix-next"
+LIST = "bundle-hashes.json"      # beside a page that names only its own files
 SERVICE = re.compile(r"next/crates/(service|machine-(wire|link|fake))/(src/|tests/)|(tests|docs|next/release)/|.*\.md$")
 CAREFUL = re.compile(r"log-?in|sign|account|claude|auth|access|trust|trash|purge|erase|deliver|dispatch|queue|steer|link|push|migrat|schema|restored", re.I)
 
@@ -209,6 +210,8 @@ def back(state):
     if current() != new:
         no(f"{new} is not the release that runs")
     config = moved(live_config(), manifest(new)["service"], manifest(old)["service"])
+    if not remote(f"sudo test -e {config['page']}/{LIST}")[0] and LIST not in run("git", "show", state["before"] + ":next/crates/service/src/host/page.rs"):
+        no("the service before does not start with the page that is live: page.py back first")
     config = closed(config, state.get("added", []))
     put(changed(config, state.get("values", {}))[0], f"service.of-{old}.json")
     code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/back.sh {old} {new} --busy")
