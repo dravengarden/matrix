@@ -58,6 +58,7 @@ pub(super) fn reference() -> Result<(tempfile::TempDir, Connection)> {
     let expected = Connection::open(dir.join("ledger.sqlite"))?;
     expected.execute_batch(include_str!("../../host/login/schema.sql"))?;
     for installer in [
+        include_str!("../image_cleanup.sql"),
         session_push::SCHEMA,
         crate::execution::SCHEMA,
         crate::host::ROUTES_SCHEMA,
