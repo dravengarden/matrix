@@ -1228,6 +1228,10 @@ export class Matrix {
     this.#activity.clear();
     this.refreshMachines = undefined;
     this.#submissions.clear();
+    if (this.#uploads.size) {
+      this.#uploads.clear();
+      this.#uploadChanged();
+    }
     for (const known of this.#sessions.values()) {
       known.awaiting.clear();
       known.unseen.clear();
@@ -3027,9 +3031,24 @@ export class Matrix {
     }
   }
 
+  // Page-local only. A receipt confirms one attachment, never the prompt.
+  readonly #uploads = new Map<string, { done: number; total: number }>();
+  uploadProgress(session: string, operation: string) {
+    const progress = this.#uploads.get(submitKey(session, operation));
+    return progress && { ...progress };
+  }
+  #uploadChanged(): void {
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("matrix-upload-progress"));
+  }
+
   /** Whether the service has every one of them. Two are on their way at once,
    *  so that the next need not wait for the receipt of the one before. */
-  async #uploaded(session: string, parts: Awaited<ReturnType<typeof prepare>>): Promise<boolean> {
+  async #uploaded(session: string, operation: string, parts: Awaited<ReturnType<typeof prepare>>): Promise<boolean> {
+    if (!parts.length) return true;
+    const key = submitKey(session, operation);
+    const progress = { done: 0, total: parts.length };
+    this.#uploads.set(key, progress);
+    this.#uploadChanged();
     const under = new Map<string, Promise<boolean>>();
     let next = 0;
     let all = true;
@@ -3041,10 +3060,21 @@ export class Matrix {
         const answer = this.#service.upload(session, part);
         under.set(digest, answer);
         if (!(await answer)) all = false;
+        else if (this.#uploads.get(key) === progress) {
+          progress.done++;
+          if (progress.done < progress.total) this.#uploadChanged();
+        }
       }
     };
-    await Promise.all([lane(), lane()]);
-    return all;
+    try {
+      await Promise.all([lane(), lane()]);
+      return all;
+    } finally {
+      if (this.#uploads.get(key) === progress) {
+        this.#uploads.delete(key);
+        this.#uploadChanged();
+      }
+    }
   }
 
   async #submit(
@@ -3147,7 +3177,7 @@ export class Matrix {
       )
         return reject("Attachments changed. Nothing sent.");
       if (parts.length > 0) markPending(mark);
-      if (!(await this.#uploaded(session, parts)) && !sent())
+      if (!(await this.#uploaded(session, operation, parts)) && !sent())
         return reject(this.#lies(session) ??
           "Attachment upload not confirmed. Nothing sent. Keep the attachments and try again.",
         );
