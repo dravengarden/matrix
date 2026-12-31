@@ -7,12 +7,20 @@ use sha2::{Digest, Sha256};
 pub(super) struct Pending {
     id: String,
     answer: oneshot::Sender<MachineEvent>,
+    throttled: Box<dyn FnOnce() + Send>,
 }
 pub(super) fn answered(pending: &mut Option<Pending>, event: &MachineEvent) -> bool {
     let MachineEvent::PluginHostResponse { request_id, .. } = event else {
         return false;
     };
     if let Some(p) = pending.take_if(|p| p.id == *request_id) {
+        // Count a confirmed limit even if the page has stopped waiting.
+        if matches!(event, MachineEvent::PluginHostResponse {
+            accepted:false, started:true, detail:Some(detail), ..
+        } if detail == "portable_usage_throttled")
+        {
+            (p.throttled)();
+        }
         let _ = p.answer.send(event.clone());
         true
     } else {
@@ -32,6 +40,7 @@ impl Machines {
         &self,
         p: &Place,
         id: &str,
+        throttled: impl FnOnce() + Send + 'static,
         write: impl FnOnce(&Link<Adapter>, Connection) -> Result<Result<(), Error>, &'static str>,
     ) -> Result<oneshot::Receiver<MachineEvent>, &'static str> {
         let peer = self
@@ -59,6 +68,7 @@ impl Machines {
                 state.translation = Some(Pending {
                     id: id.into(),
                     answer,
+                    throttled: Box::new(throttled),
                 })
             }
             Err(Error::Stale) => return Err("machine_connection_changed"),
