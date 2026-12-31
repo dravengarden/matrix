@@ -75,7 +75,7 @@ fn read(tx: &Transaction<'_>, session: &str, owner: &Principal) -> Result<Linked
 
 // Keep only visible assistant text. No tool inputs, hidden reasoning, uploads,
 // login records or commands. Bound both the read and the resulting excerpt.
-fn excerpt(tx: &Transaction<'_>, source: &LinkedSource, limit: usize) -> Result<String> {
+pub(super) fn excerpt(tx: &Transaction<'_>, source: &LinkedSource, limit: usize) -> Result<String> {
     let mut stmt = tx.prepare(
         "SELECT frame FROM service_frames JOIN transcript_events USING(session,epoch,seq)
         WHERE session=? AND position<=? AND position>? ORDER BY position DESC LIMIT 64",
@@ -94,7 +94,7 @@ fn excerpt(tx: &Transaction<'_>, source: &LinkedSource, limit: usize) -> Result<
         if bytes > 262144 {
             break;
         }
-        if let body::Body::Text(chunk, _) = body::Body::decode(frame)? {
+        if let Ok(body::Body::Text(chunk, _)) = body::Body::decode(frame) {
             let tail = chunk.chars().rev().take(left).collect::<Vec<_>>();
             left -= tail.len();
             chunks.push(tail.into_iter().rev().collect::<String>());

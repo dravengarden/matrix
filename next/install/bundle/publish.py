@@ -55,7 +55,13 @@ def release_hashes(page, remote):
     blocks = re.findall(r'<script type="application/json" id="bundle-hashes">([^<]+)</script>', html)
     if len(blocks) != 1:
         raise ValueError("missing release manifest")
-    return json.loads(blocks[0])
+    own = json.loads(blocks[0])
+    # Pages before this list name every kept file themselves.
+    beside = page / "bundle-hashes.json"
+    kept = json.loads(beside.read_text()) if beside.exists() else own
+    if not own.items() <= kept.items():
+        raise ValueError("the page and its bundle list differ")
+    return kept
 
 
 def stage(root, pages, remote, site):
