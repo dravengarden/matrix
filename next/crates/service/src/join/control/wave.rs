@@ -14,12 +14,54 @@ struct Member {
     since: u64,
 }
 
+/// Notice grouping accepts reason suffixes and mixed case. Only a *closed*
+/// example hides reports. Keep its tentative result until the matching fence
+/// arrives so a broken fence cannot silence a request for help.
 pub(super) fn urgent(text: &str) -> Option<&'static str> {
-    match goal::terminal_delegation_status(text) {
-        Some("blocked") => Some("STATUS: blocked\n"),
-        Some("needs_context") => Some("STATUS: needs_context\n"),
-        _ => None,
+    let mut last = None;
+    let mut fence = None;
+    for line in text.lines().map(str::trim) {
+        if let Some(marker) = line
+            .as_bytes()
+            .first()
+            .filter(|&&b| matches!(b, b'`' | b'~'))
+        {
+            let width = line.bytes().take_while(|b| b == marker).count();
+            if width >= 3 {
+                let rest = &line[width..];
+                if let Some((opening, before)) = fence {
+                    if line.starts_with(opening) && rest.is_empty() {
+                        last = before;
+                        fence = None;
+                    }
+                } else if !rest.contains(&line[..width]) {
+                    fence = Some((&line[..width], last));
+                }
+                continue;
+            }
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if !key.eq_ignore_ascii_case("status") {
+            continue;
+        }
+        let status = value
+            .trim_start()
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .next()
+            .unwrap_or_default();
+        if status.eq_ignore_ascii_case("blocked") {
+            last = Some("STATUS: blocked");
+        } else if status.eq_ignore_ascii_case("needs_context") {
+            last = Some("STATUS: needs_context");
+        } else if status.eq_ignore_ascii_case("done")
+            || status.eq_ignore_ascii_case("done_with_concerns")
+        {
+            last = None;
+        }
     }
+    last
 }
 
 impl Member {
@@ -27,14 +69,25 @@ impl Member {
         if now.saturating_sub(self.since) >= HOLD_MS {
             return false;
         }
-        let Some((_, result)) = self.text.split_once(&format!(
+        // Only the service-authored header and footer are authoritative.
+        // Old notices without the new footer go immediately. Never scan a
+        // clipped quotation, even when recovering a persisted notice.
+        let Some(header) = self.text.lines().next() else {
+            return false;
+        };
+        let Some((_, result)) = header.rsplit_once(&format!(
             " finished the turn for your message {}: ",
             self.prompt
         )) else {
             return false;
         };
-        (result.starts_with("EndTurn.") || result.starts_with("end_turn."))
-            && urgent(result).is_none()
+        let hint = read_hint(&self.child);
+        self.text.ends_with(&hint)
+            && ["EndTurn.", "end_turn."].iter().any(|reason| {
+                result.strip_prefix(reason).is_some_and(|after| {
+                    after == " Its last reply ends:" || after.trim_start() == hint
+                })
+            })
     }
 }
 
@@ -119,17 +172,24 @@ fn waiting_ends_on_timeout_or_a_question() {
             "n-b",
             "",
             "p",
-            &Outcome::Finished(reason.into(), reply.into()),
+            &Outcome::Finished(reason.into(), tail(reply)),
         ),
         since: 100,
     };
     for earlier in ["```\nSTATUS: blocked\n```", "STATUS: needs_context"] {
         let reply = format!("{earlier}\n{}\nSTATUS: done", "x".repeat(2000));
         let excerpt = tail(&reply);
-        assert!(excerpt.starts_with('…'), "{excerpt}");
-        assert!(member("EndTurn", &excerpt).may_wait(100));
+        assert!(excerpt.text.starts_with('…'));
+        assert!(member("EndTurn", &excerpt.text).may_wait(100));
         assert!(member("EndTurn", &reply).may_wait(100));
     }
+    let mut old = member("EndTurn", "STATUS: blocked");
+    old.text = old
+        .text
+        .replace(" STATUS: blocked.", "")
+        .replace("return await ", "");
+    assert!(!old.may_wait(100));
+    assert!(member("EndTurn", "").may_wait(100));
     let clean = member("EndTurn", "STATUS: done");
     assert!(clean.may_wait(100 + HOLD_MS - 1));
     assert!(!clean.may_wait(100 + HOLD_MS));
@@ -140,7 +200,66 @@ fn waiting_ends_on_timeout_or_a_question() {
             "STATUS: {status}\nQUESTION: help\nEVIDENCE: {}",
             "x".repeat(2000)
         );
-        assert!(!member("EndTurn", &tail(&reply)).may_wait(100));
+        assert!(!member("EndTurn", &reply).may_wait(100));
     }
     assert!(!member("cancelled", "").may_wait(100));
+}
+
+#[cfg(test)]
+fn waits_after_persisting(answer: &str) -> bool {
+    let outcome = Outcome::Finished("EndTurn".into(), tail(answer));
+    let text = notice_text("n-b", "", "p", &outcome);
+    Member {
+        id: "watch".into(),
+        child: "n-b".into(),
+        prompt: "p".into(),
+        text,
+        since: 100,
+    }
+    .may_wait(100)
+}
+
+#[test]
+fn notice_status_accepts_reasons_case_and_unmatched_fences() {
+    for line in [
+        "STATUS: blocked - need the key",
+        "STATUS: blocked.",
+        "Status: blocked",
+        "  StAtUs: NEEDS_CONTEXT: help",
+        "```ls```\nSTATUS: blocked",
+        "```rust\nSTATUS: blocked",
+        "~~~\nStatus: needs_context",
+    ] {
+        assert!(!waits_after_persisting(line), "{line}");
+    }
+}
+
+#[test]
+fn notice_status_is_decided_before_clipping_a_fenced_quote() {
+    for (quoted, actual, waits) in [("done", "blocked", false), ("blocked", "done", true)] {
+        let answer = format!(
+            "```text\n{}\nSTATUS: {quoted}\n```\nSTATUS: {actual}",
+            "x".repeat(2000)
+        );
+        assert_eq!(waits_after_persisting(&answer), waits, "{actual}");
+    }
+}
+
+#[test]
+fn notice_status_ignores_closed_examples_and_superseded_reports() {
+    for (answer, waits) in [
+        ("Status: BLOCKED - help\nSTATUS: done.", true),
+        ("STATUS: blocked\n~~~text\nSTATUS: done\n~~~", false),
+        ("STATUS: done\n```\nSTATUS: blocked\n```", true),
+        (
+            "STATUS: blocked\nStatus: done_with_concerns - details",
+            true,
+        ),
+        ("STATUS: done\nstatus: needs_context - why?", false),
+        ("STATUS: blocked\nSTATUS: unknown", false),
+        ("STATUS: blocked\nSTATUS: doneish", false),
+        ("Status: blocked.\n```ls```\nSTATUS: done", true),
+    ] {
+        assert_eq!(waits_after_persisting(answer), waits, "{answer}");
+    }
 }
