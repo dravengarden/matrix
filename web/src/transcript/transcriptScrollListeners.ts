@@ -177,8 +177,6 @@ export function createInputScrollHandlers(
   );
   const onWheel = (event: WheelEvent): void => {
     const geom = sGeom();
-    // A trailing wheel tick after reaching bottom no longer interrupts a smooth return.
-    if (state.magneticSettling && geom.fromBottom <= 1) state.magneticSettling = false;
     markNativeScrollActive("wheel", geom);
     if (!wheelLeavesLatest(event.deltaY, event.deltaX)) return;
     const paging = refs.pagingRef.current;
