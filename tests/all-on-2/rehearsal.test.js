@@ -14,7 +14,13 @@ test("every boolean service offer has a deliberate rehearsal setting", () => {
       .filter((k) => typeof choice[k] === "boolean")
       .sort(),
   );
-  assert.deepEqual(keys.filter((k) => !choice[k]).sort(), ["pi_anthropic", "schedule_draft"]);
+  assert.deepEqual(keys.filter((k) => !choice[k]).sort(), [
+    "agent_layout",
+    "agent_sessions",
+    "pack_reads",
+    "pi_anthropic",
+    "schedule_draft",
+  ]);
   for (const name of [
     "queue_lease",
     "steer_source",
