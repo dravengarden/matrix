@@ -91,6 +91,24 @@ class Test(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 service.changed(kept, {path: value})
 
+    def test_new_settings_go_out_again_with_the_service(self):
+        kept = {"page": "/p", "uploads": True}
+        new = service.opened(kept, {"agent_messages": True})
+        self.assertEqual((new, service.closed(new, ["agent_messages"])), ({**kept, "agent_messages": True}, kept))
+        for change in (lambda: service.opened(kept, {"uploads": False}), lambda: service.closed(kept, ["agent_messages"])):
+            with self.assertRaises(SystemExit):
+                change()
+        below = {"commit": "b", "kind": "service", "new": "n", "old": "o", "before": "a"}
+        for state in (dict(below), {"commit": "c", "kind": "page", "before": "b", "under": dict(below)}):
+            files, saved = {}, []
+            with self.subTest(state["kind"]), patch.multiple(page, released=lambda: state, remember=saved.append):
+                service.note(state, ["agent_messages"])
+                self.assertEqual(service.under(), {**below, "added": ["agent_messages"]})
+                with patch.multiple(service, current=lambda: "n", manifest=lambda _: {"service": "/s"}, live_config=lambda: {**new, "plugins": []},
+                                    put=lambda config, name: files.update({name: config}), remote=lambda *_: (0, "")):
+                    service.back(service.under())
+                self.assertEqual(files, {"service.of-o.json": {**kept, "plugins": []}})
+
     def test_only_a_commit_with_green_tests_goes_live(self):
         with tempfile.TemporaryDirectory() as home:
             out = Path(home) / "x"
