@@ -2317,6 +2317,8 @@ export class Matrix {
           this.#send?.(patch);
         });
       }
+      case "activate_all_drafts":
+        return this.#activateAll(session);
       case "move_draft": {
         const to = message["to_session"];
         if (!this.#actions.moveDraft || typeof to !== "string" || !newSession(to))
@@ -2774,6 +2776,35 @@ export class Matrix {
     if (stored !== "stored") return false;
     await this.changed(session).catch(() => undefined);
     return true;
+  }
+
+  // The original page activates in display order. Keep the revision and
+  // hold at the press, never pick up a later addition or a recovery row.
+  async #activateAll(session: string): Promise<void> {
+    const known = this.#known(session);
+    const { drafts, hold } = known;
+    const generation = this.#generation;
+    const ledger = this.#here();
+    const press = pressed(this.#presses?.press(session));
+    if (!this.#actions.drafts || !drafts.items.length) return;
+    for (const source of drafts.items) {
+      if (source.id.startsWith("recovery-")) continue;
+      if (generation !== this.#generation || ledger !== this.#here()) return;
+      const row = this.#actions.row(session);
+      if (!row || row.holds?.length || known.hold !== hold || known.saving.has(source.id) ||
+          drafts.incomplete.has(source.id) || this.canSubmit?.(session) === false) {
+        this.#error(session, "Check the draft and its attachments before sending.");
+        break;
+      }
+      const result = await editQueue(this.#service, session, known.record, {
+        kind: "send_draft", draft: {id:source.id, revision:source.revision}, text:source.text,
+      }, drafts.items, "c-" + crypto.randomUUID(), undefined, press);
+      if (result.state !== "done") {
+        this.#error(session, result.reason ?? "Queue change unconfirmed. Check before acting again.");
+        break;
+      }
+    }
+    if (generation === this.#generation) await this.changed(session);
   }
 
   async #pageQueue(session: string, message: Json): Promise<void> {
