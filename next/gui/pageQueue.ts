@@ -69,7 +69,7 @@ export async function pageEdit(
 }
 
 // The service replaces text in place. Never claim to have changed an attachment.
-async function sameParts(message: Json, content: T_Draft["content"]): Promise<boolean> {
+export async function sameParts(message: Json, content: T_Draft["content"]): Promise<boolean> {
   const parts = await prepare(message["content"] ?? [], message["text"]).catch(() => undefined);
   return parts !== undefined && JSON.stringify(parts.map((p) => p.part)) === JSON.stringify(content ?? []);
 }

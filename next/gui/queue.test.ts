@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { decodeDraftMark, Refusal, record } from "../crates/service/contract.generated.ts";
 import { Matrix } from "./line.ts";
+import { inspect } from "./paths.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
@@ -224,6 +225,15 @@ test("drafts are read once per change and stay apart from kept texts", async () 
       { id: "d", revision: 2, text: "d" },
     ],
   });
+  sent.length = 0;
+  const path = "https://local/api/sessions/n-queue/draft-copies/d";
+  expect(await inspect(new Request(path, {method:"DELETE"}))).toBe("new");
+  expect(await inspect(new Request(path, {method:"POST"}))).toBe("refused");
+  for (const body of [{text:"old",content:[]}, {text:"d",content:[{type:"image"}]}])
+    expect((await line.undoCopy(session, "d", body)).status).toBe(409);
+  expect(sent).toHaveLength(0);
+  expect((await line.undoCopy(session, "d", {text:"d", content:[{type:"text", text:"d"}]})).status).toBe(204);
+  expect(sent).toMatchObject([{tag:"drop_draft", session, draft:{id:"d", revision:2}}]);
   sent.length = 0;
   const draft = decodeDraftMark({ id: "d", revision: 2 });
   const older = decodeDraftMark({ id: "d", revision: 1 });
