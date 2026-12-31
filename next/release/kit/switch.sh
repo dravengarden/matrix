@@ -6,7 +6,7 @@
 set -u
 OLD=$1; NEW=$2; UNIT=; MODE=; case ${3:-} in "") ;; --rolling) MODE=--rolling; NO_CLOSE=1 ;; --unit=matrix-next-upload.service) UNIT=${3#--unit=} ;; *) echo "refused: $3"; exit 2 ;; esac; . "$(dirname "$(readlink -f "$0")")/common.sh"
 [ "$(id -u)" = 0 ] || no "root is needed"
-lock; [ ! -e "$MARK" ] || no "a step was cut ($(cat "$MARK")): run recover.sh first"
+lock; [ ! -e "$MARK" ] || no "a step was cut ($(head -n 1 "$MARK")): run recover.sh first"
 [ "$(readlink $H/current)" = "releases/$OLD" ] || no "release $OLD is not the current one"
 [ -f "$H/releases/$NEW/release.py" ] || no "release $NEW is not staged"
 [ "$(stat -c %a:%u "$E/service.to-$NEW.json")" = 600:0 ] || no "service.to-$NEW.json is missing or open"
@@ -29,6 +29,18 @@ if [ "$MODE" = --rolling ] && [ "$rc" = 78 ]; then
   read -r _ _ _ previous < "$MARK" || exit 3
   put "$E/service.of-$OLD.json" "$E/service.json" && before_link "$previous" && finish || exit 3
   no "release hold refused, old service still running"
+fi
+if [ "$MODE" = --rolling ]; then
+  read -r kind from to previous < "$MARK" || exit 3
+  [ "$kind $from $to" = "rolling $OLD $NEW" ] || exit 3
+  if [ "$rc" = 0 ] && resumed "$NEW"; then
+    finish || exit 3
+    echo "SWITCHED to $NEW, original work verified"
+    exit 0
+  fi
+  echo "Not accepted, checking the way back"
+  rolling_return "$OLD" "$previous"
+  exit 1
 fi
 if [ "$rc" = 0 ] && steady; then
   finish; machine_back; echo "SWITCHED to $NEW"; exit 0

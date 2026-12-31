@@ -1,5 +1,8 @@
 """Operator opt-in. Read only through the current service, never a ledger copy."""
 import json
+import os
+import sys
+import tempfile
 import select
 import socket
 import struct
@@ -68,16 +71,78 @@ def report(peer, mode):
     return row
 
 
+def compare(before, now):
+    check(before)
+    check(now, False)
+    require(now["pid"] != before["pid"], "original service still running")
+    require(set(before["online"]) <= set(now["online"]), "Machine has not returned")
+    workers = {w["session"]: w for w in now["workers"]}
+    for old in before["workers"]:
+        w = workers.get(old["session"])
+        require(w is not None and all(w[k] == old[k] for k in ("machine", "worker", "generation")),
+                "original worker missing or replaced")
+        require(w["seq"] >= old["seq"], "worker replay incomplete")
+        require(set(old["approvals"]) <= set(w["approvals"]), "original approval missing")
+
+
+def save(path, before):
+    # Commit evidence and recovery mode together before stopping any unit.
+    # Shell tools only consume the first line. Never print the second.
+    header = path.read_text().split()
+    require(len(header) == 4 and header[0] == "switch", "wrong release marker")
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as tmp:
+        try:
+            print("rolling", *header[1:], file=tmp)
+            print(json.dumps(before), file=tmp)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+    directory = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def await_return(before, seconds):
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            with socket.socket(socket.AF_UNIX) as peer:
+                compare(before, report(peer, b"S"))
+            print("All original Machines, workers, positions and approvals verified")
+            return
+        except (Refusal, OSError, ValueError, subprocess.SubprocessError) as error:
+            if time.monotonic() >= end:
+                raise Refusal(str(error) if isinstance(error, Refusal) else type(error).__name__) from error
+            time.sleep(.5)
+
+
+def restored(path, target):
+    lines = path.read_text().splitlines()
+    fields = lines[0].split() if lines else []
+    require(len(lines) == 2 and len(fields) == 4 and fields[0] == "rolling"
+            and target in fields[1:3], "missing or mismatched recovery evidence")
+    before = json.loads(lines[1])
+    check(before)
+    # A failed candidate can cause a second, rapid restart. Allow the
+    # Machine's maximum 30-second reconnect delay during rollback.
+    await_return(before, 45 if target == fields[1] else 15)
+
+
 @contextmanager
-def hold():
+def hold(marker):
     with socket.socket(socket.AF_UNIX) as peer:
         since = time.monotonic()
         row = report(peer, b"H")
+        save(marker, row)
         require(time.monotonic() - since < 5 and not select.select([peer], [], [], 0)[0], "expired hold")
         yield row
 
 
-def prepare(tool):
+def prepare(tool, marker):
     # The first halt is the last point after installer checks but before any
     # unit stops. Its own rollback must still use the ordinary halt.
     original = tool.halt
@@ -87,7 +152,7 @@ def prepare(tool):
         started = False
         try:
             require(not disable, "removal is not a rolling switch")
-            with hold() as before:
+            with hold(marker) as before:
                 print("Held dispatch for", len(before["workers"]), "workers", flush=True)
                 started = True
                 tool.run("systemctl", "stop", tool.SERVICE)
@@ -117,4 +182,12 @@ def ready():
 
 
 if __name__ == "__main__":
-    ready()
+    if len(sys.argv) == 1:
+        ready()
+    elif len(sys.argv) == 4 and sys.argv[1] == "restored":
+        try:
+            restored(Path(sys.argv[2]), sys.argv[3])
+        except (OSError, Refusal, ValueError) as error:
+            raise SystemExit(f"Recovery incomplete: {error if isinstance(error, Refusal) else type(error).__name__}")
+    else:
+        raise SystemExit("invalid release check")

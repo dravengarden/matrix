@@ -6,7 +6,7 @@
 set -u
 NAME=$1; WAS=$2; . "$(dirname "$(readlink -f "$0")")/common.sh"
 [ "$(id -u)" = 0 ] || no "root is needed"
-lock; [ ! -e "$MARK" ] || no "a step was cut ($(cat "$MARK")): run recover.sh first"
+lock; [ ! -e "$MARK" ] || no "a step was cut ($(head -n 1 "$MARK")): run recover.sh first"
 [ "$(sha256sum < $E/service.json | cut -c1-64)" = "$WAS" ] || no "service.json is not the file this change was made from"
 [ "$(stat -c %a:%u "$E/service.set-$NAME.json")" = 600:0 ] || no "service.set-$NAME.json is missing or open"
 [ ! -e "$E/service.before-$NAME.json" ] || no "service.before-$NAME.json exists, choose another name"

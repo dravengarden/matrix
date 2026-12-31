@@ -14,6 +14,14 @@ to() { # to ID CONFIGURATION: this version with this file, whatever half is done
   [ "$1" = "$A" ] && before_link "$PREVIOUS"
   bring "$1" && steady; }
 case $KIND in
+rolling)
+  # A cut could have interrupted rollback. Never retry the candidate.
+  if [ "$current" = "$A" ]; then
+    put "$E/service.of-$A.json" "$E/service.json" || exit 3
+    NO_CLOSE=1 bring "$A" || exit 3
+  elif [ "$current" != "$B" ]; then exit 3; fi
+  rolling_return "$A" "$PREVIOUS"
+  exit 0 ;;
 setting)
   [ -s "$E/service.before-$A.json" ] || { echo "service.before-$A.json is missing"; exit 3; }
   put "$E/service.before-$A.json" $E/service.json; mv "$E/service.before-$A.json" "$E/service.refused-$A.$(date +%s).json"

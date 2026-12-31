@@ -5,7 +5,7 @@
 set -u
 OLD=$1; NEW=$2; BUSY= KNOWN=; for a in "${@:3}"; do case $a in --busy) BUSY=$a ;; *) echo "refused: $a"; exit 2 ;; esac; done; . "$(dirname "$(readlink -f "$0")")/common.sh"
 [ "$(id -u)" = 0 ] || no "root is needed"
-lock; [ ! -e "$MARK" ] || no "a step was cut ($(cat "$MARK")): run recover.sh first"
+lock; [ ! -e "$MARK" ] || no "a step was cut ($(head -n 1 "$MARK")): run recover.sh first"
 [ "$(readlink $H/current)" = "releases/$NEW" ] && [ "$(readlink $H/previous)" = "releases/$OLD" ] &&
   [ -s "$E/service.of-$OLD.json" ] || no "$NEW is not current, $OLD is not the one before, or its configuration is missing"
 warn_places "$E/service.of-$OLD.json"
