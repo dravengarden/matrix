@@ -483,6 +483,10 @@ impl Joined {
 
     /// The digest of the input and the receipt of an operation of this session.
     pub(crate) fn operation(&self, caller: &str, op: &str) -> Result<Option<(String, Value)>> {
+        // Only control operations belong here. Other receipt domains use a slash.
+        if op.contains('/') {
+            return Ok(None);
+        }
         let mut known = self.db.read_with(|tx| {
             let found: Option<(String, String)> = tx
                 .query_row(

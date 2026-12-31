@@ -127,6 +127,9 @@ pub struct Config {
     /// Additional owner-scoped MCP resources, draft and automation operations.
     #[serde(default)]
     pub(super) agent_resources: bool,
+    /// Allow only cosmetic About layout changes from an authorized worker.
+    #[serde(default)]
+    pub(super) agent_layout: bool,
     /// A session may publish widgets in its own conversation.
     #[serde(default)]
     pub(super) agent_widgets: bool,
