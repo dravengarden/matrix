@@ -1,5 +1,5 @@
 import type { EditorView } from "@codemirror/view";
-import { useCallback } from "react";
+import { useCallback, useRef, useState } from "react";
 import { appendDraftText } from "../../draftStore";
 import { forkAvailability, forkSession } from "../../sessionFork";
 import { requestPickSession } from "../../sessionPickRequest";
@@ -32,14 +32,24 @@ export function reviewDelegationPrompt(task: string, path: string, remark: strin
   ].join("\n");
 }
 
+type RequestKind = "explain" | "review";
+export interface Delegation {
+  starting: RequestKind | undefined;
+  delegate: (kind: RequestKind, path?: string) => void;
+}
+
 /** `␣VE` Explain and `␣VR` Review: ask a fork of the Agent about the
  *  Document's selection (or the focused path), keep the source Session's
  *  tab, and open the fork beside it. A reader has no call authority of its
  *  own; the fork does. */
-export function useDelegate(review: ReviewWorkbench): (kind: "explain" | "review", path?: string) => void {
+export function useDelegate(review: ReviewWorkbench): Delegation {
+  const [starting, setStarting] = useState<RequestKind>();
+  const pending = useRef(false);
   const sessions = useStoreSelector((snapshot) => snapshot.sessions);
   const machines = useStoreSelector((snapshot) => snapshot.machines);
-  return useCallback((kind, focusedPath) => {
+  const delegate = useCallback((kind: RequestKind, focusedPath?: string) => {
+    // The toolbar and keyboard commands can both reach the same fork before paint.
+    if (pending.current) return;
     const source = sessions.find((session) => session.id === review.context.agentSessionId);
     if (!source || forkAvailability(source, machines) === null) {
       notify("This session cannot be asked through a fork", "info");
@@ -60,6 +70,8 @@ export function useDelegate(review: ReviewWorkbench): (kind: "explain" | "review
       : pathRemark(path, root);
     const fingerprint = review.changes.queue.find((entry) => entry.change.path === path)?.change.fingerprint;
     const task = delegationTask(Date.now(), Math.random());
+    pending.current = true;
+    setStarting(kind);
     void (async () => {
       const earlier = reviewExplainSessions(sessions, source.id);
       const fork = await forkSession(source.id, { latestCompleted: true, reuse: earlier.at(-1)?.id });
@@ -90,6 +102,10 @@ export function useDelegate(review: ReviewWorkbench): (kind: "explain" | "review
       requestPickSession(fork.session_id, fork.session ?? undefined);
     })().catch((reason: unknown) => {
       notify(reason instanceof Error ? reason.message : "The fork could not be created", "warning");
+    }).finally(() => {
+      pending.current = false;
+      setStarting(undefined);
     });
   }, [machines, review, sessions]);
+  return { delegate, starting };
 }

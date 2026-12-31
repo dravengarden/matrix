@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod browser;
 mod codec;
 mod connection;
 pub mod execution;
@@ -12,6 +13,7 @@ mod plugin;
 pub mod removal;
 mod runtime;
 mod usage;
+pub mod translation;
 pub use codec::*;
 pub use connection::*;
 pub use plugin::*;
@@ -64,6 +66,10 @@ pub enum MachineFrame {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineCommand {
+    Browser {
+        request_id: String,
+        browser: browser::Command,
+    },
     MemoryRelay {
         request_id: String,
         identity: MemoryIdentity,
@@ -161,6 +167,9 @@ pub enum MachineCommand {
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineEvent {
+    Browser {
+        browser: browser::Event,
+    },
     MemoryRelayRequest {
         request_id: String,
         session_id: String,

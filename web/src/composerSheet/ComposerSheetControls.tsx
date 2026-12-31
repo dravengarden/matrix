@@ -15,7 +15,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { type ReactNode, useId } from "react";
+import { memo, type ReactNode, useId } from "react";
 import { type SessionAction } from "../agentCommands";
 import { ClearBranchNotice } from "../ClearBranchNotice";
 import { ConfirmConsequence } from "../ConfirmConsequence";
@@ -357,7 +357,7 @@ export function WorkspaceOptionsSection({
 }
 
 
-export function SheetDetailRow({
+export const SheetDetailRow = memo(function SheetDetailRow({
   label,
   value,
   mono = false,
@@ -399,7 +399,7 @@ export function SheetDetailRow({
       {action}
     </Box>
   );
-}
+});
 
 // One labelled dropdown per agent option (mode / model / effort). Collapses
 // what used to be an always-expanded radio list — the sheet stays short even

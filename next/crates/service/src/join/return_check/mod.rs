@@ -48,9 +48,11 @@ pub(super) fn reference() -> Result<(tempfile::TempDir, Connection)> {
     Joined::install_events(&fresh)?;
     // The host installs these lazily when their offers are configured.
     // Install them only on this disposable reference ledger.
+    fresh.write_with(super::control::routes::install)?;
     fresh.write_with(super::transfer::install)?;
     fresh.write_with(super::project::install_cleanup)?;
     fresh.write_with(crate::host::install_reader_schema)?;
+    fresh.write_with(crate::host::install_block_schema)?;
     fresh.backup(tmp.path())?;
     drop(fresh);
     let expected = Connection::open(dir.join("ledger.sqlite"))?;
@@ -367,6 +369,21 @@ pub fn records(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// An event that was stored as undecodable on purpose, for example one that an
+/// agent nested too deeply. Everything around its body must still be whole.
+fn marked(session: &str, epoch: &str, seq: u64, raw: &str) -> Result<()> {
+    use machine_wire::{Frame, MachineFrame};
+    let frame = machine_wire::decode_report(raw)
+        .map_err(|_| anyhow::anyhow!("damaged undecodable event"))?;
+    ensure!(
+        matches!(frame, MachineFrame::Runtime { frame: Frame::WorkerEvent {
+            session_id, worker_epoch, runtime_seq, .. } }
+            if session_id == session && worker_epoch == epoch && runtime_seq == seq),
+        "foreign undecodable event"
+    );
+    Ok(())
+}
+
 pub(super) fn contents(db: &Connection) -> Result<()> {
     records(db)?;
     scan(db, "SELECT scope,state FROM snapshots", |r| {
@@ -375,10 +392,14 @@ pub(super) fn contents(db: &Connection) -> Result<()> {
     })?;
     scan(
         db,
-        "SELECT session,epoch,frame FROM transcript_events",
+        "SELECT session,epoch,frame,seq,o.seq IS NOT NULL FROM transcript_events
+         LEFT JOIN transcript_opaque o USING(session,epoch,seq)",
         |r| {
-            transcript::Stream::new(r.get_ref(0)?.as_str()?, r.get_ref(1)?.as_str()?)?
-                .decode(r.get(2)?)?;
+            let (session, epoch) = (r.get_ref(0)?.as_str()?, r.get_ref(1)?.as_str()?);
+            if r.get(4)? {
+                return marked(session, epoch, r.get(3)?, r.get_ref(2)?.as_str()?);
+            }
+            transcript::Stream::new(session, epoch)?.decode(r.get(2)?)?;
             Ok(())
         },
     )?;
@@ -668,6 +689,35 @@ mod tests {
         journal
             .write_with(|tx| Ok(tx.execute_batch("INSERT INTO future_state VALUES('n-test')")?))?;
         assert!(schema(&db).is_err());
+        Ok(())
+    }
+
+    /// A deep event is stored on purpose, marked as undecodable.
+    #[test]
+    fn a_marked_deep_event_returns_and_damage_does_not() -> Result<()> {
+        let (_tmp, mut db) = reference()?;
+        let raw = format!(
+            r#"{{"type":"runtime","frame":{{"type":"worker_event","session_id":"n-q","worker_epoch":"w","runtime_seq":1,"event":{{"event":"update","update":{{"sessionUpdate":"tool_call","rawInput":{}1{}}}}}}}}}"#,
+            "[".repeat(200),
+            "]".repeat(200)
+        );
+        let tx = db.transaction()?;
+        transcript::Stream::new("n-q", "w")?.receive_report(&tx, raw, 1, false)?;
+        tx.commit()?;
+        contents(&db)?;
+        for damage in [
+            "DELETE FROM transcript_opaque",
+            "UPDATE transcript_events SET frame='{'",
+            "UPDATE transcript_events SET frame=substr(frame,1,300)",
+            "UPDATE transcript_events SET frame=replace(frame,'n-q','n-x')",
+            "UPDATE transcript_events SET frame=replace(frame,'\"w\"','\"x\"')",
+            "UPDATE transcript_events SET frame=replace(frame,'_seq\":1','_seq\":2')",
+        ] {
+            let tx = db.unchecked_transaction()?;
+            assert_eq!(tx.execute(damage, [])?, 1, "{damage}");
+            assert!(contents(&tx).is_err(), "{damage}");
+            tx.rollback()?;
+        }
         Ok(())
     }
 }

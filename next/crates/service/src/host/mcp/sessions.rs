@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 mod json_reads;
 mod protocol;
 mod storage;
+pub(super) use storage::caller;
 #[cfg(test)]
 pub(super) mod tests;
 use protocol::{arg_chars, arg_u64, explicit_arg, optional_bool, page_limit};
@@ -81,9 +82,9 @@ fn finish(ask: &Ask, result: Result<Value, String>) -> Value {
     }
 }
 
-struct Reader<'a> {
-    tx: &'a Transaction<'a>,
-    owner: String,
+pub(super) struct Reader<'a> {
+    pub(super) tx: &'a Transaction<'a>,
+    pub(super) owner: String,
 }
 
 struct Envelope {

@@ -18,7 +18,7 @@ pub(super) const FAMILY: Family = Family {
         "widgets.read",
     ],
     receipts: Some("widgets"),
-    open: |d| d.policy.mode != Mode::List,
+    open: |d| d.policy.mode != Mode::List && d.root.publishes_widgets(),
     answer: |d, a| {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || answer(d, a))

@@ -8,7 +8,7 @@ fn hash(v: &Value) -> String {
 
 // Sign a complete synthetic release. For the negative case even the
 // publisher signs the incorrect artifact digest and the operator pins it.
-fn package(root: &Path, wrong: bool) -> Result<Value> {
+fn package(root: &Path, wrong: bool, browser: bool) -> Result<Value> {
     let key = root.join("publisher");
     ensure!(
         Command::new("ssh-keygen")
@@ -22,17 +22,25 @@ fn package(root: &Path, wrong: bool) -> Result<Value> {
         .take(2)
         .collect::<Vec<_>>()
         .join(" ");
+    let (kind, schema, sdk, parts) = if browser {
+        let part = json!({"kind":"machine_browser_runtime","slot":"runtime","dependency":"demo","version":"1","command":"demo",
+            "artifact_url":"https://example.invalid/runtime","artifact_digest":format!("sha256:{}", "1".repeat(64)),"artifact_format":"tar_gz",
+            "entrypoint":"launcher","probe":{"args":["--probe"],"timeout_ms":5000}});
+        ("machine_browser", 7, "1.30.0", json!([part]))
+    } else {
+        ("workspace_extension", 3, "1.0.0", json!([]))
+    };
     let platform = json!({"os":"linux","architecture":"x86_64"});
     let contract =
         json!({"id":"demo","version":"1","schema_version":1,"supported_platforms":[platform]});
-    let manifest = json!({"kind":"workspace_extension","id":"demo","version":"1","schema_version":1,"component_release":"one","publisher":"test","components":[{"id":"cowboy.plugin-sdk","version":"1.0.0"}]});
-    let mut package = json!({"manifest":manifest,"component_release":"one","payload":{"kind":"workspace_extension","contract":contract}});
+    let manifest = json!({"kind":kind,"id":"demo","version":"1","schema_version":1,"component_release":"one","publisher":"test","components":[{"id":"cowboy.plugin-sdk","version":sdk}]});
+    let mut package = json!({"manifest":manifest,"component_release":"one","payload":{"kind":kind,"contract":contract}});
     let fingerprint = hash(&package);
     package["contract_fingerprint"] = json!(fingerprint);
     package["package_schema"] = json!(1);
     let bytes = serde_json::to_vec(&package)?;
     let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
-    let mut release = json!({"release_schema":3,"plugin_id":"demo","plugin_version":"1","plugin_kind":"workspace_extension","package_digest":digest,"publisher":"test","contract_fingerprint":fingerprint,"component_release":"one","supported_platforms":[platform],"runtime_artifacts":[{"os":"linux","architecture":"x86_64","components":[]}]});
+    let mut release = json!({"release_schema":schema,"plugin_id":"demo","plugin_version":"1","plugin_kind":kind,"package_digest":digest,"publisher":"test","contract_fingerprint":fingerprint,"component_release":"one","supported_platforms":[platform],"runtime_artifacts":[{"os":"linux","architecture":"x86_64","components":parts}]});
     let artifact = if wrong {
         format!("sha256:{}", "0".repeat(64))
     } else {
@@ -68,7 +76,7 @@ async fn check(case: &str) -> Result<()> {
     let root = dir.path();
     let path = setup(root)?;
     let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
-    config["extension_catalog"] = json!([package(root, case == "digest")?]);
+    config["extension_catalog"] = json!([package(root, case == "digest", case == "browser")?]);
     fs::write(&path, config.to_string())?;
     service::host::initialize(&Config::read(&path)?).await?;
     let expires = std::time::SystemTime::now()
@@ -114,7 +122,14 @@ async fn check(case: &str) -> Result<()> {
         .request("/v1/extension-management", None, &headers)
         .await?
         .0;
-    if case == "valid" {
+    if case == "browser" {
+        let (_, body) = host
+            .request("/v1/extension-management", None, &headers)
+            .await?;
+        let body: Value = serde_json::from_str(&body)?;
+        assert_eq!(body["plugins"][0]["plugin_kind"], "machine_browser");
+    }
+    if matches!(case, "valid" | "browser") {
         assert_eq!(offers["settings_extension_management"], true);
         assert_eq!(code, 200);
     } else {
@@ -131,6 +146,10 @@ async fn check(case: &str) -> Result<()> {
 #[tokio::test]
 async fn valid_pin_is_offered() -> Result<()> {
     check("valid").await
+}
+#[tokio::test]
+async fn pinned_machine_browser_is_offered() -> Result<()> {
+    check("browser").await
 }
 #[tokio::test]
 async fn missing_pin_closes_only_extensions() -> Result<()> {

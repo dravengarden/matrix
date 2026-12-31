@@ -10,6 +10,7 @@ import { requestPickSession } from "../sessionPickRequest";
 import { retrySyncNow, useHeldDeliveries, useMobileSyncSessions, useSyncStatus } from "./shell/mobileShellStore";
 import { SYNC_SHEET_EVENT } from "../syncSheetRequest";
 import {
+  mobileReconnectPending,
   presentedSyncPhase,
   relativeAge,
   type SyncPhase,
@@ -64,7 +65,11 @@ export function MobileSyncPill(): ReactNode {
   }
   wasLiveRef.current = status.phase === "live";
 
-  const presented = presentedSyncPhase(status, shownRef.current, recoveredAtRef.current, now);
+  const early = mobileReconnectPending(status, now);
+  const reconnecting = early && status.phase !== "offline";
+  const presented = early
+    ? (reconnecting ? "connecting" : "offline")
+    : presentedSyncPhase(status, shownRef.current, recoveredAtRef.current, now);
   shownRef.current = presented === null || presented === "recovered" ? null : presented;
   const visible = presented !== null && banner?.kind !== "update" && !drawerOpen;
 
@@ -86,9 +91,9 @@ export function MobileSyncPill(): ReactNode {
 
   const tone = presented === "recovered"
     ? "success"
-    : syncStatusTone(status.phase);
-  const label = presented === "recovered" ? "Synced" : syncStatusLabel(status, now);
-  const busy = status.phase === "connecting" || status.phase === "waiting";
+    : reconnecting ? "info" : syncStatusTone(status.phase);
+  const label = presented === "recovered" ? "Synced" : reconnecting ? "Reconnecting…" : syncStatusLabel(status, now);
+  const busy = presented === "connecting" || status.phase === "waiting";
   const synced = relativeAge(status.lastLiveAt, now);
   const heldRows = held.sessions.map((entry) => ({
     id: entry.id,

@@ -1,3 +1,4 @@
+import { SendingLabel } from "../pending/SendingLabel";
 import { TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_LEADING } from "./transcriptRowChrome";
 import { tokenVar } from "../ui/themes/variables";
 import { UI_RADIUS } from "../ui/tokens/designTokens";
@@ -429,7 +430,7 @@ export function OptimisticUserBubble({
         >
           <CircularProgress size={desktopSize(11)} thickness={5} sx={{ color: "text.secondary" }} />
           <Typography variant="caption" sx={{ color: "text.secondary" }}>
-            {saving ? "Saving…" : "Sending…"}
+            {saving ? "Saving…" : <SendingLabel session={sessionId} operation={message.cmid} />}
           </Typography>
         </Stack>
       )}

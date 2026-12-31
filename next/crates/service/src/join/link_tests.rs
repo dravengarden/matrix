@@ -301,6 +301,7 @@ async fn a_refused_message_of_a_session_takes_back_its_own_files() -> Result<()>
         plain: false,
         asleep: None,
         place: None,
+        route: None,
         helps: false,
     };
     let block = json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(DATA)});

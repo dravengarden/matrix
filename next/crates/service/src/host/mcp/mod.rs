@@ -11,7 +11,9 @@ mod documents;
 mod help;
 mod own;
 mod programs;
+mod query;
 mod reads;
+mod resources;
 mod review;
 mod sessions;
 mod widgets;
@@ -73,6 +75,7 @@ const FAMILIES: &[Family] = &[
     widgets::FAMILY,
     control::FAMILY,
     documents::FAMILY,
+    resources::DOCUMENTS,
     own::FAMILY,
     review::FAMILY,
     sessions::FAMILY,
@@ -81,9 +84,12 @@ const FAMILIES: &[Family] = &[
     reads::preferences::FAMILY,
     reads::configuration::FAMILY,
     reads::usage::FAMILY,
+    reads::usage::DIAGNOSTICS,
     reads::models::FAMILY,
     reads::skills::FAMILY,
     reads::accounts::FAMILY,
+    reads::automations::FAMILY,
+    resources::AUTOMATIONS,
     reads::machines::FAMILY,
 ];
 

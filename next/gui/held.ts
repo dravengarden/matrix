@@ -2,12 +2,13 @@
 // and intercept only the actual action, never a transcript or a settings tab.
 export const LATER = "Not available in the new Matrix yet";
 
-export function heldAction(path: readonly EventTarget[]): boolean {
+export function heldAction(path: readonly EventTarget[], browsers = false): boolean {
   return path.some(
     (el) =>
       el instanceof Element &&
       el.matches(
-        'button[aria-label="New Browser"],button[aria-label^="Open browser for "],input[type="file"][aria-label="Automation folder"]',
+        'button[aria-label="New Browser"],input[type="file"][aria-label="Automation folder"]' +
+          (browsers ? "" : ',button[aria-label^="Open browser for "]'),
       ),
   );
 }

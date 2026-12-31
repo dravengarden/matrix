@@ -8,7 +8,11 @@ use std::collections::BTreeSet;
 pub(crate) mod acts;
 pub(crate) mod content;
 pub(crate) mod create;
+mod goal;
 pub(crate) mod inline;
+pub(crate) mod routes;
+mod wave;
+pub(super) use goal::Progress;
 pub(crate) mod past;
 
 /// A watch older than this stops silently; the sender can still read state.
@@ -123,6 +127,7 @@ pub(crate) struct Order {
     pub asleep: Option<u64>,
     /// Where the session goes that this order creates.
     pub place: Option<create::Place>,
+    pub route: Option<routes::Pin>,
     /// It only helps a message forward that is stored with its own receipt.
     pub helps: bool,
 }
@@ -219,8 +224,13 @@ impl Order {
             return Ok(());
         }
         self.receipt(tx, now)?;
+        if let Some(pin) = &self.route {
+            pin.check(tx)?;
+        }
         match &self.place {
-            Some(create::Place::Beside) => folders::spawned(tx, &self.caller, target, None)?,
+            Some(create::Place::Beside | create::Place::Delegate(_)) => {
+                folders::spawned(tx, &self.caller, target, None)?
+            }
             Some(create::Place::In(folder)) => {
                 folders::spawned(tx, &self.caller, target, Some(folder))?;
             }
@@ -432,6 +442,14 @@ impl Joined {
             }
             Ok(Target::Open(delivery_policy::read(tx, target)?.mode))
         })
+    }
+
+    pub(crate) fn writes_to_sessions(&self) -> bool {
+        self.offers.agent_messages
+    }
+
+    pub(crate) fn publishes_widgets(&self) -> bool {
+        self.offers.agent_widgets
     }
 
     pub(crate) fn acts_on_sessions(&self) -> bool {
@@ -649,6 +667,12 @@ impl Joined {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
+        let ids: BTreeSet<_> = open.iter().map(|w| &w.id).collect();
+        self.runtime
+            .lock()
+            .unwrap()
+            .goals
+            .retain(|id, _| ids.contains(id));
         for watch in open {
             // What cannot be read now is read again in the next sweep.
             if self.owns(&watch.child)? && self.settle_watch(&watch, now).unwrap_or(false) {
@@ -703,8 +727,8 @@ impl Joined {
                 [&reminder],
             )?;
             Ok(tx.execute(
-                "UPDATE agent_watches SET state='ended',notice=?,notice_text=? WHERE call=? AND state='open'",
-                (notice, text, &w.id),
+                "UPDATE agent_watches SET state='ended',notice=?,notice_text=?,created_ms=? WHERE call=? AND state='open'",
+                (notice, text, now, &w.id),
             )? == 1)
         })
     }
@@ -763,11 +787,22 @@ impl Joined {
         if let Some(raw) = end {
             let raw: Value = serde_json::from_str(&raw)?;
             let event = &raw["frame"]["event"];
-            return Ok(Some(match event["stop_reason"].as_str() {
-                Some(reason) => Outcome::Finished(reason.into(), self.last_words(s, &attempt)?),
-                None if event["event"] == "exit" => Outcome::Stopped("exited"),
-                None => Outcome::Ended,
-            }));
+            let reg = self.registration(s)?;
+            if reg.creation == w.prompt
+                && reg.delegation.is_some_and(|d| d.goal.is_some())
+                && event["stop_reason"].is_string()
+            {
+                if let Some(result) = self.goal_result(w, &attempt)? {
+                    return Ok(Some(result));
+                }
+                // Still active. Check for a lost worker below.
+            } else {
+                return Ok(Some(match event["stop_reason"].as_str() {
+                    Some(reason) => Outcome::Finished(reason.into(), self.last_words(s, &attempt)?),
+                    None if event["event"] == "exit" => Outcome::Stopped("exited"),
+                    None => Outcome::Ended,
+                }));
+            }
         }
         let status = self.prompt_status(s, &id)?;
         let ledger::Status::Recorded(at, outcome) = status else {

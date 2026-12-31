@@ -129,7 +129,8 @@ export function createInputScrollHandlers(
     drawerCatchupActiveRef,
   } = refs;
   const { detach, markNativeScrollActive, sGeom } = core;
-  const onTouchStart = (): void => {
+  let edgeTouch: Touch | undefined;
+  const onTouchStart = (event?: TouchEvent): void => {
     // A real transcript scroll supersedes an in-flight drawer catch-up. The
     // native-scroll settle path will atomically adopt the latest canonical
     // timeline after the reader's gesture ends.
@@ -144,23 +145,19 @@ export function createInputScrollHandlers(
     const geom = cached ? { ...cached, fromBottom: columnReverseDistanceFromLatest(cached.scrollTop) } : sGeom();
     markNativeScrollActive("touch", geom);
     // Do not unfollow on finger-down. A Sessions/Review swipe starts as a
-    // transcript touch; detach + setState here is a React render on the
-    // same frames as the first peek translate. Unfollow when scroll
-    // actually leaves the live edge.
-    const prefetch = historyPrefetchTransition({
-      managed: managesScrollHistoryRef.current,
-      detached: !stick.current,
-      armed: historyPrefetchArmedRef.current,
-      fromTop: geom.scrollHeight - geom.clientHeight - geom.fromBottom,
-      // Begin the bounded skeleton fill before the reader reaches the
-      // retained boundary. Three viewports gives mobile radios and WebKit
-      // enough lead time without draining history.
-      threshold: geom.clientHeight * 3,
-    });
-    historyPrefetchArmedRef.current = prefetch.armed;
-    if (prefetch.request) requestOlderPageRef.current();
+    // transcript touch. Wait for direction.
+    edgeTouch = !stick.current && event?.touches.length === 1 &&
+      geom.scrollHeight - geom.clientHeight - geom.fromBottom <= 2 ? event.touches[0] : undefined;
   };
-  const onTouchEnd = (): void => {
+  const onTouchEnd = (event?: TouchEvent): void => {
+    const end = event?.type === "touchend" && event.changedTouches?.[0];
+    if (edgeTouch && end && !state.directManipulationCount && historyPrefetchArmedRef.current &&
+        end.clientY - edgeTouch.clientY > Math.max(8, Math.abs(end.clientX - edgeTouch.clientX))) {
+      const geom = sGeom();
+      if (geom.scrollHeight - geom.clientHeight - geom.fromBottom <= 2)
+        updateHistoryEdge(refs, 0, geom.clientHeight, true);
+    }
+    edgeTouch = undefined;
     state.touching = false;
     core.refreshInputWatchdog();
     if (nativeScrollActiveRef.current && state.directManipulationCount === 0) {
@@ -265,19 +262,21 @@ export function recoverAsyncPrepend(
   return true;
 }
 
-function updateHistoryEdge(refs: TranscriptSharedRefs, fromTop: number, clientHeight: number): void {
+function updateHistoryEdge(refs: TranscriptSharedRefs, fromTop: number, clientHeight: number, towardHistory: boolean): void {
   // An older prefix can arrive while still far away. Crossing its reveal
   // threshold needs one presentation pass even if the store stays quiet.
   if (refs.historyPrependDeferredRef.current && !deferHistoryPrepend(true, fromTop, clientHeight)) {
     refs.historyPrependDeferredRef.current = false;
     startTransition(() => refs.setDrawerCatchupStep((step) => step + 1));
   }
+  const threshold = clientHeight * 5;
+  if (!towardHistory && fromTop < threshold) return;
   const prefetch = historyPrefetchTransition({
     managed: refs.managesScrollHistoryRef.current,
     detached: !refs.stick.current,
     armed: refs.historyPrefetchArmedRef.current,
     fromTop,
-    threshold: clientHeight * 3,
+    threshold,
   });
   refs.historyPrefetchArmedRef.current = prefetch.armed;
   if (prefetch.request) refs.requestOlderPageRef.current();
@@ -309,6 +308,7 @@ export function createOnScrollHandler(
     if (state.directManipulationCount > 0) return;
     if (state.touching || state.pointerScrolling) core.refreshInputWatchdog();
     const prevGeom = core.lastGeometry();
+    const previous = refs.lastLayoutGeometryRef.current ?? prevGeom;
     const geom = sGeom();
     if (recoverAsyncPrepend(el, refs, core, prevGeom, geom) || state.magneticSettling) return;
     const overflowing = geom.scrollHeight > geom.clientHeight + 1;
@@ -342,7 +342,15 @@ export function createOnScrollHandler(
       reportScrollableRef.current(overflowing);
       return;
     }
-    const readerOwned = transcriptScrollHasReaderIntent({
+    // A full jump to the top can send only scroll. Markdown may have
+    // changed the content height since the last layout sample.
+    const towardHistory = geom.scrollTop < previous.scrollTop;
+    const fromTop = geom.scrollHeight - geom.clientHeight - geom.fromBottom;
+    const paging = refs.pagingRef.current;
+    const jumpedToStart = Math.abs(fromTop) <= 1 && previous.scrollTop - geom.scrollTop > geom.clientHeight &&
+      previous.clientHeight === geom.clientHeight &&
+      managesScrollHistoryRef.current && !!paging && !paging.reachedStart && paging.beforeSeq !== null;
+    const readerOwned = jumpedToStart || transcriptScrollHasReaderIntent({
       nativeScrollActive: nativeScrollActiveRef.current,
       touchActive: state.touching,
       pointerActive: state.pointerScrolling,
@@ -415,8 +423,7 @@ export function createOnScrollHandler(
     // While native momentum owns the viewport, save only the last scalar
     // sample. The settle/navigation handoff captures and persists the anchor.
     checkpoint.remember(geom.scrollTop, true);
-    const fromTop = geom.scrollHeight - geom.clientHeight - fromBottom;
-    updateHistoryEdge(refs, fromTop, geom.clientHeight);
+    updateHistoryEdge(refs, fromTop, geom.clientHeight, towardHistory);
     reportScrollableRef.current(overflowing);
   };
 }
@@ -476,7 +483,7 @@ function createMessageJumpHandler(
   return { start, cancel };
 }
 
-function createNavigationScrollHandlers(
+export function createNavigationScrollHandlers(
   el: HTMLDivElement,
   refs: TranscriptSharedRefs,
   state: ScrollMutableState,
@@ -491,7 +498,7 @@ function createNavigationScrollHandlers(
     managesScrollHistoryRef,
     scheduleHistoryRelease,
   } = refs;
-  const { tracker, sCtx, sGeom, detach, captureAnchor, saveViewport, markNativeScrollActive } =
+  const { tracker, sCtx, sGeom, detach, markNativeScrollActive } =
     core;
   const messageJump = createMessageJumpHandler(el, refs, core);
   const onScroll = createOnScrollHandler(el, refs, state, core);
@@ -551,11 +558,6 @@ function createNavigationScrollHandlers(
     detach("explore_page_start");
     freezeRef.current.key = null;
   };
-  const onSaveViewport = (): void => {
-    if (refs.viewportRestoreActiveRef.current) return;
-    if (!stick.current) captureAnchor();
-    saveViewport();
-  };
   const onDesktopNavigation = (rawEvent: Event): void => {
     const { action, request } =
       (rawEvent as CustomEvent<{ action?: string; request?: DesktopMessageJumpRequest }>).detail ?? {};
@@ -592,7 +594,7 @@ function createNavigationScrollHandlers(
     onScroll,
     onExploreCurrentPageBottom,
     onExplorePageStart,
-    onSaveViewport,
+    onSaveViewport: core.saveReaderViewport,
     onDesktopNavigation,
     cancelMessageJump: messageJump.cancel,
   };

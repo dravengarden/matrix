@@ -65,6 +65,7 @@ async fn setup_with(root: &Path, mode: &str, stopping: bool, fork: bool) -> Resu
     let cfg = config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     v["agent_calls"] = json!({"mode":mode});
+    v["agent_widgets"] = json!(true);
     if fork {
         v["fork"] = json!(true);
         v["fork_target"] = json!(true);

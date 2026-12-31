@@ -10,6 +10,18 @@ pub(crate) struct Offered {
     seq: u64,
 }
 
+#[cfg(test)]
+impl Offered {
+    pub(in crate::join) fn after(caller: &str, epoch: &str, seq: u64) -> Self {
+        Self {
+            watch: String::new(),
+            caller: caller.into(),
+            epoch: Some(epoch.into()),
+            seq,
+        }
+    }
+}
+
 /// Whether the sender went on after the answer. `None` is not known yet.
 fn went_on(event: &Value) -> Option<bool> {
     match event["event"].as_str()? {
@@ -127,7 +139,9 @@ impl Joined {
             )?;
             let mut rows = stmt.query((&offered.caller, &offered.epoch, offered.seq))?;
             while let Some(row) = rows.next()? {
-                let raw: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+                let Ok(raw) = serde_json::from_str::<Value>(row.get_ref(0)?.as_str()?) else {
+                    continue;
+                };
                 if let Some(seen) = went_on(&raw["frame"]["event"]) {
                     return Ok((owed, Some(seen)));
                 }

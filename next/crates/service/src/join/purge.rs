@@ -68,6 +68,7 @@ const BY_CALL: &str = "call IN (SELECT call FROM agent_calls WHERE caller=?1 OR 
 /// In this order, since some find what is theirs through rows that go later.
 pub(super) const TABLES: &[(&str, Rule)] = &[
     ("hidden_calls", Where(BY_CALL, OF_CALL)),
+    ("agent_image_rounds", Where(BY_CALL, OF_CALL)),
     (
         "selection_reviews",
         Where(
@@ -251,6 +252,11 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("push_operations", Not),
     ("push_scope", Not),
     ("push_seen", Not),
+    // Rows of the session go through `reader_sources`, before these links do.
+    ("reader_cache", Apart("SELECT session FROM reader_sources WHERE owner=row.owner AND key=row.key")),
+    ("reader_sources", SESSION),
+    ("reader_retries", Not),
+    ("reader_usage", Not),
     ("reader_dataset", Not),
     ("reader_receipts", Not),
     // What the translator has of it, see `forget_session`.
@@ -259,6 +265,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_agent_defaults", Not),
     // Profiles of an account. The one of a session is in its own row.
     ("service_agent_receipts", Not),
+    ("service_agent_routes", Not),
     ("service_agent_seeds", Not),
     ("service_agents", Not),
     // How a person arranged the list.
@@ -1052,6 +1059,7 @@ impl Joined {
                     gone
                 }
             };
+            Self::forget_texts(tx, tables, plan)?;
             let mut uploads = BTreeSet::new();
             for s in plan.keys() {
                 self.own_uploads(tx, tables, s, &mut uploads)?;
@@ -1131,6 +1139,23 @@ impl Joined {
                 found.insert(digest?);
             }
         }
+        Ok(())
+    }
+
+    /// The source links identify every reader, even when the session no
+    /// longer has a person behind it. Keep texts linked to another session.
+    fn forget_texts(tx: &Transaction<'_>, tables: &[ledger::Table], plan: &Plan) -> Result<()> {
+        if !tables.iter().any(|t| t.name == "reader_sources") {
+            return Ok(());
+        }
+        let all = serde_json::to_string(&plan.keys().collect::<Vec<_>>())?;
+        tx.execute(
+            "DELETE FROM reader_cache WHERE EXISTS(SELECT 1 FROM reader_sources s
+              WHERE s.owner=reader_cache.owner AND s.key=reader_cache.key AND s.session IN (SELECT value FROM json_each(?1)))
+            AND NOT EXISTS(SELECT 1 FROM reader_sources o
+              WHERE o.owner=reader_cache.owner AND o.key=reader_cache.key AND o.session NOT IN (SELECT value FROM json_each(?1)))",
+            [all],
+        )?;
         Ok(())
     }
 
@@ -1780,6 +1805,7 @@ pub(crate) mod tests {
             db.write_with(|tx| {
                 tx.execute_batch(include_str!("../host/login/schema.sql"))?;
                 crate::host::install_reader_schema(tx)?;
+                crate::host::install_block_schema(tx)?;
                 Ok(tx.execute_batch(session_push::SCHEMA)?)
             })?;
             let now = Arc::new(std::sync::atomic::AtomicU64::new(DAY_MS));
@@ -1803,6 +1829,7 @@ pub(crate) mod tests {
         /// A quiet session with this queue, in Trash since the first moment.
         pub(crate) fn add(&self, s: &str, queue: &Value, effects: &Value) -> Result<()> {
             let reg = Registration {
+                delegation: None,
                 scope: None,
                 owner: Principal::Person("owner".into()),
                 provider: "fixture".into(),
@@ -1829,6 +1856,15 @@ pub(crate) mod tests {
         }
         pub(crate) fn db(&self) -> Journal {
             self.joined.db.clone()
+        }
+        pub(crate) fn check_return(&self) -> Result<()> {
+            let db = rusqlite::Connection::open_with_flags(
+                self.path.join("ledger.sqlite"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            db.execute_batch("PRAGMA trusted_schema=OFF; BEGIN")?;
+            super::super::return_check::schema(&db)?;
+            super::super::return_check::contents(&db)
         }
         pub(crate) fn texts(&self, sql: &str) -> Result<Vec<String>> {
             self.joined.db.read_with(|tx| {
@@ -2871,6 +2907,26 @@ pub(crate) mod tests {
         assert!(shelf.look()?.is_empty());
         assert_eq!(shelf.look()?, ["fork"]);
         assert_eq!(shelf.left()?, ["parent"]);
+        Ok(())
+    }
+
+    #[test]
+    fn expiry_forgets_translations_without_a_person_row() -> Result<()> {
+        let shelf = Shelf::new()?;
+        shelf.add("alone", &json!([]), &json!([]))?;
+        shelf.run(
+            "UPDATE service_sessions SET registration=CAST(json_set(CAST(registration AS TEXT),
+             '$.owner',json_object('Agent','missing')) AS BLOB) WHERE session='alone';
+             INSERT INTO reader_cache VALUES('reader','block','route','model','translation');
+             INSERT INTO reader_sources VALUES('reader','block','alone');",
+        )?;
+        shelf.waited("alone", 30)?;
+        assert!(shelf.look()?.is_empty());
+        assert!(shelf.look()?.is_empty());
+        assert_eq!(shelf.look()?, ["alone"]);
+        assert!(shelf.left()?.is_empty());
+        assert_eq!(shelf.count("reader_sources")?, 0);
+        assert_eq!(shelf.count("reader_cache")?, 0);
         Ok(())
     }
 

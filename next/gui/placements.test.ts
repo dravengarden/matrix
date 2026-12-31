@@ -285,6 +285,18 @@ test("a session on a further Machine is created in the scope of that Machine", a
   expect(sent).toContain("/accounts/first-two/v1/commands");
 });
 
+test("Create offers the isolated gateway only on its confirmed Machine", () => {
+  const provider = "claude-deepseek";
+  const item = { provider, machine: "two", scope: "isolated" };
+  expect(choices({ projects, accounts: [item] }, provider)).toEqual([]);
+  expect(choices({ projects, accounts: [{ ...item, ready: false }] }, provider)).toEqual([]);
+  const raw = {projects, accounts: [{...item,ready:true}]};
+  expect(choices(raw, provider)).toEqual([
+    { provider, machine: "two", account: "isolated", project: "beta" },
+  ]);
+  expect(choices(raw, "claude-code")).toEqual([]);
+});
+
 test("a sleeping Machine does not disable the other Machine or move its projects", () => {
   for (const connected of [true, false, true]) {
     const snapshot = {

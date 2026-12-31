@@ -1048,3 +1048,139 @@ async fn saved_tail_requires_exact_overlap() -> Result<()> {
     assert_eq!(read(hint).await["events"].as_array().unwrap().len(), 2);
     Ok(())
 }
+
+// A tool call whose arguments an agent nested too deeply. It is stored as
+// it came, but no strict decoder reads it.
+fn deep(epoch: &str, seq: u64, depth: usize, text: &str) -> String {
+    let nested = format!("{}\"{text}\"{}", "[".repeat(depth), "]".repeat(depth));
+    raw(epoch, seq)
+        .replace("agent_message_chunk", "tool_call")
+        .replace("user_message_chunk", "tool_call")
+        .replace(
+            "\"content\":",
+            &format!("\"rawInput\":{nested},\"content\":"),
+        )
+}
+
+fn event(tx: &rusqlite::Transaction<'_>, seq: u64, raw: String) -> Result<()> {
+    transcript::Stream::new("n-0", "z")?.receive_report(tx, raw, seq, false)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_deep_event_hides_only_itself() -> Result<()> {
+    for (depth, text, readable) in [
+        (200, "plain", true),
+        (100, "widget", true),
+        (200, "widget", false),
+        (200, r"\u001b[0m", false),
+        // Beyond the limit of SQLite as well.
+        (2000, "cowboy_subagent widget", false),
+    ] {
+        let (_root, s) = fixture(1)?;
+        let odd = deep("z", 2, depth, text);
+        s.db.write_with(|tx| {
+            event(tx, 1, raw("z", 1))?;
+            event(tx, 2, odd.clone())?;
+            event(tx, 3, raw("z", 3))
+        })?;
+        s.follow("n-0", "z", 3).await?;
+        // The first page, an older one and what the open line reads next.
+        for ask in [
+            json!({"session":"n-0"}),
+            json!({"session":"n-0","before":3}),
+            json!({"session":"n-0","after":1}),
+        ] {
+            let got = page(&s, ask).await;
+            let at = |n| got.events.iter().find(|e| e.position == n);
+            for n in [1, 3] {
+                assert!(at(n).is_none_or(|e| e.frame == raw("z", n)));
+            }
+            let shown = &at(2).context("position lost")?.frame;
+            if readable {
+                assert_eq!(*shown, odd);
+                continue;
+            }
+            let shown: Value = serde_json::from_str(shown)?;
+            assert_eq!(
+                shown["frame"],
+                json!({"type":"worker_event","session_id":"n-0","event":{"event":"update","update":{
+                    "sessionUpdate":"notice","title":"This event cannot be shown","severity":"warning"}}})
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_deep_event_beside_a_picture_an_inline_answer_and_a_link() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let call = |seq, body: Value| {
+        json!({"type":"runtime","frame":{"type":"worker_event","session_id":"n-0","worker_epoch":"z","runtime_seq":seq,
+            "event":{"event":"update","update":body}}})
+        .to_string()
+    };
+    s.db.write_with(|tx| {
+        event(tx, 1, call(1, json!({"sessionUpdate":"tool_call","toolCallId":"a","title":"look"})))?;
+        event(tx, 2, call(2, json!({"sessionUpdate":"tool_call_update","toolCallId":"a","content":[
+            {"type":"content","content":{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}}]})))?;
+        event(tx, 3, deep("z", 3, 200, "widget"))?;
+        event(tx, 4, raw("z", 4))
+    })?;
+    s.follow("n-0", "z", 4).await?;
+    let picture = |seq| {
+        json!({"document":{"schema":"cowboy.widget/1","title":"t","root":
+            {"type":"image","alt":"a","src":{"kind":"event","seq":seq}}}})
+    };
+    let publish =
+        |op, seq| s.write_widget("n-0", op, "widgets.publish", &picture(seq), |_| Ok(true));
+    assert_eq!(publish("one", 1)?["state"], "ok");
+    assert_eq!(publish("two", 3)?["error"]["code"], "invalid_widget");
+    let source = serde_json::from_value(json!({"session":"n-0","before":4,"available":true}))?;
+    assert_eq!(
+        s.db.read_with(|tx| super::linked::excerpt(tx, &source, 100))?,
+        "4"
+    );
+    assert!(s.inline_seen(&super::control::inline::Offered::after("n-0", "z", 2))?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_widget_is_sent_at_its_first_and_latest_position() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let document = |n: u64| json!({"schema":"cowboy.widget/1","title":format!("step {n}"),"root":{"type":"text","text":"x".repeat(4000)}});
+    let write = |n: u64, action, args| -> Result<()> {
+        let done = s.write_widget("n-0", &format!("op{n}"), action, &args, |_| Ok(true))?;
+        assert_eq!(done["state"], "ok", "{done}");
+        Ok(())
+    };
+    write(
+        1,
+        "widgets.publish",
+        json!({"widget_id":"a","document":document(1)}),
+    )?;
+    for n in 2..=200 {
+        let update = json!({"widget_id":"a","expected_revision":n - 1,"change":{"type":"replace","document":document(n)}});
+        write(n, "widgets.update", update)?;
+    }
+    // Every position stays, so no page and no cursor changes.
+    let mut full = Vec::new();
+    for ask in [
+        json!({"session":"n-0","before":73}),
+        json!({"session":"n-0"}),
+    ] {
+        let read = page(&s, ask).await;
+        assert!(serde_json::to_vec(&read)?.len() < 64 * 1024);
+        for e in read.events {
+            let frame: Value = serde_json::from_str(&e.frame)?;
+            let event = &frame["frame"]["event"];
+            if event["event"] == "presentation" {
+                continue;
+            }
+            assert_eq!(event["update"]["title"], "step 200");
+            full.push(e.position);
+        }
+    }
+    assert_eq!(full, [1, 200]);
+    Ok(())
+}

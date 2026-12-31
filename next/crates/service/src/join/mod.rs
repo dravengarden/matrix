@@ -48,6 +48,7 @@ pub(crate) mod manage;
 pub(crate) mod models;
 pub(crate) mod modes;
 pub(crate) mod quota;
+pub(crate) mod traces;
 mod usage;
 pub(crate) mod usage_totals;
 pub(crate) use machine::forget_load_readings;
@@ -145,6 +146,7 @@ type Places = dyn Fn(&str) -> Result<Vec<String>, account_authority::Reason> + S
 
 #[derive(Clone)]
 pub struct Joined {
+    pub(crate) traces: Option<traces::Traces>,
     push: Option<session_push::Push>,
     db: Journal,
     catalog: Arc<Catalog>,
@@ -160,6 +162,7 @@ pub struct Joined {
     pub(crate) settings_integration: bool,
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
+    gateway_account: bool,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
     person_prompts: bool,
     session_options: bool,
@@ -201,6 +204,8 @@ pub struct Joined {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Registration {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delegation: Option<control::create::Delegation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scope: Option<String>,
     owner: Principal,
@@ -316,6 +321,10 @@ impl Intake {
 }
 
 impl Joined {
+    pub(crate) fn with_traces(mut self, traces: Option<traces::Traces>) -> Self {
+        self.traces = traces;
+        self
+    }
     pub(crate) fn with_profiles(mut self, on: bool) -> Self {
         self.agent_profiles = on;
         self
@@ -323,6 +332,7 @@ impl Joined {
     /// The fixture routes one host-approved account per journal.
     pub fn new(db: Journal, catalog: Arc<Catalog>, scope: String) -> Self {
         let service = Self {
+            traces: None,
             push: None,
             now: Arc::new(|| {
                 std::time::SystemTime::now()
@@ -358,6 +368,7 @@ impl Joined {
             settings_integration: false,
             roots: Default::default(),
             projects: None,
+            gateway_account: false,
             provider_kinds: Arc::default(),
             person_prompts: false,
             session_options: false,
@@ -600,9 +611,15 @@ impl Joined {
                 caller.signed_in() || !self.person_only(&c.provider, None),
                 "person required"
             );
-            Self::check_name(&c.provider)?;
+            if !(self.gateway_account && c.provider == "claude-deepseek") {
+                Self::check_name(&c.provider)?;
+            }
             let provider = self.catalog.pin(&c.provider)?;
             registration = Some(Registration {
+                delegation: match control.as_ref().and_then(|o| o.place.as_ref()) {
+                    Some(control::create::Place::Delegate(task)) => Some(task.clone()),
+                    _ => None,
+                },
                 scope: self.create_scope(c)?,
                 owner: match &control {
                     Some(order) => self.registration(&order.caller)?.owner,
@@ -1024,6 +1041,11 @@ impl Joined {
             let (reg, id) = (intake.registration.clone(), intake.id.clone());
             self.check_person_send(session, &reg, request)?;
             self.person_sent(session, &reg, request, &id)?;
+            if let Some(traces) = &self.traces
+                && matches!(request, Request::Create(_) | Request::Prompt(_))
+            {
+                traces.queued(session, &id);
+            }
             let result = self
                 .run_input(session, (self.now)(), None, Some(intake))
                 .await;

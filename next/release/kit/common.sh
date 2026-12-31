@@ -32,7 +32,7 @@ steady() { # healthy, then 12 s later still the same process, answering at once:
   [ "$(same_run)" = "$was" ] && grep -q ActiveState=active <<<"$was" && answers && [ "$(same_run)" = "$was" ]; }
 machine_back() { # information only: a Machine that is away does not make a version red
   local i; for i in $(seq "${MACHINE_WAIT:-90}"); do
-    answer | python3 -I -c 'import json,sys; sys.exit(any(v is not None for v in json.load(sys.stdin)["machine_away_since_ms"].values()))' 2>/dev/null && { echo "the Machine is connected"; return; }
+    answer | python3 -IB "$HERE/availability.py" 2>/dev/null && { echo "required Machines connected"; return; }
     sleep 1; done; echo "NOTE: the Machine is not back after ${MACHINE_WAIT:-90} s, look at it"; }
 last_copy() { answer | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["last_backup_ms"] or 0)' 2>/dev/null || echo 0; }
 fresh_copy() { # the service copies its ledger; then the copy is there, whatever comes
@@ -44,7 +44,7 @@ quiet() { # $1 = --busy: running turns, questions and waiting prompts are accept
   local rc i
   for i in 1 2 3; do
     fresh_copy || no "no fresh copy of the ledger"
-    python3 -I "$HERE/quiet.py"; rc=$?
+    python3 -IB "$HERE/quiet.py" "$E/service.json" "$(answer || echo INVALID)"; rc=$?
     [ $rc = 0 ] && return 0
     [ $rc = 3 ] && [ "${1:-}" = --busy ] && return 0
     [ $rc = 4 ] || break
@@ -132,10 +132,15 @@ window() {
   python3 -IB "$HERE/window.py" || exit 9
 }
 
-preflight() { # preflight ID CONFIGURATION: the units and the edge are those that run now, and the program accepts the configuration
+check_places() { python3 -IB "$HERE/check_places.py" "$1" "$E/approved-provider-machines.json" || no "provider placement rejected"; }
+warn_places() { (check_places "$1") >&2 || echo "warning: provider placement check failed, continuing rollback" >&2; }
+
+preflight() { # preflight ID CONFIGURATION [UNIT]: the units and the edge are those that run now, but for the one UNIT that was read, and the program accepts the configuration
   local d="$H/releases/$1" file=$2 name
+  check_places "$file"
+  [ -z "${3:-}" ] || systemd-analyze verify "$d/host/$3" || no "$3 is not a good unit"
   for name in Caddyfile matrix-next-edge.service matrixnext.slice matrix-next-upload.service matrix-next-upload.timer matrix-next-backup.timer; do
-    cmp -s "$d/host/$name" "$H/current/host/$name" || no "$name differs from the one that runs, that is not a release of the program alone"
+    [ "$name" = "${3:-}" ] || cmp -s "$d/host/$name" "$H/current/host/$name" || no "$name differs from the one that runs, that is not a release of the program alone"
   done
   systemd-run --quiet --pipe --wait --collect -p User=matrix-next -p PrivateNetwork=yes -p ProtectSystem=strict -p "LoadCredential=probe:$file" --expand-environment=no "$(command -v sh)" -ec 'exec "$1" --check-config "$CREDENTIALS_DIRECTORY/probe"' check "$d/service/bin/service" || no "candidate configuration rejected"
 }

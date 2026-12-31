@@ -5,7 +5,7 @@ import { assertPrivate, bundle, edgeRequests, fault, fonts, missing, remote, sce
 import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createSecureServer } from "node:http2";
 import type { OutgoingHttpHeaders, ServerResponse } from "node:http";
@@ -148,6 +148,10 @@ const pages = new Set<ServerResponse>();
 let signedIn = true;
 /** Packed bytes per second for the files of the page, as over a mobile line. */
 let rate: number | undefined;
+/** The slow line of the update cases, and how long an answer takes there. */
+const RATE = Number(process.env["RATE"] ?? "35000");
+const LATENCY = Number(process.env["LATENCY"] ?? "300");
+let latency: number | undefined;
 /** Compressed bytes and answers per file on the slow line. */
 const lineBytes = new Map<string, [number, number]>();
 let free = 0;
@@ -931,6 +935,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
       ...(offers.has("noHolds") ? {} : { prompt_holds: true }),
+      ...(offers.has("blocks") ? { translation_blocks: true } : {}),
       ...(offers.has("translation") ? { settings_translation: true } : {}),
       ...(offers.has("manageExtensions") ? { settings_extension_management: true } : {}),
       ...(offers.has("experiments") ? { settings_experiments: true } : {}),
@@ -1208,6 +1213,20 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     ];
     return json({ entries, truncated: false, hidden: 1, base: true, revision: "v-1" });
   }
+  if (offers.has("blocks") && path.startsWith("/v1/translation/")) {
+    translated.push(path);
+    const { blocks } = JSON.parse(body);
+    const results = [];
+    for (const b of blocks) {
+      assert.deepEqual(b.sessions, [presentation.session]);
+      assert.equal(b.block_hash, createHash("sha256").update(b.en_markdown).digest("hex"));
+      assert(!b.en_markdown.includes("\n\n"));
+      if (path.endsWith("/blocks"))
+        results.push({id:b.id,block_hash:b.block_hash,status:"verified",
+          translated_md:b.en_markdown.includes("First paragraph")?"译文1":"译文0"});
+    }
+    return json({ provider_model: "codex/fixture:low", results });
+  }
   if (offers.has("translation") && path === "/v1/settings/translation")
     return json({ dataset: "a".repeat(64), revision: 1, values: { enabled: true, default_mode: "en" } });
   if (offers.has("translation") && path.startsWith("/v1/translation/documents"))
@@ -1298,7 +1317,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   const bytes = await readFile(join(dist, file)).catch(() => undefined);
   // The service knows no such address. Before it kept earlier parts it said 401 for them.
   if (bytes === undefined) return json({}, dist !== newest && file.startsWith("/assets/") ? 401 : 404);
-  if (offers.has("shellValidator") && (file === "/index.html" || file === "/sw.js")) {
+  if (offers.has("shellValidator") && !file.startsWith("/assets/")) {
     const tag = '"' + createHash("sha256").update(bytes).digest("hex") + '"';
     reply.setHeader("etag", tag);
     const held = reply.req.headers["if-none-match"] === tag;
@@ -1365,7 +1384,7 @@ async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?
   // must release the line for the next connection, including during RTT.
   let closed = false;
   reply.once("close", () => { closed = true; });
-  await pause(bundle ? 300 : 200);
+  await pause(latency ?? (bundle ? 300 : 200));
   if (closed || reply.destroyed) return;
   const packed = gzipSync(bytes);
   lineBytes.set(file, [lineBytes.get(file)?.[0] ?? 0, (lineBytes.get(file)?.[1] ?? 0) + 1]);
@@ -1575,10 +1594,10 @@ const comesBack = (page: Page): Promise<boolean> =>
 
 // The original page opens an explicit session from the URL. These cases
 // start on its rendered transcript, independent of offline cache timing.
-async function readPresented(context:BrowserContext,url:string,phone:boolean,bilingual:boolean) {
+async function readPresented(context:BrowserContext,url:string,phone:boolean,bilingual:boolean,blocks=false) {
   translator="works";
   translated.length=0;
-  const page=await openWorkSession(context,url,["message_pins","translation"]);
+  const page=await openWorkSession(context,url,["message_pins",blocks?"blocks":"translation"]);
   const card=page.locator('[data-pinned-doc-card="n-pin-example"]').filter({visible:true}).first();
   await until("watching the session",async()=>pages.size>0);
   assert.equal(await card.count(),0);
@@ -1596,7 +1615,10 @@ async function readPresented(context:BrowserContext,url:string,phone:boolean,bil
     await visible("译文0").waitFor({timeout:8000});
     await visible("译文1").waitFor({timeout:8000});
     assert(await visible("First paragraph").isVisible());
-    assert(translated.includes("open/"));
+    if (blocks) {
+      assert(translated.includes("/v1/translation/blocks"));
+      assert(translated.every(p=>["/v1/translation/blocks","/v1/translation/cached"].includes(p)));
+    } else assert(translated.includes("open/"));
   } else {
     await pause(500);
     assert.deepEqual(translated,[]);
@@ -3180,6 +3202,29 @@ const cases: Readonly<
     await toggle.click();
     await panel.getByText("This service does not renew prompt caches.").waitFor();
     assert.equal(await toggle.isChecked(), false);
+  },
+  async editingRail(context, url, phone) {
+    if (!phone) return;
+    const page = await openWorkSession(context, url, ["answered"]);
+    const row = page.locator("[data-mobile-focus-format-row]").first();
+    await row.waitFor({ state: "attached" });
+    assert.equal(await row.locator("button").count(), 0);
+    await type(page, phone, "first edit");
+    await page.evaluate(() => {
+      const viewport = window.visualViewport!;
+      Object.defineProperty(viewport, "height", { configurable: true, value: innerHeight - 300 });
+      viewport.dispatchEvent(new Event("resize"));
+    });
+    await row.getByRole("button", { name: "Customize toolbar" }).waitFor();
+    await row.getByRole("button", { name: "Hide keyboard" }).click();
+    await page.evaluate(() => {
+      const viewport = window.visualViewport!;
+      Reflect.deleteProperty(viewport, "height");
+      viewport.dispatchEvent(new Event("resize"));
+    });
+    await sendNext(page, phone);
+    await page.getByText("Answer to first edit").first().waitFor();
+    assert.deepEqual(prompts().map(row => row["text"]), ["first edit"]);
   },
   // Smoke test of a page release: the stored quota, one answered message, a reload.
   async releaseSmoke(context, url, phone) {
@@ -6395,6 +6440,7 @@ const cases: Readonly<
   // A file read in two languages. Whatever the translator does, the original
   // stays, and only a quiet line says that something is missing.
   presentedEnglish: (context,url,phone) => readPresented(context,url,phone,false),
+  presentedBlocks: (context,url,phone) => readPresented(context,url,phone,true,true),
   presentedBilingual: (context,url,phone) => readPresented(context,url,phone,true),
   async bilingual(context, url, phone) {
     translator = "works";
@@ -7631,7 +7677,8 @@ const cases: Readonly<
     offers.add("shellValidator");
     await type(page, phone, "still typing");
     await pause(1500);
-    rate = 35_000;
+    rate = RATE;
+    latency = LATENCY;
     dist = newest;
     lineBytes.clear();
     const since = Date.now();
@@ -7645,12 +7692,11 @@ const cases: Readonly<
       await pause(1500);
     }
     if (!(await runs(page, newest))) {
-      await until("the bar", () => updateButton(page).isVisible(), 90_000);
+      await until("the bar", () => updateButton(page).isVisible(), 200_000);
       console.log("bar after", Math.round((Date.now() - since) / 1000), "s");
       assert(await runs(page, before ?? ""));
       assert.equal(await read(page, phone), "still typing");
-      await updateButton(page).click();
-      await until("the new page", () => runs(page, newest));
+      await takeUpdate(page);
     }
     await editorOf(page, phone).waitFor();
     assert.equal(await read(page, phone), "still typing");
@@ -7663,19 +7709,111 @@ const cases: Readonly<
     const page = await old(context, url, phone);
     offers.add("shellValidator");
     await type(page, phone, "still typing");
-    rate = 35_000;
+    rate = RATE;
+    latency = LATENCY;
     dist = newest;
     lineBytes.clear();
     const since = Date.now();
-    await until("the bar", () => updateButton(page).isVisible(), 90_000);
+    // As a person who returns to the tab.
+    await page.evaluate(() => dispatchEvent(new Event("focus")));
+    await until("the bar", () => updateButton(page).isVisible(), 200_000);
     console.log("bar after", Math.round((Date.now() - since) / 1000), "s");
     assert(await runs(page, before ?? ""));
     assert.equal(await read(page, phone), "still typing");
-    await updateButton(page).click();
-    await until("the new page", () => runs(page, newest));
+    await takeUpdate(page);
     await editorOf(page, phone).waitFor();
     assert.equal(await read(page, phone), "still typing");
     console.log("bytes", JSON.stringify([...lineBytes].filter(([path]) => !path.startsWith("/v1/"))));
+  },
+  // A device without anything, on a slow line. No file comes twice, and what
+  // the first conversation does not need comes after it.
+  async firstVisitSlow(context, url, phone) {
+    start(["shellValidator"]);
+    rate = RATE;
+    latency = LATENCY;
+    free = 0;
+    lineBytes.clear();
+    const page = context.pages()[0] ?? await context.newPage();
+    const since = Date.now();
+    const seconds = (from: number): number => Math.round((Date.now() - from) / 100) / 10;
+    const sum = (): number => [...lineBytes.values()].reduce((sum, [bytes]) => sum + bytes, 0);
+    await page.goto(url + "?session=n-second", { waitUntil: "commit", timeout: 60_000 });
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor({ timeout: 240_000 });
+    console.log("readable after", seconds(since), "s, bytes", sum(), "files", lineBytes.size);
+    await until("the stored app", () => page.evaluate(async () => Boolean(await caches.match("/"))).catch(() => false), 240_000);
+    await pause(4000);
+    const twice = [...lineBytes].filter(([, [, times]]) => times > 1).map(([path, [bytes, times]]) => `${path.replace(/[0-9a-f]{50,}/, "")} ${String(times)}x ${String(bytes)}`);
+    console.log("stored after", seconds(since), "s, bytes", sum(), "files", lineBytes.size, "twice:", twice.join(", ") || "none");
+    lineBytes.clear();
+    const again = Date.now();
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor({ timeout: 60_000 });
+    console.log("readable again after", Date.now() - again, "ms");
+    await pause(8000);
+    console.log("bytes of that opening", JSON.stringify([...lineBytes]));
+    if (!process.env["COMPARE"]) assert.deepEqual(twice, []);
+  },
+  // A tap while an update is on its way. The line is the conversation's while it
+  // opens, and the update still arrives.
+  async updateTap(context, url, phone) {
+    const page = await old(context, url, phone);
+    offers.add("shellValidator");
+    await type(page, phone, "still typing");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).first().click();
+    rate = RATE;
+    latency = LATENCY;
+    dist = newest;
+    lineBytes.clear();
+    const total = (): number => [...lineBytes].filter(([path]) => path.startsWith("/assets/")).reduce((sum, [, [bytes]]) => sum + bytes, 0);
+    const since = Date.now();
+    await page.evaluate(() => navigator.serviceWorker.controller?.postMessage({ type: "matrix.refresh-shell" }));
+    await until("the update on its way", () => total() > 8000, 60_000);
+    // The conversation takes a while, like on a line of this kind.
+    slow = () => 2500;
+    const tapped = Date.now();
+    await rowOf(page, "n-third").click();
+    // What was on the line already.
+    await pause(LATENCY + 300);
+    const early = total();
+    await destination(page, phone, "n-third");
+    const meanwhile = total() - early;
+    console.log("conversation after", Date.now() - tapped, "ms, update bytes meanwhile", meanwhile);
+    slow = undefined;
+    const stored = build(await readFile(join(newest, "index.html"), "utf8"));
+    await until("the stored update", () => page.evaluate(async (stored) => {
+      for (const name of await caches.keys())
+        if ((await (await (await caches.open(name)).match("/"))?.text() ?? "").includes(stored)) return true;
+      return false;
+    }, stored).catch(() => false), 180_000);
+    console.log("stored after", Math.round((Date.now() - since) / 100) / 10, "s, bytes", total());
+    // The line has a rest of 4 KB pieces at most.
+    if (!process.env["COMPARE"]) assert(meanwhile < 10_000, "the update held the line");
+  },
+  // A tab of the earlier release stays open while the newer page is already
+  // stored and the worker has started again. It still gets its own files.
+  async updateOldFile(context, url, phone) {
+    const page = await old(context, url, phone);
+    await type(page, phone, "still typing");
+    dist = newest;
+    await page.evaluate(() => navigator.serviceWorker.controller?.postMessage({ type: "matrix.refresh-shell" }));
+    const wanted = build(await readFile(join(newest, "index.html"), "utf8"));
+    await until("the stored new page", () => page.evaluate(async (wanted) =>
+      (await (await caches.match("/"))?.text() ?? "").includes(wanted), wanted));
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("ServiceWorker.enable");
+    await cdp.send("ServiceWorker.stopAllWorkers");
+    await pause(1000);
+    requests = [];
+    const loaded = await page.evaluate(async () => {
+      const path = new URL(document.querySelector<HTMLScriptElement>("script[data-old]")?.src ?? "").pathname;
+      for (const name of await caches.keys()) await (await caches.open(name)).delete(path);
+      const answer = await fetch(path);
+      const digest = await crypto.subtle.digest("SHA-256", await answer.arrayBuffer());
+      const text = Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, "0")).join("");
+      return { ok: answer.ok && path.includes(text), missing: (await fetch("/assets/nobody-12345678.js")).status };
+    });
+    assert.deepEqual(loaded, { ok: true, missing: 404 });
+    console.log("new list read:", requests.filter((path) => path === "/bundle-hashes.json").length);
   },
   async update(context, url, phone) {
     const page = await old(context, url, phone);
@@ -7952,6 +8090,16 @@ const updateButton = (page: Page) =>
     .or(page.getByRole("button", { name: /is ready\. Reload/ }))
     .filter({ visible: true })
     .first();
+/** Presses Update. The files may still be arriving: then the notice says that it
+ *  waits, and the page opens by itself, however slow the line is. */
+async function takeUpdate(page: Page): Promise<void> {
+  const button = updateButton(page);
+  const said = await button.getAttribute("data-update-action") ?? await button.textContent();
+  await button.click();
+  const since = Date.now();
+  await until("the new page after " + String(said), () => runs(page, newest), 120_000);
+  console.log("bar said", said, "and the new page came after", Date.now() - since, "ms");
+}
 /** The service restarts with the new page. */
 function renew(): void {
   dist = newest;
@@ -8556,6 +8704,9 @@ execFileSync(
   ),
   { stdio: "ignore" },
 );
+// Chromium stores nothing from a host whose certificate errors are ignored as a
+// whole. This key alone is trusted, so the browser's cache works as in life.
+const spki = createHash("sha256").update(new X509Certificate(await readFile(cert)).publicKey.export({ type: "spki", format: "der" })).digest("base64");
 const server = createSecureServer({ allowHTTP1: true, key: await readFile(key), cert: await readFile(cert) }, (ask, answer) => {
   const reply = answer as unknown as ServerResponse;
   readText(ask)
@@ -8620,7 +8771,7 @@ try {
         for (let round = 1; round <= rounds; round++) {
           scenario("");
           const context = await browser.launchPersistentContext(join(dir, label + String(round)), {
-            args: engine === "chromium" ? ["--ignore-certificate-errors"] : [],
+            args: engine === "chromium" ? ["--ignore-certificate-errors-spki-list=" + spki] : [],
             ignoreHTTPSErrors: true,
             isMobile: phone,
             hasTouch: phone,

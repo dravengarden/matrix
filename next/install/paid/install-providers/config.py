@@ -8,13 +8,17 @@ def require(ok):
 def sha(b):return 'sha256:'+hashlib.sha256(b).hexdigest()
 
 def add(previous,source,share,content,out,provider,scope,account,signer,*,machine,cwd,generation,exit_id,network):
-    require(provider in ('codex-deepseek','deepseek-harness'))
+    require(provider in ('codex-deepseek','deepseek-harness','claude-deepseek'))
     return build(previous,source,share,content,out,provider,scope,account,signer,
                  machine=machine,cwd=cwd,generation=generation,exit_id=exit_id,network=network)
 
 
 def build(previous,source,share,content,out,provider,scope,account,signer,*,machine,cwd,generation,exit_id,network):
-    require(provider in ('codex-deepseek','deepseek-harness','matrix-pi-openai'))
+    require(provider in ('codex-deepseek','deepseek-harness','matrix-pi-openai','claude-deepseek'))
+    shared = machine in previous.get("shared_provider_machines", [])
+    require(provider != "claude-deepseek" or shared)
+    if shared:
+        require(Path(previous.get("account_vault","")).is_absolute())
     select=runpy.run_path(str(Path(__file__).with_name('placement.py')))['target']
     place=select(previous,machine,cwd,generation,exit_id,network)
     require(re.fullmatch('[A-Za-z0-9_-]{1,48}',scope) and scope!=previous['scope'])
@@ -38,6 +42,8 @@ def build(previous,source,share,content,out,provider,scope,account,signer,*,mach
     require(signed['id']==provider)
     if provider == "codex-deepseek":
         runpy.run_path(str(source/"next/plugins/prepare.py"))["verify"](provider,signed)
+    if provider == "claude-deepseek":
+        gateway_contract(source, signed)
     fingerprint=signed['compatibility']['auth_contract_fingerprint']
     result=out/scope
     result.mkdir(mode=0o700)
@@ -60,4 +66,27 @@ def build(previous,source,share,content,out,provider,scope,account,signer,*,mach
         provider_version=release['plugin_version'], provider_generation_digest=release['artifact_digest'],
         auth_contract_fingerprint=fingerprint, provider_directory=str(result),
         provider_policy=str(policy), service_signer=str(signer))
+    if shared:
+        accounts[scope]["one_sign_in"] = scope
+    else:
+        # Preserve the original single-place installation on native sign-in.
+        for field in ("policy", "plugin"):
+            accounts[scope][field]["limits"].update(sessions_at_once=1, turns_at_once=1)
     return cfg
+
+
+def gateway_contract(source, signed):
+    # Exact old isolated CLI, with no subscription method or alternate gateway.
+    old=json.loads((source/"plugins/claude-deepseek/provider.json").read_text())
+    auth=signed["authentication"]
+    require(signed["id"] == old["id"] == "claude-deepseek")
+    require(auth == old["authentication"] and auth["portable_schema"] == "deepseek-api-key-v1"
+            and auth["projection_schema"] == "claude-deepseek-gateway-v1"
+            and [m["id"] for m in auth["methods"]] == ["api-key"])
+    runtime=signed["runtime"]
+    require(runtime == old["runtime"])
+    env=runtime["environment"]
+    require(env["DISABLE_LOGIN_COMMAND"] == "1" and
+            env["ANTHROPIC_BASE_URL"] == {"source":"sidecar_url","sidecar":"deepseek-gateway"})
+    require(all(r["retry_once_without_visible_update"] is False
+                for r in runtime["behavior"]["error_rules"]))

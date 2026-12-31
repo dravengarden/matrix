@@ -13,6 +13,10 @@ export function productName(file: string, source: string): string {
       return source.replace("COWBOY SECURITY", label("COWBOY SECURITY", "Matrix Security"));
     case "app/AppMainPaneBody.tsx":
       return source.replaceAll("managed by cowboy", "managed by " + label("cowboy"));
+    case "settings/v4/Section8Account.tsx":
+      // The adapter uses a lowercase provider ID for sign-in and renewal.
+      return source.replace("Primary sign-in · {methodLabel}",
+        'Primary sign-in · {globalThis.matrixOnlyNew === true && methodLabel === "matrix" ? "Matrix" : methodLabel}');
     case "settings/v4/OperationalSections.tsx":
       return source.replace(">cowboy ·", ">" + label("cowboy") + " ·");
     case "MachineProjects.tsx":

@@ -1,3 +1,4 @@
+import { SessionWait } from "./SessionWait";
 import { Alert, Box, Button, Stack, Typography } from "@mui/material";
 import WarningAmberRounded from "@mui/icons-material/WarningAmberRounded";
 import { useEffect, useState } from "react";
@@ -31,10 +32,10 @@ export function useSessionAccountControl(session: SessionMeta | undefined): {
   // The Machine refused the start, not the account.
   const ownWait = session?.resource_wait_action !== undefined;
   const reason = control && session ? sessionParkedReason(control, session.id, ownWait ? undefined : wait, Date.now(), model, session.resource_wait_kind) : undefined;
-  const parked = reason && (wait || reason.uncertain) ? reason : undefined;
+  const parked = reason && (wait || session?.next_wait_step || reason.uncertain) ? reason : undefined;
   const identity = session ? sessionAccountIdentity(data, session) : undefined;
   const provider = session ? providerName(session.provider, session.provider_version, session.provider_generation_digest) : "";
-  return { control, parked, title: `${provider} · ${identity?.label ?? ""}`, refresh };
+  return { control, parked, title: identity?.label ? `${provider} · ${identity.label}` : provider, refresh };
 }
 
 /** Acknowledge one uncertain target effect after the owner checked it. The
@@ -98,7 +99,10 @@ export function SessionAccountState({ session }: { session: SessionMeta }): Reac
 export function AccountParkedStatus({ sessionId, desktop }: { sessionId: string; desktop: boolean }): React.JSX.Element | null {
   const session = useSessionByIdFromList(sessionId);
   const { parked, title, refresh } = useSessionAccountControl(session);
-  if (!session || !parked) return null;
+  if (!session) return null;
+  // Account limits and uncertain actions take precedence over a simultaneous start.
+  const step = !parked && !session.resource_wait_action ? session.next_wait_step : undefined;
+  if (!step && !parked) return null;
   return <Stack data-account-parked-status data-composer-stack-slot="quota" role="status" aria-live="polite"
     direction="row" alignItems="center" spacing={0.75}
     sx={{
@@ -106,11 +110,13 @@ export function AccountParkedStatus({ sessionId, desktop }: { sessionId: string;
       minHeight: desktop ? desktopSize(28) : mobileComposerPanelHeaderMinHeight,
       ...(desktop && { borderBottom: 1, borderColor: "divider" }),
     }}>
-    <WarningAmberRounded sx={{ fontSize: glyphSize(16), flexShrink: 0, color: "warning.main" }} />
-    <Typography variant="caption" component="span" sx={{ flex: 1, minWidth: 0, color: "text.secondary", overflowWrap: "anywhere" }}>
-      <Box component="span" sx={{ color: "text.primary", fontWeight: 650 }}>{title}</Box>
-      {" · "}{parked.text}
-    </Typography>
-    {parked.uncertain && <UncertainEffectAcknowledge session={session.id} effect={parked.uncertain} onDone={() => void refresh()} />}
+    {step ? <SessionWait key={sessionId + ":" + step} step={step} title={title} /> : parked && <>
+      <WarningAmberRounded sx={{ fontSize: glyphSize(16), flexShrink: 0, color: "warning.main" }} />
+      <Typography variant="caption" component="span" sx={{ flex: 1, minWidth: 0, color: "text.secondary", overflowWrap: "anywhere" }}>
+        <Box component="span" sx={{ color: "text.primary", fontWeight: 650 }}>{title}</Box>
+        {" · "}{parked.text}
+      </Typography>
+      {parked.uncertain && <UncertainEffectAcknowledge session={session.id} effect={parked.uncertain} onDone={() => void refresh()} />}
+    </>}
   </Stack>;
 }

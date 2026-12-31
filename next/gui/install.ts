@@ -22,6 +22,7 @@ import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
 import { CheckoutReport } from "./checkouts.ts";
+import { Timings } from "./timings.ts";
 import { TrashClock } from "./trashClock.ts";
 import { Library, sessionDraftRequest } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
@@ -29,7 +30,7 @@ import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
 import { documents, documentRequest } from "./documents.ts";
 import { SessionTools } from "./sessionTools.ts";
-import { translationRequest } from "./translation.ts";
+import { Reader } from "./blocks.ts";
 import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
 import { resources } from "./resources.ts";
@@ -75,6 +76,7 @@ import { LATER, heldAction, folderTrashConfirmation } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
 import { offered, type Change, type Changed } from "./manage.ts";
 import { signedTransport } from "./proof.ts";
+import { browserRequest, browsersOffered, browserStream, withBrowsers } from "./machineBrowser.ts";
 import { deviceDataset, deviceRows, localTransport, openMain, validDataset } from "./off.ts";
 const migrating = document.currentScript?.dataset["old"] !== "off";
 const main = document.currentScript?.dataset["main"];
@@ -84,7 +86,15 @@ let uiLogs = new UiLogs();
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
 import { movedAccounts } from "../install/claude-guard.ts";
-const network = globalThis.fetch.bind(globalThis);
+const timings = new Timings(globalThis.fetch.bind(globalThis),
+  /adapter-([0-9a-f]{12})/.exec(document.currentScript?.getAttribute?.("src") ?? "")?.[1] ?? "");
+const network: typeof timings.fetch = migrating ? globalThis.fetch.bind(globalThis) : async (input, init) => {
+  const reply = await timings.fetch(input, init);
+  if (!active && watchFirst && (reply.ok || reply.status === 304) &&
+      new URL(input instanceof Request ? input.url : input, location.href).origin === location.origin)
+    globalThis.dispatchEvent(new Event("matrix:server-reached"));
+  return reply;
+};
 const Native = globalThis.WebSocket;
 /** The conversation of the address. The page takes it out before its line starts. */
 const asked = !migrating && main && globalThis.location ? openingSession(new URL(location.href)) :
@@ -187,6 +197,7 @@ const earlier = new EarlierText({
   tell: (message) => active?.tell(message),
 });
 const library = new Library(call);
+let docReader = new Reader();
 const checkoutReport = new CheckoutReport(call);
 Object.assign(globalThis, { matrixCheckoutReport: checkoutReport });
 const trashClock = new TrashClock();
@@ -199,6 +210,7 @@ Object.assign(globalThis, {
   matrixExtensions: (session: string) => active?.connected()?.checkout.extensions(session) === true,
   matrixRepository: (session: string) => active?.connected()?.checkout.repository(session) === true,
   matrixSettings: settings,
+  matrixTimings: timings.monitor,
   matrixAccountAction: (account: unknown, action: unknown) => accountActionForPerson(account, action, call),
   matrixQueue: async (session: string, edit: Edit): Promise<Edited> =>
     (await active?.connected()?.edit(session, edit)) ?? { state: "refused", reason: away("new") },
@@ -267,7 +279,9 @@ function forgetPage(): void {
 
 function publish(next: Access, finishReply = false): void {
   if (next === "signed-out") {
+    docReader = new Reader();
     trashClock.clear();
+    timings.clear();
     if (!migrating) forgetPage();
   }
   if (next === state) return;
@@ -379,6 +393,7 @@ function drawn(): Drawn[] {
 }
 const priority = new OpenFirst();
 if (!migrating) Object.assign(globalThis, {
+  matrixUploadProgress: (session: string, operation: string) => active?.reading()?.uploadProgress(session, operation),
   matrixWeakLine: () => active?.reading()?.weak === true,
 });
 const READABLE = "matrix-readable";
@@ -523,11 +538,13 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
               detail: { provider_accounts: 1 },
             }));
         });
-        return initial;
+        return withBrowsers(choice, initial, call);
       }
     }
     const response = await dashboard(req, path, choice, descriptor, call).catch(() => no("Account status unavailable."));
-    if (response) return response;
+    if (response)
+      return path === "/api/provider-accounts" && req.method === "GET"
+        ? withBrowsers(choice, response, call).catch(() => no("Account status unavailable.")) : response;
   }
   if (path === "/api/automations" || path.startsWith("/api/automations/") || path === "/api/cards/query") {
     if (choice === undefined) await readChoice(req.signal).catch(() => false);
@@ -560,14 +577,13 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
     if (choice === undefined) await readChoice(req.signal).catch(() => false);
+    const browser = descriptor && await browserRequest(req, path, choice, descriptor, call);
+    if (browser) return browser;
     const login = await sessionLogin(req,choice,descriptor,call,sessionStorage,showLoginSteps);
-    if (login) return login;
+    if (login) return path === "/api/provider-accounts" ? withBrowsers(choice, login, call) : login;
   }
-  // A document can open before the first list.
-  if (path.startsWith("/api/doc-translation/") && choice === undefined)
-    await readChoice(req.signal).catch(() => false);
-  const translation = await translationRequest(req, path, choice, call, descriptor);
-  if (translation) return translation;
+  const translation = await docReader.request(req, path, () => choice, readChoice, call, descriptor);
+  if (translation !== undefined) return translation;
   const skill = await skillRequest(req, path, choice, call);
   if (skill) return skill;
   const before = choice;
@@ -731,7 +747,9 @@ async function call(path: string, init: RequestInit): Promise<Response> {
   const wait = !migrating && foregroundRead(path, init);
   if (wait) {
     const generation = signOutGeneration;
+    const asked = performance.now();
     await wait;
+    init = Object.assign({ ...init }, { waited: performance.now() - asked });
     if (generation !== signOutGeneration || page.left) throw new Error("Sign in again.");
   }
   // Only idempotent background queries can be stopped and tried again.
@@ -962,6 +980,25 @@ function conversation(session: string, req: Request): Promise<Response> {
   return answer.promise;
 }
 
+/** What this device holds of it. On a new device nothing is stored yet, and the
+ *  document that has just come from the service is not read a second time. */
+async function heldPage(): Promise<Response | undefined> {
+  const order = (name: string): number => Number(/^(?:matrix-v|cowboy-v)(\d+)-shell$/.exec(name)?.[1] ?? 0);
+  try {
+    // What the page or its worker has read last (off-worker.js).
+    const seen = await caches.match("/matrix-seen", { cacheName: "matrix-seen" });
+    if (seen) return seen;
+    const names = (await caches.keys()).filter((name) => order(name) > 0).sort((a, b) => order(b) - order(a));
+    for (const name of names) {
+      const page = await caches.match("/", { cacheName: name });
+      if (page) return page;
+    }
+  } catch {
+    // The page is asked for as a whole.
+  }
+  return undefined;
+}
+
 async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : input, location.href);
   if (!migrating && url.origin === location.origin && (url.pathname === "/sw.js" ||
@@ -973,13 +1010,20 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     // A timestamp would discard the static shell's validator on each check.
     if (!migrating && !(input instanceof Request) && (init?.method ?? "GET") === "GET")
       return priority.background(async signal => {
-        const cached = await globalThis.caches?.match("/").catch(() => undefined);
+        const cached = await heldPage();
+        if (!cached && main && performance.now() < 120_000)
+          return new Response(`<script type="module" src="${main}"></script>`, { headers: { "content-type": "text/html" } });
         const tag = cached?.headers.get("etag");
         const headers = new Headers(init?.headers);
         if (tag) headers.set("If-None-Match", tag);
         const reply = await network("/", { ...init, headers, cache: "no-cache",
           signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
-        return cached && tag && reply.status === 304 ? cached : reply;
+        if (cached && tag && reply.status === 304) return cached;
+        if (reply.ok) {
+          const copy = reply.clone();
+          await globalThis.caches?.open("matrix-seen").then((cache) => cache.put("/matrix-seen", copy)).catch(() => undefined);
+        }
+        return reply;
       });
   }
   // Only its version is read. Asked with what is held, that is a few bytes.
@@ -1059,8 +1103,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     await waitForList(req.signal);
     if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
   }
-  const document = await documentRequest(req,call,choice,active?.connected()?.replies);
-  if (document) return document;
+  const document = await docReader.document(choice, documentRequest(req,call,choice,active?.connected()?.replies));
+  if (document !== undefined) return document;
   // A file name in a text to translate can look like a session of ours.
   if (!migrating && url.pathname.startsWith("/api/doc-translation/documents")) return old(req);
   const allowLinks = !migrating && linksOffered(choice);
@@ -1127,7 +1171,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return projectChecks(req, read.session, choice, call);
       }
       if (read !== undefined) {
-        return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
+        return docReader.document(choice, matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal }), read.session);
       }
       if (dismissPath(path)) return clearOffered ? dismissCalls(call, req) : no("Call dismissal unavailable", 409);
       if (called !== undefined && clearOffered)
@@ -1215,6 +1259,7 @@ let cameBack = 0;
 // After a connection breaks, WebKit can still reuse dead connections for
 // parallel GETs. Let a new watch prove the line before starting those reads.
 let watchFirst = false;
+let silentAttempts = 0;
 /** A sign-in confirmed for the page or for a failed attempt counts this long. */
 const KEPT_MS = 30_000;
 /** The service says something every ten seconds. */
@@ -1264,7 +1309,7 @@ class Line extends EventTarget {
   readonly #lostSides = new Set<Side>();
   /** What a line hands to the page comes from the ledger of the page. */
   #same(reply: Response): void {
-    try { same(reply); } catch (error) { this.#finish(1012, false); throw error; }
+    try { same(reply); } catch (error) { this.#finish(1012, false, "restored"); throw error; }
   }
   #readable = false;
   reading(): Matrix | undefined {
@@ -1275,7 +1320,7 @@ class Line extends EventTarget {
     return this.#both.up.has("new") && state === "ready" && !page.left ? this.#matrix : undefined;
   }
   expired(): void {
-    if (this.#both.up.has("new")) this.#finish(1012, false);
+    if (this.#both.up.has("new")) this.#finish(1012, false, "signed_out");
   }
   #old: WebSocket | undefined;
 
@@ -1293,6 +1338,7 @@ class Line extends EventTarget {
         this.#heard = Date.now();
         this.#answered();
       };
+      timings.lineOpens();
       const visibility = () => this.#matrix.visible(!document.hidden);
       visibility();
       document.addEventListener("visibilitychange", visibility, {signal:this.#end.signal});
@@ -1315,7 +1361,7 @@ class Line extends EventTarget {
     else if (migrating) this.#lost("old");
 
     this.#newSide().catch(() => this.#lost("new"));
-    this.#wait();
+    this.#wait(watchFirst);
     if (migrating) return;
     // The GUI drops a line that is quiet for 8 seconds. It counts as connected,
     // and sends, after the live list alone.
@@ -1323,15 +1369,21 @@ class Line extends EventTarget {
   }
 
   // A side that stays silent must not keep the other one from working.
-  #wait(): void {
+  #wait(retrying = false): void {
+    // Bound a silent retry, including an identity read before the watch.
+    // Widen the allowance on repeated timeouts. Once data arrives, keep
+    // the full per-answer allowance for slow lists and conversations.
+    const limit = retrying ? Math.min(ANSWER_MS, 2500 * 2 ** silentAttempts)
+      : this.#begun - cameBack < BACK_MS ? BACK_MS : ANSWER_MS;
     clearTimeout(this.#limit);
     this.#limit = setTimeout(
       () => {
         if (this.readyState === Line.CLOSED || this.#both.open) return;
-        if (this.#both.up.size === 0) return this.#finish(1006, false);
+        if (retrying) silentAttempts++;
+        if (this.#both.up.size === 0) return this.#finish(1006, false, "no_answer");
         for (const side of sides) if (!this.#both.up.has(side)) this.#lost(side);
       },
-      Math.max(this.#patience, this.#begun - cameBack < BACK_MS ? BACK_MS : ANSWER_MS),
+      Math.max(this.#patience, limit),
     );
   }
 
@@ -1342,12 +1394,12 @@ class Line extends EventTarget {
    *  say something in time. */
   returned(): void {
     const since = this.#both.open ? this.#following.since : this.#begun;
-    if (since !== undefined && cameBack - since > 2000) return this.#finish(1006, false);
+    if (since !== undefined && cameBack - since > 2000) return this.#finish(1006, false, "slept");
     if (migrating || !this.#both.open) return;
     const heard = this.#heard;
     clearTimeout(this.#silence);
     this.#silence = setTimeout(() => {
-      if (this.#heard === heard && this.#following.since === undefined) this.#finish(1006, false);
+      if (this.#heard === heard && this.#following.since === undefined) this.#finish(1006, false, "silent_return");
     }, Math.max(WAKE_MS, heard + BEAT_MS - Date.now()));
   }
 
@@ -1361,7 +1413,9 @@ class Line extends EventTarget {
     clearInterval(this.#alive);
     if (!this.#both.up.has("new")) return;
     watchFirst = false;
+    silentAttempts = 0;
     confirmed = 0;
+    if (!migrating) timings.lineOpened();
     globalThis.dispatchEvent(new Event(CONNECTED));
     // An open form then reads its choices anew.
     globalThis.dispatchEvent(new Event("cowboy:agents-updated"));
@@ -1373,17 +1427,17 @@ class Line extends EventTarget {
    * than the page's eight seconds. Never put them on the probe's path. */
   #probe(message: Json): void {
     if (migrating || !this.#both.up.has("new")) return this.#emit(message);
-    if (Date.now() > this.#heard + QUIET_MS) return this.#finish(1012, false);
+    if (Date.now() > this.#heard + QUIET_MS) return this.#finish(1012, false, "silent");
     const signal = this.#end.signal;
     void check(signal).then(ok => {
       if (signal.aborted || active !== this) return;
-      if (!ok || !this.connected()) return this.#finish(1012, false);
+      if (!ok || !this.connected()) return this.#finish(1012, false, "probe_failed");
       // This proof belongs only to the open line, never its replacement.
       confirmed = 0;
       this.#emit(message);
       // As before, simultaneous returns may share a pending refresh.
       return this.#matrix.refresh(signal, () => {});
-    }).catch(() => this.#finish(1012, false));
+    }).catch(() => this.#finish(1012, false, "probe_failed"));
   }
 
   #emit(message: Json): void {
@@ -1488,6 +1542,7 @@ class Line extends EventTarget {
           clearOffered = told["call_clear"] === true;
           Object.assign(globalThis, { matrixOffers: { ...told, ...settingsOffers(list) } });
           offerRead(list);
+          if (!migrating && record(list)) timings.offer(list["timings"] === true);
           return list;
         });
       const watched = Promise.resolve(first ?? watch.next()).then(result => {
@@ -1584,8 +1639,10 @@ class Line extends EventTarget {
     if (!this.reading() && !watchFirst) this.#matrix.earlyConversation(session, network, cancel);
   }
 
-  #finish(code: number, wasClean: boolean): void {
+  /** `why` is one of a few fixed words, for the timings. */
+  #finish(code: number, wasClean: boolean, why = "lost"): void {
     if (this.readyState === Line.CLOSED) return;
+    if (!migrating && active === this) timings.lineCloses(why, Date.now() - this.#begun);
     // Resolve any open side panel as unconfirmed while the page still
     // accepts its matched event. A new connection must not resend it.
     this.#matrix.paid?.close();
@@ -1645,7 +1702,7 @@ class Line extends EventTarget {
   }
 
   close(): void {
-    this.#finish(1000, true);
+    this.#finish(1000, true, "page_closed");
   }
 }
 
@@ -1659,7 +1716,11 @@ Object.assign(globalThis, {
         address.protocol.replace(/^ws/, "http") === location.protocol
       )
         return new Line(url, typeof protocols === "string" ? [protocols] : (protocols ?? []));
-      if (!migrating) throw new Error("This connection is unavailable.");
+      if (!migrating) {
+        const picture = address.host === location.host ? browserStream(address, choice) : undefined;
+        if (picture === undefined || state !== "ready") throw new Error("This connection is unavailable.");
+        return new target(picture, protocols);
+      }
       return new target(url, protocols);
     },
   }),
@@ -1722,6 +1783,7 @@ if (!migrating) {
       if (event.newValue !== null && principal() === (descriptor?.["user_id"] ?? cachedUser)) return;
       publish("signed-out");
     });
+    timings.appOpens();
     if (returning) publish("away");
     // The original module registers the worker and immediately checks for
     // changes. A controlled navigation already has an installed worker.
@@ -1768,7 +1830,7 @@ if (!migrating) {
     }, true);
     document.addEventListener("click", event => {
       const path = event.composedPath();
-      if (!heldAction(path) && (folderTrashEnabled() || !folderTrashConfirmation(path))) return;
+      if (!heldAction(path, browsersOffered(choice)) && (folderTrashEnabled() || !folderTrashConfirmation(path))) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       active?.tell(LATER);

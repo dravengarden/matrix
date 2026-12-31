@@ -1,5 +1,5 @@
 #!/bin/bash
-# mac-matrix only, in a disposable public source snapshot. Enrollment test only.
+# mac-matrix only, in a disposable public source snapshot. Test signatures and loopback service only.
 set -euo pipefail
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 && ${1:-} == mac-matrix ]] || exit 2
 cd "$(dirname "$0")/../../.."
@@ -7,10 +7,11 @@ probe=$PWD/nix/next-machine-copy/mac
 [[ -z ${NEXT_CHECKOUT_WRITER_REVISION:-} ]] || exit 2
 scratch=$(mktemp -d "${TMPDIR:-/var/tmp}/next-machine.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
-mkdir "$scratch/src"
+mkdir "$scratch/src" "$scratch/worker"
 # Keep patching out of the checkout and reuse the sandbox task's Cargo cache.
 tar --exclude='./.git' --exclude='./target' --exclude='node_modules' -cf - . |
     tar -C "$scratch/src" -xf -
+cp -R "$scratch/src/." "$scratch/worker/"
 cd "$scratch/src"
 delta=nix/next-machine-copy
 for change in copy questions checkout person-only; do
@@ -37,7 +38,7 @@ done
 cp "$delta"/{checkout,isolated}.rs components/machine/src/machine_cli/
 cat "$delta/retire.rs" >>components/store/src/session_workspace/reclaim.rs
 cat "$delta/terminal.rs" >>components/machine/src/machine_broker/deleted_session_cleanup.rs
-# This probe has no checkout writer, worker or Git transport. No project is attached.
+# This probe uses a disposable project and no remote Git credentials.
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$scratch/target}"
 # No inherited git login. A private dependency must stop the check.
 unset SSH_AUTH_SOCK SSH_AGENT_PID GIT_ASKPASS SSH_ASKPASS GIT_CONFIG_COUNT
@@ -75,6 +76,7 @@ wheel=f7a866fbc1e97b5c617ee4116daaa09b722101d4a3c170c787450ba409f9736f
 fetch https://files.pythonhosted.org/packages/fa/a8/5b41e0da817d64113292ab1f8247140aac61cbf6cfd085d6a0fa77f4984f/websockets-15.0.1-py3-none-any.whl "$wheel"
 # Cargo resolves unrelated server members even for a single binary. Project the
 # lock down by deletion only. No resolver update, private checkout or substitute.
+project_lock() {
 python3 -I - <<'PYTHON'
 import re
 from pathlib import Path
@@ -122,11 +124,95 @@ for key, (identity, edges) in graph(lock.read_text()):
         raise ValueError("not a subset of the pinned graph: " + str(key))
 
 PYTHON
-CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --no-default-features --features machine-host \
-    --jobs 2 -p matrix-machine --bin matrix-machine
+}
+project_lock
+export CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_PROFILE_RELEASE_OPT_LEVEL=s
+cargo build --release --locked --no-default-features --features machine-host \
+    --jobs 4 -p matrix-machine --bin matrix-machine
 bin=$scratch/next-machine-copy
-cp "$CARGO_TARGET_DIR/debug/matrix-machine" "$bin"
+cp "$CARGO_TARGET_DIR/release/matrix-machine" "$bin"
 lipo -verify_arch arm64 "$bin"
 codesign --force --options runtime --sign - "$bin"
 codesign --verify --strict --verbose=2 "$bin"
-python3 -IB "$probe/enroll.py" "$bin" "$CARGO_HOME/$wheel"
+
+# Use a second source tree: worker features must not affect the resident.
+cd "$scratch/worker"
+for change in worker paid; do
+    patch -p1 -F 0 -t < "$delta/$change.patch"
+done
+cp "$delta/quota.rs" src/acp_quota.rs
+# The packer checks the approved byte digests and slices the six shared files
+# before upload. Wire those items into the worker without the server.
+python3 -I - <<'PYTHON'
+from pathlib import Path
+
+
+def append(path, text):
+    with open(path, "a") as fp:
+        fp.write("\n" + text + "\n")
+
+
+append("src/lib.rs", """
+pub mod acp;
+pub mod acp_memory;
+pub mod acp_wrap_up;
+#[path="../components/store/src/agent_model.rs"] pub mod agent_model;
+pub mod agent_sink;
+#[path="../components/store/src/artifacts/echo.rs"] pub mod artifacts;
+#[path="../components/store/src/context_rollover.rs"] pub mod context_rollover;
+pub mod native_configuration;
+pub mod observability;
+#[path="../components/store/src/prompt_origin.rs"] pub mod prompt_origin;
+pub mod provider;
+pub mod worker;
+pub mod worker_execution;
+pub mod worker_telemetry;
+pub mod send_delivery {pub use crate::runtime_wire::DeliveryTarget;}
+#[path="../components/store/src/store/cache_events/model.rs"] pub mod event_model;
+#[path="../components/store/src/store/cache_events/collector/passive.rs"] mod passive;
+pub struct Capture;
+pub mod store {pub mod cache_events {pub use crate::{Capture,event_model::{Attempt,UPDATE}};}}
+""")
+append('src/observability.rs','use std::sync::OnceLock;')
+append('components/store/src/context_rollover.rs','use serde_json::Value;')
+manifest=Path('Cargo.toml')
+manifest.write_text(manifest.read_text().replace('machine-host = [','machine-host = [\n  "dep:agent-client-protocol",\n  "dep:tokio-util",'))
+
+
+def replace(file, before, after):
+    p = Path(file)
+    text = p.read_text()
+    assert before in text, file
+    p.write_text(text.replace(before, after))
+
+
+
+# Only in this worker copy. As in the standard full worker build, containment
+# is a Machine-only module, and the worker uses the full plugin launch table.
+replace('src/cgroup.rs','#[cfg(feature = "machine-host")]','#[cfg(feature = "full")]')
+replace('components/store/src/plugin_runtime_args.rs','#[cfg(feature = "full")]','')
+replace('src/logs/wait_cache.rs','#[cfg(feature = "full")]\npub fn record_notice_receipt','pub fn record_notice_receipt')
+replace('components/store/src/store/cache_events/collector/passive.rs','mod limits;', '#[path="passive/limits.rs"] mod limits;')
+PYTHON
+project_lock
+cargo build --release --locked --no-default-features --features machine-host \
+    --jobs 4 -p cowboy --bin matrix-acp-worker
+worker=$scratch/matrix-acp-worker
+cp "$CARGO_TARGET_DIR/release/matrix-acp-worker" "$worker"
+unset CODE_SIGN_IDENTITY
+codesign --force --options runtime --sign - "$worker"
+sha=$(shasum -a 256 "$worker" | cut -d ' ' -f1)
+# Bind the candidate to its pre-signing bytes. Activation needs a separate signed receipt.
+generation=worker-${sha:0:20}
+out=$scratch/package
+if bash "$probe/stage.sh" "$bin" "$worker" "${sha//?/0}" "$generation" "$out"; then
+    exit 1
+fi
+[[ ! -e "$out" ]]
+bash "$probe/stage.sh" "$bin" "$worker" "$sha" "$generation" "$out"
+cmp "$worker" "$out/matrix-acp-worker"
+cmp "$probe/../../../packaging/xyz.stormbird.matrix-machine.plist" "$out/template.plist"
+(cd "$out" && shasum -a 256 -c SHA256SUMS && cat SHA256SUMS)
+"$out/matrix-acp-worker" --check-capability local-mcp-v1
+python3 -IB "$probe/enroll.py" "$out/next-machine-copy" "$CARGO_HOME/$wheel"
+mv "$out" "${PACKAGE_DIR:?}"

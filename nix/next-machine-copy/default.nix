@@ -36,6 +36,10 @@ machine.overrideAttrs (old: {
         --replace-fail '@NEXT_GENERATION@' '${registeredWorker.generation}' \
         --replace-fail '@NEXT_WORKER@' '${registeredWorker.package}/bin/matrix-acp-worker'
     ''}
+    # The browser on ovh-us runs beside the old Machine. Its host rules have
+    # names of their own (next/install/browser-policy.py).
+    substituteInPlace components/machine/src/machine_browser/host.rs \
+      --replace-fail '_PROFILE: &str = "cowboy-browser-' '_PROFILE: &str = "matrix-next-browser-'
     cat ${./writer.rs} >> src/session_deletion_admission/owner_writer.rs
     substituteInPlace src/session_deletion_admission/owner_writer.rs \
       --replace-fail '    admitted_dataset(Dataset::Deletion, namespace, machine)' \

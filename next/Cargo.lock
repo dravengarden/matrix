@@ -1995,6 +1995,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "regex-automata"
 version = "0.4.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2341,6 +2353,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "getrandom 0.4.4",
+ "hmac 0.12.1",
  "hyper",
  "hyper-util",
  "ledger",
@@ -2353,6 +2366,7 @@ dependencies = [
  "png",
  "provider-plugins",
  "provider-signals",
+ "regex",
  "reqwest",
  "rusqlite",
  "rustix",
@@ -2363,6 +2377,7 @@ dependencies = [
  "sha2 0.10.9",
  "signin",
  "tempfile",
+ "timings",
  "tokio",
  "tokio-tungstenite",
  "tower",
@@ -2694,6 +2709,20 @@ checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
 dependencies = [
  "num-conv",
  "time-core",
+]
+
+[[package]]
+name = "timings"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "http-body",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
 ]
 
 [[package]]
