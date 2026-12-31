@@ -19,7 +19,7 @@ pub(super) async fn control(ws: &mut Socket) -> Result<Value> {
         }
     }
 }
-async fn ask(ws: &mut Socket, g: &Value, action: Value) -> Result<Value> {
+pub(in super::super) async fn ask(ws: &mut Socket, g: &Value, action: Value) -> Result<Value> {
     let frame = json!({"type":"event","event":{"event":"managed_call","request_id":"ask","grant":g,"action":action}});
     ws.send(Message::Text(frame.to_string().into())).await?;
     let cmd = control(ws).await?;
@@ -29,7 +29,7 @@ async fn ask(ws: &mut Socket, g: &Value, action: Value) -> Result<Value> {
     );
     Ok(cmd["response"].clone())
 }
-fn invoke(name: &str, args: Value) -> Value {
+pub(in super::super) fn invoke(name: &str, args: Value) -> Value {
     json!({"kind":"agent_invoke","action":name,"arguments":args,"operation":"op"})
 }
 async fn help(ws: &mut Socket, g: &Value, topic: &str) -> Result<Value> {
@@ -392,7 +392,7 @@ async fn task_receipt_and_legacy_reads_share_the_parent() -> Result<()> {
     host.stop().await
 }
 
-pub(super) async fn grant(ws: &mut Socket) -> Result<Value> {
+pub(in super::super) async fn grant(ws: &mut Socket) -> Result<Value> {
     let install = control(ws).await?;
     assert_eq!(install["request"]["service_id"], SERVICE_ID);
     assert_eq!(install["request"]["machine_id"], "fixture");

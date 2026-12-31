@@ -202,7 +202,7 @@ impl View {
     pub(crate) fn observe_controls(&mut self, s: &WorkerSnapshot, ended: bool) {
         self.steer_turn = s.current_turn_id.clone().filter(|_| {
             s.supports_current_turn
-                && !s.drain_requested
+                && crate::wire::takes_more(s)
                 && !s.native_cycle_active
                 && matches!(
                     s.state,
@@ -215,7 +215,7 @@ impl View {
         self.wrap_turn = s.current_turn_id.clone().filter(|_| {
             s.wrap_up_steering
                 && !s.supports_current_turn
-                && !s.drain_requested
+                && crate::wire::takes_more(s)
                 && !s.native_cycle_active
                 && matches!(
                     s.state,

@@ -12,7 +12,9 @@ use machine_wire::WorkerSnapshot;
 use std::sync::Arc;
 
 fn supports(w: &WorkerSnapshot) -> bool {
-    w.agent_session_id.is_some() && w.btw.as_ref().is_some_and(|b| b.supported)
+    !w.drain_requested
+        && w.agent_session_id.is_some()
+        && w.btw.as_ref().is_some_and(|b| b.supported)
 }
 pub(super) fn routes(cfg: &Config, root: Joined, machines: Arc<Machines>) -> Router {
     if !cfg.side_questions {

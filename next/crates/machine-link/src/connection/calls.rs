@@ -333,7 +333,8 @@ impl<L: Ledger> Inner<L> {
         (v.binding.epoch == entry.epoch
             && v.accepts(w)
             && matches!(w.state, WorkerState::Running | WorkerState::Busy)
-            && !w.drain_requested
+            // A drain replaces the worker at its next safe boundary. The next
+            // epoch ends this authority, and a sign-out ends it at once.
             && self.eligible(&v))
         .then_some(v.binding)
     }
