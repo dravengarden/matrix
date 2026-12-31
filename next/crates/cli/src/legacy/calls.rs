@@ -204,7 +204,7 @@ fn request(r: &Value, provider: &str, preset: Option<String>, notify: bool) -> O
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         || !matches!(
             r["purpose"].as_str(),
-            Some("analysis" | "review" | "design_review")
+            Some("analysis" | "review" | "design_review" | "image_generate")
         )
         || r["instruction"].as_str()?.trim().is_empty()
         || r["access"] != "read-only"
@@ -215,6 +215,20 @@ fn request(r: &Value, provider: &str, preset: Option<String>, notify: bool) -> O
         || (!labels.is_null() && !only(labels, "notify title selection_reason review_risk"))
     {
         return None;
+    }
+    if r["purpose"] == "image_generate" {
+        if child.is_some()
+            || preset.is_some()
+            || !matches!(provider, "auto" | "codex")
+            || !only(c, "scope")
+            || (!labels.is_null() && !only(labels, "title notify"))
+        {
+            return None;
+        }
+        return Some(
+            json!({"provider":provider,"purpose":"image_generate","instruction":r["instruction"],
+            "title":labels["title"],"notify":notify || labels["notify"]=="parent"}),
+        );
     }
     Some(
         json!({"provider":provider,"preset":preset,"purpose":r["purpose"],"instruction":r["instruction"],
@@ -331,4 +345,15 @@ fn requests_keep_the_child_context_and_reject_wider_access() {
     assert_eq!(args["notify"], true);
     r["access"] = json!("full");
     assert!(request(&r, "codex", None, true).is_none());
+}
+
+#[test]
+fn image_request_does_not_drop_context_or_change_profile() {
+    let mut r = json!({"schema":1,"request_id":"a","purpose":"image_generate","instruction":"paint","context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"}});
+    assert_eq!(
+        request(&r, "codex", None, false).unwrap()["purpose"],
+        "image_generate"
+    );
+    r["context"]["files"] = json!(["input.png"]);
+    assert!(request(&r, "codex", None, false).is_none());
 }
