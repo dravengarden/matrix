@@ -444,7 +444,7 @@ export class PageRoutes {
       return this.app.priority.background(signal => read(AbortSignal.any([signal, req.signal]))).catch(() => this.app.no(away("new")));
     const notify = (busy: boolean) => {
       // The page reads what this conversation does not need after it (web/later.ts).
-      (globalThis as { matrixOpening?: boolean }).matrixOpening = busy;
+      Object.assign(globalThis, { matrixOpening: busy });
       try { navigator.serviceWorker?.controller?.postMessage({ type: "matrix.opening", busy }); }
       catch { /* A worker changing hands cannot block the conversation. */ }
     };

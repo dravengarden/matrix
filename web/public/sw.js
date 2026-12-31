@@ -445,12 +445,6 @@ let urgent = 0;
 let updating = 0;
 let acted = false;
 
-function yieldLine() {
-  acted = true;
-  if (urgent) return;
-  for (const stop of interruptible.values()) stop.abort();
-}
-
 // A page asks for its files in steps. The line is free after a second without one.
 let neededAt = 0;
 async function lineIsFree() {
