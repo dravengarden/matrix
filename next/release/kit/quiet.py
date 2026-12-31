@@ -3,9 +3,9 @@
 
   quiet.py
 
-Prints session names and counts, no text. Exit 0: quiet. 3: something runs, waits to be sent or is
-asked. 4: a write to a worker is under way, never change the version now. 1: cannot tell.
+Prints session names and counts, no text. Exit 0: quiet. 3: work, an open login, a waiting prompt or a question. 4: a write to a worker is under way, never change the version now. 1: cannot tell.
 """
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -16,12 +16,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from snapshot import latest
 from availability import sleeping
 try:
-    with latest() as (stamp,path):
-        db = sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True)
+    with latest() as (stamp, path), closing(
+        sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True)
+    ) as db:
         away = sleeping(db, sys.argv[1], json.loads(sys.argv[2])) if len(sys.argv) == 3 else set()
         writing = 0
         busy = False
         print(f"copy of {time.time() - stamp / 1000:.0f} s ago")
+        # No table until a provider login route has been installed. Sign-in
+        # includes shared accounts, even on a currently sleeping Machine.
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='native_logins'").fetchone():
+            busy = db.execute(
+                "SELECT 1 FROM native_logins WHERE state IN ('sending','sent') AND created > ? LIMIT 1",
+                (int(time.time() * 1000) - 900_000,),
+            ).fetchone() is not None
+            if busy:
+                print("  provider sign-in in progress")
         active = dict(db.execute("SELECT session,active FROM service_cursor"))
         unsettled = dict(db.execute("SELECT destination,count(*) FROM attempts WHERE outcome IS NULL GROUP BY 1"))
         ending = {name for name, in db.execute(
