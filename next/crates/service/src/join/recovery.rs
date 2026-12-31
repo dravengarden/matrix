@@ -131,9 +131,12 @@ impl Joined {
             return Ok(Some(InputIssue {
                 input_id,
                 state: IssueState::Held,
-                reason:
+                reason: if reg.provider == "antigravity" {
+                    "The outcome of the last turn is not proven. Review this session before continuing its queue."
+                } else {
                     "The model refused to answer. Review this session before continuing its queue."
-                        .into(),
+                }
+                .into(),
             }));
         }
         if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {

@@ -1,5 +1,5 @@
 use super::{
-    Decision::{self, Account, Conversation},
+    Decision::{self, Account, Conversation, HoldSession},
     classify, event,
 };
 use machine_wire::RuntimeEvent;
@@ -130,7 +130,7 @@ fn proxy_refusals_and_executed_tools() {
                 &format!("antigravity_backend_refusal:{class}: {data}")
             ),
             if class == "unknown_refusal" {
-                Conversation
+                HoldSession
             } else {
                 account(class)
             }
@@ -412,7 +412,6 @@ fn antigravity_connection_failures_need_matching_evidence() {
             Some(502),
             false,
         ),
-        ("new_name", Some("NEW_NAME"), None, false),
     ] {
         let data = json!({"errorKind":"provider_step_failed","cowboy":{"antigravity_backend":{"class":"ok"},"antigravity_step_failure":{"status":status,"code":code}}});
         assert_eq!(
@@ -438,15 +437,107 @@ fn no_reply_is_local_only_for_clean_antigravity_end() {
         ),
         Conversation
     );
-    for raw in [
-        r#"{"cowboy":{"antigravity_backend":{"class":"ok"},"uncertain_effect":true}}"#,
-        r#"{"errorKind":"unknown","cowboy":{"antigravity_backend":{"class":"ok"}}}"#,
+    assert_eq!(
+        error(
+            "antigravity",
+            r#"antigravity_turn_error: {"errorKind":"unknown","cowboy":{"antigravity_backend":{"class":"ok"}}}"#
+        ),
+        account("unknown_refusal")
+    );
+}
+
+// `signal_transition` in components/store/src/account_controls.rs changes no
+// account for these. The endings are those of `failOpenPrompts` in the proxy.
+#[test]
+fn a_local_antigravity_failure_leaves_the_account_open() {
+    for class in ["ok", "unknown_refusal"] {
+        for uncertain in [None, Some("process/start")] {
+            let mut data = json!({"message":"Antigravity ended before finishing the turn.",
+                "cowboy":{"antigravity_backend":{"class":class,"refusals":[]}}});
+            if let Some(effect) = uncertain {
+                data["cowboy"]["uncertain_effect"] = json!(effect);
+            }
+            let ending = format!("antigravity_turn_error: {data}");
+            assert_eq!(error("antigravity", &ending), Conversation, "{ending}");
+        }
+    }
+    // The worker lives on after a failed step, so its queue waits.
+    for (name, status, code) in [
+        (
+            "failed_precondition_400",
+            Some("FAILED_PRECONDITION"),
+            Some(400),
+        ),
+        ("unknown", Some("UNKNOWN"), None),
+        ("http_418", None, Some(418)),
     ] {
+        let data = json!({"errorKind":"provider_step_failed","cowboy":{"antigravity_backend":{"class":"ok"},"antigravity_step_failure":{"status":status,"code":code}}});
         assert_eq!(
-            error("antigravity", &format!("antigravity_turn_error: {raw}")),
-            account("unknown_refusal")
+            error(
+                "antigravity",
+                &format!("antigravity_step_failed:{name}: {data}")
+            ),
+            HoldSession,
+            "{name}"
         );
     }
+}
+
+#[test]
+fn a_proven_refusal_never_passes_as_a_local_failure() {
+    let mut endings = Vec::new();
+    for class in [
+        "verification_required",
+        "location_unsupported",
+        "rate_limited",
+        "suspended",
+        "new_class",
+    ] {
+        endings.push(("antigravity_turn_error".to_owned(), json!({"cowboy":{"uncertain_effect":"process/start","antigravity_backend":{"class":class}}})));
+    }
+    let refused =
+        json!([{"status":"PERMISSION_DENIED","code":403,"reasons":["VALIDATION_REQUIRED"]}]);
+    for class in ["ok", "unknown_refusal"] {
+        endings.push((
+            "antigravity_turn_error".to_owned(),
+            json!({"cowboy":{"antigravity_backend":{"class":class,"refusals":refused}}}),
+        ));
+        endings.push(("antigravity_turn_error".to_owned(), json!({"cowboy":{"policy_violation":"read_file","antigravity_backend":{"class":class}}})));
+        endings.push(("antigravity_turn_error".to_owned(), json!({"errorKind":"provider_auth_failed","cowboy":{"uncertain_effect":"process/start","antigravity_backend":{"class":class}}})));
+    }
+    for (name, status, code) in [
+        ("resource_exhausted", Some("RESOURCE_EXHAUSTED"), None),
+        (
+            "resource_exhausted_400",
+            Some("RESOURCE_EXHAUSTED"),
+            Some(400),
+        ),
+        ("unauthenticated", Some("UNAUTHENTICATED"), None),
+        ("permission_denied", Some("PERMISSION_DENIED"), None),
+        ("http_401", None, Some(401)),
+        ("unknown_403", Some("UNKNOWN"), Some(403)),
+        ("unknown_429", Some("UNKNOWN"), Some(429)),
+    ] {
+        endings.push((
+            format!("antigravity_step_failed:{name}"),
+            json!({"errorKind":"provider_step_failed","cowboy":{"antigravity_backend":{"class":"ok"},"antigravity_step_failure":{"status":status,"code":code}}}),
+        ));
+    }
+    for (header, data) in endings {
+        assert_eq!(
+            error("antigravity", &format!("{header}: {data}")),
+            account("unknown_refusal"),
+            "{header} {data}"
+        );
+    }
+    let data = json!({"cowboy":{"uncertain_effect":"process/start","antigravity_backend":{"class":"suspended"}}});
+    assert_eq!(
+        error(
+            "antigravity",
+            &format!("antigravity_backend_refusal:suspended: {data}")
+        ),
+        account("suspended")
+    );
 }
 
 #[test]
@@ -704,6 +795,6 @@ fn ordinary_failure_is_not_evidence_against_other_sessions() {
             "antigravity",
             r#"antigravity_backend_refusal:unknown_refusal: {"cowboy":{"antigravity_backend":{"class":"unknown_refusal"}}}"#
         ),
-        Conversation
+        HoldSession
     );
 }
