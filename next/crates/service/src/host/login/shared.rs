@@ -120,6 +120,7 @@ impl Shared {
                 ("codex", NATIVE)
                     | ("grok", "xai-account")
                     | ("matrix-pi-openai", "api-key")
+                    | ("deepseek-harness", "api-key")
                     | ("codex-deepseek", "api-key")
             ) && login.package.allows("service_login"),
             "no portable sign-in"

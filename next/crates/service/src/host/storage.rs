@@ -412,7 +412,7 @@ pub(super) fn one_sign_in(cfg: &Config) -> Result<()> {
                 && (a.provider == "codex"
                     || (matches!(
                         a.provider.as_str(),
-                        "grok" | "matrix-pi-openai" | "codex-deepseek"
+                        "grok" | "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness"
                     ) && cfg.shared_provider_machines.contains(&a.place.machine)))
                 && a.service_signer.is_some()
                 && machines.insert((name, &a.place.machine))

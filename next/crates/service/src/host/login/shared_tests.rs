@@ -598,3 +598,8 @@ fn pi_openai_uses_only_a_persons_key() -> Result<()> {
 fn codex_deepseek_uses_only_a_persons_key() -> Result<()> {
     check_shared_key("codex-deepseek")
 }
+
+#[test]
+fn deepseek_harness_uses_only_a_persons_key() -> Result<()> {
+    check_shared_key("deepseek-harness")
+}

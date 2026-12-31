@@ -647,7 +647,7 @@ impl<L: Ledger> Link<L> {
                 if envelope.provider_id == "codex"
                     || (matches!(
                         envelope.provider_id.as_str(),
-                        "grok" | "matrix-pi-openai" | "codex-deepseek"
+                        "grok" | "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness"
                     ) && envelope.action != machine_wire::ProviderAuthAction::Apply)
                 {
                     vault = Some(envelope.account_id.clone());
