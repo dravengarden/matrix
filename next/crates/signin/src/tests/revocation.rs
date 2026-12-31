@@ -237,3 +237,13 @@ fn rv_push_slots_are_bounded_and_released() {
     assert!(reserve(7).is_ok());
     assert!(reserve(8).is_ok());
 }
+
+#[tokio::test]
+async fn release_waits_for_a_browser_challenge_only_until_it_expires() {
+    let w = World::new();
+    assert!(!w.signin.pending_signin());
+    let _challenge = w.start().await;
+    assert!(w.signin.pending_signin());
+    w.pass(301);
+    assert!(!w.signin.pending_signin());
+}

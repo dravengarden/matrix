@@ -402,6 +402,12 @@ fn private(mut response: Response) -> Response {
 }
 
 impl SignIn {
+    /// An issuer redirect still needs this process's in-memory challenge.
+    pub fn pending_signin(&self) -> bool {
+        let now = (self.0.clock)();
+        self.0.starts().pending.values().any(|p| p.expires > now)
+    }
+
     /// Recheck an already identified browser after the HTTP response ends.
     /// Keep only the scoped store key, never the cookie or the request.
     pub fn browser_check(
