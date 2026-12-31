@@ -223,21 +223,30 @@ impl Process {
         Self::launch(config, tokio::process::Command::new(binary)).await
     }
     async fn launch(config: &Path, mut program: tokio::process::Command) -> Result<Self> {
-        let mut child = program
+        let child = program
             .arg("--config")
             .arg(config)
             .kill_on_drop(true)
             .stdout(Stdio::piped())
             .spawn()?;
-        let addr = timeout(
-            Duration::from_secs(15),
-            BufReader::new(child.stdout.take().unwrap())
-                .lines()
-                .next_line(),
-        )
-        .await??
-        .context("no listener")?
-        .parse()?;
+        Self::listener(config, child, false).await
+    }
+    async fn listener(
+        config: &Path,
+        mut child: tokio::process::Child,
+        harness: bool,
+    ) -> Result<Self> {
+        let mut lines = BufReader::new(child.stdout.as_mut().unwrap()).lines();
+        let addr = timeout(Duration::from_secs(15), async {
+            loop {
+                let line = lines.next_line().await?.context("no listener")?;
+                if harness && (line.is_empty() || line == "running 1 test") {
+                    continue;
+                }
+                return Ok::<SocketAddr, anyhow::Error>(line.parse()?);
+            }
+        })
+        .await??;
         let settings: Value = serde_json::from_slice(&fs::read(config)?)?;
         let ledger = PathBuf::from(settings["ledger"].as_str().context("fixture ledger")?)
             .join("ledger.sqlite");
@@ -1086,15 +1095,48 @@ async fn stop_with_an_incomplete_request() -> Result<()> {
 
 #[tokio::test]
 async fn silent_machine_has_only_seconds_to_prove_identity() -> Result<()> {
+    // Only this test child owns the service clock. Wait for the parent to
+    // receive the challenge before skipping the first eight silent seconds.
+    const SKIP: Duration = Duration::from_secs(8);
+    const FIXTURE: &str = "SILENT_MACHINE_TEST_CONFIG";
+    if let Some(path) = std::env::var_os(FIXTURE) {
+        let cfg = Config::read(Path::new(&path))?;
+        let skip = async {
+            tokio::task::spawn_blocking(|| {
+                std::io::Read::read_exact(&mut std::io::stdin(), &mut [0])
+            })
+            .await??;
+            tokio::time::pause();
+            tokio::time::advance(SKIP).await;
+            tokio::time::resume();
+            anyhow::Ok(())
+        };
+        tokio::try_join!(service::host::serve(cfg), skip)?;
+        return Ok(());
+    }
     let temp = tempfile::tempdir()?;
-    let host = fresh(temp.path()).await?;
+    let cfg = setup(temp.path())?;
+    service::host::initialize(&Config::read(&cfg)?).await?;
+    let child = tokio::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "silent_machine_has_only_seconds_to_prove_identity",
+            "--nocapture",
+        ])
+        .env(FIXTURE, &cfg)
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut host = Process::listener(&cfg, child, true).await?;
     let (mut socket, _) = challenge(&host).await?;
     let start = tokio::time::Instant::now();
+    host.child.stdin.take().unwrap().write_all(&[1]).await?;
     assert!(matches!(
-        timeout(Duration::from_secs(12), socket.next()).await?,
+        timeout(Duration::from_secs(12) - SKIP, socket.next()).await?,
         None | Some(Err(_)) | Some(Ok(Message::Close(_)))
     ));
-    assert!(start.elapsed() >= Duration::from_secs(9));
+    assert!(start.elapsed() + SKIP >= Duration::from_secs(9));
     host.stop().await
 }
 
