@@ -202,6 +202,17 @@ for name, wanted in {**data["paths"], str(folder / "host"): data["host"]}.items(
 """)
 
 
+def switchable(state):
+    record = state.get("under") or state
+    return set(record.get("switches", ())) | set(record.get("added", ()))
+
+
+def next_state(state, **fields):
+    # A new release inherits permission to remove settings opened by this
+    # tool, but none of those settings is new to its predecessor.
+    return {"kind": "service", "switches": sorted(switchable(state)), **fields}
+
+
 def live(label, minutes, hidden=None, values=None, unit=None, rolling=False):
     if rolling and (hidden or values or unit):
         no("rolling is only for a service program with unchanged settings and units")
@@ -209,7 +220,8 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False):
     made = json.loads((out / "from.json").read_text())
     old, pack = made["old"], f"/var/tmp/matrix-next-{label}"
     tested(out, made["commit"], made["base"])
-    if current() != old or page.released()["commit"] != made["base"]:
+    previous = page.released()
+    if current() != old or previous["commit"] != made["base"]:
         no("something else was released since this was built; if that is the release under it: service.py repack " + label)
     if remote(f"test -d {HOME}/releases/{label}")[0]:
         run("rsync", "-r", f"{out}/pack/", f"ovh:{pack}/")
@@ -244,7 +256,8 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False):
             no(f"rolling switch ended with {code}, see its last line")
     else:
         page.when_quiet(switch, minutes)
-    page.remember({"commit": made["commit"], "kind": "service", "new": label, "old": old, "before": made["base"], "page": live_config()["page"], **({"values": were} if were else {})})
+    page.remember(next_state(previous, commit=made["commit"], new=label, old=old,
+                             before=made["base"], page=live_config()["page"], **({"values": were} if were else {})))
     page.check_or_back(page.local(live_config()["page"]), before, rolling=rolling)
     remote(f"rm -r {pack}")      # this run's own upload; the release is staged and healthy
 
@@ -272,7 +285,8 @@ def back(state):
     print(text)
     if code:
         no(f"back.sh ended with {code}; 9 means an upload is near, repeat in three minutes")
-    page.remember({"commit": state["before"]})
+    remaining = switchable(state).intersection(config)
+    page.remember({"commit": state["before"], **({"switches": sorted(remaining)} if remaining else {})})
     step("BACK on " + old)
 
 
@@ -328,11 +342,15 @@ def turn_on(values, minutes):
 
 
 def turn_off(names):
-    state, old = page.released(), under().get("added", [])
-    if strange := sorted(set(names) - set(old)):
+    state = page.released()
+    if strange := sorted(set(names) - switchable(state)):
         no(f"not turned on with this tool: {strange}")
     setting(f"off-{time.strftime('%m%d%H%M%S')}", lambda config: closed(config, names), 0, busy=True)
-    note(state, set(old) - set(names))
+    record = state.get("under") or state
+    for key in ("added", "switches"):
+        if key in record:
+            record[key] = sorted(set(record[key]) - set(names))
+    page.remember(state)
     step("off: " + " ".join(names))
 
 
