@@ -136,10 +136,15 @@ async fn picture(allowed: bool, mode: bool) -> Result<()> {
             "UPDATE service_modes SET desired=? WHERE session='n-a'",
             [json!("agent").to_string()],
         )?;
-        let list = api(&host, &json!({"tag":"list"})).await?.to_string();
-        assert!(list.contains("n-a") && list.contains("n-p"));
+        let list = api(&host, &json!({"tag":"list"})).await?;
+        let rows = list["sessions"].as_array().unwrap();
+        for id in ["n-a", "n-p"] {
+            assert!(rows.iter().any(|row| row["session"] == id));
+        }
         let child = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
-        assert!(child.to_string().contains("read-only"));
+        let issue = &child["summary"]["issue"];
+        assert_eq!(issue["input_id"], "options");
+        assert!(issue["reason"].as_str().unwrap().contains("read-only"));
         assert!(answer.unwrap_err().to_string().contains("read-only"));
     } else {
         let answer = api(
