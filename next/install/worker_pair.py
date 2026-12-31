@@ -1,12 +1,14 @@
 """Two pinned worker commands, using the resident's existing registered slot."""
 from dataclasses import dataclass, replace
-import hashlib
+import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 
-from machine_switch import compare, ctl, inventory, point, require, running
+from machine_switch import (baseline, compare, enrolled, fingerprint, finish, inventory, journal,
+                            observed, point, require, restart, running)
 
 
 @dataclass(frozen=True)
@@ -75,12 +77,15 @@ def prepare(root, resident, registered, extra, named, observe, *, retire=False):
     env = root / "config/resident.env"
     require((root / "pins/machine").readlink() == resident and pin.readlink() == old.package
             and env.is_file() and not env.is_symlink(), "stale installation")
+    path = pin.with_name("worker.pending")
+    require(not path.exists() and not pin.with_name("resident.pending").exists(), "recover first")
     original = env.read_bytes()
     updated = edit(original, old, new)
     invocation, command = running(resident)
+    enrolled(command)
     before = observe(invocation)
     inventory(before, named)
-    require(before.config == hashlib.sha256(original).hexdigest(), "stale worker settings")
+    require(before.config == fingerprint(original), "stale worker settings")
     args = command.split(b"\0")
     for flag, source, target in (("--worker-command=", old.executable, new.executable),
                                   ("--desired-generation=", old.generation, new.generation)):
@@ -89,16 +94,59 @@ def prepare(root, resident, registered, extra, named, observe, *, retire=False):
         args[found[0]] = f"{flag}{target}".encode()
     require(running(resident) == (invocation, command) and env.read_bytes() == original
             and pin.readlink() == old.package, "stale baseline")
-    # The environment is the boot decision. Both outputs already have independent GC roots.
+    journal(path, dict(machine=before.machine, barrier=before.barrier, baseline=baseline(before),
+                       resident=str(resident), prior=str(old.package), target=str(new.package),
+                       original=before.config, updated=fingerprint(updated), command=fingerprint(command),
+                       invocation=invocation))
     write(env, updated)
     point(pin, new.package)
-    ctl("restart")
-    current = ctl("show", "-p", "InvocationID", "--value")
-    require(current and current != invocation, "resident did not restart")
-    after = observe(current)
-    compare(replace(before, config=hashlib.sha256(updated).hexdigest()), after, named)
-    require(running(resident) == (current, b"\0".join(args)) and env.read_bytes() == updated
-            and pin.readlink() == new.package, "incorrect worker pair")
+    try:
+        current = restart()
+        require(current != invocation, "resident did not restart")
+        after = observed(current, observe)
+        compare(replace(before, config=fingerprint(updated)), after, named)
+        require(running(resident) == (current, b"\0".join(args)) and env.read_bytes() == updated
+                and pin.readlink() == new.package, "incorrect worker pair")
+    except (ValueError, subprocess.CalledProcessError, ProcessLookupError, FileNotFoundError):
+        recover_preparation(root, resident, registered, extra, named, observe, before)
+        raise
+    finish(path)
+    return after
+
+
+def recover_preparation(root, resident, registered, extra, named, observe, before):
+    """Undo an unfinished prepare or retire. No selection may change under this fence."""
+    pin = root / "pins/worker"
+    path = pin.with_name("worker.pending")
+    env = root / "config/resident.env"
+    record = json.loads(path.read_bytes())
+    inventory(before, named)
+    require(named == {registered.generation} and record["machine"] == before.machine
+            and record["barrier"] == before.barrier and record["baseline"] == baseline(before)
+            and record["original"] == before.config and record["resident"] == str(resident)
+            and (root / "pins/machine").readlink() == resident, "different preparation")
+    old, new = (registered, extra) if record["prior"] == str(registered.package) else (extra, registered)
+    require(str(old.package) == record["prior"] and str(new.package) == record["target"]
+            and pin.readlink() in (old.package, new.package) and not env.is_symlink(), "unexpected pins")
+    data = env.read_bytes()
+    original = data if fingerprint(data) == before.config else edit(data, new, old)
+    require(fingerprint(original) == before.config and fingerprint(edit(original, old, new)) == record["updated"],
+            "worker settings changed")
+    if data != original:
+        write(env, original)
+    if pin.readlink() != old.package:
+        point(pin, old.package)
+    try:
+        current, args = running(resident)
+        require(fingerprint(args) == record["command"], "restart with original worker")
+    except (ValueError, ProcessLookupError, FileNotFoundError):
+        current = restart(returning=True)
+    after = observed(current, observe)
+    compare(before, after, named, unchanged=current == record["invocation"])
+    inv, args = running(resident)
+    require(inv == current and fingerprint(args) == record["command"] and env.read_bytes() == original
+            and pin.readlink() == old.package, "unconfirmed preparation return")
+    finish(path)
     return after
 
 

@@ -1,4 +1,8 @@
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch, call
+import machine_switch as gate
 from dataclasses import replace
 
 from machine_switch import Evidence, Worker, compare
@@ -6,17 +10,72 @@ from machine_switch import Evidence, Worker, compare
 
 class Transfer(unittest.TestCase):
     def setUp(self):
-        self.worker = Worker("n-one", "epoch", "old", 123, "unit", 9, ("q",), ("task",), ("command",))
+        self.worker = Worker("n-one", "epoch", "old", 123, "unit", 9, ("q",), ("task",), ())
         self.before = Evidence("fixture", "config", "barrier", "link", (self.worker,))
         self.after = replace(self.before, link="next")
 
     def test_advance(self):
         compare(self.before, replace(self.after, workers=(replace(self.worker, sequence=10),)), {"old"})
 
+    def test_recorded_completion(self):
+        current = replace(self.worker, sequence=11, questions=(), tasks=())
+        after = replace(self.after, workers=(current,), completed=(("n-one", "epoch", "questions", "q", 10),
+                                                                   ("n-one", "epoch", "tasks", "task", 11)))
+        compare(self.before, after, {"old"})
+        for bad in (after.completed[:1], (("n-one", "epoch", "questions", "q", 9), *after.completed[1:])):
+            with self.assertRaises(ValueError):
+                compare(self.before, replace(after, completed=bad), {"old"})
+
+    def test_open_command_refused(self):
+        from machine_switch import inventory
+        with self.assertRaises(ValueError):
+            inventory(replace(self.before, workers=(replace(self.worker, commands=("cmd",)),)), {"old"})
+
+    def test_limits_and_unknown_reconnect(self):
+        with patch.object(gate, "ctl", side_effect=["", "", "old"]) as control:
+            self.assertEqual(gate.restart(returning=True), "old")
+            self.assertEqual(control.call_args_list, [
+                call("reset-failed"), call("restart"), call("show", "-p", "InvocationID", "--value")])
+
+        def missing(inv):
+            raise TimeoutError
+        for state, error in [("active", TimeoutError), ("failed", ValueError), ("inactive", ValueError)]:
+            with patch.object(gate, "ctl", return_value=f"ActiveState={state}\nSubState=dead\nInvocationID=x"):
+                with self.assertRaises(error):
+                    gate.observed("x", missing)
+
+    def test_enrollment_requires_ordinary_restart(self):
+        for suffix in (b"=/path", b"\0/path"):
+            with self.assertRaises(ValueError):
+                gate.enrolled(b"resident\0--enrollment-token-file" + suffix)
+        gate.enrolled(b"resident\0--no-browser")
+
+    def test_interrupted_return_never_restarts_healthy_predecessor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pins").mkdir()
+            pin = root / "pins/machine"
+            previous, candidate = root / "old", root / "new"
+            pin.symlink_to(candidate)
+            path = pin.with_name("resident.pending")
+            gate.journal(path, dict(pair=["pair"], returning=True, invocation="first",
+                                    command=gate.fingerprint(b"args")))
+            with patch.object(gate, "pair", return_value=["pair"]), patch.object(
+                    gate, "running", return_value=("returned", b"args")), patch.object(gate, "restart") as restart:
+                def recover(read):
+                    return gate.reconcile(root, previous, candidate, {"old"}, read, self.before)
+                with self.assertRaises(ValueError):
+                    recover(lambda _: replace(self.after, workers=()))
+                self.assertTrue(path.is_file())
+                self.assertEqual(pin.readlink(), previous)
+                self.assertEqual(recover(lambda _: self.after), self.after)
+                restart.assert_not_called()
+                self.assertFalse(path.exists())
+
     def test_not_a_reconnect(self):
         for change in (dict(epoch="late"), dict(pid=124), dict(invocation="new"),
                        dict(generation="new"), dict(sequence=8), dict(questions=()),
-                       dict(tasks=()), dict(commands=())):
+                       dict(tasks=()), dict(commands=("new",))):
             with self.assertRaises(ValueError):
                 compare(self.before, replace(self.after, workers=(replace(self.worker, **change),)), {"old"})
         for change in (dict(barrier=""), dict(link="link"), dict(config="edit"),

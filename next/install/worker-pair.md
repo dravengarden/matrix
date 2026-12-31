@@ -36,3 +36,11 @@ An interrupted preparation leaves starts fenced. The environment determines
 the boot command. Reconcile its exact digest, pin, invocation, service choice
 and worker identities against the saved pair before lifting the barrier.
 Do not restore a single slot while a worker still needs the other one.
+
+When worker.pending exists, hold the original service choice under the
+same start fence. Call `worker_pair.recover_preparation(root, resident,
+registered, extra, named, observe, before)` with the gate's saved baseline
+to return an interrupted addition or retirement to the exact old settings
+and pin. The pending record binds the environment hashes and contains no
+environment text. If any other change intervened keep the fence and inspect.
+An interrupted preparation cannot authorize a new worker choice.
