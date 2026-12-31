@@ -141,6 +141,14 @@ mod tests {
     use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
     use tower::ServiceExt;
 
+    // The peer and the store are real. Advance only the idle poll timer,
+    // inside the original deadline, after the credential change commits.
+    async fn idle_tick() {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
+    }
+
     #[tokio::test]
     async fn revoked_and_signed_out_streams_close_while_idle() -> Result<()> {
         let tmp = tempfile::tempdir()?;
@@ -266,9 +274,12 @@ mod tests {
                 assert_eq!(app.clone().oneshot(end).await?.status(), 204);
                 assert_eq!(ended(), 1, "what waited is not sent for them");
                 assert!(
-                    tokio::time::timeout(Duration::from_secs(3), lines.next())
-                        .await?
-                        .is_none()
+                    tokio::time::timeout(Duration::from_secs(3), async {
+                        idle_tick().await;
+                        lines.next().await
+                    })
+                    .await?
+                    .is_none()
                 );
             } else {
                 let admin = auth.clone();
@@ -278,7 +289,13 @@ mod tests {
                 );
             }
             assert!(matches!(
-                tokio::time::timeout(Duration::from_secs(3), socket.next()).await?,
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    if name == "agent" {
+                        idle_tick().await;
+                    }
+                    socket.next().await
+                })
+                .await?,
                 None | Some(Err(_)) | Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)))
             ));
             assert!(
