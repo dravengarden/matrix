@@ -306,8 +306,14 @@ export async function dashboard(
   }
   if (req.method === "GET" && path === "/api/preferences/about" && raw["settings_about"] === true) {
     const usage_order = placed
-      .filter((a) => a.provider === "codex")
-      .map((a) => ({ id: id(a.scope), name: accountName(raw, a.scope) }));
+      .filter((a) => a.provider === "codex" || (google && a.provider === "antigravity"))
+      .map((a) => ({
+        id: id(a.scope),
+        name: accountName(raw, a.scope),
+        // Same identity as registry(). An old service without layout writes
+        // must not acquire editable Status Bar controls.
+        ...(raw["settings_layout"] === true ? { identity_id: id(a.scope) } : {}),
+      }));
     const machine_order = machines.map((id) => ({ id, name: machineName(raw, id) }));
     let preferences: unknown = {
       scope: "about",
@@ -379,6 +385,9 @@ export async function dashboard(
           provider_id: provider,
           machine_id: machine,
           refreshing: read?.refresh?.busy === true,
+          ...(read?.refresh && row?.signed_in && !hold(row) &&
+            ((quota && provider === "codex") || (google && provider === "antigravity"))
+            ? { next_refresh_at_ms: read.refresh.next_ms } : {}),
           ...(quota && provider === "codex" ? { available: true, usage: limits(report?.quota, provider, report?.refresh) } : {}),
           ...(google && provider === "antigravity" ? { available: true, usage: limits(read?.quota, provider, read?.refresh) } : {}),
           signed_in: row && !row.uncertain && !row.pending ? row.signed_in : undefined,

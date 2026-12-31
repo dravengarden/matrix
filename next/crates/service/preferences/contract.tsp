@@ -42,7 +42,16 @@ model Review {
   default_high_risk_areas: Slugs;
 }
 model Executors { simple: Candidates; standard: Candidates; complex: Candidates; }
+alias Budget = Int<1, 9007199254740991>;
+model CodexDefaults {
+  memory_recall?: Flag;
+  web_search?: Id;
+  fast_mode?: Flag;
+  service_tier?: Id;
+  goal_token_budget?: Budget;
+}
 model Delegation {
+  codex?: CodexDefaults;
   executors: Executors;
   explicit_only: Candidates;
   keep_in_planner: Slugs;

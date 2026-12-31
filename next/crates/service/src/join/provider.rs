@@ -218,6 +218,30 @@ impl Joined {
         }
     }
 
+    /// Where one sign-in serves several Machines, a session keeps the number it
+    /// began with, and so its home with the conversation. A copy of a session
+    /// begins in the home of its source.
+    pub(super) fn kept_login(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        session: &str,
+        reg: &Registration,
+    ) -> Result<Option<u64>> {
+        if !self.vault || !self.pins_login(reg) {
+            return Ok(None);
+        }
+        let view = match machine::view(tx, session)? {
+            Some(view) => Some(view),
+            None => match fork::source(tx, session)? {
+                Some(source) => machine::view(tx, &source)?,
+                None => None,
+            },
+        };
+        Ok(view
+            .filter(|v| self.login_reason(reg, &v.binding).is_none())
+            .and_then(|v| v.binding.launch.provider_auth_generation))
+    }
+
     /// This session began with a sign-in that lives on its Machine only.
     pub(super) fn pinned_native(&self, session: &str) -> Result<bool> {
         self.db.read_with(|tx| {

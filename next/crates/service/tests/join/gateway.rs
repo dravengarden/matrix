@@ -970,6 +970,9 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     for flag in [
         "settings_about",
         "settings_layout",
+        "settings_quota",
+        "agent_layout",
+        "agent_resources",
         "folders",
         "folder_defaults",
     ] {
@@ -1023,6 +1026,29 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
         assert_eq!(detail["value"]["body"], "ne", "{detail}");
     }
     let schema = observation(&mut ws, &g, "preferences.schema", json!({})).await?;
+    assert_eq!(
+        schema["value"]["scopes"]["about"]["write"], "preferences.update",
+        "{schema}"
+    );
+    let layout = observation(&mut ws, &g, "preferences.get", json!({"scope":"about"})).await?;
+    let identity = &layout["value"]["choices"]["usage_order"][0]["identity_id"];
+    assert!(
+        identity.as_str().is_some_and(|s| s.starts_with("bound-")),
+        "{layout}"
+    );
+    let change = invoke(
+        "preferences.update",
+        json!({"scope":"about","expected_revision":0,"changes":{"usage_top_bar_hidden":[identity]}}),
+    );
+    let saved = ask(&mut ws, &g, change).await?;
+    assert_eq!(saved["value"]["preferences"]["revision"], 1, "{saved}");
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (status, body) = host.request("/v1/settings/layout", None, &headers).await?;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body)?["preferences"]["values"]["usage_top_bar_hidden"],
+        json!([identity])
+    );
     for scope in ["skills", "about", "code"] {
         assert!(schema["value"]["scopes"][scope].is_object(), "{schema}");
         let x = observation(&mut ws, &g, "preferences.get", json!({"scope":scope})).await?;
@@ -1033,6 +1059,7 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
         }
     }
     let usage = observation(&mut ws, &g, "usage.list", json!({})).await?;
+    assert_eq!(usage["value"]["refresh_interval_ms"], 300_000, "{usage}");
     let scope = &usage["value"]["accounts"][0]["account"];
     assert!(scope.is_string(), "{usage}");
     let page = observation(&mut ws, &g, "usage.read", json!({"account":scope})).await?;
