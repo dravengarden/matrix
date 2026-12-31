@@ -40,10 +40,10 @@ fn read(r: &Reader, op: &str, args: &Value) -> Read {
         only_keys(args, &["account_id"])?;
         let id = arg_str(args, "account_id")?;
         let a = accounts.get(id).ok_or("account_unavailable")?;
-        let quota = r.quota(id, a)?;
+        let quota = super::usage::limits(&a.provider, &r.quota(id, a)?);
         let mut out = json!({"account_id":id,"provider_id":a.provider,"refreshing":false});
         if !quota.is_null() {
-            out["usage"] = json!({"observed_at_ms":quota["read_ms"],"rate_limits":quota})
+            out["usage"] = quota;
         }
         return Ok(out);
     }

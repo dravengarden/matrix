@@ -888,6 +888,7 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     v["agent_calls"] = json!({"mode":"tasks"});
     v["settings_integration"] = json!(true);
+    v["settings_usage"] = json!(true);
     fs::write(&cfg, v.to_string())?;
     let host = Process::start(&cfg).await?;
     let (key, enc) = enroll(&host, root.path()).await?;
@@ -907,6 +908,22 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     .await?;
     assert_eq!(r["value"]["id"], "review", "{r}");
     assert_eq!(r["value"]["config_revision"], 0);
+    let usage = observation(&mut ws, &g, "usage.list", json!({})).await?;
+    let scope = &usage["value"]["accounts"][0]["account"];
+    assert!(scope.is_string(), "{usage}");
+    let page = observation(&mut ws, &g, "usage.read", json!({"account":scope})).await?;
+    assert_eq!(page["value"]["available"], false, "{page}");
+    assert_eq!(page["value"]["section"], "quota");
+    assert_eq!(
+        observation(
+            &mut ws,
+            &g,
+            "usage.read",
+            json!({"account":scope,"section":"login"})
+        )
+        .await?["error"]["code"],
+        "invalid_argument"
+    );
     let list = observation(&mut ws, &g, "skills.list", json!({})).await?;
     assert_eq!(list["value"]["ttlMs"], 300000, "{list}");
     let uri = &r["value"]["uri"];

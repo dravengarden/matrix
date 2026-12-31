@@ -64,6 +64,7 @@ fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Valu
 pub(super) struct Sources {
     owner: String,
     names: Value,
+    usage: bool,
     accounts: std::collections::BTreeMap<String, accounts::Account>,
 }
 impl Sources {
@@ -91,6 +92,7 @@ impl Sources {
                     )
                 })
                 .collect(),
+            usage: cfg.settings_usage,
             names: json!(cfg.display_names),
         }
     }
@@ -110,6 +112,7 @@ pub(super) mod accounts;
 pub(super) mod machines;
 pub(super) mod models;
 pub(super) mod skills;
+pub(super) mod usage;
 fn binding(tx: &Transaction<'_>, id: &str) -> anyhow::Result<Option<View>> {
     let raw: Option<Vec<u8>> = tx
         .query_row("SELECT body FROM link_views WHERE session=?", [id], |r| {
