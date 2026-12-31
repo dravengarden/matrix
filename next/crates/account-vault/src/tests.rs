@@ -99,7 +99,7 @@ fn one_sign_in_serves_every_machine_and_only_one_refresh_wins() {
     let machines = [3, 4].map(|seed| StaticSecret::from([seed; 32]));
     let seal = |secret| {
         account
-            .seal("codex", PublicKey::from(secret).to_bytes(), true, &Fake)
+            .seal("codex", PublicKey::from(secret).to_bytes(), &Fake)
             .unwrap()
     };
     let sealed = [seal(&machines[0]), seal(&machines[1])];
@@ -214,7 +214,7 @@ fn a_refused_generation_expires_alone_and_a_valid_refresh_repairs_it() {
     assert_eq!(account.status("codex").unwrap().state, State::Expired);
     // Expired is not signed out: the credential still goes to every Machine.
     let key = PublicKey::from(&StaticSecret::from([3; 32])).to_bytes();
-    let envelope = account.seal("codex", key, true, &Fake).unwrap();
+    let envelope = account.seal("codex", key, &Fake).unwrap();
     assert_eq!(envelope.action, ProviderAuthAction::Apply);
     assert!(matches!(
         account.refresh(&codex(), &token("two"), 1).unwrap(),
@@ -240,14 +240,18 @@ fn a_sign_out_reaches_a_machine_that_was_away() {
     assert_eq!(account.sign_out("codex").unwrap().generation, 2);
     // Asking twice makes no second wipe.
     assert_eq!(account.sign_out("codex").unwrap().generation, 2);
-    account.delivered("codex", ("hawk", "k1"), 2).unwrap();
+    account.wiped("codex", ("hawk", "k1"), 2).unwrap();
     drop(account);
     drop(vault);
 
     let vault = Vault::open(root.path()).unwrap();
     let account = vault.existing(&id('1')).unwrap();
     assert_eq!(account.missing("codex", &machines), ["falcon"]);
-    assert_eq!(account.unwiped("codex"), ["falcon"], "also after a restart");
+    assert_eq!(
+        account.unwiped("codex", &BTreeSet::new()),
+        ["falcon"],
+        "also after a restart"
+    );
     // It comes back with a refresh of the old generation: too late.
     assert_eq!(
         account.refresh(&codex(), &token("late"), 1).unwrap(),
@@ -259,7 +263,7 @@ fn a_sign_out_reaches_a_machine_that_was_away() {
     assert!(account.refresh(&codex(), &token("late"), 2).is_err());
     let secret = StaticSecret::from([3; 32]);
     let key = PublicKey::from(&secret).to_bytes();
-    let wipe = account.seal("codex", key, false, &Fake).unwrap();
+    let wipe = account.seal_wipe("codex", "falcon", key, &Fake).unwrap();
     assert_eq!(
         (wipe.action.clone(), wipe.auth_generation),
         (ProviderAuthAction::Wipe, 2)
@@ -270,7 +274,12 @@ fn a_sign_out_reaches_a_machine_that_was_away() {
     assert_eq!(STANDARD.decode(stored.ciphertext).unwrap().len(), TAG);
     // A new sign-in continues above the wipe.
     account.commit(&codex(), &token("new"), Some(2), 0).unwrap();
-    assert!(account.seal("codex", key, false, &Fake).is_err());
+    // Also then: a Machine without a place never gets it.
+    let wipe = account.seal_wipe("codex", "falcon", key, &Fake).unwrap();
+    assert_eq!(
+        (wipe.action, wipe.auth_generation),
+        (ProviderAuthAction::Wipe, 4)
+    );
     assert_eq!(account.status("codex").unwrap().generation, 3);
 }
 

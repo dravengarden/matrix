@@ -58,6 +58,11 @@ pub struct Status {
     pub generation: u64,
     /// The generation of the sign-in that this one was refreshed from.
     pub sign_in: u64,
+    /// The first sign-in after the last sign-out. No Machine with a place lost
+    /// what a session pinned to a credential since then needs.
+    pub since: u64,
+    /// The highest number that was ever used, for a wipe of one Machine too.
+    pub used: u64,
     pub state: State,
 }
 
@@ -80,7 +85,12 @@ struct Stored {
     provider: String,
     account: ProviderAccountId,
     generation: u64,
+    /// The first number of this credential. A higher one only got it past the
+    /// wipe of one Machine: whoever holds a number in between is current.
+    made: u64,
     sign_in: u64,
+    since: u64,
+    used: u64,
     state: State,
     fingerprint: String,
     portable_schema: String,
@@ -96,6 +106,8 @@ impl Stored {
             provider: self.provider.clone(),
             generation: self.generation,
             sign_in: self.sign_in,
+            since: self.since,
+            used: self.used,
             state: self.state,
         }
     }
@@ -103,7 +115,11 @@ impl Stored {
     fn validate(&self) -> Result<()> {
         ensure!(self.schema == SCHEMA, "unsupported vault schema");
         ensure!(
-            (1..=self.generation).contains(&self.sign_in),
+            0 < self.since
+                && self.since <= self.sign_in
+                && self.sign_in <= self.made
+                && self.made <= self.generation
+                && self.generation <= self.used,
             "invalid vault generation"
         );
         bundle::admit(
@@ -119,11 +135,14 @@ impl Stored {
     fn aad(&self) -> String {
         let signed_out = self.state == State::SignedOut;
         format!(
-            "{DOMAIN}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{signed_out}\n",
+            "{DOMAIN}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{signed_out}\n",
             self.provider,
             self.account.as_str(),
             self.generation,
+            self.made,
             self.sign_in,
+            self.since,
+            self.used,
             self.fingerprint,
             self.portable_schema,
             self.projection_schema,
@@ -296,7 +315,7 @@ impl Account {
             expected.is_none_or(|expected| expected == current),
             "account generation changed; sign in again"
         );
-        self.store(&mut providers, contract, bundle, current.max(floor), None)
+        self.store(&mut providers, contract, bundle, floor, None)
     }
 
     /// A Machine offers what its provider program made of `generation`. Only
@@ -312,7 +331,7 @@ impl Account {
         let current = providers
             .get(&contract.provider)
             .context("account not signed in")?;
-        if current.generation != generation {
+        if !(current.made..=current.generation).contains(&generation) {
             return Ok(Refresh::Stale {
                 current: current.generation,
                 lost: current.state == State::SignedOut
@@ -338,7 +357,7 @@ impl Account {
             return Ok(Refresh::Unchanged(current.status()));
         }
         let sign_in = Some(current.sign_in);
-        self.store(&mut providers, contract, bundle, generation, sign_in)
+        self.store(&mut providers, contract, bundle, 0, sign_in)
             .map(Refresh::Updated)
     }
 
@@ -371,8 +390,11 @@ impl Account {
         if current.state == State::SignedOut {
             return Ok(current.status());
         }
+        let generation = next(current.used)?;
         let mut stored = Stored {
-            generation: next(current.generation)?,
+            generation,
+            made: generation,
+            used: generation,
             state: State::SignedOut,
             updated_at_ms: now(),
             ..current.clone()
@@ -381,13 +403,12 @@ impl Account {
         self.replace(&mut providers, stored)
     }
 
-    /// The current generation for one Machine: the credential, or its wipe.
-    /// Without `apply` only a wipe leaves, decided on the same snapshot.
+    /// The current generation for a Machine with a place: the credential, or
+    /// its wipe after a sign-out.
     pub fn seal(
         &self,
         provider: &str,
         recipient: [u8; 32],
-        apply: bool,
         signer: &impl Signer,
     ) -> Result<SealedProviderAuth> {
         let stored = self
@@ -400,20 +421,89 @@ impl Account {
         let (action, plain) = if stored.state == State::SignedOut {
             (ProviderAuthAction::Wipe, Zeroizing::default())
         } else {
-            ensure!(apply, "this Machine may not hold the credential");
             (ProviderAuthAction::Apply, self.decrypt(&stored)?)
         };
+        let generation = stored.generation;
+        self.sealed(stored, generation, action, &plain, recipient, signer)
+    }
+
+    /// The wipe for a Machine that has no place any more, whatever the state of
+    /// the account. A Machine takes only a higher number than the one it has,
+    /// so it gets one that no credential ever had or gets.
+    pub fn seal_wipe(
+        &self,
+        provider: &str,
+        machine: &str,
+        recipient: [u8; 32],
+        signer: &impl Signer,
+    ) -> Result<SealedProviderAuth> {
+        let mut providers = self.providers.write().unwrap();
+        let stored = providers
+            .get(provider)
+            .cloned()
+            .context("account not signed in")?;
+        let number = if stored.state == State::SignedOut {
+            stored.generation
+        } else {
+            let used = next(stored.used)?;
+            self.renumber(&mut providers, &stored, stored.generation, used)?;
+            self.wiping(provider, machine, used)?;
+            used
+        };
+        let action = ProviderAuthAction::Wipe;
+        self.sealed(stored, number, action, &[], recipient, signer)
+    }
+
+    /// The same credential once more, under a number above every wipe.
+    pub(crate) fn renew(&self, provider: &str) -> Result<()> {
+        let mut providers = self.providers.write().unwrap();
+        let stored = providers
+            .get(provider)
+            .cloned()
+            .context("account not signed in")?;
+        let number = next(stored.used)?;
+        self.renumber(&mut providers, &stored, number, number)
+    }
+
+    fn renumber(
+        &self,
+        providers: &mut BTreeMap<String, Stored>,
+        stored: &Stored,
+        generation: u64,
+        used: u64,
+    ) -> Result<()> {
+        let plain = self.decrypt(stored)?;
+        let mut stored = Stored {
+            generation,
+            used,
+            updated_at_ms: now(),
+            ..stored.clone()
+        };
+        self.encrypt(&mut stored, &plain)?;
+        self.replace(providers, stored)?;
+        Ok(())
+    }
+
+    fn sealed(
+        &self,
+        stored: Stored,
+        auth_generation: u64,
+        action: ProviderAuthAction,
+        plain: &[u8],
+        recipient: [u8; 32],
+        signer: &impl Signer,
+    ) -> Result<SealedProviderAuth> {
         provider_plugins::seal(
             Sealing {
                 provider_id: stored.provider,
                 account_id: self.id.clone(),
-                auth_generation: stored.generation,
+                auth_generation,
                 auth_contract_fingerprint: stored.fingerprint,
                 projection_schema: stored.projection_schema,
                 action,
                 recipient,
             },
-            &plain,
+            plain,
             signer,
         )
         .map_err(anyhow::Error::msg)
@@ -424,18 +514,24 @@ impl Account {
         providers: &mut BTreeMap<String, Stored>,
         contract: &Contract,
         bundle: &Bundle,
-        after: u64,
+        floor: u64,
         sign_in: Option<u64>,
     ) -> Result<Status> {
         let plain = Zeroizing::new(serde_json::to_vec(bundle)?);
         ensure!(plain.len() <= MAX_BUNDLE, "credential too large");
-        let generation = next(after)?;
+        let before = providers.get(&contract.provider);
+        let generation = next(before.map_or(0, |b| b.used).max(floor))?;
         let mut stored = Stored {
             schema: SCHEMA,
             provider: contract.provider.clone(),
             account: self.id.clone(),
             generation,
+            made: generation,
             sign_in: sign_in.unwrap_or(generation),
+            since: before
+                .filter(|before| before.state != State::SignedOut)
+                .map_or(generation, |before| before.since),
+            used: generation,
             state: State::Ready,
             fingerprint: contract.fingerprint.clone(),
             portable_schema: contract.portable_schema.clone(),

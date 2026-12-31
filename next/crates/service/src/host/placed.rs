@@ -55,10 +55,8 @@ impl Ledger for Placed {
             .filter_map(Route::login)
             .any(|login| login.has_account(account))
     }
-    fn signed_out(&self, account: &machine_wire::ProviderAccountId) -> bool {
-        self.shared
-            .iter()
-            .any(|one| one.account == *account && one.signed_out())
+    fn vaulted(&self, account: &machine_wire::ProviderAccountId) -> bool {
+        self.shared.iter().any(|one| one.account == *account)
     }
     fn observe_subagents(&self, session: &Session) -> bool {
         self.target(session)

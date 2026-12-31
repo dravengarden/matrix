@@ -186,6 +186,23 @@ impl Joined {
         }
     }
 
+    /// This session began with a sign-in that lives on its Machine only.
+    pub(super) fn pinned_native(&self, session: &str) -> Result<bool> {
+        self.db.read_with(|tx| {
+            let pinned =
+                machine::view(tx, session)?.and_then(|v| v.binding.launch.provider_auth_generation);
+            if pinned.is_none() || !tx.table_exists(None, "native_logins")? {
+                return Ok(false);
+            }
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM native_logins
+                 WHERE scope=? AND generation=? AND state='completed')",
+                (&self.scope, pinned),
+                |r| r.get(0),
+            )?)
+        })
+    }
+
     pub(super) fn login_block(
         &self,
         session: &str,

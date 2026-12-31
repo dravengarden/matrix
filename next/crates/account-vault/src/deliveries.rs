@@ -2,7 +2,8 @@
 //! wherever an acknowledgement is missing. Losing this file costs a resend, and
 //! the wipe of a Machine that has no place in the settings any more.
 //!
-//! Generation 0: the Machine may hold a copy and confirmed none.
+//! Generation 0: the Machine may hold a copy and confirmed none. A Machine whose
+//! last number is that of a wipe holds nothing.
 use crate::{Account, State, files};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,15 @@ pub type Recipient = (String, String);
 pub struct Delivery {
     pub generation: u64,
     pub enrolment: String,
+    /// The last wipe that left for this Machine. Whatever it held before is
+    /// gone, or may be.
+    #[serde(default)]
+    pub wipe: u64,
+}
+impl Delivery {
+    fn wiped(&self) -> bool {
+        self.generation == self.wipe && self.wipe > 0
+    }
 }
 
 /// The revision is never reused in this process, so a late observation cannot
@@ -96,27 +106,97 @@ impl Deliveries {
 impl Account {
     /// Before anything leaves for `machine`: from here on it may hold a copy.
     pub fn offered(&self, provider: &str, (machine, enrolment): (&str, &str)) -> Result<()> {
-        let known = self.delivery(provider, machine);
-        if known.is_some_and(|known| known.delivery.enrolment == enrolment) {
+        let known = self.delivery(provider, machine).map(|known| known.delivery);
+        let wipe = known.as_ref().map_or(0, |known| known.wipe);
+        // It has a place again and refuses every number up to its wipe.
+        if self
+            .status(provider)
+            .is_some_and(|s| s.state != State::SignedOut && s.generation <= wipe)
+        {
+            self.renew(provider)?;
+        }
+        if known.is_some_and(|known| known.enrolment == enrolment && !known.wiped()) {
             return Ok(());
         }
-        self.delivered(provider, (machine, enrolment), 0)
+        self.note(provider, machine, |known| {
+            known.generation = 0;
+            known.enrolment = enrolment.into();
+            true
+        })
     }
 
-    /// After a sign-out: every Machine that may still hold a copy.
-    pub fn unwiped(&self, provider: &str) -> Vec<String> {
-        let Some(wipe) = self
-            .status(provider)
-            .filter(|status| status.state == State::SignedOut)
-        else {
+    /// Every Machine that may still hold a copy it is not to have: one without
+    /// a place in `places`, and after a sign-out each of them.
+    pub fn unwiped(&self, provider: &str, places: &BTreeSet<String>) -> Vec<String> {
+        let Some(status) = self.status(provider) else {
             return Vec::new();
         };
+        let out = status.state == State::SignedOut;
         let deliveries = self.deliveries.lock().unwrap();
         let machines = deliveries.0.get(provider).into_iter().flatten();
         machines
-            .filter(|(_, known)| known.delivery.generation < wipe.generation)
+            .filter(|(machine, known)| {
+                !known.delivery.wiped() && (out || !places.contains(*machine))
+            })
             .map(|(machine, _)| machine.clone())
             .collect()
+    }
+
+    /// The last wipe that left for `machine`, or 0.
+    pub fn wipe_of(&self, provider: &str, machine: &str) -> u64 {
+        self.delivery(provider, machine)
+            .map_or(0, |known| known.delivery.wipe)
+    }
+
+    pub(crate) fn wiping(&self, provider: &str, machine: &str, number: u64) -> Result<()> {
+        self.note(provider, machine, |known| {
+            known.wipe = number;
+            true
+        })
+    }
+
+    /// `machine` holds nothing any more.
+    pub fn wiped(
+        &self,
+        provider: &str,
+        (machine, enrolment): (&str, &str),
+        number: u64,
+    ) -> Result<()> {
+        self.note(provider, machine, |known| {
+            let newer = known.generation <= number;
+            if newer {
+                *known = Delivery {
+                    generation: number,
+                    enrolment: enrolment.into(),
+                    wipe: number,
+                };
+            }
+            newer
+        })
+    }
+
+    fn note(
+        &self,
+        provider: &str,
+        machine: &str,
+        change: impl FnOnce(&mut Delivery) -> bool,
+    ) -> Result<()> {
+        let mut deliveries = self.deliveries.lock().unwrap();
+        let machines = deliveries.0.entry(provider.into()).or_default();
+        let mut known = machines.get(machine).map_or_else(
+            || Delivery {
+                generation: 0,
+                enrolment: String::new(),
+                wipe: 0,
+            },
+            |known| known.delivery.clone(),
+        );
+        if !change(&mut known) {
+            return Ok(());
+        }
+        machines.insert(machine.into(), Observed::new(known));
+        // A failed write only means one more delivery after a restart.
+        deliveries.save(&self.root)
     }
 
     /// `machine` applied `generation`. An older receipt changes nothing.
@@ -126,22 +206,14 @@ impl Account {
         (machine, enrolment): (&str, &str),
         generation: u64,
     ) -> Result<()> {
-        let mut deliveries = self.deliveries.lock().unwrap();
-        let machines = deliveries.0.entry(provider.into()).or_default();
-        if machines.get(machine).is_some_and(|known| {
-            known.delivery.enrolment == enrolment && known.delivery.generation > generation
-        }) {
-            return Ok(());
-        }
-        machines.insert(
-            machine.into(),
-            Observed::new(Delivery {
-                generation,
-                enrolment: enrolment.into(),
-            }),
-        );
-        // A failed write only means one more delivery after a restart.
-        deliveries.save(&self.root)
+        self.note(provider, machine, |known| {
+            let newer = known.enrolment != enrolment || known.generation <= generation;
+            if newer {
+                known.generation = generation;
+                known.enrolment = enrolment.into();
+            }
+            newer
+        })
     }
 
     pub fn delivery(&self, provider: &str, machine: &str) -> Option<Observed> {
@@ -163,7 +235,7 @@ impl Account {
             machine.into(),
             Observed::new(Delivery {
                 generation: 0,
-                enrolment: observed.delivery.enrolment.clone(),
+                ..observed.delivery.clone()
             }),
         );
         deliveries.save(&self.root)?;
@@ -172,7 +244,13 @@ impl Account {
 
     /// The Machines that have not applied the current generation, wipes included.
     pub fn missing(&self, provider: &str, recipients: &[Recipient]) -> Vec<String> {
-        let Some(current) = self.status(provider) else {
+        let Some((state, made)) = self
+            .providers
+            .read()
+            .unwrap()
+            .get(provider)
+            .map(|stored| (stored.state, stored.made))
+        else {
             return Vec::new();
         };
         recipients
@@ -180,7 +258,8 @@ impl Account {
             .filter(|(machine, enrolment)| {
                 self.delivery(provider, machine).is_none_or(|known| {
                     known.delivery.enrolment != *enrolment
-                        || known.delivery.generation < current.generation
+                        || known.delivery.generation < made
+                        || state != State::SignedOut && known.delivery.wiped()
                 })
             })
             .map(|(machine, _)| machine.clone())

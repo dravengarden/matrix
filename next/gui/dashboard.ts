@@ -98,11 +98,12 @@ function identity(row: T_ProviderRow): string {
 }
 
 // The Machines that did not confirm yet, a removed or unreachable one too.
-const signedOut = (raw: unknown, waiting: readonly string[]) => ({
+const signedOut = (raw: unknown, waiting: readonly string[], signedIn: boolean) => ({
   operation_id: "sign-out",
   revision: 0,
   requested_at_ms: 0, // not in the account snapshot
-  state: waiting.length ? "pending" : "signed_out",
+  // Signed in: only a Machine without a place is to lose its copy.
+  state: signedIn ? "removing" : waiting.length ? "pending" : "signed_out",
   targets: waiting.map((machine) => ({ machine_id: machineName(raw, machine), state: "pending" })),
 });
 
@@ -156,7 +157,7 @@ function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
         requires_admission: false,
         supports_logout: r.can_logout,
         ...(r.sign_out === undefined ? {} : { shared_sign_in: true }),
-        ...(r.sign_out?.waiting === undefined ? {} : { logout: signedOut(raw, r.sign_out.waiting) }),
+        ...(r.sign_out?.waiting === undefined ? {} : { logout: signedOut(raw, r.sign_out.waiting, r.signed_in) }),
         state: hold(r) ? "needs_attention" : "ok",
         reason: hold(r),
         revision: Number(clearable(r)?.id ?? 0),
