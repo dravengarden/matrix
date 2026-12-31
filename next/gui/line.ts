@@ -1367,12 +1367,15 @@ export class Matrix {
 
   select(session: string): void {
     if (this.#growing && this.#growing.session !== session) this.#cut();
+    // A cached selection may never bootstrap again. open_session names
+    // the new reader before the DOM used by looking() has caught up.
+    this.#grow(session, true);
   }
   /** One conversation at a time comes as a stream, the one that is seen. A
    *  stream that ended by itself is not opened again at once. */
-  #grow(session: string): void {
+  #grow(session: string, selected = false): void {
     if (this.#closed || !this.grows || !this.#opened.has(session) || this.#growing?.session === session ||
-        this.looking() !== session || performance.now() < this.#grewUntil) return;
+        (!selected && this.looking() !== session) || performance.now() < this.#grewUntil) return;
     this.#cut();
     const end = new AbortController();
     const mine: Growing = { session, end, covered: 0 };
