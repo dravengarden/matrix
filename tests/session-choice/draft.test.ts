@@ -54,7 +54,7 @@ test("typing while pictures are still loading keeps them through a second reload
         discard: async () => {},
       }),
     });
-    await Bun.sleep(0);
+    await new Promise((resolve) => setTimeout(resolve, 0));
     assert.deepEqual(reopened.getDraft(session), { text: changed, attachments });
   } finally {
     if (old) Object.defineProperty(globalThis, "localStorage", old);

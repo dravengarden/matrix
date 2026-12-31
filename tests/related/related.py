@@ -422,23 +422,23 @@ def route(plan, path, text, changes):
         if not hits:
             plan.gap(path, "fixture consumers " + path)
     elif path == "tests/slow-line/measure.mts":
-        cases = {name for name, start, end, _ in blocks(text, r"^async function (\w+)\(")
-                 if overlaps(changes, start, end)}
-        for name in cases & {"lostAnswer", "mixedHistory"}:
+        selected = set()
+        for name, start, end, body in blocks(text, r"^async function (\w+)\("):
+            if not overlaps(changes, start, min(end, start + body.split("\n}")[0].count("\n") + 1)):
+                continue
+            if name in ("lostAnswer", "mixedHistory"):
+                selected.add(name)
+            elif name in ("queueRows", "watchDelivery"):
+                selected.add("queueRows")
+            elif name == "releaseActions":
+                selected.add("walk")
+        for line, count in changes:
+            for row in text.splitlines()[line - 1:line - 1 + count]:
+                for name in re.findall(r'^(?:} else )?if \(chosen.includes\("(releaseWalk|lostAnswer|mixedHistory|queueRows)"\)',row):
+                    selected.add("walk" if name == "releaseWalk" else name)
+        for name in selected:
             plan.add("real:" + name, "edited slow-line action")
-        if cases and cases <= {"lostAnswer", "mixedHistory"}:
-            return
-        if "function queueRows" in text and any(
-            a >= text[: text.index("function queueRows")].count("\n")
-            or (
-                "function watchDelivery" in text
-                and a >= text[: text.index("function watchDelivery")].count("\n")
-            )
-            for a, b in changes
-            if b
-        ):
-            plan.add("real:queueRows", "measure.mts queueRows and watchDelivery")
-        else:
+        if not selected:
             plan.gap(path + " dispatch", "slow-line near cold (dispatch control)")
     elif path.endswith((".test.ts", ".test.tsx")):
         hits = [n for n, a, b, _ in bun_cases(text) if overlaps(changes, a, b)]
@@ -750,14 +750,18 @@ def prefer_records(plan):
                 del plan.links[key]
 
 
-def action_links(path, diff, plan):
+def action_links(head, path, diff, plan):
     """Performed witnesses added after the coverage recording."""
     lines = "\n".join(line[1:] for line in diff.splitlines() if line[:1] in "+-" and not line.startswith(("---","+++")))
     if path == "web/src/draftStore.ts" and re.search(r"attachmentsInDatabase|awaitingDatabase|restoreOnce|schedulePersist", lines):
         plan.add("bun:tests/session-choice/draft.test.ts#typing while pictures", "two page loads of draftStore during restore")
     if path == "web/src/SessionList.tsx" and re.search(r"mobileDrawer|clearance|[pP]addingTop|\bpt:", lines):
+        if "async listInset(" not in source(head, HARNESS):
+            return
         plan.add("stand:listInset@webkit-phone", "open the drawer at scroll zero with system clearance")
     if path == GUI + "install.ts" and re.search(r"#lost|#newSide|#await|#finish", lines):
+        if "async firstConnection(" not in source(head, HARNESS):
+            return
         plan.add("stand:firstConnection", "first watch fails before the line opens")
     if path == SVC + "src/host/config.rs" and re.search(r"delete_permanently|\btrash:", diff):
         plan.add("websocket:service::host:websocket::workers::manage::trash_alone_never_offers_or_accepts_permanent_deletion",
@@ -846,7 +850,7 @@ def select(
             else:
                 compact.apply(plan, edges, base, head, path, retrospective)
             compact.blind_spots(plan, path)
-        action_links(path, git("diff", "-U3", base, head, "--", path) if path.endswith("/host/config.rs") else diff, plan)
+        action_links(head, path, git("diff", "-U3", base, head, "--", path) if path.endswith("/host/config.rs") else diff, plan)
         add_frames(plan, path, diff)
         for name, reasons in plan.links.items():
             combined.links[name].update(reasons)
