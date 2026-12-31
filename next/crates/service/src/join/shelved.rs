@@ -431,7 +431,11 @@ mod tests {
         (Else, "/v1/settings/maintenance", "host/storage/fleet.rs"),
         (Else, "/v1/settings/metrics", "host/storage/dashboard.rs"),
         (Else, "/v1/settings/observability", "host/storage/fleet.rs"),
-        (Else, "/v1/settings/ui-history", "host/storage/ui_history.rs"),
+        (
+            Else,
+            "/v1/settings/ui-history",
+            "host/storage/ui_history.rs",
+        ),
         (Else, "/v1/settings/providers", "host/storage/dashboard.rs"),
         (Else, "/v1/settings/skills", "host/skills.rs"),
         (Else, "/v1/settings/translation", "host/translation.rs"),
@@ -596,32 +600,54 @@ mod tests {
         Ok(())
     }
 
+    async fn move_draft(shelf: &Shelf, q: Value, subject: &str) -> Result<(u16, Value)> {
+        let request = axum::http::Request::post("/v1/drafts/library/session/change")
+            .header("content-type", "application/json")
+            .header(
+                "matrix-library",
+                format!("{:x}", Sha256::digest(format!("matrix.gui.off:{subject}"))),
+            )
+            .extension(Caller::Person {
+                subject: subject.into(),
+            })
+            .body(axum::body::Body::from(q.to_string()))?;
+        let reply = shelf
+            .service()
+            .library_routes(true)
+            .oneshot(request)
+            .await?;
+        let status = reply.status().as_u16();
+        let bytes = axum::body::to_bytes(reply.into_body(), 65536).await?;
+        Ok((
+            status,
+            serde_json::from_slice::<Value>(&bytes).unwrap_or_default(),
+        ))
+    }
+
+    #[tokio::test]
+    async fn undo_keeps_the_mark_of_a_send_that_may_have_run() -> Result<()> {
+        let shelf = shelf()?;
+        shelf
+            .run("UPDATE service_drafts SET id='recovery-c1' WHERE session='n-b' AND id='kept'")?;
+        let trash = json!({"action":"trash","session":"n-b","id":"recovery-c1","operation_id":"archive","expected_text":"kept","expected_content":[],"expected_schedule":null,"title":"Kept","attachments":[]});
+        let (code, said) = move_draft(&shelf, trash, "owner").await?;
+        assert_eq!(code, 200, "{said}");
+        let doc = &said["draft"];
+        let undo = json!({"action":"restore","operation_id":"undo","id":doc["id"],"session_id":"n-b","expected_revision":doc["revision"],"expected_trashed_at_ms":doc["trashed_at_ms"]});
+        let first = move_draft(&shelf, undo.clone(), "owner").await?;
+        assert_eq!(first.0, 200, "{first:?}");
+        assert_eq!(move_draft(&shelf, undo, "owner").await?, first);
+        let rows = shelf.texts("SELECT id FROM service_drafts WHERE session='n-b' AND body IS NOT NULL AND id<>'other'")?;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].starts_with("recovery-"), "{rows:?}");
+        assert_eq!(first.1["restored_draft_id"], json!(rows[0]));
+        Ok(())
+    }
+
     #[tokio::test]
     async fn session_draft_trash_and_undo_are_conditional_and_replay_once() -> Result<()> {
         let shelf = shelf()?;
-        let send_as = async |q: Value, subject: &str| {
-            let request = axum::http::Request::post("/v1/drafts/library/session/change")
-                .header("content-type", "application/json")
-                .header(
-                    "matrix-library",
-                    format!("{:x}", Sha256::digest(format!("matrix.gui.off:{subject}"))),
-                )
-                .extension(Caller::Person {
-                    subject: subject.into(),
-                })
-                .body(axum::body::Body::from(q.to_string()))?;
-            let reply = shelf
-                .service()
-                .library_routes(true)
-                .oneshot(request)
-                .await?;
-            let status = reply.status().as_u16();
-            let bytes = axum::body::to_bytes(reply.into_body(), 65536).await?;
-            anyhow::Ok((
-                status,
-                serde_json::from_slice::<Value>(&bytes).unwrap_or_default(),
-            ))
-        };
+        let send_as = async |q, subject: &str| move_draft(&shelf, q, subject).await;
         let post = async |q| send_as(q, "owner").await;
         let mut q = json!({"action":"trash","session":"n-b","id":"kept","operation_id":"archive","expected_text":"old","expected_content":[],"expected_schedule":null,"title":"Kept","attachments":[]});
         assert_eq!(post(q.clone()).await?.0, 409);
