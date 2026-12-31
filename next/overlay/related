@@ -3,25 +3,12 @@
 # tests that the files changed since BASE reach. Fakes only, no browser, no
 # release build. Names the files that no quick test covers.
 set -uo pipefail
-cd "$1"
+cd "$1" || exit 1
 base=$2 logs=$3
 mkdir -p "$logs"
-mapfile -t files < <(git diff --name-only --no-renames "$base" HEAD)
+changes=$(git diff --name-only --no-renames "$base" HEAD) || exit 1
+mapfile -t files <<<"$changes"
 touched() { printf '%s\n' "${files[@]}" | grep -E "$1" >/dev/null; }
-
-# The changed crates and every crate that uses one of them.
-crates() {
-  if touched '^next/(Cargo\.(toml|lock)$|contract/)'; then echo --workspace; return; fi
-  cargo metadata --locked --offline --no-deps --format-version 1 --manifest-path next/Cargo.toml |
-    python3 -c '
-import json, sys
-packages = json.load(sys.stdin)["packages"]
-home = {p["name"]: "next/" + p["manifest_path"].split("/next/")[-1].removesuffix("Cargo.toml") for p in packages}
-hit = {name for name, at in home.items() if any(f.startswith(at) for f in sys.argv[1:])}
-while more := {p["name"] for p in packages if any(d["name"] in hit for d in p["dependencies"])} - hit:
-    hit |= more
-print(*(f"-p {name}" for name in sorted(hit)))' "${files[@]}"
-}
 
 # One lane: a name and a command. Lanes run side by side, a red one is shown.
 names=() pids=()
@@ -33,13 +20,7 @@ lane() {
 }
 typescript() (cd next && tools/check-ts && bun web/build.ts && bun test ./contract ./packs ./web)
 adapter() (cd next && bun test ./gui)
-rust() (
-  read -ra picked <<<"$(crates)"
-  if ((!${#picked[@]})); then echo "no crate is reached"; exit; fi
-  echo "${picked[@]}"
-  cd next && nice bash tools/with-c-cache cargo nextest run "${picked[@]}" --locked --no-tests pass \
-    --test-threads 4 --no-fail-fast --retries 0 --status-level fail
-)
+rust() (cd next && nice python3 -B tools/native.py related "$base")
 page_inputs='^(web|components|contracts)/|^tools/provider-marks|^(bun\.lock|package\.json|tsconfig.*\.json)$'
 adapter_inputs='^next/(gui/|web/|install/|tools/rules\.mjs$|tools/check-page$|oxlint\.json$|tsconfig.*\.json$|package(-lock)?\.json$|(crates|contract)/.*\.(ts|cts|mts|tsp)$)|^tests/(session-choice/|visual/tsconfig\.json$|next-release/steps$)'
 page() (
@@ -52,9 +33,16 @@ products=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/products.nix
 (cd next && just setup) >"$logs/setup.log" 2>&1 || { tail -20 "$logs/setup.log"; exit 1; }
 known='^next/overlay/|\.md$'
 lane isolation bash -c 'cd next && tools/check-isolation'
-if touched '^next/(contract|crates|packs)/'; then lane bindings bash -c 'cd next && just bindings --check'; fi
+if touched '^next/(contract|crates|packs)/'; then
+  lane bindings bash -c 'cd next && just bindings --check'
+else
+  lane reader bash -c 'cd next && bash crates/service/generate-reader.sh --check'
+fi
 if touched '^next/.*\.(ts|js|json|tsp)$'; then lane typescript typescript; lane adapter adapter; fi
-if touched '^next/(contract|crates)/|^next/Cargo\.'; then lane rust rust; fi
+lane rust rust
+if touched '^next/tools/(native(_test)?|build_log)\.py$'; then
+  lane selection bash -c 'cd next && python3 -B tools/native_test.py'
+fi
 if touched "$page_inputs|$adapter_inputs"; then lane page page; fi
 if touched '^next/install/'; then lane install bash -c 'cd next && python3 -B install/test_upload.py'; fi
 if touched '^next/install/(test_)?(machine_switch|worker_pair)\.py$'; then
@@ -63,6 +51,7 @@ fi
 if touched '\.nix$|^flake\.lock$|(^|/)Cargo\.(toml|lock)$|^(src|plugins)/'; then lane products products; fi
 known+='|^next/(contract|crates|packs|gui|web|install)/|^next/Cargo\.|^next/tools/check-|^(web|components|contracts)/|^tools/provider-marks|^next/.*\.(ts|js|json|tsp)$'
 
+known+='|^next/tools/(native(_test)?|build_log)\.py$'
 known+="|$page_inputs|$adapter_inputs"
 red=0
 for at in "${!pids[@]}"; do
