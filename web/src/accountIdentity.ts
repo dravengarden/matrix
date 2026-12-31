@@ -1,4 +1,5 @@
 import type { SessionMeta } from "./protocol";
+import { knownAccountKey, lastKnownRows } from "./lastKnownRows";
 import { accountServes, retiredDefaultProvider, type SubscriptionSnapshot } from "./subscriptionAccounts";
 
 export interface AccountIdentity {
@@ -8,7 +9,12 @@ export interface AccountIdentity {
   description: string;
   named: boolean;
   available: boolean;
+  /** Not read yet. It says nothing about the account, so it is no warning. */
+  pending?: true;
 }
+
+/** Only a known problem of the account is one. */
+export const accountProblem = (account: AccountIdentity): boolean => !account.available && !account.pending;
 
 /** Resolve an immutable binding, never the current default for new sessions.
  * Missing call evidence is unknown; only the Session protocol permits an
@@ -20,9 +26,11 @@ export function accountIdentity(
 ): AccountIdentity {
   if (!id) return { label: "Not recorded", short: "Account unknown", description: "Execution account was not recorded.", named: false, available: false };
   const named = id !== "default";
+  const stored = accounts ? undefined : lastKnownRows()?.accounts[knownAccountKey(provider, id)];
+  if (stored) return stored;
   if (named && !accounts) return {
     id, label: "Account not loaded", short: "Account …",
-    description: "Account details have not been loaded.", named: true, available: false,
+    description: "Account details have not been loaded.", named: true, available: false, pending: true,
   };
   const account = named ? accounts?.registry.accounts.find((item) => item.id === id && accountServes(accounts, item.provider_id, provider)) : undefined;
   const label = named ? account?.label : undefined;
