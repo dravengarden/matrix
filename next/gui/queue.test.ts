@@ -938,3 +938,44 @@ test("a watch ahead of the submit receipt starts just one evidence interval", as
   expect(latest()).toHaveProperty("resource_wait",expect.stringContaining("Delivery unconfirmed"));
   line.close();
 });
+
+test("switching while drafts load leaves the saved edit receipt for the next queue", async () => {
+  const cancel = new AbortController();
+  let saved = false;
+  let cuts = 2;
+  const line = new Matrix(new Service(async (path, init) => {
+    if (path === "/v1/transcript") return Response.json({ events: [], first: 0, last: 0 });
+    const q: unknown = JSON.parse(String(init.body));
+    if (!record(q)) throw Error("command");
+    switch (q["tag"]) {
+      case "list": return Response.json({ tag: "listing", sessions: [summary] });
+      case "replace":
+        saved = true;
+        return accept(q);
+      case "history":
+        if (saved && cuts-- > 0) return new Response(null, { status: 502 });
+        return Response.json({ tag: "record", summary: saved ? { ...summary, drafts: 1 } : summary,
+          items: [waiting("a", saved ? { text: "saved" } : {})], queue: { prompts: ["a"] } });
+      case "drafts":
+        cancel.abort();
+        return Response.json({ tag: "drafts", session, items: [] });
+      default: throw Error("unexpected read");
+    }
+  }));
+  try {
+    await line.connect(() => {}, { drafts: true });
+    await line.bootstrap(session);
+    await line.receive({ type: "edit_queued", session_id: session, id: "a", text: "saved",
+      content: [{ type: "text", text: "saved" }], cmid: "edit-one" });
+    expect(saved).toBe(true);
+    await line.bootstrap(session, undefined, cancel.signal).catch(() => undefined);
+    expect(cancel.signal.aborted).toBe(true);
+    const next = await line.bootstrap(session);
+    expect(next).toMatchObject({messages: expect.arrayContaining([expect.objectContaining({
+      state: "queue:" + session, confirmed: ["edit-one"],
+    })])});
+    expect(JSON.stringify(await line.bootstrap(session))).not.toContain("edit-one");
+  } finally {
+    line.close();
+  }
+});

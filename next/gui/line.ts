@@ -865,7 +865,7 @@ export class Matrix {
     });
   }
 
-  async #queue(record: T_RecordPage, confirmed: readonly string[], opening = false): Promise<Json> {
+  async #queue(record: T_RecordPage, confirmed: readonly string[], opening = false, cancel?: AbortSignal): Promise<Json> {
     // A steer can reserve or return the draft between the two reads.
     // Refresh both once without dropping the receipt line or replaying a write.
     let drafts: readonly Json[];
@@ -910,6 +910,8 @@ export class Matrix {
     };
     // Drain only after all reads succeeded. A lease update may be the first
     // complete snapshot after a saved edit lost its history response.
+    // A switched-away bootstrap never reaches the page.
+    cancel?.throwIfAborted();
     saved.clear();
     return patch;
   }
@@ -1717,7 +1719,7 @@ export class Matrix {
       if ("options" in history.summary && history.summary.last >= known.position)
         known.options = history.summary.options;
       const options = this.#told(session);
-      const queue = await this.#queue(history, [], true);
+      const queue = await this.#queue(history, [], true, cancel);
       if (this.#deleted.has(session) || generation !== this.#generation) return;
       // The list can have shown more while the texts were read.
       const late = older(history.summary, known.shown);
