@@ -31,7 +31,7 @@ fn media_ok(media: &str) -> bool {
             })
         })
 }
-fn read(tx: &Transaction<'_>, id: &str) -> Result<(String, Vec<u8>)> {
+pub(super) fn read(tx: &Transaction<'_>, id: &str) -> Result<(String, Vec<u8>)> {
     let (media, bytes): (String, Vec<u8>) = tx.query_row(
         "SELECT media,data FROM service_uploads WHERE digest=?",
         [id],
@@ -187,6 +187,12 @@ impl More {
         Ok(())
     }
     fn blocks(&self, tx: &Transaction<'_>) -> Result<Vec<Value>> {
+        self.content_blocks(tx, false)
+    }
+    pub(super) fn preview_blocks(&self, tx: &Transaction<'_>) -> Result<Vec<Value>> {
+        self.content_blocks(tx, true)
+    }
+    fn content_blocks(&self, tx: &Transaction<'_>, preview: bool) -> Result<Vec<Value>> {
         let mut left = LIMIT;
         let mut result = Vec::new();
         for part in self.content.iter().flatten() {
@@ -217,14 +223,18 @@ impl More {
                     let mut uri = String::from("attachment:///");
                     for b in name.bytes() {
                         use std::fmt::Write;
-                        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                        if b.is_ascii_alphanumeric()
+                            || b"-._~".contains(&b)
+                            || (preview && b"!'()*".contains(&b))
+                        {
                             uri.push(char::from(b))
                         } else {
                             write!(uri, "%{b:02X}")?;
                         }
                     }
                     let mut r = json!({"uri":uri,"mimeType":media});
-                    if media.starts_with("text/")
+                    if !preview
+                        && media.starts_with("text/")
                         && let Ok(text) = std::str::from_utf8(&bytes)
                     {
                         r["text"] = json!(text)

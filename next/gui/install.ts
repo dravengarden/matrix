@@ -1,3 +1,4 @@
+import { UiLogs } from "./uiLogs.ts";
 import { OpenFirst } from "./openFirst.ts";
 import { keepApproval, offerApproval } from "./approvalRecovery.ts";
 import {guardPending} from "../install/prompt-guard.ts";
@@ -20,7 +21,7 @@ import { located } from "./maintenance.ts";
 let allBrowsers = false;
 import { CheckoutReport } from "./checkouts.ts";
 import { TrashClock } from "./trashClock.ts";
-import { Library } from "./library.ts";
+import { Library, sessionDraftRequest } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
 import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
@@ -61,7 +62,7 @@ import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { creationOpen, creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
 import { conversationPaint, screen } from "../install/prompt-guard.ts";
-import { PromptTarget } from "./promptTarget.ts";
+import { openingSession, PromptTarget } from "./promptTarget.ts";
 import { Presses, withoutHolds } from "./pressed.ts";
 import { untilOffered } from "./offers.ts";
 import { dropCopies, dropScreen, PageLedger } from "./pageLedger.ts";
@@ -77,13 +78,15 @@ const migrating = document.currentScript?.dataset["old"] !== "off";
 const main = document.currentScript?.dataset["main"];
 const integrity = document.currentScript?.dataset["integrity"];
 let descriptor: Json | undefined;
+let uiLogs = new UiLogs();
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
 import { movedAccounts } from "../install/claude-guard.ts";
 const network = globalThis.fetch.bind(globalThis);
 const Native = globalThis.WebSocket;
 /** The conversation of the address. The page takes it out before its line starts. */
-const asked = globalThis.location?.search ? new URLSearchParams(location.search).get("session") ?? undefined : undefined;
+const asked = !migrating && main && globalThis.location ? openingSession(new URL(location.href)) :
+  globalThis.location?.search ? new URLSearchParams(location.search).get("session") ?? undefined : undefined;
 
 // Plain text, like the refusals of the old server. The page shows it as it is.
 const no = (error: string, status = 503): Response => new Response(error, { status });
@@ -233,6 +236,7 @@ function signedOut(): void {
   clearTimeout(timer);
   expires = 0;
   descriptor = undefined;
+  uiLogs = new UiLogs();
   sessionTools = new SessionTools();
   publish("signed-out");
 }
@@ -502,7 +506,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     const translated = await automationRequest(req.clone(), path, choice, call);
     if (translated) return translated;
   }
-  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice), choice).catch(() => no("Settings could not be read."));
+  if (path === "/api/telemetry/ui-logs" && req.method === "POST" &&
+      record(choice) && choice["settings_observability"] === true)
+    return uiLogs.submit(req, descriptor["user_id"], descriptor["dataset_id"]);
+  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice), choice, uiLogs).catch(() => no("Settings could not be read."));
   if (report !== undefined) return report;
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
     if (choice === undefined) await readChoice(req.signal);
@@ -964,6 +971,14 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     // Never waits for the browser to list its notices.
     waiting.show().catch(() => undefined);
     return new Response(null, { status: 204 });
+  }
+  // The legacy archive and its Undo belong to the same signed-in dataset.
+  if (!migrating && sessionDraftRequest(url, req.method)) {
+    const matrix = active?.connected();
+    if (!matrix) return no(away("new"));
+    return library.request(req, choice, session => {
+      if (matrix === active?.connected()) void matrix.changed(session).catch(() => undefined);
+    });
   }
   const folderOnly = /^\/api\/folders\/([A-Za-z0-9_.:-]+)\/(undo-)?trash-only$/.exec(url.pathname);
   if (!migrating && folderOnly && !url.search && req.method === "POST") {

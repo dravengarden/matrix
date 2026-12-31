@@ -1,3 +1,4 @@
+import type { UiLogs } from "./uiLogs.ts";
 import { decodeBrowserInventory, Refusal as InvalidGrant } from "../crates/signin/contract.generated.ts";
 import { evaluateSessions } from "./evals.ts";
 import { diagnostics } from "./diagnostics.ts";
@@ -6,7 +7,7 @@ import { decodeExperimentRegistry, decodeSettingsSnapshot, Refusal } from "../cr
 import { upgrades } from "./upgrades.ts";
 import type { Call } from "./service.ts";
 
-export async function operationalRead(request: Request, call: Call, list?: () => Promise<readonly Located[]> | undefined, choice?: unknown): Promise<Response | undefined> {
+export async function operationalRead(request: Request, call: Call, list?: () => Promise<readonly Located[]> | undefined, choice?: unknown, logs?: UiLogs): Promise<Response | undefined> {
   // Missing is distinct from unreadable. The existing upgrade and diagnostics
   // views have an explicit fallback for a service without that capability.
   const missing = new Error("Absent endpoint");
@@ -14,13 +15,13 @@ export async function operationalRead(request: Request, call: Call, list?: () =>
     const response = await call(path, init);
     if (response.status === 404) throw missing;
     return response;
-  }, list, choice).catch(error => {
+  }, list, choice, logs).catch(error => {
     if (error === missing) return new Response("{}", { status: 404, statusText: "Not Found" });
     throw error;
   });
 }
 
-async function readReport(request: Request, call: Call, list?: () => Promise<readonly Located[]> | undefined, choice?: unknown) {
+async function readReport(request: Request, call: Call, list?: () => Promise<readonly Located[]> | undefined, choice?: unknown, logs?: UiLogs) {
   const url = new URL(request.url);
   const path = url.pathname;
   if (path === "/api/experiments" || path.startsWith("/api/experiments/")) {
@@ -71,7 +72,7 @@ async function readReport(request: Request, call: Call, list?: () => Promise<rea
     if ((await read("observability")).about === undefined) throw new Error("Unavailable");
     const sessions = await list?.();
     if (sessions === undefined) throw new Error("Disconnected");
-    return diagnostics(url, sessions, Date.now());
+    return diagnostics(url, sessions, Date.now(), logs);
   }
   if (path === "/api/session-maintenance" || path === "/api/telemetry/binding") {
     const data = await read("maintenance");
