@@ -4,7 +4,11 @@ use crate::{
     MachineEvent, MachineFrame, RUNTIME_PROTOCOL_VERSION, RuntimeEvent,
 };
 use serde::de::{self, DeserializeOwned, DeserializeSeed, Visitor};
-use std::{collections::HashSet, fmt};
+use serde_json::value::RawValue;
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
@@ -109,8 +113,51 @@ pub fn decode_report(text: &str) -> Result<MachineFrame, Rejected<'_>> {
             validate(&report).map_err(|rule| Rejected { rule, raw: text })?;
             Ok(report)
         }
+        // An agent chooses how deep and how wide its values are.
+        Err(err) if err.rule == Rule::Size => {
+            let mut report = without(text, ["frame", "event"], r#"{"event":"malformed"}"#);
+            let Some(MachineFrame::Runtime {
+                frame: Frame::WorkerEvent { event, .. },
+            }) = &mut report
+            else {
+                return Err(err);
+            };
+            *event = RuntimeEvent::Malformed;
+            report.ok_or(err)
+        }
         other => other,
     }
+}
+
+/// A gateway request whose action alone is beyond the limits of a frame. It is
+/// returned without the action, so that its sender can be refused.
+pub fn oversized_call(text: &str) -> Option<MachineEvent> {
+    match without(text, ["event", "action"], "null")? {
+        MachineFrame::Event {
+            event: event @ MachineEvent::ManagedCall { .. },
+        } => Some(event),
+        _ => None,
+    }
+}
+
+/// Reads a frame of the Machine with one of its values replaced. Everything
+/// else, also a second field of the same name, is checked as in any frame.
+fn without(text: &str, path: [&str; 2], value: &str) -> Option<MachineFrame> {
+    type Fields<'a> = HashMap<String, &'a RawValue>;
+    if text.len() > MAX_FRAME_BYTES {
+        return None;
+    }
+    let mut body = text;
+    for key in path {
+        body = serde_json::from_str::<Fields<'_>>(body)
+            .ok()?
+            .get(key)?
+            .get();
+    }
+    let start = body.as_ptr() as usize - text.as_ptr() as usize;
+    let rest = &text[start + body.len()..];
+    let text = [&text[..start], value, rest].concat();
+    decode_from(FromPeer::Machine, &text).ok()
 }
 
 pub fn decode_from(peer: FromPeer, text: &str) -> Result<MachineFrame, Rejected<'_>> {
