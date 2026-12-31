@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # tests.sh REV BASE LOGS LIVE [full]: test exactly this commit, beside the package build. The quick tests that the changes since
-# BASE reach, by the selection of main (next/overlay/related), then all tests of the service that need the staged Pack when native
+# BASE reach, by the selection of main (next/overlay/related), then all tests of workspace crates that need the staged Pack when native
 # code or the Pack changed: they take 90 s together, so none is chosen. LIVE: the local copy of the release that runs, for the tests
 # of the way back. full: also every native test and the kills at each commit, for the careful lane.
 set -euo pipefail
-source "$(dirname "$(readlink -f "$0")")/rollback-fixture.sh"
+here=$(dirname "$(readlink -f "$0")")
+source "$here/rollback-fixture.sh"
 rev=$1 base=$2 logs=$3 live=$4 full=${5:-}
 home=/srv/storage/fast0/agent/worktrees/matrix/release-tests work=$home/work   # one checkout that stays, so its builds stay warm
 mkdir -p "$home" "$logs"
@@ -34,9 +35,9 @@ trap 'rm -rf "$tool" "$short"' EXIT
 shell() { nix develop "git+file://$work?rev=$rev&allRefs=1" -c env TMPDIR="$short" "$@" 9>&-; }
 shell bash "$tool/next/overlay/related" "$work" "$base" "$logs"
 cd "$work/next"
-native() { git diff --name-only --no-renames "$base" "$rev" | grep -qE '^next/(crates|contract|packs|Cargo\.)|^components/config/'; }
+native() { git diff --name-only --no-renames "$base" "$rev" | grep -E '^next/(crates|contract|packs|Cargo\.|tools/staged-filter)|^components/config/|^(rust-toolchain|flake\.|\.cargo/)' >/dev/null; }
 if [[ $full ]] || native; then
-  parts=$(git rev-parse "$rev:next/crates" "$rev:next/packs" "$rev:next/contract" "$rev:next/Cargo.lock" | sha256sum | cut -c1-16)
+  parts=$(git rev-parse "$rev^{tree}")
   export SESSION_FIXTURE=$home/session-$parts
   if [[ ! -d $SESSION_FIXTURE ]]; then
     find "$home" -maxdepth 1 -name 'session-*' -mtime +3 -exec rm -rf {} +
@@ -47,10 +48,10 @@ if [[ $full ]] || native; then
   fi
   export ROLLBACK_SERVICE=$live/package/bin/service MATRIX_NEXT_FILES=$live/package/bin/matrix-next-files
   rollback_fixture "$live/installation" "$short"
-  # These three are driven by test-kills.py, below.
-  shell nice bash tools/with-c-cache cargo nextest run -p service --locked --run-ignored only --no-fail-fast --retries 0 \
+  staged=$(grep -v "^#" "$here/../tools/staged-filter")
+  shell nice bash tools/with-c-cache cargo nextest run --workspace --locked --run-ignored only --no-fail-fast --retries 0 \
     --test-threads 24 --status-level fail --failure-output final \
-    -E 'not (test(=recovery) | test(=aside::recovery_interrupt) | test(=aside::recovery_check))'
+    -E "$staged"
 fi
 if [[ $full ]]; then
   shell nice bash tools/with-c-cache cargo nextest run --workspace --locked --no-fail-fast --retries 0 --status-level fail --failure-output final

@@ -1,4 +1,4 @@
-# The service program and the installation around it, from one commit. `rev` decides everything but the page and the Pack.
+# The service program and the installation around it, from one commit. `rev` decides everything but the page and the Packs.
 { rev, repo ? "/home/draven/columbus/matrix", service ? null, before ? null, thin ? false, upload ? null }:
 let
   flake = builtins.getFlake "git+file://${repo}?rev=${rev}&allRefs=1";
@@ -17,6 +17,8 @@ in {
     pinnedUpload = if upload == null then null else builtins.storePath upload;
   } else (pkgs.callPackage (flake.outPath + "/next/install") {
     package = builtins.storePath service; page = share + "/page"; session = share + "/session";
+    # The approved provider packs, byte for byte. A new one needs its signature and an update of its own.
+    retained = share;
   }).overrideAttrs (old: {
     buildCommand = with pkgs.lib; concatStringsSep "\n" (filter (line: !hasInfix "check-pages.py" line) (splitString "\n" old.buildCommand));
   });

@@ -1,0 +1,11 @@
+# All ignored tests across the workspace, except explicit separate harnesses.
+# test-kills.py owns these crash cases. The other three write recordings or
+# require the sandbox rather than a staged Pack.
+not (
+  (package(=service) & binary(=joined) & (test(=recovery) | test(=aside::recovery_interrupt) | test(=aside::recovery_check)))
+  | (package(=account-authority) & test(=record))
+  | (package(=file-search) & (
+    test(=a_program_reaches_nothing_but_the_service)
+    | test(=checks::runner::tests::checkout_is_disposable_and_git_metadata_is_read_only)
+  ))
+)
