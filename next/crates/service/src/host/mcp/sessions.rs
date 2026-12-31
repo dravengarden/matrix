@@ -15,7 +15,7 @@ mod json_reads;
 mod protocol;
 mod storage;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 use protocol::{arg_chars, arg_u64, explicit_arg, optional_bool, page_limit};
 
 pub(super) const FAMILY: Family = Family {
@@ -42,6 +42,24 @@ pub(super) const FAMILY: Family = Family {
     },
 };
 
+/// The reads of the agent's own session. They share the reader; the session
+/// comes from the binding.
+pub(super) fn own(door: Door, ask: Ask) -> Value {
+    let result = door
+        .root
+        .journal()
+        .read_with(|tx| {
+            if !storage::own(tx, &door.binding)? {
+                return Ok(Err("not_found".into()));
+            }
+            let owner = String::new();
+            let id = &door.binding.launch.session_id;
+            Ok(Reader { tx, owner }.read_own(id, &ask.action, &ask.arguments))
+        })
+        .unwrap_or_else(|_| Err("unavailable".into()));
+    finish(&ask, result)
+}
+
 fn answer(door: Door, ask: Ask) -> Value {
     let result = door
         .root
@@ -53,6 +71,10 @@ fn answer(door: Door, ask: Ask) -> Value {
             Ok(Reader { tx, owner }.read(&ask.action, ask.arguments.clone()))
         })
         .unwrap_or_else(|_| Err("unavailable".into()));
+    finish(&ask, result)
+}
+
+fn finish(ask: &Ask, result: Result<Value, String>) -> Value {
     match result {
         Ok(value) => ok(value),
         Err(error) => protocol::failure(&ask.action, &ask.arguments.to_string(), &error),

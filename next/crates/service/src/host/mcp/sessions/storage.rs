@@ -13,6 +13,18 @@ fn binding(tx: &Transaction<'_>, id: &str) -> Result<Option<View>> {
     Ok(raw.map(|b| serde_json::from_slice(&b)).transpose()?)
 }
 
+fn registered(tx: &Transaction<'_>, id: &str) -> Result<Option<Value>> {
+    let raw: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT registration FROM service_sessions WHERE session=?1
+        AND NOT EXISTS(SELECT 1 FROM service_trash WHERE session=?1)",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw.map(|b| serde_json::from_slice(&b)).transpose()?)
+}
+
 // The same exclusions as linked contexts, plus hidden/system sessions.
 fn registration(tx: &Transaction<'_>, id: &str) -> Result<Option<Value>> {
     let raw: Option<Vec<u8>> = tx
@@ -31,10 +43,11 @@ fn registration(tx: &Transaction<'_>, id: &str) -> Result<Option<Value>> {
     Ok(raw.map(|b| serde_json::from_slice(&b)).transpose()?)
 }
 
-pub(super) fn caller(tx: &Transaction<'_>, worker: &Session) -> Result<Option<String>> {
+/// Whether this exact launch still works for its session.
+fn bound(tx: &Transaction<'_>, worker: &Session) -> Result<bool> {
     let id = &worker.launch.session_id;
     let Some(v) = binding(tx, id)? else {
-        return Ok(None);
+        return Ok(false);
     };
     if v.binding != *worker
         || worker.worker.is_none()
@@ -46,13 +59,26 @@ pub(super) fn caller(tx: &Transaction<'_>, worker: &Session) -> Result<Option<St
         || v.unreachable
         || v.uncertain_effect
     {
-        return Ok(None);
+        return Ok(false);
     }
     let mut ending = tx.prepare(
         "SELECT 1 FROM service_ends WHERE session=?1 AND epoch=?2
          UNION ALL SELECT 1 FROM service_cleared WHERE session=?1 AND epoch=?2 AND done=0",
     )?;
-    if ending.exists((id, worker.epoch))? {
+    Ok(!ending.exists((id, worker.epoch))?)
+}
+
+/// The session of the worker itself. A person's mute or a pending review
+/// closes it to others, not to its own agent.
+pub(super) fn own(tx: &Transaction<'_>, worker: &Session) -> Result<bool> {
+    Ok(bound(tx, worker)?
+        && registered(tx, &worker.launch.session_id)?
+            .is_some_and(|reg| reg["provider"] == worker.launch.provider))
+}
+
+pub(super) fn caller(tx: &Transaction<'_>, worker: &Session) -> Result<Option<String>> {
+    let id = &worker.launch.session_id;
+    if !bound(tx, worker)? {
         return Ok(None);
     }
     let Some(reg) = registration(tx, id)? else {
@@ -95,7 +121,7 @@ impl Reader<'_> {
     }
     pub(super) fn info(&self, id: &str, usage_only: bool) -> Result<Value> {
         let tx = self.tx;
-        let reg = registration(tx, id)?.context("missing session")?;
+        let reg = registered(tx, id)?.context("missing session")?;
         let provider = &reg["provider"];
         let cleared = self.cleared(id)?;
         let raw: Option<String> = tx.query_row(

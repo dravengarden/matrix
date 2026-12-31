@@ -9,6 +9,11 @@ use anyhow::Result;
 use ledger::Journal;
 
 fn fixture() -> Result<(tempfile::TempDir, Door)> {
+    fixture_of("mine")
+}
+
+/// The door of the worker of n-parent; `holder` has the draft and the frame.
+pub(in crate::host::mcp) fn fixture_of(holder: &str) -> Result<(tempfile::TempDir, Door)> {
     let dir = tempfile::tempdir()?;
     let db = Journal::create(&dir.path().join("db"), &dir.path().join("stamp"))?;
     Joined::install_events(&db)?;
@@ -25,10 +30,10 @@ fn fixture() -> Result<(tempfile::TempDir, Door)> {
             tx.execute("INSERT INTO service_sessions VALUES(?,?)",(id,serde_json::to_vec(&json!({"owner":{"Person":owner},"provider":"codex","creation":"start","digest":"test"}))?))?;
         }
         tx.execute("INSERT INTO link_views VALUES('n-parent',?)",[serde_json::to_vec(&view)?])?;
-        tx.execute("INSERT INTO service_drafts VALUES('mine','q2',1,?)",[serde_json::to_vec(&json!({"text":"other session draft","content":null}))?])?;
-        tx.execute("INSERT INTO service_projects(session,machine,root,cwd) VALUES('mine','fixture','/fixture','/fixture')",[])?;
-        tx.execute("INSERT INTO transcript_heads VALUES('mine','w',1,1,1,0)",[])?;
-        frame(tx,1,json!({"event":"update","cmid":"private","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"other session reply"}}}))?;
+        tx.execute("INSERT INTO service_drafts VALUES(?,'q2',1,?)",(holder,serde_json::to_vec(&json!({"text":"other session draft","content":null}))?))?;
+        tx.execute("INSERT INTO service_projects(session,machine,root,cwd) VALUES(?,'fixture','/fixture','/fixture')",[holder])?;
+        tx.execute("INSERT INTO transcript_heads VALUES(?,'w',1,1,1,0)",[holder])?;
+        frame_of(tx,holder,1,json!({"event":"update","cmid":"private","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"other session reply"}}}))?;
         Ok(())
     })?;
     Ok((
@@ -41,6 +46,8 @@ fn fixture() -> Result<(tempfile::TempDir, Door)> {
             },
             binding: worker,
             peers: Default::default(),
+            machine: "fixture".into(),
+            programs: false,
             docs: false,
             selection: false,
         },
@@ -48,19 +55,28 @@ fn fixture() -> Result<(tempfile::TempDir, Door)> {
 }
 
 fn frame(tx: &Transaction<'_>, seq: u64, event: Value) -> Result<()> {
-    let raw = json!({"frame":{"type":"worker_event","session_id":"mine","event":event}});
+    frame_of(tx, "mine", seq, event)
+}
+
+pub(in crate::host::mcp) fn frame_of(
+    tx: &Transaction<'_>,
+    id: &str,
+    seq: u64,
+    event: Value,
+) -> Result<()> {
+    let raw = json!({"frame":{"type":"worker_event","session_id":id,"event":event}});
     tx.execute(
-        "INSERT INTO transcript_events VALUES('mine','w',?,?)",
-        (seq, raw.to_string()),
+        "INSERT INTO transcript_events VALUES(?,'w',?,?)",
+        (id, seq, raw.to_string()),
     )?;
     tx.execute(
-        "INSERT INTO service_frames VALUES('mine',?1,'w',?1,0,NULL)",
-        [seq],
+        "INSERT INTO service_frames VALUES(?1,?2,'w',?2,0,NULL)",
+        (id, seq),
     )?;
     Ok(())
 }
 
-async fn invoke(door: &Door, action: &str, args: Value) -> Value {
+pub(in crate::host::mcp) async fn invoke(door: &Door, action: &str, args: Value) -> Value {
     enter(
         door.clone(),
         json!({"kind":"agent_invoke","action":action,"arguments":args}),

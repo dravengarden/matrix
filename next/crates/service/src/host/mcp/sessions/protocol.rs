@@ -660,8 +660,24 @@ impl Reader<'_> {
         };
         let id = arg_str(&args, key)?.to_owned();
         args.as_object_mut().ok_or("invalid_argument")?.remove(key);
+        self.of(&id, method, &args, true)
+    }
+
+    /// The caller has checked that `id` is the session of the binding.
+    pub(super) fn read_own(&self, id: &str, op: &str, args: &Value) -> Result<Value, String> {
+        let method = op.strip_prefix("session.").ok_or("unknown_operation")?;
+        if method == "event" {
+            event_keys(args, false)?
+        }
+        if method == "search" {
+            only_keys(args, &["query", "before", "limit", "chars"])?
+        }
+        self.of(id, method, args, false)
+    }
+
+    fn of(&self, id: &str, method: &str, args: &Value, other: bool) -> Result<Value, String> {
         let check = || -> Result<(), String> {
-            if available(self.visible(&id))? {
+            if !other || available(self.visible(id))? {
                 Ok(())
             } else if method == "event" {
                 Err("not_found: session not found or not visible; discover current IDs with matrix.sessions.list()".into())
@@ -671,48 +687,52 @@ impl Reader<'_> {
         };
         match method {
             "info" | "usage" => {
-                only_keys(&args, &[])?;
+                only_keys(args, &[])?;
                 check()?;
-                available(self.info(&id, method == "usage"))
+                available(self.info(id, method == "usage"))
             }
             "queue" | "drafts" | "message" => {
                 if method == "message" {
-                    only_keys(&args, &["id", "offset", "chars"])?
+                    only_keys(args, &["id", "offset", "chars"])?
                 } else {
-                    only_keys(&args, &["after", "limit", "chars"])?
+                    only_keys(args, &["after", "limit", "chars"])?
                 }
                 check()?;
                 if method == "message" {
-                    let hint = "message reads queued/draft messages by string message_id (from sessions.queue()/sessions.drafts()); for transcript events by numeric seq use sessions.event(session_id, seq, {path: \"/update/content/text\", offset: 0, chars: 4000})";
-                    let target = arg_str(&args, "id").map_err(|_| {
+                    let hint = if !other {
+                        "message reads queued/draft messages by string message_id (from session.queue()/session.drafts()); for transcript events by numeric seq use session.event(seq, {path: \"/update/content/text\", offset: 0, chars: 4000})"
+                    } else {
+                        "message reads queued/draft messages by string message_id (from sessions.queue()/sessions.drafts()); for transcript events by numeric seq use sessions.event(session_id, seq, {path: \"/update/content/text\", offset: 0, chars: 4000})"
+                    };
+                    let target = arg_str(args, "id").map_err(|_| {
                         format!("invalid_argument: id must be a string message_id; {hint}")
                     })?;
                     for drafts in [false, true] {
                         if let Some(mut v) =
-                            available(self.messages(&id, drafts, Some(target)))?.pop()
+                            available(self.messages(id, drafts, Some(target)))?.pop()
                         {
-                            text_window(&mut v, "text", &args)?;
+                            text_window(&mut v, "text", args)?;
                             return Ok(v);
                         }
                     }
                     return Err(format!("not_found: {hint}"));
                 }
                 message_page(
-                    &available(self.messages(&id, method == "drafts", None))?,
-                    &args,
+                    &available(self.messages(id, method == "drafts", None))?,
+                    args,
                 )
             }
             "history" | "events" => {
                 let history = method == "history";
                 let q = if history {
-                    history_query(&args)?.0
+                    history_query(args)?.0
                 } else {
-                    only_keys(&args, &["after", "before", "limit", "chars", "kinds"])?;
-                    EventQuery::parse(&args)?
+                    only_keys(args, &["after", "before", "limit", "chars", "kinds"])?;
+                    EventQuery::parse(args)?
                 };
                 check()?;
                 let (events, start) = self.window(
-                    &id,
+                    id,
                     q.after,
                     q.before,
                     if history { 64 } else { EVENT_WINDOW },
@@ -724,15 +744,15 @@ impl Reader<'_> {
                 Ok(value)
             }
             "event" => {
-                let seq = event_seq(&args)?;
+                let seq = event_seq(args)?;
                 check()?;
-                let (mut events, _) = self.window(&id, seq.checked_sub(1), Some(seq + 1), 1)?;
-                event_page(events.pop().filter(|e| e.seq == seq), &args, "durable")
+                let (mut events, _) = self.window(id, seq.checked_sub(1), Some(seq + 1), 1)?;
+                event_page(events.pop().filter(|e| e.seq == seq), args, "durable")
             }
             "search" => {
-                let search = Search::parse(&args)?;
+                let search = Search::parse(args)?;
                 check()?;
-                let mut result = search.run(self, &id)?;
+                let mut result = search.run(self, id)?;
                 result["source"] = json!("durable");
                 Ok(result)
             }
@@ -828,7 +848,8 @@ pub(super) fn failure(op: &str, echo: &str, error: &str) -> Value {
     } else {
         format!(": {}", bounded(detail, 1200))
     };
-    let help = r#"see matrix_read({help:"sessions"})"#;
+    let topic = op.split('.').next().unwrap_or(op);
+    let help = format!(r#"see matrix_read({{help:"{topic}"}})"#);
     let hint=match code {
         "invalid_argument"|"not_found"|"invalid_cursor"=>{
             let guidance=match (code,detail.is_empty()){
