@@ -904,3 +904,40 @@ fn a_machine_that_refuses_the_first_credential_after_a_wipe_is_wiped_again() -> 
     assert!(world.waiting().is_none());
     Ok(())
 }
+
+/// A late refresh leaves the Machine with the winner on its way, but its
+/// sessions still work. One failure of that delivery is no reason to wipe it.
+#[test]
+fn a_failed_delivery_after_a_late_refresh_never_wipes_a_machine_that_works() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    let shared = world.login(NEAR).shared().unwrap();
+    world.sign_in("first", "one")?;
+    world.settle(NEAR)?;
+    world.settle(FAR)?;
+    world.sign_out("person:owner", 1)?;
+    for at in [NEAR, FAR] {
+        let frame = world.deliver(at)?.unwrap();
+        world.answer(at, &frame, "not_installed")?;
+    }
+    world.sign_in("second", "two")?;
+    world.settle(NEAR)?;
+    let had = world.settle(FAR)?.unwrap();
+    world.refresh(NEAR, had, "three")?;
+    world.refresh(FAR, had, "late")?;
+    let frame = world.deliver(FAR)?.unwrap();
+    assert_eq!(frame["envelope"]["action"], "apply");
+    world.receive(
+        FAR,
+        json!({"event":"command_result","request_id":frame["request_id"],"accepted":false}),
+    )?;
+    shared.hurry("far");
+    let frame = world.deliver(FAR)?.unwrap();
+    assert_eq!(frame["envelope"]["action"], "apply");
+    assert_eq!(world.login(FAR).current(), Some(had));
+    world.answer(FAR, &frame, "current")?;
+    // A refresh is no new sign-in: the sessions of before go on.
+    assert_eq!(world.login(FAR).current(), Some(had));
+    assert_eq!(world.settle(FAR)?, None);
+    Ok(())
+}
