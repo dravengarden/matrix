@@ -7045,6 +7045,7 @@ const cases: Readonly<
     assert.equal(await remove.getAttribute("aria-disabled"), null);
     await remove.click();
     await page.getByText(/^Delete “?"?Title n-second”?"? permanently\?$/).waitFor();
+    await page.getByText(/Backups may keep a copy for up to 30 days.*only by manually opening a backup/).waitFor({timeout:3000});
     assert.equal(sent(), 0, "a second question comes first");
     // On the desktop this key belongs to the page's own menu of keys, also here.
     if (!phone) {
@@ -7208,6 +7209,7 @@ const cases: Readonly<
     const empty = page.getByRole("button", { name: /^Empty Trash/ });
     await empty.click();
     await page.getByText(/^1 sessions, 0 drafts, .*1 kept sessions/).waitFor();
+    await page.getByText(/Backups may keep a copy for up to 30 days.*only by manually opening a backup/).waitFor({timeout:3000});
     assert.equal(asks("erase").length, 0, "a second question comes first");
     await page.getByRole("button", { name: /^Delete permanently/ }).click();
     await row("n-second").waitFor({ state: "detached" });
