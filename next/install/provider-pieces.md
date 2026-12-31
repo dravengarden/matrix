@@ -32,3 +32,11 @@ the prior release, current login and compatibility checks. Reject an
 incompatible return. Never change an active link directly or replay an
 uncertain installation. This helper neither opens provider admission nor
 changes the service's plugin operation policy.
+
+A folder copy never consumes the import cache. Using the Machine installer
+requires an approved install operation, the writer-capable installer and
+explicit plugin operation admission. That broadens the set of remote
+operations the Machine can accept, including removal steps. Do not turn on
+browser mode to obtain the flag. A narrower alternative is to assemble the
+authorized folder from verified pieces locally and run the existing whole
+folder, signature and generation checks before selecting it.

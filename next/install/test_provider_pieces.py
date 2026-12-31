@@ -43,5 +43,7 @@ def check(root):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        sys.exit("provide at least one signed provider fixture directory")
     for location in sys.argv[1:]:
         check(Path(location))
