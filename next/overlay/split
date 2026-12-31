@@ -8,10 +8,7 @@ test -z "$(git status --porcelain)" || { echo "commit or remove local changes fi
 # With a conflict on main this is the commit that holds the marks.
 present=$(composed "$head") || (($? == 1))
 # A merge of main itself puts the old text back in every file of the overlay.
-merged=$(git merge-base --all "$head" "$new" | while read -r commit; do
-  if git cat-file -e "$commit:next/overlay" 2>/dev/null; then echo "$commit"; fi
-done)
-if [[ -n $merged ]] || git cat-file -e "$new:next/overlay" 2>/dev/null; then
+if holds_main "$head" "$new"; then
   cat >&2 <<END
 $new holds a merge of main itself. That puts the text of the old system back in
 the files of the overlay. Go back to your commit before that merge, then merge

@@ -21,6 +21,17 @@ overlaid() {
     staged write-tree
 }
 
+# Does commit $2 hold main itself, as commit $1 knows it? Then its files are the
+# old ones. A commit of the new system has next/ without next/overlay.
+holds_main() {
+  local commit
+  if git cat-file -e "$2:next/overlay" 2>/dev/null; then return 0; fi
+  for commit in $(git merge-base --all "$1" "$2"); do
+    if git cat-file -e "$commit:next/overlay" 2>/dev/null; then return 0; fi
+  done
+  return 1
+}
+
 # The tree $1 with the tree $2 as its next/.
 with_next() { { git ls-tree -z "$1" && printf '040000 tree %s\tnext\0' "$2"; } | git mktree -z; }
 

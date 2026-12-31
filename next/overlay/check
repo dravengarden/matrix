@@ -54,7 +54,12 @@ else
   fi
 fi
 if [[ $new_before == "$new_after" ]]; then
-  echo "New system: unchanged."
+  if [[ $sides == none ]] && ! git diff --quiet "$base" "$head" -- next; then
+    sides=new
+    echo "New system: the same, only the tools in next/overlay changed."
+  else
+    echo "New system: unchanged."
+  fi
 elif [[ $sides == none ]]; then
   sides=new
   echo "New system: changed in $(git diff --name-only "$base" "$head" -- next | wc -l) files. Test what they reach."

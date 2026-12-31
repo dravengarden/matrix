@@ -17,6 +17,18 @@ next/overlay/split COMMIT_OF_THAT_WORKTREE       # commits it here, on top of ma
 git worktree remove /absolute/new/directory
 ```
 
+**A finished piece goes to main with one command**, from any checkout of main:
+
+```sh
+next/overlay/land matrix/next-my-piece        # several pieces at once work too
+next/overlay/land --no-push matrix/next-my-piece
+```
+
+It takes the newest main, merges the piece, runs the quick tests that the
+change reaches (`related`), commits under `next/` with `[skip ci]` and pushes
+main forward. It refuses anything else, and says what to do. It runs no browser
+case and builds no release: those belong to the piece and to its release.
+
 `compose` gives the same commit for the same source on every host. It continues
 the line of the new system, so a branch of that line merges in the composed
 worktree like before. `split` wants a commit that holds what main has now. If
