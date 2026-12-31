@@ -15,6 +15,9 @@ async fn main() -> ExitCode {
             }
         };
     }
+    if let Some(result) = cli::legacy::run(&args).await {
+        return ExitCode::from(result);
+    }
     let cli = match cli::Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) if !error.use_stderr() => error.exit(),
