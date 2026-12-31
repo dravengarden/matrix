@@ -859,16 +859,14 @@ impl Joined {
         let since = std::time::Instant::now();
         let bound = bind(candidate.request());
         if start && let Some((t, j)) = &timing {
-            t.emit(
-                Some(j),
-                Stage::Bind,
-                if bound {
-                    ResultCode::Ok
-                } else {
-                    ResultCode::Error
-                },
-                since,
-            );
+            let code = if bound {
+                ResultCode::Ok
+            } else {
+                ResultCode::Waiting
+            };
+            if j.first(Stage::Bind, code) {
+                t.emit(Some(j), Stage::Bind, code, since);
+            }
         }
         if !bound {
             return Ok(());
@@ -884,12 +882,10 @@ impl Joined {
                 Ok(r) if waiting(r) => ResultCode::Waiting,
                 _ => ResultCode::Error,
             };
-            t.emit(
-                Some(j),
-                if start { Stage::Start } else { Stage::Delivery },
-                code,
-                sending,
-            );
+            let stage = if start { Stage::Start } else { Stage::Delivery };
+            if j.first(stage, code) {
+                t.emit(Some(j), stage, code, sending);
+            }
             if !matches!(code, ResultCode::Waiting) {
                 t.emit(Some(j), Stage::Dispatch, code, since);
                 if let Some(at) = j.start {

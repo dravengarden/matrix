@@ -693,7 +693,6 @@ mod control;
 #[tokio::test]
 #[ignore = "staged service"]
 async fn worker_timings_follow_the_bound_prompt_without_text() -> Result<()> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let root = tempfile::tempdir()?;
     let path = root.path().join("collector");
     let listener = tokio::net::UnixListener::bind(&path)?;
@@ -716,18 +715,7 @@ async fn worker_timings_follow_the_bound_prompt_without_text() -> Result<()> {
     let mut reports = String::new();
     tokio::time::timeout(Duration::from_secs(10), async {
         while !reports.contains("cowboy.worker.first_output") {
-            let (mut socket, _) = listener.accept().await?;
-            let mut buf = Vec::new();
-            loop {
-                ensure!(socket.read_buf(&mut buf).await? > 0);
-                if let Some((_, body)) = String::from_utf8_lossy(&buf).split_once("\r\n\r\n")
-                    && serde_json::from_str::<Value>(body).is_ok()
-                {
-                    reports.push_str(body);
-                    break;
-                }
-            }
-            socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?;
+            reports.push_str(&timing_batch(&listener).await?);
         }
         anyhow::Ok(())
     })
@@ -745,4 +733,72 @@ async fn worker_timings_follow_the_bound_prompt_without_text() -> Result<()> {
     ensure!(reports.matches("cowboy.worker.first_output").count() == 1);
     ensure!(!reports.contains("private output") && !reports.contains("keep"));
     r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn waiting_checkout_reports_one_bind_during_streaming_and_disconnect() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("collector");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let mut binds = Vec::new();
+    let collect = async {
+        loop {
+            let batch = timing_batch(&listener).await?;
+            let report: Value = serde_json::from_str(&batch)?;
+            for resource in report["resourceLogs"].as_array().unwrap() {
+                for row in resource["scopeLogs"][0]["logRecords"].as_array().unwrap() {
+                    if row["eventName"] == "cowboy.controller.bind" {
+                        let attr = |key: &str| {
+                            row["attributes"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .find(|a| a["key"] == key)
+                                .unwrap()["value"]["stringValue"]
+                                .clone()
+                        };
+                        if attr("matrix.session.id") == "n-wait" {
+                            binds.push(attr("outcome"));
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let exercise = async {
+        let mut r = ready(root.path(), |v| v["timings"] = json!(path)).await?;
+        r.defer_checkout = true;
+        r.person(create("n-wait")).await?;
+        r.pump(1200).await?;
+        for _ in 0..24 {
+            r.ev("n-a", json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"chunk"}}})).await?;
+            r.pump(50).await?;
+        }
+        drop(r.ws);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        r.host.stop().await
+    };
+    tokio::select! {
+        result = collect => return result,
+        result = exercise => result?,
+    }
+    assert_eq!(binds, [json!("waiting")]);
+    Ok(())
+}
+
+async fn timing_batch(listener: &tokio::net::UnixListener) -> Result<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut socket, _) = listener.accept().await?;
+    let mut buf = Vec::new();
+    let report = loop {
+        ensure!(socket.read_buf(&mut buf).await? > 0);
+        if let Some((_, body)) = String::from_utf8_lossy(&buf).split_once("\r\n\r\n")
+            && serde_json::from_str::<Value>(body).is_ok()
+        {
+            break body.to_string();
+        }
+    };
+    socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?;
+    Ok(report)
 }

@@ -3,7 +3,10 @@
 use machine_wire::{SpanRecord, TraceCarrier, TraceContext};
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU16, Ordering},
+    },
     time::{Duration, Instant},
 };
 use timings::{
@@ -50,6 +53,7 @@ pub(crate) struct Journey {
     nonce: String,
     pub(super) start: Option<Instant>,
     stages: u8,
+    dispatch: Arc<AtomicU16>,
 }
 
 fn random() -> Option<String> {
@@ -68,7 +72,27 @@ impl Journey {
             nonce: random()?,
             start: Some(Instant::now()),
             stages: 0,
+            dispatch: Default::default(),
         })
+    }
+    // Sweeps clone a journey. Share these flags only within the same attempt.
+    pub(super) fn first(&self, stage: Stage, code: ResultCode) -> bool {
+        let offset = match stage {
+            Stage::Bind => 0,
+            Stage::Start => 5,
+            Stage::Delivery => 10,
+            _ => return true,
+        };
+        let bit = 1
+            << (offset
+                + match code {
+                    ResultCode::Waiting => 0,
+                    ResultCode::Ok => 1,
+                    ResultCode::Unknown => 2,
+                    ResultCode::Error => 3,
+                    ResultCode::Cancelled => 4,
+                });
+        self.dispatch.fetch_or(bit, Ordering::Relaxed) & bit == 0
     }
     fn carrier(&self) -> TraceCarrier {
         TraceCarrier {
@@ -163,6 +187,7 @@ impl Traces {
             .cloned()
             .or_else(|| Journey::new(session, item))?;
         j.nonce = random()?;
+        j.dispatch = Default::default();
         state.attempts.put(key, j.clone());
         Some(j)
     }
@@ -257,4 +282,15 @@ fn old_attempts_leave_at_the_bound() {
     }
     assert_eq!(recent.values.len(), LIMIT);
     assert!(!recent.values.contains_key(&("n-one".into(), "0".into())));
+}
+
+#[test]
+fn repeated_sweeps_keep_each_dispatch_transition_once() {
+    let j = Journey::default();
+    for stage in [Stage::Bind, Stage::Start, Stage::Delivery] {
+        assert!(j.first(stage, ResultCode::Waiting));
+        assert!(!j.clone().first(stage, ResultCode::Waiting));
+        assert!(j.first(stage, ResultCode::Ok));
+        assert!(!j.clone().first(stage, ResultCode::Ok));
+    }
 }
