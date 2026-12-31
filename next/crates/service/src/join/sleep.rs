@@ -124,7 +124,8 @@ impl Joined {
     fn last_used(&self, s: &str) -> Result<(bool, u64)> {
         self.db.read_with(|tx| {
             Ok(tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=?1 AND (state='open' OR notice='owed')),
+                "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=?1 AND (state='open' OR notice='owed')
+                 UNION ALL SELECT 1 FROM agent_watches WHERE caller=?1 AND (state='open' OR notice='owed')),
                  coalesce((SELECT changed FROM service_activity WHERE session=?1),0)",
                 [s],
                 |r| Ok((r.get(0)?, r.get(1)?)),
