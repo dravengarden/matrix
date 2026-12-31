@@ -45,9 +45,12 @@ impl Rig {
     }
     /// The service dies at once and starts again. Both workers live on.
     async fn restart(&mut self, between: &str) -> Result<()> {
+        self.restart_as(Path::new(BIN), between).await
+    }
+    async fn restart_as(&mut self, binary: &Path, between: &str) -> Result<()> {
         self.host.child.kill().await?;
         self.ledger(between)?;
-        self.host = Process::start(&self.cfg).await?;
+        self.host = Process::start_with(&self.cfg, binary).await?;
         let mut ws = dial(&self.host, &self.line.0, &self.line.1).await?;
         let hello = read(&mut ws).await?;
         read(&mut ws).await?;
@@ -57,6 +60,9 @@ impl Rig {
         ws.send(Message::Text(inventory.to_string().into())).await?;
         self.ws = ws;
         self.pump(1000).await?;
+        if binary != Path::new(BIN) {
+            return Ok(());
+        }
         // The grant of the worker is confirmed again.
         for _ in 0..20 {
             let list = self.ask("n-a", "", "control.list", json!({})).await?;
@@ -399,6 +405,116 @@ async fn only_open_sessions_of_the_same_person_take_messages() -> Result<()> {
         ensure!(said.iter().any(|said| **said == code), "{code}: {sent}");
         r.pump(500).await?;
         ensure!(r.texts(TARGET) == ["keep"]);
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
+/// Back to the release before this one, which knows only the tables, and
+/// forward again. Without RETURN_SERVICE it is a plain restart.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn stored_messages_survive_a_return_to_the_release_before() -> Result<()> {
+    let before = std::env::var_os("RETURN_SERVICE").map(PathBuf::from);
+    let binary = before.as_deref().unwrap_or(Path::new(BIN));
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        v["account"]["policy"]["alone"]["unasked_in_row"] = json!(5);
+    })
+    .await?;
+    for text in ["one", "two", "three"] {
+        let sent = r
+            .apply(text, submit(TARGET, text, json!({"notify":true})))
+            .await?;
+        assert_eq!(sent["value"]["status"], "accepted", "{sent}");
+    }
+    r.finish(TARGET, "EndTurn").await?;
+    r.until("one did not run", |r| r.texts(TARGET).len() == 2)
+        .await?;
+    r.finish(TARGET, "EndTurn").await?;
+    r.until("two did not run", |r| r.texts(TARGET).len() == 3)
+        .await?;
+    // One is told later, two runs, three waits.
+    r.pump(1500).await?;
+    ensure!(r.told().is_empty());
+    r.host.child.kill().await?;
+    // The check marks the ledger it reads, so it gets a copy.
+    let copy = tempfile::tempdir()?;
+    fs::copy(&r.cfg, copy.path().join("config"))?;
+    fs::create_dir(copy.path().join("ledger"))?;
+    for file in fs::read_dir(root.path().join("ledger"))? {
+        let file = file?;
+        fs::copy(
+            file.path(),
+            copy.path().join("ledger").join(file.file_name()),
+        )?;
+    }
+    for (old, new) in [
+        ("witness", "generation"),
+        ("witness.lock", "generation.lock"),
+    ] {
+        fs::copy(root.path().join(old), copy.path().join(old))?;
+        fs::copy(root.path().join(old), copy.path().join(new))?;
+    }
+    let check = std::process::Command::new(binary)
+        .arg("--check-return")
+        .arg(copy.path())
+        .output()?;
+    ensure!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    r.restart_as(binary, "").await?;
+    r.finish(TARGET, "EndTurn").await?;
+    r.until("three did not run", |r| r.texts(TARGET).len() == 4)
+        .await?;
+    r.finish("n-a", "EndTurn").await?;
+    r.until("one was not told", |r| r.told().len() == 1).await?;
+    r.finish(TARGET, "EndTurn").await?;
+    r.pump(1500).await?;
+    r.restart("").await?;
+    for count in [2, 3] {
+        r.finish("n-a", "EndTurn").await?;
+        r.until("not told after the way forward", |r| {
+            r.told().len() == count
+        })
+        .await?;
+    }
+    r.finish("n-a", "EndTurn").await?;
+    r.pump(1500).await?;
+    ensure!(r.told().len() == 3 && r.texts(TARGET) == ["keep", "one", "two", "three"]);
+    r.host.stop().await
+}
+
+/// "far" is a second Machine. Only the ledger says who is there.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_message_leaves_its_machine_only_from_a_named_one() -> Result<()> {
+    for (reach, moved, allowed) in [
+        (json!(["fixture"]), TARGET, true),
+        (json!([]), TARGET, false),
+        (json!(["fixture"]), "n-a", false),
+        (json!(["far"]), "n-a", true),
+    ] {
+        let root = tempfile::tempdir()?;
+        let mut r = pair(root.path(), |v| {
+            v["machines"]["far"] = json!("0".repeat(64));
+            v["agent_reach"] = reach.clone();
+        })
+        .await?;
+        r.ledger(&format!(
+            "UPDATE service_projects SET machine='far' WHERE session='{moved}'"
+        ))?;
+        let sent = r.apply("far", submit(TARGET, "x", json!({}))).await?;
+        if allowed {
+            assert_eq!(sent["value"]["status"], "accepted", "{sent}");
+        } else {
+            assert_eq!(sent["error"]["code"], "machine_scope_denied", "{sent}");
+            assert_eq!(r.control_receipt("far").await?["status"], "unknown");
+        }
+        let own = r.apply("own", submit("n-a", "later", json!({}))).await?;
+        assert_eq!(own["value"]["status"], "accepted", "{own}");
         r.host.stop().await?;
     }
     Ok(())

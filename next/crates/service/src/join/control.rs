@@ -2,6 +2,7 @@
 //! operation, and the watch that tells the sender how its message ended.
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
+use std::collections::BTreeSet;
 
 /// A watch older than this stops silently; the sender can still read state.
 const MAX_WATCH_MS: u64 = 24 * 60 * 60 * 1000;
@@ -141,6 +142,29 @@ pub(crate) enum Way {
     Turn(Option<DeliveryTarget>, bool),
 }
 
+/// The rule of the old Matrix: a session on a named Machine reaches all,
+/// another one only its own Machine, and one without a known Machine none.
+fn reaches(all: &BTreeSet<String>, own: Option<&str>, target: Option<&str>) -> bool {
+    own.is_some_and(|own| all.contains(own) || target == Some(own))
+}
+
+#[test]
+fn only_a_named_machine_reaches_the_others() {
+    let hawk = BTreeSet::from(["hawk".to_owned()]);
+    for (all, own, target, may) in [
+        (&hawk, Some("hawk"), Some("falcon"), true),
+        (&hawk, Some("falcon"), Some("hawk"), false),
+        (&hawk, Some("falcon"), Some("falcon"), true),
+        (&hawk, Some("new"), Some("hawk"), false),
+        (&hawk, Some("new"), Some("new"), true),
+        (&hawk, None, Some("hawk"), false),
+        (&hawk, None, None, false),
+        (&BTreeSet::new(), Some("hawk"), Some("falcon"), false),
+    ] {
+        assert_eq!(reaches(all, own, target), may, "{own:?} {target:?}");
+    }
+}
+
 pub(crate) enum Target {
     Missing,
     /// A child of a call, or a run of an automation.
@@ -267,7 +291,13 @@ impl Joined {
                 )
                 .optional()
             };
-            if caller != target && machine(caller)? != machine(target)? {
+            if caller != target
+                && !reaches(
+                    &self.offers.reach,
+                    machine(caller)?.as_deref(),
+                    machine(target)?.as_deref(),
+                )
+            {
                 return Ok(Target::Elsewhere);
             }
             Ok(Target::Open(delivery_policy::read(tx, target)?.mode))

@@ -350,7 +350,7 @@ fn list(domain: Option<&str>, writes: bool) -> Value {
         "exceptions":{"identity":"Interactive login, passkeys, credential export and granting authority stay with their identity owner.",
         "host":"Device-local config, binary deployment and host enrollment use their owning CLI; no host credential is inherited by a session.",
         "native":"Filesystem/code editing and native agent execution retain the runtime's native tools.",
-        "machine_scope":"A session cannot write to sessions on other Machines (machine_scope_denied).",
+        "machine_scope":"A parent executing outside the Controller host cannot write to other Machines or shared state (machine_scope_denied).",
         "streams":"UI subscriptions, telemetry ingestion and browser leases retain their protocol owners."}})
 }
 
