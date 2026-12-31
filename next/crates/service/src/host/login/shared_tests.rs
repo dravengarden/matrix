@@ -72,7 +72,7 @@ impl World {
             accounts.push(serde_json::from_value::<Account>(json!({
                 "policy":policy,"place":place,"plugin":{},"one_sign_in":"scope",
                 "service_signer":signer,"provider_policy":root.join("grant"),"provider_directory":root,
-                "auth_contract_fingerprint":"native","admitted":true,"provider":provider,
+                "auth_contract_fingerprint":if matches!(provider,"codex"|"grok") {"native"} else {PIN},"admitted":true,"provider":provider,
                 "provider_account_id":UUID,"provider_version":version,
                 "provider_generation_digest":digest,"generation":"build","cwd":"/"}))?);
         }
@@ -556,4 +556,40 @@ fn grok_shares_only_the_verified_subscription() -> Result<()> {
     w.receive(FAR, v)?;
     assert!(w.generation() > first);
     Ok(())
+}
+
+fn check_shared_key(provider: &str) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let w = World::provider(dir.path(), provider)?;
+    assert!(w.op(code()).is_err());
+    assert_eq!(w.op(begin())?.input_required, Some(true));
+    assert!(
+        w.op(json!({"tag":"submit_login_code","request_id":"first","code":"bad key"}))
+            .is_err()
+    );
+    assert!(w.sent[NEAR].borrow().is_empty());
+    w.op(code())?;
+    assert!(w.op(code()).is_err());
+    let generation = w.generation();
+    assert!(w.sent[NEAR].borrow().is_empty());
+    for at in [NEAR, FAR] {
+        assert!(w.login(at).current().is_none());
+        assert_eq!(w.settle(at)?, Some(generation));
+        assert_eq!(w.login(at).current(), Some(generation));
+        let text = serde_json::to_string(&*w.sent[at].borrow())?;
+        assert!(
+            !text.contains("synthetic-answer")
+                && !text.contains(&STANDARD.encode("synthetic-answer"))
+        );
+    }
+    assert!(
+        w.receive(NEAR, w.candidate("first", "other", "user"))
+            .is_ok()
+    );
+    assert_eq!(w.generation(), generation);
+    Ok(())
+}
+#[test]
+fn pi_openai_uses_only_a_persons_key() -> Result<()> {
+    check_shared_key("matrix-pi-openai")
 }

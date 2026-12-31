@@ -117,15 +117,28 @@ impl Shared {
         ensure!(
             matches!(
                 (b.provider.as_str(), b.method.as_str()),
-                ("codex", NATIVE) | ("grok", "xai-account")
+                ("codex", NATIVE) | ("grok", "xai-account") | ("matrix-pi-openai", "api-key")
             ) && login.package.allows("service_login"),
             "no portable sign-in"
         );
-        let [portable_schema, projection_schema, fingerprint] = login
-            .package
-            .portable()
-            .context("no portable contract")?
-            .map(str::to_owned);
+        let [portable_schema, projection_schema, fingerprint] = if b.method == "api-key" {
+            let [schema, projection] = login.package.key_schemas().context("no key contract")?;
+            ensure!(
+                schema == "openai-api-key-v1" && projection == format!("{}-env-v1", b.provider),
+                "wrong key contract"
+            );
+            [
+                schema.to_owned(),
+                projection.to_owned(),
+                b.fingerprint.clone(),
+            ]
+        } else {
+            login
+                .package
+                .portable()
+                .context("no portable contract")?
+                .map(str::to_owned)
+        };
         let account = vault.and_then(|v| v.account(&b.account_id).ok());
         if account.is_none() {
             eprintln!("Account vault unavailable, no sign-in or refresh is kept");
@@ -143,7 +156,12 @@ impl Shared {
                 } else {
                     b.method.clone()
                 },
-                values: BTreeSet::from([VALUE.into()]),
+                values: BTreeSet::from([if b.method == "api-key" {
+                    "api_key"
+                } else {
+                    VALUE
+                }
+                .into()]),
             },
             signer: portable::SigningKey::open(a.service_signer.clone().context("no signer")?)?,
             sign_ins: Records::install(db, &format!("one:{scope}"), &b.machine)?,
@@ -236,6 +254,9 @@ impl Login {
                 }
                 Some(q.operation.as_str())
             }
+            Command::SubmitLoginCode(q) if self.binding.method == "api-key" => {
+                Some(q.request_id.as_str())
+            }
             Command::LoginStatus(q) => q.request_id.as_deref(),
             Command::CancelLogin(q) => Some(q.request_id.as_str()),
             _ => anyhow::bail!("unsupported login command"),
@@ -245,6 +266,44 @@ impl Login {
             return Ok(None);
         };
         ensure!(row.who == who, "different requester");
+        if let Command::SubmitLoginCode(q) = cmd {
+            ensure!(
+                online
+                    && live.installed
+                    && row.binding == self.binding
+                    && live.cancel.is_none()
+                    && view(&row, &mut live, now()).input_required == Some(true)
+                    && authority_state(route)?.owner == ac::Owner::New,
+                "no active browser challenge"
+            );
+            let key = q.code.trim();
+            ensure!(
+                q.code.len() <= 4096
+                    && !key.is_empty()
+                    && !q.code.contains(['\r', '\n', '\0'])
+                    && key.bytes().all(|b| b.is_ascii_graphic()),
+                "invalid secret"
+            );
+            live.challenge = None;
+            let shared = &place.shared;
+            let bundle = Bundle {
+                portable_schema: shared.contract.portable_schema.clone(),
+                method_id: "api-key".into(),
+                values: BTreeMap::from([("api_key".into(), STANDARD.encode(key))]),
+            };
+            let identity = format!("{:x}", Sha256::digest(row.id.as_bytes()));
+            records.finish(&row, &identity)?;
+            if let Err(e) =
+                shared
+                    .vault()?
+                    .commit(&shared.contract, &bundle, None, row.generation - 1)
+            {
+                records.fail(&row)?;
+                return Err(e);
+            }
+            shared.changed.notify_one();
+            row.state = "completed".into();
+        }
         if matches!(cmd, Command::CancelLogin(_)) && row.open() {
             // Only the line that began it can still complete it.
             let begun = live.device.as_ref() == Some(&row.id);
@@ -306,6 +365,15 @@ impl Login {
             delivering: std::mem::take(&mut live.delivering),
             ..Default::default()
         };
+        if self.binding.method == "api-key" {
+            live.challenge = Some((
+                row.id.clone(),
+                "https://platform.openai.com/api-keys".into(),
+                None,
+                row.created.saturating_add(900000),
+            ));
+            return shared.sign_ins.mark(&row, "sent");
+        }
         let (mut begin, _) = self.pending(&row, live)?;
         if let Out::BeginLogin { auth_method, .. } = &mut begin {
             *auth_method = Some(
@@ -523,6 +591,7 @@ impl Login {
     /// What the program of a Machine made of `expected`. The vault decides
     /// alone and at once, so two Machines never both win.
     fn refreshed(&self, shared: &Shared, raw: &str) -> Result<()> {
+        ensure!(self.binding.method != "api-key", "keys require a person");
         let Offer {
             identity,
             contract,

@@ -410,7 +410,7 @@ pub(super) fn one_sign_in(cfg: &Config) -> Result<()> {
         ensure!(
             cfg.account_vault.as_ref().is_some_and(|p| p.is_absolute())
                 && (a.provider == "codex"
-                    || (matches!(a.provider.as_str(), "grok")
+                    || (matches!(a.provider.as_str(), "grok" | "matrix-pi-openai")
                         && cfg.shared_provider_machines.contains(&a.place.machine)))
                 && a.service_signer.is_some()
                 && machines.insert((name, &a.place.machine))
