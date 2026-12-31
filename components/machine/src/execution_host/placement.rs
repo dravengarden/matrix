@@ -48,13 +48,11 @@ impl Drop for Starts {
     }
 }
 
-fn fifo(path: &Path) -> std::io::Result<()> {
-    Ok(rustix::fs::mknodat(
+pub(super) fn fifo(path: &Path) -> std::io::Result<()> {
+    Ok(rustix::fs::mkfifoat(
         rustix::fs::CWD,
         path,
-        rustix::fs::FileType::Fifo,
         rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-        0,
     )?)
 }
 
@@ -62,7 +60,14 @@ impl Starts {
     pub(super) fn serve(directory: &Path) -> Result<Arc<Self>> {
         let requests = directory.join(REQUESTS);
         fifo(&requests)?;
-        // Open for writing too: the pipe then never reports end of file.
+        // Hold a separate writer on Darwin, where Tokio has no read_write mode.
+        #[cfg(not(target_os = "linux"))]
+        let (guard, mut requests) = {
+            let options = tokio::net::unix::pipe::OpenOptions::new();
+            let reader = options.open_receiver(&requests)?;
+            (options.open_sender(&requests)?, reader)
+        };
+        #[cfg(target_os = "linux")]
         let mut requests = tokio::net::unix::pipe::OpenOptions::new()
             .read_write(true)
             .open_receiver(&requests)?;
@@ -73,6 +78,8 @@ impl Starts {
         });
         let serving = Arc::downgrade(&starts);
         let task = tokio::spawn(async move {
+            #[cfg(not(target_os = "linux"))]
+            let _writer = guard;
             // One write below PIPE_BUF is never interleaved with another.
             let mut token = [0_u8; TOKEN_BYTES];
             while requests.read_exact(&mut token).await.is_ok() {
