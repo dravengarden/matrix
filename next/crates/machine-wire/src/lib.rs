@@ -12,6 +12,7 @@ mod plugin;
 pub mod removal;
 mod runtime;
 mod usage;
+pub mod translation;
 pub use codec::*;
 pub use connection::*;
 pub use plugin::*;
