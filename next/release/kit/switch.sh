@@ -21,14 +21,19 @@ else
   quiet
 fi
 window
-before=$(run_id); begin switch "$OLD" "$NEW" "$(readlink $H/previous || echo none)"   # from here a kill is found by recover.sh
+kind=switch
+if [ "$MODE" = --rolling ]; then kind=preparing; fi
+before=$(run_id); begin "$kind" "$OLD" "$NEW" "$(readlink $H/previous || echo none)"   # from here a kill is found by recover.sh
 put "$E/service.to-$NEW.json" $E/service.json || exit 3
 activate "$NEW" "$MODE"; rc=$?
-if [ "$MODE" = --rolling ] && [ "$rc" = 78 ]; then
-  [ "$(run_id)" = "$before" ] && [ "$(readlink "$H/current")" = "releases/$OLD" ] || exit 3
+# The installer can reject the package before calling halt. Only halt
+# replaces the preparation marker with a rolling record before issuing stop.
+if [ "$MODE" = --rolling ] && [ "$rc" != 0 ] &&
+   { [ "$rc" = 78 ] || [ "$(head -n 1 "$MARK" | cut -d' ' -f1)" = preparing ]; }; then
+  [ -n "$before" ] && [ "$(run_id)" = "$before" ] && [ "$(readlink "$H/current")" = "releases/$OLD" ] || exit 3
   read -r _ _ _ previous < "$MARK" || exit 3
   put "$E/service.of-$OLD.json" "$E/service.json" && before_link "$previous" && finish || exit 3
-  no "release hold refused, old service still running"
+  no "installer or release hold refused, old service still running"
 fi
 if [ "$MODE" = --rolling ]; then
   read -r kind from to previous < "$MARK" || exit 3

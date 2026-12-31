@@ -5,6 +5,8 @@ import sys
 import tempfile
 import select
 import socket
+import sqlite3
+from contextlib import closing
 import struct
 import subprocess
 import time
@@ -35,10 +37,10 @@ def check(row, before=True):
     require(type(row["version"]) is int and row["version"] == 1
             and type(row["pid"]) is int and row["pid"] > 0, "unknown service")
     up, down = row["online"], row["away"]
-    require(names(up) and names(down) and set(up) - {"portable"} and set(down) <= {"portable"}
+    require(names(up) and names(down) and set(up) - {"portable"}
             and set(up).isdisjoint(down), "required Machine missing")
     require(type(row["stable"]) is bool and (not before or row["stable"]), "recent reconnect")
-    require(row["blocked"] == [], "unsettled work or incomplete evidence")
+    require(isinstance(row["blocked"], list) and (not before or not row["blocked"]), "unsettled work or incomplete evidence")
     require(isinstance(row["workers"], list), "missing workers")
     seen = set()
     for w in row["workers"]:
@@ -71,25 +73,58 @@ def report(peer, mode):
     return row
 
 
+LEDGER = Path("/var/lib/matrix-next/store/ledger/ledger.sqlite")
+
+
+def recorded(old, missing=None, through=None):
+    # Exceptions need positive evidence from this same ledger, never a
+    # backup or just the disappearance of a snapshot. Read only applied events.
+    identity = old["session"], old["worker"]
+    try:
+        with closing(sqlite3.connect(LEDGER.as_uri() + "?mode=ro", uri=True, timeout=.2)) as db:
+            if missing is None:
+                return db.execute(
+                    "SELECT 1 FROM service_runs r JOIN transcript_heads h ON h.session=r.session AND h.epoch=r.worker "
+                    "WHERE r.session=? AND r.worker=? AND exited=1 AND restart=1 AND h.applied>=?",
+                    (*identity, old["seq"])).fetchone() is not None
+            answered = db.execute(
+                "SELECT json_extract(frame,'$.frame.event.request_id') FROM transcript_events "
+                "JOIN transcript_heads USING(session,epoch) WHERE session=? AND epoch=? AND seq>? AND seq<=? "
+                "AND seq<=applied AND json_extract(frame,'$.frame.event.event')='permission_resolved'",
+                (*identity, old["seq"], through))
+            return missing <= {item[0] for item in answered}
+    except sqlite3.Error:
+        return False
+
+
 def compare(before, now):
     check(before)
     check(now, False)
     require(now["pid"] != before["pid"], "original service still running")
-    require(set(before["online"]) <= set(now["online"]), "Machine has not returned")
+    returned = set(before["online"]).intersection(now["online"]) - {"portable"}
+    require(returned, "no original Machine has returned")
     workers = {w["session"]: w for w in now["workers"]}
     for old in before["workers"]:
+        if old["machine"] not in returned:
+            continue
         w = workers.get(old["session"])
+        if w is None and recorded(old):
+            continue
         require(w is not None and all(w[k] == old[k] for k in ("machine", "worker", "generation")),
                 "original worker missing or replaced")
         require(w["seq"] >= old["seq"], "worker replay incomplete")
-        require(set(old["approvals"]) <= set(w["approvals"]), "original approval missing")
+        missing = set(old["approvals"]) - set(w["approvals"])
+        require(not missing or recorded(old, missing, w["seq"]), "original approval missing")
+    absent = set(before["online"]) - set(now["online"])
+    if absent:
+        print("Machines still away:", ", ".join(sorted(absent)))
 
 
 def save(path, before):
     # Commit evidence and recovery mode together before stopping any unit.
     # Shell tools only consume the first line. Never print the second.
     header = path.read_text().split()
-    require(len(header) == 4 and header[0] == "switch", "wrong release marker")
+    require(len(header) == 4 and header[0] == "preparing", "wrong release marker")
     with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as tmp:
         try:
             print("rolling", *header[1:], file=tmp)
@@ -112,7 +147,7 @@ def await_return(before, seconds):
         try:
             with socket.socket(socket.AF_UNIX) as peer:
                 compare(before, report(peer, b"S"))
-            print("All original Machines, workers, positions and approvals verified")
+            print("Returning Machines verified against original workers, positions and approvals")
             return
         except (Refusal, OSError, ValueError, subprocess.SubprocessError) as error:
             if time.monotonic() >= end:
@@ -127,9 +162,7 @@ def restored(path, target):
             and target in fields[1:3], "missing or mismatched recovery evidence")
     before = json.loads(lines[1])
     check(before)
-    # A failed candidate can cause a second, rapid restart. Allow the
-    # Machine's maximum 30-second reconnect delay during rollback.
-    await_return(before, 45 if target == fields[1] else 15)
+    await_return(before, 0 if target == fields[1] else 15)
 
 
 @contextmanager

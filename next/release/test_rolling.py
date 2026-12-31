@@ -14,7 +14,7 @@ def state(**values):
 class Switch(unittest.TestCase):
     def test_decision(self):
         rolling.check(state())
-        for change in [dict(version=2),dict(online=[]),dict(away=["second"]),dict(stable=False),
+        for change in [dict(version=2),dict(online=[]),dict(away=["first"]),dict(stable=False),
                        dict(workers=[{}]),dict(online=["first","first"]),dict(workers=state()["workers"]*2),
                        dict(blocked=["provider sign-in"]),dict(blocked=["unknown"]),dict(blocked=["worker write"])]:
             with self.subTest(change=change),self.assertRaises(rolling.Refusal):
@@ -73,17 +73,48 @@ class Recovery(unittest.TestCase):
         rolling.compare(before,current(seq=4, approvals=["b","a"]))
         for now in [current(worker="other"),current(session="other"),current(generation="g2"),
                     current(machine="portable"),current(seq=2),current(approvals=["b"]),
-                    dict(current(), workers=[]),dict(current(), online=["first"],away=["portable"]),
-                    dict(current(),blocked=["unconfirmed worker"]),before]:
+                    dict(current(), workers=[]),dict(current(), online=[],workers=[]),before]:
             with self.subTest(now=now), self.assertRaises(rolling.Refusal):
                 rolling.compare(before,now)
+
+    def test_only_previously_connected_work_counts(self):
+        rolling.check(state(away=["second", "portable"]))
+        before = state(online=["first","second","portable"], away=[])
+        rolling.compare(before,state(pid=15,away=["second","portable"],
+                        blocked=["browser sign-in","machine work","worker write","unconfirmed worker"]))
+        with self.assertRaises(rolling.Refusal):
+            rolling.compare(before,state(pid=15,workers=[],online=["portable"]))
+
+    def test_proof_for_answer_and_normal_end(self):
+        import tempfile
+        import sqlite3
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as root, patch.object(rolling,"LEDGER",Path(root)/"ledger"):
+            db=sqlite3.connect(rolling.LEDGER)
+            db.executescript("""
+                CREATE TABLE service_runs(session,worker,exited,restart);
+                INSERT INTO service_runs VALUES('n-s','w',1,0);
+                CREATE TABLE transcript_heads(session,epoch,applied);
+                INSERT INTO transcript_heads VALUES('n-s','w',3);
+                CREATE TABLE transcript_events(session,epoch,seq,frame);
+                INSERT INTO transcript_events VALUES('n-s','w',4,'{"frame":{"event":{"event":"permission_resolved","request_id":"a"}}}');
+            """)
+            no_worker=state(pid=15,workers=[])
+            answered=state(pid=15,workers=[dict(state()["workers"][0],seq=4,approvals=[])])
+            for now in [no_worker,answered]:
+                with self.assertRaises(rolling.Refusal):
+                    rolling.compare(state(),now)
+            db.executescript("UPDATE transcript_heads SET applied=4; UPDATE service_runs SET restart=1;")
+            db.close()
+            rolling.compare(state(),answered)
+            rolling.compare(state(),no_worker)
 
     def test_interrupted_switch_retains_requirements_and_rejects_a_partial_record(self):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "step"
-            path.write_text("switch a b none\n")
+            path.write_text("preparing a b none\n")
             rolling.save(path,state())
             self.assertEqual(path.stat().st_mode & 0o777,0o600)
             self.assertEqual(path.read_text().splitlines()[0],"rolling a b none")
@@ -108,7 +139,7 @@ class Recovery(unittest.TestCase):
         import tempfile
         from pathlib import Path
         kit = Path(__file__).resolve().parent / "kit"
-        for target, code in [("new", 0), ("old", 1), ("neither", 3)]:
+        for target, code in [("new", 0), ("old", 1), ("missing",1), ("neither", 3), ("refused",2)]:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 (root / "releases/new").mkdir(parents=True)
@@ -124,8 +155,8 @@ preflight() { :; }
 health() { :; }
 window() { :; }
 fresh_copy() { :; }
-steady() { :; }
-put() { :; }
+steady() { [ "$GOOD" != neither ]; }
+put() { echo "config $1"; }
 same_run() { echo stable; }
 run_id() { echo pid; }
 systemctl() { echo "mock $*"; }
@@ -133,6 +164,7 @@ python3() {
   if [ "${3:-}" = restored ]; then echo "verify $5"; [ "$5" = "$GOOD" ]; else return 0; fi
 }
 activate() {
+  if [ "$GOOD" = refused ]; then return 1; fi
   echo "rolling old new none" >"$MARK"
   ln -sfn releases/new "$H/current"
 }
@@ -145,6 +177,8 @@ bring() {
                 result = subprocess.run(cmd, env=dict(os.environ, FIXTURE=folder, GOOD=target),
                                         text=True, capture_output=True)
                 self.assertEqual(result.returncode, code, result)
-                self.assertEqual(result.stdout.count("return old"), int(target != "new"))
+                self.assertEqual(result.stdout.count("return old"), int(target not in ("new", "refused")))
                 self.assertEqual((root / "step").exists(), code == 3)
-                self.assertEqual("mock stop matrix-next.service" in result.stdout, code == 3)
+                self.assertNotIn("mock stop matrix-next.service",result.stdout)
+                if target=="refused":
+                    self.assertIn("service.of-old.json",result.stdout)

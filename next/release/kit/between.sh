@@ -13,6 +13,7 @@ for i in $(seq 1 180);do
 done
 case "$state" in inactive|failed) ;; *) echo "upload is still running, keep marker and recover when done"; exit 3;; esac
 case "$what:$1" in
+ preparing:"$from") put "$E/service.of-$from.json" "$E/service.json";;
  rolling:"$from"|switch:"$from"|back:"$to")
    file="$E/service.of-$1.json"
    settled_ledger "$1" "$file"

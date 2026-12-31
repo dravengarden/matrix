@@ -165,12 +165,15 @@ rolling_return() {
     NO_CLOSE=1 bring "$old" || exit 3
   fi
   before_link "$previous" || exit 3
-  if resumed "$old"; then
+  # The ledger readers ran in BETWEEN. Missing work can be reported, but
+  # must never keep a healthy predecessor down or send it forward again.
+  if [ "$(readlink "$H/current")" = "releases/$old" ] && steady; then
+    python3 -IB "$HERE/rolling.py" restored "$MARK" "$old" ||
+      echo "Old service healthy; some prior work not confirmed, inspect the report" >&2
     finish || exit 3
-    echo "RETURNED to $old, original work verified"
+    echo "RETURNED to $old, service healthy"
     return 0
   fi
   echo "Recovery incomplete on $old, stopping with the marker intact"
-  systemctl stop matrix-next.service
   exit 3
 }
