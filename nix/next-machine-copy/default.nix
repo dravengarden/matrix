@@ -12,7 +12,9 @@ let
   checkout = import ./checkout.nix { inherit pkgs; };
   readerGit = import ./checkout.nix { inherit pkgs; reader = true; };
   machine = project.packages.x86_64-linux.cowboy-machine;
-  select = "--locked --no-default-features --features machine-host -p matrix-machine --bin matrix-machine";
+  # Ship the matching gateway client alongside the resident. Older clients
+  # abandon calls.wait after 15 s even when the requested wait is longer.
+  select = "--locked --no-default-features --features machine-host -p matrix-machine --bin matrix-machine -p matrix-cli --bin matrix";
 in
 machine.overrideAttrs (old: {
   pname = "next-machine-copy-release";

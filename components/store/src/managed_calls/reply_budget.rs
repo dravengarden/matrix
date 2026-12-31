@@ -76,6 +76,10 @@ mod tests {
     #[test]
     fn agent_read_reply_budgets_outlast_controller_waits() {
         for (name, args, controller_ms) in [
+            ("calls.wait", json!({}), 30_000),
+            ("calls.wait", json!({"timeout_ms": 350}), 350),
+            ("calls.wait", json!({"timeout_ms": 60_000}), 60_000),
+            ("calls.wait", json!({"timeout_ms": u64::MAX}), 60_000),
             ("commands.read", json!({}), 10_000),
             ("commands.read", json!({"wait_seconds": 20}), 30_000),
             ("commands.read", json!({"wait_seconds": 60}), 40_000),
