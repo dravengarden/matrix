@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Run in a disposable composed checkout after just setup.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+trial=crates/source-trial
+mkdir "$trial"
+cp Cargo.lock "$trial/old-lock"
+trap 'mv "$trial/old-lock" Cargo.lock; rm -rf "$trial"' EXIT
+mkdir "$trial/src"
+printf '[package]\nname="source-trial"\nversion="0.1.0"\nedition="2024"\n' >"$trial/Cargo.toml"
+cat >"$trial/src/lib.rs" <<'RS'
+pub const TABLE: &str = "CREATE TABLE trial_unknown(id INTEGER)";
+pub const ROUTE: &str = "/v1/trial_unknown";
+pub const MESSAGE: &str = r#"{"tag":"trial_unknown"}"#;
+RS
+cargo metadata --format-version 1 --offline >/dev/null
+red=0
+reject() {
+  local name=$1; shift
+  if "$@" >"$trial/log" 2>&1 || ! grep -Fq trial_unknown "$trial/log"; then
+    tail -10 "$trial/log"
+    echo "missing rejection: $name"
+    red=1
+  else
+    echo "rejected: $name"
+  fi
+}
+reject tag bash crates/service/generate-reader.sh --check
+for name in every_table_is_named_once every_table_of_the_service_is_known every_route_says_what_it_does_in_the_trash; do
+  reject "$name" cargo nextest run --locked -p service --lib "$name"
+done
+exit "$red"

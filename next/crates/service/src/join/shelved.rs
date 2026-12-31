@@ -334,6 +334,9 @@ mod tests {
 
     /// Every route that a page can use. `Adds` asks for the guard in its own file.
     const ROUTES: &[(Does, &str, &str)] = &[
+        (Else, "/v1/commands", "lib.rs"),
+        (Else, "/v1/me", "../../signin/src/oidc.rs"),
+        (Else, "/v1/timings", "../../timings/src/lib.rs"),
         (Else, "/v1/account", "host/account.rs"),
         (Else, "/v1/account/{}", "host/account.rs"),
         (Reads, "/v1/activity", "host/activity.rs"),
@@ -515,7 +518,13 @@ mod tests {
     ];
     /// Parts of a path that a comparison uses, one of a test, and what the
     /// translator is asked, which is no route here.
-    const PARTS: [&str; 7] = [
+    const PARTS: [&str; 13] = [
+        "/v1/",
+        "/v1/../health",
+        "/v1/account/",
+        "/v1/account/{scope}",
+        "/v1/settings/security",
+        "/v1/{}",
         "/v1/uploads/",
         "/v1/uploads/a",
         "/v1/uploads/{}",
@@ -530,7 +539,11 @@ mod tests {
             let path = entry?.path();
             if path.is_dir() {
                 paths(&path, found)?;
-            } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("shelved.rs") {
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !path.ends_with("service/src/join/shelved.rs")
+                && !path.ends_with("timings/src/tests.rs")
+                && !path.ends_with("signin/src/tests.rs")
+            {
                 let text = std::fs::read_to_string(&path)?;
                 found.extend(
                     text.split("\"/v1/")
@@ -547,8 +560,8 @@ mod tests {
     fn every_route_says_what_it_does_in_the_trash() -> Result<()> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut found = std::collections::BTreeSet::new();
-        for part in ["host", "join", "execution"] {
-            paths(&root.join(part), &mut found)?;
+        for src in super::super::return_check::sources()? {
+            paths(&src, &mut found)?;
         }
         for (does, route, file) in ROUTES {
             assert!(found.remove(*route), "{route} is gone");
