@@ -377,7 +377,8 @@ test("the account card invents nothing", async ({ page }) => {
   await SURFACES["account"]?.(page);
   const card = page.locator("[data-section-8-identity]");
   await expect(card).toContainText("Full sign-in");
-  await expect(card).not.toContainText(/Signed in as|Primary sign-in|Passkey|Idle/);
+  await expect(card).toContainText("Primary sign-in · Matrix");
+  await expect(card).not.toContainText(/Signed in as|Passkey|Idle|Password/);
 });
 
 test("a waiting message is edited, moved and withdrawn, one command each", async ({ page }) => {
