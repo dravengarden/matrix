@@ -995,6 +995,56 @@ async fn no_session_writes_to_another_without_the_setting() -> Result<()> {
     r.host.stop().await
 }
 
+/// Without the setting no agent publishes a widget and no page can answer one.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn no_session_publishes_a_widget_without_the_setting() -> Result<()> {
+    let document = json!({"schema":"cowboy.widget/1","title":"Q","root":{"type":"button","id":"yes","label":"Yes","action":{"kind":"prompt"}}});
+    for open in [false, true] {
+        let root = tempfile::tempdir()?;
+        let mut r = ready(root.path(), |v| {
+            if open {
+                v["agent_widgets"] = json!(true);
+            }
+        })
+        .await?;
+        let state = if open { "ok" } else { "error" };
+        let publish = json!({"widget_id":"q","document":document});
+        for (op, name, args) in [
+            ("w", "widgets.publish", publish),
+            ("", "widgets.list", json!({})),
+            ("", "widgets.read", json!({"widget_id":"q"})),
+            (
+                "",
+                "receipts.get",
+                json!({"domain":"widgets","operation":"w"}),
+            ),
+        ] {
+            let answer = r.ask("n-a", op, name, args).await?;
+            assert_eq!(answer["state"], state, "{name} {answer}");
+        }
+        let (code, _) = r
+            .host
+            .request(
+                "/v1/widgets/n-a/q/interactions",
+                Some(r#"{"node_id":"yes","revision":1,"values":[]}"#),
+                &format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n"),
+            )
+            .await?;
+        assert_eq!(code, if open { 200 } else { 404 });
+        let db = rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?;
+        let count = |table: &str| {
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get::<_, i64>(0)
+            })
+        };
+        assert_eq!(count("session_widgets")?, i64::from(open));
+        assert_eq!(count("widget_receipts")?, i64::from(open));
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
 /// "far" is a second Machine. Only the ledger says who is there.
 #[tokio::test]
 #[ignore = "staged service"]

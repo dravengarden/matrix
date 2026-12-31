@@ -889,6 +889,12 @@ person. They write to other sessions of that person on their own Machine, and
 from a Machine named in `agent_reach` to those on every Machine. Without it the
 operation is as if missing.
 
+### Widgets of a session
+
+`agent_widgets`, off by default, lets a session publish widgets in its own
+conversation and lets a person answer them there. It needs `agent_calls`.
+Without it the operations and both page routes are missing.
+
 ### Optional conversation controls
 
 All four settings default to false. The page discovers each from the project list.

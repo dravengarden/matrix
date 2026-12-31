@@ -8,6 +8,7 @@ async fn setup(root: &Path) -> Result<(Process, Socket, Value)> {
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     v["agent_calls"] = json!({"mode":"tasks"});
     v["agent_programs"] = json!(["fixture"]);
+    v["agent_widgets"] = json!(true);
     fs::write(&cfg, v.to_string())?;
     let host = Process::start(&cfg).await?;
     let (key, enc) = enroll(&host, root).await?;

@@ -438,6 +438,10 @@ impl Joined {
         self.offers.agent_messages
     }
 
+    pub(crate) fn publishes_widgets(&self) -> bool {
+        self.offers.agent_widgets
+    }
+
     pub(crate) fn acts_on_sessions(&self) -> bool {
         self.offers.agent_sessions
     }
