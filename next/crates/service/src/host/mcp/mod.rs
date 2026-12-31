@@ -10,6 +10,7 @@ mod documents;
 mod help;
 mod own;
 mod programs;
+mod query;
 mod reads;
 mod review;
 mod sessions;

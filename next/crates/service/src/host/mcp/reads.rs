@@ -67,18 +67,26 @@ fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Valu
 }
 #[derive(Default)]
 pub(super) struct Sources {
-    owner: String,
+    pub(super) owner: String,
     names: Value,
     pins: bool,
     drafts: bool,
     about: bool,
     code: bool,
-    projects: Vec<Value>,
+    pub(super) projects: Vec<Value>,
     service: Value,
     usage: bool,
-    accounts: std::collections::BTreeMap<String, accounts::Account>,
+    pub(super) accounts: std::collections::BTreeMap<String, accounts::Account>,
 }
 impl Sources {
+    pub(super) fn machine_name<'a>(&'a self, m: &'a Value) -> &'a str {
+        let id = m["id"].as_str().unwrap_or("");
+        self.names["machines"][id]
+            .as_str()
+            .or(m["name"].as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id)
+    }
     pub(super) fn new(
         cfg: &super::Config,
         routes: &std::collections::BTreeMap<String, crate::host::storage::Route>,
