@@ -48,11 +48,30 @@ impl Drop for Starts {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn fifo(path: &Path) -> std::io::Result<()> {
-    Ok(rustix::fs::mkfifoat(
+    if !path.is_absolute() {
+        return Err(std::io::Error::other("expected an absolute FIFO path"));
+    }
+    let status = std::process::Command::new("/usr/bin/mkfifo")
+        .env_clear()
+        .args(["-m", "600"])
+        .arg(path)
+        .status()?;
+    if !status.success() {
+        return Err(std::io::Error::other("could not create private FIFO"));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn fifo(path: &Path) -> std::io::Result<()> {
+    Ok(rustix::fs::mknodat(
         rustix::fs::CWD,
         path,
+        rustix::fs::FileType::Fifo,
         rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        0,
     )?)
 }
 
