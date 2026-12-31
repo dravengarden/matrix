@@ -1421,8 +1421,9 @@ async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?
   });
   for (let at = 0; at < packed.length && !closed && !reply.destroyed; at += 4096) {
     const part = packed.subarray(at, at + 4096);
-    free = Math.max(free, Date.now()) + (part.length / (rate ?? Infinity)) * 1000;
-    if (LOSS > 0 && ++blocks % LOSS === 0) await pause(400);
+    // The files share one connection, so all of them wait.
+    const lost = LOSS > 0 && ++blocks % LOSS === 0 ? 400 : 0;
+    free = Math.max(free, Date.now()) + lost + (part.length / (rate ?? Infinity)) * 1000;
     await pause(Math.max(1, free - Date.now()));
     if (closed || reply.destroyed) break;
     reply.write(part);
