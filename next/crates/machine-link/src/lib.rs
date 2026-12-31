@@ -427,3 +427,90 @@ impl<L: Ledger> WorkerLink for Link<L> {
 
 /// Protocol 81 rejects the exact EnsureSession cwd before calling the broker.
 pub const UNTRUSTED_WORKSPACE: &str = "session workspace is outside this Machine's trusted roots: ";
+
+/// Only gateway actions that can resume without repeating an effect.
+/// Keep this closed list aligned with managed_calls/host/resume.rs.
+pub fn gateway_read(raw: &serde_json::Value) -> bool {
+    match raw["kind"].as_str() {
+        Some("agent_status" | "agent_read" | "inspect" | "wait" | "result" | "observe") => true,
+        Some("agent_invoke") if raw["peer_wait_ms"].is_null() => matches!(
+            raw["action"].as_str(),
+            Some(
+                "calls.list"
+                    | "calls.capabilities"
+                    | "calls.inspect"
+                    | "calls.get"
+                    | "calls.observe"
+                    | "calls.wait"
+                    | "api.help"
+                    | "control.list"
+                    | "control.describe"
+                    | "control.read"
+                    | "models.resolve"
+                    | "session.info"
+                    | "session.usage"
+                    | "session.queue"
+                    | "session.drafts"
+                    | "session.message"
+                    | "session.events"
+                    | "session.history"
+                    | "session.event"
+                    | "session.search"
+                    | "sessions.list"
+                    | "sessions.info"
+                    | "sessions.usage"
+                    | "sessions.queue"
+                    | "sessions.drafts"
+                    | "sessions.message"
+                    | "sessions.events"
+                    | "sessions.history"
+                    | "sessions.event"
+                    | "sessions.search"
+                    | "documents.list"
+                    | "documents.read"
+                    | "docs.list"
+                    | "docs.read"
+                    | "machines.list"
+                    | "machines.read"
+                    | "usage.list"
+                    | "usage.read"
+                    | "usage.diagnostics"
+                    | "configuration.schema"
+                    | "configuration.read"
+            )
+        ),
+        _ => false,
+    }
+}
+
+#[test]
+fn only_reads_may_cross_a_release_hold() {
+    use serde_json::json;
+    for kind in [
+        "agent_status",
+        "agent_read",
+        "inspect",
+        "wait",
+        "observe",
+        "result",
+    ] {
+        assert!(gateway_read(&json!({"kind":kind})));
+    }
+    for (action, read) in [
+        ("calls.wait", true),
+        ("sessions.info", true),
+        ("calls.start", false),
+        ("calls.result", false),
+        ("calls.cancel", false),
+        ("other", false),
+    ] {
+        assert_eq!(
+            gateway_read(&json!({"kind":"agent_invoke","action":action})),
+            read
+        );
+        assert!(!gateway_read(
+            &json!({"kind":"agent_invoke","action":action,"peer_wait_ms":10})
+        ));
+    }
+    assert!(!gateway_read(&json!({"kind":"cancel"})));
+}

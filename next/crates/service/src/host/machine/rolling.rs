@@ -129,7 +129,7 @@ impl Machines {
                 .is_some_and(|s| s.elapsed() >= Duration::from_secs(31));
             if !state.preparing.is_empty()
                 || state.translation.is_some()
-                || peer.link.gateway_pending()
+                || peer.link.gateway_writing()
             {
                 blocked.push("machine work");
             }
