@@ -934,6 +934,7 @@ impl Joined {
         mut stop: tokio::sync::watch::Receiver<bool>,
         bind: impl Fn(&machine_link::Request) -> bool,
     ) -> Result<()> {
+        let started = (self.now)();
         while !*stop.borrow() && stop.has_changed().is_ok() {
             if !self.db.needs_review() {
                 let pending = self.recover((self.now)()).await?;
@@ -947,7 +948,7 @@ impl Joined {
                     self.automation_tick().await?;
                 }
                 if self.offers.schedule_draft {
-                    self.fire_due().await?;
+                    self.fire_due(started).await?;
                 }
                 self.start_again().await?;
                 self.reload_ready().await?;
