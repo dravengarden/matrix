@@ -59,6 +59,7 @@ pub(super) fn reference() -> Result<(tempfile::TempDir, Connection)> {
     expected.execute_batch(include_str!("../../host/login/schema.sql"))?;
     for installer in [
         include_str!("../automations/proposals.sql"),
+        include_str!("../image_cleanup.sql"),
         session_push::SCHEMA,
         crate::execution::SCHEMA,
         crate::host::ROUTES_SCHEMA,
@@ -544,6 +545,20 @@ fn decode_state_columns(db: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rollback_recognizes_pending_and_retired_images_without_changing_debts() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../image_cleanup.sql"))?;
+        db.execute_batch(
+            "INSERT INTO service_image_cleanup VALUES ('child','one','gone',0),
+                                                      ('retired','two',NULL,1)",
+        )?;
+        let before = db.total_changes();
+        assert!(schema(&db)?.contains("service_image_cleanup"));
+        assert_eq!(db.total_changes(), before);
+        Ok(())
+    }
+
     #[test]
     fn return_checks_automation_and_trash_records_even_when_off() -> Result<()> {
         let (_tmp, db) = reference()?;
