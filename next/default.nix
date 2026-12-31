@@ -1,6 +1,6 @@
 # Supply the pinned Rust platform from the build environment.
 # `claudeOpen` builds the reviewed release for the end of the handover.
-{ claudeOpen ? false, rustPlatform, lib, stdenv, fetchurl, autoPatchelfHook, makeWrapper, makeBinaryWrapper, cacert, util-linux, bash, openssh, procps, gitMinimal }:
+{ claudeOpen ? false, releaseLayer ? false, rustPlatform, lib, stdenv, fetchurl, autoPatchelfHook, makeWrapper, makeBinaryWrapper, cacert, util-linux, bash, openssh, procps, gitMinimal }:
 let
   caFile = "${cacert}/etc/ssl/certs/ca-bundle.crt";
   # Copied from flake.nix at 68e580ad7ad79c634f211474a3e522253b27a265.
@@ -23,8 +23,49 @@ let
   };
   serviceTools = [ workerd util-linux bash openssh ];
   gate = lib.optionals claudeOpen [ "--features" "service/claude-open,machine-fake/claude-open" ];
+
+  # Keep the release graph (including features and the shared config crate)
+  # without making any Rust source text an input to the dependency build.
+  roots = [ ./contract ./crates ../components/config ];
+  manifests = lib.fileset.unions ([ ./Cargo.toml ./Cargo.lock ] ++
+    map (lib.fileset.fileFilter (f: f.name == "Cargo.toml")) roots);
+  targets = builtins.filter (path: builtins.elem (baseNameOf path) [ "lib.rs" "main.rs" ]
+    || baseNameOf (dirOf path) == "bin")
+    (lib.concatMap (root: lib.fileset.toList (lib.fileset.fileFilter (f: f.hasExt "rs") root)) roots);
+  localPackages = builtins.filter (p: !(p ? source)) (builtins.fromTOML (builtins.readFile ./Cargo.lock)).package;
+  build = args:
+    let
+      workspace = rustPlatform.buildRustPackage args;
+      layer = workspace.overrideAttrs (old: {
+        pname = "next-release-dependencies";
+        src = lib.fileset.toSource { root = ../.; fileset = manifests; };
+        doCheck = false;
+        preBuild = old.preBuild + "\nchmod u+w ../components/config\n" + lib.concatMapStrings (path:
+          let file = lib.escapeShellArg ("../" + lib.path.removePrefix ../. path); in ''
+          mkdir -p "$(dirname ${file})"
+          echo 'pub fn main() {}' > ${file}
+        '') targets;
+        installPhase = ''
+          # No path package, including one outside the workspace, may survive.
+          cargo clean --offline --locked --profile release --target ${stdenv.hostPlatform.rust.rustcTarget} \
+            ${lib.concatMapStringsSep " " (p: "-p " + lib.escapeShellArg p.name) localPackages}
+          mv target "$out"
+        '';
+        postInstall = "";
+        dontFixup = true;
+      });
+    in
+    if releaseLayer then workspace.overrideAttrs (old: {
+      preBuild = old.preBuild + "\n" + ''
+        cp -R ${layer} target
+        chmod -R u+w target
+        # Nix normalizes store mtimes. Only immutable external artifacts are here.
+        touch "$TMPDIR/stamp"
+        find target -exec touch -h -r "$TMPDIR/stamp" {} +
+      '';
+    }) else workspace;
 in
-rustPlatform.buildRustPackage {
+build {
   pname = "next-workspace";
   version = "0.1.0";
   src = lib.cleanSourceWith {
@@ -60,6 +101,6 @@ rustPlatform.buildRustPackage {
     echo automation-owner-v1 > "$out/share/matrix-next/automation-reader"
     wrapProgram "$out/bin/service" --prefix PATH : "${lib.makeBinPath serviceTools}"
   '';
-  cargoBuildFlags = [ "--workspace" ] ++ gate;
+  cargoBuildFlags = [ "--workspace" "--locked" ] ++ gate;
   cargoTestFlags = [ "--workspace" ] ++ gate;
 }
