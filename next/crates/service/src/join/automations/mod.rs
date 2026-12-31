@@ -10,6 +10,7 @@ use axum::{
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 mod agent;
+mod proposal;
 mod schedule;
 mod spacing;
 mod unused;
@@ -192,6 +193,7 @@ impl Joined {
             if challenge_for(&q.action).is_none() {
                 // A write receipt needs neither prompt text nor past runs.
                 reply.plan = None;
+                reply.proposed_plan = None;
                 reply.runs.truncate(1);
                 tx.execute(
                     "INSERT INTO automation_ops VALUES(?,?,?,?)",
@@ -263,7 +265,11 @@ fn read(
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let proposals = tx.table_exists(None, "automation_proposals")?;
     for row in &mut rows {
+        if proposals {
+            row.proposal = proposal::revision(tx, owner, &row.id)?;
+        }
         // The name of the old Matrix for a pause after repeated failures.
         if row.state == "paused"
             && schedule::failing(tx, owner, &row.id, row.revision.saturating_sub(1))?
@@ -289,6 +295,11 @@ fn read(
         )?;
         result.digest = Some(digest(&bytes));
         result.plan = Some(serde_json::from_slice(&bytes)?);
+        if result.rows.first().is_some_and(|r| r.proposal.is_some()) {
+            let (_, bytes, _) = proposal::load(tx, owner, id)?.context("missing proposal")?;
+            result.proposed_digest = Some(digest(&bytes));
+            result.proposed_plan = Some(serde_json::from_slice(&bytes)?);
+        }
         let mut runs=tx.prepare("SELECT session,title,revision,created,due,CASE state WHEN 'launch_unknown' THEN 'unknown' ELSE state END,seen,rowid FROM automation_runs WHERE owner=?1 AND id=?2 AND (?3 IS NULL OR session=?3) AND rowid<?4 ORDER BY rowid DESC LIMIT 32")?;
         result.runs = runs
             .query_map(
@@ -372,10 +383,34 @@ fn change(
         )
         .optional()?;
     let (rev, state, every) = old.unwrap_or_default();
-    ensure!(Some(rev) == q.expected, "stale revision");
+    let pending = proposal::revision(tx, owner, id)?;
+    let deciding = pending.is_some()
+        && matches!(
+            q.action,
+            A::Challenge | A::ChallengeReject | A::Approve | A::Reject
+        );
+    ensure!(
+        if deciding { pending } else { Some(rev) } == q.expected,
+        "stale revision"
+    );
+    let effective = if deciding { "pending" } else { state.as_str() };
     match q.action {
         A::Stage => {
             let p = q.plan.as_ref().context("missing plan")?;
+            // Agent operations have a separate, session-scoped receipt. A page
+            // must also resolve any outstanding proposal before replacing it.
+            if q.operation.is_none() && matches!(state.as_str(), "active" | "paused") {
+                proposal::stage(
+                    tx,
+                    owner,
+                    id,
+                    rev,
+                    p,
+                    binding.as_deref().context("missing binding")?,
+                )?;
+                return Ok(None);
+            }
+            ensure!(pending.is_none(), "review the pending proposal first");
             ensure!(
                 rev > 0
                     || tx.query_row(
@@ -393,7 +428,7 @@ fn change(
         }
         ref action if fresh && challenge_for(action).is_some() => {
             let target = challenge_for(action).context("invalid action")?;
-            transition(&target, &state)?;
+            transition(&target, effective)?;
             let token = random()?;
             tx.execute(
                 "UPDATE automations SET challenge=?,expires=?,operation=? WHERE owner=? AND id=?",
@@ -408,16 +443,26 @@ fn change(
             return Ok(Some(token));
         }
         A::Approve | A::Reject | A::Resume | A::Archive if fresh => {
-            let next = transition(&q.action, &state)?;
+            let next = transition(&q.action, effective)?;
             let token = digest(&serde_json::to_vec(&(
                 &q.action,
                 q.token.as_deref().context("challenge required")?,
             ))?);
+            if deciding {
+                proposal::decide(tx, owner, id, q, now, rev, &token)?;
+                return Ok(None);
+            }
+            if q.action == A::Archive && pending.is_some() {
+                tx.execute(
+                    "DELETE FROM automation_proposals WHERE owner=? AND id=?",
+                    key,
+                )?;
+            }
             ensure!(tx.execute("UPDATE automations SET state=?,due=?,revision=revision+1,challenge=NULL WHERE owner=? AND id=? AND challenge=? AND operation=? AND expires>? AND expires<=?",
                 (next,(next=="active" && every>0).then_some(now+every),owner,id,token,&q.operation,now,now+120_000))?==1,"expired challenge");
         }
         A::Pause if state == "active" => {
-            tx.execute("UPDATE automations SET state='paused',due=NULL,revision=revision+1 WHERE owner=? AND id=?",key)?;
+            tx.execute("UPDATE automations SET state='paused',due=NULL,challenge=NULL,revision=revision+1 WHERE owner=? AND id=?",key)?;
         }
         A::Run if state == "active" && fresh => {
             ensure!(schedule::enqueue(tx, owner, id, now, None)?, "run limit")

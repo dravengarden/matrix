@@ -1,4 +1,5 @@
 use super::*;
+use rusqlite::OptionalExtension;
 family!(
     "automations",
     [
@@ -56,13 +57,17 @@ fn read(r: &Reader, op: &str, args: &Value) -> Read {
     }
 }
 fn list(tx: &Transaction<'_>, owner: &str, archived: bool) -> anyhow::Result<Value> {
+    let proposals = tx.table_exists(None, "automation_proposals")?;
     let mut stmt=tx.prepare("SELECT id,title,state,revision,due FROM automations WHERE owner=? AND (? OR state!='archived') ORDER BY id LIMIT 64")?;
     let items=stmt.query_map((owner,archived),|r|{
         let id:String=r.get(0)?;
         let state:String=r.get(2)?;
+        let proposal:Option<u64>=if proposals {
+            tx.query_row("SELECT revision FROM automation_proposals WHERE owner=? AND id=?",(owner,&id),|row|row.get(0)).optional()?
+        }else{None};
         let revision:u64=r.get(3)?;
         Ok(json!({"id":id,"slug":id,"title":r.get::<_,String>(1)?,"state":state,"revision":revision,
-        "pending_revision_id":(state=="pending").then(||revision.to_string()),
+        "pending_revision_id":proposal.or((state=="pending").then_some(revision)).map(|v|v.to_string()),
         "active_revision_id":matches!(state.as_str(),"active"|"paused").then(||revision.to_string()),
         "next_due_at_ms":r.get::<_,Option<u64>>(4)?}))
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -87,10 +92,16 @@ fn detail(
         return Ok(json!({"automation_id":id,"runs":items}));
     }
     let summary = json!({"id":row["revision"].to_string(),"title":row["title"]});
+    let pending = if row["state"] != "pending" && row["pending_revision_id"].is_string() {
+        let title:String=tx.query_row("SELECT json_extract(CAST(plan AS TEXT),'$.title') FROM automation_proposals JOIN automation_revisions USING(owner,id,revision) WHERE owner=? AND id=?",(owner,id),|r|r.get(0))?;
+        json!({"id":row["pending_revision_id"],"title":title})
+    } else {
+        summary.clone()
+    };
     Ok(
         json!({"automation":row,"recent_runs":items,"file_window":null,
         "active_revision_summary":row["active_revision_id"].as_str().map(|_|&summary),
-        "pending_revision_summary":row["pending_revision_id"].as_str().map(|_|&summary)}),
+        "pending_revision_summary":row["pending_revision_id"].as_str().map(|_|&pending)}),
     )
 }
 fn runs(
