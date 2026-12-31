@@ -339,6 +339,7 @@ export function derive(timeline: Envelope[]): RenderItem[] {
       }
       case "permission_request": {
         const subagent = requestingSubagent(env.tool_call);
+        closeAbandonedRequests(items, (row) => row.requestId === env.request_id);
         items.push({
           kind: "permission",
           key: String(env.seq),
@@ -489,6 +490,7 @@ function foldLifecycleEnvelope(
   if (env.status === "crashed" || env.status === "interrupted") {
     settleOutstandingTools(items, "interrupted");
   }
+  if (permissionWaiterGone(env.status)) closeAbandonedRequests(items, () => true);
   if (permissionWaiterGone(env.status) || env.status === "starting") {
     nextBoundary = env.seq;
   }
@@ -532,6 +534,7 @@ function foldTurnEndEnvelope(
     /^refusal$/i.test(env.stop_reason) ||
     /cancel|interrupt/i.test(env.stop_reason);
   settleOutstandingTools(items, interrupted ? "interrupted" : "completed");
+  closeAbandonedRequests(items, (row) => row.subagent === undefined);
   if (failure !== undefined) {
     const previous = items.at(-1);
     if (
@@ -552,6 +555,20 @@ function foldTurnEndEnvelope(
       turnFailure: true,
       key: String(env.seq),
     });
+  }
+}
+
+/** A stopped turn can end without resolving its question. Nobody waits for the
+ * answer any more, so the row must not keep asking; `pendingPermissions` ends
+ * the same requests in the dock. A resolution that still arrives wins. */
+function closeAbandonedRequests(
+  items: RenderItem[],
+  abandoned: (row: Extract<RenderItem, { kind: "permission" }>) => boolean,
+): void {
+  for (const item of items) {
+    if (item.kind !== "permission" || item.resolved || !abandoned(item)) continue;
+    item.resolved = true;
+    item.chosen = "rejected (cancelled)";
   }
 }
 

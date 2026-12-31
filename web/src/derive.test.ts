@@ -804,6 +804,29 @@ test("resolving a permission does not break the message that follows its card", 
   }
 });
 
+test("a question stops asking when its turn or its worker is gone", () => {
+  const ask = (seq: number, id: string, subagent?: string): Envelope => ({
+    session_id: "s1",
+    seq,
+    kind: "permission_request",
+    request_id: id,
+    tool_call: subagent ? { _cowboy: { subagent: { sessionId: "a1", title: subagent } } } : {},
+    options: [],
+  });
+  const open = (timeline: Envelope[]): string[] => derive(timeline)
+    .flatMap((item) => item.kind === "permission" && !item.resolved ? [item.key] : []);
+  const stopped: Envelope = { session_id: "s1", seq: 2, kind: "turn_end", stop_reason: "cancelled" };
+
+  assertEquals(open([ask(1, "r1")]), ["1"]);
+  assertEquals(open([ask(1, "r1"), stopped]), []);
+  assertEquals(open([ask(1, "r1", "Helper"), stopped]), ["1"]);
+  assertEquals(open([ask(1, "r1"), { session_id: "s1", seq: 2, kind: "lifecycle", status: "exited", detail: null }]), []);
+  assertEquals(open([ask(1, "r1"), ask(2, "r1")]), ["2"]);
+
+  const late = derive([ask(1, "r1"), stopped, { session_id: "s1", seq: 3, kind: "permission_resolved", request_id: "r1", option_id: "allow" }]);
+  assertEquals(late.find((item) => item.kind === "permission")?.chosen, "allow");
+});
+
 test("a visible boundary still separates two messages", () => {
   const boundaries: Envelope[][] = [
     [{ session_id: "s1", seq: 2, kind: "turn_end", stop_reason: "end_turn" }],
