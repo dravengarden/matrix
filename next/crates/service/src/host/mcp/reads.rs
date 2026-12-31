@@ -164,16 +164,13 @@ fn binding(tx: &Transaction<'_>, id: &str) -> anyhow::Result<Option<View>> {
     Ok(raw.map(|b| serde_json::from_slice(&b)).transpose()?)
 }
 
-// Muting changes notifications only. The caller also checks ownership and system status.
+// As in the old system, neither a mute nor an open issue refuses a read.
+// The caller also checks ownership and system status.
 fn registration(tx: &Transaction<'_>, id: &str) -> anyhow::Result<Option<Value>> {
     let raw: Option<Vec<u8>> = tx
         .query_row(
             "SELECT registration FROM service_sessions WHERE session=?1
-        AND NOT EXISTS(SELECT 1 FROM service_trash WHERE session=?1)
-        AND NOT EXISTS(SELECT 1 FROM service_unbound u WHERE session=?1 AND NOT EXISTS
-          (SELECT 1 FROM service_reviews WHERE session=?1 AND input_id='unbound:'||u.id))
-        AND NOT EXISTS(SELECT 1 FROM service_answer_refusals u WHERE session=?1 AND NOT EXISTS
-          (SELECT 1 FROM service_reviews WHERE session=?1 AND input_id='refusal:'||u.id))",
+        AND NOT EXISTS(SELECT 1 FROM service_trash WHERE session=?1)",
             [id],
             |r| r.get(0),
         )
@@ -233,29 +230,43 @@ fn after_id(args: &Value) -> Result<Option<&str>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn muted_is_still_owned_but_trashed_is_not_visible() {
-        let mut db = rusqlite::Connection::open_in_memory().unwrap();
-        let tx = db.transaction().unwrap();
-        tx.execute_batch(
-            r#"
- CREATE TABLE service_sessions(session,registration);
- CREATE TABLE service_trash(session);
- CREATE TABLE service_muted(session);
- CREATE TABLE service_unbound(session,id);
- CREATE TABLE service_answer_refusals(session,id);
- CREATE TABLE service_reviews(session,input_id);
- INSERT INTO service_sessions VALUES('a',CAST('{"owner":{"Person":"p"}}' AS BLOB));
- INSERT INTO service_muted VALUES('a');
- "#,
-        )
-        .unwrap();
-        assert_eq!(
-            registration(&tx, "a").unwrap().unwrap()["owner"]["Person"],
-            "p"
-        );
-        tx.execute("INSERT INTO service_trash VALUES('a')", [])
-            .unwrap();
-        assert!(registration(&tx, "a").unwrap().is_none());
+    use crate::host::mcp::sessions::tests::{fixture_of, invoke};
+
+    // The person is asked to look at an open issue. The agent reads on.
+    #[tokio::test]
+    async fn a_mute_or_an_open_issue_refuses_no_read_and_trash_does() -> anyhow::Result<()> {
+        let (_dir, mut door) = fixture_of("n-parent")?;
+        door.sources = std::sync::Arc::new(Sources {
+            owner: "me".into(),
+            about: true,
+            ..Default::default()
+        });
+        door.root.journal().write_with(|tx| {
+            tx.execute_batch(
+                "INSERT INTO service_muted VALUES('n-parent');
+                 INSERT INTO service_unbound VALUES(1,'n-parent','w',1);
+                 INSERT INTO service_answer_refusals(session,worker,position)
+                  VALUES('n-parent','w',1);",
+            )?;
+            Ok(())
+        })?;
+        let reads = [
+            ("accounts.list", json!({})),
+            ("configuration.read", json!({"scope":"mcp"})),
+            ("preferences.schema", json!({})),
+        ];
+        for (op, args) in &reads {
+            let read = invoke(&door, op, args.clone()).await;
+            assert_eq!(read["state"], "ok", "{op} {read}");
+        }
+        door.root.journal().write_with(|tx| {
+            tx.execute("INSERT INTO service_trash VALUES('n-parent',1)", [])?;
+            Ok(())
+        })?;
+        for (op, args) in &reads {
+            let read = invoke(&door, op, args.clone()).await;
+            assert_eq!(read["error"]["code"], "permission_denied", "{op} {read}");
+        }
+        Ok(())
     }
 }
