@@ -28,6 +28,8 @@ pub(super) enum Change {
 fn conflict(reason: &str) -> (Code, Value) {
     (Code::CONFLICT, json!({"error":reason}))
 }
+/// The page saves a send without a confirmed answer under this prefix.
+const RECOVERY: &str = "recovery-";
 const CHANGED: &str =
     "This draft was edited, attached, or rescheduled elsewhere; refresh and try again";
 const STALE: &str = "Draft changed or was already restored elsewhere; refresh and try again";
@@ -187,6 +189,9 @@ impl Change {
                     return Ok((code, doc));
                 }
                 drafts::take(tx, &s, &mark)?;
+                if mark.id.starts_with(RECOVERY) {
+                    remember(tx, owner, &format!("{RECOVERY}{doc_id}"), &digest)?;
+                }
                 remember(
                     tx,
                     owner,
@@ -201,8 +206,11 @@ impl Change {
                 expected_trashed_at_ms,
                 ..
             } => {
+                // The warning and the skip in "send all" follow this prefix.
+                let recovery =
+                    receipt(tx, owner, &format!("{RECOVERY}{id}"))?.map_or("", |_| RECOVERY);
                 let cmid = format!(
-                    "restore-{}",
+                    "{recovery}restore-{}",
                     &format!("{:x}", Sha256::digest(format!("{owner}:{id}:{op}")))[..32]
                 );
                 let answer = (
