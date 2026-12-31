@@ -27,6 +27,7 @@ struct Running {
 const PROGRAMS: usize = 12;
 #[derive(Default)]
 pub(super) struct Calls {
+    images: BTreeMap<String, tokio::sync::oneshot::Sender<ex::Response>>,
     service: String,
     spawn: Option<Box<dyn Fn(Job) -> AbortHandle + Send>>,
     grants: BTreeMap<String, Installed>,
@@ -35,6 +36,7 @@ pub(super) struct Calls {
 impl Calls {
     pub(super) fn reset(&mut self) {
         self.grants.clear();
+        self.images.clear();
         for (_, running) in std::mem::take(&mut self.running) {
             running.task.abort();
         }
@@ -142,6 +144,10 @@ impl<L: Ledger> Inner<L> {
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
             && b.launch.split_binding().is_none()
+            && !matches!(
+                b.launch.execution_binding.as_deref(),
+                Some(ex::LaunchBinding::Image(_))
+            )
             && !v.exited
             && !v.held
             && !v.crashed
@@ -221,6 +227,12 @@ impl<L: Ledger> Inner<L> {
         else {
             return false;
         };
+        if request_id.starts_with("img-") {
+            if let Some(tx) = self.calls.images.remove(request_id) {
+                let _ = tx.send((**response).clone());
+            }
+            return true;
+        }
         if !request_id.starts_with("g-") {
             return false;
         }
@@ -326,5 +338,61 @@ fn gateway_refusals_point_to_help_when_connected() {
                 .unwrap()
                 .contains(r#"matrix_read({help:"actions"})"#)
         );
+    }
+}
+
+impl<L: Ledger + 'static> Link<L> {
+    /// A one-shot request on the calling worker's line. Loss cancels the
+    /// receiver. A later line cannot satisfy an outstanding request.
+    pub async fn image_round(
+        &self,
+        caller: &crate::Session,
+        action: ex::Action,
+    ) -> Result<ex::Response, Error> {
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).map_err(|_| Error::Closed)?;
+        let id = format!("img-{:032x}", u128::from_be_bytes(random));
+        let (send, recv) = tokio::sync::oneshot::channel();
+        self.with(|i| {
+            let grant = i
+                .calls
+                .grants
+                .get(&caller.launch.session_id)
+                .ok_or(Error::Untrusted)?
+                .grant
+                .clone();
+            if i.caller(i.connection, &grant).as_ref() != Some(caller) || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            let parent = match &action {
+                ex::Action::PrepareManagedRound { round } => &round.parent_session_id,
+                ex::Action::DeliverManagedArtifact { delivery } => &delivery.parent_session_id,
+                _ => return Err(Error::Protocol),
+            };
+            if parent != &caller.launch.session_id {
+                return Err(Error::Untrusted);
+            }
+            i.calls.images.retain(|_, s| !s.is_closed());
+            if i.calls.images.len() >= 4 {
+                return Err(Error::Busy);
+            }
+            let packet = ex::Frame::Command {
+                command: ex::Control::Execution {
+                    request_id: id.clone(),
+                    request: Box::new(ex::Request {
+                        service_id: i.calls.service.clone(),
+                        machine_id: i.machine.clone(),
+                        action,
+                    }),
+                },
+            };
+            i.write(&packet.encode().map_err(|_| Error::Protocol)?)?;
+            i.calls.images.insert(id, send);
+            Ok(())
+        })?;
+        tokio::time::timeout(Duration::from_secs(30), recv)
+            .await
+            .map_err(|_| Error::Closed)?
+            .map_err(|_| Error::Closed)
     }
 }

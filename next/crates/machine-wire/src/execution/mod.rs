@@ -20,6 +20,12 @@ pub struct Request {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    PrepareManagedRound {
+        round: Box<ImageRound>,
+    },
+    DeliverManagedArtifact {
+        delivery: Box<ImageDelivery>,
+    },
     /// Only for the checkout of a session that was deleted for good.
     WorktreeCleanup {
         operation: Cleanup,
@@ -76,6 +82,9 @@ pub struct WorktreeCandidate {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
+    ManagedRound { prepared: PreparedImage },
+    ManagedRoundRefused { code: String },
+    ManagedArtifact { path: String },
     Worktrees { candidates: Vec<WorktreeCandidate> },
     CleanupAccepted,
     CallGateway,
@@ -220,4 +229,49 @@ mod tests {
         let duplicate = response.replace("\"r\"", "\"r\",\"request_id\":\"s\"");
         assert!(Frame::decode(FromPeer::Machine, &duplicate).is_err());
     }
+}
+
+/// Only the native image profile. No repository, input or output contract
+/// can be supplied by the caller for a new generation.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageRound {
+    pub parent_session_id: String,
+    pub child_session_id: String,
+    pub call_id: String,
+    pub workspace_id: String,
+    pub source_cwd: String,
+    pub profile: ImageProfile,
+    pub files: Vec<String>,
+}
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreparedImage {
+    pub cwd: String,
+    pub input_revision: String,
+    pub head: String,
+    pub index_tree: String,
+    pub worktree_tree: String,
+    #[serde(default)]
+    pub files: Vec<serde_json::Value>,
+}
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageDelivery {
+    pub parent_session_id: String,
+    pub child_session_id: String,
+    pub call_id: String,
+    pub artifact: ImageArtifact,
+    pub data: String,
+}
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageArtifact {
+    pub id: String,
+    pub sha256: String,
+    pub mime_type: String,
+    pub bytes: usize,
+    pub width: u32,
+    pub height: u32,
+    pub url: String,
 }
