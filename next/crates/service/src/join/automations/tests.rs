@@ -456,7 +456,10 @@ fn owner_edit_after_rollback_skips_the_pending_proposal_revision() -> Result<()>
         [],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
     )?;
-    assert_eq!(actual, (4, "Edited".into(), "page".into(), 3, "proposal".into()));
+    assert_eq!(
+        actual,
+        (4, "Edited".into(), "page".into(), 3, "proposal".into())
+    );
     assert!(change(&tx, "owner", "job", &edit, 11, false, Some("page".into())).is_err());
     Ok(())
 }

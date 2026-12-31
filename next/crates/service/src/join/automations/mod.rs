@@ -330,6 +330,19 @@ fn transition(action: &A, state: &str) -> Result<&'static str> {
     }
 }
 
+// A later writer may already have reserved a revision for a proposal.
+// Keep it intact on rollback, even when the page sees only the active plan.
+fn next_revision(tx: &Transaction<'_>, owner: &str, id: &str, current: u64) -> Result<u64> {
+    let next: u64 = tx.query_row(
+        "SELECT max(?3,coalesce(max(revision),0))+1
+         FROM automation_revisions WHERE owner=?1 AND id=?2",
+        (owner, id, current),
+        |row| row.get(0),
+    )?;
+    ensure!(next <= 9_007_199_254_740_991, "revision limit");
+    Ok(next)
+}
+
 fn change(
     tx: &Transaction<'_>,
     owner: &str,
@@ -372,9 +385,10 @@ fn change(
                     )? < 64,
                 "definition limit"
             );
+            let next = next_revision(tx, owner, id, rev)?;
             tx.execute("INSERT INTO automations(owner,id,title,revision,state,account,plan,every_ms,window_ms,binding)
             VALUES(?,?,?,?,'pending',?,?,?,?,?) ON CONFLICT(owner,id) DO UPDATE SET title=excluded.title,revision=excluded.revision,state='pending',account=excluded.account,plan=excluded.plan,every_ms=excluded.every_ms,window_ms=excluded.window_ms,binding=excluded.binding,due=NULL,challenge=NULL",
-                (owner,id,&p.title,rev+1,&p.account,serde_json::to_vec(p)?,p.every_ms,p.window_ms,binding))?;
+                (owner,id,&p.title,next,&p.account,serde_json::to_vec(p)?,p.every_ms,p.window_ms,binding))?;
             tx.execute("INSERT INTO automation_revisions SELECT owner,id,revision,plan,binding FROM automations WHERE owner=? AND id=?",key)?;
         }
         ref action if fresh && challenge_for(action).is_some() => {
