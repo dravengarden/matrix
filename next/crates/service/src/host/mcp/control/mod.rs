@@ -11,7 +11,7 @@ use super::{
     answer::ok,
     help::{Topic, declared, missing},
 };
-use crate::join::control::{Order, domain_operation};
+use crate::join::control::{Order, busy, domain_operation};
 use errors::Error;
 pub(super) use inline::{LIMIT_MS as WAIT_LIMIT_MS, handed_over};
 use serde_json::{Value, json};
@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     sync::{Mutex, PoisonError},
+    time::Duration,
 };
 
 /// One name of the old catalogue, with its old input text.
@@ -59,6 +60,7 @@ pub(super) const FAMILY: Family = Family {
 /// A checked `control.apply`. It has no receipt yet.
 struct Write {
     door: Door,
+    name: String,
     input: Value,
     operation: String,
     digest: String,
@@ -97,6 +99,7 @@ impl Write {
             receipt,
             watch: None,
             turn: None,
+            plain: false,
         }
     }
 
@@ -107,7 +110,7 @@ impl Write {
 
     /// Nothing happened, and nothing can happen under this number any more.
     fn rejected(&self, receipt: Value) -> Value {
-        let stored = self.door.root.refuse(&self.order(receipt));
+        let stored = self.door.root.keep(&self.order(receipt));
         self.settled(stored.err())
     }
 
@@ -120,6 +123,26 @@ impl Write {
             _ => errors::uncertain(),
         }
     }
+}
+
+/// A child of a call belongs to that call.
+fn protected() -> Value {
+    json!({"status":"rejected","error":"subagent_or_managed_child_protected"})
+}
+
+/// The state of a session can change while an operation is decided. Then
+/// nothing is stored, and it is tried again.
+async fn patient<F: Future<Output = anyhow::Result<()>>>(
+    mut attempt: impl FnMut() -> F,
+) -> anyhow::Result<()> {
+    for pause in [100, 300, 800] {
+        match attempt().await {
+            Err(error) if busy(&error.to_string()) => {}
+            done => return done,
+        }
+        tokio::time::sleep(Duration::from_millis(pause)).await;
+    }
+    attempt().await
 }
 
 async fn answer(door: Door, ask: Ask) -> Value {
@@ -239,6 +262,7 @@ fn parse(door: Door, ask: Ask) -> Result<(Write, &'static Part), Value> {
         digest: digest(args.clone()),
         until: inline::until(&args["input"], door.wait_ms),
         input: args["input"].clone(),
+        name,
         operation,
         domain,
         door,
