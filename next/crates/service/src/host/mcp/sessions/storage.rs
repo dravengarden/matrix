@@ -13,29 +13,12 @@ fn binding(tx: &Transaction<'_>, id: &str) -> Result<Option<View>> {
     Ok(raw.map(|b| serde_json::from_slice(&b)).transpose()?)
 }
 
+// As in the old system, neither a mute nor an open issue hides a session.
 fn registered(tx: &Transaction<'_>, id: &str) -> Result<Option<Value>> {
     let raw: Option<Vec<u8>> = tx
         .query_row(
             "SELECT registration FROM service_sessions WHERE session=?1
         AND NOT EXISTS(SELECT 1 FROM service_trash WHERE session=?1)",
-            [id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(raw.map(|b| serde_json::from_slice(&b)).transpose()?)
-}
-
-// The same exclusions as linked contexts. A muted session stays visible:
-// muting only says that no device is told about it.
-fn registration(tx: &Transaction<'_>, id: &str) -> Result<Option<Value>> {
-    let raw: Option<Vec<u8>> = tx
-        .query_row(
-            "SELECT registration FROM service_sessions WHERE session=?1
-        AND NOT EXISTS(SELECT 1 FROM service_trash WHERE session=?1)
-        AND NOT EXISTS(SELECT 1 FROM service_unbound u WHERE session=?1 AND NOT EXISTS
-          (SELECT 1 FROM service_reviews WHERE session=?1 AND input_id='unbound:'||u.id))
-        AND NOT EXISTS(SELECT 1 FROM service_answer_refusals u WHERE session=?1 AND NOT EXISTS
-          (SELECT 1 FROM service_reviews WHERE session=?1 AND input_id='refusal:'||u.id))",
             [id],
             |r| r.get(0),
         )
@@ -81,7 +64,7 @@ pub(super) fn caller(tx: &Transaction<'_>, worker: &Session) -> Result<Option<St
     if !bound(tx, worker)? {
         return Ok(None);
     }
-    let Some(reg) = registration(tx, id)? else {
+    let Some(reg) = registered(tx, id)? else {
         return Ok(None);
     };
     if reg["provider"] != worker.launch.provider {
@@ -96,7 +79,7 @@ pub(super) fn caller(tx: &Transaction<'_>, worker: &Session) -> Result<Option<St
 impl Reader<'_> {
     pub(super) fn visible(&self, id: &str) -> Result<bool> {
         Ok(
-            registration(self.tx, id)?.is_some_and(|r| r["owner"] == json!({"Person":self.owner}))
+            registered(self.tx, id)?.is_some_and(|r| r["owner"] == json!({"Person":self.owner}))
                 && binding(self.tx, id)?.is_none_or(|v| !v.binding.launch.system),
         )
     }

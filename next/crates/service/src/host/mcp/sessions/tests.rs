@@ -116,9 +116,20 @@ async fn binding_and_owner_gate_every_target_before_reading() -> Result<()> {
     }
     let page = invoke(&door, "sessions.list", json!({"limit":1})).await;
     assert_eq!(page["value"]["next"], "mine", "{page}");
-    // Muting silences the devices. It hides neither the target nor the caller.
+    // Muting silences the devices, and an open issue asks the person to look.
+    // Neither hides the target or the caller.
     door.root.journal().write_with(|tx| {
         tx.execute("INSERT INTO service_muted VALUES('mine'),('n-parent')", [])?;
+        for (issue, id) in ["mine", "n-parent"].into_iter().enumerate() {
+            tx.execute(
+                "INSERT INTO service_unbound VALUES(?,?,'w',1)",
+                (issue + 1, id),
+            )?;
+            tx.execute(
+                "INSERT INTO service_answer_refusals(session,worker,position) VALUES(?,'w',1)",
+                [id],
+            )?;
+        }
         Ok(())
     })?;
     let page = invoke(&door, "sessions.list", json!({})).await;
@@ -126,8 +137,8 @@ async fn binding_and_owner_gate_every_target_before_reading() -> Result<()> {
         .map(|session| &session["id"])
         .collect();
     assert_eq!(ids, ["mine", "n-parent"], "{page}");
-    let muted = invoke(&door, "sessions.history", json!({"session_id":"mine"})).await;
-    assert_eq!(muted["state"], "ok", "{muted}");
+    let read = invoke(&door, "sessions.history", json!({"session_id":"mine"})).await;
+    assert_eq!(read["state"], "ok", "{read}");
     door.root.journal().write_with(|tx| {
         tx.execute("INSERT INTO service_trash VALUES('mine',1)", [])?;
         Ok(())
