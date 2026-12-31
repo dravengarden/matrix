@@ -24,7 +24,8 @@ fn package(root: &Path) -> Result<(Value, String)> {
     let mut manifest = read("manifest.json")?;
     manifest["requested_rights"] = json!(["start_worker", "login", "service_login"]);
     let mut program = read("program.json")?;
-    program["portable_fingerprint"] = json!(PIN);
+    let pin = fs::read_to_string(root.join("pin")).unwrap_or(PIN.into());
+    program["portable_fingerprint"] = json!(pin);
     let mut grant = read("grant")?;
     grant["manifest_sha256"] = json!(write("manifest.json", &manifest)?);
     grant["program_sha256"] = json!(write("program.json", &program)?);
@@ -74,12 +75,14 @@ impl World {
             })
             .collect();
         policy.places = places.iter().cloned().collect();
+        // The contract of the whole package changes with that of its files.
+        let native = ["native", "changed"][usize::from(root.join("pin").exists())];
         let mut accounts = Vec::new();
         for place in places {
             accounts.push(serde_json::from_value::<Account>(json!({
                 "policy":policy,"place":place,"plugin":{},"one_sign_in":"scope",
                 "service_signer":signer,"provider_policy":root.join("grant"),"provider_directory":root,
-                "auth_contract_fingerprint":"native","admitted":true,"provider":"codex",
+                "auth_contract_fingerprint":native,"admitted":true,"provider":"codex",
                 "provider_account_id":UUID,"provider_version":version,
                 "provider_generation_digest":digest,"generation":"build","cwd":"/"}))?);
         }
@@ -218,7 +221,7 @@ impl World {
         json!({"event":"service_auth_candidate","request_id":id,"provider_id":"codex",
             "account_id":UUID,"auth_method":"chatgpt-subscription",
             "provider_version":b.provider_version,"generation_digest":b.generation_digest,
-            "auth_contract_fingerprint":"native","portable_schema":"codex-auth-v1",
+            "auth_contract_fingerprint":b.fingerprint,"portable_schema":"codex-auth-v1",
             "native_identity":{"authority":"chatgpt","subject":subject,"tenant":"team"},
             "bundle":{"auth_json":STANDARD.encode(json!({"token":token}).to_string())}})
     }
@@ -961,5 +964,59 @@ fn a_failed_delivery_after_a_late_refresh_never_wipes_a_machine_that_works() -> 
     // A refresh is no new sign-in: the sessions of before go on.
     assert_eq!(world.login(FAR).current(), Some(had));
     assert_eq!(world.settle(FAR)?, None);
+    Ok(())
+}
+
+/// A Codex package with another portable contract. Nobody can use the sign-in
+/// of before, no Machine is wiped, and one new sign-in serves all of them.
+#[test]
+fn another_portable_contract_needs_one_new_sign_in_and_wipes_nothing() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    // Signed out once: from here on a Machine can have a wipe behind it.
+    world.sign_in("first", "one")?;
+    world.settle(NEAR)?;
+    world.settle(FAR)?;
+    world.sign_out("person:owner", 1)?;
+    for at in [NEAR, FAR] {
+        let frame = world.deliver(at)?.unwrap();
+        world.answer(at, &frame, "not_installed")?;
+    }
+    world.sign_in("second", "two")?;
+    world.settle(NEAR)?;
+    let had = world.settle(FAR)?.unwrap();
+    drop(world);
+
+    fs::write(
+        root.path().join("pin"),
+        format!("sha256:{}", "c".repeat(64)),
+    )?;
+    let world = World::open(root.path())?;
+    for at in [NEAR, FAR] {
+        assert_eq!(world.login(at).current(), None);
+        assert!(world.deliver(at)?.is_none());
+    }
+    // The package of before finds everything as it was.
+    drop(world);
+    fs::remove_file(root.path().join("pin"))?;
+    let world = World::open(root.path())?;
+    assert_eq!(world.login(FAR).current(), Some(had));
+    assert_eq!(world.routes[FAR].first_login(), Some(had));
+    drop(world);
+
+    fs::write(
+        root.path().join("pin"),
+        format!("sha256:{}", "c".repeat(64)),
+    )?;
+    let world = World::open(root.path())?;
+    world.sign_in("third", "three")?;
+    let new = world.generation();
+    for at in [NEAR, FAR] {
+        let frame = world.deliver(at)?.unwrap();
+        assert_eq!(frame["envelope"]["action"], "apply");
+        world.answer(at, &frame, "current")?;
+        assert_eq!(world.login(at).current(), Some(new));
+        assert_eq!(world.routes[at].first_login(), Some(new));
+    }
     Ok(())
 }

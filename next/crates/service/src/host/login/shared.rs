@@ -219,6 +219,11 @@ impl Shared {
         let waiting = vault.unwiped(&self.contract.provider, &self.places);
         (self.signed_out() || !waiting.is_empty()).then_some(waiting)
     }
+    /// Whether the sign-in was made for the contract of this package. If not,
+    /// the account needs a new one, as in the first Matrix.
+    pub fn fits(&self) -> bool {
+        self.vault.as_ref().is_none_or(|v| v.fits(&self.contract))
+    }
     /// The first credential whose sessions can still find what they need on
     /// `machine`: nothing was wiped there since.
     fn begins(&self, machine: &str) -> Option<u64> {
@@ -854,6 +859,10 @@ impl Login {
             .missing(provider, &[(machine.clone(), enrolment.clone())])
             .is_empty();
         let signed_out = status.state == State::SignedOut;
+        // The package has another contract: every Machine would refuse it.
+        if !signed_out && !shared.fits() {
+            return Ok(());
+        }
         if !(missing || !signed_out && !place.has(status.sign_in, &enrolment)?)
             || !shared
                 .backoff
@@ -987,7 +996,13 @@ impl Login {
         let machine = &self.binding.machine;
         let state = authority_state(route)?;
         let wipe = self.wiped_up_to();
-        let good = !state.all_anew
+        // Sessions of a sign-in for another contract find nothing they can use.
+        let over = place.first.read(None)?.is_some_and(|row| {
+            row.binding.fingerprint != self.binding.fingerprint
+                && shared.begins(machine) > Some(row.generation)
+        });
+        let good = !over
+            && !state.all_anew
             && state
                 .logins
                 .get(machine)

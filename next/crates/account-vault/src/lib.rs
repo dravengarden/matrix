@@ -103,6 +103,11 @@ struct Stored {
 }
 
 impl Stored {
+    fn fits(&self, contract: &Contract) -> bool {
+        self.fingerprint == contract.fingerprint
+            && self.portable_schema == contract.portable_schema
+            && self.projection_schema == contract.projection_schema
+    }
     fn status(&self) -> Status {
         Status {
             provider: self.provider.clone(),
@@ -281,6 +286,15 @@ impl Account {
             .map(Stored::status)
     }
 
+    /// Whether what is kept for this provider was made for `contract`. A
+    /// package with another one takes no credential before a new sign-in.
+    pub fn fits(&self, contract: &Contract) -> bool {
+        let providers = self.providers.read().unwrap();
+        providers
+            .get(&contract.provider)
+            .is_none_or(|stored| stored.fits(contract))
+    }
+
     /// Run `operation` while exactly this generation is current and usable.
     /// No refresh, sign-in or sign-out can come between check and effect.
     pub fn with_ready<T>(
@@ -346,9 +360,7 @@ impl Account {
             "a signed-out account cannot be refreshed"
         );
         ensure!(
-            current.fingerprint == contract.fingerprint
-                && current.portable_schema == contract.portable_schema
-                && current.projection_schema == contract.projection_schema,
+            current.fits(contract),
             "account contract changed; sign in again"
         );
         let held = bundle::decode(&self.decrypt(current)?)?;
@@ -524,6 +536,8 @@ impl Account {
         ensure!(plain.len() <= MAX_BUNDLE, "credential too large");
         let before = providers.get(&contract.provider);
         let generation = next(before.map_or(0, |b| b.used).max(floor))?;
+        // Files made for another contract serve no session of this one.
+        let goes_on = |before: &&Stored| before.state != State::SignedOut && before.fits(contract);
         let mut stored = Stored {
             schema: SCHEMA,
             provider: contract.provider.clone(),
@@ -532,7 +546,7 @@ impl Account {
             made: generation,
             sign_in: sign_in.unwrap_or(generation),
             since: before
-                .filter(|before| before.state != State::SignedOut)
+                .filter(goes_on)
                 .map_or(generation, |before| before.since),
             used: generation,
             state: State::Ready,
