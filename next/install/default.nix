@@ -1,10 +1,12 @@
 # Assemble an already checked program, page and staged session Pack.
 # No registration export or operator configuration enters the store.
 # A package with the opened gate is refused unless `claudeOpen` names it.
-{ claudeOpen ? false, callPackage, lib, runCommand, python3, writeShellScript, systemd, package, page, session }:
+{ claudeOpen ? false, callPackage, lib, runCommand, python3, writeShellScript, systemd, package, page, session, pinnedUpload ? null }:
 let
   full = page != null;
-  uploadUnits = callPackage ./upload.nix { inherit package; };
+  # A separately activated uploader stays pinned through a service release.
+  uploadUnits = if pinnedUpload == null then callPackage ./upload.nix { inherit package; }
+                else pinnedUpload;
   machineUnits = callPackage ./machine.nix { inherit package; };
   rollback = writeShellScript "matrix-next-rollback" ''
     set -eu
