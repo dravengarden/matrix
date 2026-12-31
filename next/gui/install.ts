@@ -1135,13 +1135,13 @@ class Line extends EventTarget {
     super();
     activate(this);
     if (!migrating) {
-      timings.lineOpens();
       this.#matrix.navigation = () => leaving;
       this.#matrix.progress = () => {
         if (active === this && !this.#end.signal.aborted) listProgress = Date.now();
         this.#heard = Date.now();
         this.#answered();
       };
+      timings.lineOpens();
       const visibility = () => this.#matrix.visible(!document.hidden);
       visibility();
       document.addEventListener("visibilitychange", visibility, {signal:this.#end.signal});
