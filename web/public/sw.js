@@ -379,6 +379,32 @@ function deployedIndex() {
   ]);
 }
 
+// A page has just had the deployed one stored and is about to open it.
+let updateStored = false;
+
+/** How long a person who reloads waits for a new page before the stored one. */
+const RELOAD_WAIT_MS = 4_000;
+
+/** A person who reloads asks for the deployed page. They get it if the document
+ *  and its missing files are here in time. If not, the stored page opens, the
+ *  download goes on and the page offers the update. Undefined when the stored
+ *  page is the deployed one, or was just fetched for an update. */
+async function reloadedShell(event, cached) {
+  const stored = updateStored;
+  updateStored = false;
+  if (stored || await rollbackAttempts() > 0) return undefined;
+  const tag = cached.headers.get("etag");
+  const download = (async () => {
+    if (shellRefresh) return shellRefresh;
+    const page = await deployedIndex();
+    if (tag && page.headers.get("etag") === tag) return undefined;
+    return refreshShell(page);
+  })().catch(() => false);
+  event.waitUntil(download);
+  const done = await Promise.race([download, pause(RELOAD_WAIT_MS).then(() => false)]);
+  return done === undefined ? undefined : await cachedShell() ?? cached;
+}
+
 /** Opened without a line before the app was stored. An installed app has no
  *  button of a browser to load again, so this page brings its own. */
 function waitingPage() {
@@ -469,7 +495,11 @@ function refreshShell(candidate, fresh = false) {
       if (await rollbackAttempts() > 0) return false;
       const response = candidate ?? await deployedIndex();
       if (!isShellResponse({ pathname: "/" }, response)) return false;
-      const html = await response.clone().text();
+      // A body that stays silent for good would hold back every later refresh.
+      const html = await Promise.race([
+        response.clone().text(),
+        pause(120_000).then(() => { throw new TypeError("No document."); }),
+      ]);
       self.matrixBundle?.learn(html, response);
       const urls = bootAssetUrls(html);
       if (!await cacheBootAssets(urls, fresh)) return false;
@@ -570,6 +600,7 @@ self.addEventListener("message", (event) => {
       const alive = watching && setInterval(() =>
         port.postMessage(shellProgress ?? { type: "progress", done: 0, total: 0 }), 5_000);
       const ok = await refreshDeployedShell();
+      if (watching) updateStored = ok;
       clearInterval(alive);
       if (!port) return;
       if (watching) shellProgressPorts.delete(port);
@@ -809,6 +840,8 @@ self.addEventListener("fetch", (event) => {
       if (!wantsDeployed) {
         const cached = await cachedShell();
         if (cached) {
+          const reloaded = ["no-cache", "reload"].includes(request.cache) && await reloadedShell(event, cached);
+          if (reloaded) return reloaded;
           event.waitUntil(refreshShell());
           return cached;
         }
