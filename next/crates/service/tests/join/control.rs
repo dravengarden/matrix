@@ -402,6 +402,94 @@ async fn a_message_carries_images_and_files() -> Result<()> {
     r.host.stop().await
 }
 
+impl Rig {
+    /// Sends a watched message whose answer waits, and gives its number.
+    async fn waiting(&mut self, op: &str, ms: u64) -> Result<String> {
+        let ask = submit(TARGET, op, json!({"notify":true,"wait_ms_before_async":ms}));
+        let mut action = invoke("control.apply", ask);
+        action["operation"] = json!(op);
+        action["peer_wait_ms"] = json!(ms);
+        let id = format!("waits-{op}");
+        let call = json!({"type":"event","event":{"event":"managed_call","request_id":id,"grant":self.grants["n-a"],"action":action}});
+        self.ws.send(Message::Text(call.to_string().into())).await?;
+        Ok(id)
+    }
+    async fn says(&mut self, session: &str, text: &str) -> Result<()> {
+        self.ev(session, json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}}))
+            .await
+    }
+}
+
+/// The notice is the fallback of an answer that waited. It stays away only
+/// after the answer arrived and the sender went on.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn an_answer_can_wait_for_the_result() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |_| {}).await?;
+    let status = r
+        .raw(r.grants["n-a"].clone(), json!({"kind":"agent_status"}))
+        .await?;
+    assert_eq!(status["peer_wait_limit_ms"], 60000, "{status}");
+    r.finish(TARGET, "EndTurn").await?;
+    let late = r.waiting("late", 300).await?;
+    r.until("no answer", |r| r.replies.contains_key(&late))
+        .await?;
+    let late = r.replies.remove(&late).context("no reply")?["value"].clone();
+    assert_eq!(late["notify"], true, "{late}");
+    ensure!(late["waited_ms"].as_u64().is_some_and(|ms| ms <= 300));
+    assert_eq!(late["wait_limit_ms"], 60000);
+    r.finish(TARGET, "EndTurn").await?;
+    r.pump(1000).await?;
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the caller was not told", |r| r.told().len() == 1)
+        .await?;
+    ensure!(!r.told()[0].contains("inline"));
+    for (count, seen) in [(1, true), (2, false)] {
+        let op = if seen { "seen" } else { "unseen" };
+        let id = r.waiting(op, 9000).await?;
+        r.until("the message did not arrive", |r| {
+            r.texts(TARGET).last() == Some(&op)
+        })
+        .await?;
+        r.pump(500).await?;
+        ensure!(!r.replies.contains_key(&id), "did not wait");
+        r.says(TARGET, "all done").await?;
+        r.finish(TARGET, "EndTurn").await?;
+        r.until("no answer", |r| r.replies.contains_key(&id))
+            .await?;
+        let value = r.replies.remove(&id).context("no reply")?["value"].clone();
+        assert_eq!(value["notify"], "delivered_inline", "{value}");
+        assert_eq!(value["next"], "Read the result in this receipt.");
+        assert_eq!(value["result"]["outcome"], "finished");
+        assert_eq!(value["result"]["stop_reason"], "EndTurn");
+        assert_eq!(value["result"]["reply_tail"], "all done");
+        assert_eq!(r.control_receipt(op).await?, value);
+        if seen {
+            let mut handoff = invoke("control.peer_inline_handoff", json!({}));
+            handoff["operation"] = json!(op);
+            let done = r.raw(r.grants["n-a"].clone(), handoff).await?;
+            assert_eq!(done["state"], "ok", "{done}");
+        }
+        r.says("n-a", "I see").await?;
+        r.pump(1000).await?;
+        r.finish("n-a", "EndTurn").await?;
+        r.pump(1500).await?;
+        let told = r.told();
+        let notices = told.iter().filter(|text| text.starts_with("[Matrix]"));
+        assert_eq!(notices.count(), count, "{told:?}");
+        if seen {
+            // It needs a turn for the next call.
+            r.person(json!({"tag":"prompt","session":"n-a","operation":"on","text":"go on"}))
+                .await?;
+            r.until("no turn", |r| r.texts("n-a").last() == Some(&"go on"))
+                .await?;
+        }
+    }
+    ensure!(r.told()[2].ends_with("ignore it if you saw it."));
+    r.host.stop().await
+}
+
 /// A person puts the waiting message into the running turn.
 #[tokio::test]
 #[ignore = "staged service"]

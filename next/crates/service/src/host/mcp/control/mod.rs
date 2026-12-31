@@ -1,6 +1,7 @@
 //! control.apply {name, input}: the old catalogue of control operations.
 //! Each group of names is one part with its own file.
 mod errors;
+mod inline;
 mod queue;
 mod select;
 mod sessions;
@@ -12,6 +13,7 @@ use super::{
 };
 use crate::join::control::{Order, domain_operation};
 use errors::Error;
+pub(super) use inline::{LIMIT_MS as WAIT_LIMIT_MS, handed_over};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -62,11 +64,28 @@ struct Write {
     digest: String,
     /// The number of this operation at whatever it acts on.
     domain: String,
+    /// Until then the answer waits for the result of the message.
+    until: Option<tokio::time::Instant>,
 }
 
 impl Write {
     fn caller(&self) -> &str {
         &self.door.binding.launch.session_id
+    }
+
+    /// Opens the watch of an order for the end of its message.
+    fn watch(&self, order: &mut Order, waits: bool) {
+        let id = format!("m-{}", self.domain);
+        order.receipt["notify"] = json!(true);
+        order.receipt["watch"] = json!(id);
+        if waits {
+            let left = self
+                .until
+                .map(|until| until.saturating_duration_since(tokio::time::Instant::now()));
+            order.receipt["waited_ms"] = json!(left.map_or(0, |left| left.as_millis() as u64));
+            order.receipt["wait_limit_ms"] = json!(WAIT_LIMIT_MS);
+        }
+        order.watch = Some(id);
     }
 
     fn order(&self, mut receipt: Value) -> Order {
@@ -146,14 +165,24 @@ async fn apply(door: Door, ask: Ask) -> Value {
         // It may have a receipt that cannot be read now.
         Err(_) => return errors::uncertain(),
     }
+    let (door, operation, until) = (write.door.clone(), write.operation.clone(), write.until);
     // A caller that goes away must not cut an effect from its receipt.
     let work = (part.answer)(write);
-    tokio::spawn(async move {
+    let answer = tokio::spawn(async move {
         let _running = running;
         work.await
     })
     .await
-    .unwrap_or_else(|_| errors::uncertain())
+    .unwrap_or_else(|_| errors::uncertain());
+    let value = &answer["value"];
+    if let Some(until) = until
+        && value["status"] == "accepted"
+        && let Some(watch) = value["watch"].as_str()
+        && let Some(answer) = inline::wait(&door, &operation, watch, until).await
+    {
+        return answer;
+    }
+    answer
 }
 
 fn parse(door: Door, ask: Ask) -> Result<(Write, &'static Part), Value> {
@@ -208,6 +237,7 @@ fn parse(door: Door, ask: Ask) -> Result<(Write, &'static Part), Value> {
     let domain = domain_operation(caller, &operation).map_err(|_| refused("unavailable".into()))?;
     let write = Write {
         digest: digest(args.clone()),
+        until: inline::until(&args["input"], door.wait_ms),
         input: args["input"].clone(),
         operation,
         domain,

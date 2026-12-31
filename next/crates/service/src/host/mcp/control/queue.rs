@@ -44,7 +44,7 @@ pub(super) fn options(door: &Door, input: &Value) -> Result<Value, Error> {
 }
 
 // The old text without the wait command of the CLI.
-const SUBMIT: &str = "{session_id:string,text:string,content?:unknown[],delivery?:'next_turn'|'current_turn'|'next_checkpoint'|'interrupt'|'session_default',target?:{worker_epoch:string,turn_id:string},front?:boolean,force?:boolean,notify?:boolean,wait_ms_before_async?:integer}; omitted delivery is next_turn. notify:true (next_turn, another session) queues one [Matrix] notice into this session when that prompt's turn ends (and a no-activity reminder): end your turn instead of polling; the receipt's next says what to do. wait_ms_before_async requires notify:true; the watch falls back to its notice. Read queue.options for exact target and native controls. next_checkpoint consumes after foreground tools or at turn end. interrupt requires target, cancels that turn and sends once while preserving Pause/other rows. session_default resolves before self-steer checks. Observe pending/unknown receipts; never retry with a new operation. To correct a running target use current_turn; a not_delivered receipt means its turn already ended, so resubmit as next_turn with notify:true";
+const SUBMIT: &str = "{session_id:string,text:string,content?:unknown[],delivery?:'next_turn'|'current_turn'|'next_checkpoint'|'interrupt'|'session_default',target?:{worker_epoch:string,turn_id:string},front?:boolean,force?:boolean,notify?:boolean,wait_ms_before_async?:integer}; omitted delivery is next_turn. notify:true (next_turn, another session) queues one [Matrix] notice into this session when that prompt's turn ends (and a no-activity reminder): end your turn instead of polling; the receipt's next says what to do. wait_ms_before_async requires notify:true; eligible callers can receive the result inline before the watch falls back to its notice. Read queue.options for exact target and native controls. next_checkpoint consumes after foreground tools or at turn end. interrupt requires target, cancels that turn and sends once while preserving Pause/other rows. session_default resolves before self-steer checks. Observe pending/unknown receipts; never retry with a new operation. To correct a running target use current_turn; a not_delivered receipt means its turn already ended, so resubmit as next_turn with notify:true";
 
 /// How long the answer waits for the worker to take an addition to its turn.
 const REPLY: Duration = Duration::from_millis(500);
@@ -249,16 +249,7 @@ async fn submit(mut write: Write) -> Value {
             "prompt":write.domain,"target":session,"next":next_step(notify, own)})
     });
     if notify {
-        let id = format!("m-{}", write.domain);
-        order.receipt["notify"] = json!(true);
-        order.receipt["watch"] = json!(id);
-        if waits {
-            // The gateway answers at once, as the old one did for a caller
-            // that cannot wait inline.
-            order.receipt["waited_ms"] = json!(0);
-            order.receipt["wait_limit_ms"] = json!(0);
-        }
-        order.watch = Some(id);
+        write.watch(&mut order, waits);
     }
     let sent = root
         .send_message(&session, &write.domain, &text, way, order)

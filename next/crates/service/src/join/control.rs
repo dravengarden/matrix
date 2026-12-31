@@ -5,6 +5,7 @@ use rusqlite::{OptionalExtension, Transaction};
 use std::collections::BTreeSet;
 
 pub(crate) mod content;
+pub(crate) mod inline;
 pub(crate) mod past;
 
 /// A watch older than this stops silently; the sender can still read state.
@@ -486,19 +487,24 @@ impl Joined {
         Ok(())
     }
 
-    fn settle_watch(&self, w: &Watch, now: u64) -> Result<bool> {
-        let title = self.db.read_with(|tx| {
+    /// The title of a session for a notice, with a space before it.
+    fn title_of(&self, session: &str) -> Result<String> {
+        self.db.read_with(|tx| {
             Ok(tx
                 .query_row(
                     "SELECT title FROM service_activity WHERE session=?",
-                    [&w.child],
+                    [session],
                     |r| r.get::<_, String>(0),
                 )
                 .optional()?
                 .filter(|title| !title.is_empty())
                 .map(|title| format!(" ({})", title.replace(['\n', '\r'], " ")))
                 .unwrap_or_default())
-        })?;
+        })
+    }
+
+    fn settle_watch(&self, w: &Watch, now: u64) -> Result<bool> {
+        let title = self.title_of(&w.child)?;
         let reminder = format!("{}-idle", w.id);
         let (notice, text) = match self.outcome_of(w)? {
             Some(outcome) => (
