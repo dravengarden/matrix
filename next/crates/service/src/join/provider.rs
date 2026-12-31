@@ -175,13 +175,16 @@ impl Joined {
     // Native Google numbers share one home. Shared numbers each own a
     // different home, including numbers between two periods of native use.
     pub(super) fn google_home(&self, digest: &str, number: Option<u64>) -> Option<u64> {
-        if self.one_sign_in()
-            && self.provider_kinds.get(digest) == Some(&ProviderKind::Antigravity)
-            && self.native_numbers.contains(&number?)
-        {
-            return self.native_numbers.last().copied();
-        }
-        None
+        (self.provider_kinds.get(digest) == Some(&ProviderKind::Antigravity))
+            .then(|| self.last_native(number))
+            .flatten()
+    }
+
+    /// The last native sign-in, if `number` is one of them.
+    fn last_native(&self, number: Option<u64>) -> Option<u64> {
+        (self.one_sign_in() && self.native_numbers.contains(&number?))
+            .then(|| self.native_numbers.last().copied())
+            .flatten()
     }
 
     pub(super) fn pins_login(&self, reg: &Registration) -> bool {
@@ -226,7 +229,9 @@ impl Joined {
             return None;
         }
         let original = binding.launch.provider_auth_generation;
-        let pinned = self.google_home(&reg.digest, original).or(original);
+        // The shared sign-in ends no native one. As in the old Matrix every
+        // session of those goes on, each with its own number.
+        let pinned = self.last_native(original).or(original);
         match (self.login_generation)() {
             current if current == pinned => None,
             Some(current)
@@ -243,6 +248,22 @@ impl Joined {
                 "The login changed. The old conversation stays readable. Start a new session to continue.",
             ),
         }
+    }
+
+    /// `first` goes on; so does this session if it began with a native sign-in
+    /// and the last one of those goes on.
+    pub(crate) fn first_for(&self, session: &str, first: u64) -> Result<u64> {
+        if self.native_numbers.is_empty() {
+            return Ok(first);
+        }
+        let own = self
+            .db
+            .read_with(|tx| machine::view(tx, session))?
+            .and_then(|v| v.binding.launch.provider_auth_generation);
+        Ok(match (own, self.last_native(own)) {
+            (Some(own), Some(last)) if first <= last => first.min(own),
+            _ => first,
+        })
     }
 
     /// Where one sign-in serves several Machines, a session keeps the number it
