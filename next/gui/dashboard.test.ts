@@ -207,6 +207,10 @@ test("one sign-in ends on every Machine, and the card names who did not confirm"
     logout: { state: "pending", targets: [{ machine_id: "work", state: "pending" }] } });
   current = { ...current, sign_out: { waiting: [] } };
   expect((await control()).logout).toMatchObject({ state: "signed_out", targets: [] });
+  // Signed in, and a Machine that lost its place still has a copy.
+  current = { ...current, signed_in: true, can_logout: true, sign_out: { waiting: ["work"] } };
+  expect(await control()).toMatchObject({ supports_logout: true,
+    logout: { state: "removing", targets: [{ machine_id: "work", state: "pending" }] } });
   // Without one sign-in nothing is new on the card.
   current = { ...row, can_logout: true };
   expect(await control()).not.toHaveProperty("shared_sign_in");

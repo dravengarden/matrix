@@ -679,7 +679,7 @@ impl<L: Ledger> Link<L> {
             }
             if !allowed
                 || vault.is_some_and(|account| {
-                    !(i.ledger.one_sign_in(&account) || wipe && i.ledger.signed_out(&account))
+                    !(i.ledger.one_sign_in(&account) || wipe && i.ledger.vaulted(&account))
                 })
             {
                 return Err(Error::Protocol);

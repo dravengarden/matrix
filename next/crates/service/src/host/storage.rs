@@ -300,7 +300,8 @@ impl Route {
     }
     /// Only where one sign-in serves several Machines.
     fn first_login(&self) -> Option<u64> {
-        first_login(self.account.as_ref()?, &self.authority, &self.scope)
+        let login = signed_in(self.account.as_ref()?, &self.authority, &self.scope)?;
+        self.login()?.first(login)
     }
     pub fn journal(&self) -> MachineJournal<Route> {
         MachineJournal::new(self.service.clone(), self.clone(), self.authority.clone())
@@ -387,7 +388,10 @@ impl MachineRoute for Route {
             provider: a.provider.clone(),
             provider_account_id: a.provider_account_id.clone(),
             place: a.place.clone(),
-            login: self
+            login: signed_in(a, &self.authority, &self.scope)
+                .or(a.generation())
+                .ok_or(Error::Account)?,
+            first: self
                 .first_login()
                 .or(a.generation())
                 .ok_or(Error::Account)?,
@@ -416,7 +420,8 @@ impl MachineRoute for Route {
     }
 }
 
-fn first_login(a: &Account, authority: &Authority, scope: &str) -> Option<u64> {
+/// The login that the authority holds for the place of one sign-in.
+fn signed_in(a: &Account, authority: &Authority, scope: &str) -> Option<u64> {
     a.native.as_ref()?.shared()?;
     let state = authority.state(scope).ok()?;
     let login = state.logins.get(&a.place.machine)?;
@@ -1004,7 +1009,12 @@ pub(super) fn connect(
             .with_offers(cfg.offers())
             .with_login_generation(move || logins.as_ref()?.generation())
             .with_vault(vault)
-            .with_first_login(move || first_login(firsts.0.as_ref()?, &firsts.1, &firsts.2))
+            .with_first_login(move || {
+                let a = firsts.0.as_ref()?;
+                a.native
+                    .as_ref()?
+                    .first(signed_in(a, &firsts.1, &firsts.2)?)
+            })
             .with_provider_kinds(cfg.provider_kinds())
             .with_clock(now)
             .hosted(&cfg.scope)
@@ -1408,7 +1418,18 @@ fn share(
     for (scope, login) in prepared.iter() {
         let a = &accounts[scope];
         if a.one_sign_in.as_ref() == Some(scope) {
-            match login::Shared::open(login, a, db.clone(), scope, vault.as_ref()) {
+            let places = accounts
+                .values()
+                .filter(|place| place.one_sign_in.as_ref() == Some(scope))
+                .map(|place| place.place.machine.clone())
+                .collect();
+            let packages = cfg
+                .provider_kinds()
+                .filter(|(_, kind)| *kind == join::ProviderKind::Codex)
+                .map(|(digest, _)| digest)
+                .collect();
+            let db = db.clone();
+            match login::Shared::open(login, a, db, scope, vault.as_ref(), places, packages) {
                 Ok(shared) => found.push(Arc::new(shared)),
                 Err(_) => eprintln!("One sign-in for all Machines unavailable"),
             }

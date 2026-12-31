@@ -85,6 +85,7 @@ test("kill switch actions follow the block, the confirmed stop and the logout", 
     targets: [{ machine_id: "ovh", state: "pending" }] } };
   assertEquals(controlActions(signingOut).logout, false);
   assertEquals(logoutStatus(signingOut.logout), "Signing out · waiting for ovh");
+  assertEquals(logoutStatus({ ...signingOut.logout, state: "removing" }), "Removing the sign-in from ovh");
   assertEquals(logoutStatus({ ...signingOut.logout, state: "signed_out" }), "Signed out · history kept");
   // A logout of an earlier block does not hide the action of this one.
   assertEquals(controlActions({ ...signingOut, revision: 5 }).logout, true);

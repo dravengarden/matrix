@@ -144,7 +144,9 @@ impl Login {
             return None;
         }
         let n = self.generation.load(Ordering::Acquire);
-        (n != 0).then_some(n)
+        // What it had is wiped, although it has a place again.
+        let gone = self.wiped_up_to();
+        (n > gone).then_some(n)
     }
     pub fn inventory(&self, plugins: &[PluginInventory]) {
         let r = &self.package.desired().release;

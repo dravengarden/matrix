@@ -344,6 +344,25 @@ impl Records {
             Ok(last.is_none_or(|last| last == hash))
         })
     }
+    /// Keep `number` if it is the highest one so far.
+    pub fn above(&self, b: &Binding, number: u64) -> Result<()> {
+        if self.read(None)?.is_some_and(|row| row.generation >= number) {
+            return Ok(());
+        }
+        let key = self.key(&format!("{}-{number}", self.scope.replace(':', "-")), false);
+        let binding = serde_json::to_string(b)?;
+        self.db.write_with(|tx| {
+            tx.execute(
+                "DELETE FROM native_logins WHERE scope=? AND generation<=?",
+                params![self.scope, number],
+            )?;
+            tx.execute(
+                "INSERT INTO native_logins VALUES(?,?,?,?,'',?,'failed',NULL)",
+                params![self.scope, key, number, binding, now()],
+            )?;
+            Ok(())
+        })
+    }
     pub fn finish(&self, row: &Row, hash: &str) -> Result<()> {
         self.settle(row, "completed", Some(hash))
     }
