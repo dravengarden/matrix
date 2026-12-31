@@ -1,3 +1,4 @@
+import { UiLogs } from "./uiLogs.ts";
 import type { Located } from "./maintenance.ts";
 
 // A summary gives the time of the last session change, not the start of
@@ -18,7 +19,7 @@ function issues(rows: readonly Located[]) {
   }).sort((a,b) => a.occurred_at_ms === b.occurred_at_ms ? a.id.localeCompare(b.id) : b.occurred_at_ms - a.occurred_at_ms);
 }
 
-export function diagnostics(url: URL, rows: readonly Located[], now: number): Response {
+export function diagnostics(url: URL, rows: readonly Located[], now: number, logs: UiLogs = new UiLogs()): Response {
   const q = url.searchParams;
   const all = issues(rows);
   const bad = () => new Response("Invalid diagnostics query.", { status: 400 });
@@ -44,22 +45,24 @@ export function diagnostics(url: URL, rows: readonly Located[], now: number): Re
   const hours = window === "1h" ? 1 : window === "24h" ? 24 : window === "7d" ? 168 : 0;
   if (hours === 0) return bad();
   const range = { window, from_ms: now - hours * 3600000, to_ms: now };
-  const ui = { oldest_record_ms: null, retention_limited: false, truncated: false,
-    issues: ["UI telemetry is not collected by this service."] };
+  const limit = Number(q.get("limit") ?? 50);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 50) return bad();
+  const {coverage: ui, health, items, omitted, rollups} = logs.report(range.from_ms, now, q);
   if (url.pathname.endsWith("/ui-anomalies"))
-    return Response.json({ schema: "cowboy.observability.ui-anomalies/v1", ...range, ...ui, items: [], omitted_items: 0 });
+    return Response.json({ schema: "cowboy.observability.ui-anomalies/v1", ...range, ...ui,
+      items, omitted_items: omitted, truncated: ui.truncated || omitted > 0 });
   const unavailable = { available: false, health: { accepted: 0, refused: 0, dropped: 0, errors: 0 } };
   const active = all.filter(row => row.occurred_at_ms >= range.from_ms && row.occurred_at_ms <= now);
   return Response.json({
     schema: "cowboy.observability.overview/v1", ...range,
     pilot: { enabled: false, scope: "session summaries" },
-    storage: { frontend_performance: unavailable, ui_logs: unavailable, controller_logs: unavailable,
+    storage: { frontend_performance: unavailable, ui_logs: { available: true, health }, controller_logs: unavailable,
       runtime: { db_bytes: null, daemon_rss_bytes: null, daemon_rss_peak_bytes: null,
         cgroup_memory_bytes: null, cgroup_memory_peak_bytes: null } },
     coverage_status: "incomplete", local_query_complete: false, unobserved_page_tail: "unknown",
-    slo_rows: [], omitted_slo_rows: 0, anomaly_rollups: [], omitted_anomaly_rollups: 0, ui_anomalies: ui,
+    slo_rows: [], omitted_slo_rows: 0, anomaly_rollups: rollups.slice(0,20), omitted_anomaly_rollups: Math.max(0, rollups.length-20), ui_anomalies: ui,
     runtime_incidents: active.slice(0,10).map(row => ({ ...row, session_id: row.session_ref, trace_id: null })),
-    omitted_runtime_incidents: Math.max(0, active.length - 10), truncated: active.length > 10,
+    omitted_runtime_incidents: Math.max(0, active.length - 10), truncated: active.length > 10 || ui.truncated || rollups.length > 20,
     issues: ["Current session issues by last update only.", ...ui.issues],
   });
 }
