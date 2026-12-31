@@ -15,16 +15,11 @@ struct Member {
 }
 
 pub(super) fn urgent(text: &str) -> Option<&'static str> {
-    text.lines().find_map(|line| {
-        let line = line.trim().to_ascii_lowercase();
-        if line.starts_with("status: needs_context") {
-            Some("STATUS: needs_context\n")
-        } else if line.starts_with("status: blocked") {
-            Some("STATUS: blocked\n")
-        } else {
-            None
-        }
-    })
+    match goal::terminal_delegation_status(text) {
+        Some("blocked") => Some("STATUS: blocked\n"),
+        Some("needs_context") => Some("STATUS: needs_context\n"),
+        _ => None,
+    }
 }
 
 impl Member {
@@ -128,6 +123,13 @@ fn waiting_ends_on_timeout_or_a_question() {
         ),
         since: 100,
     };
+    for earlier in ["```\nSTATUS: blocked\n```", "STATUS: needs_context"] {
+        let reply = format!("{earlier}\n{}\nSTATUS: done", "x".repeat(2000));
+        let excerpt = tail(&reply);
+        assert!(excerpt.starts_with('…'), "{excerpt}");
+        assert!(member("EndTurn", &excerpt).may_wait(100));
+        assert!(member("EndTurn", &reply).may_wait(100));
+    }
     let clean = member("EndTurn", "STATUS: done");
     assert!(clean.may_wait(100 + HOLD_MS - 1));
     assert!(!clean.may_wait(100 + HOLD_MS));
