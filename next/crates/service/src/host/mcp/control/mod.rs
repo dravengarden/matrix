@@ -30,6 +30,8 @@ struct Operation {
 }
 
 struct Part {
+    /// Whether a setting offers this part. Closed, it is as if missing.
+    open: fn(&Door) -> bool,
     operations: &'static [Operation],
     answer: fn(Write) -> Reply,
 }
@@ -238,7 +240,7 @@ fn parse(door: Door, ask: Ask) -> Result<(Write, &'static Part), Value> {
     ) {
         return Err(refused("owner_only_preference".into()));
     }
-    let Some(op) = find(&name) else {
+    let Some(op) = offered(&door, &name) else {
         return Err(if known_domain(&name) {
             missing(&name)
         } else {
@@ -339,20 +341,20 @@ fn read(door: &Door, op: &str, args: &Value) -> Result<Value, Error> {
                 .get("domain")
                 .map(|_| errors::text(args, "domain"))
                 .transpose()?;
-            let mut value = list(domain, writes);
+            let mut value = list(door, domain, writes);
             value["writes_available"] = json!(writes);
             Ok(value)
         }
         "control.describe" => {
             errors::only_keys(args, &["name"])?;
-            let op = find(errors::text(args, "name")?).ok_or("unknown_operation")?;
+            let op = offered(door, errors::text(args, "name")?).ok_or("unknown_operation")?;
             let mut value = describe(op);
             value["available"] = json!(writes || !op.write);
             Ok(value)
         }
         _ => {
             errors::only_keys(args, &["name", "input", "selection"])?;
-            let op = find(errors::text(args, "name")?).ok_or("unknown_operation")?;
+            let op = offered(door, errors::text(args, "name")?).ok_or("unknown_operation")?;
             if op.write {
                 return Err("read_only".into());
             }
@@ -382,6 +384,20 @@ fn catalogue() -> impl Iterator<Item = &'static Operation> {
         .chain(PARTS.iter().flat_map(|part| part.operations))
 }
 
+/// What this session can use now.
+fn open(door: &Door) -> impl Iterator<Item = &'static Operation> {
+    READS.iter().chain(
+        PARTS
+            .iter()
+            .filter(|part| (part.open)(door))
+            .flat_map(|part| part.operations),
+    )
+}
+
+fn offered(door: &Door, name: &str) -> Option<&'static Operation> {
+    open(door).find(|op| op.name == name)
+}
+
 fn find(name: &str) -> Option<&'static Operation> {
     catalogue().find(|op| op.name == name)
 }
@@ -391,15 +407,15 @@ fn known_domain(name: &str) -> bool {
         .is_some_and(|(domain, _)| DOMAINS.contains(&domain))
 }
 
-fn list(domain: Option<&str>, writes: bool) -> Value {
+fn list(door: &Door, domain: Option<&str>, writes: bool) -> Value {
     if let Some(domain) = domain {
-        return json!({"operations":catalogue()
+        return json!({"operations":open(door)
             .filter(|op| op.name.split('.').next() == Some(domain))
             .map(|op| json!({"name":op.name,"write":op.write,"available":writes || !op.write}))
             .collect::<Vec<_>>()});
     }
     let mut domains = std::collections::BTreeMap::<&str, usize>::new();
-    for op in catalogue() {
+    for op in open(door) {
         *domains
             .entry(op.name.split('.').next().unwrap_or_default())
             .or_default() += 1;
@@ -417,10 +433,6 @@ fn describe(op: &Operation) -> Value {
     json!({"name":op.name,"write":op.write,"input":op.input,
         "invoke":if op.write {"matrix_execute({action:'control.apply',operation,arguments:{name,input}})"} else {"matrix.control.read(name,input,{path?,offset?,limit?,chars?,describe?})"},
         "receipt":if op.write {Some("matrix_receipt({domain:'control',operation}); accepted is submission, not completion. Pending/unknown is not safe to replay under a new id.")} else {None}})
-}
-
-fn offered() -> impl Iterator<Item = &'static str> {
-    catalogue().map(|op| op.name)
 }
 
 const DOMAINS: &[&str] = &[
@@ -444,13 +456,13 @@ pub(super) const TOPIC: Topic = Topic {
     value: |door| {
         let domains: Vec<_> = DOMAINS
             .iter()
-            .filter(|domain| offered().any(|name| name.split('.').next() == Some(domain)))
+            .filter(|domain| open(door).any(|op| op.name.split('.').next() == Some(domain)))
             .collect();
         json!({"types":declared(door, "control", &[SDK]),"domains":domains})
     },
-    actions: |_| {
+    actions: |door| {
         let mut text = String::new();
-        if offered().any(|name| name == "sessions.delegate") {
+        if offered(door, "sessions.delegate").is_some() {
             text.push_str(DELEGATE);
         }
         text.push_str(APPLY);

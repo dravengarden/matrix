@@ -356,6 +356,10 @@ impl Joined {
         })
     }
 
+    pub(crate) fn acts_on_sessions(&self) -> bool {
+        self.offers.agent_sessions
+    }
+
     /// Whether this session works on a Machine whose sessions reach all.
     pub(crate) fn reaches_all(&self, caller: &str) -> Result<bool> {
         let own = self.db.read_with(|tx| placed(tx, caller))?;

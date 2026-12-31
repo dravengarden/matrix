@@ -22,11 +22,29 @@ impl Rig {
     }
 }
 
+/// Without its setting nothing of this is there.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn acting_on_sessions_is_closed_without_its_setting() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| v["trash"] = json!(true)).await?;
+    for name in ["cancel", "hibernate", "wake"] {
+        let no = r.apply(name, act(name, TARGET)).await?;
+        assert_eq!(no["error"]["code"], "capability_disabled", "{no}");
+    }
+    let no = r.apply("trash", trash(&[TARGET])).await?;
+    assert_eq!(no["error"]["code"], "capability_disabled", "{no}");
+    let list = r.ask("n-a", "", "control.list", json!({})).await?;
+    ensure!(list["value"]["domains"]["sessions"].is_null(), "{list}");
+    ensure!(r.other.is_empty() && !r.trashed(TARGET).await?);
+    r.host.stop().await
+}
+
 #[tokio::test]
 #[ignore = "staged service"]
 async fn a_cancel_ends_the_turn_once_and_the_queue_goes_on() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mut r = pair(root.path(), |_| {}).await?;
+    let mut r = pair(root.path(), |v| v["agent_sessions"] = json!(true)).await?;
     r.pump(500).await?;
     let own = r.apply("own", act("cancel", "n-a")).await?;
     assert_eq!(own["value"]["error"], "would_interrupt_caller", "{own}");
@@ -63,6 +81,7 @@ async fn a_session_is_sent_to_sleep_and_woken_without_a_prompt() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut r = pair(root.path(), |v| {
         v["hibernate"] = json!(true);
+        v["agent_sessions"] = json!(true);
         v["queue_control"] = json!(true);
     })
     .await?;
@@ -122,6 +141,7 @@ async fn a_wake_keeps_to_the_places_of_a_full_account() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut r = ready(root.path(), |v| {
         v["hibernate"] = json!(true);
+        v["agent_sessions"] = json!(true);
         v["account"]["policy"]["limits"]["sessions_at_once"] = json!(1);
     })
     .await?;
@@ -155,7 +175,13 @@ async fn a_wake_keeps_to_the_places_of_a_full_account() -> Result<()> {
 async fn all_named_sessions_go_to_the_trash_or_none() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut r = pair(root.path(), |v| {
-        for flag in ["trash", "trash_children", "folders", "folder_trash"] {
+        for flag in [
+            "agent_sessions",
+            "trash",
+            "trash_children",
+            "folders",
+            "folder_trash",
+        ] {
             v[flag] = json!(true);
         }
         v["agent_reach"] = json!(["fixture"]);

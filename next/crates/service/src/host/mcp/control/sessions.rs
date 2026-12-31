@@ -8,6 +8,7 @@ use crate::join::control::{Target, acts, again};
 use serde_json::{Value, json};
 
 pub(super) const PART: Part = Part {
+    open: |door| door.root.acts_on_sessions(),
     operations: &[
         Operation {
             name: "sessions.wake",
