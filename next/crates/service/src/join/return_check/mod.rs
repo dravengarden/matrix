@@ -58,6 +58,7 @@ pub(super) fn reference() -> Result<(tempfile::TempDir, Connection)> {
     let expected = Connection::open(dir.join("ledger.sqlite"))?;
     expected.execute_batch(include_str!("../../host/login/schema.sql"))?;
     for installer in [
+        include_str!("../automations/proposals.sql"),
         include_str!("../image_cleanup.sql"),
         session_push::SCHEMA,
         crate::execution::SCHEMA,
@@ -570,7 +571,13 @@ mod tests {
             "INSERT INTO automation_revisions VALUES('u','job',1,?,'binding')",
             [plan.as_slice()],
         )?;
-        db.execute_batch(r#"INSERT INTO automation_ops VALUES('u','op','digest',CAST('{"rows":[],"runs":[],"fresh":true}' AS BLOB));
+        db.execute(
+            "INSERT INTO automation_revisions VALUES('u','job',2,?,'new')",
+            [plan.as_slice()],
+        )?;
+        db.execute("INSERT INTO automation_proposals VALUES('u','job',2)", [])?;
+        assert!(schema(&db)?.contains("automation_proposals"));
+        db.execute_batch(r#"INSERT INTO automation_ops VALUES('u','op','digest',CAST('{"rows":[{"id":"job","title":"Daily","revision":1,"state":"active","proposal":2}],"runs":[],"fresh":true}' AS BLOB));
             INSERT INTO service_trash_waits VALUES('folder','u','id','f','m',1)"#)?;
         contents(&db)?;
         for (table, change) in [

@@ -187,6 +187,7 @@ const QUIET: &[(&str, &[&str])] = &[
             "agent_call_wait",
             "agent_operations",
             "automation_ops",
+            "automation_proposals",
             "automation_revisions",
             "automation_spent",
             "call_visibility_receipts",
