@@ -27,6 +27,7 @@ fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Valu
     }
     // Never take a Machine or account lock under the ledger lock.
     let machines = if ask.action.starts_with("machines.")
+        || ask.action == "usage.diagnostics"
         || (ask.action == "preferences.get"
             && ask.arguments["scope"] == "about"
             && door.sources.about)
@@ -70,7 +71,8 @@ pub(super) struct Sources {
     pub(super) owner: String,
     names: Value,
     pins: bool,
-    drafts: bool,
+    pub(super) resources: bool,
+    pub(super) drafts: bool,
     about: bool,
     code: bool,
     pub(super) projects: Vec<Value>,
@@ -111,6 +113,7 @@ impl Sources {
                     )
                 })
                 .collect(),
+            resources: cfg.agent_resources,
             drafts: cfg.draft_library,
             pins: cfg.message_pins,
             about: cfg.settings_about && cfg.settings_layout,
@@ -147,6 +150,7 @@ macro_rules! family {
 }
 // Families
 pub(super) mod accounts;
+pub(super) mod automations;
 pub(super) mod configuration;
 pub(super) mod docs;
 pub(super) mod documents;

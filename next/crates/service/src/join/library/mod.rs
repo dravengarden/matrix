@@ -433,3 +433,68 @@ impl Joined {
             .with_state(self.clone())
     }
 }
+
+impl Joined {
+    /// Recheck the launch in the same transaction as the page's draft writer.
+    pub(crate) fn agent_draft(
+        &self,
+        owner: &str,
+        operation: &str,
+        args: Option<Value>,
+        authorized: impl FnOnce(&Transaction<'_>) -> Result<bool>,
+    ) -> Result<(Code, Value)> {
+        let full = (self.full)();
+        let result = self.db.secure_write_with(|tx| {
+            if !authorized(tx)? {
+                return Ok((Code::FORBIDDEN, Value::Null));
+            }
+            // Outside valid_id's alphabet, so a page mutation cannot occupy this key.
+            let receipt = format!("receipt:{operation}");
+            let Some(mut input) = args else {
+                let id = tx
+                    .query_row(
+                        "SELECT digest FROM library_operations WHERE owner=? AND operation=?",
+                        (owner, receipt),
+                        |r| r.get::<_, Vec<u8>>(0),
+                    )
+                    .optional()?;
+                return Ok((
+                    Code::OK,
+                    match id {
+                        Some(id) => {
+                            json!({"status":"committed","document_id":String::from_utf8(id)?})
+                        }
+                        None => json!({"status":"unknown"}),
+                    },
+                ));
+            };
+            if !input.is_object()
+                || input.get("operation_id").is_some()
+                || (input["change"]["type"] == "write"
+                    && input["change"].get("attachments").is_none())
+                || input["change"].get("source_session_id").is_some()
+            {
+                return Ok(invalid(
+                    "Use write_text for text-only changes. Supply attachments for write.",
+                ));
+            }
+            input["operation_id"] = json!(operation);
+            let Ok(m) = serde_json::from_value::<DraftMutation>(input) else {
+                return Ok(invalid("Invalid draft change"));
+            };
+            let id = m.document_id.clone();
+            let result = mutate(tx, owner, m, i64::try_from((self.now)())?, full)?;
+            if result.0.is_success() {
+                tx.execute(
+                    "INSERT OR IGNORE INTO library_operations VALUES(?,?,?)",
+                    (owner, receipt, id.as_bytes()),
+                )?;
+            }
+            Ok(result)
+        })?;
+        if result.0.is_success() && result.1.get("status").is_none() {
+            self.changed("library");
+        }
+        Ok(result)
+    }
+}
