@@ -25,18 +25,6 @@ async fn eight(root: &Path) -> Result<Rig> {
     Ok(r)
 }
 
-impl Rig {
-    async fn idle(&mut self, s: &str) -> Result<()> {
-        for _ in 0..200 {
-            if self.hist(s).await?["summary"]["activity"] == "idle" {
-                return Ok(());
-            }
-            self.pump(25).await?;
-        }
-        anyhow::bail!("{s} did not come to rest")
-    }
-}
-
 #[tokio::test]
 #[ignore = "staged service"]
 async fn a_ninth_session_takes_the_longest_idle_place_and_never_a_working_one() -> Result<()> {
