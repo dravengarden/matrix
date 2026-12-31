@@ -39,11 +39,11 @@ def outside(paths, read=()):
 
 
 def moved(config, old, new):
-    """The same settings with the Packs of another installation. The page and all else stay."""
+    """The same settings with the Packs of another installation. The page, a Pack of its own beside the releases and all else stay."""
     config = json.loads(json.dumps(config))
     for plugin in config["plugins"]:
         for key in ("directory", "replay"):
-            if key in plugin:
+            if key in plugin and not plugin[key].startswith(HOME + "/provider/"):
                 if not plugin[key].startswith(old + "/"):
                     no(f"{plugin[key]} is not from the release that runs")
                 plugin[key] = new + plugin[key][len(old):]

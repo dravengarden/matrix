@@ -116,6 +116,11 @@ class Test(unittest.TestCase):
         new = service.moved(now, "/a", "/b")
         self.assertEqual(new, {"page": "/p/page", "places": 8, "plugins": [{"directory": "/b/session", "replay": "/b/replay", "digest": "d"}]})
         self.assertEqual(service.moved(new, "/b", "/a"), now)
+        own = {"plugins": [{"directory": "/opt/matrix-next/provider/3.7.28-one-signin/pack", "digest": "e"}, now["plugins"][0]]}
+        self.assertEqual(service.moved(own, "/a", "/b")["plugins"], [own["plugins"][0], {"directory": "/b/session", "replay": "/b/replay", "digest": "d"}])
+        for other in ("/c/provider", "/opt/matrix-next/releases/x/provider"):
+            with self.assertRaises(SystemExit):
+                service.moved({"plugins": [{"directory": other}]}, "/a", "/b")
         kept = {"account": {"policy": {"gap": 5, "on": True}}, "x": 1}
         new, before = service.changed(kept, {"account.policy.gap": 1})
         self.assertEqual((new, before), ({"account": {"policy": {"gap": 1, "on": True}}, "x": 1}, {"account.policy.gap": 5}))
