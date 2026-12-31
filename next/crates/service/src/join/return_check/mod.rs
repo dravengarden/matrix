@@ -67,7 +67,7 @@ pub(super) fn reference() -> Result<(tempfile::TempDir, Connection)> {
     Ok((tmp, expected))
 }
 
-/// Every table that the sources of this service create, also one that only
+/// Every ledger table that the sources of this service create, also one that only
 /// some configurations or older releases install.
 #[cfg(test)]
 pub(super) fn written() -> Result<std::collections::BTreeSet<String>> {
@@ -94,7 +94,14 @@ pub(super) fn written() -> Result<std::collections::BTreeSet<String>> {
             for part in text.split("CREATE TABLE ").skip(1) {
                 let part = part.strip_prefix("IF NOT EXISTS ").unwrap_or(part);
                 let end = part.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-                written.insert(part[..end.unwrap_or(part.len())].to_owned());
+                let table = &part[..end.unwrap_or(part.len())];
+                // Cache::open creates this table on ui-history.sqlite only.
+                // Keep checking every other declaration, including any table
+                // called ui that appears in the reference ledger itself.
+                if table == "ui" && path.ends_with("service/src/host/storage/ui_history.rs") {
+                    continue;
+                }
+                written.insert(table.to_owned());
             }
         }
     }
