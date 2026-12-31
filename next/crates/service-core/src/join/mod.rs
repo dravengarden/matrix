@@ -846,6 +846,11 @@ impl Joined {
             }
             Request::Approve(c) => {
                 ensure!(by == "person", "person required");
+                // It would wait for a sign-in that does not come back. A stop
+                // still reaches the worker. An answer taken before stays taken.
+                if self.db.item(&key(session), &command(op))?.is_none() {
+                    self.check_answer_login(session, reg)?;
+                }
                 json!({"tag":"approve","by":by,"epoch":c.epoch,"sequence":c.sequence,"request":c.request,"option":c.option})
             }
             Request::Resume(_) => {
