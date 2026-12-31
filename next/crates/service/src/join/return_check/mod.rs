@@ -71,14 +71,22 @@ pub(super) fn reference() -> Result<(tempfile::TempDir, Connection)> {
     Ok((tmp, expected))
 }
 
+#[cfg(test)]
+pub(super) fn sources() -> Result<Vec<std::path::PathBuf>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = std::process::Command::new(root.join("tools/workspace-sources")).output()?;
+    ensure!(output.status.success(), "cannot list workspace sources");
+    Ok(String::from_utf8(output.stdout)?
+        .lines()
+        .map(|dir| root.join(dir))
+        .collect())
+}
+
 /// Every ledger table that the sources of this service create, also one that only
 /// some configurations or older releases install.
 #[cfg(test)]
 pub(super) fn written() -> Result<std::collections::BTreeSet<String>> {
-    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut left = ["ledger/src", "push/src", "service/src"]
-        .map(|dir| sources.join(dir))
-        .to_vec();
+    let mut left = sources()?;
     let mut written = std::collections::BTreeSet::new();
     while let Some(path) = left.pop() {
         let name = path
@@ -86,7 +94,10 @@ pub(super) fn written() -> Result<std::collections::BTreeSet<String>> {
             .context("name")?
             .to_string_lossy()
             .into_owned();
-        if ["tests", "tests.rs", "return_check", "purge.rs"].contains(&name.as_str()) {
+        if ["tests", "tests.rs"].contains(&name.as_str())
+            || path.ends_with("service/src/join/return_check")
+            || path.ends_with("service/src/join/purge.rs")
+        {
             continue;
         }
         if path.is_dir() {
