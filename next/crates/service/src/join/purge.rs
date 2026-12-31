@@ -27,8 +27,11 @@ const TRANSCRIPT: [&str; 6] = [
     "transcript_heads",
 ];
 /// Content as it came from the Machine, and records without any reference to
-/// an upload. None of them can keep one alive.
-const NO_UPLOADS: [&str; 6] = [
+/// an upload. None of them can keep one alive. A document of the library has the
+/// bytes itself, and an Undo writes the upload again from them.
+const NO_UPLOADS: [&str; 8] = [
+    "library_documents",
+    "library_history",
     "service_uploads",
     "service_late_events",
     "link_private",
@@ -3219,7 +3222,8 @@ pub(crate) mod tests {
             shelf.add(s, &json!([]), &json!([]))?;
         }
         let id = |c: &str| c.repeat(64);
-        // `a` has 1 to 4 attached and only writes down 5 and 6.
+        // `a` has 1 to 4 attached and only writes down 5 and 6. A document of the
+        // library needs no upload.
         let parts: Vec<Value> = ["1", "2", "3", "4"]
             .iter()
             .map(|c| json!({"type":"file","name":"n","digest":id(c)}))
@@ -3272,7 +3276,7 @@ pub(crate) mod tests {
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<Vec<String>>>()?)
         })?;
-        assert_eq!(left, ["2", "3", "4", "5", "6", "7"]);
+        assert_eq!(left, ["2", "4", "5", "6", "7"]);
         Ok(())
     }
 

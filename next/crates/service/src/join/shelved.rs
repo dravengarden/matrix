@@ -645,6 +645,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_draft_in_trash_keeps_its_file_but_not_the_upload_of_a_deleted_session() -> Result<()>
+    {
+        let shelf = shelf()?;
+        let hash = format!("{:x}", Sha256::digest("abc"));
+        let more = json!({"text":"kept","content":[{"type":"file","digest":hash,"name":"a.txt"}]});
+        shelf.run(&format!(
+            "INSERT INTO service_uploads(digest,media,data) VALUES('{hash}','text/plain',CAST('abc' AS BLOB));
+             INSERT INTO service_link_uploads VALUES('owner','n-b','{hash}',3);
+             UPDATE service_drafts SET body=CAST('{more}' AS BLOB) WHERE session='n-b' AND id='kept'"
+        ))?;
+        let block = json!({"type":"resource","resource":{"uri":"attachment:///a.txt","mimeType":"text/plain","blob":"YWJj"}});
+        let trash = json!({"action":"trash","session":"n-b","id":"kept","operation_id":"archive","expected_text":"kept","expected_content":[block],"expected_schedule":null,"title":"Kept","attachments":[{"id":"att-1","block":block}]});
+        let (code, said) = move_draft(&shelf, trash, "owner").await?;
+        assert_eq!(code, 200, "{said}");
+        shelf.db().write_with(|tx| {
+            tx.execute("INSERT INTO service_trash VALUES('n-b',1)", [])?;
+            super::super::purge::moved(tx, "n-b", 1, "n-b")
+        })?;
+        shelf.erase(&["n-b"])?;
+        // The draft has the file itself. Nothing would ever remove the upload.
+        assert!(
+            shelf
+                .texts("SELECT digest FROM service_uploads")?
+                .is_empty()
+        );
+        let docs = shelf.texts("SELECT CAST(document AS TEXT) FROM library_documents")?;
+        assert_eq!(docs.len(), 1);
+        assert!(docs[0].contains("YWJj"));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn session_draft_trash_and_undo_are_conditional_and_replay_once() -> Result<()> {
         let shelf = shelf()?;
         let send_as = async |q, subject: &str| move_draft(&shelf, q, subject).await;
