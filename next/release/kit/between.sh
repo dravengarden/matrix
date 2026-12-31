@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Called by the Columbus BETWEEN hook with timers, service and edge stopped.
+set -eu
+. "$(dirname "$(readlink -f "$0")")/common.sh"
+read -r what from to rest < "$MARK"
+case "$1" in "$from"|"$to") ;; *) exit 3;; esac
+for i in $(seq 1 180);do
+ state=$(systemctl show -p ActiveState --value matrix-next-upload.service)
+ case "$state" in
+ inactive|failed) break;;
+ *) [ "$i" != 1 ] || echo "waiting for the previous upload to finish before changing units"; sleep 1;;
+ esac
+done
+case "$state" in inactive|failed) ;; *) echo "upload is still running, keep marker and recover when done"; exit 3;; esac
+case "$what:$1" in
+ switch:"$from"|back:"$to")
+   file="$E/service.of-$1.json"
+   settled_ledger "$1" "$file"
+   put "$file" "$E/service.json";;
+ back:"$from") put "$E/service.of-$from.json" "$E/service.json";;
+ switch:"$to") put "$E/service.to-$to.json" "$E/service.json";;
+ *) exit 3;;
+esac
