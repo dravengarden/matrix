@@ -10,7 +10,7 @@ use serde_json::Value;
 pub(super) const FAMILY: Family = Family {
     operations: &["review.start"],
     receipts: None,
-    open: |door| door.selection,
+    open: |door| door.policy.mode == super::calls::Mode::Reviews,
     answer: |door, ask| Box::pin(answer(door, ask)),
 };
 
@@ -32,6 +32,12 @@ pub(super) fn names_review(code: &str) -> bool {
 }
 
 async fn answer(door: Door, ask: Ask) -> Value {
+    if ask.arguments.get("files").is_none() {
+        return super::calls::answer(door, ask).await;
+    }
+    if !door.selection {
+        return no("unsupported_action");
+    }
     let Ask {
         arguments,
         operation: Some(op),

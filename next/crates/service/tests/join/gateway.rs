@@ -1550,3 +1550,76 @@ async fn docs_present_uses_only_the_granted_checkout_and_one_durable_card() -> R
 
 #[path = "call_placement.rs"]
 mod call_placement;
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn managed_calls_use_the_grant_and_one_receipt() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g) = parent(root.path(), "reviews").await?;
+    let read =
+        |action: &str, args: Value| json!({"kind":"agent_invoke","action":action,"arguments":args});
+    let caps = ask(&mut ws, &g, read("calls.capabilities", json!({}))).await?;
+    assert_eq!(caps["value"]["max_per_turn"], 32, "{caps}");
+    let mut ids = vec![];
+    for (i, purpose) in ["analysis", "review", "design_review", "analysis"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut q = invoke(
+            "calls.start",
+            json!({"purpose":purpose,"instruction":format!("{i}{}", "x".repeat(if i==0{131071}else{9000})),"provider":"codex"}),
+        );
+        q["operation"] = json!(format!("a{i}"));
+        let reply = ask(&mut ws, &g, q.clone()).await?;
+        if i == 3 {
+            assert_eq!(reply["error"]["code"], "concurrency_limit", "{reply}");
+            break;
+        }
+        assert_eq!(reply["value"]["purpose"], purpose, "{reply}");
+        let id = reply["value"]["call_id"].clone();
+        assert!(id.is_string());
+        assert_eq!(ask(&mut ws, &g, q).await?, reply);
+        for request in [
+            read("calls.inspect", json!({"call_id":id})),
+            read("calls.observe", json!({"request_id":format!("a{i}")})),
+            read("calls.wait", json!({"call_id":id,"timeout_ms":0})),
+        ] {
+            assert_eq!(ask(&mut ws, &g, request).await?["value"]["call_id"], id);
+        }
+        let pending = ask(&mut ws, &g, read("calls.result", json!({"call_id":id}))).await?;
+        assert_eq!(pending["error"]["code"], "not_ready", "{pending}");
+        ids.push(id);
+    }
+    let page = ask(&mut ws, &g, read("calls.list", json!({"limit":2}))).await?;
+    assert_eq!(page["value"]["next_before"], ids[1]);
+    let page = ask(&mut ws, &g, read("calls.list", json!({"before":ids[1]}))).await?;
+    assert_eq!(page["value"]["calls"][0]["call_id"], ids[0]);
+    assert_eq!(
+        ask(
+            &mut ws,
+            &g,
+            read("calls.inspect", json!({"call_id":ids[0],"session":"n-b"}))
+        )
+        .await?["state"],
+        "error"
+    );
+    assert_eq!(
+        ask(
+            &mut ws,
+            &g,
+            invoke("calls.cancel", json!({"call_id":ids[0]}))
+        )
+        .await?["error"]["code"],
+        "operation_must_be_call_id"
+    );
+    drop(ws);
+    host.stop().await?;
+    Journal::open(&root.path().join("ledger"),&root.path().join("witness"))?.read_with(|tx|{
+        let count:u64=tx.query_row("SELECT count(*) FROM agent_calls WHERE caller='n-a'",[],|r|r.get(0))?;
+        assert_eq!(count,3);
+        let (body,mode):(Vec<u8>,String)=tx.query_row("SELECT p.body,m.desired FROM agent_calls c JOIN service_prompt_more p ON p.session=c.child AND p.id='command:'||c.prompt JOIN service_modes m ON m.session=c.child WHERE c.call=?",[ids[0].as_str().unwrap()],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        assert_eq!(serde_json::from_slice::<Value>(&body)?["text"],format!("0{}","x".repeat(131071)));
+        assert_eq!(mode,r#""read-only""#);
+        Ok(())
+    })
+}

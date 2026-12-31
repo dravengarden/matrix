@@ -47,6 +47,7 @@ pub(super) struct Answer {
     pub text: String,
     pub next: u64,
     pub earlier: u64,
+    pub total: u64,
 }
 
 impl Last {
@@ -98,6 +99,7 @@ impl Last {
             text: self.answer.text,
             next: if more { self.page.end } else { 0 },
             earlier: self.earlier,
+            total: self.answer.length,
         })
     }
 }
