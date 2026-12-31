@@ -145,7 +145,7 @@ def repack(label):
 def pack(out, rev, base):
     run("scp", "-q", HERE / "package.nix", "falcon:/tmp/matrix-next-package.nix")
     nix = "nix build --impure --no-link --print-out-paths --argstr rev " + rev
-    package = run("ssh", "falcon", f"cd columbus/matrix && git fetch -q origin && {nix} -f /tmp/matrix-next-package.nix package")
+    package = run("ssh", "falcon", f"cd columbus/matrix && flock .git/release-fetch git fetch -q origin && {nix} -f /tmp/matrix-next-package.nix package")
     run("nix-store", "-r", package, "--add-root", out / "package")
     step("program " + package)
     old = current()

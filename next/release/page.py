@@ -129,7 +129,7 @@ def build(rev, base, read=()):
     out.mkdir(parents=True)
     step(f"{len(changed)} files changed since {base[:12]}, all page code")
     where = f"git+file:///home/draven/columbus/matrix?rev={rev}&allRefs=1#cowboy-web"
-    web = run("ssh", "falcon", f"cd columbus/matrix && git fetch -q origin && nix build --no-link --print-out-paths '{where}'")
+    web = run("ssh", "falcon", f"cd columbus/matrix && flock .git/release-fetch git fetch -q origin && nix build --no-link --print-out-paths '{where}'")
     run("nix-store", "-r", web, "--add-root", out / "web")
     step("web " + web)
     with tempfile.TemporaryDirectory() as t:
