@@ -1594,7 +1594,7 @@ const port = (): number => {
   assert(record(bound));
   return Number(bound["port"]);
 };
-/** The policy of `next/crates/service/src/host/page.rs`. */
+/** The policy of `next/crates/service-core/src/host/page.rs`. */
 function policy(html: string): string {
   const inline = html.replaceAll(/<!--.*?-->/gs, "").matchAll(/<script(?![^>]*\ssrc=)[^>]*>(.*?)<\/script/gs);
   const hashes = [...inline].map(

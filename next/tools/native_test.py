@@ -34,14 +34,14 @@ class Native(unittest.TestCase):
             self.assertEqual(len(pick(path)), 4)
 
     def test_desk_scope(self):
-        help_file = native.HOST + "mcp/help.rs"
+        help_file = native.MCP + "mcp/help.rs"
         page = native.HOST + "page.rs"
         for files, change, scope in [
                 ([help_file], "+topic", "mcp"), ([page], "-cache", "host"),
                 ([help_file, page], "+topic", "host"),
                 ([help_file], "+CREATE TABLE new", None),
                 ([help_file], '-#[cfg(feature = "other")]', None),
-                ([help_file, "next/crates/service/src/join/mod.rs"], "", None),
+                ([help_file, "next/crates/service-core/src/join/mod.rs"], "", None),
                 ([native.HOST + "translation/erase.rs"], "", None),
                 ([native.HOST + "login/schema.sql"], "", None)]:
             with patch.object(native, "git", side_effect=["\0".join(files), change]):
@@ -62,6 +62,27 @@ class Native(unittest.TestCase):
             for i in range(len(lines)):
                 with self.assertRaisesRegex(SystemExit, "Missing desk test group"):
                     native.verify_groups(scope, lines[:i] + lines[i + 1:])
+
+    def test_split_keeps_the_whole_service_suite(self):
+        packages = [package("service-core"), package("service-mcp", "service-core"),
+                    package("service", "service-core", "service-mcp"), package("cli", "service")]
+        for file in [native.MCP + "mcp/help.rs", native.HOST + "mcp/cards.rs",
+                     native.HOST + "files.rs", "next/crates/service-core/src/join/search.rs"]:
+            for mode in ["desk", "related"]:
+                with patch.object(native, "git", return_value=file), \
+                        patch.object(native, "output", return_value=json.dumps(dict(packages=packages))), \
+                        patch.object(native, "clean_tree", return_value=None), patch.object(native, "run"), \
+                        patch.object(native, "test_and_lint") as run:
+                    record = {}
+                    native.check(mode, "base", record, [])
+                    selected = set(record["selected"])
+                    test = run.call_args.args[2]
+                    if mode == "desk":
+                        self.assertEqual(selected, native.SERVICE_LIBS)
+                        self.assertIn("--lib", test)
+                    else:
+                        self.assertEqual(selected, native.SERVICE_LIBS | {"service", "cli"})
+                        self.assertNotIn("--lib", test)
 
     def test_receipt(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_CACHE_HOME=tmp), \

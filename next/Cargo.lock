@@ -2352,10 +2352,43 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "clap",
+ "futures-util",
+ "ledger",
+ "machine-fake",
+ "machine-link",
+ "machine-wire",
+ "matrix-config",
+ "pack-host",
+ "png",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "service-core",
+ "service-mcp",
+ "session-push",
+ "sha2 0.10.9",
+ "signin",
+ "tempfile",
+ "timings",
+ "tokio",
+ "tokio-tungstenite",
+ "tower",
+ "transcript",
+]
+
+[[package]]
+name = "service-core"
+version = "0.1.0"
+dependencies = [
+ "account-authority",
+ "account-vault",
+ "actor-contract",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
  "flate2",
  "futures-util",
  "getrandom 0.4.4",
- "hmac 0.12.1",
  "hyper",
  "hyper-util",
  "ledger",
@@ -2368,7 +2401,6 @@ dependencies = [
  "png",
  "provider-plugins",
  "provider-signals",
- "regex",
  "reqwest",
  "rusqlite",
  "rustix",
@@ -2386,6 +2418,31 @@ dependencies = [
  "tower",
  "tracing-subscriber",
  "transcript",
+]
+
+[[package]]
+name = "service-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hmac 0.12.1",
+ "ledger",
+ "machine-link",
+ "machine-wire",
+ "matrix-config",
+ "png",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "service-core",
+ "service-wire",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
