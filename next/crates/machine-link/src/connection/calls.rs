@@ -49,6 +49,16 @@ pub(super) fn refused(code: &str) -> Value {
     json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted","message":r#"When the session is connected, check matrix_read({help:"actions"}) for permitted operations."#}})
 }
 impl<L: Ledger + 'static> Link<L> {
+    /// Shutdown only. Removal and enqueue of the reply hold the same lock.
+    /// Never block the socket task behind a ledger operation.
+    pub fn gateway_pending(&self) -> bool {
+        self.0.inner.try_lock().map_or(true, |i| {
+            !i.calls.running.is_empty()
+                || !i.controls.is_empty()
+                || i.socket.as_ref().is_some_and(|c| c.queued())
+        })
+    }
+
     /// Register before the first connection. The handler must check service policy
     /// again at admission. Losing the line never initiates another invocation.
     pub fn enable_calls<F, Fut>(&self, service: String, invoke: F) -> Result<(), Error>

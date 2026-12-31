@@ -27,6 +27,10 @@ use std::sync::Arc;
 /// Dropping the channel must close its transport and release a blocked reader.
 /// The link drops it on silence, replacement or explicit disconnection.
 pub trait Channel: account_authority::Stream + Send {
+    /// True while control frames are buffered for a socket write.
+    fn queued(&self) -> bool {
+        false
+    }
     fn floor(&self, _vendor: Vendor) -> Result<(), String> {
         Err("Missing Machine floor policy".into())
     }

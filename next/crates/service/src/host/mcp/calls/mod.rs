@@ -315,7 +315,10 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
             Some("failed") => "failed",
             _ => "waiting_input",
         };
-        if state != "running" || tokio::time::Instant::now() >= deadline {
+        if state != "running"
+            || tokio::time::Instant::now() >= deadline
+            || door.peers.upgrade().is_some_and(|p| p.stopping())
+        {
             return json!({"schema":1,"state":state,"call_id":value["call"],"value":value});
         }
         tokio::time::sleep_until(
