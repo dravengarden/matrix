@@ -989,3 +989,14 @@ async fn quiet_record_preserves_notices_and_recovery_text() -> Result<()> {
     assert_eq!(page.items[2].text, "recover");
     Ok(())
 }
+
+#[test]
+fn antigravity_reports_its_own_command_list_only_when_offered() -> Result<()> {
+    let (_root, service) = fixture(1)?;
+    let mut service = service.with_provider_kinds([("digest".into(), ProviderKind::Antigravity)]);
+    let reg = service.registration("n-0")?;
+    assert_eq!(service.summary("n-0", &reg)?.commands, None);
+    service.offers.commands = true;
+    assert_eq!(service.summary("n-0", &reg)?.commands, Some(0));
+    Ok(())
+}
