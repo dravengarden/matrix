@@ -193,6 +193,7 @@ impl Delegate {
             memory_recall: self.memory_recall,
             web_search: self.web_search.clone(),
             goal_token_budget: self.goal_token_budget,
+            ..ExecutorConfig::default()
         };
         let launch = matches!(provider, "codex" | "antigravity").then_some(DelegationLaunch {
             profile: ExecutorProfile::ExecutorV1,

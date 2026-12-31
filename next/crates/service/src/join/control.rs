@@ -227,8 +227,11 @@ impl Order {
         if let Some(pin) = &self.route {
             pin.check(tx)?;
         }
+        if let Some(create::Place::Delegate(_, Some((owner, revision)))) = &self.place {
+            ensure!(skills::read(tx, owner)?.0 == *revision, "agent_conflict");
+        }
         match &self.place {
-            Some(create::Place::Beside | create::Place::Delegate(_)) => {
+            Some(create::Place::Beside | create::Place::Delegate(..)) => {
                 folders::spawned(tx, &self.caller, target, None)?
             }
             Some(create::Place::In(folder)) => {
@@ -402,8 +405,15 @@ fn tail(text: &str) -> String {
     if count <= EXCERPT_CHARS {
         return text.to_owned();
     }
-    let tail: String = text.chars().skip(count - EXCERPT_CHARS).collect();
-    format!("…{tail}")
+    // Decide on the whole reply, before evidence can push STATUS out of
+    // the persisted notice. The grouping decision must survive restart.
+    let end: String = text.chars().skip(count - EXCERPT_CHARS).collect();
+    if wave::urgent(&end).is_some() {
+        return format!("…{end}");
+    }
+    let prefix = wave::urgent(text).unwrap_or("");
+    let end: String = end.chars().skip(prefix.len()).collect();
+    format!("{prefix}…{end}")
 }
 
 impl Joined {

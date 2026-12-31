@@ -14,6 +14,19 @@ struct Member {
     since: u64,
 }
 
+pub(super) fn urgent(text: &str) -> Option<&'static str> {
+    text.lines().find_map(|line| {
+        let line = line.trim().to_ascii_lowercase();
+        if line.starts_with("status: needs_context") {
+            Some("STATUS: needs_context\n")
+        } else if line.starts_with("status: blocked") {
+            Some("STATUS: blocked\n")
+        } else {
+            None
+        }
+    })
+}
+
 impl Member {
     fn may_wait(&self, now: u64) -> bool {
         if now.saturating_sub(self.since) >= HOLD_MS {
@@ -26,10 +39,7 @@ impl Member {
             return false;
         };
         (result.starts_with("EndTurn.") || result.starts_with("end_turn."))
-            && !result.lines().any(|line| {
-                let line = line.trim().to_ascii_lowercase();
-                line.starts_with("status: needs_context") || line.starts_with("status: blocked")
-            })
+            && urgent(result).is_none()
     }
 }
 
@@ -123,5 +133,12 @@ fn waiting_ends_on_timeout_or_a_question() {
     assert!(!clean.may_wait(100 + HOLD_MS));
     assert!(!member("end_turn", "STATUS: blocked").may_wait(100));
     assert!(!member("end_turn", "STATUS: needs_context").may_wait(100));
+    for status in ["blocked", "needs_context"] {
+        let reply = format!(
+            "STATUS: {status}\nQUESTION: help\nEVIDENCE: {}",
+            "x".repeat(2000)
+        );
+        assert!(!member("EndTurn", &tail(&reply)).may_wait(100));
+    }
     assert!(!member("cancelled", "").may_wait(100));
 }
