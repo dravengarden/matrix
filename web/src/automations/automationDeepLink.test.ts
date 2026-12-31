@@ -1,3 +1,4 @@
+import { rememberReview, takeReview } from "./reviewReturn";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
 import {
@@ -34,4 +35,23 @@ test("actionEndpointPath maps all four privileged approval actions cleanly", () 
   assertEquals(actionEndpointPath("auto_1", "resume_circuit"), "/api/automations/auto_1/resume");
   assertEquals(actionEndpointPath("auto_1", "archive"), "/api/automations/auto_1/archive");
   assert(!actionEndpointPath("auto_1", "approve").includes("token="));
+});
+
+test("sign-in returns once to the exact automation revision, with no command or token", () => {
+  let saved = "";
+  const store = {
+    getItem: () => saved,
+    setItem: (_: string, value: string) => { saved = value; },
+    removeItem: () => { saved = ""; },
+  };
+  const review = "?automation=morning&approval_intent=approve-7";
+  rememberReview(review + "&token=secret&operation_id=old", store, 100);
+  assertEquals(takeReview(store, 200), review);
+  assertEquals(takeReview(store, 201), "");
+  rememberReview(review, store, 100);
+  assertEquals(takeReview(store, 300100), "");
+  for (const bad of ["//example.test", review + "&run=x", review + "%26other=1"]) {
+    saved = "100:" + bad;
+    assertEquals(takeReview(store, 101), "");
+  }
 });
