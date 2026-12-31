@@ -7314,6 +7314,7 @@ const cases: Readonly<
     await page.evaluate(() => Object.assign(globalThis, { sameLoad: true }));
     offers = new Set(["mode", "rename", "trash", "options", "uploads", "steer", "later"]);
     move("n-third");
+    const watches = requests.filter(path => path === "/v1/watch").length;
     addOnConnect = true;
     for (const watcher of pages) watcher.end();
     const control = page.getByRole("button", { name: /^Attach/i });
@@ -7329,6 +7330,7 @@ const cases: Readonly<
     assert.notEqual(await menu.getByRole("menuitem", { name: /^Rename/ }).getAttribute("aria-disabled"), "true");
     await page.keyboard.press("Escape");
     await arrived(page, phone);
+    assert.equal(requests.filter(path => path === "/v1/watch").length, watches + 1, "reconnected once without a restart loop");
     await rowOf(page, "n-third").waitFor({ state: "detached" });
     assert.equal(await page.evaluate(() => "sameLoad" in globalThis), true, "without a reload");
   },
@@ -7860,6 +7862,7 @@ async function line(
   const page = await opened(context, url, phone, ["holdMarks"]);
   listGate = Promise.withResolvers<void>();
   slow = delay;
+  const watches = requests.filter(path => path === "/v1/watch").length;
   addOnConnect = true;
   await page.goto(url + "?session=n-second");
   // The original phone pill stays hidden for a single slow connection.
@@ -7879,6 +7882,7 @@ async function line(
   assert.equal(await notice.count(), 0, "the notice goes away");
   if (told && phone) await page.getByRole("button", { name: "Close", exact: true }).last().click();
   await arrived(page, phone);
+  assert.equal(requests.filter(path => path === "/v1/watch").length, watches + 1, "slow progress must not restart the connection");
 }
 
 async function openTrash(page: Page, phone: boolean): Promise<void> {
