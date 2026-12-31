@@ -140,6 +140,34 @@ impl Joined {
         self.offers.agent_create
     }
 
+    /// The title of the calling session, for the one it delegates to.
+    pub(crate) fn own_title(&self, session: &str) -> Result<String> {
+        self.db.read_with(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT title FROM service_activity WHERE session=?",
+                    [session],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or_default())
+        })
+    }
+
+    /// The presets that the owner of the caller chose for ordinary work, the
+    /// first one first.
+    pub(crate) fn standard_executors(&self, caller: &str) -> Result<Vec<String>> {
+        let Principal::Person(owner) = self.registration(caller)?.owner else {
+            bail!("person required")
+        };
+        let (_, configs) = self.db.read_with(|tx| skills::read(tx, &owner))?;
+        let standard = configs.delegation.executors.standard;
+        Ok(standard
+            .iter()
+            .filter_map(|c| Some(format!("{}/{}", c.provider, route_review::choice(c)?.id)))
+            .collect())
+    }
+
     fn chosen_agent(&self, owner: &str, w: &Wanted) -> Result<Choice> {
         if let Some(name) = &w.agent {
             if w.provider.is_some() || w.account.is_some() || w.preset.is_some() {
