@@ -814,7 +814,18 @@ pub(super) fn connect(
                 .filter_map(|(id, s)| s.start.map(|_| id))
                 .collect()
         };
-        capacities.insert(machine.clone(), Capacity::new(holders));
+        let views = db.clone();
+        let starting = move |holders: &[String]| {
+            let count = views.read_with(|tx| {
+                let mut count = 0;
+                for session in holders {
+                    count += usize::from(join::starting(tx, session)?);
+                }
+                Ok(count)
+            });
+            count.unwrap_or(holders.len())
+        };
+        capacities.insert(machine.clone(), Capacity::new(holders, starting));
     }
     for (scope, mut a) in configured {
         a.everyday = cfg.everyday.clone();

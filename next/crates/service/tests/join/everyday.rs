@@ -145,3 +145,30 @@ async fn low_memory_ends_no_session_that_was_just_woken() -> Result<()> {
     ensure!(r.slept == ["n-1"], "{:?}", r.slept);
     r.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn no_start_without_memory_until_a_report_shows_enough() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = Rig::new(root.path(), tasks(), |_| {}).await?;
+    let report = |headroom: u64| {
+        let resources = json!({"memory_total_bytes":1u64<<40,"memory_available_bytes":1u64<<39,"swap_total_bytes":0,
+            "swap_free_bytes":0,"load_1m_milli":0,"cpu_count":1,"disk_total_bytes":1,
+            "disk_available_bytes":1,"memory_headroom_bytes":headroom,"uptime_seconds":1});
+        let event = json!({"event":"host_resources","observed_at_ms":1,"resources":resources});
+        Message::Text(json!({"type":"event","event":event}).to_string().into())
+    };
+    r.ws.send(report((1 << 30) - 1)).await?;
+    r.pump(500).await?;
+    r.person(create("n-1")).await?;
+    r.pump(2500).await?;
+    let start = r.hist("n-1").await?["summary"]["start"].clone();
+    ensure!(
+        start["reason"] == "waiting for memory; idle sessions can release resources",
+        "{start}"
+    );
+    ensure!(r.texts("n-1").is_empty());
+    r.ws.send(report(1 << 30)).await?;
+    r.until("no start", |r| r.texts("n-1") == ["keep"]).await?;
+    r.host.stop().await
+}

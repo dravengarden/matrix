@@ -44,6 +44,7 @@ mod commands;
 mod dismiss;
 mod dispatch;
 mod machine;
+pub(crate) use machine::starting;
 pub(crate) mod manage;
 pub(crate) mod models;
 pub(crate) mod modes;

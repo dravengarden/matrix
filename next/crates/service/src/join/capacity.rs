@@ -18,13 +18,20 @@ const SAMPLE_MAX_AGE: Duration = Duration::from_secs(60);
 /// How long a hibernation may take to release its worker before the next
 /// decision proceeds anyway on a fresh sample.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(60);
+/// No start below this, and half of it more for each worker that starts.
+const WAKE_HEADROOM: u64 = 1 << 30;
 const DRAINING: &str = "Machine is draining";
+const MEMORY_UNKNOWN: &str = "waiting for a fresh memory observation";
+const MEMORY: &str = "waiting for memory; idle sessions can release resources";
 
 /// The sessions of every account that hold a place on this Machine.
 pub(crate) type Holders = dyn Fn() -> Vec<String> + Send + Sync;
+pub(crate) type Starting = dyn Fn(&[String]) -> usize + Send + Sync;
 
 pub(crate) struct Capacity {
     holders: Box<Holders>,
+    /// How many of these have a worker that is still starting.
+    starting: Box<Starting>,
     state: Mutex<State>,
     /// One choice at a time on a Machine, whichever account makes it.
     pub(super) choice: Mutex<()>,
@@ -36,6 +43,8 @@ struct State {
     places: Option<(usize, bool)>,
     /// Memory headroom and when it was read.
     memory: Option<(u64, Instant)>,
+    /// The memory a new worker may count on. `None` until the Machine reported.
+    room: Option<(u64, Instant)>,
     /// The accounts of which a start waits for a place on this Machine.
     waiting: std::collections::BTreeSet<String>,
     /// The starts that wait, of every account. The longest waiter goes first.
@@ -108,9 +117,13 @@ pub(super) struct Full {
 }
 
 impl Capacity {
-    pub(crate) fn new(holders: impl Fn() -> Vec<String> + Send + Sync + 'static) -> Arc<Self> {
+    pub(crate) fn new(
+        holders: impl Fn() -> Vec<String> + Send + Sync + 'static,
+        starting: impl Fn(&[String]) -> usize + Send + Sync + 'static,
+    ) -> Arc<Self> {
         Arc::new(Self {
             holders: Box::new(holders),
+            starting: Box::new(starting),
             state: Default::default(),
             choice: Mutex::new(()),
         })
@@ -118,8 +131,23 @@ impl Capacity {
     pub(crate) fn report(&self, max_sessions: u32, draining: bool) {
         self.state.lock().unwrap().places = Some((max_sessions as usize, draining));
     }
-    pub(crate) fn memory(&self, headroom: Option<u64>) {
-        self.state.lock().unwrap().memory = headroom.map(|bytes| (bytes, Instant::now()));
+    pub(crate) fn memory(&self, headroom: Option<u64>, available: u64) {
+        let now = Instant::now();
+        let mut state = self.state.lock().unwrap();
+        state.memory = headroom.map(|bytes| (bytes, now));
+        state.room = Some((headroom.unwrap_or(available).min(available), now));
+    }
+
+    /// A Machine that never reported its memory keeps its places only. Once it
+    /// did, an old report cannot admit a burst.
+    fn memory_wait(&self, holders: &[String]) -> Option<&'static str> {
+        let (room, observed) = self.state.lock().unwrap().room?;
+        if observed.elapsed() > SAMPLE_MAX_AGE {
+            return Some(MEMORY_UNKNOWN);
+        }
+        // Starting workers still have allocations ahead of them.
+        let starting = (self.starting)(holders) as u64;
+        (room < WAKE_HEADROOM.saturating_add(starting.saturating_mul(512 << 20))).then_some(MEMORY)
     }
 
     /// A session that has a place on the Machine needs no other one.
@@ -136,9 +164,15 @@ impl Capacity {
             });
         }
         let ahead = self.state.lock().unwrap().ahead(session);
-        (holders.len() + ahead >= max).then(|| Full {
-            reason: super::wait::occupied(&holders),
-            holders,
+        if holders.len() + ahead >= max {
+            return Some(Full {
+                reason: super::wait::occupied(&holders),
+                holders,
+            });
+        }
+        self.memory_wait(&holders).map(|reason| Full {
+            reason: reason.into(),
+            holders: vec![],
         })
     }
 
@@ -270,7 +304,7 @@ mod tests {
 
     fn capacity(names: &[&str]) -> Arc<Capacity> {
         let names: Vec<String> = names.iter().map(|s| (*s).into()).collect();
-        Capacity::new(move || names.clone())
+        Capacity::new(move || names.clone(), |_| 1)
     }
 
     #[test]
@@ -288,6 +322,31 @@ mod tests {
         let full = c.full("n-c").unwrap();
         assert_eq!((full.reason.as_str(), full.holders.len()), (DRAINING, 0));
         assert!(c.full("n-a").is_none());
+    }
+
+    #[test]
+    fn nothing_starts_without_memory() {
+        let c = capacity(&["n-a"]);
+        c.report(3, false);
+        // One worker starts, so a new one needs 1.5 GiB.
+        let reason = |c: &Capacity| c.full("n-b").map(|full| full.reason);
+        assert_eq!(reason(&c), None, "the Machine has not reported");
+        for (headroom, available, waits) in [
+            (Some(3 << 29), u64::MAX, None),
+            (Some((3 << 29) - 1), u64::MAX, Some(MEMORY)),
+            (Some(u64::MAX), 1, Some(MEMORY)),
+            (None, 1, Some(MEMORY)),
+            (None, 3 << 29, None),
+        ] {
+            c.memory(headroom, available);
+            assert_eq!(reason(&c).as_deref(), waits);
+        }
+        c.memory(Some(1), 1);
+        assert!(c.full("n-a").is_none(), "it has its place");
+        assert!(c.full("n-b").unwrap().holders.is_empty());
+        let old = Instant::now().checked_sub(SAMPLE_MAX_AGE * 2).unwrap();
+        c.state.lock().unwrap().room = Some((u64::MAX, old));
+        assert_eq!(reason(&c).as_deref(), Some(MEMORY_UNKNOWN));
     }
 
     #[test]
@@ -358,7 +417,7 @@ mod tests {
             Handle::new(report.config.unwrap())
         };
         let (off, on) = (file("false"), file("true"));
-        c.memory(Some(1 << 20));
+        c.memory(Some(1 << 20), u64::MAX);
         assert!(!c.short(&off) && c.short(&on));
         c.releasing("n-a");
         // Neither the worker nor a new report has come.
@@ -370,13 +429,13 @@ mod tests {
         assert!(!pending.settled(true, later));
         assert!(pending.settled(true, later + Duration::from_secs(20)));
         // Between the two bounds only what has begun goes on.
-        c.memory(Some(3 << 29));
+        c.memory(Some(3 << 29), u64::MAX);
         assert!(c.short(&on));
-        c.memory(Some(2 << 30));
+        c.memory(Some(2 << 30), u64::MAX);
         assert!(!c.short(&on));
-        c.memory(Some(3 << 29));
+        c.memory(Some(3 << 29), u64::MAX);
         assert!(!c.short(&on));
-        c.memory(None);
+        c.memory(None, u64::MAX);
         assert!(!c.short(&on));
         Ok(())
     }

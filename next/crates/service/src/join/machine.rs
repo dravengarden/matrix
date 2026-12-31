@@ -197,6 +197,12 @@ pub(super) fn view(tx: &Transaction<'_>, session: &str) -> Result<Option<View>> 
         .optional()?;
     raw.map(|b| Ok(serde_json::from_slice(&b)?)).transpose()
 }
+/// Whether the worker of a session that has a place is not ready yet.
+pub(crate) fn starting(tx: &Transaction<'_>, session: &str) -> Result<bool> {
+    Ok(view(tx, session)?.is_none_or(|v| {
+        v.exited || (v.ready.is_none() && !v.crashed && !v.worker_fault && !v.unreachable)
+    }))
+}
 pub(super) fn save(tx: &Transaction<'_>, prior: Option<&View>, next: &View) -> Result<()> {
     let id = &next.binding.launch.session_id;
     if next.exited || next.crashed || next.worker_fault {

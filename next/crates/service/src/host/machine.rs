@@ -448,7 +448,7 @@ impl Machines {
                                     drop(state);relay.event(home,peer,id,event); return Ok(())
                                 }
                                 if let Ok(MachineFrame::Event{event:machine_wire::MachineEvent::HostResources{resources,..}})=&decoded {
-                                    if let Some(c)=peer.routes.iter().find_map(Route::capacity) {c.memory(resources.memory_headroom_bytes);}
+                                    if let Some(c)=peer.routes.iter().find_map(Route::capacity) {c.memory(resources.memory_headroom_bytes,resources.memory_available_bytes);}
                                     return Ok(())
                                 }
                                 if let Ok(MachineFrame::Event{event})=&decoded {
