@@ -21,6 +21,10 @@ class Refusal(Exception):
     pass
 
 
+class EmptyReport(Refusal):
+    """The service may close the socket at its one-second reporting deadline."""
+
+
 class Pending(Refusal):
     """The Machine withheld its entire list during a start or command."""
 
@@ -73,6 +77,8 @@ def report(peer, mode, prior=None):
     peer.sendall(mode)
     with peer.makefile("rb") as reader:
         line = reader.readline(1024 * 1024)
+    if not line and service_pid() == pid:
+        raise EmptyReport("incomplete service report")
     require(line.endswith(b"\n"), "incomplete service report")
     row = json.loads(line)
     check(row, mode == b"H")
@@ -166,6 +172,7 @@ def save(path, before):
 
 def await_return(before, seconds):
     end = time.monotonic() + seconds
+    pending = False
     while True:
         try:
             with socket.socket(socket.AF_UNIX) as peer:
@@ -175,11 +182,22 @@ def await_return(before, seconds):
                 print("Machines still away:", ", ".join(sorted(absent)))
             print("Returning Machines verified against original workers, positions and approvals")
             return
+        except EmptyReport as error:
+            # A missed poll must not turn a pending inventory into evidence
+            # of loss. Never extend the deadline or declare it healthy.
+            if pending:
+                if time.monotonic() >= end + 360:
+                    raise Pending("worker list still unavailable") from error
+            elif time.monotonic() >= end:
+                raise
+            time.sleep(.5)
         except Pending:
+            pending = True
             if not seconds or time.monotonic() >= end + 360:
                 raise
             time.sleep(.5)
         except (Refusal, OSError, ValueError, subprocess.SubprocessError) as error:
+            pending = False
             if time.monotonic() >= end:
                 raise Refusal(str(error) if isinstance(error, Refusal) else type(error).__name__) from error
             time.sleep(.5)

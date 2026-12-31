@@ -101,6 +101,24 @@ class Recovery(unittest.TestCase):
             rolling.await_return(before,15)
         self.assertEqual(clock[0],15)
 
+    def test_report_deadline_during_a_known_pending_start(self):
+        clock = [0.]
+        def later(seconds):
+            clock[0] += seconds
+        pending = state(pid=13, workers=[], blocked=["snapshot or command pending"])
+        def progress(*args):
+            if clock[0] == 16:
+                raise rolling.EmptyReport()
+            return pending if clock[0] < 17 else state(pid=13)
+        with patch.object(rolling, "report", side_effect=progress), \
+                patch.object(rolling.time, "monotonic", lambda: clock[0]), \
+                patch.object(rolling.time, "sleep", later):
+            rolling.await_return(state(), 15)
+        self.assertEqual(clock[0], 17)
+        with patch.object(rolling, "report", side_effect=rolling.EmptyReport), \
+                self.assertRaises(rolling.EmptyReport):
+            rolling.await_return(state(), 0)
+
     def test_long_start_is_neither_missing_nor_verified(self):
         clock = [0.]
         def later(seconds):
