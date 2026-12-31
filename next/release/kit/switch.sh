@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # On ovh, as root, started through systemd-run so that a lost SSH line cannot cut it.
-#   switch.sh OLD_ID NEW_ID [--busy]
+#   switch.sh OLD_ID NEW_ID [--unit=matrix-next-upload.service]   (a unit that was read and may differ)
 # Takes a copy of the ledger, looks whether anybody works, puts service.to-NEW.json in place, activates the
 # release and returns to the old version WITH ITS OWN configuration when the new one is not healthy.
 set -u
-OLD=$1; NEW=$2; . "$(dirname "$(readlink -f "$0")")/common.sh"
+OLD=$1; NEW=$2; UNIT=; case ${3:-} in "") ;; --unit=matrix-next-upload.service) UNIT=${3#--unit=} ;; *) echo "refused: $3"; exit 2 ;; esac; . "$(dirname "$(readlink -f "$0")")/common.sh"
 [ "$(id -u)" = 0 ] || no "root is needed"
 lock; [ ! -e "$MARK" ] || no "a step was cut ($(cat "$MARK")): run recover.sh first"
 [ "$(readlink $H/current)" = "releases/$OLD" ] || no "release $OLD is not the current one"
 [ -f "$H/releases/$NEW/release.py" ] || no "release $NEW is not staged"
 [ "$(stat -c %a:%u "$E/service.to-$NEW.json")" = 600:0 ] || no "service.to-$NEW.json is missing or open"
-preflight "$NEW" "$E/service.to-$NEW.json"
+preflight "$NEW" "$E/service.to-$NEW.json" "$UNIT"
 health || no "the old version is not healthy"
 put $E/service.json "$E/service.of-$OLD.json" || no "copy failed" || exit 3
-quiet "${3:-}"
+quiet
 window
 before=$(run_id); begin switch "$OLD" "$NEW" "$(readlink $H/previous || echo none)"   # from here a kill is found by recover.sh
 put "$E/service.to-$NEW.json" $E/service.json || exit 3
