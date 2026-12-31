@@ -38,7 +38,7 @@ done
 cp "$delta"/{checkout,isolated}.rs components/machine/src/machine_cli/
 cat "$delta/retire.rs" >>components/store/src/session_workspace/reclaim.rs
 cat "$delta/terminal.rs" >>components/machine/src/machine_broker/deleted_session_cleanup.rs
-# This probe has no checkout writer, worker or Git transport. No project is attached.
+# This probe uses a disposable project and no remote Git credentials.
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$scratch/target}"
 # No inherited git login. A private dependency must stop the check.
 unset SSH_AUTH_SOCK SSH_AGENT_PID GIT_ASKPASS SSH_ASKPASS GIT_CONFIG_COUNT
@@ -145,19 +145,24 @@ cp "$delta/quota.rs" src/acp_quota.rs
 # before upload. Wire those items into the worker without the server.
 python3 -I - <<'PYTHON'
 from pathlib import Path
-def append(f,s):
- with open(f,'a') as fp: fp.write('\n'+s+'\n')
-append('src/lib.rs','''
+
+
+def append(path, text):
+    with open(path, "a") as fp:
+        fp.write("\n" + text + "\n")
+
+
+append("src/lib.rs", """
 pub mod acp;
 pub mod acp_memory;
 pub mod acp_wrap_up;
-pub mod agent_model;
+#[path="../components/store/src/agent_model.rs"] pub mod agent_model;
 pub mod agent_sink;
-pub mod artifacts;
-pub mod context_rollover;
+#[path="../components/store/src/artifacts/echo.rs"] pub mod artifacts;
+#[path="../components/store/src/context_rollover.rs"] pub mod context_rollover;
 pub mod native_configuration;
 pub mod observability;
-pub mod prompt_origin;
+#[path="../components/store/src/prompt_origin.rs"] pub mod prompt_origin;
 pub mod provider;
 pub mod worker;
 pub mod worker_execution;
@@ -167,19 +172,21 @@ pub mod send_delivery {pub use crate::runtime_wire::DeliveryTarget;}
 #[path="../components/store/src/store/cache_events/collector/passive.rs"] mod passive;
 pub struct Capture;
 pub mod store {pub mod cache_events {pub use crate::{Capture,event_model::{Attempt,UPDATE}};}}
-'''.replace('pub mod agent_model;', '#[path="../components/store/src/agent_model.rs"] pub mod agent_model;')
-.replace('pub mod artifacts;', '#[path="../components/store/src/artifacts/echo.rs"] pub mod artifacts;')
-.replace('pub mod context_rollover;', '#[path="../components/store/src/context_rollover.rs"] pub mod context_rollover;')
-.replace('pub mod prompt_origin;', '#[path="../components/store/src/prompt_origin.rs"] pub mod prompt_origin;'))
+""")
 append('src/observability.rs','use std::sync::OnceLock;')
 append('components/store/src/context_rollover.rs','use serde_json::Value;')
 manifest=Path('Cargo.toml')
 manifest.write_text(manifest.read_text().replace('machine-host = [','machine-host = [\n  "dep:agent-client-protocol",\n  "dep:tokio-util",'))
-def replace(file,before,after):
- p=Path(file)
- text=p.read_text()
- assert before in text,file
- p.write_text(text.replace(before,after))
+
+
+def replace(file, before, after):
+    p = Path(file)
+    text = p.read_text()
+    assert before in text, file
+    p.write_text(text.replace(before, after))
+
+
+
 # Only in this worker copy. As in the standard full worker build, containment
 # is a Machine-only module, and the worker uses the full plugin launch table.
 replace('src/cgroup.rs','#[cfg(feature = "machine-host")]','#[cfg(feature = "full")]')
