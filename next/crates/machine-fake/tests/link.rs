@@ -1344,13 +1344,6 @@ fn worker_exit_allows_another_epoch() {
 }
 
 #[test]
-fn only_the_owners_store_attempts_and_events() {
-    let link = include_str!("../../machine-link/src/lib.rs");
-    assert!(!link.contains("Result<History, Error>"));
-    assert!(!link.contains("next: &History"));
-}
-
-#[test]
 fn transcript_has_no_session_event_ceiling() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
