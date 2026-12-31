@@ -18,6 +18,17 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The session that this one is a copy of.
+pub(super) fn source(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    Ok(tx
+        .query_row(
+            "SELECT source FROM service_forks WHERE session=?",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// What to copy, and the state of the source when it was asked for.
 #[derive(Clone)]
 pub(super) struct Order {
@@ -316,6 +327,12 @@ impl Joined {
         };
         let view = machine::view(tx, s)?;
         let thread = view.as_ref().and_then(|v| v.thread_id()).context(EARLY)?;
+        if let Some(reason) = view
+            .as_ref()
+            .and_then(|v| self.login_reason(&source, &v.binding))
+        {
+            bail!("not accepted: {reason}");
+        }
         if q.message.is_none() {
             Self::check_revision(tx, s, *revision)?;
             let active: bool = tx.query_row(
