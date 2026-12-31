@@ -36,7 +36,8 @@ export async function secondServer(key: Buffer, cert: Buffer, site: string, root
   const earlier = process.env["PAGE_BEFORE"];
   assert(earlier);
   const old = await script(earlier, "adapter");
-  assert.notEqual(old, await script(root, "adapter"));
+  // A release can keep the adapter. Only the case with an old file needs two.
+  const same = old === await script(root, "adapter");
   const server = createSecureServer({ allowHTTP1: true, key, cert }, (ask, answer) => {
     if (offline()) return void answer.destroy();
     const path = ask.url ?? "";
@@ -52,6 +53,7 @@ export async function secondServer(key: Buffer, cert: Buffer, site: string, root
       return void answer.destroy();
     }
     edgeRequests.push(path);
+    assert(fault !== "old" || !same, "the old file is the new one");
     if (fault === "hang") return;
     if (fault === "404") return void answer.writeHead(404).end();
     const source = fault === "swapped" ? join(root, swap) :
