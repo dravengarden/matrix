@@ -9,6 +9,7 @@ mod control;
 mod documents;
 mod help;
 mod own;
+mod programs;
 mod review;
 mod sessions;
 
@@ -34,6 +35,10 @@ struct Door {
     policy: Policy,
     binding: machine_link::Session,
     peers: Weak<Machines>,
+    /// The Machine of the worker, whose line brought the request.
+    machine: String,
+    /// This Machine has the sandbox for read programs.
+    programs: bool,
     /// docs.present is on for this Machine.
     docs: bool,
     /// review.start is on for this session.
@@ -86,6 +91,8 @@ pub(super) fn install(
         let peers = Arc::downgrade(machines);
         let docs = cfg.message_pins && cfg.file_view.contains(id) && policy.mode != Mode::List;
         let enabled = cfg.selection_review.contains(id);
+        let programs = cfg.agent_programs.contains(id) && policy.mode != Mode::List;
+        let machine = id.clone();
         machines
             .link(id)
             .enable_calls(cfg.service_id.clone(), move |binding, action| {
@@ -98,6 +105,8 @@ pub(super) fn install(
                     policy,
                     binding,
                     peers: peers.clone(),
+                    machine: machine.clone(),
+                    programs,
                     docs,
                 };
                 enter(door, action)
@@ -114,6 +123,7 @@ enum Action {
     AgentRead {
         code: String,
         language: Option<String>,
+        format: Option<String>,
         timeout_ms: Option<u64>,
     },
     AgentInvoke {
@@ -166,8 +176,21 @@ async fn enter(door: Door, raw: Value) -> Value {
         Action::AgentRead {
             code,
             language,
+            format,
             timeout_ms,
-        } => help::read(&door, &code, language.as_deref(), timeout_ms),
+        } => {
+            let program = programs::Program {
+                code,
+                language,
+                format,
+                timeout_ms,
+            };
+            match help::read(&door, &program) {
+                Some(answer) => answer,
+                None if door.programs => programs::read(door, program).await,
+                None => help::no_programs(),
+            }
+        }
         Action::AgentInvoke {
             action,
             arguments,
