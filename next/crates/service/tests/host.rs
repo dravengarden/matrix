@@ -211,6 +211,7 @@ async fn admin(cfg: &Path, action: &str, kind: &str, name: &str) -> Result<Strin
 }
 
 struct Process {
+    clock: Option<Clock>,
     ledger: PathBuf,
     child: tokio::process::Child,
     addr: SocketAddr,
@@ -252,6 +253,7 @@ impl Process {
             .join("ledger.sqlite");
         Ok(Self {
             child,
+            clock: None,
             addr,
             ledger,
         })
@@ -465,10 +467,14 @@ async fn prove_roots(
     tokio::time::sleep(Duration::from_millis(200)).await;
     let mut text = hello.to_string();
     if large {
-        tokio::time::sleep(Duration::from_millis(2100)).await;
+        // Advance the actual proof deadline and account for the same elapsed
+        // time on the fast Machine's wall clock, which Tokio cannot move.
+        const WAIT: Duration = Duration::from_millis(2100);
+        process.advance(WAIT).await?;
         let ahead = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis()
+            + WAIT.as_millis()
             + 10_000;
         ensure!(
             u128::from(challenge["expires_at_ms"].as_u64().unwrap()) > ahead,
@@ -575,7 +581,7 @@ async fn enrolled_identity_reconnect_health_and_sigterm() -> Result<()> {
     db.backup(&backups)?;
     let backup = db.last_backup_ms()?.unwrap();
     drop(db);
-    let second = Process::start(&cfg).await?;
+    let second = Process::clocked(&cfg).await?;
     assert!(second.health().await?["last_backup_ms"].as_u64().unwrap() >= backup);
     assert_eq!(second.http(path, Some(&body)).await?.0, 403);
     let mut full = prove(&second, &key, &encryption, true).await?;
@@ -1093,22 +1099,57 @@ async fn stop_with_an_incomplete_request() -> Result<()> {
     host.stop().await
 }
 
+const CLOCK_CONFIG: &str = "SILENT_MACHINE_TEST_CONFIG";
+type Clock = tokio::sync::Mutex<(tokio::process::ChildStdin, tokio::process::ChildStdout)>;
+
+impl Process {
+    // Run the same service in an isolated process with its own Tokio clock.
+    // There is one jump, after the challenge, acknowledged before any reply.
+    async fn clocked(cfg: &Path) -> Result<Self> {
+        let child = tokio::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "silent_machine_has_only_seconds_to_prove_identity",
+                "--nocapture",
+            ])
+            .env(CLOCK_CONFIG, cfg)
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut host = Self::listener(cfg, child, true).await?;
+        host.clock = Some(tokio::sync::Mutex::new((
+            host.child.stdin.take().context("clock input")?,
+            host.child.stdout.take().context("clock output")?,
+        )));
+        Ok(host)
+    }
+
+    async fn advance(&self, elapsed: Duration) -> Result<()> {
+        let mut clock = self.clock.as_ref().context("test clock")?.lock().await;
+        clock.0.write_u64(elapsed.as_millis().try_into()?).await?;
+        ensure!(timeout(Duration::from_secs(15), clock.1.read_u8()).await?? == 1);
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn silent_machine_has_only_seconds_to_prove_identity() -> Result<()> {
-    // Only this test child owns the service clock. Wait for the parent to
-    // receive the challenge before skipping the first eight silent seconds.
     const SKIP: Duration = Duration::from_secs(8);
-    const FIXTURE: &str = "SILENT_MACHINE_TEST_CONFIG";
-    if let Some(path) = std::env::var_os(FIXTURE) {
+    if let Some(path) = std::env::var_os(CLOCK_CONFIG) {
         let cfg = Config::read(Path::new(&path))?;
         let skip = async {
-            tokio::task::spawn_blocking(|| {
-                std::io::Read::read_exact(&mut std::io::stdin(), &mut [0])
+            let ms = tokio::task::spawn_blocking(|| {
+                let mut bytes = [0; 8];
+                std::io::Read::read_exact(&mut std::io::stdin(), &mut bytes)?;
+                std::io::Result::Ok(u64::from_be_bytes(bytes))
             })
             .await??;
             tokio::time::pause();
-            tokio::time::advance(SKIP).await;
+            tokio::time::advance(Duration::from_millis(ms)).await;
             tokio::time::resume();
+            std::io::stdout().write_all(&[1])?;
+            std::io::stdout().flush()?;
             anyhow::Ok(())
         };
         tokio::try_join!(service::host::serve(cfg), skip)?;
@@ -1117,23 +1158,12 @@ async fn silent_machine_has_only_seconds_to_prove_identity() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let cfg = setup(temp.path())?;
     service::host::initialize(&Config::read(&cfg)?).await?;
-    let child = tokio::process::Command::new(std::env::current_exe()?)
-        .args([
-            "--exact",
-            "silent_machine_has_only_seconds_to_prove_identity",
-            "--nocapture",
-        ])
-        .env(FIXTURE, &cfg)
-        .kill_on_drop(true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut host = Process::listener(&cfg, child, true).await?;
+    let host = Process::clocked(&cfg).await?;
     let (mut socket, _) = challenge(&host).await?;
     let start = tokio::time::Instant::now();
-    host.child.stdin.take().unwrap().write_all(&[1]).await?;
+    host.advance(SKIP).await?;
     assert!(matches!(
-        timeout(Duration::from_secs(12) - SKIP, socket.next()).await?,
+        tokio::time::timeout_at(start + Duration::from_secs(12) - SKIP, socket.next()).await?,
         None | Some(Err(_)) | Some(Ok(Message::Close(_)))
     ));
     assert!(start.elapsed() + SKIP >= Duration::from_secs(9));
