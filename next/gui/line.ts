@@ -659,7 +659,8 @@ export class Matrix {
     else if (reload) reasons.add("The agent stopped");
     const recovery = this.#reload && launchAction(summary);
     if (recovery) reasons.add("Choose Reload to review " + recovery + ".");
-    else if (start.tag !== "ready") reasons.add(start.reason ?? "Start unconfirmed.");
+    // A start under way is progress. The page says so itself, beside a spinner.
+    else if (start.tag !== "ready" && start.tag !== "starting") reasons.add(start.reason ?? "Start unconfirmed.");
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
     return {
       ...this.#actions.show(summary),
