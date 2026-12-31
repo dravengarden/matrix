@@ -475,6 +475,7 @@ fn choices(
     db: Journal,
     routes: &std::collections::BTreeMap<String, Route>,
     translation: bool,
+    blocks: bool,
 ) -> axum::Router {
     use axum::{Extension, Json, http::StatusCode, routing::get};
     use serde_json::json;
@@ -575,6 +576,9 @@ fn choices(
         if cfg.session_memory {
             list["session_memory"] = json!(true);
         }
+    }
+    if blocks {
+        list["translation_blocks"] = json!(true);
     }
     if translation {
         list["settings_translation"] = json!(true);
@@ -1235,7 +1239,23 @@ pub(super) fn connect(
         super::mcp::install(cfg, policy, &machines, &service, &routes)?;
     }
     let translation = super::translation::routes(cfg, db.clone(), stop.clone())?;
-    let mut controls = choices(pins, cfg, db.clone(), &routes, translation.is_some());
+    // No production binding until shared sign-in and Machine admission are live.
+    let blocks = if cfg.settings_translation.is_none() {
+        super::blocks::routes(None, db.clone())?
+    } else {
+        None
+    };
+    let mut controls = choices(
+        pins,
+        cfg,
+        db.clone(),
+        &routes,
+        translation.is_some(),
+        blocks.is_some(),
+    );
+    if let Some(blocks) = blocks {
+        controls = controls.merge(blocks);
+    }
     controls = controls.merge(dashboard::fleet::routes(cfg, &routes, machines.clone()));
     if cfg.settings_observability {
         controls = controls.merge(ui_history::routes(cfg));

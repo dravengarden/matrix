@@ -137,6 +137,7 @@ mod tests {
             ("service_invalid_events", "issue") => "1",
             ("push_queue", "body") => "CAST('{\"session\":\"a\"}' AS BLOB)",
             ("link_private", "raw") => "'{\"frame\":{\"session_id\":\"a\"}}'",
+            ("reader_cache", "owner" | "key") => "'k'",
             ("hidden_calls", "call") => "'call'",
             ("agent_call_wait", "attempt")
             | ("link_targets", "id")
@@ -193,7 +194,8 @@ mod tests {
              INSERT INTO attempts VALUES('t','s',1,'a',0,1,NULL);
              INSERT INTO service_unbound VALUES(1,'a','w',1);
              INSERT INTO agent_calls(call,caller,child,operation,input_digest,purpose,account,prompt,text_digest,created_ms,state,notice)
-             VALUES('call','a','c','o','','task','','','',0,'finished','');",
+             VALUES('call','a','c','o','','task','','','',0,'finished','');
+             INSERT INTO reader_sources VALUES('k','k','a');",
         )?;
         Ok((dir, db, tables))
     }
