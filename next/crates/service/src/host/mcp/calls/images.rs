@@ -75,6 +75,11 @@ pub(super) async fn start(d: &Door, args: Value, op: String) -> Value {
         Err(e) => return e,
     };
     let parent = &d.binding.launch.session_id;
+    // On this Machine preparation replaces a child's snapshot. Serialize
+    // receipt lookup through admission so duplicate starts cannot replace it.
+    let Ok(_guard) = d.sources.image_preparation.try_lock() else {
+        return json!({"schema":1,"state":"error","error":{"code":"image_preparation_busy","admission":"unknown"}});
+    };
     let hash = images::operation(&args, start.notify);
     match images::replay(&d.root, parent, &op, &hash) {
         Ok(Some(v)) => return ok(v),
@@ -105,7 +110,9 @@ pub(super) async fn start(d: &Door, args: Value, op: String) -> Value {
         cwd: prepared.cwd,
         profile: ex::ImageProfile::ImageV1,
     };
-    if !prepared.files.is_empty()
+    let expected_suffix = format!("/managed/{}/workspace", b.session_id);
+    if !b.cwd.ends_with(&expected_suffix)
+        || !prepared.files.is_empty()
         || !b.accepts(&b.session_id, &d.machine, &b.cwd)
         || !available(d)
         || !m.link(&d.machine).calls_open(&d.binding)
@@ -174,7 +181,7 @@ pub(super) async fn deliver(d: &Door, mut value: Value) -> Value {
     let Some(peers) = d.peers.upgrade() else {
         return no("machine_unavailable");
     };
-    if d.machine != batch.pin.binding.machine_id {
+    if d.machine != batch.pin.binding.machine_id || batch.pin.account != d.binding.account {
         return no("machine_unavailable");
     }
     let mut paths = vec![];

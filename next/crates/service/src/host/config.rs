@@ -446,6 +446,7 @@ impl Config {
             selection: self.selection_review.clone(),
             reach: self.agent_reach.clone(),
             agent_messages: self.agent_messages,
+            image_generations: self.image_generations.clone(),
             agent_widgets: self.agent_widgets,
             agent_sessions: self.agent_sessions,
             agent_create: self.agent_create,

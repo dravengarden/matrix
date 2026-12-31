@@ -186,6 +186,10 @@ fn collect(update: &Value, items: &mut Vec<(ImageArtifact, String)>) -> Result<(
     }
     for block in update["content"].as_array().into_iter().flatten() {
         let image = &block["content"];
+        ensure!(
+            image.get("cowboyArtifactRejected").is_none(),
+            "artifact_invalid"
+        );
         if block["type"] != "content" || image["type"] != "image" {
             continue;
         }
