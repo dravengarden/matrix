@@ -230,7 +230,9 @@ unclear, keep sends blocked and investigate before any release.
 
 ## Permanent deletion and Empty Trash
 
-Both are off by default. For a standalone installation with Trash already on,
+Both are off by default. Use a service that groups forks moved together
+for expiry. Earlier builds could delete a fork while showing its parent
+and children as kept. For a standalone installation with Trash already on,
 prepare a private candidate from the current configuration. Have an independent
 reader check the deletion paths before release. Use a fresh output file.
 
