@@ -183,7 +183,9 @@ def run(logs, out, index=None):
         if not base:
             base = git("rev-parse", rev + "^1").strip()
         if (base, rev, product) not in cache:
-            info = select(base, rev, edges, product_only=product).as_dict()
+            info = select(
+                base, rev, edges, product_only=product, retrospective=True
+            ).as_dict()
             info.update(
                 model.cost(info["tests"], edges.seconds),
                 base=base,
@@ -209,7 +211,11 @@ def run(logs, out, index=None):
         labels = info["tests"]
         b, r, j = [
             sum(t.startswith(k) for t in labels)
-            for k in ("stand:", ("gate:", "native:"), "bun:")
+            for k in (
+                "stand:",
+                ("gate:", "native:", "joined:", "websocket:", "guards:"),
+                "bun:",
+            )
         ]
         other = ", ".join(
             k
@@ -218,6 +224,9 @@ def run(logs, out, index=None):
                 (
                     "gate:",
                     "native:",
+                    "joined:",
+                    "websocket:",
+                    "guards:",
                     "stand:",
                     "bun:",
                     "group:",

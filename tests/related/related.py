@@ -643,7 +643,70 @@ def route_recorded(plan, path, text, ranges, records):
         plan.gap(key, group)
 
 
-def select(base, head, edges=(), product_only=False, *, paths=None):
+def historical_matches(edges, rev, path, ranges):
+    """Retrospective only. Transfer unchanged lines to the reference index."""
+    if REF not in edges.stores or rev == REF or path not in edges.stores[REF]["files"]:
+        return
+    changes = list(
+        hunks(git("diff", "--no-renames", "--no-textconv", "-U0", rev, REF, "--", path))
+    )
+    projected = []
+    for start, count in ranges:
+        for line in range(start, start + count):
+            delta = 0
+            for old, before, _, after in changes:
+                if line < old + (not before):
+                    break
+                if line < old + before:
+                    delta = None
+                    break
+                delta += after - before
+            if delta is None:
+                continue
+            n = line + delta
+            if (
+                projected
+                and projected[-1][1] == delta
+                and projected[-1][0] + projected[-1][2] == n
+            ):
+                projected[-1][2] += 1
+            else:
+                projected.append([n, delta, 1])
+    for first, delta, count in projected:
+        for row in edges.matches(REF, path, [(first, count)]):
+            a, b = row["first"], row["last"]
+            yield dict(
+                row,
+                first=max(a, first) - delta,
+                last=min(b, first + count - 1) - delta,
+                tree=rev,
+                proof=f"historical projection to {REF[:10]}:{a}-{b} " + row["proof"],
+            )
+
+
+def prefer_records(plan):
+    # The opposite tree can name the same check through a source fallback.
+    # Do not schedule another copy under the shorter name.
+    for key in list(plan.links):
+        if key.startswith("stand:") and "@" not in key:
+            if any(k.startswith(key + "@") for k in plan.links):
+                del plan.links[key]
+        elif key.startswith(("native:", "gate:", "guard:")) and key.count(":") == 1:
+            short = key.split(":")[1]
+            qualified = [
+                k
+                for k in plan.links
+                if k.startswith(("gate:", "joined:", "guards:", "websocket:"))
+                and k.endswith("::" + short)
+                and any(x.startswith("recorded ") for x in plan.links[k])
+            ]
+            if len(qualified) == 1:
+                del plan.links[key]
+
+
+def select(
+    base, head, edges=(), product_only=False, *, paths=None, retrospective=False
+):
     plan = Plan()
     paths = (
         paths
@@ -694,6 +757,8 @@ def select(base, head, edges=(), product_only=False, *, paths=None):
                 ]
                 if isinstance(edges, Profiles):
                     matches.extend(edges.matches(rev, path, ranges))
+                    if retrospective:
+                        matches.extend(historical_matches(edges, rev, path, ranges))
                 route_recorded(plan, path, text, ranges, matches)
             if "deleted file mode" in diff:
                 plan.gap(path + " removed", "surviving callers of " + path)
@@ -703,6 +768,7 @@ def select(base, head, edges=(), product_only=False, *, paths=None):
             for name in source(REF, "tests/next-release/cases.txt").splitlines():
                 if name.startswith(prefix):
                     plan.links["stand:" + name].update(evidence)
+    prefer_records(plan)
     # Subsumption: a file group already contains these individual tests.
     for key in list(plan.links):
         if key.startswith("bun:") and "#" in key and key.split("#")[0] in plan.links:

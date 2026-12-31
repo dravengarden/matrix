@@ -207,6 +207,42 @@ class Related(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_edges(index)
 
+    def test_short_fallback_is_not_a_second_execution(self):
+        from related import prefer_records
+
+        plan = Plan()
+        for case in ("stand:wholeCard", "gate:states_and_notices_have_one_order"):
+            plan.add(case, "source-text fallback: example")
+        for case in (
+            "stand:wholeCard@webkit-phone",
+            "gate:service:join::gui_read::states_and_notices_have_one_order",
+        ):
+            plan.add(case, "recorded example")
+        prefer_records(plan)
+        self.assertEqual(
+            set(plan.links),
+            {
+                "real:walk",
+                "stand:wholeCard@webkit-phone",
+                "gate:service:join::gui_read::states_and_notices_have_one_order",
+            },
+        )
+
+    def test_projection_is_retrospective_only(self):
+        from profiles import Profiles
+        from related import historical_matches
+        from unittest.mock import patch
+
+        edges = Profiles()
+        edges.stores[REF] = dict(
+            files={"a.rs": [[1, 6, 0]]}, sets=["x1"], cases=["gate:service:one"]
+        )
+        with patch("related.git", return_value="@@ -1,1 +1,2 @@\n"):
+            self.assertFalse(list(edges.matches(BASE, "a.rs", [(1, 3)])))
+            rows = list(historical_matches(edges, BASE, "a.rs", [(1, 3)]))
+            self.assertEqual([(r["first"], r["last"]) for r in rows], [(2, 3)])
+            self.assertIn("historical projection", rows[0]["proof"])
+
     def test_positive_segments_and_revision(self):
         root = Path.cwd()
         path = "next/crates/service/src/http.rs"
