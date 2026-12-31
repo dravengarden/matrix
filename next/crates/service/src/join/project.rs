@@ -150,8 +150,8 @@ impl Joined {
         self.db.read_with(|tx| Self::checkout_in(tx, s))
     }
     pub(super) fn checkout_in(tx: &Transaction<'_>, s: &str) -> Result<Checkout> {
-        if super::calls::image_child(tx, s)? {
-            return Ok(Checkout::Failed("Image calls unavailable".into()));
+        if let Some(pin) = super::calls::images::pin(tx, s)? {
+            return Ok(Checkout::Ready(pin.binding.cwd));
         }
         // A link binding may precede Create. Claim always requires a registration
         // and checks the committed project again before the first byte.
@@ -241,7 +241,7 @@ pub(crate) fn finish(
 // Hello always carries the list, including when it is empty. Partial
 // inventories without workspaces leave the last advertisement intact.
 pub(super) struct Roots {
-    workspaces: Vec<machine_wire::MachineWorkspace>,
+    pub(super) workspaces: Vec<machine_wire::MachineWorkspace>,
     paths: std::collections::BTreeSet<String>,
     legacy: Option<String>,
     account: Option<String>,

@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Debug)]
 pub(crate) struct Start {
+    pub image: Option<images::Pin>,
     pub provider: String,
     pub purpose: String,
     pub instruction: String,
@@ -16,7 +17,7 @@ pub(crate) struct Start {
 }
 impl Start {
     pub(super) fn request(&self, root: &Joined, parent: &str, source: &str) -> Result<CallStart> {
-        let review = self.purpose != "analysis";
+        let review = self.purpose != "analysis" && self.image.is_none();
         let provider = if self.provider == "auto" && (!review || !root.review_routing) {
             root.preferred_target(parent)?
                 .unwrap_or_else(|| source.into())
@@ -30,7 +31,7 @@ impl Start {
         );
         Ok(CallStart {
             provider,
-            account: None,
+            account: self.image.as_ref().map(|p| p.account.clone()),
             project: None,
             purpose: if review {
                 CallPurpose::Review
@@ -138,6 +139,9 @@ impl Row {
         };
         let mut value = json!({"call_id":self.id,"request_id":op,"child_session_id":self.child,"state":state,"purpose":self.managed_purpose(),
       "provider":root.registration(&self.child)?.provider,"created_at_ms":created,"updated_at_ms":ended.unwrap_or(created),"finished_at_ms":ended});
+        if self.managed_purpose() == "image_generate" {
+            images::project(root, &self.id, &mut value)?;
+        }
         if self.digest.starts_with("notify:") {
             value["notice_delivery"] = json!(notice);
         }
@@ -176,6 +180,9 @@ pub(super) fn page(
 
 pub(super) fn answer(root: &Joined, row: &Row, offset: u64) -> Result<Value> {
     let mut value = row.summary(root)?;
+    if row.managed_purpose() == "image_generate" {
+        return Ok(value);
+    }
     if let Some(id) = row.attempt(root)?
         && let Some(mut a) = root.final_answer(&row.child, &id, offset, reply::PAGE)?
     {

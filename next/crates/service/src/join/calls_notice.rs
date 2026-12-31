@@ -30,13 +30,18 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
         "needs_person" => "a person must look",
         other => other,
     };
-    let text = format!(
-        "Call {id} ended: {result}. Read it with matrix_execute, action calls.result and arguments {{\"call\":\"{id}\"}}."
-    );
+    let notice = |key: &str| {
+        format!(
+            "Call {id} ended: {result}. Read it with matrix_execute, action calls.result and arguments {{\"{key}\":\"{id}\"}}."
+        )
+    };
+    // The native result reader is also responsible for delivery of an image.
     let changed = tx.execute(
-        "UPDATE agent_calls SET state=?,ended_ms=?,notice_text=?,notice=CASE WHEN input_digest LIKE 'silent:%' THEN 'dropped' ELSE 'owed' END
+        "UPDATE agent_calls SET state=?,ended_ms=?,
+        notice_text=CASE WHEN input_digest GLOB 'notify:image_generate:*' THEN ? ELSE ? END,
+        notice=CASE WHEN input_digest LIKE 'silent:%' THEN 'dropped' ELSE 'owed' END
         WHERE call=? AND state='open'",
-        (state, now, text, id),
+        (state, now, notice("call_id"), notice("call"), id),
     )?;
     if changed == 0 && matches!(state, "finished" | "failed" | "stopped") {
         tx.execute(
@@ -903,6 +908,7 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
     for (tag, want) in [
         ("silent:analysis:abc", "dropped"),
         ("notify:design_review:abc", "owed"),
+        ("notify:image_generate:abc", "owed"),
         ("abcdef", "owed"),
     ] {
         tx.execute(
@@ -911,6 +917,26 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
         )?;
         rest(&tx, tag, "finished", 1)?;
         rest(&tx, tag, "finished", 2)?;
+        let text: String = tx.query_row(
+            "SELECT notice_text FROM agent_calls WHERE call=?",
+            [tag],
+            |r| r.get(0),
+        )?;
+        let arguments = text
+            .split_once(" and arguments ")
+            .unwrap()
+            .1
+            .strip_suffix('.')
+            .unwrap();
+        let key = if tag == "notify:image_generate:abc" {
+            "call_id"
+        } else {
+            "call"
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(arguments)?,
+            json!({(key):tag})
+        );
         assert_eq!(
             tx.query_row(
                 "SELECT notice,ended_ms FROM agent_calls WHERE call=?",
