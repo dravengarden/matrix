@@ -1,4 +1,4 @@
-//! review.start: the review of a selected file on the Review fork.
+//! review.start: fresh reviews and the selected file on a Review fork.
 use super::{
     Ask, Door, Family,
     answer::{no, ok, refused, uncertain},
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 pub(super) const FAMILY: Family = Family {
     operations: &["review.start"],
     receipts: None,
-    open: |door| door.selection,
+    open: |door| door.policy.mode == super::calls::Mode::Reviews,
     answer: |door, ask| Box::pin(answer(door, ask)),
 };
 
@@ -22,7 +22,9 @@ pub(super) const TOPIC: Topic = Topic {
     open: |door| door.policy.mode != Mode::List,
     value: |door| json!({"types":calls::text(door) + &selection(door)}),
     actions: selection,
-    cards: &[("review.start", SELECTION_HELP)],
+    cards: &[("review.start", |door| {
+        String::from("review.start {focus?,design?} starts a fresh review.") + &selection(door)
+    })],
 };
 
 fn selection(door: &Door) -> String {
@@ -34,6 +36,12 @@ fn selection(door: &Door) -> String {
 }
 
 async fn answer(door: Door, ask: Ask) -> Value {
+    if ask.arguments.get("files").is_none() {
+        return super::calls::answer(door, ask).await;
+    }
+    if !door.selection {
+        return super::help::missing("review.start");
+    }
     let Ask {
         arguments,
         operation: Some(op),

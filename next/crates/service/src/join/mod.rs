@@ -8,6 +8,7 @@ mod call_presets;
 mod call_visibility;
 pub mod calls;
 mod calls_notice;
+mod control;
 mod delivery_policy;
 mod direct;
 mod documents;
@@ -649,7 +650,10 @@ impl Joined {
             }));
         }
         let by = caller.sender();
-        let more = self.prepare_more(&caller, request)?;
+        let more = match call.as_ref().and_then(|c| c.long_text(request)) {
+            Some(body) => Some(body),
+            None => self.prepare_more(&caller, request)?,
+        };
         let reference = more.as_ref().map(uploads::More::reference).transpose()?;
         let submit =
             |text: &str| json!({"id":op,"text":reference.as_deref().unwrap_or(text),"by":by});
