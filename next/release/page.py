@@ -26,10 +26,10 @@ KEEP = Path.home() / ".local/state/matrix-next-pages"
 PAGES = "/opt/matrix-next/pages"
 KIT = "/var/tmp/matrix-next-sixteenth-tools"
 SITE, BUNDLE, LOCAL = "https://next.stormbird.xyz", "https://matrix-app.stormbird.xyz", "https://localhost:34871"
-SMOKE = ["chromium-phone longAway", "chromium-phone typeAfterSend", "chromium-phone switched", "chromium-desktop switched"]
+SMOKE = ["chromium-desktop releaseSmoke", "chromium-phone releaseSmoke", "chromium-phone longAway", "chromium-phone typeAfterSend", "chromium-phone switched"]
 # The web build and the adapter read nothing else. Generated contracts belong to the service, so they are not here.
 PAGE = re.compile(r"(web|next/gui|next/release|tests|docs)/|next/install/([\w-]+-guard\.(ts|js)|machines-navigation\.ts|assemble\.py|adapter\.sh)$"
-                  r"|next/install/bundle/(start|worker)\.js$|.*\.md$")
+                  r"|next/install/bundle/(start|worker)\.js$|tools/provider-marks\.ts$|.*\.md$")
 CAREFUL = re.compile(r"log-?in|sign-?(in|out)|account|claude|auth|device-?proof", re.I)
 GROWS = ("log ", "attempts ", "service_begin ", "service_end ", "service_ops ")
 started = time.time()
