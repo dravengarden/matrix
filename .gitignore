@@ -54,6 +54,6 @@ tools/__pycache__/
 components/*/node_modules/
 dist/third-party/
 
-# Standalone Storybook 11 workbench
-storybook/node_modules/
-storybook/storybook-static/
+# Construct stories
+stories/node_modules/
+stories/site/

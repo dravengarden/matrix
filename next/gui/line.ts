@@ -28,7 +28,7 @@ import { LATER } from "./held.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
 import { agentId, homes, inventory, places, type Told } from "./placements.ts";
 import { editFields, QueueLeases } from "./queueLease.ts";
-import { pageEdit, queueFrame } from "./pageQueue.ts";
+import { pageEdit, queueFrame, sameParts } from "./pageQueue.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
 import { arranges, Folders } from "./folders.ts";
 import { listMessage, SessionList } from "./sessionList.ts";
@@ -83,6 +83,7 @@ interface DraftSave {
 }
 
 interface Known {
+  searchBudget?: { pages: number; bytes: number };
   /** Last transcript position handed to the GUI. */
   position: number;
   projection: Projection;
@@ -221,6 +222,15 @@ const row = async (item: T_Entry, service: Service, session: string): Promise<Js
       : { origin: { kind: "cowboy", source: "call" } }),
   };
 };
+
+/** What the Machine settles by itself within seconds, in the words of the old
+ *  page (src/core/wait_reason.rs). Every other refusal of the floor needs a person. */
+const NETWORK_WAIT: ReadonlyMap<string, string> = new Map([
+  ["Machine disconnected", "waiting for Machine connection"],
+  ["Waiting for a signed floor observation", "waiting for the Machine network check"],
+  ["The Machine withdrew its floor observation", "waiting for the Machine network check"],
+  ["The floor observation is stale or the clocks disagree", "waiting for the Machine network check"],
+]);
 
 // A doubtful send is neither a draft nor a queued prompt. Keep its text
 // beside the warning without making it available to the queue dispatcher.
@@ -476,11 +486,11 @@ export class Matrix {
   /** The messages of a session and what became of them. The answers stay out
    *  unless `replies` asks: the conversation has them. A delivered message never
    *  changes again, so a page of these is read once. */
-  async #history(session: string, replies = false, fresh = false): Promise<T_RecordPage> {
+  async #history(session: string, replies = false, fresh = false, cancel?: AbortSignal): Promise<T_RecordPage> {
     for (;;) {
       const known = this.#known(session);
       const floor = Math.max(known.shown?.order ?? 0, known.record?.summary.order ?? 0);
-      const read = await this.#messages(session, replies, fresh);
+      const read = await this.#messages(session, replies, fresh, cancel);
       const order = read.summary.order ?? Infinity;
       // Asked for after all that is known here, and still older: the service
       // counts anew, and what was known does not compare with it.
@@ -495,7 +505,7 @@ export class Matrix {
       fresh = true;
     }
   }
-  async #messages(session: string, replies: boolean, fresh: boolean): Promise<T_RecordPage> {
+  async #messages(session: string, replies: boolean, fresh: boolean, cancel?: AbortSignal): Promise<T_RecordPage> {
     const before = replies ? undefined : this.#known(session).finished;
     let after = before?.after;
     const items: T_Entry[] = [...before?.items ?? []];
@@ -506,7 +516,7 @@ export class Matrix {
         tag: "history",
         session,
         ...(after === undefined ? {} : { after }),
-      }, undefined, !replies, fresh);
+      }, undefined, !replies, fresh, cancel);
       if (
         answer.tag !== "ok" ||
         answer.response.tag !== "record" ||
@@ -641,7 +651,10 @@ export class Matrix {
             steer.text,
         );
       }
-    if (summary.issue !== undefined && (!confirming || summary.queued > 0)) {
+    // As in the old page, only a prompt waits for the Machine. No notice follows
+    // when it has proved its network, so an idle session would keep the text.
+    const floor = summary.issue?.input_id === "floor" ? summary.issue.reason : undefined;
+    if (summary.issue !== undefined && ((!confirming && floor === undefined) || summary.queued > 0)) {
       const last = this.#sessions
         .get(summary.session)
         ?.record?.items.findLast((item) => !queued(item));
@@ -658,8 +671,14 @@ export class Matrix {
     else if (reload) reasons.add("The agent stopped");
     const recovery = this.#reload && launchAction(summary);
     if (recovery) reasons.add("Choose Reload to review " + recovery + ".");
-    else if (start.tag !== "ready") reasons.add(start.reason ?? "Start unconfirmed.");
+    // A start under way is progress. The page says so itself, beside a spinner.
+    else if (start.tag !== "ready" && start.tag !== "starting") reasons.add(start.reason ?? "Start unconfirmed.");
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
+    // Only alone is it no warning about the account.
+    const network = NETWORK_WAIT.get(floor ?? "");
+    const waits = network !== undefined && reasons.delete(floor ?? "");
+    const transient = waits && reasons.size === 0;
+    if (waits) reasons.add(network);
     return {
       ...this.#actions.show(summary),
       ...this.#service.questions.metadata(summary.session),
@@ -709,6 +728,7 @@ export class Matrix {
           : { attention: { approvals, questions } }),
       ...(queuedEnd(summary) || summary.issue?.input_id?.startsWith("worker:check:") ? { next_delivery_check: true }
         : (reload || recovery || deliveryAttempt(summary)) && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
+      ...(transient ? { resource_wait_kind: "transient" } : {}),
       ...(reasons.size === 0 ? {} : { resource_wait: [...new Set([...reasons].map(reason => this.#wait(reason)))].join(deliveryAttempt(summary) ? " · " : "\n") }),
       ...(usage === undefined
         ? {}
@@ -794,13 +814,13 @@ export class Matrix {
   }
 
   /** The same for the conversation the page is about to open. */
-  earlyConversation(session: string, call?: Call): void {
+  earlyConversation(session: string, call?: Call, cancel?: AbortSignal): void {
     if (this.#hidden || this.#deleted.has(session) || !newSession(session)) return;
-    this.#service.early("/v1/commands", { tag: "history", session }, true, call);
+    this.#service.early("/v1/commands", { tag: "history", session }, true, call, cancel);
     if (!this.#service.expects(session)) {
       // Before the offers arrive there is no throughput estimate yet.
-      const limit = this.#service.adaptive ? this.#service.tail(session) : 32;
-      this.#service.early("/v1/transcript", {session, limit}, false, call);
+      const limit = !cancel && this.#service.adaptive ? this.#service.tail(session) : 32;
+      this.#service.early("/v1/transcript", {session, limit}, false, call, cancel);
     }
   }
 
@@ -865,7 +885,7 @@ export class Matrix {
     });
   }
 
-  async #queue(record: T_RecordPage, confirmed: readonly string[], opening = false): Promise<Json> {
+  async #queue(record: T_RecordPage, confirmed: readonly string[], opening = false, cancel?: AbortSignal): Promise<Json> {
     // A steer can reserve or return the draft between the two reads.
     // Refresh both once without dropping the receipt line or replaying a write.
     let drafts: readonly Json[];
@@ -910,6 +930,8 @@ export class Matrix {
     };
     // Drain only after all reads succeeded. A lease update may be the first
     // complete snapshot after a saved edit lost its history response.
+    // A switched-away bootstrap never reaches the page.
+    cancel?.throwIfAborted();
     saved.clear();
     return patch;
   }
@@ -918,8 +940,9 @@ export class Matrix {
     const value = Object.fromEntries(rows.flatMap(row => row.handoff_version ? [[`session_context:${row.session}`, row.handoff_version]] : []));
     if (Object.keys(value).length) send?.({type:"sync_patch",state:"preferences",version:++this.#version,value,confirmed:[],resync:true});
   }
+  readable?: () => void;
   /** `shelf` are the sessions this device knew before. */
-  async connect(send: Send, offers?: unknown, shelf: readonly string[] = [], preview?: Send): Promise<void> {
+  async connect(send: Send, offers?: unknown, shelf: readonly string[] = [], preview?: Send, watched?: Promise<void>): Promise<void> {
     const generation = ++this.#generation;
     this.#closed = false;
     // Only upserts until the entire directory is known. A partial sessions
@@ -930,7 +953,10 @@ export class Matrix {
       if (!preview || !ready || generation !== this.#generation || !first) return;
       for (const row of first) if (!this.#deleted.has(row.session)) preview({type:"session_updated", session:this.#meta(row)});
     };
-    const listing = this.#listing(rows => { first = rows; show(); });
+    // A conversation needs the verified identity and offers. Only the list
+    // has to start after the watch so no intervening change is missed.
+    const list = () => this.#listing(rows => { first = rows; show(); });
+    const listing = watched ? watched.then(list) : list();
     listing.catch(() => undefined);
     const offered = await offers;
     if (generation !== this.#generation) return;
@@ -955,6 +981,7 @@ export class Matrix {
     this.#trash.empty = record(offered) && offered["empty_trash"] === true;
     this.#library = record(offered) && offered["draft_library"] === true;
     ready = true;
+    this.readable?.();
     show();
     const [listed, arranged] = await Promise.all([listing, this.#folders.open(offered)]);
     if (generation !== this.#generation) return;
@@ -1315,6 +1342,9 @@ export class Matrix {
   #growing: Growing | undefined;
   #grewUntil = 0;
 
+  select(session: string): void {
+    if (this.#growing && this.#growing.session !== session) this.#cut();
+  }
   /** One conversation at a time comes as a stream, the one that is seen. A
    *  stream that ended by itself is not opened again at once. */
   #grow(session: string): void {
@@ -1495,7 +1525,7 @@ export class Matrix {
     }
   }
 
-  async #prior(session: string, from: number, missing: Set<string>) {
+  async #prior(session: string, from: number, missing: Set<string>, cancel?: AbortSignal) {
     const projection = new Projection();
     // Walking backwards, keep only the newest activity per child until
     // we find the matching request on the other side of the page edge.
@@ -1504,8 +1534,8 @@ export class Matrix {
     let before = from;
     // The start of a long turn can be far back: each step looks further ahead.
     for (let count = 1; missing.size !== 0; count = Math.min(count * 2, 4)) {
-      this.#ahead(session, before, count);
-      const page = await this.#service.transcript(session, { before });
+      this.#ahead(session, before, count, cancel);
+      const page = await this.#service.transcript(session, { before }, cancel);
       previous ??= page;
       for (const frame of page.events.toReversed()) {
         const result = shown(session, frame);
@@ -1544,13 +1574,23 @@ export class Matrix {
   }
 
   // A metadata-only page must not make earlier rows unreachable.
-  async #window(session: string, before?: number, bootstrap = false) {
+  async #window(session: string, before?: number, bootstrap = false, cancel?: AbortSignal, cached = false) {
     const pages: Page[] = [];
     const opening = before === undefined;
     let prefix: Envelope | undefined;
     let budget = 4 * 1024 * 1024;
     for (;;) {
-      const read = await this.#service.transcript(session, before === undefined ? {} : { before });
+      // A running reply can fill the line with hundreds of KB before a
+      // permission question gets a turn. Use two chunks for a new opening.
+      // For a device copy, allow a weak-line page to overlap a nearby tail
+      // without waiting for another read. Always reuse an in-flight request.
+      const row = this.#known(session).shown;
+      const sizeFirst = bootstrap && this.#service.adaptive && !this.#service.expects(session);
+      const busy = row?.activity === "busy" && !row.approvals && !row.questions;
+      const range = before !== undefined ? { before }
+        : sizeFirst && cached ? { limit: 32 }
+        : sizeFirst && busy ? { limit: 2 } : {};
+      const read = await this.#service.transcript(session, range, cancel);
       // Nothing before a clear is shown again, here as on a page that saw it happen.
       const cleared = read.events.findLastIndex((event) => {
         const result = shown(session, event);
@@ -1578,7 +1618,7 @@ export class Matrix {
               row.update["messageId"] === id))) {
             prefix = head;
             before = from;
-            this.#ahead(session, before, Math.min(2 ** (pages.length - 1), 4, 8 - pages.length));
+            this.#ahead(session, before, Math.min(2 ** (pages.length - 1), 4, 8 - pages.length), cancel);
             continue;
           }
         }
@@ -1586,7 +1626,7 @@ export class Matrix {
       if (rows.length > 0) {
         const missing = priorEdges(rows);
         const phaseOnly = missing.size === 1 && missing.has("phase");
-        const { projection, previous } = await this.#prior(session, from, missing);
+        const { projection, previous } = await this.#prior(session, from, missing, cancel);
         if (bootstrap && phaseOnly && before === undefined && page.events.length === 128 && previous) {
           const tail = this.#textTail(session, previous);
           const first = tail?.events[0];
@@ -1681,7 +1721,7 @@ export class Matrix {
       : "Scheduled drafts not sent. Their times passed in Trash. Check Drafts." }];
   }
 
-  async bootstrap(session: string, signal?: AbortSignal): Promise<Json | undefined> {
+  async bootstrap(session: string, signal?: AbortSignal, cancel?: AbortSignal, cached = false): Promise<Json | undefined> {
     if (this.#deleted.has(session)) return;
     const generation = this.#generation;
     const start = performance.now();
@@ -1690,16 +1730,20 @@ export class Matrix {
     signal?.addEventListener("abort", ended, { once: true });
     const early = this.#service.expects(session);
     return this.#serial(session, async () => {
+      cancel?.throwIfAborted();
       const debt = this.#known(session).owed;
-      const asked = this.#history(session);
+      const asked = this.#history(session, false, false, cancel);
       asked.catch(() => undefined);
-      if (!this.#service.adaptive) this.#earlier(session);
-      const { pages, reached, projection } = await this.#window(session, undefined, true);
+      if (!this.#service.adaptive) this.#earlier(session, cancel);
+      const { pages, reached, projection } = await this.#window(session, undefined, true, cancel, cached);
 
       const history = await asked;
       await this.#noticeHistory(session, pages);
+      cancel?.throwIfAborted();
       if (this.#deleted.has(session) || generation !== this.#generation) return;
       this.#known(session).projection = projection;
+      this.#known(session).searchBudget = { pages: 8, bytes: 4 * 1024 * 1024 };
+      this.#charge(session, pages);
       const events = pages.flatMap((page) => this.#take(session, page, false));
       this.#opened.add(session);
       this.#probeSide(session);
@@ -1707,7 +1751,7 @@ export class Matrix {
       if ("options" in history.summary && history.summary.last >= known.position)
         known.options = history.summary.options;
       const options = this.#told(session);
-      const queue = await this.#queue(history, [], true);
+      const queue = await this.#queue(history, [], true, cancel);
       if (this.#deleted.has(session) || generation !== this.#generation) return;
       // The list can have shown more while the texts were read.
       const late = older(history.summary, known.shown);
@@ -1750,23 +1794,25 @@ export class Matrix {
       } else if (early || late) known.owed++;
       else known.paid = Math.max(known.paid, debt);
       if (this.#hidden && this.looking() !== session) this.#deferredSessions.add(session);
-      queueMicrotask(() => this.#settle(session));
+      // connect pays this debt after the watch and list arrive. Paying
+      // earlier could consume a change with no live recipient.
+      if (this.#send) queueMicrotask(() => this.#settle(session));
       return result;
     }).finally(() => signal?.removeEventListener("abort", ended));
   }
 
   /** A long turn needs the frames before the newest ones as well. The list says
    *  where these end, so both are asked for at once. A wrong guess is unused. */
-  #earlier(session: string): void {
+  #earlier(session: string, cancel?: AbortSignal): void {
     const last = this.#actions.row(session)?.last ?? 0;
-    this.#ahead(session, last - this.#service.tail(session) + 1, 1);
+    this.#ahead(session, last - this.#service.tail(session) + 1, 1, cancel);
   }
   /** Older frames never change, and a page holds 128 of them unless they are
    *  large. A guess that does not fit is unused. */
-  #ahead(session: string, before: number, count: number): void {
+  #ahead(session: string, before: number, count: number, cancel?: AbortSignal): void {
     if (this.#service.adaptive) return;
     for (let i = 0; i < count && before - i * 128 > 1; i++)
-      this.#service.early("/v1/transcript", { session, limit: 128, before: before - i * 128 });
+      this.#service.early("/v1/transcript", { session, limit: 128, before: before - i * 128 }, false, undefined, cancel);
   }
 
   /** The details the page shows beside the row of a session. */
@@ -1965,8 +2011,21 @@ export class Matrix {
     return { events, next_before_seq: from, reached_start: false };
   }
 
+  // Only automatic lookups have a budget. A press or scroll can always continue.
+  canSeek(session: string): boolean {
+    const left = this.#sessions.get(session)?.searchBudget;
+    return !!left && left.pages > 0 && left.bytes > 0 && this.looking() === session;
+  }
+  #charge(session: string, pages: readonly Page[]): void {
+    const left = this.#sessions.get(session)?.searchBudget;
+    if (!left) return;
+    left.pages -= pages.length;
+    for (const page of pages) for (const event of page.events) left.bytes -= event.frame.length;
+  }
+
   async #projected(session: string, before?: number) {
     const { pages, from, reached, projection } = await this.#window(session, before);
+    this.#charge(session, pages);
     await this.#noticeHistory(session, pages);
     const reviewer = this.#known(session).record?.summary.review_model;
     return {
@@ -2100,11 +2159,12 @@ export class Matrix {
    *  for together. A change after either answer has a notice of its own. */
   async #catchUp(session: string, generation: number): Promise<T_RecordPage | undefined> {
     this.#service.fresh(session);
-    const asked = this.#history(session, false, true);
+    // Start the event read first. A permission request can be acted on
+    // without waiting for the queue or side-question status.
+    const asked = Promise.resolve().then(() => this.#history(session, false, true));
     asked.catch(() => undefined);
     if (this.#opened.has(session)) {
       const known = this.#known(session);
-      this.#probeSide(session);
       let until: number | undefined;
       // After a cut much can be new. How much is known, so it comes at once.
       const missed = (last: number, from: number) => {
@@ -2124,6 +2184,7 @@ export class Matrix {
         if (known.position >= until) break;
         if (page.events.length === 0) throw new Error("Transcript moved backwards.");
       }
+      this.#probeSide(session);
     }
     const history = await asked;
     return this.#generation === generation ? history : undefined;
@@ -2258,6 +2319,8 @@ export class Matrix {
           this.#send?.(patch);
         });
       }
+      case "activate_all_drafts":
+        return this.#activateAll(session);
       case "move_draft": {
         const to = message["to_session"];
         if (!this.#actions.moveDraft || typeof to !== "string" || !newSession(to))
@@ -2306,6 +2369,21 @@ export class Matrix {
           request: question.request,
           ...choice,
         });
+        return;
+      }
+      // Like the old socket, ResumeTurn is inert. Only explicit Resume
+      // (set_paused) can lift a hold. CancelSubmitted never stops a turn.
+      case "resume_turn":
+        return;
+      case "cancel_submitted": {
+        const cmid = message["cmid"];
+        if (typeof cmid !== "string" || !cmid) return;
+        const history = this.#known(session).record ?? await this.#history(session);
+        const edit = await pageEdit({ type: "remove_queued", id: cmid }, history, [], this.#actions);
+        if (edit?.kind !== "withdraw") return;
+        const result = await editQueue(this.#service, session, history, edit);
+        if (result.state === "unclear") this.#error(session, "Queue change unconfirmed. Check before acting again.");
+        await this.changed(session);
         return;
       }
       case "cancel": {
@@ -2366,6 +2444,20 @@ export class Matrix {
     }
   }
   /** Reads the queue again whatever the answer was: it shows what is true. */
+  // Undo can arrive after a reload, before this session has been opened.
+  async undoCopy(session: string, id: string, body: unknown): Promise<Response> {
+    const kept = () => Response.json({ error: "This draft was edited, scheduled, sent or removed; it has been kept" }, {status:409});
+    if (!newSession(session) || !this.#actions.drafts || !record(body) || !array(body["content"])) return kept();
+    const known = this.#known(session);
+    if (!known.drafts.items.some(d => d.id === id))
+      await this.#drafts((await this.#history(session)).summary);
+    const draft = known.drafts.items.find(d => d.id === id);
+    if (!draft || draft.schedule || draft.text !== body["text"] || !(await sameParts(body, draft.content))) return kept();
+    const result = await this.edit(session, {kind:"drop_draft", draft:{id:draft.id, revision:draft.revision}});
+    if (result.state === "unclear") return new Response(result.reason, {status:503});
+    return result.state === "done" ? new Response(null, {status:204}) : kept();
+  }
+
   async edit(session: string, edit: Edit): Promise<Edited> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
     const known = this.#known(session);
@@ -2686,6 +2778,35 @@ export class Matrix {
     if (stored !== "stored") return false;
     await this.changed(session).catch(() => undefined);
     return true;
+  }
+
+  // The original page activates in display order. Keep the revision and
+  // hold at the press, never pick up a later addition or a recovery row.
+  async #activateAll(session: string): Promise<void> {
+    const known = this.#known(session);
+    const { drafts, hold } = known;
+    const generation = this.#generation;
+    const ledger = this.#here();
+    const press = pressed(this.#presses?.press(session));
+    if (!this.#actions.drafts || !drafts.items.length) return;
+    for (const source of drafts.items) {
+      if (source.id.startsWith("recovery-")) continue;
+      if (generation !== this.#generation || ledger !== this.#here()) return;
+      const row = this.#actions.row(session);
+      if (!row || row.holds?.length || known.hold !== hold || known.saving.has(source.id) ||
+          drafts.incomplete.has(source.id) || this.canSubmit?.(session) === false) {
+        this.#error(session, "Check the draft and its attachments before sending.");
+        break;
+      }
+      const result = await editQueue(this.#service, session, known.record, {
+        kind: "send_draft", draft: {id:source.id, revision:source.revision}, text:source.text,
+      }, drafts.items, "c-" + crypto.randomUUID(), undefined, press);
+      if (result.state !== "done") {
+        this.#error(session, result.reason ?? "Queue change unconfirmed. Check before acting again.");
+        break;
+      }
+    }
+    if (generation === this.#generation) await this.changed(session);
   }
 
   async #pageQueue(session: string, message: Json): Promise<void> {

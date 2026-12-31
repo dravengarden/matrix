@@ -65,3 +65,14 @@ test("partial sign-out reports unverified records without claiming success", asy
   expect(reply?.status).toBe(503);
   expect(await reply?.text()).toContain("Signed out 2 sessions. We could not check or remove 1 session record.");
 });
+
+import { openingSession } from "./promptTarget.ts";
+
+test("sign-in return to / selects the tapped session before the shared last-session fallback", () => {
+  const root = new URL("https://local/");
+  expect(openingSession(root, "n-tapped")).toBe("n-tapped");
+  expect(openingSession(new URL("/?session=n-new", root), "n-tapped")).toBe("n-new");
+  expect(openingSession(new URL("/#settings", root), "n-tapped")).toBeUndefined();
+  expect(openingSession(root, "https://other/")).toBeUndefined();
+  expect(openingSession(new URL("/?session=wrong", root), "n-tapped")).toBeUndefined();
+});

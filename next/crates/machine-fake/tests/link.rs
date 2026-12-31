@@ -1182,6 +1182,36 @@ fn malformed_worker_body_keeps_its_position_without_proving_delivery() {
     assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 3);
 }
 
+/// An agent chooses how deep the arguments of its tool calls are. The worker
+/// repeats an unacknowledged event, so closing the line would never end.
+#[test]
+fn a_worker_body_beyond_the_tree_limits_keeps_the_line_and_its_position() {
+    let deep = format!("{}0{}", "[".repeat(80), "]".repeat(80));
+    let wide = format!("[{}0]", "0,".repeat(262_144));
+    for input in [deep, wide] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "check", vec![worker(0)]).unwrap();
+        let update = json!({"sessionUpdate":"tool_call","toolCallId":"t","rawInput":"HERE"});
+        let text = event(1, json!({"event":"update","update":update})).replace("\"HERE\"", &input);
+        peer.deliver(&link, c, &text, 4).unwrap();
+        assert_eq!(store.kept(), [text]);
+        assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 2);
+        let next = event(2, json!({"event":"status","state":"busy"}));
+        peer.deliver(&link, c, &next, 5).unwrap();
+        assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 3);
+        // Only the body may be beyond the limits, never the envelope.
+        let foreign = next.replace(
+            "\"worker_epoch\":\"w\"",
+            &format!("\"worker_epoch\":{input}"),
+        );
+        assert_eq!(
+            peer.deliver(&link, c, &foreign, 6),
+            Err(Error::UnknownFrame)
+        );
+    }
+}
+
 #[test]
 fn lost_opaque_commit_reply_never_acks_or_duplicates_the_event() {
     for edge in [Edge::Before, Edge::After] {

@@ -141,6 +141,62 @@ for (let index = 1; index <= (boot.queued ?? 0); index += 1)
     state: { tag: "waiting", reason: { tag: "queued" } },
   });
 
+if (boot.waking !== undefined) {
+  first.items.push({
+    prompt: "p-waking",
+    text: "Continue with the release.",
+    state: { tag: "waiting", reason: { tag: "queued" } },
+  });
+  first.summary["start"] =
+    boot.waking === "starting"
+      ? { tag: "starting", attempt_id: "a-2", reason: "Waiting for worker readiness." }
+      : { tag: "refused", reason: "The worker could not start." };
+}
+/** Stored readings: a five-hour and a weekly window of each account. */
+function settings(name: string): Response {
+  const reset = Math.floor(Date.now() / 1000) + 7_200;
+  if (name === "usage")
+    return Response.json({
+      usage: [
+        {
+          label: "personal",
+          quota: {
+            read_ms: Date.now(),
+            short: { used: 38, reset },
+            week: { used: 61, reset: reset + 200_000 },
+          },
+        },
+        {
+          label: "research",
+          quota: {
+            read_ms: Date.now(),
+            limits: [
+              { id: "gemini-5h", name: "Gemini Models", used: 12, reset, minutes: 300 },
+              { id: "gemini-w", name: "Gemini Models", used: 44, reset, minutes: 10_080 },
+            ],
+          },
+        },
+      ],
+    });
+  if (name !== "providers") return Response.json({}, { status: 404 });
+  const row = {
+    primary: true,
+    signed_in: true,
+    generation: 1,
+    holds: [],
+    pending: false,
+    can_login: false,
+    can_logout: false,
+    uncertain: false,
+  };
+  return Response.json({
+    providers: [
+      { ...row, label: "personal", provider: "codex" },
+      { ...row, label: "research", provider: "antigravity" },
+    ],
+  });
+}
+
 const waiting = ({ state }: Item): boolean =>
   state["tag"] === "waiting" && (state["reason"] as Json)["tag"] === "queued";
 const order = (row: Conversation): string[] => row.items.filter(waiting).map((i) => i.prompt);
@@ -267,6 +323,14 @@ async function serve(path: string, init: RequestInit | undefined): Promise<Respo
         { machine: "studio", provider: "antigravity", scope: "research" },
       ],
       projects: ["demo", "website"].map((name) => ({ machine: "studio", name })),
+      ...(boot.quota === true
+        ? {
+            settings_quota: true,
+            settings_limits: true,
+            settings_usage: true,
+            settings_providers: true,
+          }
+        : {}),
       ...(boot.offers === true ? { session_options: true, uploads: true, rename: true } : {}),
     });
   if (path === "/v1/push" && boot.pushLost === true) throw new TypeError("offline");
@@ -283,6 +347,8 @@ async function serve(path: string, init: RequestInit | undefined): Promise<Respo
       last: all.length,
     });
   }
+  if (boot.quota === true && path.startsWith("/v1/settings/"))
+    return settings(path.slice("/v1/settings/".length));
   if (path !== "/v1/commands") return Response.json({}, { status: 404 });
   const answer = command(body);
   if (body["tag"] !== lose) return answer;

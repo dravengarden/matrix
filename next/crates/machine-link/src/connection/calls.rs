@@ -43,7 +43,7 @@ impl Calls {
         self.grants.remove(id);
     }
 }
-fn refused(code: &str) -> Value {
+pub(super) fn refused(code: &str) -> Value {
     json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted","message":r#"When the session is connected, check matrix_read({help:"actions"}) for permitted operations."#}})
 }
 impl<L: Ledger + 'static> Link<L> {
@@ -248,7 +248,7 @@ impl<L: Ledger> Inner<L> {
             && self.eligible(&v))
         .then_some(v.binding)
     }
-    fn call_reply(&mut self, request_id: String, response: Value) -> Result<(), Error> {
+    pub(super) fn call_reply(&mut self, request_id: String, response: Value) -> Result<(), Error> {
         if self.pending.is_some() && self.controls.len() >= 64 {
             // The caller times out as unknown. Never tear down a partial write for a reply.
             return Ok(());

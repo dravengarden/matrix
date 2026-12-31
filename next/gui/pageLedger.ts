@@ -18,6 +18,7 @@ interface Store extends Shelf {
 }
 
 export class PageLedger {
+  hasTail?: (session: string) => boolean;
   readonly #store: () => Store;
   readonly #anew: () => void;
   #owner: string | undefined;

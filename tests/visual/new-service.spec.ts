@@ -284,6 +284,24 @@ test("the list shows the mark of each provider", async ({ page }) => {
     ).toBeVisible();
 });
 
+test("the status bar shows the stored quota of each account", async ({ page }) => {
+  test.skip(!desktop(), "only the desktop has a status bar");
+  await start(page, { quota: true });
+  const quota = page.locator("[data-desktop-quota]");
+  await expect(quota).toContainText("personal");
+  await expect(quota).toContainText("39%");
+  await expect(quota).toContainText("research");
+  await expect(quota).toContainText("56%");
+});
+
+test("a starting worker is progress and a refused one tells its reason", async ({ page }) => {
+  await start(page, { waking: "starting" });
+  await expect(page.getByText("Starting the agent…").first()).toBeVisible();
+  await expect(page.getByText("Waiting for worker readiness.")).toHaveCount(0);
+  await start(page, { waking: "refused" });
+  await expect(page.getByText("The worker could not start.").first()).toBeVisible();
+});
+
 test("a lost connection is not called a missing function", async ({ page }) => {
   // The pinned WebKit has no push of its own.
   await page.addInitScript(() => {

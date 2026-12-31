@@ -14,10 +14,12 @@ export async function reload(
   seen?:string,
 ): Promise<Response> {
   const operation = "c-" + crypto.randomUUID();
+  if (current && !confirm) return conflict("session has an active turn; confirm reload to stop it before retrying");
   if (confirm) {
     if (!current) return conflict("Open the running conversation and check the turn before stopping.");
     const stopped = await service.command({ tag: "stop", session, operation: "s-" + operation, prompt: current },seen);
-    if (stopped.tag !== "ok" || stopped.response.tag !== "accepted")
+    if (stopped.tag !== "ok" || stopped.response.tag !== "accepted" ||
+        stopped.response.session !== session || stopped.response.operation !== "s-" + operation)
       return conflict("Stop was not confirmed. Check the conversation before reloading.");
     let ended = false;
     for (let step = 0; step < 20; step++) {

@@ -24,6 +24,8 @@ const queueCore = resolve(webRoot, "src/store/queueCore.ts");
 // Who sends a text, what it imports and what stands between them.
 const composer = resolve(webRoot, "src/composer/useComposerDraftController.ts");
 const presses = [
+  [resolve(webRoot, "src/composer/ComposerWorkspaceStack.tsx"), "../TurnStatusOverlay", resolve(webRoot, "questionSlot.tsx")],
+  [resolve(webRoot, "src/desktop/attention/DesktopAttentionRequestCard.tsx"), "../DesktopApprovalDockView", resolve(webRoot, "questionDock.tsx")],
   [resolve(webRoot, "src/draftStore.ts"), "./draftRestore", resolve(webRoot, "draftArrival.ts")],
   [composer, "./draftHandOff", resolve(webRoot, "composerDraft.ts")],
   [composer, "../draftStore", resolve(webRoot, "composerDraft.ts")],

@@ -129,6 +129,8 @@ export async function inspect(req: Request, allowLinks = false, supplied?: strin
     const path = parts.join("/");
     if (/^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/hibernate$/.test(path))
       return req.method === "POST" && !url.search && req.body === null ? "new" : "refused";
+    if (/^\/api\/sessions\/n-[\w.:-]+\/draft-copies\/[\w.:-]+$/.test(path))
+      return req.method === "DELETE" && !url.search ? "new" : "refused";
     if (dismissPath(path))
       return req.method === "POST" && url.search === "" && (await dismissInput(req)) ? "new" : "refused";
     if (stopPath(path))

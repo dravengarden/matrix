@@ -69,6 +69,10 @@ export interface NewServiceBoot {
   readonly queued?: number;
   /** No answer comes back when the page asks for push. */
   readonly pushLost?: boolean;
+  /** The accounts have stored quota readings. */
+  readonly quota?: boolean;
+  /** The worker of the open session sleeps, and a prompt waits for its start. */
+  readonly waking?: "starting" | "refused";
 }
 
 export interface NewServiceControls {

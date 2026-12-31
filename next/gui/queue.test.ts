@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { decodeDraftMark, Refusal, record } from "../crates/service/contract.generated.ts";
 import { Matrix } from "./line.ts";
+import { inspect } from "./paths.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
@@ -224,6 +225,15 @@ test("drafts are read once per change and stay apart from kept texts", async () 
       { id: "d", revision: 2, text: "d" },
     ],
   });
+  sent.length = 0;
+  const path = "https://local/api/sessions/n-queue/draft-copies/d";
+  expect(await inspect(new Request(path, {method:"DELETE"}))).toBe("new");
+  expect(await inspect(new Request(path, {method:"POST"}))).toBe("refused");
+  for (const body of [{text:"old",content:[]}, {text:"d",content:[{type:"image"}]}])
+    expect((await line.undoCopy(session, "d", body)).status).toBe(409);
+  expect(sent).toHaveLength(0);
+  expect((await line.undoCopy(session, "d", {text:"d", content:[{type:"text", text:"d"}]})).status).toBe(204);
+  expect(sent).toMatchObject([{tag:"drop_draft", session, draft:{id:"d", revision:2}}]);
   sent.length = 0;
   const draft = decodeDraftMark({ id: "d", revision: 2 });
   const older = decodeDraftMark({ id: "d", revision: 1 });
@@ -937,4 +947,84 @@ test("a watch ahead of the submit receipt starts just one evidence interval", as
   await Bun.sleep(160);
   expect(latest()).toHaveProperty("resource_wait",expect.stringContaining("Delivery unconfirmed"));
   line.close();
+});
+
+test("switching while drafts load leaves the saved edit receipt for the next queue", async () => {
+  const cancel = new AbortController();
+  let saved = false;
+  let cuts = 2;
+  const line = new Matrix(new Service(async (path, init) => {
+    if (path === "/v1/transcript") return Response.json({ events: [], first: 0, last: 0 });
+    const q: unknown = JSON.parse(String(init.body));
+    if (!record(q)) throw Error("command");
+    switch (q["tag"]) {
+      case "list": return Response.json({ tag: "listing", sessions: [summary] });
+      case "replace":
+        saved = true;
+        return accept(q);
+      case "history":
+        if (saved && cuts-- > 0) return new Response(null, { status: 502 });
+        return Response.json({ tag: "record", summary: saved ? { ...summary, drafts: 1 } : summary,
+          items: [waiting("a", saved ? { text: "saved" } : {})], queue: { prompts: ["a"] } });
+      case "drafts":
+        cancel.abort();
+        return Response.json({ tag: "drafts", session, items: [] });
+      default: throw Error("unexpected read");
+    }
+  }));
+  try {
+    await line.connect(() => {}, { drafts: true });
+    await line.bootstrap(session);
+    await line.receive({ type: "edit_queued", session_id: session, id: "a", text: "saved",
+      content: [{ type: "text", text: "saved" }], cmid: "edit-one" });
+    expect(saved).toBe(true);
+    await line.bootstrap(session, undefined, cancel.signal).catch(() => undefined);
+    expect(cancel.signal.aborted).toBe(true);
+    const next = await line.bootstrap(session);
+    expect(next).toMatchObject({messages: expect.arrayContaining([expect.objectContaining({
+      state: "queue:" + session, confirmed: ["edit-one"],
+    })])});
+    expect(JSON.stringify(await line.bootstrap(session))).not.toContain("edit-one");
+  } finally {
+    line.close();
+  }
+});
+
+test("cancel submitted only withdraws its editable owner row, resume_turn never lifts Pause", async () => {
+  const origin = {call:"o-1",child:"n-child"};
+  const {line,sent,ready,messages}=open([...three,waiting("fixed",{origin})],{prompts:["a","fixed"]},accept);
+  await ready;
+  await line.receive({type:"resume_turn",session_id:session});
+  expect(messages.filter(m=>m["type"]==="error")).toEqual([]);
+  for (const cmid of ["b","fixed","missing","a"])
+    await line.receive({type:"cancel_submitted",session_id:session,cmid});
+  expect(sent).toMatchObject([{tag:"withdraw",session,prompt:"a"}]);
+  expect(sent[0]?.["operation"]).not.toBe("a");
+  expect(messages.filter(m=>m["type"]==="error")).toEqual([]);
+});
+
+test("activate all takes only shown ordinary drafts in order and stops at a lost answer", async () => {
+  const sent: Json[] = [];
+  const rows = ["one","recovery-held","two","three"].map(id => ({id,text:id,revision:1}));
+  const current = {...summary,drafts:4};
+  const line = new Matrix(new Service(async (path, init) => {
+    if (path === "/v1/transcript") return Response.json({events:[],first:0,last:0});
+    const q: unknown = JSON.parse(String(init.body));
+    if (!record(q)) throw new Error("fixture");
+    if (q["tag"] === "list") return Response.json({tag:"listing",sessions:[current]});
+    if (q["tag"] === "history") return Response.json({tag:"record",summary:current,items:[kept("gone")],queue:{prompts:[]}});
+    if (q["tag"] === "drafts") return Response.json({tag:"drafts",session,items:rows});
+    sent.push(q);
+    if (sent.length === 2) throw new Error("lost");
+    return accept(q);
+  }));
+  const messages: Json[] = [];
+  await line.connect(m=>messages.push(m),{drafts:true});
+  await line.changed(session);
+  await line.receive({type:"activate_all_drafts",session_id:session});
+  expect(sent).toMatchObject([
+    {tag:"prompt",draft:{id:"one",revision:1},text:"one"},
+    {tag:"prompt",draft:{id:"two",revision:1},text:"two"},
+  ]);
+  expect(messages.some(m=>m["type"]==="error")).toBe(true);
 });
