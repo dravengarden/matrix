@@ -14,7 +14,25 @@ tar --exclude='./.git' --exclude='./target' --exclude='node_modules' -cf - . |
 cd "$scratch/src"
 delta=nix/next-machine-copy
 for change in copy questions checkout person-only; do
-    patch -p1 -F 0 -t < "$delta/$change.patch"
+    if [[ $change == checkout ]]; then
+        # BSD patch treats a hunk with no leading context as a file-start edit.
+        # Anchor it to the function entry, not the identical later cleanup check.
+        sed '/^@@ -138,2 +138,7 @@$/c\
+@@ -137,3 +137,8 @@\
+     ) -> Result<Option<Vec<PathBuf>>> {
+' "$delta/$change.patch" > "$scratch/anchored.patch"
+        patch -p1 -F 0 -t < "$scratch/anchored.patch"
+        python3 -I - <<'PYTHON'
+from pathlib import Path
+body = Path("components/machine/src/machine_broker/deleted_session_cleanup.rs").read_text()
+body = body.split("async fn reclaim_after_exit(", 1)[1]
+if not (body.index('if id.starts_with("n-")') < body.index("if let Some(target) = reclaim")
+        < body.index("cleanup_build_artifacts")):
+    raise SystemExit("misplaced cleanup guard")
+PYTHON
+    else
+        patch -p1 -F 0 -t < "$delta/$change.patch"
+    fi
 done
 cp "$delta"/{checkout,isolated}.rs components/machine/src/machine_cli/
 cat "$delta/retire.rs" >>components/store/src/session_workspace/reclaim.rs
