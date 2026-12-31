@@ -105,6 +105,28 @@ import type { Shelved } from "./trash.ts";
  * the service confirms the same person, contents and page boundaries. */
 export type Listings = Map<string, {version:string; page:T_Listing}>;
 // A conditional list reply has no JSON body. Only its orders are new.
+// Only backwards references to literal menus on this page. Expand before
+// contract validation so early list reads and conditional reads agree.
+function expandChoices(view: unknown, bytes: number): unknown {
+  if (!record(view) || view["tag"] !== "listing" || !Array.isArray(view["sessions"])) return view;
+  const menus = new Map<number, { value: unknown; bytes: number }>();
+  for (const [i, row] of view["sessions"].entries()) {
+    if (!record(row)) throw new Error("Invalid list row");
+    if ("options_ref" in row) {
+      const ref = row["options_ref"];
+      const menu = typeof ref === "number" && menus.get(ref);
+      if (!menu || "options" in row || (bytes += menu.bytes) > 8_388_608)
+        throw new Error("Invalid list menu reference");
+      const {options_ref: _, ...literal} = row;
+      view["sessions"][i] = {...literal, options: structuredClone(menu.value)};
+    } else if ("options" in row) {
+      const value = row["options"];
+      menus.set(i, { value, bytes: new TextEncoder().encode(JSON.stringify(value)).length });
+    }
+  }
+  return view;
+}
+
 type ReadBody = { reply: Response; text: string; listing?: unknown };
 
 export class Service {
@@ -287,7 +309,7 @@ export class Service {
       return this.#priority.background(signal => this.#readBody(path, request, brief, call, signal));
     }
     cancel?.throwIfAborted();
-    const reads = brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent" : READS;
+    const reads = brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent,choices_once" : READS;
     const known = list ? this.#lists.get(JSON.stringify(request)) : undefined;
     const start = link ? performance.now() : 0;
     try {
@@ -322,6 +344,8 @@ export class Service {
       const text = new TextDecoder().decode(data);
       if (reply.ok) link?.observe(performance.now() - start, data.byteLength);
       else if (reply.status >= 500) link?.failed();
+      if (list && reply.ok)
+        return { reply, text, listing: expandChoices(strictJson(text, 8_388_608, 64), data.byteLength) };
       return { reply, text };
     } catch (error) {
       if (!cancel?.aborted) link?.failed();

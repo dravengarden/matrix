@@ -732,3 +732,18 @@ test("a list change after the watch greeting must refresh a prefetched list", as
   const service = new Service(async () => new Response("{}\n{}\n{}\n"));
   expect(await Array.fromAsync(service.watch(new AbortController().signal))).toEqual([null, null]);
 });
+
+test("choices are per list reply, literal on old services and never chained", async () => {
+  const row = (id: string, extra: object) => ({ session:"n-"+id, title:id, created_ms:1, changed_ms:2,
+    activity:"idle", approvals:0, questions:0,queued:0,last:1,provider:"codex",start:{tag:"ready"}, ...extra });
+  const options = [{id:"model",name:"Model"}];
+  const read = (second: object, third: object) => new Service(async (_,init) => {
+    expect(new Headers(init.headers).get("matrix-reads")).toContain("choices_once");
+    return Response.json({tag:"listing",sessions:[row("a",{options}),row("b",second),row("c",third)]});
+  }).command({tag:"list"});
+  const literal = await read({options},{});
+  expect(literal).toMatchObject({response:{tag:"listing"}});
+  expect(await read({options_ref:0},{})).toEqual(literal);
+  for (const bad of [{options_ref:1},{options_ref:2},{options_ref:-1},{options_ref:0,options}])
+    expect(await read({options_ref:0},bad)).toMatchObject({tag:"unknown"});
+});
