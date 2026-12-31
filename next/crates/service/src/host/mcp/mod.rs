@@ -14,7 +14,7 @@ mod sessions;
 
 use super::{Config, machine::Machines};
 use crate::join::{Joined, calls::Limits};
-use answer::{no, ok};
+use answer::no;
 use anyhow::Result;
 use calls::{Mode, Policy};
 use serde::Deserialize;
@@ -140,9 +140,6 @@ enum Action {
 }
 
 async fn enter(door: Door, raw: Value) -> Value {
-    if door.selection && review::only_help(&raw) {
-        return ok(json!(review::SELECTION_HELP));
-    }
     if !matches!(
         door.binding.launch.provider.as_str(),
         "codex" | "antigravity"
@@ -187,22 +184,26 @@ async fn enter(door: Door, raw: Value) -> Value {
     }
 }
 
-/// The family of calls also refuses what no open family knows.
+/// The family of calls also answers the receipts that no other family has.
 async fn dispatch(door: Door, ask: Ask) -> Value {
     let receipt = ask.action == "receipts.get";
-    let family = FAMILIES
-        .iter()
-        .find(|family| {
-            (if receipt {
-                family
-                    .receipts
-                    .is_some_and(|d| ask.arguments["domain"] == d)
-            } else {
-                family.operations.contains(&ask.action.as_str())
-            }) && (family.open)(&door)
-        })
-        .unwrap_or(&calls::FAMILY);
-    (family.answer)(door, ask).await
+    let family = FAMILIES.iter().find(|family| {
+        (if receipt {
+            family
+                .receipts
+                .is_some_and(|d| ask.arguments["domain"] == d)
+        } else {
+            family.operations.contains(&ask.action.as_str())
+        }) && (family.open)(&door)
+    });
+    match family {
+        Some(family) => (family.answer)(door, ask).await,
+        None if receipt || door.policy.mode == Mode::List => {
+            (calls::FAMILY.answer)(door, ask).await
+        }
+        None if help::known_before(&ask.action) => help::missing(&ask.action),
+        None => no("unknown_operation"),
+    }
 }
 
 #[cfg(test)]

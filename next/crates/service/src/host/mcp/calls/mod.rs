@@ -8,6 +8,7 @@ mod window;
 use super::{
     Action, Ask, Door, Family, Reply,
     answer::{NO, no, ok, refused, uncertain},
+    help::Topic,
 };
 use crate::{
     generated::CallPurpose,
@@ -54,10 +55,79 @@ pub(super) const FAMILY: Family = Family {
     answer: |door, ask| Box::pin(answer(door, ask)),
 };
 
+pub(super) const TOPIC: Topic = Topic {
+    name: "calls",
+    open: |_| true,
+    value: |door| json!({"types":text(door)}),
+    actions: |door| format!("// {}\n", text(door)),
+    cards: &[
+        ("calls.start", |door| String::from(START) + &gateway(door)),
+        ("calls.result", |_| RESULT.into()),
+    ],
+};
+
+const START: &str = "// matrix_execute({action:'calls.start',operation,arguments:{provider?, preset?, purpose?:'analysis'|'review'|'design_review', instruction?, focus?, fresh?, child_session_id?, risk?, reason?, role?, category?, paths?, traits?, escalated_from?, escalation_trigger?, notify?:bool, title?}})\n\
+             // Ask: scoped reviews use focus, continued reviews and other asks use instruction.\n\
+             // risk:'high' needs reason. notify:true for long asks. See help(\"calls\") for owner choices and the older form with text.\n";
+const RESULT: &str = "// matrix_execute({action:'calls.result',arguments:{call_id,offset?,chars?,compact?}})\n\
+             // chars default 1000, max 12000, auto-fitted to 16 KiB. compact defaults true.\n\
+             // Use chars:12000 for long results; continue from result.range.next when non-null.\n";
+
+// The read signatures describe the arguments. Until the program runner is
+// available, pass the named arguments to matrix_execute.
+const CALLS_SDK: &str = r#"// Use matrix_execute with the action and named arguments below.
+type TextWindow = {offset?:number;chars?:number};
+type CallSummary = {call_id:string;state:string;purpose:string};
+type CallView = CallSummary & {result?:{text:string;range:{offset:number;next:number|null;total:number}}};
+type CallCapabilities = {enabled:boolean;max_per_turn:number;max_concurrent:number;purposes:string[]};
+export interface Cowboy {
+  calls: {
+    list(q?:{before?:string;limit?:number}):Promise<{calls:CallSummary[];next_before:string|null}>; // newest first; default20/max100
+    capabilities():Promise<CallCapabilities>;
+    inspect(call_id: string):Promise<CallView>;
+    wait(call_id: string, timeout_ms?: number):Promise<CallView>;
+    result(call_id: string, q?: TextWindow & {compact?:boolean}):Promise<CallView>; // chars<=12000 (fit 16KiB), compact defaults true
+    observe(request_id: string):Promise<CallView>;
+  };
+}
+"#;
+
 pub(super) const HELP: &str = r#"Read-only ask: calls.start {provider?,purpose?,instruction?,focus?,fresh?,child_session_id?,preset?,title?,notify?,risk?,reason?,role?,category?,paths?,traits?,escalated_from?,escalation_trigger?}. provider is auto, codex or antigravity. purpose is analysis, review or design_review. Continue a review child: {purpose,child_session_id,instruction,risk}; it keeps the child's preset. review.start {focus?,design?} starts a fresh review. calls.list {before?,limit?}, calls.capabilities {}, calls.inspect {call_id}, calls.wait {call_id,timeout_ms?}, calls.observe {request_id}, calls.result {call_id,offset?,chars?,compact?}. calls.cancel: {call_id:string}; operation MUST equal call_id. Cancellation is idempotent.
 Older gateway form with text: Use matrix_execute with action, arguments and a stable operation ID for each invocation. calls.list {after?}, calls.get {call}, calls.result {call,offset?,chars?}, calls.start {provider,account?,project?,purpose,title,text,preset?,commit?,base?}, calls.continue {call,text}, calls.cancel {call}. purpose is exactly task or review, never free text; put the work itself in title and text. provider is codex or antigravity. commit and base belong to reviews only. Use preset for the exact owner-selected model and effort. Omit it only for the owner default. Never substitute another preset for a refused choice. After an unclear answer use matrix_receipt with domain calls and the original operation. Never repeat with a new ID. calls.result gives the final answer. chars may be 1 to 12000, a page may hold less, and next other than 0 is the offset of the rest. With a state other than finished it may be partial. earlier counts messages before the answer that it leaves out."#;
 pub(super) const LIST_HELP: &str = "Only matrix_status, help and matrix_execute with action calls.list {after?} are available. For newest first use before and limit instead of after.";
 pub(super) const ROUTING: &str = " For a gateway review with text provide two full commit IDs. Routing supports provider auto and risk routine or high (give a reason for high). The owner selects the review tier.";
+
+/// What the calls accept now, with the choices of the owner.
+pub(super) fn text(door: &Door) -> String {
+    if door.policy.mode == Mode::List {
+        return LIST_HELP.into();
+    }
+    super::help::declared(door, "calls", &[CALLS_SDK]) + &gateway(door)
+}
+
+fn gateway(door: &Door) -> String {
+    let root = &door.root;
+    let session = &door.binding.launch.session_id;
+    let mut text = String::from(HELP);
+    if root.settings_agents {
+        if let Ok(Some(provider)) = root.preferred_target(session) {
+            text.push_str(&format!(" Preferred provider is {provider}."));
+        }
+        if root.session_tiers
+            && let Ok(pins) = root.task_presets(session)
+        {
+            text.push_str(&format!(" Owner-selected task presets are {pins}."));
+        }
+    }
+    text.push_str(match door.policy.mode {
+        Mode::Reviews if root.review_routing => ROUTING,
+        Mode::Reviews => {
+            " For a gateway review with text provide two full commit IDs without a preset."
+        }
+        _ => " Reviews are disabled.",
+    });
+    text
+}
 
 pub(super) async fn answer(door: Door, ask: Ask) -> Value {
     if api::handles(&ask) {
