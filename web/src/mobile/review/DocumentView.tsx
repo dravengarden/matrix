@@ -1,5 +1,5 @@
 import { useDocumentScrollRestoration } from "./useDocumentScrollRestoration";
-import { Box, CircularProgress, Stack } from "@mui/material";
+import { Box, CircularProgress, Stack, Typography } from "@mui/material";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { mutateReviewState } from "./reviewStateMutations";
 import { useSurfaceProfile } from "../../surface/SurfaceProfile";
@@ -489,6 +489,15 @@ export function DocumentView({
   };
 
   if (loading) {
+    if (target.kind === "source" && surface.kind === "mobile") {
+      return (
+        <Box role="status" sx={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "auto", p: 2 }}>
+          <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: "anywhere" }}>
+            Reading <bdi>{target.path}</bdi>…
+          </Typography>
+        </Box>
+      );
+    }
     return (
       <Box sx={{ display: "grid", placeItems: "center", flex: 1 }}>
         <CircularProgress size={24} />
