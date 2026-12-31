@@ -1560,7 +1560,14 @@ export class Matrix {
     let prefix: Envelope | undefined;
     let budget = 4 * 1024 * 1024;
     for (;;) {
-      const read = await this.#service.transcript(session, before === undefined ? {} : { before }, cancel);
+      // A running reply can fill the line with hundreds of KB before a
+      // permission question gets a turn. Start with the last pair of chunks.
+      // Earlier pages keep the normal cursor. Reuse any read already in flight.
+      const row = this.#known(session).shown;
+      const short = bootstrap && this.#service.adaptive && row?.activity === "busy" &&
+        !row.approvals && !row.questions && !this.#service.expects(session);
+      const range = before !== undefined ? { before } : short ? { limit: 2 } : {};
+      const read = await this.#service.transcript(session, range, cancel);
       // Nothing before a clear is shown again, here as on a page that saw it happen.
       const cleared = read.events.findLastIndex((event) => {
         const result = shown(session, event);
@@ -2114,11 +2121,12 @@ export class Matrix {
    *  for together. A change after either answer has a notice of its own. */
   async #catchUp(session: string, generation: number): Promise<T_RecordPage | undefined> {
     this.#service.fresh(session);
-    const asked = this.#history(session, false, true);
+    // Start the event read first. A permission request can be acted on
+    // without waiting for the queue or side-question status.
+    const asked = Promise.resolve().then(() => this.#history(session, false, true));
     asked.catch(() => undefined);
     if (this.#opened.has(session)) {
       const known = this.#known(session);
-      this.#probeSide(session);
       let until: number | undefined;
       // After a cut much can be new. How much is known, so it comes at once.
       const missed = (last: number, from: number) => {
@@ -2138,6 +2146,7 @@ export class Matrix {
         if (known.position >= until) break;
         if (page.events.length === 0) throw new Error("Transcript moved backwards.");
       }
+      this.#probeSide(session);
     }
     const history = await asked;
     return this.#generation === generation ? history : undefined;

@@ -1424,3 +1424,52 @@ test("only the service can publish a session-bound workspace card", () => {
     expect(JSON.stringify(result)).not.toContain("_cowboy.doc_card");
   }
 });
+
+test("a busy conversation leaves room for a permission question and scrolls back without gaps", async () => {
+  const asking = "n-waiting";
+  const running = { ...summary, activity: "busy", last: 22 };
+  const other = { ...summary, session: asking };
+  const chunks = Array.from({length: running.last}, (_, i) => frame(i + 1, {
+    event: "update", update: { sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "visible ".repeat(2600) } },
+  }));
+  let raised = false;
+  let bytes = 0;
+  const line = client(q => {
+    const target = q["session"] === asking;
+    if (q["tag"] === "list") return { tag: "listing", sessions: [running, other] };
+    if (q["tag"] === "history") return { ...history, summary: target ? other : running };
+    if (target) return page(raised ? [frame(1, {
+      event: "permission_request", request_id: "q", tool_call: { title: "Run tests" }, options: [],
+    }, asking)] : []);
+    const end = Number(q["before"] ?? chunks.length + 1) - 1;
+    const answer = page(chunks.slice(Math.max(0, end - Number(q["limit"])), end), chunks.length);
+    bytes += JSON.stringify(answer).length;
+    return answer;
+  });
+  const messages: Json[] = [];
+  try {
+    await line.connect(m => messages.push(m), {link_v2: {
+      min: 0, max: 2, weak_ms: 250, fast_ms: 80, weak_bps: 150000, fast_bps: 1000000,
+      weak: { frames: 32, timeout_ms: 30000 }, ordinary: { frames: 64, timeout_ms: 20000 },
+      fast: { frames: 128, timeout_ms: 15000 },
+    }});
+    await line.bootstrap(asking);
+    const opening = line.bootstrap(session);
+    raised = true;
+    await line.follow(asking, new AbortController().signal);
+    const snapshot = (await opening)?.["messages"];
+    expect(messages.filter(m => m["type"] === "event" && object(m["envelope"])["kind"] === "permission_request"))
+      .toHaveLength(1);
+    // At 35 KB/s reserve three of the five seconds for round trips and the notice.
+    expect(bytes).toBeLessThan(70_000);
+    if (!Array.isArray(snapshot)) throw Error("missing snapshot");
+    const tail = object(snapshot[0])["events"];
+    if (!Array.isArray(tail) || !tail.length) throw Error("missing text");
+    const earlier = (await line.older(session, Number(object(tail[0])["seq"])))["events"];
+    if (!Array.isArray(earlier)) throw Error("missing history");
+    expect([...earlier, ...tail].map(e => object(e)["seq"])).toEqual(chunks.map(c => c.position));
+  } finally {
+    line.close();
+  }
+});
