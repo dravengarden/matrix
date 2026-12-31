@@ -35,8 +35,19 @@ pub(super) fn claim(tx: &Transaction<'_>, req: &Delivery) -> Result<()> {
         worker, question, ..
     } = &req.action
     {
-        ensure!(tx.execute("UPDATE side_questions SET state='pending' WHERE effect=? AND session=? AND worker=? AND question=? AND state='waiting'",
-            (&req.attempt.attempt_id,&req.attempt.session,worker,question))?==1,"question no longer available");
+        let a = &req.attempt;
+        ensure!(
+            !manage::resting(tx, &a.session)?
+                && tx.execute(
+                    "UPDATE side_questions SET state='pending'
+                     WHERE effect=?1 AND session=?2 AND worker=?3 AND question=?4 AND epoch=?5
+                     AND state='waiting' AND NOT EXISTS(SELECT 1 FROM service_ends
+                         WHERE session=?2 AND epoch=?5 AND worker=?3
+                         AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect))",
+                    (&a.attempt_id, &a.session, worker, question, a.epoch)
+                )? == 1,
+            machine::Changed("question no longer available")
+        );
     }
     Ok(())
 }
@@ -101,8 +112,11 @@ impl Joined {
         Ok(self.reader(&reg))
     }
     pub(super) fn check_side(&self, s: &str) -> Result<()> {
-        let reg = self.registration(s)?;
-        self.check_provider(&reg)?;
+        let reg = self
+            .find_registration(s)?
+            .context(machine::Changed("worker unavailable"))?;
+        self.check_provider(&reg)
+            .context(machine::Changed("worker unavailable"))?;
         ensure!(
             !reg.owner.automated()
                 && !self.db.needs_review()
@@ -110,7 +124,7 @@ impl Joined {
                 && self.login_block(s, &reg)?.is_none()
                 && !self.blocked(s)?
                 && self.pending_end(s)?.is_none(),
-            "worker unavailable"
+            machine::Changed("worker unavailable")
         );
         Ok(())
     }
@@ -134,7 +148,7 @@ impl Joined {
     ) -> Result<Reservation> {
         self.check_side(s)?;
         self.db.read_with(|tx|{
-            let (epoch,worker,question,item)=tx.query_row("SELECT epoch,worker,question,operation FROM side_questions WHERE session=? AND scope=? AND effect=? AND state='waiting'",(s,&self.scope,id),|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,String>(3)?)))?;
+            let (epoch,worker,question,item)=tx.query_row("SELECT epoch,worker,question,operation FROM side_questions WHERE session=? AND scope=? AND effect=? AND state='waiting'",(s,&self.scope,id),|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,String>(3)?))).optional()?.context(machine::Changed("question no longer available"))?;
             let number=self.db.next_number(tx,&self.scope)?;
             Ok(Reservation{first_byte:None,actor:format!("aside:{s}"),item:command(&item),target:None,by:By::Person,scope:self.scope.clone(),db:self.db.clone(),
                 request:Delivery{attempt:a::Attempt{session:s.into(),epoch,attempt_id:id.into(),number},action:Action::Aside{worker,question,history}}})

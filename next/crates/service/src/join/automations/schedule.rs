@@ -128,7 +128,7 @@ impl Joined {
                 },
             )
             .optional()?
-            .context("automation no longer active")?;
+            .context(machine::Changed("automation no longer active"))?;
         let plan: AutomationPlan = serde_json::from_slice(&bytes)?;
         let now = (self.now)();
         let refusal = if !current {
@@ -167,12 +167,12 @@ impl Joined {
                 && item == command(&reg.creation)
                 && matches!((self.gate)(session), StartGate::Open)
                 && refusal.is_none(),
-            "automation unavailable"
+            machine::Changed("automation unavailable")
         );
         if let machine_link::Action::Prompt(prompt) = action {
             ensure!(
                 prompt == &machine_link::Prompt::Text(plan.text),
-                "automation input changed"
+                machine::Changed("automation input changed")
             );
         }
         Ok(())
