@@ -3,32 +3,8 @@
 use super::accounts::*;
 use super::*;
 
-const PIN: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-
-/// Codex with the right and the pin that open the vault.
-fn portable(dir: &Path) -> Result<()> {
-    let edit = |name: &str, change: &dyn Fn(&mut Value)| -> Result<String> {
-        let mut value: Value = serde_json::from_slice(&fs::read(dir.join(name))?)?;
-        change(&mut value);
-        let text = value.to_string();
-        fs::write(dir.join(name), &text)?;
-        Ok(format!("sha256:{:x}", Sha256::digest(text)))
-    };
-    let manifest = edit("manifest.json", &|v| {
-        v["requested_rights"] = json!(["start_worker", "login", "service_login"]);
-    })?;
-    let program = edit("program.json", &|v| v["portable_fingerprint"] = json!(PIN))?;
-    edit("grant", &|v| {
-        v["manifest_sha256"] = json!(manifest);
-        v["program_sha256"] = json!(program);
-    })?;
-    Ok(())
-}
-
 fn config(root: &Path) -> Result<PathBuf> {
     let path = pair(root, true)?;
-    portable(root)?;
-    portable(&root.join("other"))?;
     let signer = root.join("signer");
     keypair(&signer)?;
     let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;

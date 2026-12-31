@@ -5,7 +5,8 @@
   "contract_version": "1",
   "requested_rights": [
     "start_worker",
-    "login"
+    "login",
+    "service_login"
   ],
   "settings_schema": "{}",
   "machine_program": "program.json"

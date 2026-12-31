@@ -3,30 +3,8 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 
-const PIN: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const NEAR: usize = 0;
 const FAR: usize = 1;
-
-/// The package of Codex with the right and the pin that open the vault.
-fn package(root: &Path) -> Result<(Value, String)> {
-    let made = native::package(root)?;
-    let read =
-        |name: &str| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(root.join(name))?)?) };
-    let write = |name: &str, value: &Value| -> Result<String> {
-        let text = serde_json::to_vec(value)?;
-        fs::write(root.join(name), &text)?;
-        Ok(format!("sha256:{:x}", Sha256::digest(&text)))
-    };
-    let mut manifest = read("manifest.json")?;
-    manifest["requested_rights"] = json!(["start_worker", "login", "service_login"]);
-    let mut program = read("program.json")?;
-    program["portable_fingerprint"] = json!(PIN);
-    let mut grant = read("grant")?;
-    grant["manifest_sha256"] = json!(write("manifest.json", &manifest)?);
-    grant["program_sha256"] = json!(write("program.json", &program)?);
-    write("grant", &grant)?;
-    Ok(made)
-}
 
 struct World {
     routes: Vec<Route>,
@@ -37,7 +15,7 @@ struct World {
 impl World {
     /// Both Machines connected. The same directory again is a restart.
     fn open(root: &Path) -> Result<Self> {
-        let (version, digest) = package(root)?;
+        let (version, digest) = native::package(root)?;
         let signer = root.join("signer");
         if !signer.exists() {
             assert!(
