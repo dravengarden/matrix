@@ -389,7 +389,7 @@ export async function dashboard(
               : failed?.reason,
           message: [
             row && hold(row), failed?.message, t && reading(t), report && coverage,
-            paidKey(provider) && "使用付费密钥前，请先在提供商处设置费用上限。并发限制不能控制总费用。",
+            paidKey(provider) && "Set a spending limit with your provider before using this key.",
           ].filter(Boolean).join(" · ") || undefined,
         };
       }),
