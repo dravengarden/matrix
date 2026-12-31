@@ -150,13 +150,7 @@ impl Machines {
             )? {
                 blocked.push("worker write");
             }
-            if tx.table_exists(None, "native_logins")?
-                && tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM native_logins WHERE state IN ('sending','sent'))",
-                    [],
-                    |r| r.get::<_, bool>(0),
-                )?
-            {
+            if pending_login(tx, now())? {
                 blocked.push("provider sign-in");
             }
             let mut runs = tx.prepare("SELECT session,worker FROM service_runs WHERE exited=0")?;
@@ -185,4 +179,31 @@ impl Machines {
             "workers":workers,"blocked":blocked}),
         )
     }
+}
+
+// Keep the same window as login::view and the operator's quiet.py.
+// Expiry never changes the stored outcome of a login.
+fn pending_login(db: &rusqlite::Connection, time: u64) -> rusqlite::Result<bool> {
+    if !db.table_exists(None, "native_logins")? {
+        return Ok(false);
+    }
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM native_logins WHERE state IN ('sending','sent') AND created > ?)",
+        [i64::try_from(time).unwrap_or(i64::MAX) - 900_000],
+        |r| r.get(0),
+    )
+}
+
+#[test]
+fn abandoned_login_stops_blocking_at_fifteen_minutes() -> Result<()> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    assert!(!pending_login(&db, 1)?);
+    db.execute_batch("CREATE TABLE native_logins(state TEXT,created INTEGER NOT NULL)")?;
+    for state in ["sending", "sent", "completed"] {
+        db.execute("DELETE FROM native_logins", [])?;
+        db.execute("INSERT INTO native_logins VALUES(?,100)", [state])?;
+        assert_eq!(pending_login(&db, 900_099)?, state != "completed");
+        assert!(!pending_login(&db, 900_100)?);
+    }
+    Ok(())
 }
