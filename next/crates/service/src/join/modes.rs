@@ -195,6 +195,30 @@ impl Joined {
         }
         Ok(())
     }
+    /// What this session may do without asking, as far as anybody knows.
+    fn allowed_mode(&self, tx: &Transaction<'_>, s: &str, reg: &Registration) -> Result<u8> {
+        let mut most = chosen(tx, s)?.map_or(Ok(FULL), |v| rank(&v))?;
+        if self.has_modes(reg)
+            && let Some(option) = reported(tx, s)?
+        {
+            most = most.min(rank(&option["currentValue"])?);
+        }
+        Ok(most)
+    }
+
+    /// A session must not have a wider one do what it may not do itself.
+    pub(super) fn wider_mode(
+        &self,
+        tx: &Transaction<'_>,
+        target: &str,
+        caller: &str,
+        sender: &Registration,
+    ) -> Result<bool> {
+        let most = self.allowed_mode(tx, caller, sender)?;
+        // Its worker may not have taken a narrower choice yet.
+        Ok(most < FULL && chosen(tx, target)?.map_or(Ok(FULL), |v| rank(&v))? > most)
+    }
+
     /// A session prompted by another one runs with no more than that one has:
     /// the narrower of its chosen mode and the one its turn runs with.
     pub(super) fn limit_mode(
@@ -210,12 +234,7 @@ impl Joined {
         let Some(source) = Self::registration_in(tx, parent)? else {
             return Ok(());
         };
-        let mut most = chosen(tx, parent)?.map_or(Ok(FULL), |v| rank(&v))?;
-        if self.has_modes(&source)
-            && let Some(option) = reported(tx, parent)?
-        {
-            most = most.min(rank(&option["currentValue"])?);
-        }
+        let most = self.allowed_mode(tx, parent, &source)?;
         if most == FULL {
             return Ok(());
         }

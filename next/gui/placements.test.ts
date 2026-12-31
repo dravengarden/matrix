@@ -229,3 +229,22 @@ test("a copy previews only the chosen account's supported settings", () => {
     expect(duplicateOptions(raw, { ...request, ...change }, source)).toBeUndefined();
   expect(duplicateOptions({ ...raw, fork_target:false }, request, source)).toBeUndefined();
 });
+
+test("a sleeping Machine does not disable the other Machine or move its projects", () => {
+  for (const connected of [true, false, true]) {
+    const snapshot = {
+      projects,
+      accounts: accounts.slice(0, 2),
+      settings_machines: true,
+      machine_rows: [
+        { machine: "one", connected: true, used: 0, maximum: 2, since_ms: 10, version: "2.1" },
+        { machine: "two", connected, used: 1, maximum: 2, since_ms: 20, version: "2.1" },
+      ],
+    };
+    expect(machines(snapshot)).toMatchObject([
+      { id: "one", schedulable: true, status: "online" },
+      { id: "two", schedulable: connected, status: connected ? "online" : "offline" },
+    ]);
+    expect(choices(snapshot, "codex").map((entry) => entry.project)).toEqual(["alpha", "third"]);
+  }
+});

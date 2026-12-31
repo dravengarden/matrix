@@ -65,6 +65,10 @@ pub(crate) struct Offers {
     pub repository: BTreeSet<String>,
     pub worktrees: BTreeSet<String>,
     pub selection: BTreeSet<String>,
+    /// Machines whose sessions may write to sessions on every Machine.
+    pub reach: BTreeSet<String>,
+    /// A session may act on others of its owner as a whole.
+    pub agent_sessions: bool,
 }
 
 pub(crate) struct Place {
@@ -184,40 +188,8 @@ impl Joined {
         change: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<Response> {
         ensure!(!self.db.needs_review(), "review required");
-        let by = serde_json::to_vec(&(kind, caller, request))?;
         self.db.write_with(|tx| {
-            ensure!(
-                Self::registration_in(tx, session)?.is_some(),
-                "unknown session"
-            );
-            if let Some(prior) = tx
-                .query_row(
-                    "SELECT principal FROM service_reviews WHERE session=? AND operation=?",
-                    (session, operation),
-                    |r| r.get::<_, Vec<u8>>(0),
-                )
-                .optional()?
-            {
-                receipt::decode(&prior)?;
-                ensure!(by == prior, "operation conflict");
-                return Ok(());
-            }
-            ensure!(
-                !tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
-                    (session, command(operation)),
-                    |r| r.get::<_, bool>(0)
-                )?,
-                "operation conflict"
-            );
-            if !shelved::stays(kind) {
-                shelved::open(tx, session)?;
-            }
-            tx.execute(
-                "INSERT INTO service_reviews VALUES(?,?,?,?)",
-                (session, operation, kind, by),
-            )?;
-            change(tx)
+            Self::once_in(tx, caller, (kind, operation, session), request, change)
         })?;
         self.changed(session);
         self.wake_dispatch();
@@ -227,6 +199,49 @@ impl Joined {
             session: session.clone(),
             trash_version: None,
         }))
+    }
+
+    /// The same as a part of a larger write.
+    pub(super) fn once_in(
+        tx: &Transaction<'_>,
+        caller: &Principal,
+        (kind, operation, session): (&str, &Id, &Id),
+        request: &impl Serialize,
+        change: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let by = serde_json::to_vec(&(kind, caller, request))?;
+        ensure!(
+            Self::registration_in(tx, session)?.is_some(),
+            "unknown session"
+        );
+        if let Some(prior) = tx
+            .query_row(
+                "SELECT principal FROM service_reviews WHERE session=? AND operation=?",
+                (session, operation),
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()?
+        {
+            receipt::decode(&prior)?;
+            ensure!(by == prior, "operation conflict");
+            return Ok(());
+        }
+        ensure!(
+            !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
+                (session, command(operation)),
+                |r| r.get::<_, bool>(0)
+            )?,
+            "operation conflict"
+        );
+        if !shelved::stays(kind) {
+            shelved::open(tx, session)?;
+        }
+        tx.execute(
+            "INSERT INTO service_reviews VALUES(?,?,?,?)",
+            (session, operation, kind, by),
+        )?;
+        change(tx)
     }
 
     /// Agent sessions have no personal owner. Automation runs retain their approver.
@@ -380,6 +395,16 @@ impl Joined {
     /// Only marks this worker. The dispatcher ends it the way it ends one that
     /// was idle for long enough, so the next prompt starts it again.
     pub(super) fn hibernate(&self, caller: &Principal, q: &Hibernate) -> Result<Response> {
+        self.hibernate_with(caller, q, None)
+    }
+
+    /// With the receipt of the session that asked for it.
+    pub(super) fn hibernate_with(
+        &self,
+        caller: &Principal,
+        q: &Hibernate,
+        order: Option<&control::Order>,
+    ) -> Result<Response> {
         if let Some(policy) = &q.automatic {
             return self.set_auto(caller, q, policy);
         }
@@ -436,7 +461,9 @@ impl Joined {
                 "INSERT OR REPLACE INTO service_rest VALUES(?,?)",
                 (s, epoch),
             )?;
-            Ok(())
+            order.map_or(Ok(()), |order| {
+                order.save(tx, self, s, &q.operation, (self.now)())
+            })
         })
     }
 
@@ -460,30 +487,7 @@ impl Joined {
         ensure!(self.offers.trash, "not accepted: Trash is not available");
         let (revision, state) = self.latest(s)?;
         let stored = self.store_once(caller, ("trash", &q.operation, s), q, |tx| {
-            ensure!(
-                q.children != Some(true) || self.offers.trash_children,
-                "not accepted: child Trash is unavailable"
-            );
-            Self::check_revision(tx, s, revision)?;
-            // A dead worker has no turn that its end could interrupt.
-            if !machine::view(tx, s)?.as_ref().is_some_and(again::dead) {
-                self.check_rest(tx, s, &state["cursor"])?;
-            }
-            again::drop_wish(tx, s)?;
-            tx.execute("DELETE FROM service_provider_updates WHERE session=?", [s])?;
-            tx.execute("DELETE FROM service_reloads WHERE session=?", [s])?;
-            let since = (self.now)();
-            if tx.execute(
-                "INSERT OR IGNORE INTO service_trash VALUES(?,?)",
-                (s, since),
-            )? > 0
-            {
-                purge::moved(tx, s, since, &q.operation)?;
-                if q.children == Some(true) {
-                    self.take_children(tx, caller, s, since)?;
-                }
-            }
-            Ok(())
+            self.trash_in(tx, caller, q, revision, &state)
         })?;
         if q.children == Some(true) {
             self.changed("");
@@ -499,6 +503,41 @@ impl Joined {
             }),
             other => other,
         })
+    }
+
+    pub(super) fn trash_in(
+        &self,
+        tx: &Transaction<'_>,
+        caller: &Principal,
+        q: &Trash,
+        revision: u64,
+        state: &Value,
+    ) -> Result<()> {
+        let s = &q.session;
+        ensure!(
+            q.children != Some(true) || self.offers.trash_children,
+            "not accepted: child Trash is unavailable"
+        );
+        Self::check_revision(tx, s, revision)?;
+        // A dead worker has no turn that its end could interrupt.
+        if !machine::view(tx, s)?.as_ref().is_some_and(again::dead) {
+            self.check_rest(tx, s, &state["cursor"])?;
+        }
+        again::drop_wish(tx, s)?;
+        tx.execute("DELETE FROM service_provider_updates WHERE session=?", [s])?;
+        tx.execute("DELETE FROM service_reloads WHERE session=?", [s])?;
+        let since = (self.now)();
+        if tx.execute(
+            "INSERT OR IGNORE INTO service_trash VALUES(?,?)",
+            (s, since),
+        )? > 0
+        {
+            purge::moved(tx, s, since, &q.operation)?;
+            if q.children == Some(true) {
+                self.take_children(tx, caller, s, since)?;
+            }
+        }
+        Ok(())
     }
 
     /// Takes one move back, as Undo does. It names that move.

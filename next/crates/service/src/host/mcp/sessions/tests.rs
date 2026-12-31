@@ -39,6 +39,7 @@ pub(in crate::host::mcp) fn fixture_of(holder: &str) -> Result<(tempfile::TempDi
     Ok((
         dir,
         Door {
+            wait_ms: None,
             root: Joined::new(db, Default::default(), "test".into()),
             policy: Policy {
                 mode: Mode::Tasks,

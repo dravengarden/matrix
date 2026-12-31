@@ -7,6 +7,14 @@ Host names, addresses, accounts and release records of a deployment belong in
 its own private repository, never here (`just public-names-check`).
 Frontend specifics live in `web/AGENTS.md`; this is the cross-cutting layer.
 
+## Two systems on this main
+
+Outside `next/` this is the old Matrix, in use and repaired here as always.
+The new one is `next/` and the files that `next/overlay` lays over this tree.
+Read `next/overlay/README.md` before working on the new system, and
+never change a file outside `next/` for it. `next/overlay/check` names the
+side and the products a change reaches.
+
 ## Specifications (Vasco SDD)
 
 - [Living Specs](specs/README.md) in `specs/` are the normative contracts.
@@ -375,7 +383,7 @@ token table, layouts, notice rules and what `just visual-test` covers. Run
 
 For design tokens, Matrix-level vs Provider-level component boundaries, and
 interactive UI prototypes, see [`docs/design-primitives.md`](docs/design-primitives.md)
-and the standalone Storybook 11 workbench in `storybook/` (`cd storybook && npm run storybook` / `npm run verify`).
+and the Construct stories in `stories/` (`cd stories && bun run dev` / `bun run verify`).
 
 Composer (mdlive / CM6), optimistic-send, transcript (column-reverse scroll),
 the Tauri native shell — see `web/AGENTS.md` and the

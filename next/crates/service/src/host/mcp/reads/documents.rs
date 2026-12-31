@@ -80,7 +80,11 @@ fn require_page(args: &Value, count: usize, limit: usize) -> Result<(), String> 
     }
     Ok(())
 }
-pub(super) fn text_window(value: &mut Value, field: &str, args: &Value) -> Result<(), String> {
+pub(in crate::host::mcp) fn text_window(
+    value: &mut Value,
+    field: &str,
+    args: &Value,
+) -> Result<(), String> {
     let offset = usize::try_from(arg_u64(args, "offset", 0, u64::from(u32::MAX))?)
         .map_err(|_| "invalid_argument")?;
     let count = usize::try_from(arg_chars(args, 1000, 4000)?).map_err(|_| "invalid_argument")?;

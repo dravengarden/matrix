@@ -452,6 +452,14 @@ mod tests {
             "host/storage/dashboard.rs",
         ),
         (Adds, "/v1/side", "join/side.rs"),
+        (Stays, "/v1/side/control", "host/side.rs"),
+        (Reads, "/v1/images/{name}", "join/widgets/artifacts.rs"),
+        // A confirmed choice submits a prompt through Joined::execute.
+        (
+            Adds,
+            "/v1/widgets/{session}/{id}/interactions",
+            "join/mod.rs",
+        ),
         (Reads, "/v1/side/read", "host/side.rs"),
         (Reads, "/v1/transcript", "join/reads.rs"),
         (Reads, "/v1/transcript/follow", "join/reads.rs"),

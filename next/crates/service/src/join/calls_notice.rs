@@ -675,6 +675,7 @@ impl Joined {
     }
 
     pub(super) async fn call_notices(&self, now: u64) -> Result<()> {
+        self.settle_watches(now)?;
         // One account sweep handles its own children, then its own parents.
         let mut after = 0u64;
         loop {

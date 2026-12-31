@@ -270,6 +270,8 @@ const TOPICS: &[Topic] = &[
     calls::TOPIC,
     review::TOPIC,
     documents::TOPIC,
+    super::widgets::TOPIC,
+    super::widgets::RENDER,
     control::TOPIC,
 ];
 
