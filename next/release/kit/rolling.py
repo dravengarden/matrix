@@ -85,8 +85,12 @@ def recorded(old, missing=None, through=None):
             if missing is None:
                 return db.execute(
                     "SELECT 1 FROM service_runs r JOIN transcript_heads h ON h.session=r.session AND h.epoch=r.worker "
-                    "WHERE r.session=? AND r.worker=? AND exited=1 AND restart=1 AND h.applied>=?",
-                    (*identity, old["seq"])).fetchone() is not None
+                    "WHERE r.session=? AND r.worker=? AND exited=1 AND h.applied>=? "
+                    "AND (restart=1 OR EXISTS(SELECT 1 FROM transcript_events t WHERE "
+                    "t.session=r.session AND t.epoch=r.worker AND t.seq>? AND t.seq<=h.applied "
+                    "AND json_extract(frame,'$.frame.event.event')='status' "
+                    "AND json_extract(frame,'$.frame.event.state')='exited'))",
+                    (*identity, old["seq"], old["seq"])).fetchone() is not None
             answered = db.execute(
                 "SELECT json_extract(frame,'$.frame.event.request_id') FROM transcript_events "
                 "JOIN transcript_heads USING(session,epoch) WHERE session=? AND epoch=? AND seq>? AND seq<=? "

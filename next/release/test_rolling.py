@@ -105,9 +105,19 @@ class Recovery(unittest.TestCase):
                 with self.assertRaises(rolling.Refusal):
                     rolling.compare(state(),now)
             db.executescript("UPDATE transcript_heads SET applied=4; UPDATE service_runs SET restart=1;")
-            db.close()
             rolling.compare(state(),answered)
             rolling.compare(state(),no_worker)
+            db.executescript("""
+                UPDATE service_runs SET restart=0;
+                UPDATE transcript_heads SET applied=5;
+                INSERT INTO transcript_events VALUES('n-s','w',5,'{"frame":{"event":{"event":"status","state":"crashed"}}}');
+            """)
+            with self.assertRaises(rolling.Refusal):
+                rolling.compare(state(),no_worker)
+            db.executescript("UPDATE transcript_events SET frame=replace(frame,'crashed','exited') WHERE seq=5")
+            db.close()
+            rolling.compare(state(),no_worker)
+
 
     def test_interrupted_switch_retains_requirements_and_rejects_a_partial_record(self):
         import tempfile
