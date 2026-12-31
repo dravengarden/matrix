@@ -92,6 +92,51 @@ impl ColocatedBindingV1 {
     }
 }
 
+/// The existing Machine's target-local image child. It cannot be decoded
+/// as either a project checkout or a split execution environment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageChild {
+    pub schema: u16,
+    pub phase: String,
+    pub session_id: String,
+    pub parent_session_id: String,
+    pub machine_id: String,
+    pub workspace_id: String,
+    pub cwd: String,
+    pub profile: ImageProfile,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageProfile {
+    #[serde(rename = "image_v1")]
+    ImageV1,
+}
+impl ImageChild {
+    pub fn accepts(&self, session: &str, machine: &str, cwd: &str) -> bool {
+        self.schema == 1
+            && self.phase == "managed_child"
+            && self.machine_id != "local"
+            && self.parent_session_id != session
+            && self.session_id == session
+            && self.machine_id == machine
+            && self.cwd == cwd
+            && valid_path(cwd)
+            && [
+                session,
+                machine,
+                &self.parent_session_id,
+                &self.workspace_id,
+            ]
+            .into_iter()
+            .all(|s| {
+                !s.is_empty()
+                    && s.len() <= 128
+                    && s.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,50 +181,5 @@ mod tests {
         }
         b.workspace.cwd = "/source/n-test".into();
         assert!(!b.matches(&expected, &b.workspace.cwd));
-    }
-}
-
-/// The existing Machine's target-local image child. It cannot be decoded
-/// as either a project checkout or a split execution environment.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ImageChild {
-    pub schema: u16,
-    pub phase: String,
-    pub session_id: String,
-    pub parent_session_id: String,
-    pub machine_id: String,
-    pub workspace_id: String,
-    pub cwd: String,
-    pub profile: ImageProfile,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ImageProfile {
-    #[serde(rename = "image_v1")]
-    ImageV1,
-}
-impl ImageChild {
-    pub fn accepts(&self, session: &str, machine: &str, cwd: &str) -> bool {
-        self.schema == 1
-            && self.phase == "managed_child"
-            && self.machine_id != "local"
-            && self.parent_session_id != session
-            && self.session_id == session
-            && self.machine_id == machine
-            && self.cwd == cwd
-            && valid_path(cwd)
-            && [
-                session,
-                machine,
-                &self.parent_session_id,
-                &self.workspace_id,
-            ]
-            .into_iter()
-            .all(|s| {
-                !s.is_empty()
-                    && s.len() <= 128
-                    && s.bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-            })
     }
 }
