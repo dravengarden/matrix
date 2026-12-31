@@ -120,7 +120,7 @@ def local(page):
     return KEEP / Path(page).parent.name / "page" if page.startswith(PAGES + "/") else Path(page)
 
 
-def build(rev, base, read=()):
+def build(rev, base, read=(), here=False):
     rev = run("git", "rev-parse", rev + "^{commit}")
     was = live_page()
     base = base or released()["commit"] or no("the live page comes from a full release, name its commit with --base")
@@ -133,8 +133,12 @@ def build(rev, base, read=()):
         no(f"{out} exists")
     out.mkdir(parents=True)
     step(f"{len(changed)} files changed since {base[:12]}, all page code")
-    where = f"git+file:///home/draven/columbus/matrix?rev={rev}&allRefs=1#cowboy-web"
-    web = run("ssh", "falcon", f"cd columbus/matrix && flock .git/release-fetch git fetch -q origin && nix build --no-link --print-out-paths '{where}'")
+    if here:
+        web = run("nix", "build", "--no-link", "--print-out-paths", "--cores", "8", "--option", "substituters", "https://cache.nixos.org",
+                  f"git+file://{HERE.parents[1]}?rev={rev}&allRefs=1#cowboy-web")
+    else:
+        where = f"git+file:///home/draven/columbus/matrix?rev={rev}&allRefs=1#cowboy-web"
+        web = run("ssh", "falcon", f"cd columbus/matrix && flock .git/release-fetch git fetch -q origin && nix build --no-link --print-out-paths '{where}'")
     run("nix-store", "-r", web, "--add-root", out / "web")
     step("web " + web)
     with tempfile.TemporaryDirectory() as t:
@@ -318,13 +322,14 @@ if __name__ == "__main__":
     one.add_argument("rev")
     one.add_argument("--base")
     one.add_argument("--read", nargs="*", default=[], help="a file outside, or with a name of lane 3, that you have read")
+    one.add_argument("--here", action="store_true", help="build on this host, while Falcon is not to be used")
     two = does.add_parser("live")
     two.add_argument("id")
     two.add_argument("--wait", type=int, default=15, help="minutes")
     does.add_parser("back")
     a = parser.parse_args()
     if a.do == "build":
-        build(a.rev, a.base, a.read)
+        build(a.rev, a.base, a.read, a.here)
     else:
         with locked(a.do + " page"):
             live(a.id, a.wait) if a.do == "live" else back()
