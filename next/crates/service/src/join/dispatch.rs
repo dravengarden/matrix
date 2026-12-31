@@ -914,7 +914,8 @@ impl Joined {
         link: &machine_link::Link<MachineJournal<R>>,
         stop: tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
-        self.dispatch_bound(link, stop, |_| true).await
+        self.dispatch_bound(link, stop, |_| true, &Default::default())
+            .await
     }
 
     /// The same loop with the host's binding of each start.
@@ -925,7 +926,8 @@ impl Joined {
         stop: tokio::sync::watch::Receiver<bool>,
         bind: impl Fn(&machine_link::Request) -> bool,
     ) -> Result<()> {
-        self.dispatch_bound(link, stop, bind).await
+        self.dispatch_bound(link, stop, bind, &Default::default())
+            .await
     }
 
     pub(crate) async fn dispatch_bound<L: machine_link::Ledger>(
@@ -933,9 +935,15 @@ impl Joined {
         link: &machine_link::Link<L>,
         mut stop: tokio::sync::watch::Receiver<bool>,
         bind: impl Fn(&machine_link::Request) -> bool,
+        outgoing: &tokio::sync::RwLock<()>,
     ) -> Result<()> {
         while !*stop.borrow() && stop.has_changed().is_ok() {
             if !self.db.needs_review() {
+                let _permit = tokio::select! {
+                    biased;
+                    _ = stop.changed() => return Ok(()),
+                    permit = outgoing.read() => permit,
+                };
                 let pending = self.recover((self.now)()).await?;
                 self.recovered();
                 // A timeout can finish More without another incoming frame.

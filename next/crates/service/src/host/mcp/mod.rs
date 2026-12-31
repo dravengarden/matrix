@@ -189,7 +189,13 @@ async fn enter(mut door: Door, raw: Value) -> Value {
     {
         return no("provider_refused");
     }
-    if door.peers.upgrade().is_some_and(|p| p.stopping()) {
+    let Some(peers) = door.peers.upgrade() else {
+        return no("gateway_unavailable");
+    };
+    let Ok(_permit) = peers.outgoing.try_read() else {
+        return no("busy");
+    };
+    if peers.stopping() {
         return no("busy");
     }
     if raw["kind"] == "start" {

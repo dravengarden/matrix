@@ -23,6 +23,21 @@ impl<L: Ledger> Inner<L> {
     }
 }
 impl<L: Ledger> Link<L> {
+    /// Only complete, authenticated snapshots whose replay reached the ledger.
+    pub fn rolling_workers(&self) -> Result<Vec<WorkerSnapshot>, Error> {
+        self.with(|i| {
+            if i.phase != Phase::Online
+                || i.pending.is_some()
+                || !i.starting.is_empty()
+                || !i.starts.is_empty()
+                || !i.controls.is_empty()
+            {
+                return Err(Error::Busy);
+            }
+            i.workers.keys().map(|s| i.current(s).cloned()).collect()
+        })
+    }
+
     pub fn activity_worker(&self, session: &str) -> Result<WorkerSnapshot, Error> {
         self.with(|i| Ok(i.current(session)?.clone()))
     }

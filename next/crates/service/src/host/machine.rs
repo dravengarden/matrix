@@ -55,6 +55,7 @@ const SILENCE: Duration = Duration::from_secs(30);
 pub(super) mod browser;
 mod floor;
 mod memory;
+mod rolling;
 mod wire;
 struct Controls<S = Socket> {
     floor: floor::Floor,
@@ -133,6 +134,7 @@ struct Presence {
     generation: Option<String>,
     maximum: Option<u32>,
     connected_since: u64,
+    stable_since: Option<std::time::Instant>,
     preparing: workspace::Pending,
     searches: search::Searches,
     views: search::Searches,
@@ -160,6 +162,7 @@ pub(super) struct Machines {
     keys: Keys,
     db: Journal,
     stop: watch::Receiver<bool>,
+    pub(super) outgoing: tokio::sync::RwLock<()>,
     draining: std::sync::atomic::AtomicBool,
     shared: Vec<Arc<Shared>>,
     reclaims: Mutex<reclaim::Reclaims>,
@@ -194,6 +197,7 @@ impl Machines {
                             generation: None,
                             maximum: None,
                             connected_since: 0,
+                            stable_since: None,
                             preparing: Default::default(),
                             searches: search::Searches::names(),
                             views: search::Searches::views(),
@@ -216,6 +220,7 @@ impl Machines {
             keys,
             db,
             stop,
+            outgoing: Default::default(),
             draining: false.into(),
             shared,
             reclaims: Default::default(),
@@ -258,6 +263,9 @@ impl Machines {
     /// and does not have it. What fails concerns that Machine only. After a
     /// sign-out also to one that has no place for the account any more.
     pub(super) fn deliver(&self, account: &Shared) {
+        let Ok(_permit) = self.outgoing.try_read() else {
+            return;
+        };
         for (machine, peer) in &self.peers {
             let state = peer.presence.lock().unwrap();
             let Some(id) = state.active.filter(|_| {
@@ -364,6 +372,7 @@ impl Machines {
 
     pub(super) fn stopping(&self) -> bool {
         self.draining.load(std::sync::atomic::Ordering::Acquire)
+            || self.outgoing.try_read().is_err()
     }
 
     // Keep authorities and dispatch alive until admitted gateway requests
@@ -565,7 +574,7 @@ impl Machines {
                                         traces.diagnostics(session_id,diagnostics);
                                     }
                                     if matches!(frame,machine_wire::Frame::Welcome{..}) {
-                                        if state.away.is_some(){state.connected_since=now();}
+                                        if state.away.is_some(){state.connected_since=now();state.stable_since=Some(std::time::Instant::now());}
                                         state.away=None;
                                         for one in &host.shared {one.reconnected(&name);}
                                         for login in peer.routes.iter().filter_map(Route::login){
