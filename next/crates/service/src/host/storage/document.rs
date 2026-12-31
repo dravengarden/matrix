@@ -9,9 +9,7 @@ use tokio::sync::oneshot;
 #[serde(deny_unknown_fields)]
 pub(in crate::host) struct Selection {
     account_id: Option<ProviderAccountId>,
-    machine_id: Option<String>,
-    #[serde(default)]
-    machine_order: Vec<String>,
+    machine_id: String,
     daily_token_budget: Option<u64>,
     model_name: Option<String>,
 }
@@ -30,7 +28,8 @@ pub(in crate::host) fn selection(cfg: &Config) -> Result<(Selection, &str, &Acco
                     && s.as_bytes()[0].is_ascii_alphanumeric()
                     && s.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b)))
-            && s.machine_order.iter().all(|m| cfg.machines.contains_key(m)),
+            && !s.machine_id.trim().is_empty()
+            && cfg.machines.contains_key(&s.machine_id),
         "invalid translation settings"
     );
     let accounts = || {
@@ -52,11 +51,9 @@ pub(in crate::host) fn selection(cfg: &Config) -> Result<(Selection, &str, &Acco
     };
     ensure!(
         rows.next().is_none()
-            && s.machine_id
-                .as_ref()
-                .is_none_or(|name| accounts()
-                    .any(|(_, p)| p.one_sign_in.as_deref() == Some(scope)
-                        && &p.place.machine == name)),
+            && accounts()
+                .any(|(_, p)| p.one_sign_in.as_deref() == Some(scope)
+                    && p.place.machine == s.machine_id),
         "ambiguous account or unbound Machine"
     );
     Ok((s, scope, a))
@@ -82,25 +79,16 @@ pub(super) fn binding(
     let account = vault
         .existing(id)
         .ok_or_else(|| anyhow::anyhow!("account unavailable"))?;
-    let mut places: Vec<_> = routes
+    let places: Vec<_> = routes
         .values()
         .filter_map(|r| {
             let login = r.login()?;
             (login.stands_for() == Some(scope)
                 && login.has_account("codex", id)
-                && s.machine_id.as_ref().is_none_or(|m| m == &r.machine))
-            .then(|| (r.clone(), login.translates()))
+                && s.machine_id == r.machine)
+                .then(|| (r.clone(), login.translates()))
         })
         .collect();
-    places.sort_by_key(|(r, _)| {
-        (
-            s.machine_order
-                .iter()
-                .position(|m| m == &r.machine)
-                .unwrap_or(usize::MAX),
-            r.machine.clone(),
-        )
-    });
     let owner = cfg.signin.owner.clone();
     Ok(Settings {
         link: Arc::new(Dispatch {
@@ -180,46 +168,60 @@ impl Link for Dispatch {
         {
             return Err("account_binding_changed");
         }
-        self.machines.translate(p, id, |link, connection| {
-            let login = r.login().ok_or("account_unavailable")?;
-            let generation = login.current().ok_or("portable_credentials_required")?;
-            if !login.installed() {
-                return Err("portable_translation_unsupported");
+        let authority = r.authority.clone();
+        let scope = r.scope.clone();
+        let throttled = move || {
+            let signal = ac::Signal {
+                name: "usageLimitExceeded".into(),
+                group: None,
+                login: None,
+                for_ms: None,
+            };
+            if authority.signal(&scope, signal).is_err() {
+                let _ = authority.hold(&scope, "usageLimitExceeded");
             }
-            // Presence -> connection -> vault -> authority. Never wait for a reply
-            // with any guard held. A changed replica or hold forbids this write.
-            Ok(
-                link.translate_blocks(connection, id.into(), q.clone(), |send| {
-                    self.account
-                        .with_ready("codex", q.auth_generation, || {
-                            let seen = self.account.delivery("codex", &r.machine)?.delivery;
-                            if seen.enrolment != p.enrolment
-                                || seen.generation != q.auth_generation
-                                || seen.wipe >= q.auth_generation
-                            {
-                                return None;
-                            }
-                            r.authority
-                                .observe_unheld(&r.scope, |state| {
-                                    (r.guard.valid()
-                                        && state.owner == ac::Owner::New
-                                        && state.admitted == Some(true)
-                                        && !state.closed
-                                        && state.leaving.is_none()
-                                        && !state.all_anew
-                                        && !state.looping
-                                        && !state.brake_unseen
-                                        && state.logins.get(&r.machine).is_some_and(|l| {
-                                            l.usable && l.generation <= generation
-                                        })
-                                        && q.expires_at_ms > now() as i64)
-                                        .then(send)
-                                })
-                                .ok()??
-                        })
-                        .ok()?
-                }),
-            )
-        })
+        };
+        self.machines
+            .translate(p, id, throttled, |link, connection| {
+                let login = r.login().ok_or("account_unavailable")?;
+                let generation = login.current().ok_or("portable_credentials_required")?;
+                if !login.installed() {
+                    return Err("portable_translation_unsupported");
+                }
+                // Presence -> connection -> vault -> authority. Never wait for a reply
+                // with any guard held. A changed replica or hold forbids this write.
+                Ok(
+                    link.translate_blocks(connection, id.into(), q.clone(), |send| {
+                        self.account
+                            .with_ready("codex", q.auth_generation, || {
+                                let seen = self.account.delivery("codex", &r.machine)?.delivery;
+                                if seen.enrolment != p.enrolment
+                                    || seen.generation != q.auth_generation
+                                    || seen.wipe >= q.auth_generation
+                                {
+                                    return None;
+                                }
+                                r.authority
+                                    .observe_unheld(&r.scope, |state| {
+                                        (r.guard.valid()
+                                            && state.owner == ac::Owner::New
+                                            && state.admitted == Some(true)
+                                            && !state.closed
+                                            && state.leaving.is_none()
+                                            && !state.all_anew
+                                            && !state.looping
+                                            && !state.brake_unseen
+                                            && state.logins.get(&r.machine).is_some_and(|l| {
+                                                l.usable && l.generation <= generation
+                                            })
+                                            && q.expires_at_ms > now() as i64)
+                                            .then(send)
+                                    })
+                                    .ok()??
+                            })
+                            .ok()?
+                    }),
+                )
+            })
     }
 }
