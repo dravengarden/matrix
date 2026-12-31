@@ -333,32 +333,43 @@ impl Joined {
         self.db.read_with(|tx| read(tx, &self.offers))
     }
 
+    /// One change with its receipt, as a part of a larger write.
+    pub(super) fn arrange_in(
+        &self,
+        tx: &Transaction<'_>,
+        caller: &Caller,
+        q: &FolderAsk,
+    ) -> Result<()> {
+        let intent: String = Sha256::digest(serde_json::to_vec(&q.change)?)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let prior: Option<String> = tx
+            .query_row(
+                "SELECT intent FROM service_folder_ops WHERE operation=?",
+                [&q.operation],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(prior) = prior {
+            ensure!(prior == intent, "operation conflict");
+            return Ok(());
+        }
+        apply(tx, q, self, caller)?;
+        tx.execute(
+            "INSERT INTO service_folder_ops(operation,intent) VALUES(?,?)",
+            (&q.operation, &intent),
+        )?;
+        Ok(())
+    }
+
     /// The receipt and the change are one write. The same operation with the
     /// same content changes nothing again and answers what is true now.
     pub(crate) fn arrange(&self, caller: &Caller, q: &FolderAsk) -> Result<Folders> {
         ensure!(self.arranges(caller), "not accepted: person required");
         ensure!(!self.db.needs_review(), "review required");
-        let intent: String = Sha256::digest(serde_json::to_vec(&q.change)?)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
         let change = |tx: &Transaction<'_>| {
-            let prior: Option<String> = tx
-                .query_row(
-                    "SELECT intent FROM service_folder_ops WHERE operation=?",
-                    [&q.operation],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(prior) = prior {
-                ensure!(prior == intent, "operation conflict");
-            } else {
-                apply(tx, q, self, caller)?;
-                tx.execute(
-                    "INSERT INTO service_folder_ops(operation,intent) VALUES(?,?)",
-                    (&q.operation, &intent),
-                )?;
-            }
+            self.arrange_in(tx, caller, q)?;
             let mut result = read(tx, &self.offers)?;
             if matches!(&q.change,FolderChange::FolderTrash(t) if t.only==Some(true)) {
                 result.lifted_drafts = Some(folder_trash::lifted(tx, &q.operation, caller)?);

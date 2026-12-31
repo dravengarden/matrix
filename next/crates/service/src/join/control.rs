@@ -4,6 +4,7 @@ use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 use std::collections::BTreeSet;
 
+pub(crate) mod acts;
 pub(crate) mod content;
 pub(crate) mod inline;
 pub(crate) mod past;
@@ -85,9 +86,59 @@ pub(crate) struct Order {
     pub watch: Option<String>,
     /// The turn that has to run still when the message is stored.
     pub turn: Option<DeliveryTarget>,
+    /// It gives no work to the target, so the access modes do not matter.
+    pub plain: bool,
+    /// The revision at which the session slept with nothing waiting. A pause
+    /// or a message since then is not touched.
+    pub asleep: Option<u64>,
+}
+
+/// Whether a session, or the root of a child of a call, is one of `owner`.
+fn works_for(tx: &Transaction<'_>, reg: &Registration, owner: &Principal) -> Result<bool> {
+    Ok(match &reg.owner {
+        Principal::Agent(parent) => {
+            Joined::registration_in(tx, parent)?.is_some_and(|parent| parent.owner == *owner)
+        }
+        Principal::Automation { approver, .. } => *owner == Principal::Person(approver.clone()),
+        Principal::Person(_) => reg.owner == *owner,
+    })
 }
 
 impl Order {
+    /// The caller still acts, for a person.
+    fn sender(&self, tx: &Transaction<'_>, service: &Joined) -> Result<Registration> {
+        calls::live(tx, &self.caller, service.recovered.is_some())?;
+        let sender = Joined::registration_in(tx, &self.caller)?.context("unknown session")?;
+        ensure!(sender.owner.signed_in(), "not the owner");
+        Ok(sender)
+    }
+
+    /// Both sessions still belong to that person.
+    fn check(&self, tx: &Transaction<'_>, service: &Joined, target: &str) -> Result<Registration> {
+        let sender = self.sender(tx, service)?;
+        let reg = Joined::registration_in(tx, target)?.context("unknown session")?;
+        ensure!(sender.owner == reg.owner, "not the owner");
+        Ok(sender)
+    }
+
+    /// A wake decides on the state it was asked for, before its Resume can
+    /// lift anything.
+    pub(super) fn still_asleep(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        restart: Option<&resume::Restart>,
+    ) -> Result<()> {
+        if let Some(revision) = self.asleep {
+            ensure!(
+                restart.is_some_and(|r| r.revision() == revision)
+                    && pausing::mark(tx, session)?.is_none(),
+                CHANGED
+            );
+        }
+        Ok(())
+    }
+
     fn receipt(&self, tx: &Transaction<'_>, now: u64) -> Result<()> {
         ensure!(
             tx.execute(
@@ -113,15 +164,9 @@ impl Order {
         prompt: &str,
         now: u64,
     ) -> Result<()> {
-        calls::live(tx, &self.caller, service.recovered.is_some())?;
-        let sender = Joined::registration_in(tx, &self.caller)?.context("unknown session")?;
-        let reg = Joined::registration_in(tx, target)?.context("unknown session")?;
+        let sender = self.check(tx, service, target)?;
         ensure!(
-            sender.owner.signed_in() && sender.owner == reg.owner,
-            "not the owner"
-        );
-        ensure!(
-            !service.wider_mode(tx, target, &self.caller, &sender)?,
+            self.plain || !service.wider_mode(tx, target, &self.caller, &sender)?,
             WIDER
         );
         if let Some(turn) = &self.turn {
@@ -181,6 +226,17 @@ pub(crate) enum Way {
     Turn(Option<DeliveryTarget>, bool),
 }
 
+/// The Machine of the checkout of a session.
+fn placed(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    Ok(tx
+        .query_row(
+            "SELECT machine FROM service_projects WHERE session=?",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// The rule of the old Matrix: a session on a named Machine reaches all,
 /// another one only its own Machine, and one without a known Machine none.
 fn reaches(all: &BTreeSet<String>, own: Option<&str>, target: Option<&str>) -> bool {
@@ -206,6 +262,7 @@ fn only_a_named_machine_reaches_the_others() {
 
 pub(crate) enum Target {
     Missing,
+    Trashed,
     /// A child of a call, or a run of an automation.
     Protected,
     PersonOnly,
@@ -301,19 +358,8 @@ impl Joined {
             let Some(reg) = Self::registration_in(tx, target)? else {
                 return Ok(Target::Missing);
             };
-            if manage::trashed(tx, target)?.is_some() {
-                return Ok(Target::Missing);
-            }
             if reg.owner != owner {
-                let mine = match &reg.owner {
-                    Principal::Agent(parent) => Self::registration_in(tx, parent)?
-                        .is_some_and(|parent| parent.owner == owner),
-                    Principal::Automation { approver, .. } => {
-                        owner == Principal::Person(approver.clone())
-                    }
-                    Principal::Person(_) => false,
-                };
-                return Ok(if mine {
+                return Ok(if works_for(tx, &reg, &owner)? {
                     Target::Protected
                 } else {
                     Target::Missing
@@ -322,25 +368,30 @@ impl Joined {
             if self.person_only(&reg.provider, Some(&reg.digest)) {
                 return Ok(Target::PersonOnly);
             }
-            let machine = |s: &str| {
-                tx.query_row(
-                    "SELECT machine FROM service_projects WHERE session=?",
-                    [s],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()
-            };
             if caller != target
                 && !reaches(
                     &self.offers.reach,
-                    machine(caller)?.as_deref(),
-                    machine(target)?.as_deref(),
+                    placed(tx, caller)?.as_deref(),
+                    placed(tx, target)?.as_deref(),
                 )
             {
                 return Ok(Target::Elsewhere);
             }
+            if manage::trashed(tx, target)?.is_some() {
+                return Ok(Target::Trashed);
+            }
             Ok(Target::Open(delivery_policy::read(tx, target)?.mode))
         })
+    }
+
+    pub(crate) fn acts_on_sessions(&self) -> bool {
+        self.offers.agent_sessions
+    }
+
+    /// Whether this session works on a Machine whose sessions reach all.
+    pub(crate) fn reaches_all(&self, caller: &str) -> Result<bool> {
+        let own = self.db.read_with(|tx| placed(tx, caller))?;
+        Ok(own.is_some_and(|own| self.offers.reach.contains(&own)))
     }
 
     pub(crate) fn is_antigravity(&self, session: &str) -> bool {
@@ -403,8 +454,9 @@ impl Joined {
         Ok(known)
     }
 
-    /// Stores a definite refusal. The same operation cannot run later.
-    pub(crate) fn refuse(&self, order: &Order) -> Result<()> {
+    /// Stores the receipt of an operation that changes nothing else. The same
+    /// operation cannot run later.
+    pub(crate) fn keep(&self, order: &Order) -> Result<()> {
         self.db.write_with(|tx| order.receipt(tx, (self.now)()))
     }
 

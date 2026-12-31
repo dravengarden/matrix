@@ -11,6 +11,12 @@ pub(super) struct Restart {
     staged: Arc<Mutex<Vec<String>>>,
 }
 
+impl Restart {
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
 impl Joined {
     // Exit is applied before recovery retires unsent writes to that worker.
     // Their NotWritten results also advance the revision used by Resume.
