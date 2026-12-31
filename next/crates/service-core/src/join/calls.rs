@@ -117,15 +117,24 @@ enum Authority {
 
 impl Authority {
     fn check(&self, tx: &Transaction<'_>, parent: &str) -> Result<()> {
+        ensure!(self.current(tx, parent)?, "caller changed");
+        Ok(())
+    }
+
+    // False means only that the account snapshot moved during admission.
+    fn current(&self, tx: &Transaction<'_>, parent: &str) -> Result<bool> {
         match self {
             Self::Agent { hosted, fence } => {
-                ensure!(fence.holds(tx)?, "caller changed");
-                live(tx, parent, *hosted)
+                if !fence.holds(tx)? {
+                    return Ok(false);
+                }
+                live(tx, parent, *hosted)?;
+                Ok(true)
             }
             Self::PersonStop(person) => {
                 let reg = Joined::registration_in(tx, parent)?.context("unknown parent")?;
                 ensure!(person.signed_in() && reg.owner == *person, "not the owner");
-                Ok(())
+                Ok(true)
             }
         }
     }
@@ -530,32 +539,41 @@ async fn invoke_as(
     plan: Plan,
 ) -> Result<Value> {
     ensure!(
-        parent.starts_with("n-")
-            && crate::id("session", &parent).is_ok()
-            && !root.db.needs_review(),
+        parent.starts_with("n-") && crate::id("session", &parent).is_ok(),
         "session unavailable"
     );
-    let reg = root.registration(&parent)?;
-    ensure!(reg.owner.signed_in(), "children cannot call");
-    // Only the live agent speaks through the source account. A person
-    // stops the recorded child even if the parent has no live placement.
-    let authority = match &by {
-        Principal::Agent(session) if session == &parent => {
-            let source = route(root, &reg)?;
-            source.check_provider(&reg)?;
-            let fence = root
-                .db
-                .read_with(|tx| Fence::read(tx, &source.account_scope()))?;
-            allowed(source, &parent)?;
-            Authority::Agent {
-                hosted: source.recovered.is_some(),
-                fence,
+    // Both inspect and wait poll calls.get. A sibling can advance the same
+    // account between transactions. Reauthorize the read from scratch, bounded
+    // even under continuous changes. Never repeat an operation or a denial.
+    let mut retries = if action == "calls.get" { 2 } else { 0 };
+    let (reg, authority) = loop {
+        ensure!(!root.db.needs_review(), "session unavailable");
+        let reg = root.registration(&parent)?;
+        ensure!(reg.owner.signed_in(), "children cannot call");
+        // Only the live agent speaks through the source account. A person
+        // stops the recorded child even if the parent has no live placement.
+        let authority = match &by {
+            Principal::Agent(session) if session == &parent => {
+                let source = route(root, &reg)?;
+                source.check_provider(&reg)?;
+                let fence = root
+                    .db
+                    .read_with(|tx| Fence::read(tx, &source.account_scope()))?;
+                allowed(source, &parent)?;
+                Authority::Agent {
+                    hosted: source.recovered.is_some(),
+                    fence,
+                }
             }
+            Principal::Person(_) if action == "calls.cancel" => Authority::PersonStop(by.clone()),
+            _ => bail!("invalid call authority"),
+        };
+        if root.db.read_with(|tx| authority.current(tx, &parent))? {
+            break (reg, authority);
         }
-        Principal::Person(_) if action == "calls.cancel" => Authority::PersonStop(by.clone()),
-        _ => bail!("invalid call authority"),
+        ensure!(retries > 0, "caller changed");
+        retries -= 1;
     };
-    root.db.read_with(|tx| authority.check(tx, &parent))?;
     let get = |id: &str| lookup(root, &parent, id)?.context("unknown call");
     match action {
         "managed.list" => {
