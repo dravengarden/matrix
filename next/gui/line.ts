@@ -1,3 +1,4 @@
+import { waitStep } from "./waitStep.ts";
 import { forgetTail } from "./tail.ts";
 import type { Hits } from "../install/find-guard.ts";
 import { watchMissingWorker } from "./missingWorker.ts";
@@ -686,6 +687,7 @@ export class Matrix {
     const waits = network !== undefined && reasons.delete(floor ?? "");
     const transient = waits && reasons.size === 0;
     if (waits) reasons.add(network);
+    const step = waitStep(summary, reasons);
     return {
       ...this.#actions.show(summary),
       ...this.#service.questions.metadata(summary.session),
@@ -735,7 +737,8 @@ export class Matrix {
           : { attention: { approvals, questions } }),
       ...(queuedEnd(summary) || summary.issue?.input_id?.startsWith("worker:check:") ? { next_delivery_check: true }
         : (reload || recovery || deliveryAttempt(summary)) && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
-      ...(transient ? { resource_wait_kind: "transient" } : {}),
+      ...(step ? { next_wait_step: step } : {}),
+      ...(transient || (step && reasons.size) ? { resource_wait_kind: "transient" } : {}),
       ...(reasons.size === 0 ? {} : { resource_wait: [...new Set([...reasons].map(reason => this.#wait(reason)))].join(deliveryAttempt(summary) ? " · " : "\n") }),
       ...(usage === undefined
         ? {}
