@@ -144,6 +144,7 @@ lateLedgerFile
 lateSignedOut
 laterComposer
 laterFonts
+laterSession
 laterTap
 legacyCreate
 legacyFolder

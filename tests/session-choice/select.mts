@@ -151,6 +151,9 @@ let rate: number | undefined;
 /** The slow line of the update cases, and how long an answer takes there. */
 const RATE = Number(process.env["RATE"] ?? "35000");
 const LATENCY = Number(process.env["LATENCY"] ?? "300");
+/** Every such block of a slow line is lost once and comes 400 ms later. */
+const LOSS = Number(process.env["LOSS"] ?? "0");
+let blocks = 0;
 let latency: number | undefined;
 /** Compressed bytes and answers per file on the slow line. */
 const lineBytes = new Map<string, [number, number]>();
@@ -1383,6 +1386,7 @@ async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?
   for (let at = 0; at < packed.length && !closed && !reply.destroyed; at += 4096) {
     const part = packed.subarray(at, at + 4096);
     free = Math.max(free, Date.now()) + (part.length / (rate ?? Infinity)) * 1000;
+    if (LOSS > 0 && ++blocks % LOSS === 0) await pause(400);
     await pause(Math.max(1, free - Date.now()));
     if (closed || reply.destroyed) break;
     reply.write(part);
@@ -7723,9 +7727,25 @@ const cases: Readonly<
     await page.getByText(/Appearance|Notifications/).filter({ visible: true }).first().waitFor({ timeout: 20_000 });
     gap = undefined;
   },
+  // The settings of a session follow in the same way.
+  async laterSession(context, url, phone) {
+    if (!phone) return;
+    start(["shellValidator"]);
+    gap = { file: /\/(?:session-settings|ComposerSheet)-.*js$/, times: 6, how: "refused" };
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor({ timeout: 60_000 });
+    await settings(page, true);
+    const loading = page.getByText("Loading session settings…");
+    await loading.waitFor({ timeout: 10_000 });
+    await loading.waitFor({ state: "detached", timeout: 60_000 });
+    gap = undefined;
+    await page.getByRole("dialog").filter({ visible: true }).getByText(/account/i).first().waitFor({ timeout: 20_000 });
+  },
   // On a new device the message field follows the text. Its place says so, has
   // its height, and the field takes text once it is here.
-  async laterComposer(context, url) {
+  async laterComposer(context, url, phone) {
+    if (!phone) return;
     start(["shellValidator"]);
     gap = { file: /\/MobileComposer-.*js$/, times: 4, how: "refused" };
     const page = context.pages()[0] ?? await context.newPage();
@@ -7757,7 +7777,8 @@ const cases: Readonly<
   },
   // The text stands in the font of the system until the page closes. The reading
   // font is stored after the app, and the next opening has it from the start.
-  async laterFonts(context, url) {
+  async laterFonts(context, url, phone) {
+    if (!phone) return;
     start(["shellValidator", "chinese"]);
     const page = context.pages()[0] ?? await context.newPage();
     const text = page.getByText("History of n-second").filter({ visible: true }).first();

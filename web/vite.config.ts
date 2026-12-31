@@ -47,6 +47,11 @@ const laterParts = [
   [resolve(webRoot, "src/app/AppDialogsHost.tsx"), "../SettingsShell", resolve(webRoot, "settingsLater.tsx")],
   [resolve(webRoot, "src/documents/WorkspaceDraft.tsx"), "./DraftEditor", resolve(webRoot, "draftEditorLater.tsx")],
   [resolve(webRoot, "src/app/AppMainPaneBody.tsx"), "../mobile/MobileComposer", resolve(webRoot, "composerLater.tsx")],
+  [resolve(webRoot, "src/composer/ComposerSessionControls.tsx"), "../ComposerSheet", resolve(webRoot, "sessionSettingsLater.tsx")],
+  [resolve(webRoot, "src/transcript/TranscriptEmptyViews.tsx"), "../SessionStartSettings", resolve(webRoot, "sessionSettingsLater.tsx")],
+  [resolve(webRoot, "src/app/AppTopBar.tsx"), "../desktop/tiling/DesktopPinnedDocPill", resolve(webRoot, "pinnedDocLater.tsx")],
+  [resolve(webRoot, "src/main.tsx"), "./editorExtensions/EditorExtensionsDialog", resolve(webRoot, "editorExtensionsLater.tsx")],
+  [resolve(webRoot, "src/composer/ComposerOverlays.tsx"), "../ComposerSheet", resolve(webRoot, "src/composerSheet/ComposerSheetControls.tsx")],
   // These buttons do not need the message field they were exported beside.
   [resolve(webRoot, "src/app/AppTopBar.tsx"), "../Composer", resolve(webRoot, "src/composer/ComposerSessionControls.tsx")],
   [resolve(webRoot, "src/composer/ComposerSessionControls.tsx"), "../ComposerTextarea", resolve(webRoot, "touchComposer.ts")],
@@ -66,6 +71,10 @@ const laterChanges = new Map<string, readonly (readonly [string, string])[]>([
   ]],
   [resolve(webRoot, "src/app/AppDialogsHost.tsx"), [
     ["import { type DraftFlush }", "import type { DraftFlush }"],
+  ]],
+  // The message field does without the settings it passes on.
+  [resolve(webRoot, "src/Composer.tsx"), [
+    ['export { SessionProviderSection } from "./ComposerSheet";\n', ""],
   ]],
   // An answer without the dictionary is not kept.
   [fuzzyScore, [
@@ -110,6 +119,8 @@ const shellEntries = [
   // These import the editor. A phone reads them after the text (composerLater.tsx).
   ["mobile/MobileComposer.tsx", "composer"],
   ["documents/DraftEditor.tsx", "composer"],
+  ["ComposerSheet.tsx", "session-settings"],
+  ["SessionStartSettings.tsx", "session-settings"],
   ["desktop/DesktopApp.tsx", "desktop"],
   ["desktop/tiling/DesktopCockpitShell.tsx", "cockpit"],
 ] as const;

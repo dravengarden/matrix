@@ -62,7 +62,10 @@ export const commonLanguages = new RegExp(`/node_modules/refractor/lang/(?:${[
 ].join("|")})\\.js$`);
 
 /** Read after the first conversation (later.ts) and stored with the app. */
-const laterRoots = ["MobileComposer", "documents/DraftEditor", "SettingsShell", "fuzzyPinyin"];
+const laterRoots = [
+  "MobileComposer", "documents/DraftEditor", "SettingsShell", "fuzzyPinyin",
+  "ComposerSheet", "SessionStartSettings", "EditorExtensionsDialog", "DesktopPinnedDocPill",
+];
 
 const bootRoot = new RegExp(
   `(?:^|/)(?:MarkdownImpl|MobileApp|DesktopApp|DesktopCockpitShell|${[...laterRoots, ...cockpitChunks].join("|")})\\.tsx?(?:\\?.*)?$`,
@@ -116,7 +119,7 @@ export function checkedBootAssets(chunks: readonly BootChunk[]): string[] {
     pending.push(...(byName.get(name)?.imports ?? []));
   }
   const boot = new Set([...assets, ...Array.from(visited, (name) => `/${name}`)]);
-  if (assets.length === 0 || boot.size >= 80) throw new Error(`Unexpected boot size: ${boot.size}`);
+  if (assets.length === 0 || boot.size >= 90) throw new Error(`Unexpected boot size: ${boot.size}`);
   for (const chunk of chunks) {
     if (visited.has(chunk.fileName) && chunk.facadeModuleId?.includes("?bundle-recovery")) {
       throw new Error(`Eager recovery facade: ${chunk.fileName}`);
