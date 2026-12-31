@@ -214,7 +214,9 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             "calls.get",
             "calls.result",
             "calls.list",
-            "calls.cancel"
+            "calls.cancel",
+            "machines.list",
+            "machines.read"
         ])
     );
     let sdk = help(&mut ws, &g, "calls").await?["value"]["types"].take();
@@ -1779,4 +1781,55 @@ async fn docs_present_vasco_by_id_and_path() -> Result<()> {
         assert_eq!(ask(&mut ws, &g, receipt).await?["value"]["result"], done);
     }
     host.stop().await
+}
+
+async fn observation(ws: &mut Socket, g: &Value, action: &str, arguments: Value) -> Result<Value> {
+    ask(
+        ws,
+        g,
+        json!({"kind":"agent_invoke","action":action,"arguments":arguments}),
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn g3_machines() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_host, mut ws, g) = parent(root.path(), "tasks").await?;
+    let list = observation(&mut ws, &g, "machines.list", json!({"limit":1})).await?;
+    assert_eq!(list["value"]["machines"][0]["connected"], true, "{list}");
+    let id = &list["value"]["machines"][0]["id"];
+    let read = observation(
+        &mut ws,
+        &g,
+        "machines.read",
+        json!({"id":id,"section":"workspaces","describe":false}),
+    )
+    .await?;
+    assert_eq!(read["value"]["page"]["kind"], "array", "{read}");
+    assert!(!read.to_string().contains("canonical_path"));
+    assert_eq!(
+        observation(&mut ws, &g, "machines.list", json!({"after":id})).await?["value"]["machines"],
+        json!([])
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "machines.list", json!({"limit":101})).await?["error"]["code"],
+        "invalid_argument"
+    );
+    assert_eq!(
+        observation(
+            &mut ws,
+            &g,
+            "machines.read",
+            json!({"id":id,"section":"keys"})
+        )
+        .await?["error"]["code"],
+        "invalid_argument"
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "machines.read", json!({"id":"other"})).await?["error"]["code"],
+        "not_found"
+    );
+    Ok(())
 }

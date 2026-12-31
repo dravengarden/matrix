@@ -3,7 +3,7 @@
 mod api;
 mod arguments;
 mod input;
-mod window;
+pub(super) mod window;
 
 use super::{
     Action, Ask, Door, Family, Reply,

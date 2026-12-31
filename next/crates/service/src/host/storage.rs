@@ -247,6 +247,9 @@ pub(super) struct Route {
     authority: Arc<Authority>,
 }
 impl Route {
+    pub(super) fn active_sessions(&self) -> Result<usize> {
+        Ok(dashboard::holders(self)?.len())
+    }
     fn groups(&self, a: &Account, session: &str) -> Option<std::collections::BTreeSet<String>> {
         a.groups(self.service.journal(), session)
     }

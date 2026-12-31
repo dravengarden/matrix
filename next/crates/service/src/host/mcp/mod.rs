@@ -9,6 +9,7 @@ mod control;
 mod documents;
 mod help;
 mod own;
+mod reads;
 mod review;
 mod sessions;
 
@@ -34,6 +35,7 @@ struct Door {
     policy: Policy,
     binding: machine_link::Session,
     peers: Weak<Machines>,
+    sources: Arc<reads::Sources>,
     /// docs.present is on for this Machine.
     docs: bool,
     /// review.start is on for this session.
@@ -64,6 +66,7 @@ const FAMILIES: &[Family] = &[
     own::FAMILY,
     review::FAMILY,
     sessions::FAMILY,
+    reads::machines::FAMILY,
 ];
 
 pub(super) fn install(
@@ -81,7 +84,9 @@ pub(super) fn install(
             && l.total_hourly <= max.total_hourly,
         "call limits exceed policy"
     );
+    let sources = Arc::new(reads::Sources::new(cfg));
     for id in cfg.machines.keys() {
+        let sources = sources.clone();
         let root = root.clone();
         let peers = Arc::downgrade(machines);
         let docs = cfg.message_pins && cfg.file_view.contains(id) && policy.mode != Mode::List;
@@ -95,6 +100,7 @@ pub(super) fn install(
                         && binding.launch.provider == "codex"
                         && !root.person_only_account("codex"),
                     root: root.clone(),
+                    sources: sources.clone(),
                     policy,
                     binding,
                     peers: peers.clone(),

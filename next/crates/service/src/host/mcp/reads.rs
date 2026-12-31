@@ -1,0 +1,155 @@
+//! Observations only. Revalidate the worker and the owner inside the read.
+use super::{
+    Ask, Door, Family, Mode, answer,
+    calls::window::{arg_chars, arg_str, arg_u64, explicit_arg, only_keys, page_limit},
+    help::Topic,
+};
+use machine_link::{Session, View};
+use rusqlite::{OptionalExtension, Transaction};
+use serde_json::{Value, json};
+
+mod json_reads;
+
+type Read = Result<Value, String>;
+struct Reader<'a> {
+    door: &'a Door,
+    machines: Vec<Value>,
+}
+fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Value {
+    if ask.operation.is_some() {
+        return answer::no("invalid_operation");
+    }
+    let db = door.root.journal();
+    if db.needs_review() {
+        return answer::no("unavailable");
+    }
+    // Never take a Machine or account lock under the ledger lock.
+    let machines = if ask.action.starts_with("machines.") {
+        let Some(rows) = door
+            .peers
+            .upgrade()
+            .and_then(|peers| peers.observed_machines().ok())
+        else {
+            return answer::no("unavailable");
+        };
+        rows
+    } else {
+        Vec::new()
+    };
+    let result = db.read_with(|tx| {
+        let Some(owner) = caller(tx, &door.binding)? else {
+            return Ok(Err("permission_denied".into()));
+        };
+        if owner != door.sources.owner {
+            return Ok(Err("permission_denied".into()));
+        }
+        let reader = Reader { door: &door, machines };
+        Ok(read(&reader, &ask.action, &ask.arguments))
+    });
+    match result {
+        Ok(Ok(value)) => answer::ok(value),
+        Ok(Err(message)) => {
+            answer::refused(message.split(':').next().unwrap_or("unavailable"), &message)
+        }
+        Err(_) => answer::no("unavailable"),
+    }
+}
+pub(super) struct Sources {
+    owner: String,
+    names: Value,
+}
+impl Sources {
+    pub(super) fn new(cfg: &super::Config) -> Self {
+        Self {
+            owner: cfg.signin.owner.clone(),
+            names: json!(cfg.display_names),
+        }
+    }
+}
+
+macro_rules! family {
+ ($name:literal, [$($op:literal),+], $open:expr, $sdk:expr) => {
+ pub(in crate::host::mcp) const FAMILY: Family=Family{
+ operations:&[$($op),+],receipts:None,open:|door|door.policy.mode!=Mode::List && ($open)(door),
+ answer:|door,ask|Box::pin(async move {answer(door,ask,read)}),
+ };
+ pub(in crate::host::mcp) const TOPIC:Topic=Topic{name:$name,open:FAMILY.open,value:|_|json!({"types":$sdk}),actions:|_|String::new(),cards:&[]};
+ }
+}
+// Families
+pub(super) mod machines;
+fn binding(tx: &Transaction<'_>, id: &str) -> anyhow::Result<Option<View>> {
+    let raw: Option<Vec<u8>> = tx
+        .query_row("SELECT body FROM link_views WHERE session=?", [id], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(raw.map(|b| serde_json::from_slice(&b)).transpose()?)
+}
+
+// The same exclusions as linked contexts, plus hidden/system sessions.
+fn registration(tx: &Transaction<'_>, id: &str) -> anyhow::Result<Option<Value>> {
+    let raw: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT registration FROM service_sessions WHERE session=?1
+        AND NOT EXISTS(SELECT 1 FROM service_trash WHERE session=?1)
+        AND NOT EXISTS(SELECT 1 FROM service_muted WHERE session=?1)
+        AND NOT EXISTS(SELECT 1 FROM service_unbound u WHERE session=?1 AND NOT EXISTS
+          (SELECT 1 FROM service_reviews WHERE session=?1 AND input_id='unbound:'||u.id))
+        AND NOT EXISTS(SELECT 1 FROM service_answer_refusals u WHERE session=?1 AND NOT EXISTS
+          (SELECT 1 FROM service_reviews WHERE session=?1 AND input_id='refusal:'||u.id))",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw.map(|b| serde_json::from_slice(&b)).transpose()?)
+}
+
+fn caller(tx: &Transaction<'_>, worker: &Session) -> anyhow::Result<Option<String>> {
+    let id = &worker.launch.session_id;
+    let Some(v) = binding(tx, id)? else {
+        return Ok(None);
+    };
+    if v.binding != *worker
+        || worker.worker.is_none()
+        || worker.launch.system
+        || v.exited
+        || v.held
+        || v.crashed
+        || v.worker_fault
+        || v.unreachable
+        || v.uncertain_effect
+    {
+        return Ok(None);
+    }
+    let mut ending = tx.prepare(
+        "SELECT 1 FROM service_ends WHERE session=?1 AND epoch=?2
+         UNION ALL SELECT 1 FROM service_cleared WHERE session=?1 AND epoch=?2 AND done=0",
+    )?;
+    if ending.exists((id, worker.epoch))? {
+        return Ok(None);
+    }
+    let Some(reg) = registration(tx, id)? else {
+        return Ok(None);
+    };
+    if reg["provider"] != worker.launch.provider {
+        return Ok(None);
+    }
+    Ok(reg["owner"]["Person"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= 512)
+        .map(str::to_owned))
+}
+
+fn optional_bool(args: &Value, key: &str) -> Result<bool, String> {
+    match args.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(format!("invalid_argument: {key} must be a boolean")),
+    }
+}
+fn after_id(args: &Value) -> Result<Option<&str>, String> {
+    args.get("after")
+        .map(|_| arg_str(args, "after"))
+        .transpose()
+}
