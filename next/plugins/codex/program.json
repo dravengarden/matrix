@@ -2,6 +2,7 @@
   "publisher": "cowboy-first-party",
   "release": "release.json",
   "method": "chatgpt-subscription",
+  "portable_fingerprint": "sha256:7f8d14c66a1796cc59514c5ac3b9e41beac856b3a13af8851447b52afa7eeb70",
   "portable_schema": "codex-auth-v1",
   "projection_schema": "codex-home-v1"
 }
