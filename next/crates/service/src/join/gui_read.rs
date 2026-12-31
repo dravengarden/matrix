@@ -1000,3 +1000,51 @@ fn antigravity_reports_its_own_command_list_only_when_offered() -> Result<()> {
     assert_eq!(service.summary("n-0", &reg)?.commands, Some(0));
     Ok(())
 }
+
+#[tokio::test]
+async fn saved_tail_requires_exact_overlap() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let (_root, s) = fixture(1)?;
+    let ask = json!({"session":"n-0","limit":2});
+    let read = |hint: String| {
+        let app = s.clone().read_routes().layer(Extension(Caller::Person {
+            subject: "reader".into(),
+        }));
+        let req = HttpRequest::post("/v1/transcript")
+            .header("matrix-tail", hint)
+            .body(Body::from(ask.to_string()))
+            .unwrap();
+        async move {
+            let res = app.oneshot(req).await.unwrap();
+            assert_eq!(res.status(), 200);
+            serde_json::from_slice::<Value>(&to_bytes(res.into_body(), 1 << 20).await.unwrap())
+                .unwrap()
+        }
+    };
+    let mut hint = String::new();
+    for n in 1..=4 {
+        s.db.write_with(|tx| {
+            transcript::Stream::new("n-0", "z")?.receive(tx, raw("z", n))?;
+            Ok(())
+        })?;
+        s.follow("n-0", "z", n + 1).await?;
+        if n == 2 {
+            let full = page(&s, ask.clone()).await;
+            hint = format!(
+                "1-2:{:x}",
+                Sha256::digest(serde_json::to_vec(&full.events)?)
+            );
+            assert_eq!(read(hint.clone()).await["events"], json!([]));
+        }
+        if n == 3 {
+            let short = read(hint.clone()).await;
+            assert_eq!(short["reuse"], 1);
+            assert_eq!(short["events"][0]["position"], 3);
+            for bad in [format!("{hint}0"), hint.replace("1-2", "3-4")] {
+                assert_eq!(read(bad).await["events"].as_array().unwrap().len(), 2);
+            }
+        }
+    }
+    assert_eq!(read(hint).await["events"].as_array().unwrap().len(), 2);
+    Ok(())
+}

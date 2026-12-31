@@ -1,3 +1,4 @@
+import { forgetTail } from "./tail.ts";
 import { UiLogs } from "./uiLogs.ts";
 import { OpenFirst } from "./openFirst.ts";
 import { keepApproval, offerApproval } from "./approvalRecovery.ts";
@@ -243,6 +244,7 @@ function signedOut(): void {
 /** Invalidate outstanding reads before another tab or a late reply can
  * reopen this screen. A successful explicit logout reloads in the page. */
 function forgetPage(): void {
+  forgetTail();
   signOutGeneration++;
   priority.cancel();
   // Asked for by the page that ends here.
@@ -303,6 +305,12 @@ function person(): Json | undefined {
 
 // The cached name opens device storage only. It never advances the service
 // deadline or authorizes a network request.
+function tailScope(): string | undefined {
+  try {
+    const user = principal();
+    return !migrating && user && !page.left ? JSON.stringify([user, page.mark]) : undefined;
+  } catch { return undefined; }
+}
 function principal(): string | undefined {
   const raw: unknown = JSON.parse(localStorage.getItem(IDENTITY) ?? "null");
   if (!record(raw) || !record(raw["me"])) return undefined;
@@ -1234,7 +1242,7 @@ class Line extends EventTarget {
       this.#same(reply);
       if (reply.ok) this.#answered();
       return reply;
-    }, uploads, (reply) => this.#same(reply), listings, firstSession, migrating ? undefined : priority),
+    }, uploads, (reply) => this.#same(reply), listings, firstSession, migrating ? undefined : priority, tailScope),
     undefined, undefined, undefined, reviewState, undefined, presses,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
@@ -1667,7 +1675,7 @@ function prepare(): void {
   preparedProjects = projects(AbortSignal.timeout(ANSWER_MS));
   preparedProjects.catch(() => undefined);
   if (firstSession) return;
-  prepared = new Service(network, undefined, undefined, listings, firstSession, priority);
+  prepared = new Service(network, undefined, undefined, listings, firstSession, priority, tailScope);
   prepared.earlyList(0);
   prepared.earlyFolders();
 }
