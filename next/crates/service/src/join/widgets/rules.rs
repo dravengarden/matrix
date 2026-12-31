@@ -13,7 +13,7 @@ pub use json_render::prepare_input;
 #[path = "interactions.rs"]
 pub mod interactions;
 use images::image_source;
-pub use images::image_sources;
+pub use images::{artifact_name, image_sources};
 
 pub const SCHEMA: &str = "cowboy.widget/1";
 pub const DOCUMENT_BYTES: usize = 24 * 1024;

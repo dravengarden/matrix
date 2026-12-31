@@ -10,3 +10,5 @@ export function widgetRequest(req: Request, path: string, call: Call): Promise<R
     }));
   return undefined;
 }
+
+export const artifactPath = /^\/api\/artifacts\/([0-9a-f]{64}\.(?:png|jpg|webp|gif))$/;

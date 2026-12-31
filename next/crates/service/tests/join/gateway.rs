@@ -2211,3 +2211,97 @@ async fn widget_decision_and_receipt_survive_return() -> Result<()> {
     }
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn widget_image_from_message_and_later_tool_result() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut host, mut ws, g, _, _, _, _, prompt) = setup(root.path(), "tasks").await?;
+    let id = &prompt["command_id"];
+    event(
+        &mut ws,
+        2,
+        json!({"event":"turn_started","turn_id":id,"command_id":id}),
+    )
+    .await?;
+    for (seq, update) in [
+        (
+            3,
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"image","mimeType":"image/png","data":"YWJj"}}),
+        ),
+        (
+            4,
+            json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"Read"}),
+        ),
+        (
+            5,
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"t","content":[{"type":"content","content":{"type":"image","source":{"media_type":"image/jpeg","data":"ZGVm"}}}]}),
+        ),
+    ] {
+        event(&mut ws, seq, json!({"event":"update","update":update})).await?
+    }
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let page = timeout(Duration::from_secs(5), async {
+        loop {
+            let (_, raw) = host
+                .request("/v1/transcript", Some(r#"{"session":"n-a"}"#), &headers)
+                .await?;
+            if raw.contains("tool_call_update") {
+                break serde_json::from_str::<Value>(&raw).map_err(anyhow::Error::from);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    let pos = |needle: &str| {
+        page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["frame"].as_str().unwrap().contains(needle))
+            .unwrap()["position"]
+            .clone()
+    };
+    let image = |seq: Value| json!({"type":"image","alt":"view","src":{"kind":"event","seq":seq}});
+    let doc = json!({"schema":"cowboy.widget/1","title":"Proof","root":{"type":"stack","children":[image(pos("agent_message_chunk")),image(pos("tool_call"))]}});
+    let publish = ask(
+        &mut ws,
+        &g,
+        invoke("widgets.publish", json!({"widget_id":"art","document":doc})),
+    )
+    .await?;
+    assert_eq!(publish["state"], "ok", "{publish}");
+    let read = observation(&mut ws, &g, "widgets.read", json!({"widget_id":"art"})).await?;
+    let resolved: Value =
+        serde_json::from_str(read["value"]["document"].as_str().context("no document")?)?;
+    for (i, expected) in ["abc", "def"].iter().enumerate() {
+        let url = resolved["root"]["children"][i]["src"]["url"]
+            .as_str()
+            .context("not stored")?
+            .replace("/api/artifacts/", "/v1/images/");
+        assert_ne!(host.request(&url, None, "").await?.0, 200);
+        assert_eq!(
+            host.request(&url, None, &headers).await?,
+            (200, expected.to_string())
+        );
+    }
+    if let Some(bin) = std::env::var_os("READ_IMAGES") {
+        host.child.kill().await?;
+        for (old, new) in [
+            ("witness", "generation"),
+            ("witness.lock", "generation.lock"),
+        ] {
+            fs::copy(root.path().join(old), root.path().join(new))?;
+        }
+        ensure!(
+            std::process::Command::new(bin)
+                .arg("--check-return")
+                .arg(root.path())
+                .status()?
+                .success(),
+            "reader refused"
+        );
+        return Ok(());
+    }
+    host.stop().await
+}

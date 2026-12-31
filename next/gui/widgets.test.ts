@@ -22,3 +22,11 @@ test("a widget confirmation crosses only its session route, once, including a st
   expect((await widgetRequest(req, path, call))?.status).toBe(409);
   expect(sent).toEqual([["/v1/widgets/n-a/report/interactions", body]]);
 });
+
+import { artifactPath } from "./widgets.ts";
+test("only protected raster image names use the service artifact reader", () => {
+  const path = "/api/artifacts/" + "b".repeat(64);
+  expect(artifactPath.test(path + ".png")).toBe(true);
+  for (const bad of [path + ".svg", path + ".jpg/more", "/api/artifacts/../other.png"])
+    expect(artifactPath.test(bad)).toBe(false);
+});

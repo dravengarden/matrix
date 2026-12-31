@@ -137,8 +137,12 @@ type Id = string; // [A-Za-z0-9_-]{1,64}
 type Tone = "neutral"|"info"|"success"|"warning"|"error"|"running";
 type Ref = {kind:"url";url:string /* https: only */}|{kind:"file";path:string;line?:number}|{kind:"pinned_doc";doc_id:string};
 type Cell = string|number|boolean|null|{v:string|number|boolean|null;tone?:Tone;to?:Ref};
-// Img: a still PNG up to 8 KiB, 256×256. Never a remote URL.
-type Img = {kind:"data";mime:"image/png";base64:string};
+// Img: {kind:"event";seq;index?} = the index-th image
+// (default 0) of this session's event seq (for a tool call span from session.events(), either its starting `seq`
+// or completion `to` works) | {kind:"artifact";url:"/api/artifacts/<sha256>.<ext>"} | {kind:"data";mime:"image/png";
+// base64} (≤ 8 KiB, ≤ 256×256, only for bytes you wrote yourself). Never retype base64 from a file or tool output:
+// use event. Never a remote URL. An event is stored as an artifact on write.
+type Img = {kind:"event";seq:number;index?:number}|{kind:"artifact";url:string}|{kind:"data";mime:"image/png";base64:string};
 type Node = {id?:Id;fallback?:string} & (
   | {type:"stack";direction?:"column"|"row";gap?:"xs"|"sm"|"md"|"lg";children:Node[]}
   | {type:"card";title?:string;subtitle?:string;status?:{label:string;tone?:Tone};children:Node[];actions?:Node[]}

@@ -1,5 +1,6 @@
 //! Session widgets. Each update adds a presentation position. Readers of
 //! older positions see the latest state, never a stale actionable copy.
+mod artifacts;
 mod click;
 mod rules;
 use super::*;
@@ -109,15 +110,6 @@ fn generated_id(operation: &str) -> String {
     )
 }
 
-fn unstored() -> Value {
-    outcome(
-        "unavailable",
-        json!({"message":"an image the widget references could not be stored; nothing was written"}),
-    )
-}
-
-/// Also the answer when a Clear began and then failed: the write was
-/// interrupted either way, so nothing claims the transcript is gone.
 fn cleared() -> Value {
     outcome(
         "cleared",
@@ -238,7 +230,7 @@ fn publish(
             ));
         }
     };
-    let document = match widgets::prepare_input(&args["document"]) {
+    let mut document = match widgets::prepare_input(&args["document"]) {
         Ok(document) => document,
         Err(error) => return Ok(invalid(&error)),
     };
@@ -256,8 +248,8 @@ fn publish(
             json!({"message":"at most 200 open and 500 total widgets per session"}),
         ));
     }
-    if !local(&document) {
-        return Ok(unstored());
+    if let Some(refusal) = artifacts::resolve(tx, s, &mut document)? {
+        return Ok(refusal);
     }
     let handle = format!("w{}", count + 1);
     let w = StoredWidget {
@@ -276,11 +268,6 @@ fn publish(
     Ok(success(
         json!({"status":"committed","widget_id":w.widget_id,"handle":w.handle,"revision":1,"state_version":1}),
     ))
-}
-fn local(doc: &Value) -> bool {
-    rules::image_sources(doc)
-        .iter()
-        .all(|i| i.source["kind"] == "data")
 }
 fn update(tx: &Transaction<'_>, s: &str, args: &Value, operation: &str, now: u64) -> Result<Value> {
     if let Some(refusal) = unknown_key(args, &["widget_id", "expected_revision", "change"]) {
@@ -333,8 +320,8 @@ fn update(tx: &Transaction<'_>, s: &str, args: &Value, operation: &str, now: u64
     if let Err(e) = rules::validate(&w.document) {
         return Ok(invalid(&e));
     }
-    if !local(&w.document) {
-        return Ok(unstored());
+    if let Some(refusal) = artifacts::resolve(tx, s, &mut w.document)? {
+        return Ok(refusal);
     }
     for d in &mut w.decisions {
         d.active &= interactions::still_live(&w.document, &d.view())
