@@ -10,6 +10,7 @@ export type UsagePage = UsageAccount & {section:string;available:boolean;page:{p
 export interface Cowboy {
   usage: { // Service account observations, visible to active product users; no collector is started
     list(q?:{after?:string;limit?:number}):Promise<{accounts:(UsageAccount & {sections:Record<"account"|"quota"|"activity",boolean>})[];next:string|null;next_refresh_at_ms:number;refresh_interval_ms:number}>;
+    diagnostics(q?:Omit<UsageQuery,"section">):Promise<{page:UsagePage["page"]}>;
     read(account:string, q?:UsageQuery):Promise<UsagePage>;
   };
 }
@@ -21,6 +22,30 @@ export interface Cowboy {
 // rateLimits: usedPercent is USED; resetsAt epoch seconds; windowDurationMins minutes.
 // Activity is not quota. Select paths before returning data."#
 );
+pub(in crate::host::mcp) const DIAGNOSTICS: Family = Family {
+    operations: &["usage.diagnostics"],
+    open: |d| (FAMILY.open)(d) && d.sources.resources,
+    ..FAMILY
+};
+pub(in crate::host::mcp) const OFFERED: Topic = Topic {
+    value: |d| {
+        let mut data = (TOPIC.value)(d);
+        if !(DIAGNOSTICS.open)(d) {
+            data["types"] = json!(
+                data["types"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|l| !l.contains("diagnostics("))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    + "\n"
+            );
+        }
+        data
+    },
+    ..TOPIC
+};
 fn observation(r: &Reader, id: &str) -> Result<(Value, Value, Value), String> {
     let a = r.door.sources.accounts.get(id).ok_or("not_found")?;
     let generation = a
@@ -56,6 +81,26 @@ fn observation(r: &Reader, id: &str) -> Result<(Value, Value, Value), String> {
 }
 
 fn read(r: &Reader, op: &str, args: &Value) -> Read {
+    if op == "usage.diagnostics" {
+        only_keys(args, &["path", "offset", "limit", "chars", "describe"])?;
+        let machines = r
+            .machines
+            .iter()
+            .map(|m| {
+                let id = m["id"].as_str().unwrap_or_default();
+                json!({"id":id,"name":r.door.sources.machine_name(m),"status":m["status"]})
+            })
+            .collect::<Vec<_>>();
+        let mut providers = json!({});
+        for (id, account) in &r.door.sources.accounts {
+            let (_, ready, _) = super::accounts::state(&r.door.sources, id, account);
+            // Quota collection follows the worker, with no pinned executor.
+            providers[id] = json!({"machine_id":null,"selected_machine_id":null,"status":if ready{"automatic"}else{"unavailable"},"detail":null});
+        }
+        return Ok(
+            json!({"page":json_reads::select(&json!({"providers":providers,"machines":machines}),args)?}),
+        );
+    }
     if op == "usage.list" {
         only_keys(args, &["after", "limit"])?;
         let limit = page_limit(args, 20, 100)?;
@@ -155,4 +200,26 @@ fn windows_match_the_page() {
         )["rate_limits"],
         json!({"rateLimitsByLimitId":{"k":{"limitName":"A","primary":{"usedPercent":3,"resetsAt":1798550000,"windowDurationMins":300}}}})
     );
+}
+
+#[test]
+fn diagnostics_are_paged_without_machine_details() -> anyhow::Result<()> {
+    let (_dir, d) = super::super::sessions::tests::fixture_of("mine")?;
+    d.root.journal().read_with(|tx| {
+        let reader = Reader {
+            door: &d,
+            owner: "me",
+            tx,
+            machines: vec![json!({"id":"m","name":"desk","status":"online","health":"private"})],
+        };
+        let page = read(
+            &reader,
+            "usage.diagnostics",
+            &json!({"path":"/machines","limit":1}),
+        )
+        .unwrap();
+        assert_eq!(page["page"]["data"][0]["name"], "desk", "{page}");
+        assert!(!page.to_string().contains("private"));
+        Ok(())
+    })
 }

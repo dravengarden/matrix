@@ -9,6 +9,7 @@ use axum::{
 };
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
+mod agent;
 mod schedule;
 mod spacing;
 mod unused;
