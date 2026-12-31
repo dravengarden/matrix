@@ -711,7 +711,9 @@ export class Matrix {
       title,
       next_reviewer: summary.review_model ?? known?.record?.summary.review_model,
       ...(call === undefined
-        ? {}
+        ? summary.call === undefined && summary.parent !== undefined && summary.parent !== summary.session
+          ? { parent_session_id: summary.parent, parent_relation: "delegation" }
+          : {}
         : {
             parent_session_id: summary.parent,
             parent_relation: "spawned",

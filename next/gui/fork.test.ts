@@ -197,5 +197,6 @@ test("a managed call cannot be forked even when it has a worktree", () => {
   const source = { provider: "codex", project: "demo" };
   const reason = (r: Json) => notForkable(r as Parameters<typeof notForkable>[0]);
   expect(reason(source)).toBeUndefined();
-  expect(reason({ ...source, parent: "n-source" })).toBe("A managed call cannot be forked");
+  expect(reason({ ...source, parent: "n-source" })).toBeUndefined();
+  expect(reason({ ...source, parent: "n-source", call: { id: "c-one" } })).toBe("A managed call cannot be forked");
 });

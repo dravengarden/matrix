@@ -191,3 +191,11 @@ test("a deletion lookup cannot put an older busy row over newer idle history", a
   expect(sent.find(m=>m["type"]==="sessions")?.["sessions"]).toMatchObject([{id:parent.session,status:"running"}]);
   it.close();
 });
+
+test("a delegated session is filed under its planner without becoming a managed call", async () => {
+  const { rows, it } = await line([parent, { ...free, parent: parent.session }, child]);
+  expect(rows[1]).toMatchObject({ parent_session_id: parent.session, parent_relation: "delegation" });
+  expect(rows[2]).toMatchObject({ parent_session_id: parent.session, parent_relation: "spawned" });
+  const result: unknown = await (await it.calls({ session: parent.session })).json();
+  expect(result).toMatchObject({ calls: [{ call_id: "c-one" }] });
+});

@@ -270,6 +270,7 @@ fn prior_run_is_not_a_person_after_reopening() -> Result<()> {
         assert!(schedule::enqueue(tx, "owner", "prior", 1, None)?);
         let s: String = tx.query_row("SELECT session FROM automation_runs", [], |r| r.get(0))?;
         let reg = Registration {
+            delegation: None,
             owner: Principal::Person("owner".into()),
             scope: Some("project/one/demo".into()),
             provider: "codex".into(),

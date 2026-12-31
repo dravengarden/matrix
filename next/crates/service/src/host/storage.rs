@@ -1328,7 +1328,11 @@ pub(super) fn connect(
                     request.action != Action::Start
                         || (a.generation().is_some()
                             && peers.prepared(&a.place.machine,&joined,&request.attempt.session,(&a.provider=="antigravity").then_some(&a.provider_account_id))
-                            && joined.memory_switches(&request.attempt.session).is_ok_and(|extensions|{let mut binding=a.binding(&scope,request);binding.launch.extensions=extensions;link.bind(binding).is_ok()}))
+                            && {
+                                let mut binding = a.binding(&scope, request);
+                                joined.launch_settings(&request.attempt.session, &mut binding.launch).is_ok()
+                                    && link.bind(binding).is_ok()
+                            })
                 };
                 let mut stop = stop;
                 while joined
