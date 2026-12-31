@@ -4,6 +4,7 @@
 # code or the Pack changed: they take 90 s together, so none is chosen. LIVE: the local copy of the release that runs, for the tests
 # of the way back. full: also every native test and the kills at each commit, for the careful lane.
 set -euo pipefail
+source "$(dirname "$(readlink -f "$0")")/rollback-fixture.sh"
 rev=$1 base=$2 logs=$3 live=$4 full=${5:-}
 home=/srv/storage/fast0/agent/worktrees/matrix/release-tests work=$home/work   # one checkout that stays, so its builds stay warm
 mkdir -p "$home" "$logs"
@@ -37,7 +38,8 @@ if [[ $full ]] || native; then
     shell bash packs/session/stage.sh "$wasm" "$SESSION_FIXTURE.new"
     mv "$SESSION_FIXTURE.new" "$SESSION_FIXTURE"
   fi
-  export ROLLBACK_SERVICE=$live/package/bin/service ROLLBACK_INSTALL=$live/installation MATRIX_NEXT_FILES=$live/package/bin/matrix-next-files
+  export ROLLBACK_SERVICE=$live/package/bin/service MATRIX_NEXT_FILES=$live/package/bin/matrix-next-files
+  rollback_fixture "$live/installation" "$short"
   # These three are driven by test-kills.py, below.
   shell nice bash tools/with-c-cache cargo nextest run -p service --locked --run-ignored only --no-fail-fast --retries 0 \
     --test-threads 24 --status-level fail --failure-output final \
