@@ -37,7 +37,14 @@ struct World {
 impl World {
     /// Both Machines connected. The same directory again is a restart.
     fn open(root: &Path) -> Result<Self> {
-        let (version, digest) = package(root)?;
+        Self::provider(root, "codex")
+    }
+    fn provider(root: &Path, provider: &str) -> Result<Self> {
+        let (version, digest) = if provider == "codex" {
+            package(root)?
+        } else {
+            native::named(root, provider)?
+        };
         let signer = root.join("signer");
         if !signer.exists() {
             assert!(
@@ -65,7 +72,7 @@ impl World {
             accounts.push(serde_json::from_value::<Account>(json!({
                 "policy":policy,"place":place,"plugin":{},"one_sign_in":"scope",
                 "service_signer":signer,"provider_policy":root.join("grant"),"provider_directory":root,
-                "auth_contract_fingerprint":"native","admitted":true,"provider":"codex",
+                "auth_contract_fingerprint":"native","admitted":true,"provider":provider,
                 "provider_account_id":UUID,"provider_version":version,
                 "provider_generation_digest":digest,"generation":"build","cwd":"/"}))?);
         }
@@ -125,7 +132,7 @@ impl World {
     fn connect(&self, at: usize) -> Result<()> {
         let login = self.login(at);
         let b = &login.binding;
-        login.inventory(&[serde_json::from_value(json!({"plugin_id":"codex",
+        login.inventory(&[serde_json::from_value(json!({"plugin_id":b.provider,
             "plugin_version":b.provider_version,"plugin_kind":"agent_provider",
             "generation_digest":b.generation_digest,"contract_fingerprint":"contract",
             "state":"active","active_session_leases":0,"replica_state":"absent",
@@ -169,7 +176,7 @@ impl World {
         self.receive(
             at,
             json!({"event":"provider_auth_receipt","request_id":frame["request_id"],
-            "provider_id":"codex","account_id":UUID,
+            "provider_id":self.login(at).binding.provider,"account_id":UUID,
             "auth_generation":frame["envelope"]["auth_generation"],
             "replica_state":"current","materialization_state":state}),
         )
@@ -212,7 +219,10 @@ impl World {
         self.receive(at, value)
     }
     fn generation(&self) -> u64 {
-        self.vault.status("codex").unwrap().generation
+        self.vault
+            .status(&self.login(NEAR).binding.provider)
+            .unwrap()
+            .generation
     }
     fn holds(&self) -> usize {
         self.routes[NEAR]
@@ -511,5 +521,39 @@ fn a_refused_credential_of_one_session_is_only_counted() -> Result<()> {
     crate::join::MachineRoute::credential_refused(&world.routes[FAR]);
     assert_eq!(world.vault.refused("codex", "far").sessions, 1);
     assert_eq!(world.holds(), 0);
+    Ok(())
+}
+
+#[test]
+fn grok_shares_only_the_verified_subscription() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let w = World::provider(dir.path(), "grok")?;
+    w.op(begin())?;
+    assert_eq!(w.sent[NEAR].borrow()[0]["auth_method"], "xai-subscription");
+    let mut v = w.candidate("first", "fake", "person");
+    v["provider_id"] = json!("grok");
+    v["auth_method"] = json!("xai-subscription");
+    v["portable_schema"] = json!("grok-auth-v1");
+    v["native_identity"]["authority"] = json!("x-ai");
+    w.receive(NEAR, v.clone())?;
+    let done = w.sent[NEAR].borrow().last().unwrap().clone();
+    assert_eq!(done["auth_method"], "xai-subscription");
+    w.receive(
+        NEAR,
+        json!({"event":"command_result","accepted":true,"request_id":done["request_id"]}),
+    )?;
+    assert!(w.settle(NEAR)?.is_some());
+    assert!(w.settle(FAR)?.is_some());
+    let first = w.generation();
+    v["event"] = json!("provider_auth_refresh_candidate");
+    v["expected_generation"] = json!(first);
+    v["auth_method"] = json!("xai-account");
+    v["bundle"]["auth_json"] = json!(STANDARD.encode("renewed"));
+    v["native_identity"]["authority"] = json!("chatgpt");
+    assert!(w.receive(FAR, v.clone()).is_err());
+    assert_eq!(w.generation(), first);
+    v["native_identity"]["authority"] = json!("x-ai");
+    w.receive(FAR, v)?;
+    assert!(w.generation() > first);
     Ok(())
 }

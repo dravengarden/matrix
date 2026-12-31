@@ -17,7 +17,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Every part of the recipe with which Codex signs in and proves who did.
+/// Device identity and the portable credential are separate package methods.
+fn native(provider: &str) -> Option<&'static str> {
+    match provider {
+        "codex" => Some(NATIVE),
+        "grok" => Some("xai-subscription"),
+        _ => None,
+    }
+}
+fn address(provider: &str, url: &str, code: &str) -> Option<String> {
+    let grok = "https://accounts.x.ai/oauth2/device";
+    match provider {
+        "codex" if ADDRESSES.contains(&url) => Some(url.into()),
+        "grok" if url == grok || url == format!("{grok}?user_code={code}") => Some(grok.into()),
+        _ => None,
+    }
+}
 const NATIVE: &str = "chatgpt-subscription";
 const PORTABLE: &str = "chatgpt";
 const VALUE: &str = "auth_json";
@@ -100,7 +115,10 @@ impl Shared {
     ) -> Result<Self> {
         let b = &login.binding;
         ensure!(
-            b.provider == "codex" && b.method == NATIVE && login.package.allows("service_login"),
+            matches!(
+                (b.provider.as_str(), b.method.as_str()),
+                ("codex", NATIVE) | ("grok", "xai-account")
+            ) && login.package.allows("service_login"),
             "no portable sign-in"
         );
         let [portable_schema, projection_schema, fingerprint] = login
@@ -120,7 +138,11 @@ impl Shared {
                 fingerprint,
                 portable_schema,
                 projection_schema,
-                method: PORTABLE.into(),
+                method: if b.provider == "codex" {
+                    PORTABLE.into()
+                } else {
+                    b.method.clone()
+                },
                 values: BTreeSet::from([VALUE.into()]),
             },
             signer: portable::SigningKey::open(a.service_signer.clone().context("no signer")?)?,
@@ -284,9 +306,16 @@ impl Login {
             delivering: std::mem::take(&mut live.delivering),
             ..Default::default()
         };
-        let (begin, _) = self.pending(&row, live)?;
+        let (mut begin, _) = self.pending(&row, live)?;
+        if let Out::BeginLogin { auth_method, .. } = &mut begin {
+            *auth_method = Some(
+                native(&self.binding.provider)
+                    .context("unsupported subscription")?
+                    .into(),
+            );
+        }
         ensure!(
-            matches!(&begin, Out::BeginLogin { auth_method: Some(m), .. } if m == NATIVE),
+            matches!(&begin, Out::BeginLogin { auth_method: Some(m), .. } if Some(m.as_str()) == native(&self.binding.provider)),
             "unexpected login command"
         );
         if send(begin) {
@@ -390,13 +419,13 @@ impl Login {
                 && request_id == &row.id
                 && provider == &self.binding.provider
                 && live.cancel.is_none()
-                && ADDRESSES.contains(&verification_url.as_str())
                 && (1..=64).contains(&code.len())
                 && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') =>
             {
                 live.challenge = Some((
                     row.id,
-                    verification_url.clone(),
+                    address(provider, verification_url, code)
+                        .context("unexpected device address")?,
                     Some(code.clone()),
                     (*expires_at_ms).max(0) as u64,
                 ));
@@ -414,7 +443,9 @@ impl Login {
                     request_id: id.clone(),
                     provider_id: self.binding.provider.clone(),
                     account_id: self.binding.account_id.clone(),
-                    auth_method: NATIVE.into(),
+                    auth_method: native(&self.binding.provider)
+                        .context("unsupported subscription")?
+                        .into(),
                     candidate_request_id: row.id.clone(),
                 }) {
                     live.delivering.cleanup = Some((id, Instant::now()));
@@ -461,13 +492,13 @@ impl Login {
             method,
             bundle,
             ..
-        } = offer(raw)?;
+        } = offer(raw, &shared.contract.method)?;
         ensure!(
-            row.binding == self.binding && method == NATIVE,
+            row.binding == self.binding && Some(method.as_str()) == native(&self.binding.provider),
             "changed binding"
         );
         self.belongs(&contract)?;
-        let hash = proven(identity.as_ref())?;
+        let hash = proven(&self.binding.provider, identity.as_ref())?;
         ensure!(shared.sign_ins.agrees(&shared.scope, &hash)?, OtherIdentity);
         shared.sign_ins.finish(row, &hash)?;
         shared
@@ -498,12 +529,12 @@ impl Login {
             method,
             bundle,
             expected,
-        } = offer(raw)?;
+        } = offer(raw, &shared.contract.method)?;
         self.belongs(&contract)?;
         let vault = shared.vault()?;
-        let hash = proven(identity.as_ref())?;
+        let hash = proven(&self.binding.provider, identity.as_ref())?;
         ensure!(
-            method == PORTABLE && shared.sign_ins.identity()?.as_ref() == Some(&hash),
+            method == shared.contract.method && shared.sign_ins.identity()?.as_ref() == Some(&hash),
             OtherIdentity
         );
         let machine = &self.binding.machine;
@@ -743,11 +774,13 @@ impl std::fmt::Display for OtherIdentity {
 }
 impl std::error::Error for OtherIdentity {}
 
-fn proven(identity: Option<&NativeIdentity>) -> Result<String> {
+fn proven(provider: &str, identity: Option<&NativeIdentity>) -> Result<String> {
     let identity = identity.context("native_identity_evidence_required")?;
     ensure!(
-        identity.authority == PORTABLE
-            && !identity.subject.trim().is_empty()
+        matches!(
+            (provider, identity.authority.as_str()),
+            ("codex", PORTABLE) | ("grok", "x-ai")
+        ) && !identity.subject.trim().is_empty()
             && identity
                 .tenant
                 .as_ref()
@@ -774,7 +807,7 @@ struct Offer {
 
 /// The frame as this function's own, so that its credential is wiped with it.
 /// No error repeats a part of it.
-fn offer(raw: &str) -> Result<Offer> {
+fn offer(raw: &str, portable: &str) -> Result<Offer> {
     let Ok(MachineFrame::Event { event }) = machine_wire::decode(raw) else {
         anyhow::bail!("invalid candidate")
     };
@@ -839,7 +872,7 @@ fn offer(raw: &str) -> Result<Offer> {
         bundle: Bundle {
             portable_schema,
             // Only the portable method enters the credential of a Machine.
-            method_id: PORTABLE.into(),
+            method_id: portable.into(),
             values,
         },
         expected,

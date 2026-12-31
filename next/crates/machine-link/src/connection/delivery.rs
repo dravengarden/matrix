@@ -644,7 +644,10 @@ impl<L: Ledger> Link<L> {
                 ) && !account_id.is_default()
             }
             ApplyProviderAuth { envelope, .. } => {
-                if envelope.provider_id == "codex" {
+                if envelope.provider_id == "codex"
+                    || (envelope.provider_id == "grok"
+                        && envelope.action != machine_wire::ProviderAuthAction::Apply)
+                {
                     vault = Some(envelope.account_id.clone());
                 }
                 matches!(

@@ -409,7 +409,9 @@ pub(super) fn one_sign_in(cfg: &Config) -> Result<()> {
         let first = accounts.get(name.as_str()).copied();
         ensure!(
             cfg.account_vault.as_ref().is_some_and(|p| p.is_absolute())
-                && a.provider == "codex"
+                && (a.provider == "codex"
+                    || (matches!(a.provider.as_str(), "grok")
+                        && cfg.shared_provider_machines.contains(&a.place.machine)))
                 && a.service_signer.is_some()
                 && machines.insert((name, &a.place.machine))
                 && first.is_some_and(|first| {
@@ -1312,6 +1314,7 @@ fn share(
         if a.one_sign_in.as_ref() == Some(scope) {
             match login::Shared::open(login, a, db.clone(), scope, vault.as_ref()) {
                 Ok(shared) => found.push(Arc::new(shared)),
+                Err(e) if a.provider != "codex" => return Err(e),
                 Err(_) => eprintln!("One sign-in for all Machines unavailable"),
             }
         }
