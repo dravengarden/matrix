@@ -1,6 +1,8 @@
 // Messages between sessions through control.apply, against the real service.
 use super::*;
 
+#[path = "control_create.rs"]
+mod created;
 #[path = "control_sessions.rs"]
 mod sessions;
 
@@ -100,18 +102,30 @@ impl Rig {
         self.host.child.kill().await?;
         self.ledger(between)?;
         self.host = Process::start_with(&self.cfg, binary).await?;
+        self.join(&["n-a", TARGET]).await?;
+        if binary != Path::new(BIN) {
+            return Ok(());
+        }
+        self.granted().await
+    }
+    /// The Machine is back, with these workers alive.
+    async fn join(&mut self, alive: &[&str]) -> Result<()> {
         let mut ws = dial(&self.host, &self.line.0, &self.line.1).await?;
         let hello = read(&mut ws).await?;
         read(&mut ws).await?;
         let mut inventory = frame("runtime");
         inventory["frame"]["controller_epoch"] = hello["controller_epoch"].clone();
-        inventory["frame"]["workers"] = json!([self.worker("n-a")?, self.worker(TARGET)?]);
+        inventory["frame"]["workers"] = json!(
+            alive
+                .iter()
+                .map(|s| self.worker(s))
+                .collect::<Result<Vec<_>>>()?
+        );
         ws.send(Message::Text(inventory.to_string().into())).await?;
         self.ws = ws;
-        self.pump(1000).await?;
-        if binary != Path::new(BIN) {
-            return Ok(());
-        }
+        self.pump(1000).await
+    }
+    async fn granted(&mut self) -> Result<()> {
         // The grant of the worker is confirmed again.
         for _ in 0..20 {
             let list = self.ask("n-a", "", "control.list", json!({})).await?;

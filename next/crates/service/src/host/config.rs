@@ -121,6 +121,9 @@ pub struct Config {
     /// A session may cancel, wake, hibernate and trash others of its owner.
     #[serde(default)]
     pub(super) agent_sessions: bool,
+    /// Whether a session may create others through control.apply.
+    #[serde(default)]
+    pub(super) agent_create: bool,
     /// Each device can choose which notifications it gets.
     #[serde(default)]
     pub(super) notification_choices: bool,
@@ -426,6 +429,7 @@ impl Config {
             selection: self.selection_review.clone(),
             reach: self.agent_reach.clone(),
             agent_sessions: self.agent_sessions,
+            agent_create: self.agent_create,
             pulls: self.pull_view.clone(),
             extensions: self.extension_view.clone(),
             project_checks: self.project_checks.clone(),

@@ -167,6 +167,7 @@ impl Joined {
             watch: None,
             turn: None,
             asleep: None,
+            place: None,
         };
         let (state, held) = self
             .db

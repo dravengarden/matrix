@@ -273,13 +273,13 @@ impl Joined {
                     } else {
                         let sender = self.command_sender(session, &turn.input_id, intake)?;
                         ensure!(
-                            if input["tag"] == "create" {
-                                sender == reg.owner
-                            } else {
-                                sender.signed_in()
-                                    // The owner was checked when it was stored.
-                                    || control::by_session(&turn.input_id, &sender)
-                            },
+                            // The owner was checked when it was stored.
+                            control::by_session(&turn.input_id, &sender)
+                                || if input["tag"] == "create" {
+                                    sender == reg.owner
+                                } else {
+                                    sender.signed_in()
+                                },
                             "unbound start"
                         );
                         sender.by()

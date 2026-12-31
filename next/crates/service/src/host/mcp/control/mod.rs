@@ -1,5 +1,6 @@
 //! control.apply {name, input}: the old catalogue of control operations.
 //! Each group of names is one part with its own file.
+mod create;
 mod errors;
 mod inline;
 mod queue;
@@ -36,7 +37,7 @@ struct Part {
     answer: fn(Write) -> Reply,
 }
 
-const PARTS: &[Part] = &[queue::PART, sessions::PART];
+const PARTS: &[Part] = &[queue::PART, sessions::PART, create::PART];
 
 const READS: &[Operation] = &[
     Operation {
@@ -103,6 +104,7 @@ impl Write {
             turn: None,
             plain: false,
             asleep: None,
+            place: None,
             helps: false,
         }
     }
@@ -127,6 +129,25 @@ impl Write {
             _ => errors::uncertain(),
         }
     }
+}
+
+/// What the sender of a watched message is told to do.
+const NEXT_NOTICE: &str =
+    "End your turn; Matrix posts a notice into this session when that turn ends.";
+
+/// The `notify` of a creation. `Err` is a definite refusal receipt.
+fn notice(write: &Write, first: bool) -> Result<bool, Value> {
+    if !queue::asks_notice(&write.input)? {
+        return Ok(false);
+    }
+    if !first {
+        return Err(queue::rejected(
+            "notify_requires_initial_prompt",
+            "Give body.initial_prompt to be notified when its turn ends.",
+        ));
+    }
+    queue::room_for_notice(write)?;
+    Ok(true)
 }
 
 /// A child of a call belongs to that call.

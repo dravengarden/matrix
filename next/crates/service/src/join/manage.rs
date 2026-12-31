@@ -69,6 +69,7 @@ pub(crate) struct Offers {
     pub reach: BTreeSet<String>,
     /// A session may act on others of its owner as a whole.
     pub agent_sessions: bool,
+    pub agent_create: bool,
 }
 
 pub(crate) struct Place {

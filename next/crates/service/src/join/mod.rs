@@ -292,6 +292,16 @@ struct Intake {
 }
 
 impl Intake {
+    /// The person for whom a session asks, or who asked.
+    fn author(&self) -> &Principal {
+        match &self.control {
+            Some(_) => &self.registration.owner,
+            None => &self.caller,
+        }
+    }
+}
+
+impl Intake {
     /// Who asked for it. A session acts with the rights of its owner, but
     /// under its own name.
     fn sender(&self) -> Principal {
@@ -589,7 +599,10 @@ impl Joined {
             let provider = self.catalog.pin(&c.provider)?;
             registration = Some(Registration {
                 scope: self.create_scope(c)?,
-                owner: caller.clone(),
+                owner: match &control {
+                    Some(order) => self.registration(&order.caller)?.owner,
+                    None => caller.clone(),
+                },
                 provider: c.provider.clone(),
                 digest: provider.digest().into(),
                 creation: op.into(),
@@ -625,7 +638,7 @@ impl Joined {
                     || r.owner == caller
                     || ((notice.is_some() || control.is_some())
                         && r.owner.signed_in()
-                        && matches!(request, Request::Prompt(_)))
+                        && (matches!(request, Request::Prompt(_)) || (create && control.is_some())))
                     || (self.person_prompts
                         && caller.signed_in()
                         && matches!(r.owner, Principal::Agent(_))
@@ -681,10 +694,13 @@ impl Joined {
         }
         let by = caller.sender();
         // Its text is as long as one of the person for whom both sessions work.
-        let author = control.as_ref().map_or(&caller, |_| &reg.owner);
+        let author = match &control {
+            Some(_) => reg.owner.clone(),
+            None => caller.clone(),
+        };
         let more = match call.as_ref().and_then(|c| c.long_text(request)) {
             Some(body) => Some(body),
-            None => self.prepare_more(author, request)?,
+            None => self.prepare_more(&author, request)?,
         };
         let reference = more.as_ref().map(uploads::More::reference).transpose()?;
         let submit =
@@ -851,7 +867,7 @@ impl Joined {
             _ => bail!("not a command"),
         };
         let initial = if let Request::Create(c) = request {
-            let mut initial = self.creation_options(&caller, reg, c)?;
+            let mut initial = self.creation_options(&author, reg, c)?;
             if let Some(call) = call.as_ref() {
                 call_presets::apply(
                     call.preset,
@@ -894,7 +910,7 @@ impl Joined {
                 Request::Create(c) => {
                     if let Some(title) = &c.title {
                         ensure!(
-                            caller.signed_in() && self.offers.rename && manage::readable(title),
+                            author.signed_in() && self.offers.rename && manage::readable(title),
                             "not accepted: title unavailable or invalid"
                         );
                     }
@@ -905,7 +921,7 @@ impl Joined {
             sources: match request {
                 Request::Create(c) if c.sources.is_some() => {
                     ensure!(
-                        caller.signed_in() && self.offers.create_context,
+                        author.signed_in() && self.offers.create_context,
                         "not accepted: context unavailable"
                     );
                     c.sources.clone().unwrap_or_default()
@@ -915,7 +931,7 @@ impl Joined {
             profile: match request {
                 Request::Create(c) if c.agent.is_some() => {
                     ensure!(
-                        self.agent_profiles && caller.signed_in(),
+                        self.agent_profiles && author.signed_in(),
                         "not accepted: agent unavailable"
                     );
                     c.agent.clone()
