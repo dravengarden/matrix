@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import tomllib
 from pathlib import Path
 
 
@@ -26,6 +27,20 @@ def enrollment(machine):
     return [f"--enrollment-token-file={pending.absolute()}"]
 
 
+def capacity():
+    """What the Device file sets itself. The resident checks the file and
+    refuses to start with an invalid one, so anything unreadable says nothing."""
+    config = Path("state/config")
+    file = config / "matrix-device.toml"
+    if not os.path.lexists(file):
+        file = config / "cowboy-device.toml"
+    try:
+        table = tomllib.loads(file.read_text()).get("capacity")
+    except (OSError, ValueError):
+        return {}
+    return table if isinstance(table, dict) else {}
+
+
 home, user, runtime = sys.argv[1:]
 root = Path.cwd()
 resident = root / "pins/machine/bin/next-machine-copy"
@@ -45,7 +60,7 @@ env = dict(HOME=home, USER=user, LOGNAME=user, LANG="C.UTF-8", PATH="/run/curren
            XDG_RUNTIME_DIR=runtime, DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/bus",
            SSL_CERT_FILE="/etc/ssl/certs/ca-certificates.crt")
 places = os.environ.get("NEXT_MAX_SESSIONS", "2")
-if places not in ("1", "2", "3", "4", "5", "6"):
+if places not in map(str, range(1, 11)):
     refuse("invalid Machine session limit")
 for name in ("TMPDIR", "XDG_CACHE_HOME", "SCCACHE_DIR", "BUN_INSTALL_CACHE_DIR",
              "NPM_CONFIG_CACHE", "PIP_CACHE_DIR", "GOCACHE", "GOMODCACHE"):
@@ -62,14 +77,20 @@ for name in ("CARGO_BUILD_JOBS", "RAYON_NUM_THREADS", "CMAKE_BUILD_PARALLEL_LEVE
             refuse("invalid Machine parallelism " + name)
         env[name] = value
 sockets = os.environ.get("RUNTIME_DIRECTORY", f"{runtime}/matrix-next-01")
-args = [str(resident), "--no-browser", "--spawn-mode", "systemd-user", "--max-sessions", places,
-        "--draining=false", "--controller-url=" + os.environ["NEXT_URL"],
+args = [str(resident), "--no-browser", "--spawn-mode", "systemd-user",
+        "--controller-url=" + os.environ["NEXT_URL"],
         "--service-id=" + os.environ["NEXT_SERVICE_ID"], "--machine-id=" + machine,
         "--display-name=next-01", "--worker-command=" + worker,
         "--desired-generation=" + os.environ["NEXT_GENERATION"],
         f"--state-dir={root}/state", f"--worktree-root={root}/worktrees",
         f"--workspace-config={workspaces}", f"--socket={sockets}/broker.sock",
         f"--provider-usage-socket={sockets}/usage.sock"]
+# A flag wins over the Device file, so only what the file leaves out is passed.
+written = capacity()
+if "max_sessions" not in written:
+    args += ["--max-sessions", places]
+if "draining" not in written:
+    args.append("--draining=false")
 floor = os.environ.get("NEXT_FLOOR")
 if floor is not None:
     if Path(floor).parent != Path("/nix/store"):

@@ -12,7 +12,13 @@ for line in ("Restart=on-failure", "RestartSec=15s", "StartLimitBurst=6",
              "RuntimeDirectoryPreserve=no", "RuntimeDirectoryMode=0700"):
     assert line in unit, line
 
-# The code Machine differs only in its name, root and sockets.
+# The code Machine differs only in its name, root and sockets. It has no workers
+# and no limits of its own.
+limits = ["# The workers run in units of their own and outlive a restart of this one.",
+          "MemoryMax=3G", "MemorySwapMax=512M", "TasksMax=1024"]
+at = unit.index(limits[0])
+assert unit[at:at + len(limits)] == limits
+del unit[at:at + len(limits)]
 code = (here / "matrix-next-code.service").read_text().splitlines()
 assert [a for a, b in zip(unit, code, strict=True) if a != b] == [
     "Description=Separate Machine resident for the new service",
@@ -85,10 +91,30 @@ with tempfile.TemporaryDirectory() as tmp:
             return args[args.index("--max-sessions") + 1], env
 
     assert launch()[0] == "2"
-    places, env = launch(NEXT_MAX_SESSIONS="4", NEXT_TMPDIR=tmp, NEXT_XDG_CACHE_HOME=tmp,
+    places, env = launch(NEXT_MAX_SESSIONS="10", NEXT_TMPDIR=tmp, NEXT_XDG_CACHE_HOME=tmp,
                          NEXT_CARGO_BUILD_JOBS="3")
-    assert places == "4" and env["TMPDIR"] == env["XDG_CACHE_HOME"] == tmp
+    assert places == "10" and env["TMPDIR"] == env["XDG_CACHE_HOME"] == tmp
     assert env["CARGO_BUILD_JOBS"] == "3"
+    # The Device file decides what it sets, nothing else changes.
+    assert "--draining=false" in launched[-1]
+    plain = launched[-1]
+    device = Path("state/config/matrix-device.toml")
+    device.parent.mkdir()
+    legacy_name = device.with_name("cowboy-device.toml")
+    both = ["--max-sessions", "10", "--draining=false"]
+    for file, text, passed in (
+            (device, "schema = 1\n", both), (device, "not toml", both), (device, "capacity = 1", both),
+            (device, "schema = 1\ncapacity.max_sessions = 5\n", both[2:]),
+            (device, "schema = 1\n[capacity]\ndraining = true\n", both[:2]),
+            (legacy_name, "schema = 1\n[capacity]\nmax_sessions = 5\ndraining = true\n", [])):
+        file.write_text(text)
+        try:
+            launch(NEXT_MAX_SESSIONS="10", NEXT_TMPDIR=tmp)
+        except ValueError:  # no --max-sessions to look at
+            pass
+        assert sorted(launched[-1]) == sorted([a for a in plain if a not in both] + passed), text
+        file.unlink()
+    device.parent.rmdir()
     # Without the file search program the resident starts as before.
     assert not any("code-adapter" in arg for args in launched for arg in args)
     link = Path("state/bootstrap/cowboy-code-adapter")
@@ -121,7 +147,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert error.code == 78
         else:
             raise AssertionError(floor)
-    for invalid in (dict(NEXT_MAX_SESSIONS="7"), dict(NEXT_TMPDIR="relative"),
+    for invalid in (dict(NEXT_MAX_SESSIONS="11"), dict(NEXT_TMPDIR="relative"),
                     dict(NEXT_CARGO_BUILD_JOBS="0"), dict(NEXT_FILES="relative"),
                     dict(NEXT_FILES=tmp + "/missing")):
         try:

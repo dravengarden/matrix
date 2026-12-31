@@ -554,7 +554,17 @@ fn declarations_are_unique_documented_and_defaults_are_in_range() {
 #[test]
 fn checked_in_examples_match_the_schema() {
     for scope in [Scope::Service, Scope::Device] {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        // The manifest is this crate's own, or the one of the old programs.
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest
+            .ancestors()
+            .find(|directory| {
+                directory
+                    .join("config/matrix-device.example.toml")
+                    .is_file()
+            })
+            .unwrap();
+        let path = root
             .join("config")
             .join(scope.file_name().replace(".toml", ".example.toml"));
         let checked_in = std::fs::read_to_string(&path).unwrap_or_default();

@@ -118,7 +118,7 @@ async fn no_second_question(ws: &mut Socket) -> Result<()> {
 async fn question(disconnect: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let (host, mut ws, start) = start(root.path(), "side_questions").await?;
-    let config_path = root.path().join("config");
+    let config_path = root.path().join("settings.json");
     let q = json!({"session":"n-a","operation":"side1","worker":"w","question":"why?"});
     let query = json!({"session":"n-a"});
     assert_eq!(post(&host, "/v1/side", q.clone()).await?.0, 409);

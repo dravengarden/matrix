@@ -129,7 +129,7 @@ Do not turn a proposed shadow diagnostics setting or host rollout
 exception into a general new default.
 
 Source: `components/server-runtime/src/server/capability_exposure.rs`,
-`src/config/schema.rs`.
+`components/config/src/schema.rs`.
 
 - Verified-by: `test:components/server-runtime/src/server/capability_exposure/tests.rs::default_matrix_matches_exact_provider_and_run_mode`
 - Verified-by: `test:components/server-runtime/src/server/capability_exposure/tests.rs::commands_cannot_widen_beyond_antigravity_remote`
