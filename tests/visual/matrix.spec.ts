@@ -165,6 +165,7 @@ for (const theme of THEMES) {
     test.use({ colorScheme: theme });
     for (const [name, show] of Object.entries({ ...surfaces, ...notices })) {
       test(name, async ({ page, backend }) => {
+        test.skip(desktop() && name === "sessions", "the desktop list is already in session");
         await open(page, {}, MANUAL_UPDATES);
         await ready(page);
         await show(page, backend);
@@ -326,6 +327,7 @@ const cases: Record<string, Case> = {
 
 for (const [name, { boot, before, change, load = false, meant }] of Object.entries(cases)) {
   test(`nothing moves: ${name}`, async ({ page, backend }) => {
+    test.skip(desktop() && name === "connection lost, session list open", "the desktop list is always open");
     await open(page, boot, MANUAL_UPDATES);
     if (!load) await ready(page);
     await before?.(page);
