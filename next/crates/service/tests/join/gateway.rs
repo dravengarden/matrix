@@ -215,6 +215,7 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             "calls.result",
             "calls.list",
             "calls.cancel",
+            "configuration.read",
             "models.resolve",
             "accounts.list",
             "accounts.usage",
@@ -1974,6 +1975,45 @@ async fn g3_models() -> Result<()> {
                 ["code"],
             "invalid_argument"
         );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn g3_configuration() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_host, mut ws, g) = parent(root.path(), "tasks").await?;
+    for scope in ["service", "session", "tools", "mcp"] {
+        let a = observation(
+            &mut ws,
+            &g,
+            "configuration.read",
+            json!({"scope":scope,"describe":false}),
+        )
+        .await?;
+        assert!(
+            a["value"]["revision"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("sha256:")),
+            "{a}"
+        );
+        if scope == "session" {
+            assert_eq!(a["value"]["page"]["data"]["session_id"], "n-a");
+        }
+        if scope == "service" {
+            assert!(a["value"]["page"]["data"].get("signin").is_none());
+        }
+    }
+    for (scope, error) in [("session", "not_found"), ("service", "invalid_argument")] {
+        let a = observation(
+            &mut ws,
+            &g,
+            "configuration.read",
+            json!({"scope":scope,"session_id":"missing"}),
+        )
+        .await?;
+        assert_eq!(a["error"]["code"], error, "{a}");
     }
     Ok(())
 }

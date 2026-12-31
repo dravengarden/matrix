@@ -64,6 +64,7 @@ fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Valu
 pub(super) struct Sources {
     owner: String,
     names: Value,
+    service: Value,
     usage: bool,
     accounts: std::collections::BTreeMap<String, accounts::Account>,
 }
@@ -92,6 +93,7 @@ impl Sources {
                     )
                 })
                 .collect(),
+            service: json!({"idle_hibernate_ms":cfg.idle_hibernate_ms,"session_options":cfg.session_options,"message_pins":cfg.message_pins,"draft_library":cfg.draft_library,"folders":cfg.folders}),
             usage: cfg.settings_usage,
             names: json!(cfg.display_names),
         }
@@ -109,6 +111,7 @@ macro_rules! family {
 }
 // Families
 pub(super) mod accounts;
+pub(super) mod configuration;
 pub(super) mod machines;
 pub(super) mod models;
 pub(super) mod skills;
