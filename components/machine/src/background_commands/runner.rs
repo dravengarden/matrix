@@ -8,9 +8,6 @@
 //! enforces the independent monotonic `deadline_ms` TTL, writes `results/<id>.json`
 //! atomically, and cleans up the per-job disk scratch directory.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(target_os = "linux")]
 use crate::failure_signals::{observe_standalone, observed_standalone};
 #[cfg(target_os = "linux")]
@@ -19,8 +16,10 @@ use signal_codes::SignalCode;
 use std::collections::BTreeSet;
 #[cfg(target_os = "linux")]
 use std::fs::File;
+use std::fs::{self, OpenOptions};
 #[cfg(target_os = "linux")]
 use std::io::Read as _;
+use std::io::Write as _;
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -32,6 +31,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "linux")]
 use std::time::Instant;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "linux")]
 use anyhow::{Context as _, Result, ensure};

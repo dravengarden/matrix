@@ -7,16 +7,16 @@
 
 #[cfg(target_os = "linux")]
 use super::evidence::{InitPhase, observe_init};
-use std::io::Write as _;
-use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::ffi::CString;
 #[cfg(target_os = "linux")]
 use std::fs::{self, File};
 #[cfg(target_os = "linux")]
 use std::io::Read as _;
+use std::io::Write as _;
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
+use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
