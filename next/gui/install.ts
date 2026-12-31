@@ -1292,16 +1292,22 @@ class Line extends EventTarget {
     if (!migrating) notices.renew().catch(() => undefined);
   }
 
-  /** The GUI asks when it comes back from the background or the network has
-   *  changed. A stream cut by the phone still looks open, so only the service
-   *  can answer, and its answer is the list of now. The page waits 8 seconds
-   *  and opens a new line after that, so the open conversations are read later. */
+  /** Only a fresh service answer proves a phone's line after sleep.
+   * The list and folders yield to the conversation, which may need more
+   * than the page's eight seconds. Never put them on the probe's path. */
   #probe(message: Json): void {
     if (migrating || !this.#both.up.has("new")) return this.#emit(message);
     if (Date.now() > this.#heard + QUIET_MS) return this.#finish(1012, false);
-    this.#matrix
-      .refresh(this.#end.signal, () => this.#emit(message))
-      .catch(() => this.#finish(1012, false));
+    const signal = this.#end.signal;
+    void check(signal).then(ok => {
+      if (signal.aborted || active !== this) return;
+      if (!ok || !this.connected()) return this.#finish(1012, false);
+      // This proof belongs only to the open line, never its replacement.
+      confirmed = 0;
+      this.#emit(message);
+      // As before, simultaneous returns may share a pending refresh.
+      return this.#matrix.refresh(signal, () => {});
+    }).catch(() => this.#finish(1012, false));
   }
 
   #emit(message: Json): void {
