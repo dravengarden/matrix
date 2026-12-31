@@ -101,7 +101,10 @@ mod tests {
         let write = |text: &str| std::fs::write(&file, format!("schema = 1\n{text}"));
         write("[calls]\nmax_active_per_parent = 2\nmax_per_hour = 1024\n")?;
         let now = Everyday::read(&ledger)?.calls(policy).limits;
-        assert_eq!((now.open, now.total_hourly), (2, before.total_hourly));
+        assert_eq!(
+            (now.open, now.total_hourly),
+            (2, before.total_hourly.min(1024))
+        );
         write("[calls]\nmax_active_per_parent = 4\n")?;
         assert!(Everyday::read(&ledger).is_err());
         Ok(())
