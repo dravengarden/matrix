@@ -102,11 +102,18 @@ fn prompt(
 }
 
 // The worker cannot author the service's interactive notice metadata.
-fn worker_frame(raw: String) -> Result<String> {
+// An agent chooses how deep its values are, so a stored event can be beyond
+// this reader. Its text could then still hold such metadata: show a notice in
+// its place, and keep every other event readable.
+fn worker_frame(session: &str, raw: String) -> Result<String> {
     if !raw.contains("widget") && !raw.contains(r"\u") {
         return Ok(raw);
     }
-    let mut value: Value = serde_json::from_str(&raw)?;
+    let Ok(mut value) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(json!({"type":"runtime","frame":{"type":"worker_event","session_id":session,
+            "event":{"event":"update","update":{"sessionUpdate":"notice","title":"This event cannot be shown","severity":"warning"}}}})
+        .to_string());
+    };
     if let Some(meta) = value
         .pointer_mut("/frame/event/update/_cowboy")
         .and_then(Value::as_object_mut)
@@ -165,7 +172,7 @@ pub(super) fn transcript_page(
                 (frame, card)
             }
         } else {
-            (worker_frame(r.get(3)?)?, None)
+            (worker_frame(&q.session, r.get(3)?)?, None)
         };
         let prompt = prompt(tx, &q.session, r.get_ref(1)?.as_str()?, r.get(2)?, &frame)?;
         let event = Event {
