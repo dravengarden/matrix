@@ -429,3 +429,34 @@ fn five_failures_in_a_row_pause_until_a_person_resumes() -> Result<()> {
     assert_eq!(row()?.state, "paused");
     Ok(())
 }
+
+#[test]
+fn owner_edit_after_rollback_skips_the_pending_proposal_revision() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    install(&tx)?;
+    stage(&tx, "job", 0)?;
+    tx.execute_batch(include_str!("proposals.sql"))?;
+    tx.execute_batch(
+        "INSERT INTO automation_revisions
+         SELECT owner,id,3,plan,'proposal' FROM automations WHERE owner='owner' AND id='job';
+         INSERT INTO automation_proposals VALUES('owner','job',3);",
+    )?;
+    let edit = command(json!({
+        "action":"stage","id":"job","expected":2,"operation":"owner-edit",
+        "plan":{"title":"Edited","account":"one","project":"demo","machine":"local",
+                "text":"owner edit","every_ms":3600000,"window_ms":0}
+    }));
+    change(&tx, "owner", "job", &edit, 10, false, Some("page".into()))?;
+    let actual: (u64, String, String, u64, String) = tx.query_row(
+        "SELECT a.revision,a.title,a.binding,p.revision,r.binding FROM automations a
+         JOIN automation_proposals p USING(owner,id)
+         JOIN automation_revisions r ON r.owner=p.owner AND r.id=p.id AND r.revision=p.revision
+         WHERE a.owner='owner' AND a.id='job'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )?;
+    assert_eq!(actual, (4, "Edited".into(), "page".into(), 3, "proposal".into()));
+    assert!(change(&tx, "owner", "job", &edit, 11, false, Some("page".into())).is_err());
+    Ok(())
+}
