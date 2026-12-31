@@ -7,7 +7,7 @@ import {accountId, pageBackend, profiles, selectProfile} from "./profiles.ts";
 import { array, decodeId, record, Refusal } from "../crates/service/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
 import type { Json } from "./wire.ts";
-import { accountName, machineName } from "./names.ts";
+import { accountName, machineName, placeOf } from "./names.ts";
 
 export interface Mode {
   readonly value: string;
@@ -55,6 +55,8 @@ export interface Choice {
   readonly models?: readonly Model[];
   readonly provider: string;
   readonly account: string;
+  /** The account that a person chose, where this Machine has its own scope of it. */
+  readonly of?: string;
   readonly machine: string;
   readonly project: string;
   /** Absent when the service does not offer a choice for this account. */
@@ -65,6 +67,7 @@ interface Account {
   readonly models: unknown;
   readonly provider: string;
   readonly scope: string;
+  readonly of: string;
   readonly machine: string;
   readonly modes?: readonly Mode[];
 }
@@ -104,12 +107,15 @@ function offer(raw: unknown): Offer {
     const scope = a["scope"];
     if (typeof scope !== "string" || !/^[A-Za-z0-9_-]{1,48}$/.test(scope) || accounts.has(scope))
       return nothing;
+    const of = a["account"] ?? scope;
+    if (typeof of !== "string") return nothing;
     const offered = modes(a["access_modes"]);
     accounts.set(scope, {
       provider: a["provider"],
       ready: a["provider"] === "matrix-pi-openai" ? a["ready"] === true : a["ready"] !== false,
       models: a["models"],
       scope,
+      of,
       machine: a["machine"],
       ...(offered === undefined ? {} : { modes: offered }),
     });
@@ -121,15 +127,19 @@ export function accountProvider(raw: unknown, scope: unknown): string | undefine
   return offer(raw).accounts.find(a => a.scope === scope)?.provider;
 }
 
+/** The scope in which a project can use an account. */
+export const placeIn = (raw: unknown, account: string, project: unknown): string =>
+  placeOf(raw, account, offer(raw).projects.find((p) => p.name === project)?.machine);
+
 /** Every pair of an account and a project on the same Machine. */
 export function choices(raw: unknown, provider: string): Choice[] {
   const { accounts, projects } = offer(raw);
   return accounts
     .filter((a) => a.provider === provider)
-    .flatMap(({ scope, ready: _ready, models: given, ...account }) =>
+    .flatMap(({ scope, of, ready: _ready, models: given, ...account }) =>
       projects
         .filter((p) => p.machine === account.machine)
-        .map((p) => ({ ...account, account: scope, project: p.name, ...modelList(given) })),
+        .map((p) => ({ ...account, account: scope, ...(of === scope ? {} : { of }), project: p.name, ...modelList(given) })),
     );
 }
 
@@ -148,14 +158,16 @@ export function agents(raw: unknown): Json[] {
   const base = providers.flatMap((provider) =>
     accounts
       .filter((a) => a.provider === provider && projects.some((p) => p.machine === a.machine))
+      // One agent for the account, on whichever of its Machines it can run.
+      .filter((a, i, all) => all.findIndex((b) => b.of === a.of) === i)
       .map((a) => ({
-        id: agentId(provider, a.scope),
+        id: agentId(provider, a.of),
         revision: REVISION,
         name: NAMES[provider] ?? provider,
         runtime: provider,
         backend: pageBackend(raw, provider),
-        account_id: accountId(raw, a.scope),
-        account_label: a.scope,
+        account_id: accountId(raw, a.of),
+        account_label: a.of,
         model: null,
         effort: null,
         allow_session_override: true,
@@ -288,7 +300,7 @@ export function options(raw: unknown, told: readonly Told[]): Json {
             for (const value of option(row.options, effort)?.values ?? [])
               rows.push({ model: model.now, effort: value });
         }
-        const available=profiles(raw)?accounts.filter(a=>a.provider===provider).map(a=>({id:accountId(raw,a.scope),label:accountName(raw, a.scope)})):[];
+        const available=profiles(raw)?accounts.filter(a=>a.provider===provider&&a.scope===a.of).map(a=>({id:accountId(raw,a.scope),label:accountName(raw, a.scope)})):[];
         return { id: provider, backends: [{ id: pageBackend(raw, provider), accounts: available, choices: rows }] };
       }),
   };
@@ -315,7 +327,7 @@ export function placement(raw: unknown, body: string): Json {
     selected?.["agent_revision"] === REVISION &&
     choices(raw, agent.provider).find(
       (c) =>
-        c.account === agent.account &&
+        (c.of ?? c.account) === agent.account &&
         c.project === asked["cwd"] &&
         c.machine === asked["machine_id"],
     );
@@ -367,7 +379,7 @@ export function duplicateOptions(
   if (typeof provider !== "string" || !supported(provider) || preset != null ||
       (inherit_settings !== undefined && typeof inherit_settings !== "boolean")) return undefined;
   const found = choices(raw, provider).find(c =>
-    accountId(raw,c.account) === provider_account_id &&
+    accountId(raw,c.of ?? c.account) === provider_account_id &&
     c.project === (cwd ?? source.project) && (machine_id == null || machine_id === c.machine) &&
     (runtime_machine_id == null || runtime_machine_id === c.machine));
   if (!found) return undefined;

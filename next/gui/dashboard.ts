@@ -13,6 +13,7 @@ import { accountActionForPerson } from "./settings.ts";
 import { limits, refreshWindows, emptyUsage } from "./quota.ts";
 import { accounts } from "./accounts.ts";
 import { accountName, machineName } from "./names.ts";
+import { homes } from "./placements.ts";
 import { NO_SERVICE_ACCOUNT } from "./providerMarks.ts";
 import type { Call } from "./service.ts";
 import type { Json } from "./wire.ts";
@@ -248,7 +249,7 @@ export async function dashboard(
   const placed = accounts(raw);
   const quota = raw["settings_quota"] === true;
   const google = quota && raw["settings_limits"] === true;
-  const machines = [...new Set(placed.map((a) => a.machine))];
+  const machines = [...new Set(homes(raw).values())];
   const providers = async () => {
     const rows =
       raw["settings_providers"] === true ? await snapshot("providers", call, req.signal) : [];
