@@ -702,3 +702,33 @@ test("Reload rechecks each condition after confirmation", async () => {
     globalThis.matrixLaunchAsk = previous;
   }
 });
+
+test("Reload offers a fresh worktree without reusing a held directory or resending", async () => {
+  const previous = globalThis.matrixLaunchAsk;
+  try {
+    for (const [provider,changed] of [["codex",true],["codex",false],["antigravity",false]] as const) {
+      const fresh=provider==="codex";
+      const issue = {input_id:"worktree-"+"a".repeat(32),state:"held",reason:"The worktree existed already and may be incomplete."};
+      const row = {...summary,provider,start:{tag:"held",reason:issue.reason},issue};
+      const id = issue.input_id;
+      let askedOnce = 0;
+      globalThis.matrixLaunchAsk = async q => {
+        ++askedOnce;
+        expect(q.confirm).toBe(fresh ? "新建工作目录" : "重试准备");
+        if (changed) issue.input_id="worktree-"+"b".repeat(32);
+        return true;
+      };
+      const {it,asked}=service([q=>Response.json({tag:"accepted",session:SESSION,operation:q["operation"]})],()=>row);
+      const line = new Matrix(it);
+      const messages:Json[]=[];
+      await line.connect(m=>messages.push(m),{session_reload:true});
+      await line.changed(SESSION);
+      expect(messages.findLast(m=>m["type"]==="session_updated")?.["session"]).toMatchObject({resource_wait_action:"reload"});
+      try {
+        expect((await line.reload(SESSION,"POST",false)).status).toBe(changed?409:202);
+        expect(askedOnce).toBe(1);
+        expect(asked).toEqual(changed?[]:[matcher(expect.objectContaining({tag:"reevaluate",session:SESSION,input_id:(fresh?"fresh:":"retry:")+id}))]);
+      } finally { line.close(); }
+    }
+  } finally { globalThis.matrixLaunchAsk = previous; }
+});

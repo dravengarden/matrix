@@ -531,6 +531,8 @@ pub enum SearchOperation {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
     pub root: String,
     pub session_id: String,
     pub base_session_id: Option<String>,

@@ -10,6 +10,7 @@ use std::time::Instant;
 pub(super) type Pending = BTreeMap<String, Preparation>;
 pub(super) struct Preparation {
     id: String,
+    operation: Option<String>,
     attest: Option<project::colocated::Attestation>,
     service: Joined,
     db: Journal,
@@ -31,7 +32,7 @@ impl Machines {
             return false;
         };
         let mut state = peer.presence.lock().unwrap();
-        let (root, name, attest) = match service.checkout(session) {
+        let (root, name, operation, attest) = match service.checkout(session) {
             Ok(Checkout::Legacy) => return true,
             Ok(Checkout::Ready(cwd)) => {
                 let Some(account) = account else { return true };
@@ -40,12 +41,13 @@ impl Machines {
                     Ok(Some(request)) => (
                         request.pending.source_path.clone(),
                         session.into(),
+                        None,
                         Some(request),
                     ),
                     Err(_) => return false,
                 }
             }
-            Ok(Checkout::Prepare(root, name)) => (root, name, None),
+            Ok(Checkout::Prepare(root, name, op)) => (root, name, Some(op), None),
             _ => return false,
         };
         let Some(conn) = state
@@ -90,8 +92,11 @@ impl Machines {
                 let Ok(base) = service.fork_tree(session) else {
                     return false;
                 };
+                let Some(op) = operation.as_deref() else {
+                    return false;
+                };
                 peer.link
-                    .prepare_workspace(conn, id.clone(), &name, &root, base.as_deref())
+                    .prepare_workspace(conn, id.clone(), &name, &root, base.as_deref(), op)
             }
         };
         if sent.is_ok() {
@@ -99,6 +104,7 @@ impl Machines {
                 session.into(),
                 Preparation {
                     id,
+                    operation,
                     attest,
                     service: service.clone(),
                     db: self.db.clone(),
@@ -124,9 +130,10 @@ struct Prepared {
 fn validate(
     session: &str,
     root: &str,
-    payload: Option<&serde_json::Value>,
+    operation: Option<&str>,
+    payload: &serde_json::Value,
 ) -> Result<(String, bool), String> {
-    let Some(p) = payload.and_then(|v| serde_json::from_value::<Prepared>(v.clone()).ok()) else {
+    let Some(p) = serde_json::from_value::<Prepared>(payload.clone()).ok() else {
         return Err("Invalid Machine workspace response.".into());
     };
     if !p.isolated
@@ -139,7 +146,11 @@ fn validate(
     {
         return Err("Machine did not return an isolated Git worktree for this session.".into());
     }
-    Ok((p.path, p.created))
+    let replay = operation.is_some_and(|op| payload["completed_operation"] == op)
+        && payload["checkout_proof"]
+            .as_str()
+            .is_some_and(|proof| !proof.is_empty() && proof.len() <= 8192);
+    Ok((p.path, p.created || replay))
 }
 
 pub(super) fn response(
@@ -179,7 +190,7 @@ pub(super) fn response(
                 .as_ref()
                 .filter(|_| work.service.erases())
                 .and_then(|p| p["checkout_proof"].as_str()),
-            result.and_then(|p| validate(&work.name, &work.root, Some(p))),
+            result.and_then(|p| validate(&work.name, &work.root, work.operation.as_deref(), p)),
         )
     }
     .map_err(|_| Error::Storage)?;
