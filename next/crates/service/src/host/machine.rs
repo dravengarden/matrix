@@ -117,6 +117,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> account_authority::Stream for Con
     }
 }
 
+mod documents;
 pub(super) mod extensions;
 mod reclaim;
 mod search;
@@ -135,6 +136,7 @@ struct Presence {
     /// Its key from the proof, for the wipe of an account without a place here.
     recipient: Option<String>,
     programs: search::Searches,
+    translation: Option<documents::Pending>,
     active: Option<Connection>,
     away: Option<u64>,
 }
@@ -193,6 +195,7 @@ impl Machines {
                             views: search::Searches::views(),
                             recipient: None,
                             programs: search::Searches::programs(),
+                            translation: None,
                             active: None,
                             away: Some(now()),
                         }),
@@ -473,6 +476,7 @@ impl Machines {
             state.maximum = Some(hello.capacity.max_sessions);
             state.views.disconnected();
             state.programs.disconnected();
+            state.translation = None;
             peer.browsers.connected(id, hello.browser);
             state.active = Some(id);
             drop(state);
@@ -522,6 +526,7 @@ impl Machines {
                                 if let Ok(MachineFrame::Event{event})=&decoded {
                                     if peer.browsers.received(event) {return Ok(())}
                                     if state.extensions.receive(event) {return Ok(())}
+                                    if documents::answered(&mut state.translation,event){return Ok(())}
                                     if state.searches.answered(event) || state.views.answered(event) || state.programs.answered(event) {return Ok(())}
                                     if let Some(work)=workspace::response(&mut state.preparing,event)? {
                                         work.wake_dispatch();
@@ -594,6 +599,7 @@ impl Drop for Session {
             state.searches.disconnected();
             state.views.disconnected();
             state.programs.disconnected();
+            state.translation = None;
             state.away.get_or_insert_with(now);
         }
     }
