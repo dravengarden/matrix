@@ -71,6 +71,9 @@ def between(label, manifest):
     if subprocess.run(["bash",sys.argv[1]+"/between.sh",label]).returncode:
         sys.exit(73)
 release.BETWEEN = between
+# PACKAGED still installs both timer files. The kit owns their run state,
+# so the installer must not enable --now an intentionally inactive timer.
+release.TIMERS = ()
 # activate() may call switch() a second time on its own. Run the return
 # precheck before that call can stop even the edge.
 install = release.switch
@@ -117,16 +120,79 @@ put() {
 MARK=$H/.sixteenth-step   # what is under way; a killed script leaves it, recover.sh reads it
 lock() { exec 9>/run/matrix-next-sixteenth.lock; flock -n 9 || no "another step of this kit is running"; }
 page_pending() { local dir; dir=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("component_updates") or "")' "$E/service.json") || no "cannot check page decision"; [ -n "$dir" ] && [ -e "$dir/page.pending" ]; }
-# Like the installer's link switch, commit recovery data before halt.
+TIMERS=(matrix-next-backup.timer matrix-next-upload.timer)
+unit_state() { systemctl show -p ActiveState --value "$1"; }
+save_timers() {
+  local unit state
+  for unit in "${TIMERS[@]}"; do
+    state=$(unit_state "$unit") || return 1
+    case $state in active|inactive) echo "$state" || return 1;; *) return 1;; esac
+  done > "$MARK.timers.tmp" &&
+    sync "$MARK.timers.tmp" && mv -f "$MARK.timers.tmp" "$MARK.timers" && sync "$H"
+}
+restore_timers() {
+  local states i unit action
+  [ -f "$MARK.timers" ] || return 0 # pre-snapshot kit or settings change
+  mapfile -t states < "$MARK.timers" || return 1
+  [ "${#states[@]}" = 2 ] || return 1
+  for i in 0 1; do
+    unit=${TIMERS[i]}
+    case ${states[i]} in active) action=start;; inactive) action=stop;; *) return 1;; esac
+    if [ "$(unit_state "$unit")" != "${states[i]}" ]; then
+      systemctl "$action" "$unit" && [ "$(unit_state "$unit")" = "${states[i]}" ] || return 1
+    fi
+  done
+}
+# Leave a running uploader alone. Even a manual start after the timer stop
+# must not strand the service in BETWEEN or wait for a second installer.
+upload_idle() {
+  case $(unit_state matrix-next-upload.service) in inactive|failed) return 0;; esac
+  echo "Upload still running or state unknown. No unit replacement." >&2
+  return 1
+}
+resume_current() {
+  local kind from to rest current file
+  read -r kind from to rest < "$MARK" || return 1
+  current=$(readlink "$H/current") || return 1
+  case "$kind:$current" in
+    switch:releases/"$to"|rolling:releases/"$to") file="$E/service.to-$to.json";;
+    *:releases/"$from"|back:releases/"$to") file="$E/service.of-${current#releases/}.json";;
+    *) return 1;;
+  esac
+  put "$file" "$E/service.json" || return 1
+  systemctl reset-failed matrix-next.service matrix-next-edge.service
+  systemctl start matrix-next.service matrix-next-edge.service
+}
+watch_timers() {
+  trap 'if [ -e "$MARK" ]; then restore_timers || { echo "Timer recovery incomplete" >&2; exit 3; }; fi' EXIT
+}
 begin() {
   page_pending && no "run recover.sh for pending page"
   [ ! -e "$MARK" ] || no "a step was cut: run recover.sh first"
+  if [ "$1" != setting ]; then
+    save_timers || no "cannot record timer states"
+  else
+    rm -f "$MARK.timers" || exit 3
+  fi
   echo "$*" > "$MARK.tmp" && sync "$MARK.tmp" &&
     mv -f "$MARK.tmp" "$MARK" && sync "$H" || exit 3
+  if [ "$1" != setting ]; then
+    watch_timers
+    if ! systemctl stop "${TIMERS[@]}" || ! upload_idle; then
+      finish
+      exit 3
+    fi
+  fi
 }
-finish() { rm -f "$MARK" && sync "$H"; }
+finish() {
+  restore_timers && rm -f "$MARK" && sync "$H" && rm -f "$MARK.timers" || exit 3
+}
 bring() { # bring ID: use the slice-aware installer for either version, also when half of it is done already. Gap: some seconds
   [ "${2:-}" = checked ] || bash "$HERE/between.sh" "$1" --before || return 73
+  if ! systemctl stop "${TIMERS[@]}" || ! upload_idle; then
+    resume_current || echo "Could not start current release" >&2
+    return 73
+  fi
   close_pages; python3 -I - "$HERE" "$1" <<'P'
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -137,6 +203,9 @@ def between(label, manifest):
     if subprocess.run(["bash",sys.argv[1]+"/between.sh",label]).returncode:
         sys.exit(73)
 release.BETWEEN = between
+# PACKAGED still installs both timer files. The kit owns their run state,
+# so the installer must not enable --now an intentionally inactive timer.
+release.TIMERS = ()
 manifest = release.release(sys.argv[2])[1]
 if not release.readable(manifest):
     sys.exit("target cannot read this ledger format")
