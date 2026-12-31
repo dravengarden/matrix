@@ -495,7 +495,9 @@ test("named provider accounts show holds and sign-in without inventing quota or 
   });
   expect(await (await read(api + "/usage"))?.json()).toEqual({
     accounts: names.map(provider_id => ({ provider_id, account_id: "bound-" + provider_id,
-      machine_id: "work", refreshing: false, signed_in: true, message: "On hold · Usage limit" })),
+      machine_id: "work", refreshing: false, signed_in: true,
+      message: provider_id === "grok" ? "On hold · Usage limit"
+        : "On hold · Usage limit · Set a spending limit with your provider before using this key." })),
   });
   expect((await read("/api/usage", "POST"))?.status).toBe(409);
 });

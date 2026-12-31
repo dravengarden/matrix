@@ -317,7 +317,7 @@ impl Shared {
         let (id, generation) = (nonce()?, envelope.auth_generation);
         self.sent.above(&self.binding, generation)?;
         self.sent
-            .removed_floor(&self.binding, machine, generation)?;
+            .removed_floor(&self.binding, machine, generation, &self.sign_ins)?;
         if send(Out::ApplyProviderAuth {
             request_id: id.clone(),
             envelope: Box::new(envelope),
@@ -1024,7 +1024,8 @@ impl Login {
         };
         let (request_id, generation) = (nonce()?, envelope.auth_generation);
         shared.sent.above(&shared.binding, generation)?;
-        self.records.native_floor(&self.binding, generation)?;
+        self.records
+            .native_floor(&self.binding, generation, &shared.sign_ins)?;
         if !Self::take(place)? {
             shared.soon.store(true, Ordering::Release);
             return Ok(());
