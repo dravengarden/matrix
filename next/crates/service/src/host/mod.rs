@@ -37,7 +37,10 @@ mod transfers;
 mod trust;
 mod updates;
 
-use crate::{http, join::Joined};
+use crate::{
+    http::{self, Caller},
+    join::Joined,
+};
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
@@ -187,8 +190,20 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     // Restore the selected Pack before recovery can pin it for a turn.
     let selection = updates::prepare(cfg, catalog.clone()).await?;
     let pins = extension::Catalog::prepare(cfg, &db);
-    let (service, peers, account) =
-        storage::connect(push.clone(), cfg, db.clone(), catalog, stop.clone(), &pins)?;
+    let timings = cfg
+        .timings
+        .clone()
+        .map(|socket| timings::Timings::start(socket, ledger::spent));
+    let traces = timings.clone().map(crate::join::traces::Traces::new);
+    let (service, peers, account) = storage::connect(
+        push.clone(),
+        cfg,
+        db.clone(),
+        catalog,
+        stop.clone(),
+        &pins,
+        traces,
+    )?;
     let full = room.clone();
     let service = service.with_storage(move || full.low());
     let device = push.clone();
@@ -302,6 +317,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(trash)
         .merge(account.layer(axum::Extension(auth.clone())))
         .merge(notifications)
+        .merge(timings.as_ref().map(reports).unwrap_or_default())
         .fallback(|| async { StatusCode::NOT_FOUND });
     let doors = access::protect(auth.clone(), http::marked(api, mark), left);
     let doors = match device {
@@ -326,7 +342,39 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     } else {
         app
     };
-    Ok(limits::Places::new().guard(app, move |req| identify(req).is_some()))
+    let app = limits::Places::new().guard(app, move |req| identify(req).is_some());
+    Ok(match timings {
+        Some(timings) => timings.watch(app),
+        None => app,
+    })
+}
+
+/// What the page of the signed-in person measured.
+fn reports(timings: &timings::Timings) -> Router {
+    let timings = timings.clone();
+    let take = move |axum::Extension(who): axum::Extension<Caller>, body: axum::body::Bytes| {
+        let status = match who {
+            Caller::Person { .. } => timings.report(&body),
+            Caller::AgentSession { .. } => StatusCode::FORBIDDEN,
+        };
+        std::future::ready(status)
+    };
+    Router::new().route(timings::PATH, axum::routing::post(take))
+}
+
+/// Every route of the application as `timings` names it, next to the original.
+#[cfg(feature = "test-fixture")]
+pub async fn recorded_routes(cfg: &Config) -> Result<Vec<(String, String)>> {
+    let db = Journal::open(&cfg.ledger, &cfg.witness)?;
+    let (_shutdown, stop) = watch::channel(false);
+    let app = application(cfg, db, stop).await?;
+    // The router tells its paths only here.
+    let text = format!("{app:?}");
+    let quoted = text.split('"').skip(1).step_by(2);
+    Ok(quoted
+        .filter(|path| path.starts_with('/'))
+        .map(|path| (path.to_owned(), timings::recorded(path)))
+        .collect())
 }
 
 /// `known` is the decision of the guard inside, asked before a large body. The
