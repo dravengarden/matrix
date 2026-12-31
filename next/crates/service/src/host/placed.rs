@@ -49,6 +49,14 @@ impl Placed {
     }
 }
 impl Ledger for Placed {
+    fn prompt_trace(&self, session: &Session, attempt: &str) -> Option<machine_wire::TraceCarrier> {
+        self.routes
+            .get(&session.account)?
+            .service
+            .traces
+            .as_ref()?
+            .carrier(&session.launch.session_id, attempt)
+    }
     fn one_sign_in(&self, account: &machine_wire::ProviderAccountId) -> bool {
         self.routes
             .values()

@@ -696,3 +696,102 @@ async fn first_start_waits_for_login_and_continues_without_resume() -> Result<()
 
 #[path = "rollback_projects.rs"]
 pub(crate) mod rollback_projects;
+
+/// All text of a part of the configuration.
+#[cfg(feature = "test-fixture")]
+fn named(value: &Value, all: &mut std::collections::BTreeSet<String>) {
+    match value {
+        Value::String(text) => drop(all.insert(text.clone())),
+        Value::Array(list) => list.iter().for_each(|v| named(v, all)),
+        Value::Object(map) => map.values().for_each(|v| named(v, all)),
+        _ => {}
+    }
+}
+
+#[cfg(feature = "test-fixture")]
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn no_recorded_route_holds_a_name_of_the_configuration() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = pair(root.path(), true)?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let secret = |name: &str, bytes: &[u8]| -> Result<PathBuf> {
+        let file = root.path().join(name);
+        fs::write(&file, bytes)?;
+        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+        Ok(file)
+    };
+    // Every switch, so that every route is there.
+    let fields = include_str!("../../src/host/config.rs");
+    let fields = fields.split("pub struct Config {").nth(1).unwrap();
+    for field in fields.lines().take_while(|line| *line != "}") {
+        let Some(field) = field.trim().strip_prefix("pub(super) ") else {
+            continue;
+        };
+        if let Some(name) = field.strip_suffix(": bool,")
+            && name != "pi_anthropic"
+        {
+            cfg[name] = json!(true);
+        }
+        if let Some(name) = field.strip_suffix(": BTreeSet<String>,") {
+            cfg[name] = json!(["fixture", "second"]);
+        }
+    }
+    cfg["settings_logout"] = json!([]);
+    cfg["link"] = json!({});
+    cfg["projects"] = json!([{"name":"demo","machine":"fixture","source_path":"/source"}]);
+    cfg["settings_translation"] = json!({"address":"http://127.0.0.1:9",
+        "token_file":secret("torres-token", "0123456789abcdef".repeat(4).as_bytes())?});
+    cfg["agent_calls"] = json!({"mode":"reviews"});
+    cfg["memory_home"] = json!("fixture");
+    cfg["push"] = json!({"private_key_file":secret("push-key", &[9; 32])?,
+        "subject":"mailto:test@example.invalid","origins":["https://push.invalid"]});
+    cfg["timings"] = json!(root.path().join("nobody.sock"));
+    fs::write(&path, cfg.to_string())?;
+
+    let mut names = std::collections::BTreeSet::new();
+    for field in ["scope", "service_id", "public_name", "projects", "signin"] {
+        named(&cfg[field], &mut names);
+    }
+    for account in [&cfg["account"], &cfg["accounts"]["other"]] {
+        for field in ["place", "provider", "provider_account_id"] {
+            named(&account[field], &mut names);
+        }
+    }
+    for map in ["accounts", "machines"] {
+        names.extend(cfg[map].as_object().unwrap().keys().cloned());
+    }
+    let routes = service::host::recorded_routes(&Config::read(&path)?).await?;
+    let mounted = |route: &str| routes.iter().any(|(r, _)| r == route);
+    // The list is the real one, from the first door to the last.
+    for route in [
+        "/",
+        "/auth/sign-in",
+        "/healthz",
+        "/v1/commands",
+        "/v1/timings",
+        "/v1/transcript/follow",
+        "/v1/account/fixture",
+        "/v1/account/other",
+        "/accounts/other/v1/commands",
+        "/api/machine/connect",
+        "/v1/translation/documents/{id}",
+    ] {
+        assert!(mounted(route), "{route} is not in the list");
+    }
+    let word = |part: &str| {
+        let letters = |b: u8| b.is_ascii_lowercase() || b == b'-';
+        part == "v1" || (!part.is_empty() && part.bytes().all(letters))
+    };
+    for (route, recorded) in &routes {
+        assert!(recorded.len() <= 64, "{recorded}");
+        for part in recorded.trim_start_matches('/').split('/') {
+            let template = part.starts_with('{') && part.ends_with('}');
+            assert!(
+                recorded == "/" || template || (word(part) && !names.contains(part)),
+                "{route} is recorded as {recorded}"
+            );
+        }
+    }
+    Ok(())
+}
