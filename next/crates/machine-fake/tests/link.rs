@@ -2631,6 +2631,53 @@ fn steer_is_numbered_once_for_the_exact_live_turn() {
     }
 }
 
+/// A Machine that got another credential marks its busy workers for a
+/// replacement. Until they are idle the turn and its controls stay theirs.
+#[test]
+fn a_worker_to_be_replaced_keeps_the_controls_of_its_turn() {
+    for (version, more) in [(1, false), (2, true)] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let mut w = worker(0);
+        w["delivery_controls"]["version"] = json!(version);
+        let c = open(&link, &peer, "active", vec![w.clone()]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("hello".into()));
+        unknown(run(link.write(&a, "hello")));
+        peer.deliver(&link, c, &started(1, "a"), 3).unwrap();
+        w["drain_requested"] = json!(true);
+        w["state"] = json!("busy");
+        w["current_turn_id"] = json!("a");
+        w["last_runtime_seq"] = json!(2);
+        peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 4)
+            .unwrap();
+        assert_eq!(link.activity_worker("n-a").unwrap().worker_epoch, "w");
+        assert_eq!(
+            store.view("n-a").unwrap().unwrap().steer_turn.is_some(),
+            more
+        );
+        assert_eq!(link.idle_workers(), []);
+        let action = json!({"Steer":{"worker":"w","turn":"a","text":"more"}});
+        let b = commit(&store, "b", serde_json::from_value(action).unwrap());
+        let sent = run(link.steer(&b, "w", "a", "more"));
+        assert_eq!(matches!(sent, Outcome::NotWritten(_)), !more);
+        let stop = commit(&store, "stop", Action::Cancel);
+        unknown(run(link.stop(&stop)));
+        let commands = peer.commands();
+        assert_eq!(commands.last().unwrap()["command"], "cancel_turn");
+
+        // Nothing new starts on it once its turn is over.
+        let ended = json!({"event":"turn_ended","turn_id":"a","stop_reason":"cancelled"});
+        peer.deliver(&link, c, &event(2, ended), 5).unwrap();
+        let next = commit(&store, "next", Action::Prompt("next".into()));
+        let before = peer.bytes();
+        assert!(matches!(
+            run(link.write(&next, "next")),
+            Outcome::NotWritten(_)
+        ));
+        assert_eq!(peer.bytes(), before);
+    }
+}
+
 #[test]
 fn steer_capability_requires_live_evidence() {
     let mut view = machine_link::View::new(session("n-a", Some("w"))).unwrap();

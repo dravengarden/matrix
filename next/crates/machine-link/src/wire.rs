@@ -30,6 +30,12 @@ pub fn live(worker: &WorkerSnapshot) -> bool {
         && worker.worker_epoch != format!("broker-{}", worker.session_id)
 }
 
+/// A drain only schedules the replacement of a worker at its next safe
+/// boundary. Its turn stays its own, but only these workers take more for it.
+pub fn takes_more(worker: &WorkerSnapshot) -> bool {
+    !worker.drain_requested || worker.delivery_controls.version >= 2
+}
+
 pub fn command(
     ledger: &impl crate::Ledger,
     req: &Request,
@@ -62,7 +68,12 @@ pub fn command(
             || s.last_runtime_seq != stream.cursor()
             || (s.uncertain_effect.is_some()
                 && !matches!(req.action, Action::Cancel | Action::Hibernate))
-            || s.drain_requested
+            || (s.drain_requested
+                && !match req.action {
+                    Action::Cancel | Action::Permission { .. } => true,
+                    Action::Steer { .. } | Action::Wrap { .. } => takes_more(s),
+                    _ => false,
+                })
             || (stream.crashed && req.action != Action::Hibernate)
             || !matches!(
                 s.state,
@@ -185,7 +196,6 @@ pub fn command(
                     && s.wrap_up_steering
                     && !s.supports_current_turn
                     && !s.native_cycle_active
-                    && !s.drain_requested
                     && matches!(s.state, WorkerState::Busy | WorkerState::Running) =>
             {
                 CoreCommand::WrapUpHint {

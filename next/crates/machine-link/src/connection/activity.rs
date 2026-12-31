@@ -9,7 +9,6 @@ impl<L: Ledger> Inner<L> {
             || !view.accepts(w)
             || view.cursor() != w.last_runtime_seq
             || !matches!(w.state, WorkerState::Running | WorkerState::Busy)
-            || w.drain_requested
             || view.worker_fault
             || view.unreachable
             || view.exited
@@ -60,7 +59,8 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Stale);
             }
             let command = match terminal {
-                Some(target) if target.worker_epoch == w.worker_epoch => {
+                // Its Machine takes this from no worker that it replaces.
+                Some(target) if target.worker_epoch == w.worker_epoch && !w.drain_requested => {
                     CoreCommand::CancelAcpTerminal {
                         session_id: session.into(),
                         command_id: id,
@@ -144,6 +144,7 @@ impl<L: Ledger> Link<L> {
             let w = i.current(s)?;
             if i.pending.is_some()
                 || w.worker_epoch != worker
+                || w.drain_requested
                 || !id.starts_with("aside:")
                 || !w
                     .btw
