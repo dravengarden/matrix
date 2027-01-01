@@ -1079,6 +1079,8 @@ pub struct Call {
     pub created_ms: Option<Count>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended_ms: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Id>,
 }
 impl<'de> serde::Deserialize<'de> for Call {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1096,6 +1098,8 @@ impl<'de> serde::Deserialize<'de> for Call {
             created_ms: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             ended_ms: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            error: Option<Id>,
         }
         let wire: Wire = object(d)?;
         if wire.call.len() > 128
@@ -1150,6 +1154,21 @@ impl<'de> serde::Deserialize<'de> for Call {
                 )));
             }
         }
+        for value in wire.error.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Call.error: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             call: wire.call,
             child: wire.child,
@@ -1159,6 +1178,7 @@ impl<'de> serde::Deserialize<'de> for Call {
             approval_waiting: wire.approval_waiting,
             created_ms: wire.created_ms,
             ended_ms: wire.ended_ms,
+            error: wire.error,
         })
     }
 }
@@ -1810,6 +1830,8 @@ pub struct CallView {
     pub notice: CallNotice,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice_reason: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Id>,
 }
 impl<'de> serde::Deserialize<'de> for CallView {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1826,6 +1848,8 @@ impl<'de> serde::Deserialize<'de> for CallView {
             notice: CallNotice,
             #[serde(default, deserialize_with = "present")]
             notice_reason: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            error: Option<Id>,
         }
         let wire: Wire = object(d)?;
         for value in wire.preset.as_slice() {
@@ -1866,6 +1890,21 @@ impl<'de> serde::Deserialize<'de> for CallView {
                 )));
             }
         }
+        for value in wire.error.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "CallView.error: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             preset: wire.preset,
             selection: wire.selection,
@@ -1874,6 +1913,7 @@ impl<'de> serde::Deserialize<'de> for CallView {
             state: wire.state,
             notice: wire.notice,
             notice_reason: wire.notice_reason,
+            error: wire.error,
         })
     }
 }

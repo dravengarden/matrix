@@ -1184,7 +1184,17 @@ pub(super) fn connect(
                         .get(&a.place.machine)
                         .is_some_and(|l| a.holds_login(l))
                 {
-                    return StartGate::LoginPending;
+                    // A sign-out keeps the entry. A sign-in makes it usable again
+                    // before its admission, and a restart leaves it as it was.
+                    return if state
+                        .logins
+                        .get(&a.place.machine)
+                        .is_some_and(|login| !login.usable)
+                    {
+                        StartGate::LoginLost
+                    } else {
+                        StartGate::LoginPending
+                    };
                 }
                 if state
                     .hold_for(a.groups(&gate_db, session).as_ref())
@@ -1444,6 +1454,14 @@ pub(super) fn connect(
                 .set(machines.link(&route.machine).floor_reader())
                 .is_ok(),
             "duplicate floor reader"
+        );
+        ensure!(
+            route
+                .service
+                .line
+                .set(machines.link(&route.machine).line_reader())
+                .is_ok(),
+            "duplicate line reader"
         );
         controls = controls.merge(admin::routes(cfg, machines.clone(), route.clone())?);
         let Route {

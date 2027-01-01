@@ -683,11 +683,11 @@ export function decodeCallState(raw: unknown): T_CallState | Refusal {
   return raw === "open" || raw === "finished" || raw === "failed" || raw === "stopped" || raw === "unclear" || raw === "needs_person" ? raw : new Refusal("", "open | finished | failed | stopped | unclear | needs_person", raw);
 }
 
-export type T_Call = { readonly call: T_Id; readonly child: T_Id; readonly purpose: T_CallPurpose; readonly state: T_CallState; readonly reason?: T_Detail; readonly approval_waiting: T_CallFlag; readonly created_ms?: T_Count; readonly ended_ms?: T_Count };
+export type T_Call = { readonly call: T_Id; readonly child: T_Id; readonly purpose: T_CallPurpose; readonly state: T_CallState; readonly reason?: T_Detail; readonly approval_waiting: T_CallFlag; readonly created_ms?: T_Count; readonly ended_ms?: T_Count; readonly error?: T_Id };
 
 export function decodeCall(raw: unknown): T_Call | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["call", "child", "purpose", "state", "reason", "approval_waiting", "created_ms", "ended_ms"];
+  const keys: readonly string[] = ["call", "child", "purpose", "state", "reason", "approval_waiting", "created_ms", "ended_ms", "error"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
   const v_call = decodeId(raw["call"]);
@@ -710,7 +710,9 @@ export function decodeCall(raw: unknown): T_Call | Refusal {
   if (v_created_ms instanceof Refusal) return v_created_ms.at("created_ms");
   const v_ended_ms = Object.hasOwn(raw, "ended_ms") ? decodeCount(raw["ended_ms"]) : undefined;
   if (v_ended_ms instanceof Refusal) return v_ended_ms.at("ended_ms");
-  return { call: v_call, child: v_child, purpose: v_purpose, state: v_state, ...(v_reason === undefined ? {} : { reason: v_reason }), approval_waiting: v_approval_waiting, ...(v_created_ms === undefined ? {} : { created_ms: v_created_ms }), ...(v_ended_ms === undefined ? {} : { ended_ms: v_ended_ms }) };
+  const v_error = Object.hasOwn(raw, "error") ? decodeId(raw["error"]) : undefined;
+  if (v_error instanceof Refusal) return v_error.at("error");
+  return { call: v_call, child: v_child, purpose: v_purpose, state: v_state, ...(v_reason === undefined ? {} : { reason: v_reason }), approval_waiting: v_approval_waiting, ...(v_created_ms === undefined ? {} : { created_ms: v_created_ms }), ...(v_ended_ms === undefined ? {} : { ended_ms: v_ended_ms }), ...(v_error === undefined ? {} : { error: v_error }) };
 }
 
 export type T_CallCancel = { readonly call: T_Id };
@@ -773,19 +775,4 @@ export type T_CallNotice = "none" | "owed" | "queued" | "dropped";
 
 export function decodeCallNotice(raw: unknown): T_CallNotice | Refusal {
   return raw === "none" || raw === "owed" || raw === "queued" || raw === "dropped" ? raw : new Refusal("", "none | owed | queued | dropped", raw);
-}
-
-export type T_CallOrigin = { readonly call: T_Id; readonly child: T_Id };
-
-export function decodeCallOrigin(raw: unknown): T_CallOrigin | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["call", "child"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
-  const v_call = decodeId(raw["call"]);
-  if (v_call instanceof Refusal) return v_call.at("call");
-  if (!Object.hasOwn(raw, "child")) return new Refusal("child", "required");
-  const v_child = decodeId(raw["child"]);
-  if (v_child instanceof Refusal) return v_child.at("child");
-  return { call: v_call, child: v_child };
 }

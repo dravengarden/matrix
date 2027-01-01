@@ -138,6 +138,8 @@ pub enum StartGate {
     AccountHold,
     /// A configured account still needs a matching Machine login receipt.
     LoginPending,
+    /// It was signed out. Only a person can sign in again.
+    LoginLost,
     Spacing,
     Brake,
     /// UTC deadline for a timed crash brake.
@@ -195,6 +197,9 @@ pub struct Joined {
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     recovered: Option<Arc<tokio::sync::Notify>>,
     pub(crate) floor: Arc<std::sync::OnceLock<machine_link::FloorCheck>>,
+    /// Whether the Machine has a line now.
+    pub(crate) line: Arc<std::sync::OnceLock<machine_link::LineCheck>>,
+    launches: Arc<std::sync::Mutex<calls_notice::Launches>>,
     paid_ready: Arc<std::sync::Mutex<Option<machine_link::CheckReady>>>,
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
     pub(crate) notices: order::Notices,
@@ -349,6 +354,8 @@ impl Joined {
                     .unwrap_or(u64::MAX)
             }),
             floor: Default::default(),
+            line: Default::default(),
+            launches: Default::default(),
             paid_ready: Default::default(),
             absence: Default::default(),
             notices: order::Notices::new(),
@@ -485,6 +492,13 @@ impl Joined {
 
     pub fn with_person_prompts(mut self) -> Self {
         self.person_prompts = true;
+        self
+    }
+
+    /// Whether the Machine has a line. The host names its own.
+    #[must_use]
+    pub fn with_line(self, line: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        let _ = self.line.set(Arc::new(line));
         self
     }
 
@@ -1025,7 +1039,9 @@ impl Joined {
                     let reason = match gate {
                         StartGate::Brake => "the crash brake needs a person to review it",
                         StartGate::CrashUntil(_) => "the crash brake is temporarily active",
-                        StartGate::LoginPending => "login confirmation is pending",
+                        StartGate::LoginPending | StartGate::LoginLost => {
+                            "login confirmation is pending"
+                        }
                         StartGate::AccountHold => "the account is on hold",
                         StartGate::Spacing => "the account must wait between starts",
                         _ => "the account is unavailable",

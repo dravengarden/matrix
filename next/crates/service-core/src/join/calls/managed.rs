@@ -146,6 +146,9 @@ impl Row {
         if state == "queued" {
             value["waiting"] = json!({"reason":view["reason"],"since_ms":created});
         }
+        if let Some(code) = view.get("error") {
+            value["error"] = json!({"code":code});
+        }
         if images::is_image(self.managed_purpose()) {
             images::project(root, &self.id, &mut value)?;
         }

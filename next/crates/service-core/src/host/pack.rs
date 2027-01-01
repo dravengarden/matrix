@@ -381,7 +381,7 @@ mod tests {
             Forked { session before }
             DeliveryTarget { worker_epoch turn_id }
             SteerTarget { prompt checkpoint target }
-            CallView { preset selection id purpose state notice notice_reason }
+            CallView { preset selection id purpose state notice notice_reason error }
             ReviewSelection { task captured }
             CapturedSelection { path blob base commit }
             UpdatePlan { source target epoch current version scheduled }

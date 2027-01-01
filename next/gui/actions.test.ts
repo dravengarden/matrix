@@ -648,5 +648,7 @@ test("a call that waits for a place is queued and names who holds it", async () 
   expect(begun["waiting"]).toBeUndefined();
   start = {tag:"ready"};
   expect((await read())["state"]).toBe("running");
+  Object.assign(call, {state:"failed",error:"launch_timeout"});
+  expect(await read()).toMatchObject({state:"failed",error:{code:"launch_timeout"}});
   line.close();
 });

@@ -3,6 +3,9 @@ use super::*;
 use std::collections::BTreeMap;
 
 struct Rig {
+    /// The start of a child stays unanswered in `late` while this is set.
+    defer_start: bool,
+    late: Vec<Value>,
     defer_checkout: bool,
     host: Process,
     ws: Socket,
@@ -67,6 +70,8 @@ impl Rig {
         let ws = trusted::connect(&host, &key, &enc, "0.1.0", &["/", "/source"]).await?;
         Ok(Self {
             defer_checkout: false,
+            defer_start: false,
+            late: vec![],
             host,
             ws,
             grants: Default::default(),
@@ -108,14 +113,18 @@ impl Rig {
     async fn pump(&mut self, ms: u64) -> Result<()> {
         let end = tokio::time::Instant::now() + Duration::from_millis(ms);
         loop {
-            let m = match tokio::time::timeout_at(end, self.ws.next()).await {
-                Err(_) => return Ok(()),
-                Ok(m) => m.context("line closed")??,
+            let v = if !self.defer_start && !self.late.is_empty() {
+                self.late.remove(0)
+            } else {
+                let m = match tokio::time::timeout_at(end, self.ws.next()).await {
+                    Err(_) => return Ok(()),
+                    Ok(m) => m.context("line closed")??,
+                };
+                if !m.is_text() {
+                    continue;
+                }
+                serde_json::from_str::<Value>(m.to_text()?)?
             };
-            if !m.is_text() {
-                continue;
-            }
-            let v: Value = serde_json::from_str(m.to_text()?)?;
             let c = &v["command"];
             match c["command"].as_str() {
                 Some("adapter_request") => {
@@ -163,6 +172,10 @@ impl Rig {
                 match c["command"].as_str().unwrap() {
                     "ensure_session" => {
                         let s = c["session"]["session_id"].as_str().unwrap().to_owned();
+                        if self.defer_start && s != "n-a" {
+                            self.late.push(v);
+                            continue;
+                        }
                         if self.lost == Some(s.as_str()) {
                             self.starts.push(c.clone());
                             continue;

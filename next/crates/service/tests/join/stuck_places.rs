@@ -202,11 +202,70 @@ async fn a_call_without_a_place_says_so() -> Result<()> {
     r.host.stop().await
 }
 
-/// As in the old system: after ten minutes without a start the call fails, its
-/// caller is told, and nothing of it runs later.
+/// The call looks as if it was made that much earlier.
+fn older(root: &Path, call: &str, ms: u64) -> Result<()> {
+    let ledger = rusqlite::Connection::open(root.join("ledger/ledger.sqlite"))?;
+    ledger.busy_timeout(Duration::from_secs(5))?;
+    ledger.execute(
+        "UPDATE agent_calls SET created_ms=created_ms-? WHERE call=?",
+        (ms, call),
+    )?;
+    Ok(())
+}
+
+/// As in the old system: a start that hangs on its Machine fails after ten
+/// minutes, its caller is told why everywhere, and nothing of it runs later.
 #[tokio::test]
 #[ignore = "staged service"]
 async fn a_call_that_cannot_start_fails_after_ten_minutes() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = ready(root.path(), |_| {}).await?;
+    // The Machine never answers with the checkout.
+    r.defer_checkout = true;
+    let ask = json!({"provider":"codex","instruction":"look"});
+    let a = r.ask("n-a", "one", "calls.start", ask).await?;
+    let child = a["value"]["child_session_id"]
+        .as_str()
+        .with_context(|| a.to_string())?
+        .to_owned();
+    let call = a["value"]["call_id"].as_str().context("call")?.to_owned();
+    r.pump(2500).await?;
+    older(root.path(), &call, 600_000)?;
+    let id = json!({"call_id":call});
+    let wait = json!({"call_id":call,"timeout_ms":4000});
+    let waited = r.ask("n-a", "", "calls.wait", wait).await?;
+    ensure!(
+        waited["value"]["state"] == "failed"
+            && waited["value"]["error"]["code"] == "launch_timeout",
+        "{waited}"
+    );
+    let result = r.ask("n-a", "", "calls.result", id).await?;
+    ensure!(
+        result["value"]["error"]["code"] == "launch_timeout",
+        "{result}"
+    );
+    let native = json!({"call":call});
+    let result = r.ask("n-a", "read", "calls.result", native).await?;
+    ensure!(result["error"]["code"] == "launch_timeout", "{result}");
+    let row = r.hist(&child).await?["summary"]["call"].clone();
+    ensure!(
+        row["state"] == "failed" && row["error"] == "launch_timeout",
+        "{row}"
+    );
+    r.defer_checkout = false;
+    r.pump(3000).await?;
+    ensure!(
+        r.texts(&child).is_empty() && !r.launched().contains(&child.as_str()),
+        "a failed call ran"
+    );
+    r.host.stop().await
+}
+
+/// A place comes some day, so waiting for one never fails a call, also not
+/// over a restart of the service.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_call_waits_for_a_place_without_a_limit() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut r = ready(root.path(), |v| {
         v["account"]["policy"]["limits"]["sessions_at_once"] = json!(1);
@@ -216,37 +275,176 @@ async fn a_call_that_cannot_start_fails_after_ten_minutes() -> Result<()> {
     let child = a["value"]["child"].as_str().context("child")?.to_owned();
     let call = a["value"]["call"].as_str().context("call")?.to_owned();
     r.pump(2500).await?;
-    ensure!(r.texts(&child).is_empty() && r.texts("n-a") == ["keep"]);
-    let ledger = rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?;
-    ledger.busy_timeout(Duration::from_secs(5))?;
-    ledger.execute(
-        "UPDATE agent_calls SET created_ms=created_ms-600000 WHERE call=?",
-        [&call],
-    )?;
-    drop(ledger);
-    let mut row = Value::Null;
-    for _ in 0..200 {
-        row = r.hist(&child).await?["summary"]["call"].clone();
-        if row["state"] != "open" {
+    older(root.path(), &call, 1_800_000)?;
+    r.pump(3000).await?;
+    again(&mut r, Path::new(BIN), &["n-a"]).await?;
+    r.pump(4000).await?;
+    let page = r.hist(&child).await?;
+    ensure!(
+        page["summary"]["call"]["state"] == "open"
+            && page["summary"]["start"]["reason"]
+                == "Waiting for a free start place. Occupied by n-a",
+        "{page}"
+    );
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the call did not start", |r| r.texts(&child) == ["look"])
+        .await?;
+    r.pump(1000).await?;
+    ensure!(r.texts(&child) == ["look"], "{:?}", r.prompts);
+    r.host.stop().await
+}
+
+/// A stop is accepted at every moment of a start. Nothing is sent after one
+/// that came before the prompt, and the worker gives its place back at once.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_call_can_be_stopped_while_its_worker_starts() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = ready(root.path(), |v| {
+        let limits = &mut v["account"]["policy"]["limits"];
+        limits["sessions_at_once"] = json!(2);
+        limits["starts_per_hour"] = json!(60);
+        v["idle_hibernate_ms"] = json!(3_600_000);
+    })
+    .await?;
+    let (mut before, mut after) = (0, 0);
+    for n in 0..10u64 {
+        let slept = r.slept.len();
+        let text = format!("look {n}");
+        // The start of a worker moves the account under a new call.
+        let mut a = json!({});
+        for _ in 0..40 {
+            a = r
+                .ask("n-a", &format!("go{n}"), "calls.start", job(&text))
+                .await?;
+            if a["state"] == "ok" {
+                break;
+            }
+            r.pump(50).await?;
+        }
+        let child = a["value"]["child"]
+            .as_str()
+            .with_context(|| format!("{n}: {a}"))?
+            .to_owned();
+        // From the checkout over the start and the prompt to the turn.
+        r.pump(n * 6).await?;
+        let sent = r.texts(&child).len();
+        let stop = json!({"call":a["value"]["call"]});
+        let mut stopped = json!({"error":{"code":"outcome_unknown"}});
+        // Only on a slow disk: no answer in time, so the same stop is asked again.
+        while stopped["error"]["code"] == "outcome_unknown" {
+            stopped = r
+                .ask("n-a", &format!("stop{n}"), "calls.cancel", stop.clone())
+                .await?;
+        }
+        ensure!(stopped["state"] == "ok", "stop {n}: {stopped}");
+        let withdrawn = r.hist(&child).await?["summary"]["queued"] == 0 && sent == 0;
+        let told = r.texts(&child).len();
+        if told == 0 {
+            before += 1;
+            r.pump(1500).await?;
+            ensure!(
+                r.texts(&child).is_empty() && withdrawn,
+                "{n}: sent after its stop"
+            );
+        } else {
+            after += 1;
+            ensure!(r.texts(&child) == [text], "{n}: {:?}", r.prompts);
+            r.pump(300).await?;
+            r.finish(&child, "Cancelled").await?;
+        }
+        if r.launched().contains(&child.as_str()) {
+            r.until("its worker kept the place", |r| r.slept.len() > slept)
+                .await?;
+            ensure!(r.slept[slept..] == [child.clone()], "{:?}", r.slept);
+        }
+        let state = r.ask("n-a", "read", "calls.get", stop).await?;
+        ensure!(state["value"]["state"] == "stopped", "{n}: {state}");
+    }
+    eprintln!("stopped before the prompt {before}, after it {after}");
+    ensure!(before > 0, "no stop met a start");
+    r.host.stop().await
+}
+
+/// The start has left and its Machine has not answered yet. The stop counts, and
+/// the worker that then appears has nothing to do and ends at once.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_call_can_be_stopped_before_its_worker_is_known() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = ready(root.path(), |v| {
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(2);
+        v["idle_hibernate_ms"] = json!(3_600_000);
+    })
+    .await?;
+    r.defer_start = true;
+    let a = r.ask("n-a", "one", "calls.start", job("look")).await?;
+    let child = a["value"]["child"].as_str().context("child")?.to_owned();
+    r.until("its start did not leave", |r| !r.late.is_empty())
+        .await?;
+    let stop = json!({"call":a["value"]["call"]});
+    let stopped = r.ask("n-a", "stop", "calls.cancel", stop.clone()).await?;
+    ensure!(stopped["state"] == "ok", "{stopped}");
+    for n in 0.. {
+        let state = r.ask("n-a", "read", "calls.get", stop.clone()).await?;
+        if state["value"]["state"] == "stopped" {
             break;
         }
+        ensure!(n < 100, "{state}");
         r.pump(50).await?;
     }
-    ensure!(row["state"] == "failed", "{row}");
-    r.finish("n-a", "EndTurn").await?;
-    r.until("the caller was not told", |r| r.texts("n-a").len() == 2)
+    r.defer_start = false;
+    r.until("the empty worker kept its place", |r| {
+        r.slept == [child.clone()]
+    })
+    .await?;
+    ensure!(r.texts(&child).is_empty(), "{:?}", r.prompts);
+    r.host.stop().await
+}
+
+/// The way back, with the binary of the release before if one is named. A call
+/// that failed stays failed, and its start takes no place for long.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_failed_call_stays_failed_in_the_service_before() -> Result<()> {
+    let old = std::env::var_os("RETURN_SERVICE").map(PathBuf::from);
+    let root = tempfile::tempdir()?;
+    let mut r = ready(root.path(), |v| {
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(2);
+        v["idle_hibernate_ms"] = json!(3_600_000);
+    })
+    .await?;
+    r.defer_checkout = true;
+    let a = r.ask("n-a", "one", "calls.start", job("look")).await?;
+    let child = a["value"]["child"].as_str().context("child")?.to_owned();
+    let call = a["value"]["call"].as_str().context("call")?.to_owned();
+    r.pump(2500).await?;
+    older(root.path(), &call, 600_000)?;
+    for n in 0.. {
+        r.pump(100).await?;
+        if r.hist(&child).await?["summary"]["call"]["state"] == "failed" {
+            break;
+        }
+        ensure!(n < 100, "it did not fail");
+    }
+    r.defer_checkout = false;
+    for binary in [old.as_deref().unwrap_or(Path::new(BIN)), Path::new(BIN)] {
+        again(&mut r, binary, &["n-a"]).await?;
+        r.pump(6000).await?;
+        let page = r.hist(&child).await?;
+        ensure!(page["summary"]["call"]["state"] == "failed", "{page}");
+        ensure!(r.texts(&child).is_empty(), "{:?}", r.prompts);
+        let launched = r.launched().iter().filter(|s| **s == child).count();
+        let slept = r.slept.iter().filter(|s| **s == child).count();
+        ensure!(
+            launched == slept,
+            "an empty worker kept a place: started {launched}, ended {slept}"
+        );
+        eprintln!("{}: empty starts {launched}", binary.display());
+    }
+    r.say(&child, "more").await?;
+    r.until("the child did not start", |r| r.texts(&child) == ["more"])
         .await?;
-    let told = &r.texts("n-a")[1];
-    ensure!(
-        told.contains(&call) && told.contains("could not start within 10 minutes"),
-        "{told}"
-    );
-    r.finish("n-a", "EndTurn").await?;
-    r.pump(3000).await?;
-    ensure!(
-        r.texts(&child).is_empty() && !r.launched().contains(&child.as_str()),
-        "a failed call ran"
-    );
     r.host.stop().await
 }
 

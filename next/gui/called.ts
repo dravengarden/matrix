@@ -91,7 +91,7 @@ function shown(row: Called, { id: machine, name, account, waits }: Placed): Json
     error:
       call.state === "unclear"
         ? { code: "outcome_unclear", detail: "A person must look." }
-        : null,
+        : call.error === undefined ? null : { code: call.error },
   };
 }
 
@@ -152,7 +152,7 @@ function earlier(row: Called, round: T_Call): Called {
     ...row,
     created_ms: at,
     changed_ms: round.ended_ms ?? at,
-    call: { id: round.call, purpose: round.purpose, state: round.state, notice: "none", ...(preset == null ? {} : { preset }) },
+    call: { id: round.call, purpose: round.purpose, state: round.state, notice: "none", ...(round.error === undefined ? {} : { error: round.error }), ...(preset == null ? {} : { preset }) },
   };
 }
 

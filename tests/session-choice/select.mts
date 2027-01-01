@@ -253,7 +253,7 @@ function summary(id: string): Json {
     ...(offers.has("inspectorResult") && id === "n-done" ? {parent:"n-first",call:{
       id:"c-n-done",purpose:"review",state:"finished",notice:"none",
       selection:{task:"desktop-review-fixture",captured:{path:"src/main.rs",blob:"a".repeat(40),base:"b".repeat(40),commit:"c".repeat(40)}}
-    }} : called.has(id) ? { parent: "n-first", call: { id: callNumber(id), ...(reviewerRead && id === "n-done" ? {purpose:"review",preset:"astra-6-3-low"} : {purpose:"task"}), state: called.get(id), notice: "none" } } : {}),
+    }} : called.has(id) ? { parent: "n-first", call: { id: callNumber(id), ...(reviewerRead && id === "n-done" ? {purpose:"review",preset:"astra-6-3-low"} : {purpose:"task"}), state: called.get(id), notice: "none", ...(called.get(id) === "failed" ? { error: "launch_timeout" } : {}) } } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id==="n-second" && recovering==="ended" && offers.has("queuedEnd") ? "stopping" : id === running ? "busy" : offers.has("preparing") ? "starting" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id), trash_content: 1 + (contents.get(id) ?? 0) } : {}),
@@ -7021,6 +7021,11 @@ const cases: Readonly<
     await shot(page, "callWaits", phone);
     await page.reload();
     await waits("reload");
+    // Ten minutes without a start, and why it ended.
+    called.set("n-open", "failed");
+    tell();
+    await row.getByText(/Failed: launch timeout/).waitFor({ timeout: 25_000 });
+    called.set("n-open", "open");
     failedStart = undefined;
     tell();
     await row.getByText(/Working/).waitFor({ timeout: 25_000 });

@@ -33,7 +33,7 @@ pub(super) fn gated_start(gate: StartGate) -> Option<Start> {
             tag: HeldTag::Held,
             reason: "Crash brake needs a person to review it.".into(),
         }),
-        StartGate::LoginPending => Start::Held(Held {
+        StartGate::LoginPending | StartGate::LoginLost => Start::Held(Held {
             tag: HeldTag::Held,
             reason: "Waiting for login confirmation before starting.".into(),
         }),
