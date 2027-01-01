@@ -22,8 +22,21 @@ function catalog(raw: unknown): T_AgentCatalog | undefined {
   return data;
 }
 
-function policy(data: T_AgentCatalog, row: T_AgentPolicy) {
+/** Which memory switches count from the service configuration, not from the person. */
+function configured(raw: unknown, provider: string) {
+  const all = record(raw) ? raw["memory_configured"] : undefined;
+  const one = record(all) ? all[provider] : undefined;
+  return record(one) ? { tools: one["tools"] === true, recall: one["recall"] === true } : undefined;
+}
+
+function policy(data: T_AgentCatalog, row: T_AgentPolicy, raw: unknown) {
   const saved = row.settings;
+  const origin = configured(raw, row.provider);
+  // An own "off" is a choice too where the configuration would say "on".
+  const own = origin
+    ? (!origin.tools && row.memory_tools !== undefined) ||
+      (!origin.recall && row.memory_recall !== undefined)
+    : row.memory_tools === true || row.memory_recall === true;
   const targets = data.policies
     .filter((p) => saved === undefined || saved.targets.includes(p.provider))
     .map((p) => {
@@ -32,7 +45,8 @@ function policy(data: T_AgentCatalog, row: T_AgentPolicy) {
     });
   return {
     agent: row.provider,
-    customized: saved !== undefined || row.memory_tools===true || row.memory_recall===true,
+    customized: saved !== undefined || own,
+    ...(origin ? { memory_configured: origin } : {}),
     settings: {
       schema: 1,
       memory: { tools: row.memory_tools??false, recall: row.memory_recall??false },
@@ -56,7 +70,7 @@ export function agentTools(raw: unknown): Json | undefined {
     record(raw) && record(raw["automatic_review"]) ? raw["automatic_review"] : undefined;
   const presets = routing != null && record(routing["presets"]) ? routing["presets"] : {};
   return {
-    agents: data.policies.map((row) => policy(data, row)),
+    agents: data.policies.map((row) => policy(data, row, raw)),
     catalog: {
       ...(routing != null && record(routing["review_routing"])
         ? { review_routing: routing["review_routing"] }
@@ -174,9 +188,19 @@ export async function agentRequest(
     saved.revision !== row.revision + 1
   )
     return Response.json({ error: "Unconfirmed" }, { status: 503 });
-  update({
-    ...raw,
-    agent_catalog: { ...data, policies: data.policies.map((p) => (p === row ? saved : p)) },
-  });
-  return Response.json(policy(data, saved));
+  const catalogNow = {
+    ...data,
+    policies: data.policies.map((p) => (p === row ? saved : p)),
+  };
+  let list: Json = { ...raw, agent_catalog: catalogNow };
+  if (raw["memory_configured"] !== undefined) {
+    // Only the service knows whether the saved switches are a choice now.
+    // Without its answer the page claims no origin.
+    const fresh: unknown = await call("/v1/projects", { signal: req.signal })
+      .then((r) => (r.ok ? r.json() : undefined))
+      .catch(() => undefined);
+    list = { ...list, memory_configured: record(fresh) ? fresh["memory_configured"] : undefined };
+  }
+  update(list);
+  return Response.json(policy(data, saved, list));
 }

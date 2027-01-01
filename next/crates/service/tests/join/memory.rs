@@ -478,6 +478,13 @@ async fn memory_backend_on_this_host_needs_no_home_machine() -> Result<()> {
     // The route for a session's own choice knows the operator's values: the
     // same again is no choice, and back on needs a fresh sign-in.
     let me = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (code, list) = host.request("/v1/projects", None, &me).await?;
+    let list: Value = serde_json::from_str(&list)?;
+    assert_eq!(code, 200);
+    assert_eq!(
+        list["memory_configured"],
+        json!({"codex":{"tools":true,"recall":true}})
+    );
     let both = json!({"memory_tools":true,"memory_recall":true});
     let off = json!({"memory_tools":false,"memory_recall":false});
     for (revision, rules, status) in [(0, both, 200), (1, off, 200), (2, json!({}), 428)] {

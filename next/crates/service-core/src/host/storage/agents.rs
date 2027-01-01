@@ -54,6 +54,25 @@ impl Settings {
             })?)
         })
     }
+
+    /// Where the memory switches come from, by provider. It stands beside the
+    /// catalog: a page that is open already refuses an unknown field in it.
+    pub(super) fn memory_origin(
+        self,
+        memory: &Defaults,
+        db: &Journal,
+        owner: &str,
+    ) -> Result<serde_json::Map<String, serde_json::Value>> {
+        db.read_with(|tx| {
+            let mut all = serde_json::Map::new();
+            for (p, present) in PROVIDERS.into_iter().zip(self.providers) {
+                if present && let Some(origin) = memory.origin(tx, owner, p)? {
+                    all.insert(p.into(), origin);
+                }
+            }
+            Ok(all)
+        })
+    }
 }
 /// The rule that refused an edit, in the fixed words of the session's tools.
 fn refusal(why: agent_defaults::Refused) -> (Code, &'static str) {

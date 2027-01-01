@@ -352,7 +352,8 @@ sets what counts until then, for the owner only:
 ```
 
 A choice in the page goes before it and is kept. Switching on again in the page
-still needs a recent sign-in, also with Reset. Without the setting only the
+still needs a recent sign-in, also with Reset. Settings say at each switch that
+the service configuration sets it, until the person chooses. Without the setting only the
 person's own choices count.
 
 An unavailable Zion holds a turn for at most five seconds, then later turns

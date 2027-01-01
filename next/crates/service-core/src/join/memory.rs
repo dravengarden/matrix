@@ -49,6 +49,24 @@ impl Defaults {
         row
     }
 
+    /// Which of the two count from the configuration, without a choice of the
+    /// owner's own. Nothing for a provider or a person the key does not name.
+    pub(crate) fn origin(
+        &self,
+        tx: &Transaction<'_>,
+        owner: &str,
+        provider: &str,
+    ) -> Result<Option<serde_json::Value>> {
+        if owner != self.owner || !self.providers.contains_key(provider) {
+            return Ok(None);
+        }
+        let own = agent_defaults::read(tx, owner, provider)?;
+        Ok(Some(serde_json::json!({
+            "tools": own.memory_tools.is_none(),
+            "recall": own.memory_recall.is_none(),
+        })))
+    }
+
     /// What to store of (tools, recall) as sent. The page sends both with every
     /// edit, so an "on" which only repeats the operator's value is no choice.
     /// Stored, it would outlive that value without any sign-in.
@@ -448,6 +466,10 @@ mod tests {
         };
         let both = |row: &crate::preferences::AgentPolicy| (row.memory_tools, row.memory_recall);
         let save = |row, recent| change(&tx, &all, "owner", row, 2, &["codex"], recent);
+        let origin = |tools, recall| Some(serde_json::json!({"tools":tools,"recall":recall}));
+        assert_eq!(all.origin(&tx, "owner", "codex")?, origin(true, true));
+        assert_eq!(all.origin(&tx, "other", "codex")?, None);
+        assert_eq!(all.origin(&tx, "owner", "antigravity")?, None);
         // Only for the owner and the provider that is named.
         let row = all.read(&tx, "owner", "codex")?;
         assert_eq!(both(&row), (Some(true), Some(true)));
@@ -471,6 +493,7 @@ mod tests {
             both(&all.read(&tx, "owner", "codex")?),
             (Some(false), Some(false))
         );
+        assert_eq!(all.origin(&tx, "owner", "codex")?, origin(false, false));
         // Back on needs the fresh sign-in, as a switch and as a reset.
         let mut again = row.clone();
         again.memory_recall = Some(true);
@@ -492,6 +515,7 @@ mod tests {
         row.memory_recall = None;
         let row = save(row, true)?.unwrap();
         assert_eq!(both(&row), (Some(true), Some(true)));
+        assert_eq!(all.origin(&tx, "owner", "codex")?, origin(true, true));
         Ok(())
     }
 }

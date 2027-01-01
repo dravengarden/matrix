@@ -53,6 +53,11 @@ export interface AgentTools {
   calls: CallsPolicy;
 }
 
+export interface MemoryConfigured {
+  tools: boolean;
+  recall: boolean;
+}
+
 export interface SessionToolsOverride {
   schema: 1;
   memory?: { tools?: boolean; recall?: boolean };
@@ -190,6 +195,8 @@ export interface AgentToolsList {
     agent: string;
     settings: AgentTools;
     customized: boolean;
+    /** Memory switches that come from the service configuration. */
+    memory_configured?: MemoryConfigured;
     profiles?: PolicySource[] | null;
   }[];
   catalog: ToolsCatalog;
@@ -442,7 +449,12 @@ export async function adoptProfile(
 export async function saveAgentTools(
   agent: string,
   settings: AgentTools | null,
-): Promise<{ agent: string; settings: AgentTools; customized: boolean }> {
+): Promise<{
+  agent: string;
+  settings: AgentTools;
+  customized: boolean;
+  memory_configured?: MemoryConfigured;
+}> {
   return await json(
     await apiFetch(`/api/agent-tools/${encodeURIComponent(agent)}`, {
       method: "PUT",

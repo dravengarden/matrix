@@ -946,6 +946,12 @@ fn choices(
                     list["agent_catalog"] = settings
                         .catalog(&live, &standing, &db, &subject)
                         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                    let origin = settings
+                        .memory_origin(&standing, &db, &subject)
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                    if !origin.is_empty() {
+                        list["memory_configured"] = json!(origin);
+                    }
                 }
                 Ok(Json(list))
             },
