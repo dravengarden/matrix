@@ -357,12 +357,14 @@ fn image_needs_the_current_shared_delivery_on_the_bound_machine() -> Result<()> 
         ..Default::default()
     };
     let ready = || login.image_ready(&b.machine, &launch, &[image_plugin(login)]);
+    let plugins = [image_plugin(login)];
+    let target = || login.image_target(&b.machine, &plugins).is_some();
     world.settle(FAR)?;
-    assert!(!ready());
+    assert!(!ready() && !target());
     world.settle(NEAR)?;
-    assert!(ready());
+    assert!(ready() && target());
     world.refresh(FAR, 1, "two")?;
-    assert!(!ready());
+    assert!(!ready() && !target());
     world.settle(NEAR)?;
     assert!(ready());
     Ok(())

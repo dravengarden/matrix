@@ -172,6 +172,31 @@ impl Login {
             && p.contract_fingerprint == r.contract_fingerprint
     }
     // The Machine's legacy materialization field describes the default account only.
+    fn image_package(&self, machine: &str, plugins: &[PluginInventory]) -> bool {
+        let b = &self.binding;
+        self.automation_subscription()
+            && machine == b.machine
+            && self.installed()
+            && plugins.iter().any(|p| {
+                self.active_package(p)
+                    && p.plugin_kind == machine_wire::PluginKind::AgentProvider
+                    && (!b.account_id.is_default()
+                        || p.materialization_state
+                            == machine_wire::ProviderMaterializationState::Current)
+            })
+    }
+    /// The installed generation that could draw on this Machine for a session
+    /// of another agent. Its own worker then launches with the newest sign-in.
+    pub(in crate::host) fn image_target(
+        &self,
+        machine: &str,
+        plugins: &[PluginInventory],
+    ) -> Option<&str> {
+        (self.image_package(machine, plugins)
+            && self.current().is_some()
+            && (self.shared().is_none() || self.delivered_replica().is_some()))
+        .then_some(&self.binding.generation_digest)
+    }
     pub(in crate::host) fn image_ready(
         &self,
         machine: &str,
@@ -179,20 +204,11 @@ impl Login {
         plugins: &[PluginInventory],
     ) -> bool {
         let b = &self.binding;
-        if !self.automation_subscription()
-            || machine != b.machine
+        if !self.image_package(machine, plugins)
             || launch.provider != b.provider
             || launch.provider_account_id != b.account_id
             || launch.provider_version != b.provider_version
             || launch.provider_generation_digest != b.generation_digest
-            || !self.installed()
-            || !plugins.iter().any(|p| {
-                self.active_package(p)
-                    && p.plugin_kind == machine_wire::PluginKind::AgentProvider
-                    && (!b.account_id.is_default()
-                        || p.materialization_state
-                            == machine_wire::ProviderMaterializationState::Current)
-            })
         {
             return false;
         }

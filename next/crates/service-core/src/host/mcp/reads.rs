@@ -4,6 +4,7 @@ use super::{
     calls::window::{arg_chars, arg_str, arg_u64, explicit_arg, only_keys, page_limit},
     help::Topic,
 };
+use crate::join::calls::images::Target;
 use machine_link::{Session, View};
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Value, json};
@@ -74,6 +75,7 @@ pub struct Sources {
     pub owner: String,
     pub image_preparation: tokio::sync::Mutex<()>,
     pub image_generations: std::collections::BTreeSet<String>,
+    pub image_own_account: bool,
     names: Value,
     pins: bool,
     pub resources: bool,
@@ -133,6 +135,7 @@ impl Sources {
             quotas,
             image_preparation: Default::default(),
             image_generations: cfg.image_generations.clone(),
+            image_own_account: cfg.image_own_account,
             accounts: cfg
                 .accounts
                 .iter()
@@ -289,9 +292,43 @@ fn after_id(args: &Value) -> Result<Option<&str>, String> {
 }
 
 impl super::Door {
-    pub fn image_ready(&self, rows: &[machine_wire::PluginInventory]) -> bool {
-        self.sources
-            .image_login(&self.binding.account)
-            .is_some_and(|login| login.image_ready(&self.machine, &self.binding.launch, rows))
+    /// The Codex account that draws for this worker. A Codex session has only
+    /// its own one. For Antigravity it is the one Codex account with the same
+    /// project on the same Machine, and there is no choice between two.
+    pub fn image_target(&self, rows: &[machine_wire::PluginInventory]) -> Option<Target> {
+        let launch = &self.binding.launch;
+        let allowed = |generation: &str| self.sources.image_generations.contains(generation);
+        if launch.provider == "codex" {
+            let account = &self.binding.account;
+            return (allowed(&launch.provider_generation_digest)
+                && self
+                    .sources
+                    .image_login(account)?
+                    .image_ready(&self.machine, launch, rows))
+            .then(|| Target {
+                account: account.clone(),
+                generation: launch.provider_generation_digest.clone(),
+            });
+        }
+        let mut found = None;
+        for account in self.sources.accounts.keys() {
+            let Some(login) = self.sources.image_login(account) else {
+                continue;
+            };
+            let Some(generation) = login.image_target(&self.machine, rows) else {
+                continue;
+            };
+            if !allowed(generation) || !self.root.draws_for(&launch.session_id, account) {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(Target {
+                account: account.clone(),
+                generation: generation.into(),
+            });
+        }
+        found
     }
 }

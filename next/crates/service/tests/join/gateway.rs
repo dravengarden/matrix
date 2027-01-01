@@ -1910,6 +1910,8 @@ async fn docs_present_uses_only_the_granted_checkout_and_one_durable_card() -> R
 
 #[path = "call_placement.rs"]
 mod call_placement;
+#[path = "images.rs"]
+mod images;
 
 #[tokio::test]
 #[ignore = "staged Pack"]

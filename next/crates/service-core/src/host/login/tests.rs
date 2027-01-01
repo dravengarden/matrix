@@ -218,10 +218,17 @@ fn lost_line_queries_once_per_reconnect_and_requires_bound_evidence() -> Result<
     let machine = &a.place.machine;
     let mut plugins = [image_plugin(login)];
     assert!(!login.image_ready(machine, &launch, &plugins));
+    assert_eq!(login.image_target(machine, &plugins), None);
     login.inventory(&plugins);
     assert!(login.image_ready(machine, &launch, &plugins));
     assert!(!login.image_ready("other", &launch, &plugins));
     assert!(!login.image_ready(machine, &launch, &[]));
+    assert_eq!(
+        login.image_target(machine, &plugins),
+        Some(launch.provider_generation_digest.as_str())
+    );
+    assert_eq!(login.image_target("other", &plugins), None);
+    assert_eq!(login.image_target(machine, &[]), None);
     plugins[0].materialization_state = machine_wire::ProviderMaterializationState::Current;
     let mut wrong = launch.clone();
     wrong.provider_account_id = Default::default();
