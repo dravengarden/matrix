@@ -32,14 +32,14 @@ export function identityUsage(account: string, data: Windows): Record<string, un
   return { all, agents: {}, unattributed: all, credentials: { [account]: {} } };
 }
 
-export function cacheMetrics(label: string, name: string, data: Windows, window: string, since?: number): Record<string, unknown> {
+export function cacheMetrics(label: string, provider: string, name: string, data: Windows, window: string, since?: number): Record<string, unknown> {
   const days = window === "24h" ? 1 : window === "7d" ? 7 : 30;
   const t = days === 1 ? data.day : days === 7 ? data.week : data.month;
   const ratio = share(t);
   const cached = (t.hits_known !== 0 && !Number.isNaN(t.hits_known)) ? t.cached ?? null : null;
   const input = (t.hits_known !== 0 && !Number.isNaN(t.hits_known)) ? t.covered_input ?? null : null;
   return {
-    account_id: "bound-" + label, account_label: name, provider: "codex",
+    account_id: "bound-" + label, account_label: name, provider,
     provider_account_id: "bound-" + label, window,
     from_ms: Math.max(data.at - days * 86400000, since ?? 0), to_ms: data.at,
     totals: {

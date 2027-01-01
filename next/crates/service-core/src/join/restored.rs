@@ -169,6 +169,9 @@ const QUIET: &[(&str, &[&str])] = &[
             "service_forced_ends",
             "service_rest",
             "service_cleared",
+            // Only the write of a start adds a boundary.
+            "service_cache_boundaries",
+            "service_cache_decisions",
             "service_retired",
             "service_trash",
             "service_trash_children",
@@ -271,6 +274,8 @@ const QUIET: &[(&str, &[&str])] = &[
             "reader_dataset",
             "reader_settings",
             "service_about_layout",
+            "service_cache_choices",
+            "service_cache_settings",
             "service_agent_defaults",
             "service_agent_routes",
             "service_agent_seeds",

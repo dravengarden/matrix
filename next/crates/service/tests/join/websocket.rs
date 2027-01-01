@@ -95,7 +95,11 @@ fn initialize_account(
     let dir = root.join("provider");
     let manifest = dir.join("manifest.json");
     let mut plugin: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
-    let (version, digest) = native::package(root)?;
+    let (version, digest) = if provider == "antigravity" {
+        native::named(root, provider)?
+    } else {
+        native::package(root)?
+    };
     cfg["account"]["provider_directory"] = json!(root);
     cfg["account"]["provider_policy"] = json!(root.join("grant"));
     cfg["account"]["provider_generation_digest"] = json!(digest);
@@ -127,9 +131,14 @@ fn initialize_account(
     );
     if seed {
         let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
+        let method = if provider == "antigravity" {
+            "google-subscription"
+        } else {
+            "chatgpt-subscription"
+        };
         db.write_with(|tx|{
             tx.execute_batch(include_str!("../../../service-core/src/host/login/schema.sql"))?;
-            let binding=json!({"machine":"fixture","provider":provider,"account_id":UUID,"method":"chatgpt-subscription",
+            let binding=json!({"machine":"fixture","provider":provider,"account_id":UUID,"method":method,
                 "provider_version":version,"generation_digest":digest,"fingerprint":"native"});
             tx.execute("INSERT INTO native_logins VALUES('fixture','login',1,?,'person:person',0,'completed',?)",
                 (binding.to_string(),format!("{:x}",Sha256::digest(b"subject"))))?;
@@ -318,10 +327,15 @@ async fn no_account_stays_held() -> Result<()> {
 }
 pub(super) async fn enroll(host: &Process, root: &Path) -> Result<(PathBuf, String)> {
     let key = root.join("key");
+    // A network rule names the key, so it may be there already.
+    let public = match fs::read_to_string(key.with_extension("pub")) {
+        Ok(known) => known.trim().to_owned(),
+        Err(_) => keypair(&key)?,
+    };
     let encryption = STANDARD.encode([1; 32]);
     let enrollment = serde_json::to_string(&EnrollmentRequest {
         token: TOKEN,
-        public_key: &keypair(&key)?,
+        public_key: &public,
         encryption_public_key: &encryption,
     })?;
     assert_eq!(

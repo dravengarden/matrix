@@ -716,7 +716,7 @@ if (!migrating) {
       layouts = new BroadcastChannel("matrix-layout");
       layouts.onmessage = ({data}: MessageEvent<unknown>) => {
         if (record(data) && descriptor != null && data["dataset"] === descriptor["dataset_id"])
-          routes.layoutChanged(data["revision"]);
+          routes.layoutChanged(data["revision"], data["scope"]);
       };
     } catch { /* A browser without channels still refreshes the editing tab. */ }
     timings.appOpens();
