@@ -28,6 +28,11 @@ pub(super) const NEON: Preset = Preset {
     key: "thought_level",
     effort: "high",
 };
+pub(super) const NEON_XHIGH: Preset = Preset {
+    id: "gemini-neon-xhigh",
+    effort: "xhigh",
+    ..NEON
+};
 pub(super) const HELIUM: Preset = Preset {
     id: "gemini-helium-high",
     model: "gemini-helium",
@@ -51,7 +56,7 @@ pub(super) const HELIUM_LOW: Preset = Preset {
 pub(super) fn presets(provider: &str) -> &'static [Preset] {
     match provider {
         "codex" => &[MEDIUM, LOW, LUNA],
-        "antigravity" => &[NEON, HELIUM, NEON_LOW, HELIUM_LOW],
+        "antigravity" => &[NEON, NEON_XHIGH, HELIUM, NEON_LOW, HELIUM_LOW],
         _ => &[],
     }
 }
@@ -327,6 +332,7 @@ mod tests {
             ("codex", "astra-6-3-low", "gpt-6.3-astra"),
             ("codex", "astra-6-3-medium", "gpt-6.3-astra"),
             ("antigravity", "gemini-neon-high", "gemini-4-neon"),
+            ("antigravity", "gemini-neon-xhigh", "gemini-4-neon"),
             ("antigravity", "gemini-helium-high", "gemini-helium"),
             ("antigravity", "gemini-helium-low", "gemini-helium"),
             ("antigravity", "gemini-neon-low", "gemini-4-neon"),
