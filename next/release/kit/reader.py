@@ -28,33 +28,62 @@ def capture(work, *, watchdog=False):
     witness = STATE / "witness/generation"
     until = time.monotonic() + 10
 
-    def progress(*_):
+    destination = (work / "ledger/ledger.sqlite").absolute()
+    steps = restarts = 0
+    remaining = None
+
+    def limit():
         if time.monotonic() >= until:
-            raise SystemExit("Live ledger copy too busy (10 s)")
-        if watchdog:
-            # Default SIGALRM terminates the dedicated copy process even
-            # inside SQLite. A Python exception handler would wait for C.
+            raise SystemExit(f"Live ledger copy too busy (10 s): {steps} steps, "
+                             f"{restarts} restarts observed, {remaining} pages left")
+
+    def progress(status, left, total):
+        nonlocal steps, restarts, remaining, pages
+        if remaining is not None and left > remaining:
+            restarts += 1
+        steps += 1
+        remaining = left
+        if status == sqlite3.SQLITE_DONE and not left:
+            pages = total
+        limit()
+        if watchdog and status != sqlite3.SQLITE_DONE:
             signal.setitimer(signal.ITIMER_REAL, 1.5)
 
-    progress()
-    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=.1)) as db, \
-            closing(sqlite3.connect(work / "ledger/ledger.sqlite")) as output:
-        while True:
-            with witness.open("rb") as handle:
-                db.backup(output, pages=64, progress=progress, sleep=.025)
-                if os.path.samestat(os.fstat(handle.fileno()), witness.stat()):
-                    stamp = handle.read()
-                    break
-            # SQLite may have restarted the copy after a commit. Accept
-            # only a separately published witness matching the final copy.
-            # If a writer has moved ahead again, use the original deadline.
-            stamp = witness.read_bytes()
-            if len(stamp) == 32 and output.execute(
-                "SELECT generation FROM home WHERE singleton=1"
-            ).fetchone() == (stamp,):
-                break
-            progress()
-        (work / "generation").write_bytes(stamp)
+    while True:
+        pages = None
+        before = witness.stat()
+        limit()
+        with closing(sqlite3.connect(destination)) as output:
+            # Only this disposable file. The last step can otherwise sync
+            # the whole destination while a live COMMIT waits for our lock.
+            output.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;")
+            with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=.1)) as db:
+                limit()
+                if watchdog:
+                    signal.setitimer(signal.ITIMER_REAL, 1.5)
+                try:
+                    db.backup(output, pages=64, progress=progress, sleep=.025)
+                finally:
+                    if watchdog:
+                        signal.setitimer(signal.ITIMER_REAL, 0)
+            if not pages:
+                raise SystemExit("Incomplete ledger copy")
+        # A successful backup must reopen from disk. Always compare the
+        # generation, even when the witness path did not change during copy.
+        with closing(sqlite3.connect(destination.as_uri() + "?mode=ro", uri=True)) as copy:
+            copy.execute("PRAGMA trusted_schema=OFF")
+            if copy.execute("PRAGMA page_count").fetchone() != (pages,):
+                raise SystemExit("Incomplete ledger copy on reopen")
+            generation = copy.execute("SELECT generation FROM home WHERE singleton=1").fetchone()
+        stamp = witness.read_bytes()
+        limit()
+        if len(stamp) == 32 and generation == (stamp,):
+            (work / "generation").write_bytes(stamp)
+            limit()
+            return
+        if os.path.samestat(before, witness.stat()):
+            raise SystemExit("Ledger copy does not match generation witness")
+        time.sleep(.025)
 
 
 def live_copy(work):

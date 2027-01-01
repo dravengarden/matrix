@@ -58,6 +58,49 @@ class Copy(unittest.TestCase):
             with closing(real(root/"ledger/ledger.sqlite")) as copied:
                 self.assertEqual(copied.execute("SELECT generation FROM home").fetchone(), (b"b"*32,))
 
+    def test_copy_watchdog_covers_only_backup_and_only_scratch_skips_sync(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("store/ledger", "witness", "ledger"):
+                (root / name).mkdir(parents=True)
+            (root/"witness/generation").write_bytes(bytes(32))
+            real = sqlite3.connect
+            with closing(real(root/"store/ledger/ledger.sqlite")) as db:
+                db.executescript("CREATE TABLE home(singleton,generation);"
+                                 "INSERT INTO home VALUES(1,zeroblob(32))")
+            alarms = []
+            modes = []
+
+            class Probe(sqlite3.Connection):
+                def backup(self, target, **kw):
+                    for handle in (self, target):
+                        modes.append(tuple(handle.execute("PRAGMA " + name).fetchone()[0]
+                                           for name in ("journal_mode", "synchronous")))
+                    alarms.append(signal.getitimer(signal.ITIMER_REAL)[0])
+                    super().backup(target, **kw)
+
+                def close(self):
+                    alarms.append(signal.getitimer(signal.ITIMER_REAL)[0])
+                    super().close()
+
+            try:
+                with patch.object(reader, "STATE", root), patch.object(
+                    sqlite3, "connect", lambda *a, **kw: real(*a, **kw, factory=Probe)
+                ):
+                    reader.capture(root, watchdog=True)
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+            self.assertEqual(modes[0][0], "delete")
+            self.assertGreater(modes[0][1], 0)
+            self.assertEqual(modes[1], ("off", 0))
+            self.assertTrue(0 < alarms[0] <= 1.5)
+            self.assertEqual(alarms[1:], [0, 0, 0])
+            (root/"witness/generation").write_bytes(b"x"*32)
+            (root/"generation").unlink()
+            with patch.object(reader, "STATE", root), self.assertRaises(SystemExit):
+                reader.capture(root)
+            self.assertFalse((root/"generation").exists())
+
     def test_only_the_target_decides(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder)/"store/ledger").mkdir(parents=True)
@@ -71,11 +114,11 @@ def pressure():
         root = Path(folder).resolve()
         for directory in ("store/ledger", "witness", "ledger"):
             (root / directory).mkdir(parents=True)
-        (root / "witness/generation").write_bytes(b"1")
+        (root / "witness/generation").write_bytes(bytes(32))
         path = root / "store/ledger/ledger.sqlite"
         with closing(sqlite3.connect(path)) as db:
             assert db.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
-            db.executescript("CREATE TABLE w(x); INSERT INTO w VALUES(0); CREATE TABLE big(b)")
+            db.executescript("CREATE TABLE home(singleton,generation); INSERT INTO home VALUES(1,zeroblob(32)); CREATE TABLE w(x); INSERT INTO w VALUES(0); CREATE TABLE big(b)")
             db.executemany("INSERT INTO big VALUES(zeroblob(1048576))", [()] * 2048)
             db.commit()
         stop = threading.Event()
