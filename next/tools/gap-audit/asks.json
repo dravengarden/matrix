@@ -1,0 +1,257 @@
+{
+ "values": {
+  "SESSION": "n-t0000000",
+  "OTHER": "n-t0000004"
+ },
+ "ids": {
+  "/api/sessions": "$SESSION",
+  "/api/code/sessions": "$SESSION",
+  "/api/history": "$SESSION",
+  "/api/provider-accounts": "$ACCOUNT",
+  "/api/usage": "$ACCOUNT",
+  "/api/automations": "automation-a",
+  "/api/folders": "f1"
+ },
+ "requests": {
+  "GET /api/agents/{}": {
+   "url": "/api/agents/$AGENT"
+  },
+  "PATCH /api/agents/{}": {
+   "url": "/api/agents/$AGENT",
+   "body": {
+    "name": "x",
+    "expected_revision": 0
+   }
+  },
+  "POST /api/agents/{}/archive": {
+   "url": "/api/agents/agt_a/archive",
+   "body": {
+    "expected_revision": 0
+   }
+  },
+  "POST /api/agents/{}/duplicate": {
+   "url": "/api/agents/agt_a/duplicate",
+   "body": {
+    "name": "x"
+   }
+  },
+  "POST /api/agents/{}/slug": {
+   "url": "/api/agents/agt_a/slug",
+   "body": {
+    "expected_revision": 0
+   }
+  },
+  "PUT /api/agent-tools/{}": {
+   "url": "/api/agent-tools/codex"
+  },
+  "GET /api/artifacts/{}": {
+   "url": "/api/artifacts/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png"
+  },
+  "GET /api/pinned-docs/{}": {
+   "url": "/api/pinned-docs/n-pin-a"
+  },
+  "DELETE /api/pinned-docs/{}": {
+   "url": "/api/pinned-docs/n-pin-a",
+   "body": null
+  },
+  "PATCH /api/pinned-docs/{}": {
+   "url": "/api/pinned-docs/n-pin-a"
+  },
+  "POST /api/pinned-docs/{}/reload": {
+   "url": "/api/pinned-docs/n-pin-a/reload",
+   "body": null
+  },
+  "GET /api/preferences/{}": {
+   "url": "/api/preferences/about"
+  },
+  "PUT /api/preferences": {
+   "headers": {
+    "x-cowboy-dataset": "$DATASET"
+   },
+   "body": {
+    "scope": "about",
+    "expected_revision": 0,
+    "changes": {
+     "usage_order": []
+    }
+   }
+  },
+  "GET /api/drafts": {
+   "headers": {
+    "x-cowboy-dataset": "$DATASET"
+   }
+  },
+  "POST /api/drafts/mutations": {
+   "headers": {
+    "x-cowboy-dataset": "$DATASET"
+   }
+  },
+  "GET /api/drafts/purge": {
+   "headers": {
+    "x-cowboy-dataset": "$DATASET"
+   }
+  },
+  "POST /api/drafts/purge": {
+   "headers": {
+    "x-cowboy-dataset": "$DATASET"
+   }
+  },
+  "GET /api/drafts/{}": {
+   "headers": {
+    "x-cowboy-dataset": "$DATASET"
+   }
+  },
+  "GET /api/drafts/{}/history": {
+   "headers": {
+    "x-cowboy-dataset": "$DATASET"
+   }
+  },
+  "GET /api/drafts/{}/history/index": {
+   "headers": {
+    "x-cowboy-dataset": "$DATASET"
+   }
+  },
+  "GET /api/drafts/{}/history/{}": {
+   "headers": {
+    "x-cowboy-dataset": "$DATASET"
+   }
+  },
+  "POST /api/drafts/{}/restore-to-session": {
+   "headers": {
+    "x-cowboy-dataset": "$DATASET"
+   }
+  },
+  "POST /api/sessions/{}/drafts/{}/trash": {
+   "headers": {
+    "x-cowboy-dataset": "$DATASET"
+   }
+  },
+  "POST /api/folders/{}/trash-only": {
+   "headers": {
+    "x-cowboy-dataset": "$DATASET"
+   },
+   "body": null
+  },
+  "POST /api/folders/{}/undo-trash-only": {
+   "headers": {
+    "x-cowboy-dataset": "$DATASET"
+   },
+   "body": {
+    "receipt_id": "x"
+   }
+  },
+  "POST /api/provider-accounts/{}/controls": {
+   "body": {
+    "action": "clear",
+    "expected_revision": 0
+   }
+  },
+  "GET /api/providers/{}/auth/{}": {
+   "url": "/api/providers/codex/auth/op-1"
+  },
+  "POST /api/providers/{}/auth/{}": {
+   "url": "/api/providers/codex/auth/op-1"
+  },
+  "DELETE /api/providers/{}/auth/{}": {
+   "url": "/api/providers/codex/auth/op-1",
+   "body": null
+  },
+  "GET /api/review-recognizers": {
+   "url": "/api/review-recognizers?session_id=$SESSION"
+  },
+  "GET /api/sessions/{}/files": {
+   "url": "/api/sessions/$SESSION/files?q=a&limit=5"
+  },
+  "GET /api/sessions/{}/lineage/{}/history": {
+   "url": "/api/sessions/$SESSION/lineage/$OTHER/history?before_seq=5"
+  },
+  "GET /api/sessions/{}/lineage/{}/question-pages": {
+   "url": "/api/sessions/$SESSION/lineage/$OTHER/question-pages"
+  },
+  "GET /api/sessions/{}/lineage/{}/question-pages/{}": {
+   "url": "/api/sessions/$SESSION/lineage/$OTHER/question-pages/1"
+  },
+  "GET /api/sessions/{}/question-pages/{}": {
+   "url": "/api/sessions/$SESSION/question-pages/1"
+  },
+  "GET /api/sessions/{}/subagents/{}/transcript": {
+   "url": "/api/sessions/$SESSION/subagents/a1/transcript"
+  },
+  "GET /api/code/sessions/{}/content-search": {
+   "url": "/api/code/sessions/$SESSION/content-search?q=a"
+  },
+  "POST /api/sessions/{}/calls/dismiss": {
+   "body": {
+    "call_ids": [
+     "c-1"
+    ],
+    "dismissed": true
+   }
+  },
+  "POST /api/sessions/{}/calls/{}/cancel": {
+   "url": "/api/sessions/$SESSION/calls/c-1/cancel",
+   "body": null
+  },
+  "POST /api/sessions/{}/hibernate": {
+   "url": "/api/sessions/$OTHER/hibernate",
+   "body": null
+  },
+  "POST /api/sessions/{}/tasks/{}/stop": {
+   "url": "/api/sessions/$SESSION/tasks/t-1/stop",
+   "body": null
+  },
+  "POST /api/sessions/{}/reload": {
+   "url": "/api/sessions/$OTHER/reload",
+   "body": null
+  },
+  "POST /api/machines/{}/plugins/{}": {
+   "url": "/api/machines/fixture/plugins/computer-use"
+  },
+  "POST /api/machines/{}/plugins/{}/uninstall": {
+   "url": "/api/machines/fixture/plugins/computer-use/uninstall"
+  },
+  "POST /api/machines/{}/plugins/{}/uninstall-plan": {
+   "url": "/api/machines/fixture/plugins/computer-use/uninstall-plan",
+   "body": null
+  },
+  "GET /api/machines/{}/plugins/{}/lifecycle-history": {
+   "url": "/api/machines/fixture/plugins/computer-use/lifecycle-history"
+  },
+  "GET /api/observability/overview": {
+   "url": "/api/observability/overview?window=24h"
+  },
+  "GET /api/observability/ui-anomalies": {
+   "url": "/api/observability/ui-anomalies?window=24h"
+  },
+  "DELETE /api/web-push/subscription": {
+   "body": {
+    "endpoint": "https://push.invalid/x"
+   }
+  },
+  "POST /api/provider-accounts/{}/browser/open": {
+   "body": {
+    "dataset": "$DATASET"
+   }
+  },
+  "POST /api/provider-accounts/{}/browser/navigate": {
+   "body": {
+    "dataset": "$DATASET"
+   }
+  },
+  "POST /api/provider-accounts/{}/browser/snapshot": {
+   "body": {
+    "dataset": "$DATASET"
+   }
+  },
+  "POST /api/provider-accounts/{}/browser/hibernate": {
+   "body": {
+    "dataset": "$DATASET"
+   }
+  },
+  "POST /api/provider-accounts/{}/browser/reset": {
+   "body": {
+    "dataset": "$DATASET"
+   }
+  }
+ }
+}
