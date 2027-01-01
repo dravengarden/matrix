@@ -144,6 +144,14 @@ impl Reader<'_> {
             .optional()?
             .unwrap_or_default())
     }
+    /// Older figures are about a conversation that the agent no longer has.
+    fn renewed(&self, id: &str) -> Result<u64> {
+        Ok(self.tx.query_row(
+            "SELECT coalesce(max(position),0) FROM service_cache_boundaries WHERE session=?",
+            [id],
+            |r| r.get(0),
+        )?)
+    }
     pub fn info(&self, id: &str, usage_only: bool) -> Result<Value> {
         let tx = self.tx;
         let reg = registered(tx, id)?.context("missing session")?;
@@ -153,7 +161,7 @@ impl Reader<'_> {
             "SELECT e.frame FROM service_frames f INDEXED BY service_frame_kind
              JOIN transcript_events e USING(session,epoch,seq)
              WHERE f.session=? AND f.kind='context_usage' AND f.position>? ORDER BY f.position DESC LIMIT 1",
-            (id,cleared),|r|r.get(0)).optional()?;
+            (id,cleared.max(self.renewed(id)?)),|r|r.get(0)).optional()?;
         let frame = raw.and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
         let usage = if let Some(mut frame) = frame {
             let event = frame.pointer_mut("/frame/event").context("usage")?;

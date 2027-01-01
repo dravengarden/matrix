@@ -49,7 +49,7 @@ model Replace { tag: ReplaceTag; operation: Id; session: Id; prompt: Id; text: B
 alias ReorderTag = "reorder";
 model Reorder { tag: ReorderTag; operation: Id; session: Id; expected: StoppedQueue; prompts: StoppedQueue; }
 alias SendNowTag = "send_now";
-model SendNow { tag: SendNowTag; operation: Id; session: Id; prompt: Id; }
+model SendNow { tag: SendNowTag; operation: Id; session: Id; prompt: Id; wrap?: DeliveryTarget; }
 alias ClearTag = "clear";
 model Clear { tag: ClearTag; operation: Id; session: Id; expected: StoppedQueue; }
 alias PauseTag = "pause";
@@ -320,7 +320,7 @@ model CallResult { call: Id; offset?: Count; chars?: Count; }
 model CallCancel { call: Id; }
 alias CallDomain = "calls";
 model CallReceipt { domain: CallDomain; operation: Id; }
-model Call { call: Id; child: Id; purpose: CallPurpose; state: CallState; reason?: Detail; approval_waiting: CallFlag; created_ms?: Count; ended_ms?: Count; }
+model Call { call: Id; child: Id; purpose: CallPurpose; state: CallState; reason?: Detail; approval_waiting: CallFlag; created_ms?: Count; ended_ms?: Count; error?: Id; }
 model CallPage { calls: Calls; next?: Count; }
 alias Calls = List<Call, 64>;
 /** `earlier`: messages before the answer that are not part of it. */
@@ -337,7 +337,7 @@ model FileBlob { path: FileName; oid: UploadDigest; }
 model ReviewFinding { severity: Id; file: FileName; line_start: Count; line_end: Count; title: Detail; body: Body; }
 alias ReviewFindings = List<ReviewFinding, 64>;
 model ReviewCompletion { review_complete: CallFlag; verdict: Id; summary: Body; findings: ReviewFindings; }
-model CallView { preset?: Id; selection?: ReviewSelection; id: Id; purpose: CallPurpose; state: CallState; notice: CallNotice; notice_reason?: Detail; }
+model CallView { preset?: Id; selection?: ReviewSelection; id: Id; purpose: CallPurpose; state: CallState; notice: CallNotice; notice_reason?: Detail; error?: Id; }
 model CallOrigin { call: Id; child: Id; }
 alias SteerTag = "steer";
 model DeliveryTarget { worker_epoch: Detail; turn_id: Detail; }

@@ -115,6 +115,7 @@ impl Joined {
                     operation,
                     session: session.clone(),
                     prompt: prompt.clone(),
+                    wrap: None,
                 })
             }
             QueueEdit::Now(prompt) => {

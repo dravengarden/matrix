@@ -1,0 +1,23 @@
+// Routes of the page with a module of their own. A module answers only its
+// exact paths and leaves every other request to the older ones.
+import type { PageContext } from "./pageContext.ts";
+
+export interface Asked {
+  readonly req: Request;
+  readonly url: URL;
+  readonly app: PageContext;
+  /** Resolves with the first live list, or when the request ends. */
+  readonly ready: () => Promise<void>;
+}
+export type Route = (asked: Asked) => Promise<Response> | undefined;
+
+const ROUTES: readonly Route[] = [];
+
+export function more(asked: Asked): Promise<Response> | undefined {
+  if (asked.app.migrating) return undefined;
+  for (const route of ROUTES) {
+    const answer = route(asked);
+    if (answer !== undefined) return answer;
+  }
+  return undefined;
+}

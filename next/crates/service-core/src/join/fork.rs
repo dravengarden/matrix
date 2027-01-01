@@ -54,7 +54,7 @@ pub(super) fn point(
         "SELECT f.position,e.frame FROM service_frames f JOIN transcript_events e USING(session,epoch,seq)
  WHERE f.session=? AND f.position>? AND (instr(e.frame,'turn_ended') OR instr(e.frame,'turn_started') OR instr(e.frame,'agent_message_chunk')) ORDER BY f.position DESC",
     )?;
-    let mut frames = frames.query((session, clearing::position(tx, session)?))?;
+    let mut frames = frames.query((session, renewal::context_start(tx, session)?))?;
     let mut end = None;
     while let Some(row) = frames.next()? {
         let raw: Value = serde_json::from_str(&row.get::<_, String>(1)?).unwrap_or_default();

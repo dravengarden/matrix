@@ -47,7 +47,10 @@ impl Joined {
         }
         let gate = (self.gate)(s);
         if self.offers.session_reload
-            && !matches!(gate, StartGate::AccountHold | StartGate::LoginPending)
+            && !matches!(
+                gate,
+                StartGate::AccountHold | StartGate::LoginPending | StartGate::LoginLost
+            )
             && !self.blocked(s)?
             && self.db.read_with(|tx| manage::leaving(tx, s))?
         {

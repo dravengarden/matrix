@@ -21,10 +21,13 @@ export function callRead(path: string): { session: string; call?: string } | und
 type Called = T_Summary & { readonly call: NonNullable<T_Summary["call"]> };
 
 /** An outcome nobody knows and a call that waits for a person are both open. */
-function state({ approvals, call, questions }: Called): string {
+function state({ approvals, call, questions, start }: Called): string {
   switch (call.state) {
     case "open":
-      return approvals + questions > 0 ? "waiting_input" : "running";
+      if (approvals + questions > 0) return "waiting_input";
+      // Nothing runs before its start was sent.
+      if (start.tag === "waiting" || start.tag === "held") return "queued";
+      return start.tag === "starting" ? "starting" : "running";
     case "finished":
       return "completed";
     case "stopped":
@@ -54,9 +57,11 @@ export interface Placed {
   readonly id: string | undefined;
   readonly name: string | undefined;
   readonly account: string | undefined;
+  /** Why its start was not sent, with the titles of who holds the places. */
+  readonly waits?: string | undefined;
 }
 
-function shown(row: Called, { id: machine, name, account }: Placed): Json {
+function shown(row: Called, { id: machine, name, account, waits }: Placed): Json {
   const { call, session } = row;
   const { purpose } = call;
   return {
@@ -72,6 +77,7 @@ function shown(row: Called, { id: machine, name, account }: Placed): Json {
     placement: { parent_session_id: row.parent, machine_id: machine ?? "local", workspace_id: row.project ?? "" },
     child_session_id: session,
     state: state(row),
+    ...(waits !== undefined && state(row) === "queued" ? { waiting: { reason: waits, since_ms: row.changed_ms } } : {}),
     created_at_ms: row.created_ms,
     updated_at_ms: row.changed_ms,
     configuration: configuration(row),
@@ -85,7 +91,7 @@ function shown(row: Called, { id: machine, name, account }: Placed): Json {
     error:
       call.state === "unclear"
         ? { code: "outcome_unclear", detail: "A person must look." }
-        : null,
+        : call.error === undefined ? null : { code: call.error },
   };
 }
 
@@ -146,7 +152,7 @@ function earlier(row: Called, round: T_Call): Called {
     ...row,
     created_ms: at,
     changed_ms: round.ended_ms ?? at,
-    call: { id: round.call, purpose: round.purpose, state: round.state, notice: "none", ...(preset == null ? {} : { preset }) },
+    call: { id: round.call, purpose: round.purpose, state: round.state, notice: "none", ...(round.error === undefined ? {} : { error: round.error }), ...(preset == null ? {} : { preset }) },
   };
 }
 

@@ -2706,7 +2706,9 @@ async fn wait_for_running_child(stopping: bool) -> Result<()> {
         value
     };
     assert_eq!(answer["value"]["call_id"], id, "{answer}");
-    assert_eq!(answer["value"]["state"], "running", "{answer}");
+    // Its Machine has not made the checkout, so nothing runs yet.
+    assert_eq!(answer["value"]["state"], "queued", "{answer}");
+    assert!(answer["value"]["waiting"]["reason"].is_string(), "{answer}");
     Ok(())
 }
 

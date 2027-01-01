@@ -133,6 +133,8 @@ export abstract class Directory extends LineState {
             ...(schedule === undefined ? {} : { schedule }),
             id,
             cmid: id,
+            // Only the person saves one. The page offers Wrap up for no other.
+            origin: { kind: "owner" },
             revision,
             text,
             content: preview.content,
@@ -445,6 +447,7 @@ export abstract class Directory extends LineState {
       id,
       name: id === undefined ? undefined : machineName(this.choice, id),
       account: account === undefined ? undefined : accountOf(this.choice, account),
+      waits: summary.start.tag === "waiting" || summary.start.tag === "held" ? this.waitText(summary.start.reason) : undefined,
     };
   }
   providers(): Drawn[] {

@@ -259,20 +259,20 @@ test("layout edits stay with this dataset and leave skill preferences untouched"
   expect(await read?.json()).toMatchObject({ preferences: saved });
 });
 
-test("Agents reads renewal as off with no eligible providers and cannot enable it", async () => {
-  const read = "/api/preferences/context_rollover";
-  const call = async (path: string): Promise<Response> => {
+const renewalRead = "/api/preferences/context_rollover";
+const renewal = (raw: unknown, call: (path: string, init: RequestInit) => Promise<Response>) =>
+  (path: string, init?: RequestInit) =>
+    dashboard(new Request("https://example.test" + path, init), path, raw, dataset, call);
+const renewalEdit = (id: string, changes: unknown = { enabled: true }, scope = "context_rollover"): RequestInit => ({
+  method: "PUT",
+  headers: { "x-cowboy-dataset": id },
+  body: JSON.stringify({ scope, operation: "enable", expected_revision: 0, changes }),
+});
+
+test("a service without renewal reads as off and cannot enable it", async () => {
+  const request = renewal({ settings_agents: true }, async (path) => {
     throw Error("Unexpected service request " + path);
-  };
-  const request = (path: string, init?: RequestInit, enabled = true) =>
-    dashboard(
-      new Request("https://example.test" + path, init),
-      path,
-      { settings_agents: enabled },
-      dataset,
-      call,
-    );
-  expect(await request(read, undefined, false)).toBeUndefined();
+  });
   const snapshot = {
     dataset,
     preferences: {
@@ -282,21 +282,42 @@ test("Agents reads renewal as off with no eligible providers and cannot enable i
     },
     providers: [],
   };
-  expect(await (await request(read))?.json()).toEqual(snapshot);
-  const write = (id: string, scope = "context_rollover") =>
-    request("/api/preferences", {
-      method: "PUT",
-      headers: { "x-cowboy-dataset": id },
-      body: JSON.stringify({ scope, operation: "enable", expected_revision: 0, changes: { enabled: true } }),
-    });
-  expect(await write(dataset.dataset_id, "skills")).toBeUndefined();
-  expect(await (await write("stale"))?.json()).toEqual({ error: { code: "dataset_changed" } });
-  const refused = await write(dataset.dataset_id);
+  expect(await (await request(renewalRead))?.json()).toEqual(snapshot);
+  expect(await request("/api/preferences", renewalEdit(dataset.dataset_id, {}, "skills"))).toBeUndefined();
+  expect(await (await request("/api/preferences", renewalEdit("stale")))?.json()).toEqual({ error: { code: "dataset_changed" } });
+  const refused = await request("/api/preferences", renewalEdit(dataset.dataset_id));
   expect(refused?.status).toBe(409);
-  expect(await refused?.json()).toEqual({
-    error: { code: "This service does not renew prompt caches" },
-  });
-  expect(await (await request(read))?.json()).toEqual(snapshot);
+  expect(await refused?.json()).toEqual({ error: { code: "This service does not renew prompt caches" } });
+  expect(await (await request(renewalRead))?.json()).toEqual(snapshot);
+  // The list that names the offers never came, and the service has no such route.
+  const late = renewal(undefined, async () => new Response(null, { status: 404 }));
+  expect(await (await late(renewalRead))?.json()).toEqual(snapshot);
+});
+
+test("renewal settings are read and saved also before the list of offers", async () => {
+  const saved = {
+    preferences: { scope: "context_rollover", revision: 4, values: { enabled: true, min_context_tokens: 80_000, idle_minutes: { antigravity: 60, codex: 240 } } },
+    providers: [{ id: "codex", name: "Codex", builtin_idle_minutes: 240 }],
+  };
+  for (const raw of [undefined, { cache_renewal: true }]) {
+    const asked: [string, unknown][] = [];
+    const request = renewal(raw, async (path, init) => {
+      asked.push([path, typeof init.body === "string" ? JSON.parse(init.body) : undefined]);
+      return Response.json(saved);
+    });
+    expect(await (await request(renewalRead))?.json()).toEqual({ dataset, ...saved });
+    if (raw === undefined) continue;
+    const changes = { idle_minutes: { codex: 300 } };
+    expect((await request("/api/preferences", renewalEdit(dataset.dataset_id, changes)))?.status).toBe(200);
+    expect((await request("/api/preferences", renewalEdit("stale", changes)))?.status).toBe(409);
+    expect(asked).toEqual([
+      ["/v1/settings/cache", undefined],
+      ["/v1/settings/cache", { operation: "enable", expected_revision: 0, changes }],
+    ]);
+  }
+  // A service that is busy is not one without the offer.
+  const busy = renewal(undefined, async () => new Response(null, { status: 503 }));
+  expect((await busy(renewalRead))?.status).toBe(503);
 });
 
 import { Matrix } from "./line.ts";

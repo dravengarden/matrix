@@ -70,6 +70,18 @@ impl<L: Ledger> Link<L> {
         })
     }
 
+    /// True from the accepted Hello until the line closes.
+    pub fn line_reader(&self) -> crate::LineCheck
+    where
+        L: 'static,
+    {
+        let weak = Arc::downgrade(&self.0);
+        Arc::new(move || {
+            weak.upgrade()
+                .is_some_and(|link| link.with(|i| Ok(i.socket.is_some())).unwrap_or(false))
+        })
+    }
+
     /// Only the serving socket runs this timer. Never splice a Ping into
     /// a partially written data frame.
     pub fn refresh_floor(&self, conn: Connection) -> Result<Option<std::time::Duration>, Error> {
