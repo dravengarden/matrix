@@ -323,5 +323,29 @@ fn native_google_wake_keeps_the_machine_binding_after_two_logins_and_sharing() -
         native.launch_settings("n-old", &mut wake)?;
         assert_eq!(wake.provider_auth_generation, Some(2));
     }
+    // Settings return grants no access to a shared session via the
+    // persistent home. Native and shared numbers may be interleaved.
+    native.db.write_with(|tx| {
+        tx.execute("INSERT INTO native_logins VALUES('fixture','native:machine:control-back-fixture',5,'{}','owner',0,'failed',NULL)", [])?;
+        tx.execute("INSERT INTO native_logins VALUES('fixture','new',6,'{}','owner',0,'completed',?)", ["a".repeat(64)])?;
+        Ok(())
+    })?;
+    assert_eq!(native.first_for("n-old", 6)?, 2);
+    assert_eq!(native.first_for("n-old", 5)?, 5);
+    failed.binding.launch.provider_auth_generation = Some(3);
+    native.db.write_with(|tx| {
+        tx.execute(
+            "UPDATE link_views SET body=?",
+            [serde_json::to_vec(&failed)?],
+        )?;
+        Ok(())
+    })?;
+    assert_eq!(native.first_for("n-old", 6)?, 6);
+    assert!(native.launch_settings("n-old", &mut wake).is_err());
+    let reg = native
+        .db
+        .read_with(|tx| Joined::registration_in(tx, "n-old"))?
+        .unwrap();
+    assert!(native.login_block("n-old", &reg)?.is_some());
     Ok(())
 }
