@@ -29,15 +29,19 @@ pub(super) fn wanted(method: &Method, path: &str, headers: &HeaderMap) -> bool {
             })
 }
 
+#[cfg(test)]
+#[derive(Clone)]
+struct Probe(std::sync::Arc<dyn Fn() + Send + Sync>);
+
 pub(super) async fn pack(response: Response) -> Response {
     let (mut parts, body) = response.into_parts();
     // The signed-in API marks every response, including refusals. Keep
     // the guard through the blocking task and until the body is polled.
-    let check = match parts.extensions.remove::<Packing>() {
-        Some(Packing::Read(browser)) => Some(browser),
+    let (check, slot) = match parts.extensions.remove::<Packing>() {
+        Some(Packing::Read(browser, slot)) => (Some(browser), slot),
         // Only the bare transport has no ledger. A ledger response that
         // lost its decision on the way out must stay plain.
-        None if !parts.headers.contains_key(LEDGER_HEADER) => None,
+        None if !parts.headers.contains_key(LEDGER_HEADER) => (None, None),
         _ => return Response::from_parts(parts, body),
     };
     let json = parts
@@ -64,7 +68,22 @@ pub(super) async fn pack(response: Response) -> Response {
         Ok(plain) if whole == Some(plain.len() as u64) => plain,
         _ => return failed(),
     };
-    let Ok(Some(packed)) = tokio::task::spawn_blocking(move || squeeze(&plain)).await else {
+    // A list or record can have a new order on every read. Its authorized
+    // version excludes that counter. Other replies use their exact bytes.
+    let version = parts.headers.get("matrix-version").cloned();
+    #[cfg(test)]
+    let probe = parts.extensions.remove::<Probe>();
+    let Ok(Some(packed)) = tokio::task::spawn_blocking(move || {
+        // Cancelling the HTTP future does not cancel blocking work.
+        let _slot = slot;
+        #[cfg(test)]
+        if let Some(probe) = probe {
+            (probe.0)();
+        }
+        squeeze(&plain, version.as_ref())
+    })
+    .await
+    else {
         return failed();
     };
     parts
@@ -91,7 +110,7 @@ fn failed() -> Response {
 /// Repeating the same bytes within a service lifetime must give the
 /// same padding. The random process key never enters the gzip stream.
 /// This blurs length differences, it does not hide conversation size.
-fn squeeze(plain: &[u8]) -> Option<Vec<u8>> {
+fn squeeze(plain: &[u8], version: Option<&HeaderValue>) -> Option<Vec<u8>> {
     static KEY: OnceLock<[u8; 32]> = OnceLock::new();
     if KEY.get().is_none() {
         let mut key = [0; 32];
@@ -100,7 +119,7 @@ fn squeeze(plain: &[u8]) -> Option<Vec<u8>> {
     }
     let digest = Sha256::new()
         .chain_update(KEY.get()?)
-        .chain_update(plain)
+        .chain_update(version.map_or(plain, HeaderValue::as_bytes))
         .finalize();
     let noise = u16::from_le_bytes([digest[0], digest[1]]) & 1023;
     let mut out = GzBuilder::new()
@@ -154,7 +173,7 @@ mod tests {
         }
         let lengths = (0..20)
             .map(|i| {
-                let bytes = squeeze(format!("{text}{i}").as_bytes()).unwrap();
+                let bytes = squeeze(format!("{text}{i}").as_bytes(), None).unwrap();
                 u16::from_le_bytes([bytes[10], bytes[11]])
             })
             .collect::<std::collections::BTreeSet<_>>();
@@ -223,50 +242,197 @@ mod tests {
         assert!(!wanted(&Method::GET, crate::PATH, &with("gzip")));
     }
 
-    #[test]
-    fn new_secret_fields_require_a_packing_review() {
-        // Include nested wire types, not just today's RecordPage fields.
-        let mut owner = "";
-        let mut found = Vec::new();
-        for line in include_str!("../../../service-wire/src/generated.rs").lines() {
-            if let Some(name) = line.strip_prefix("pub struct ") {
-                owner = name.split_whitespace().next().unwrap();
+    #[tokio::test]
+    async fn changing_only_the_read_order_keeps_the_version_padding() {
+        for tag in ["listing", "record"] {
+            let mut pads = std::collections::BTreeSet::new();
+            for order in 1..=20 {
+                let text = serde_json::json!({"tag":tag, "order":order, "text":"x".repeat(4096)})
+                    .to_string();
+                let response = Response::builder()
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("matrix-version", "same-authorized-view")
+                    .body(Body::from(text))
+                    .unwrap();
+                let bytes = axum::body::to_bytes(pack(response).await.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                pads.insert(u16::from_le_bytes([bytes[10], bytes[11]]));
             }
-            if let Some(field) = line.trim().strip_prefix("pub ")
-                && let Some((name, ty)) = field.split_once(": ")
-                && ([
-                    "token",
-                    "secret",
-                    "password",
-                    "credential",
-                    "cookie",
-                    "bearer",
-                    "private_key",
-                    "api_key",
-                    "authorization",
-                    "sign_in",
-                    "signin",
-                ]
-                .iter()
-                .any(|word| field.to_ascii_lowercase().contains(word))
-                    || ty.contains("Editing")
-                    || ty.contains("QueueView"))
-            {
-                found.push((owner, name));
-            }
+            assert_eq!(pads.len(), 1, "{tag}");
         }
-        assert_eq!(
-            found,
-            [
-                ("AutomationCommand", "token"),
-                ("AutomationResult", "token"),
-                ("Editing", "token"),
-                ("QueueLease", "editing"),
-                ("QueueView", "editing"),
-                ("RecordPage", "stopped_queue"),
-                ("RecordPage", "queue")
-            ]
+    }
+
+    #[tokio::test]
+    async fn forty_cancelled_transcript_reads_keep_the_four_packers_bounded() {
+        use axum::{Extension, Router, routing::post};
+        use std::{sync::Arc, time::Duration};
+        use tokio::sync::OwnedSemaphorePermit;
+        use tower::ServiceExt;
+
+        // Hold each blocking job until its HTTP future has been dropped.
+        let (started, mut jobs) = tokio::sync::mpsc::unbounded_channel();
+        let routes = Router::new().route(
+            "/v1/transcript",
+            post(
+                move |Extension(slot): Extension<Arc<OwnedSemaphorePermit>>| async move {
+                    let pool = slot.semaphore().clone();
+                    let probe = Probe(Arc::new(move || {
+                        let (release, wait) = std::sync::mpsc::channel();
+                        started.send((pool.clone(), release)).unwrap();
+                        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+                    }));
+                    (Extension(probe), axum::Json("x".repeat(300_000)))
+                },
+            ),
         );
+        let routes = crate::http::marked(routes, "ledger".into())
+            .layer(Extension(crate::http::Browser(Arc::new(|| true))));
+        let app = super::super::transfers::limit(routes, true, |_| {
+            Some(signin::Who::Person {
+                subject: "user".into(),
+            })
+        });
+        let read = || {
+            app.clone().oneshot(
+                axum::http::Request::post("/v1/transcript")
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        for _ in 0..10 {
+            let mut held = Vec::new();
+            for _ in 0..4 {
+                let request = tokio::spawn(read());
+                held.push(
+                    tokio::time::timeout(Duration::from_secs(5), jobs.recv())
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                );
+                request.abort();
+                assert!(request.await.unwrap_err().is_cancelled());
+            }
+            let pool = held[0].0.clone();
+            assert_eq!(pool.available_permits(), 0);
+            assert_eq!(
+                read().await.unwrap().status(),
+                StatusCode::TOO_MANY_REQUESTS
+            );
+            for (_, release) in held {
+                release.send(()).unwrap();
+            }
+            drop(
+                tokio::time::timeout(Duration::from_secs(5), pool.acquire_many(4))
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+    }
+
+    #[test]
+    fn new_read_fields_require_a_packing_review() {
+        use crate::generated as wire;
+        // No rest patterns. Adding even an innocuously named field to a
+        // reachable wire type must stop the build until it is reviewed.
+        macro_rules! allowed {
+            ($($ty:ident { $($field:ident)* })*) => {
+                $(let _ = |wire::$ty { $($field: _),* }: wire::$ty| {}; )*
+            };
+        }
+        allowed! {
+            RecordPage { tag summary items next stopped_queue queue pause_mark }
+            QueueView { prompts editing }
+            Editing { id token }
+            PageCursor { position }
+            Entry { origin from_session steers prompt text content state moved }
+            Unknown { tag attempt_id link reason }
+            Ended { tag reason }
+            Running { tag approval }
+            Approval { tag epoch sequence request question reference options }
+            Sending { tag attempt_id }
+            Kept { tag reason }
+            Delivered { tag reply reference }
+            Waiting { tag reason }
+            Unavailable { tag reason }
+            Queued { tag }
+            Held { tag reason }
+            UploadPart { r#type digest name }
+            SteerView { operation text state reason from_session }
+            CallOrigin { call child }
+            Summary { split_place background watching review_model order automation automation_state
+                trash_root trash_kept trash_kept_reason trash_version trash_content
+                trash_waited_ms policy_revision memory_notice automatic agent update
+                login_scope handoff_version fork_account continued_from handoff_resumed
+                parent call calls_open steer wrap options mode trashed_ms files tree
+                folder changes repository extensions pulls worktree calls commands muted
+                forked paused drafts clear again holds title created_ms changed_ms last
+                activity approvals questions queued context session provider project
+                start issue worker }
+            WorkerView { attempt_id state reason }
+            InputIssue { input_id state reason }
+            Refused { tag reason }
+            Starting { tag attempt_id reason }
+            Pending { tag reason }
+            Ready { tag }
+            UsageContext { used size observed_at_ms }
+            Forked { session before }
+            DeliveryTarget { worker_epoch turn_id }
+            SteerTarget { prompt checkpoint target }
+            CallView { preset selection id purpose state notice notice_reason }
+            ReviewSelection { task captured }
+            CapturedSelection { path blob base commit }
+            UpdatePlan { source target epoch current version scheduled }
+            AgentRef { id revision }
+            AutoPolicy { enabled revision }
+            Watching { count oldest inputs }
+            SplitPlace { runtime files }
+            Listing { tag sessions next }
+            Transcript { events first last }
+            Event { card position prompt answer frame }
+            PinMeta { presentation unpinned id session first last digest title created }
+            Presentation { path revision summary agent_title feedback }
+        }
+        let _ = |v: wire::Visible| match v {
+            wire::Visible::Held(_)
+            | wire::Visible::Waiting(_)
+            | wire::Visible::Delivered(_)
+            | wire::Visible::Kept(_)
+            | wire::Visible::Sending(_)
+            | wire::Visible::Running(_)
+            | wire::Visible::Ended(_)
+            | wire::Visible::Unknown(_) => (),
+        };
+        let _ = |v: wire::Wait| match v {
+            wire::Wait::Approval(_)
+            | wire::Wait::Queued(_)
+            | wire::Wait::Unknown(_)
+            | wire::Wait::Unavailable(_) => (),
+        };
+        let _ = |v: wire::Start| match v {
+            wire::Start::Ready(_)
+            | wire::Start::Unknown(_)
+            | wire::Start::Held(_)
+            | wire::Start::Pending(_)
+            | wire::Start::Starting(_)
+            | wire::Start::Refused(_) => (),
+        };
+        // The compact transcript wrappers are private to the reader.
+        // Check their complete declarations and the inline text-run object.
+        let reader: String = include_str!("../join/reads.rs")
+            .split_whitespace()
+            .collect();
+        for shape in [
+            "structOverlap<'a>{events:&'a[Event],first:u64,last:u64,reuse:usize,}",
+            "structScreen{screen:[Packet;2],}",
+            "enumPart{Literal(Box<Event>),Run(Value),}",
+            r#"enumPacket{Plain(Transcript),Packed{first:u64,last:u64,pieces:Vec<Part>,#[serde(skip_serializing_if="Option::is_none")]worker:Option<String>,},}"#,
+            r#"Part::Run(json!({"position":first.position,"seq":seq,"texts":texts,"left":shell.left.strip_prefix(prefix)?,"middle":shell.middle,"right":shell.right,"text_first":shell.text_first}))"#,
+        ] {
+            assert!(reader.contains(shape), "review transcript shape {shape}");
+        }
     }
 
     #[tokio::test]
@@ -407,9 +573,10 @@ mod tests {
         let active = Arc::new(AtomicBool::new(true));
         let check = active.clone();
         let response = Response::builder()
-            .extension(Packing::Read(crate::http::Browser(Arc::new(move || {
-                check.load(Ordering::SeqCst)
-            }))))
+            .extension(Packing::Read(
+                crate::http::Browser(Arc::new(move || check.load(Ordering::SeqCst))),
+                None,
+            ))
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from("x".repeat(4096)))
             .unwrap();
