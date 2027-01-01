@@ -376,3 +376,68 @@ async fn sandboxed_program_of_an_agent() -> Result<()> {
     child.wait()?;
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn deep_event_reply_is_a_small_error_and_the_program_continues() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g) = setup(root.path()).await?;
+    let input = (0..54).fold(json!(42), |value, _| json!([value]));
+    super::super::event(
+        &mut ws,
+        2,
+        json!({"event":"update","update":{
+            "sessionUpdate":"tool_call","toolCallId":"deep","title":"Read","rawInput":input
+        }}),
+    )
+    .await?;
+    read(
+        &mut ws,
+        &g,
+        "deep",
+        json!({"code":"return 1","timeout_ms":20000}),
+    )
+    .await?;
+    let (id, _) = step(&mut ws, "start").await?;
+    said(&mut ws, id, json!({"run":"one"})).await?;
+    let (mut poll, _) = step(&mut ws, "poll").await?;
+    for (call, describe) in [(1, false), (2, true)] {
+        said(&mut ws,poll,json!({"calls":[{"call":call,"operation":"sessions.event",
+            "arguments":{"session_id":"n-a","seq":1,"path":"/update/rawInput","describe":describe}}]})).await?;
+        let mut next = None;
+        let mut reply = None;
+        while next.is_none() || reply.is_none() {
+            let Seen::Step(id, step) = timeout(Duration::from_secs(4), seen(&mut ws)).await??
+            else {
+                anyhow::bail!("program ended before its reply")
+            };
+            if step["kind"] == "poll" {
+                next = Some(id);
+            } else {
+                assert_eq!(step["kind"], "reply");
+                assert_eq!(step["run"], "one");
+                assert_eq!(step["call"], call);
+                reply = Some(step["reply"].clone());
+                said(&mut ws, id, json!({})).await?;
+            }
+        }
+        let reply = reply.unwrap();
+        if describe {
+            assert!(reply["ok"].is_object(), "{reply}");
+        } else {
+            assert_eq!(reply["error"]["code"], "reply_too_large", "{reply}");
+        }
+        poll = next.unwrap();
+    }
+    said(
+        &mut ws,
+        poll,
+        json!({"done":{"frame":{"done":true,"value":1}}}),
+    )
+    .await?;
+    let Seen::Reply(r) = seen(&mut ws).await? else {
+        anyhow::bail!("not done")
+    };
+    assert_eq!(r["value"], 1, "{r}");
+    host.stop().await
+}
