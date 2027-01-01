@@ -235,6 +235,12 @@ test("a split row names both places without moving the worker or changing its di
   it.close();
 });
 
+test("a split row whose project is with its files names both places and keeps the Machine of the files", async () => {
+  const { rows, it } = await line([{ ...parent, split_place: { runtime: "m-far", files: "m-one" } }]);
+  expect(rows[0]).toMatchObject({ machine_id: "m-one", machine_name: "m-far → m-one" });
+  it.close();
+});
+
 test("a child before its parent still counts once, a call without an entry or needing a person stays visible", async () => {
   const { rows, it } = await line([child, parent,
     { ...child, session: "n-question", questions: 1 },

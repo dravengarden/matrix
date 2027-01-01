@@ -377,7 +377,7 @@ export abstract class LineState {
     const { id, name } = this.placed(summary);
     const route = summary.split_place;
     const machine = id ?? route?.runtime;
-    const label = route !== undefined && route.runtime === machine && route.files !== machine
+    const label = route !== undefined && route.runtime !== route.files && [route.runtime, route.files].includes(machine ?? "")
       ? machineName(this.choice, route.runtime) + " → " + machineName(this.choice, route.files)
       : name;
     return { id: machine, name: label };
