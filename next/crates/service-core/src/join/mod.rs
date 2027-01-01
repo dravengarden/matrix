@@ -570,12 +570,12 @@ impl Joined {
     }
 
     async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
-        if let Request::Prompt(prompt) = request
-            && caller.signed_in()
+        if caller.signed_in()
             && self.recovered.is_some()
+            && let Some((_, session)) = request.key()
         {
             return self
-                .admit_prompt(&prompt.session, || {
+                .admit(session, || {
                     self.accept_with(caller.clone(), request, None, None, None)
                 })
                 .await;

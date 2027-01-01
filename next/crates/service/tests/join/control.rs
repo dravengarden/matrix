@@ -524,6 +524,8 @@ async fn a_forced_message_passes_the_turn_and_the_pause() -> Result<()> {
         .apply("cut", submit(TARGET, "cut", json!({"force":true})))
         .await?;
     assert_eq!(sent["value"]["status"], "accepted", "{sent}");
+    r.until("the turn was not stopped", |r| !r.other.is_empty())
+        .await?;
     ensure!(r.other.len() == 1, "{:?}", r.other);
     r.finish(TARGET, "Cancelled").await?;
     r.until("the first did not run", |r| r.texts(TARGET).len() == 2)

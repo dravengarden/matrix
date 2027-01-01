@@ -1092,7 +1092,14 @@ async fn an_erase_ends_the_open_reader_and_nothing_comes_back() -> Result<()> {
     // What the page does next: it asks for the stream, then sends the text again.
     assert_eq!(lab.listen("a").await.status(), 404);
     assert_eq!(lab.open("a").await.status(), 422);
-    assert_eq!(open_erases(&lab.reading)?, 0);
+    // The note of it goes after the answer from there.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while open_erases(&lab.reading)? > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
     let sent = lab.lines().iter().filter(|l| l.starts_with("POST")).count();
     assert_eq!(sent, 1);
     Ok(())

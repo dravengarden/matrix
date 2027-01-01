@@ -131,7 +131,7 @@ async fn poisoned_journal_does_not_prove_absence() -> Result<()> {
     let s = fixture_service(db.clone(), cat.clone(), "fixture".into());
     call(&s,json!({"tag":"create","provider":"fixture","session":"n-a","operation":"one","first":"first"})).await?;
     let error =
-        tokio::spawn(async move { db.read_with::<()>(|_| panic!("scripted lock failure")) })
+        tokio::spawn(async move { db.write_with::<()>(|_| panic!("scripted lock failure")) })
             .await
             .unwrap_err();
     assert!(error.is_panic());

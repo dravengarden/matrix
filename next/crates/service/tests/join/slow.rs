@@ -160,6 +160,18 @@ async fn state(host: &Process) -> Result<String> {
     let page = ask(host, &json!({"tag":"history","session":"n-a"})).await?;
     Ok(page["items"][0]["state"]["tag"].as_str().unwrap().into())
 }
+/// The pages do not wait until a large frame is ready.
+async fn sending(host: &Process) -> Result<()> {
+    timeout(Duration::from_secs(10), async {
+        while state(host).await? == "waiting" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    assert_eq!(state(host).await?, "sending");
+    Ok(())
+}
 
 /// Sockets that never send a request, more than there are places.
 #[tokio::test]
@@ -323,8 +335,8 @@ async fn slow_machine_does_not_hold_up_another() -> Result<()> {
     .await?;
     let prompt = next_prompt(&mut second).await?;
     assert_eq!(prompt["session_id"], "n-other");
-    assert_eq!(state(host).await?, "sending");
     assert!(began.elapsed() < Duration::from_secs(3));
+    sending(host).await?;
     timeout(Duration::from_secs(12), async {
         while host.health().await?["machine_away_since_ms"]["fixture"].is_null() {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -362,8 +374,7 @@ async fn slow_kill_in_the_middle_of_a_frame() -> Result<()> {
     let mut r = rig(root.path(), 15_000, 1, prepare(root.path())?).await?;
     r.path.stop();
     picture(&r.host, 8 << 20).await?;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(state(&r.host).await?, "sending");
+    sending(&r.host).await?;
     r.host.child.kill().await?;
     r.path.go();
     // The Machine sees a cut frame, never a whole prompt.

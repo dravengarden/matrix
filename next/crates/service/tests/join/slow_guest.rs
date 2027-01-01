@@ -4,6 +4,9 @@ use super::*;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::{cmp::Reverse, time::Instant};
 
+#[path = "slow_guest/load.rs"]
+mod load;
+
 fn root() -> Result<PathBuf> {
     Ok(std::env::var("SLOW_ROOT")?.into())
 }
