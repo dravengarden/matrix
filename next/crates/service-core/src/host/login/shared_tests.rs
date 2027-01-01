@@ -1909,3 +1909,25 @@ fn picker_never_confirms_a_receipt_ahead_of_the_vault() -> Result<()> {
     assert!(!w.login(NEAR).confirmed(2));
     Ok(())
 }
+
+#[test]
+fn claim_never_waits_for_delivery_while_holding_the_link() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = World::open(root.path())?;
+    world.sign_in("first", "one")?;
+    world.settle(NEAR)?;
+    let login = world.login(NEAR);
+    assert!(login.confirmed_credential().is_some());
+    std::thread::scope(|scope| {
+        let guard = login.live.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let _ = tx.send(login.confirmed_credential());
+        });
+        let result = rx.recv_timeout(std::time::Duration::from_secs(2));
+        drop(guard);
+        assert_eq!(result, Ok(None));
+    });
+    assert!(login.confirmed_credential().is_some());
+    Ok(())
+}

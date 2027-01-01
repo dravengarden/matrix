@@ -82,6 +82,15 @@ pub fn command(
             || (s.drain_requested
                 && !match req.action {
                     Action::Cancel | Action::Permission { .. } => true,
+                    // A credential roll also marks crashed workers. Only the
+                    // epoch-checked DrainCrashedWorker below can remove one.
+                    Action::Hibernate => {
+                        stream.crashed
+                            && s.state == WorkerState::Crashed
+                            && stream.binding.launch.provider == "codex"
+                            && ledger
+                                .one_sign_in("codex", &stream.binding.launch.provider_account_id)
+                    }
                     Action::Steer { .. } | Action::Wrap { .. } => takes_more(s),
                     Action::Prompt(_) => stays(s),
                     _ => false,

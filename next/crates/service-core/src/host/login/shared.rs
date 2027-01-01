@@ -1605,14 +1605,32 @@ impl Login {
     pub(super) fn usage_replica(&self) -> Option<u64> {
         self.google().then(|| self.delivered_replica()).flatten()
     }
+    pub(in crate::host) fn confirmed_credential(
+        &self,
+    ) -> Option<(machine_wire::ProviderAccountId, u64)> {
+        let shared = self.shared()?;
+        let status = shared.status()?;
+        (self.binding.provider == "codex"
+            && shared.fits()
+            && self.delivered_replica()? == status.generation)
+            .then(|| (self.binding.account_id.clone(), status.made))
+    }
     pub(super) fn delivered_replica(&self) -> Option<u64> {
         let shared = self.shared()?;
         let b = &self.binding;
         let status = shared.status()?;
-        if !self.installed() || self.current()? < status.sign_in || status.state != State::Ready {
+        if self.current()? < status.sign_in || status.state != State::Ready {
             return None;
         }
-        let recipient = self.live.lock().unwrap().recipient?;
+        // Claim holds the link. Delivery takes live before the link.
+        // Check installation and recipient under one nonblocking lock.
+        let recipient = {
+            let live = self.live.try_lock().ok()?;
+            if !live.installed {
+                return None;
+            }
+            live.recipient?
+        };
         let d = shared
             .vault()
             .ok()?

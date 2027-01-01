@@ -943,6 +943,16 @@ impl<L: Ledger> Inner<L> {
     ) -> Result<(), Error> {
         use machine_wire::RuntimeEvent as E;
         if self.rolls.is(&session_id, &worker_epoch) {
+            // This replacement has no Service start. Its events can change
+            // eligibility for sleep, never the bound worker's transcript.
+            if let Some(w) = self.workers.get_mut(&session_id)
+                && w.worker_epoch == worker_epoch
+                && w.agent_no == agent_no
+                && runtime_seq > w.last_runtime_seq
+            {
+                snapshot::observe(w, event);
+                w.last_runtime_seq = runtime_seq;
+            }
             return Ok(());
         }
         let options = match event {

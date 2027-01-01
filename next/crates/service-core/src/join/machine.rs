@@ -1110,6 +1110,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         {
             return Err(Error::Stale);
         }
+        let credential = (self.service.one_sign_in()
+            && v.binding.launch.provider == "codex"
+            && matches!(request.action, Action::Prompt(_)))
+        .then(|| (self.service.confirmed_credential)())
+        .flatten();
         let guard = self.route.guard(request)?;
         let reference = a::AttemptRef {
             attempt_id: a.attempt_id.clone(),
@@ -1135,6 +1140,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     }) {
                         refused = Some(Error::Untrusted);
                         anyhow::bail!("launch provider not admitted");
+                    }
+                    if let Some((account, number)) = &credential
+                        && *account == v.binding.launch.provider_account_id
+                    {
+                        super::renewed::sent(tx, v, &a.attempt_id, *number)?;
                     }
                     super::steer::claim(tx, request, v)?;
                     super::side::claim(tx, request)?;
@@ -1240,6 +1250,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .map_err(|error| refused.unwrap_or_else(|| storage(error)))?;
         if matches!(request.action, Action::Prompt(_) | Action::Hibernate) {
             let mut rt = self.service.runtime.lock().unwrap();
+            if matches!(request.action, Action::Prompt(_)) {
+                rt.credentials.remove(&a.session);
+            }
             let sent = if request.action == Action::Hibernate {
                 &mut rt.ending
             } else {
