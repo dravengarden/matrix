@@ -14,20 +14,24 @@ use std::{
 };
 
 mod storage;
-pub(crate) use storage::{SCHEMA, review};
+pub(crate) use storage::{SCHEMA, closed, review};
 #[cfg(test)]
 mod tests;
 
 mod network;
 pub use machine_link::Line;
-pub(crate) use network::Network;
 pub use network::Target;
+pub(crate) use network::{Closing, Network, Stopped};
 
 /// Serialize generation changes with dispatch. A send is a bounded, immediate
 /// admission to this exact line. Never move queued bytes to a successor.
 pub trait Lines {
     fn current(&self, machine: &str) -> Option<Line>;
     fn send(&mut self, to: &Line, frame: Frame) -> bool;
+    /// Whether one more command would be taken now.
+    fn room(&self, _to: &Line) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,7 +60,12 @@ pub enum Reason {
     Lost,
 }
 
+/// Commands of one session that wait for an answer.
 const LIMIT: usize = 24;
+/// Commands of one session that can be ended without its worker.
+const STARTED: usize = 64;
+/// A refusal that passes is not asked again before this.
+const AGAIN: Duration = Duration::from_secs(5);
 const DEADLINE: Duration = Duration::from_secs(60);
 /// Longer than the code Machine waits with an answer.
 const REPEAT: Duration = Duration::from_millis(p::MAX_WAIT_MS + 5_000);
@@ -92,6 +101,9 @@ pub struct Relay {
     binding: Option<BindingV1>,
     state: State,
     pending: HashMap<String, Pending>,
+    /// Commands that no answer or event has ended yet, newest last.
+    started: Vec<String>,
+    again: Option<Instant>,
 }
 
 impl Relay {
@@ -127,6 +139,8 @@ impl Relay {
             binding: None,
             state: State::Preparing,
             pending: HashMap::new(),
+            started: Vec::new(),
+            again: None,
         };
         relay.reserve()?;
         relay.code = lines
@@ -306,9 +320,14 @@ impl Relay {
             Refusal::Capacity
         } else if !p::valid_operation_id(&reply.request_id) {
             Refusal::InvalidRequest
+        } else if !self.code.as_ref().is_some_and(|l| lines.room(l)) {
+            // Nothing is recorded yet, so the worker may ask again. Later the
+            // same lack of room would leave a command in doubt.
+            Refusal::Capacity
         } else {
             match self.admit(command) {
                 Ok(Some((command, expected))) => {
+                    self.note_start(&command);
                     let action = Action::Call {
                         session_id: self.session.clone(),
                         binding: Box::new(binding),
@@ -378,6 +397,10 @@ impl Relay {
                     State::Prepared
                 })?;
             }
+            (Kind::Verify, Response::Refused { reason }) if transient(reason) => {
+                self.again = Some(Instant::now() + AGAIN);
+                self.hold(lines, Reason::Interrupted)?;
+            }
             (Kind::Verify, _) => self.hold(lines, Reason::Proof)?,
             (Kind::Prepare, Response::Prepared { binding })
                 if self.intent.accepts(&binding)
@@ -387,11 +410,15 @@ impl Relay {
                 self.binding = Some(*binding);
                 self.record(State::Prepared)?;
             }
+            (Kind::Prepare, Response::Refused { reason }) if transient(reason) => {
+                self.hold(lines, passing(reason))?;
+            }
             (Kind::Prepare, _) => self.hold(lines, Reason::InvalidBinding)?,
             (Kind::Close, Response::Closed) => self.record(State::Closed)?,
             (Kind::Close, _) => self.hold(lines, Reason::UnconfirmedClose)?,
             (Kind::Call(mut reply, expected), response) => {
                 let valid = expected.accepts(&response, &reply.scope);
+                self.note_ends(&response);
                 // A repeat can arrive just after its answer left. The code
                 // Machine forgets some finished commands at once and finds
                 // nothing then. That is no new doubt, and a pause here would
@@ -433,24 +460,58 @@ impl Relay {
         Ok(true)
     }
 
-    pub fn close(&mut self, lines: &mut impl Lines) -> Result<()> {
+    /// The session is deleted for good and its worker is gone. The Machine
+    /// with the files ends what it keeps for it, or never begins it.
+    fn close(&mut self, lines: &mut impl Lines) -> Result<()> {
         ensure!(
-            matches!(self.state, State::Prepared | State::Running) && self.pending.is_empty(),
-            "execution still pending or held"
+            self.pending.is_empty() && self.state != State::Closed,
+            "execution still pending"
         );
-        let binding = self
-            .binding
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("no binding"))?;
-        self.record(State::Closing)?;
-        self.dispatch(
-            lines,
-            Action::Close {
-                session_id: self.session.clone(),
+        let session_id = self.session.clone();
+        let action = match self.binding.clone() {
+            Some(binding) => Action::Close {
+                session_id,
                 binding: Box::new(binding),
             },
-            Kind::Close,
-        )
+            None => Action::AbandonPreparation {
+                session_id,
+                preparation: Box::new(self.intent.clone()),
+            },
+        };
+        self.mark(State::Closing)?;
+        self.dispatch(lines, action, Kind::Close)
+    }
+
+    /// What Stop has to end if the worker is away. A tool server serves later
+    /// turns too, and the worker never ends it with a turn.
+    fn note_start(&mut self, command: &Command) {
+        if let Command::Invoke { invocation, .. } = command
+            && invocation.method == "process/start"
+            && let Some(id) = invocation.params["processId"].as_str()
+            && !id.starts_with("cowboy-worker-mcp-")
+        {
+            self.started.push(id.into());
+            if self.started.len() > STARTED {
+                self.started.remove(0);
+            }
+        }
+    }
+    fn note_ends(&mut self, response: &Response) {
+        let Response::Call {
+            response: p::Response::Events { events, .. },
+        } = response
+        else {
+            return;
+        };
+        for event in events {
+            if matches!(
+                event.message["method"].as_str(),
+                Some("process/exited" | "process/closed")
+            ) && let Some(id) = event.message["params"]["processId"].as_str()
+            {
+                self.started.retain(|p| p != id);
+            }
+        }
     }
 
     pub fn tick(&mut self, lines: &mut impl Lines, now: Instant) -> Result<()> {
@@ -490,6 +551,12 @@ impl Relay {
     }
 
     fn hold(&mut self, lines: &mut impl Lines, reason: Reason) -> Result<()> {
+        // A lost line says nothing about a close that is under way.
+        let reason = if self.state == State::Closing && reason != Reason::Storage {
+            Reason::UnconfirmedClose
+        } else {
+            reason
+        };
         let result = self.record(State::Held(reason));
         for (_, pending) in self.pending.drain() {
             if let (Kind::Call(mut reply, expected), Some((line, _))) = (pending.kind, &self.worker)
@@ -502,6 +569,17 @@ impl Relay {
     }
 }
 
+/// As in the old service: the keeper may still be starting on a busy Machine.
+fn transient(reason: Refusal) -> bool {
+    matches!(reason, Refusal::Unavailable | Refusal::Capacity)
+}
+fn passing(reason: Refusal) -> Reason {
+    if reason == Refusal::Capacity {
+        Reason::Capacity
+    } else {
+        Reason::Interrupted
+    }
+}
 fn current(lines: &impl Lines, line: &Line) -> bool {
     lines.current(&line.machine).as_ref() == Some(line)
 }

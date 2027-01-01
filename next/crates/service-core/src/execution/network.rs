@@ -3,6 +3,7 @@
 //! the session nor its worker can choose or override it later.
 mod reconnect;
 mod recover;
+mod stop;
 use super::*;
 use machine_link::{Error, Execution, View};
 use machine_wire::StartSession;
@@ -14,6 +15,7 @@ use std::{
         mpsc::SyncSender,
     },
 };
+pub(crate) use stop::{Closing, Stopped};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,6 +66,8 @@ struct Peer {
     wake: SyncSender<()>,
     out: VecDeque<Frame>,
 }
+/// Frames that wait for one Machine, of all its sessions together.
+const QUEUE: usize = 256;
 #[derive(Default)]
 struct Ports(HashMap<String, Peer>);
 impl Lines for Ports {
@@ -74,7 +78,7 @@ impl Lines for Ports {
         let Some(peer) = self.0.get_mut(&to.machine) else {
             return false;
         };
-        if peer.line != *to || peer.out.len() >= LIMIT {
+        if peer.line != *to || peer.out.len() >= QUEUE {
             return false;
         }
         if matches!(
@@ -85,6 +89,12 @@ impl Lines for Ports {
         }
         peer.out.push_back(frame);
         true
+    }
+    fn room(&self, to: &Line) -> bool {
+        // A part stays free for answers, checks and closes.
+        self.0
+            .get(&to.machine)
+            .is_some_and(|p| p.line == *to && p.out.len() < QUEUE - 64)
     }
 }
 enum Entry {
@@ -103,6 +113,10 @@ struct Table {
     lines: Ports,
     dispatch: HashMap<String, std::sync::Arc<tokio::sync::Notify>>,
     sessions: HashMap<String, Entry>,
+    /// When a preparation that was refused for now is asked again.
+    again: HashMap<String, Instant>,
+    /// Sessions whose worker is away while their files are not.
+    left: HashMap<String, stop::Left>,
 }
 pub(crate) struct Network {
     pub(super) db: Journal,
@@ -276,6 +290,10 @@ impl Network {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn waited(&self) {
+        self.table.lock().unwrap().again.clear();
+    }
     fn lock(&self) -> Checked<std::sync::MutexGuard<'_, Table>> {
         self.table.lock().map_err(|_| Error::Closed)
     }
@@ -297,10 +315,7 @@ impl Network {
         if self.recovery_id(s).map_err(|_| Error::Storage)?.is_some() {
             return Err(Error::Busy);
         }
-        if matches!(
-            table.sessions.get(s),
-            Some(Entry::Held(Reason::WorkerOffline | Reason::CodeOffline))
-        ) {
+        if matches!(table.sessions.get(s), Some(Entry::Held(_))) {
             table.sessions.remove(s);
         }
         if let Some(entry) = table.sessions.get(s) {
@@ -322,6 +337,10 @@ impl Network {
         let Some(line) = table.lines.current(machine) else {
             return Err(Error::Closed);
         };
+        table.again.retain(|_, at| Instant::now() < *at);
+        if table.again.contains_key(s) {
+            return Err(Error::Busy);
+        }
         if let Some(mut r) = self.saved(s, &line)? {
             if matches!(
                 r.state,
@@ -500,6 +519,7 @@ impl Network {
                         r.state,
                         State::Held(Reason::CodeOffline | Reason::Interrupted)
                     ) && r.binding.is_some()
+                        && r.again.is_none_or(|at| now >= at)
                         && table.lines.current(&r.intent.machine_id).is_some()
                     {
                         r.verify(&mut table.lines)?;
@@ -525,6 +545,9 @@ impl Network {
             ref request_id,
             ref response,
         } = event;
+        if self.stopped_one(table, line, request_id, response) {
+            return Ok(());
+        }
         let mut owner = None;
         for (s, entry) in &mut table.sessions {
             match entry {
@@ -538,7 +561,14 @@ impl Network {
                     owner = Some(s.clone());
                     let t = target.as_ref();
                     let Response::RuntimePrepared { runtime } = response.as_ref() else {
-                        *entry = self.failed(s, Reason::InvalidBinding)?;
+                        let why = match response.as_ref() {
+                            Response::Refused { reason } if transient(*reason) => {
+                                table.again.insert(s.clone(), Instant::now() + AGAIN);
+                                passing(*reason)
+                            }
+                            _ => Reason::InvalidBinding,
+                        };
+                        *entry = self.failed(s, why)?;
                         break;
                     };
                     let intent = PreparationV1 {
@@ -572,6 +602,9 @@ impl Network {
                         .map_err(|_| Error::Storage)?
                     {
                         owner = Some(s.clone());
+                        if r.binding.is_none() && matches!(r.state, State::Held(_)) {
+                            table.again.insert(s.clone(), Instant::now() + AGAIN);
+                        }
                     }
                     break;
                 }
@@ -629,6 +662,7 @@ impl Execution for Network {
         {
             self.changes.fetch_add(1, Ordering::SeqCst);
             t.lines.0.remove(&line.machine);
+            self.leave(&mut t, line);
             let _ = self.tick(&mut t);
             // Sessions of other worker Machines go on.
             t.sessions.retain(|_, entry| match entry {
@@ -733,6 +767,10 @@ impl Execution for Network {
             if let Frame::Command {
                 command: Control::Execution { request_id, .. },
             } = &frame
+                && !table
+                    .left
+                    .values()
+                    .any(|l| l.asked.contains_key(request_id))
                 && !table.sessions.values().any(|e| match e {
                     Entry::Runtime { id, .. } => id == request_id,
                     Entry::Active(r) => r.pending.contains_key(request_id),

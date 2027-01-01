@@ -32,7 +32,38 @@ pub(crate) fn review(tx: &rusqlite::Transaction<'_>, s: &str, worker: &str, n: u
     Ok(())
 }
 
+/// Nothing of this session is left on the Machine with its files.
+pub(crate) fn closed(tx: &rusqlite::Transaction<'_>, s: &str) -> Result<bool> {
+    let state: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT state FROM execution_sessions WHERE session=?",
+            [s],
+            |r| r.get(0),
+        )
+        .optional()?;
+    // Without this row nobody asked that Machine for a workspace.
+    Ok(match state {
+        None => true,
+        Some(state) => serde_json::from_slice::<State>(&state)? == State::Closed,
+    })
+}
+
 impl Relay {
+    /// Writes only the state. What the session holds stays the same.
+    pub(super) fn mark(&mut self, state: State) -> Result<()> {
+        self.db.write_with(|tx| {
+            ensure!(
+                tx.execute(
+                    "UPDATE execution_sessions SET state=? WHERE session=?",
+                    params![serde_json::to_vec(&state)?, self.session]
+                )? == 1,
+                "missing execution owner"
+            );
+            Ok(())
+        })?;
+        self.state = state;
+        Ok(())
+    }
     pub(super) fn reserve(&self) -> Result<()> {
         self.db.write_with(|tx| {
             tx.execute_batch(SCHEMA)?;
@@ -71,6 +102,9 @@ impl Relay {
             .inspect_err(|_| self.state = State::Held(Reason::Storage))
     }
     pub(super) fn record(&mut self, mut state: State) -> Result<()> {
+        if matches!(state, State::Closed | State::Held(Reason::UnconfirmedClose)) {
+            return self.mark(state);
+        }
         self.state = State::Held(Reason::Storage);
         self.db.write_with(|tx| {
             // A failed poll or an observation of an already reviewed command

@@ -62,7 +62,11 @@ const OF_CALL: &str = "SELECT caller FROM agent_calls WHERE call=row.call UNION 
 const NOBODY: &str = "SELECT NULL";
 const HERE: &str = "SELECT row.session";
 /// The wait goes on by itself. That is no change of the session.
-pub(super) const QUIET: [(&str, &str); 1] = [("service_trash_moves", "waited")];
+pub(super) const QUIET: [(&str, &str); 2] = [
+    ("service_trash_moves", "waited"),
+    // Closing its workspace is the first step of its deletion.
+    ("execution_sessions", "state"),
+];
 const BY_CALL: &str = "call IN (SELECT call FROM agent_calls WHERE caller=?1 OR child=?1)";
 
 /// In this order, since some find what is theirs through rows that go later.
@@ -835,11 +839,16 @@ impl Joined {
         {
             return stop(true, "an outcome is unknown, review it first");
         }
-        if crate::execution::reserved_in(tx, s)? {
+        if crate::execution::reserved_in(tx, s)? && self.execution.is_none() {
             return stop(
                 true,
-                "its commands ran on another Machine, that is not cleaned up yet",
+                "its commands ran on another Machine, and no such Machine is set now",
             );
+        }
+        if crate::execution::reserved_in(tx, s)?
+            && exists(tx, "SELECT 1 FROM execution_pending WHERE session=?", s)?
+        {
+            return stop(true, "an outcome is unknown, review it first");
         }
         for actor in actors(s) {
             if exists(
@@ -921,6 +930,10 @@ impl Joined {
             {
                 return stop(false, "a copy of it has not started yet");
             }
+        }
+        // The last one: nothing else speaks against the deletion.
+        if crate::execution::reserved_in(tx, s)? && !crate::execution::closed(tx, s)? {
+            return stop(false, CLOSES);
         }
         Ok(None)
     }
@@ -1300,13 +1313,25 @@ impl Joined {
                     !plan.is_empty() || !drafts.is_empty() || q.folders.is_some(),
                     "not accepted: nothing is named"
                 );
-                match self.erase_all(
-                    Some((&who, &q.operation)),
-                    &plan,
-                    drafts,
-                    q.folders.as_ref(),
-                    &Swept::default(),
-                )? {
+                let erase = || {
+                    self.erase_all(
+                        Some((&who, &q.operation)),
+                        &plan,
+                        drafts,
+                        q.folders.as_ref(),
+                        &Swept::default(),
+                    )
+                };
+                let end = std::time::Instant::now() + CLOSE_WAIT;
+                let mut done = erase()?;
+                while let Err(kept) = &done
+                    && self.close_kept(kept)?
+                    && std::time::Instant::now() < end
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    done = erase()?;
+                }
+                match done {
                     Ok(done) => self.told(done),
                     Err(kept) => Ok(TrashState {
                         done: Some(false),
@@ -1476,11 +1501,28 @@ impl Joined {
         })
     }
 
+    /// Closes the workspaces on other Machines once nothing else keeps any of
+    /// these sessions. Says whether their Machines can answer soon.
+    fn close_kept(&self, kept: &[KeptItem]) -> Result<bool> {
+        let Some(router) = &self.execution else {
+            return Ok(false);
+        };
+        if kept.is_empty() || kept.iter().any(|k| k.reason != CLOSES) {
+            return Ok(false);
+        }
+        let mut soon = true;
+        for item in kept {
+            soon &= router.close(&item.session)? != crate::execution::Closing::Offline;
+        }
+        Ok(soon)
+    }
+
     /// A refusal is asked again at the next look, as it is then.
     fn expired(&self, plan: &Plan, swept: &Swept) -> Result<Vec<String>> {
         match self.erase_all(None, plan, &[], None, swept) {
             Ok(Ok(outcome)) => Ok(outcome.gone),
-            Ok(Err(_)) => Ok(vec![]),
+            // The next look finds them closed.
+            Ok(Err(kept)) => self.close_kept(&kept).map(|_| vec![]),
             Err(error) if error.to_string().starts_with("not accepted: ") => Ok(vec![]),
             Err(error) => Err(error),
         }
@@ -1694,6 +1736,10 @@ fn take_batch(tx: &Transaction<'_>, owner: &str, drafts: &[TrashDraft]) -> Resul
     )?)
 }
 
+/// How long a person waits for that. A Machine needs at most this to end one.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
+/// The Machine with its files has to confirm this first.
+const CLOSES: &str = "its workspace on another Machine is not closed yet, try again";
 const STAYS: &str = "not accepted: something in the plan stays in Trash";
 
 type PlanRow = (Option<Vec<u8>>, Option<Outcome>);

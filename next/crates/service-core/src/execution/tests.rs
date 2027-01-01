@@ -1492,3 +1492,324 @@ fn a_head_is_never_a_place_for_files() {
         assert!(Network::heads(db.clone(), targets, Default::default()).is_err());
     }
 }
+
+fn ask_on(n: &Network, s: &str, code: &str, id: &str, method: &str, params: serde_json::Value) {
+    let request = Box::new(RuntimeRequest {
+        session_id: s.into(),
+        worker_epoch: "current".into(),
+        request_id: id.into(),
+        binding: on(code, s),
+        command: Command::Invoke {
+            invocation: p::Invocation {
+                operation_id: format!("op-{id}"),
+                method: method.into(),
+                params,
+            },
+            wait_ms: 20,
+        },
+    });
+    let frame = Runtime::ExecutionRequest { request };
+    n.accept(&line("worker"), Frame::Runtime { frame }).unwrap();
+}
+fn launch_of(s: &str) -> StartSession {
+    StartSession {
+        session_id: s.into(),
+        ..launch()
+    }
+}
+fn all_up(db: &Journal) -> Network {
+    let n = two_hands(db.clone(), 'a');
+    for m in ["worker", "code", "far"] {
+        up(&n, m, 1);
+    }
+    n
+}
+fn asked(n: &Network, m: &str) -> Vec<Action> {
+    drain(n, m)
+        .into_iter()
+        .filter_map(|f| match f {
+            Frame::Command {
+                command: Control::Execution { request, .. },
+            } => Some(request.action),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_removed_project_holds_only_its_own_sessions() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = all_up(&db);
+    let mut gone = start_on(&n, &db, "n-one", "code");
+    let stays = start_on(&n, &db, "n-two", "far");
+    drop(n);
+    let n = Network::heads(db.clone(), vec![to("far", 'a')], Default::default()).unwrap();
+    for m in ["worker", "far"] {
+        up(&n, m, 1);
+    }
+    // Any other answer than these closes the line of all its sessions.
+    n.worker(&line("worker"), &gone).unwrap();
+    n.worker(&line("worker"), &stays).unwrap();
+    assert_eq!(
+        n.state("n-one").unwrap(),
+        Some(State::Held(Reason::InvalidBinding))
+    );
+    assert!(!n.allowed("n-one", false));
+    assert_eq!(n.state("n-two").unwrap(), Some(State::Verifying));
+    gone.exited = true;
+    n.ended(&gone).unwrap();
+    n.worker(&line("worker"), &gone).unwrap();
+}
+
+#[test]
+fn a_refusal_for_now_is_asked_again() {
+    for reason in [Refusal::Capacity, Refusal::Unavailable] {
+        for first in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let db = database(&root);
+            let mut n = all_up(&db);
+            db.write_with(|tx| n.choose(tx, "n-one", "worker", "code", "/source"))
+                .unwrap();
+            let mut l = launch_of("n-one");
+            let no = || Response::Refused { reason };
+            let ready = || Response::RuntimePrepared {
+                runtime: intent().runtime,
+            };
+            assert!(n.place("worker", &mut l).is_err());
+            if first {
+                reply_to(&n, "worker", no());
+            } else {
+                reply_to(&n, "worker", ready());
+                reply_to(&n, "code", no());
+                // A restart must not make it final either.
+                drop(n);
+                n = all_up(&db);
+            }
+            assert!(!matches!(
+                n.state("n-one").unwrap(),
+                Some(State::Held(Reason::InvalidBinding))
+            ));
+            n.waited();
+            assert!(n.place("worker", &mut l).is_err());
+            if first {
+                reply_to(&n, "worker", ready());
+            }
+            let binding = Box::new(on("code", "n-one"));
+            let again = reply_to(&n, "code", Response::Prepared { binding });
+            assert!(matches!(again, Action::Prepare { .. }));
+            n.place("worker", &mut l).unwrap();
+        }
+    }
+    // One that cannot pass stays.
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = all_up(&db);
+    db.write_with(|tx| n.choose(tx, "n-one", "worker", "code", "/source"))
+        .unwrap();
+    assert!(n.place("worker", &mut launch_of("n-one")).is_err());
+    let runtime = intent().runtime;
+    reply_to(&n, "worker", Response::RuntimePrepared { runtime });
+    let reason = Refusal::WorkspaceUnavailable;
+    reply_to(&n, "code", Response::Refused { reason });
+    assert!(n.place("worker", &mut launch_of("n-one")).is_err());
+    assert!(asked(&n, "code").is_empty());
+}
+
+#[test]
+fn a_refused_check_of_a_workspace_is_repeated() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = all_up(&db);
+    let mut v = start_on(&n, &db, "n-one", "code");
+    v.exited = true;
+    n.worker(&line("worker"), &v).unwrap();
+    assert!(n.place("worker", &mut launch_of("n-one")).is_err());
+    let reason = Refusal::Unavailable;
+    reply_to(&n, "code", Response::Refused { reason });
+    assert_eq!(
+        n.state("n-one").unwrap(),
+        Some(State::Held(Reason::Interrupted))
+    );
+    assert!(asked(&n, "code").is_empty(), "not at once");
+}
+
+#[test]
+fn a_full_queue_leaves_no_command_in_doubt() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = all_up(&db);
+    let names: Vec<String> = (0..12).map(|i| format!("n-s{i}")).collect();
+    for s in &names {
+        start_on(&n, &db, s, "code");
+    }
+    // A busy session and another one on the same Machine.
+    for i in 0..14 {
+        ask_on(&n, "n-s0", "code", &format!("a{i}"), "x", json!({}));
+    }
+    for i in 0..11 {
+        ask_on(&n, "n-s1", "code", &format!("b{i}"), "x", json!({}));
+    }
+    assert_eq!(asked(&n, "code").len(), 25);
+    drop(drain(&n, "worker"));
+    for s in &names[2..] {
+        for i in 0..LIMIT {
+            ask_on(&n, s, "code", &format!("{s}-{i}"), "x", json!({}));
+        }
+    }
+    for s in &names {
+        assert_eq!(n.state(s).unwrap(), Some(State::Running), "{s}");
+    }
+    let refused = drain(&n, "worker");
+    assert!(!refused.is_empty());
+    for frame in refused {
+        let Frame::Runtime {
+            frame: Runtime::ExecutionReply { reply },
+        } = frame
+        else {
+            panic!()
+        };
+        // The worker asks again after this, and nothing was recorded.
+        assert!(
+            reply.response
+                == Response::Refused {
+                    reason: Refusal::Capacity
+                }
+        );
+    }
+}
+
+#[test]
+fn stop_reaches_the_files_while_the_worker_machine_is_away() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = all_up(&db);
+    let v = start_on(&n, &db, "n-one", "code");
+    let start = |id: &str| json!({"processId": id});
+    ask_on(&n, "n-one", "code", "a", "process/start", start("long"));
+    ask_on(
+        &n,
+        "n-one",
+        "code",
+        "b",
+        "process/start",
+        start("cowboy-worker-mcp-1"),
+    );
+    assert_eq!(asked(&n, "code").len(), 2);
+    assert_eq!(n.stop("n-one").unwrap(), None, "its worker hears it");
+    n.offline(&line("worker"));
+    assert_eq!(n.stopped("n-one"), None);
+    assert_eq!(n.stop("n-one").unwrap(), Some(Stopped::Asked));
+    assert_eq!(n.stop("n-one").unwrap(), Some(Stopped::Asked));
+    let done = result(p::Outcome::Completed {
+        reply: json!({"result":{"running":true}}),
+    });
+    let Action::Call {
+        binding,
+        command: Command::Invoke { invocation, .. },
+        ..
+    } = reply_to(&n, "code", done)
+    else {
+        panic!()
+    };
+    assert!(*binding == on("code", "n-one"));
+    assert_eq!(invocation.method, "process/terminate");
+    assert_eq!(invocation.params, start("long"));
+    assert_eq!(n.stopped("n-one"), Some(Stopped::Ended));
+    assert!(asked(&n, "code").is_empty(), "the tool server goes on");
+    up(&n, "worker", 2);
+    let line = Line {
+        machine: "worker".into(),
+        generation: 2,
+    };
+    n.worker(&line, &v).unwrap();
+    assert_eq!(n.stopped("n-one"), None);
+}
+
+#[test]
+fn a_deleted_session_leaves_no_keeper() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = all_up(&db);
+    let mut v = start_on(&n, &db, "n-one", "code");
+    v.exited = true;
+    n.worker(&line("worker"), &v).unwrap();
+    let done = || db.read_with(|tx| closed(tx, "n-one")).unwrap();
+    assert!(!done());
+    assert_eq!(n.close("n-one").unwrap(), Closing::Asked);
+    assert_eq!(n.close("n-one").unwrap(), Closing::Asked, "once");
+    // The line goes before the answer comes. The same close is asked again.
+    assert_eq!(asked(&n, "code").len(), 1);
+    n.offline(&line("code"));
+    assert_eq!(
+        n.state("n-one").unwrap(),
+        Some(State::Held(Reason::UnconfirmedClose))
+    );
+    assert_eq!(n.close("n-one").unwrap(), Closing::Offline);
+    assert!(!done() && n.place("worker", &mut launch_of("n-one")).is_err());
+    up(&n, "code", 2);
+    assert_eq!(n.close("n-one").unwrap(), Closing::Asked);
+    let Some(Frame::Command {
+        command: Control::Execution {
+            request_id,
+            request,
+        },
+    }) = flushed(&n, "code", 2).pop()
+    else {
+        panic!()
+    };
+    assert!(
+        matches!(&request.action, Action::Close { binding, .. } if **binding == on("code", "n-one"))
+    );
+    let code = Line {
+        machine: "code".into(),
+        generation: 2,
+    };
+    n.accept(
+        &code,
+        Frame::Event {
+            event: event(&request_id, Response::Closed),
+        },
+    )
+    .unwrap();
+    assert!(done());
+    assert_eq!(n.close("n-one").unwrap(), Closing::Done);
+
+    // A project that is no longer set up, and one without a workspace yet.
+    let v = start_on(&all_up(&db), &db, "n-two", "far");
+    drop(v);
+    let n = Network::heads(db.clone(), vec![to("code", 'a')], Default::default()).unwrap();
+    for m in ["worker", "code"] {
+        up(&n, m, 1);
+    }
+    assert_eq!(n.close("n-two").unwrap(), Closing::Offline);
+    up(&n, "far", 1);
+    assert_eq!(n.close("n-two").unwrap(), Closing::Asked);
+    assert!(matches!(&asked(&n, "far")[..], [Action::Close { .. }]));
+    db.write_with(|tx| n.choose(tx, "n-three", "worker", "code", "/source"))
+        .unwrap();
+    assert_eq!(n.close("n-three").unwrap(), Closing::Done);
+    assert!(n.place("worker", &mut launch_of("n-three")).is_err());
+    let runtime = intent().runtime;
+    reply_to(&n, "worker", Response::RuntimePrepared { runtime });
+    let reason = Refusal::Capacity;
+    reply_to(&n, "code", Response::Refused { reason });
+    assert_eq!(n.close("n-three").unwrap(), Closing::Asked);
+    assert!(matches!(
+        &asked(&n, "code")[..],
+        [Action::AbandonPreparation { .. }]
+    ));
+}
+fn flushed(n: &Network, m: &str, generation: u64) -> Vec<Frame> {
+    let mut seen = vec![];
+    let line = Line {
+        machine: m.into(),
+        generation,
+    };
+    n.flush(&line, &mut |text| {
+        seen.push(Frame::decode(FromPeer::Controller, text).unwrap());
+        Ok(())
+    })
+    .unwrap();
+    seen
+}

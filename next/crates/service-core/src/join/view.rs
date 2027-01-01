@@ -299,9 +299,12 @@ impl Joined {
             Status::Waiting | Status::Evaluated(_) if state["cursor"]["stopped"] == true => {
                 unavailable(STOPPED)
             }
-            Status::Waiting | Status::Evaluated(_) => waiting(Wait::Queued(Queued {
-                tag: QueuedTag::Queued,
-            })),
+            Status::Waiting | Status::Evaluated(_) => match self.gap(session) {
+                Some(why) => unavailable(why),
+                None => waiting(Wait::Queued(Queued {
+                    tag: QueuedTag::Queued,
+                })),
+            },
             Status::Held(reason) => Visible::Held(Held {
                 tag: HeldTag::Held,
                 reason: reason.trim().chars().take(512).collect(),

@@ -842,6 +842,7 @@ impl Joined {
         bind: &impl Fn(&machine_link::Request) -> bool,
     ) -> Result<()> {
         let Some(candidate) = self.reserve(session)? else {
+            self.note_gap(session, None);
             return Ok(());
         };
         if held && !matches!(candidate.request.action, Action::Cancel | Action::Hibernate) {
@@ -901,6 +902,21 @@ impl Joined {
             }
         }
         let result = result?;
+        let mut gap = match &result {
+            Outcome::NotWritten(n) if waiting(&result) => Some(n.proof.as_str()),
+            _ => None,
+        };
+        if gap.is_some()
+            && matches!(action, Action::Cancel)
+            && let Some(router) = &self.execution
+        {
+            gap = match router.stop(session)? {
+                Some(crate::execution::Stopped::Ended) => Some("stop-ended"),
+                Some(crate::execution::Stopped::Asked) => Some("stop-asked"),
+                None => gap,
+            };
+        }
+        self.note_gap(session, gap);
         if !waiting(&result) {
             self.person_send_used(session, &action, &result);
         }

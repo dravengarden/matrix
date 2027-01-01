@@ -49,6 +49,34 @@ impl Flight {
     }
 }
 
+pub(super) struct Gap {
+    proof: String,
+    since: Instant,
+    shown: bool,
+}
+/// Most gaps close by themselves. Only one that lasts is worth a word.
+const LASTS: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What the page says for a refusal of the line that passes.
+fn gap_text(proof: &str) -> &'static str {
+    match proof {
+        "waiting-offline" => "its Machine is not connected",
+        "waiting-execution" => "the workspace on the Machine with its files is not ready",
+        "waiting-worker" => "its worker is not ready",
+        "waiting-binding" => "its worker is not confirmed",
+        "waiting-worker-limit" => "its Machine runs as many workers as it may",
+        "waiting-admission" => "its account does not allow it now",
+        "waiting-floor" => "the network rule of its Machine is not confirmed",
+        "waiting-options" => "the worker has not confirmed its options",
+        "waiting-attempt" => "the outcome of an earlier message is open",
+        "waiting-storage" => "the service cannot record it now",
+        "waiting-write" => "the line to its Machine is busy",
+        "stop-asked" => "Stop waits for a Machine that is not connected",
+        "stop-ended" => "its commands were stopped, its worker Machine is not connected",
+        _ => "it cannot be sent yet",
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Runtime {
     // Last nonzero report on this line, scoped to a single worker.
@@ -67,12 +95,50 @@ pub(super) struct Runtime {
     pub(super) notice_why: BTreeMap<String, &'static str>,
     pub(super) sent: BTreeMap<String, (String, Instant)>,
     pub(super) gates: BTreeMap<String, std::mem::Discriminant<StartGate>>,
+    /// Why the next start or prompt of a session did not leave yet.
+    pub(super) gaps: BTreeMap<String, Gap>,
     pub(super) retry_idle: BTreeMap<String, Instant>,
     pub(super) idle: BTreeMap<String, (String, u64, Instant)>,
     pub(super) person: BTreeMap<String, person_send::Sent>,
 }
 
 impl Joined {
+    /// `None` once nothing is in the way any more.
+    pub(super) fn note_gap(&self, s: &str, proof: Option<&str>) {
+        let mut rt = self.runtime.lock().unwrap();
+        let changed = match proof {
+            None => rt.gaps.remove(s).is_some_and(|g| g.shown),
+            Some(proof) => match rt.gaps.get_mut(s) {
+                Some(g) if g.proof == proof => {
+                    let due = !g.shown && g.since.elapsed() >= LASTS;
+                    g.shown |= due;
+                    due
+                }
+                _ => rt
+                    .gaps
+                    .insert(
+                        s.into(),
+                        Gap {
+                            proof: proof.into(),
+                            since: Instant::now(),
+                            shown: false,
+                        },
+                    )
+                    .is_some_and(|g| g.shown),
+            },
+        };
+        drop(rt);
+        if changed {
+            self.changed(s);
+        }
+    }
+    pub(super) fn gap(&self, s: &str) -> Option<&'static str> {
+        let rt = self.runtime.lock().unwrap();
+        rt.gaps
+            .get(s)
+            .filter(|g| g.shown)
+            .map(|g| gap_text(&g.proof))
+    }
     pub(super) fn delivery_wait(&self, s: &str, id: &str) -> bool {
         self.runtime
             .lock()
@@ -348,4 +414,27 @@ fn delivery_deadline_needs_late_idle_or_a_long_stall() {
     }
     assert!(f.changed(at(300)));
     assert!(!f.changed(at(301)));
+}
+
+#[test]
+fn a_gap_that_lasts_is_named() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp")).unwrap();
+    let service = Joined::new(db, Arc::default(), "fixture".into());
+    service.note_gap("n-a", Some("waiting-offline"));
+    assert_eq!(service.gap("n-a"), None, "most close at once");
+    let long = || {
+        let mut rt = service.runtime.lock().unwrap();
+        rt.gaps.get_mut("n-a").unwrap().since -= LASTS;
+    };
+    long();
+    service.note_gap("n-a", Some("waiting-offline"));
+    assert_eq!(service.gap("n-a"), Some("its Machine is not connected"));
+    service.note_gap("n-a", Some("waiting-floor"));
+    assert_eq!(service.gap("n-a"), None);
+    long();
+    service.note_gap("n-a", Some("waiting-floor"));
+    assert!(service.gap("n-a").is_some());
+    service.note_gap("n-a", None);
+    assert_eq!(service.gap("n-a"), None);
 }
