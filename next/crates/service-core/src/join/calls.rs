@@ -141,6 +141,11 @@ impl Authority {
 }
 
 impl Record {
+    /// Only a round the Machine prepared carries a pin.
+    pub(super) fn draws(&self) -> bool {
+        self.image.is_some()
+    }
+
     // Only a validated managed call owns this record. Long text and literal
     // digest-shaped text use the native prompt sidecar, never upload rights.
     pub(super) fn long_text(&self, request: &Request) -> Option<uploads::More> {
@@ -268,8 +273,7 @@ impl Record {
         tx.execute("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?1,?8,?9)",
             (&id,caller,&self.operation,&self.input_digest,&self.purpose,scope,child,&self.text_digest,now))?;
         if let Some(pin) = &self.image {
-            ensure!(create, "image continuation unavailable");
-            images::save(tx, pin, scope, caller, child, &id)?;
+            images::save(tx, pin, scope, caller, child, &id, create)?;
         } else if !create {
             ensure!(
                 !image_child(tx, child)?,

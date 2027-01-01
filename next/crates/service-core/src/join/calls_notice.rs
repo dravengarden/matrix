@@ -38,7 +38,7 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
     // The native result reader is also responsible for delivery of an image.
     let changed = tx.execute(
         "UPDATE agent_calls SET state=?,ended_ms=?,
-        notice_text=CASE WHEN input_digest GLOB 'notify:image_generate:*' THEN ? ELSE ? END,
+        notice_text=CASE WHEN input_digest GLOB 'notify:image_*:*' THEN ? ELSE ? END,
         notice=CASE WHEN input_digest LIKE 'silent:%' THEN 'dropped' ELSE 'owed' END
         WHERE call=? AND state='open'",
         (state, now, notice("call_id"), notice("call"), id),
@@ -909,6 +909,7 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
         ("silent:analysis:abc", "dropped"),
         ("notify:design_review:abc", "owed"),
         ("notify:image_generate:abc", "owed"),
+        ("notify:image_edit:abc", "owed"),
         ("abcdef", "owed"),
     ] {
         tx.execute(
@@ -928,7 +929,7 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
             .1
             .strip_suffix('.')
             .unwrap();
-        let key = if tag == "notify:image_generate:abc" {
+        let key = if tag.starts_with("notify:image_") {
             "call_id"
         } else {
             "call"
