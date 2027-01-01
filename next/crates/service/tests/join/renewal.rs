@@ -441,14 +441,22 @@ async fn without_the_switch_nothing_changes() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn forks_calls_and_agents_keep_the_conversation() -> Result<()> {
     for (sql, outcome) in [
-        ("INSERT INTO service_forks VALUES('n-a','n-other',x'7b7d','t',NULL,'',0)", "fork"),
-        ("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms,state) VALUES('c','n-other','o','d','task','a','n-a','p','t',1,'finished')", "ineligible"),
+        (
+            "INSERT INTO service_forks VALUES('n-a','n-other',x'7b7d','t',NULL,'',0)",
+            "fork",
+        ),
+        (
+            "INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms,state) VALUES('c','n-other','o','d','task','a','n-a','p','t',1,'finished')",
+            "ineligible",
+        ),
     ] {
         let mut l = rested("codex", 90_000).await?;
         l.host.child.kill().await?;
         let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
-        db.execute_batch(&format!("PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON; {sql}"))
-            .context(outcome)?;
+        db.execute_batch(&format!(
+            "PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON; {sql}"
+        ))
+        .context(outcome)?;
         drop(db);
         l.host = Process::start(&l.cfg).await?;
         l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 6)]).await?;
@@ -469,9 +477,19 @@ async fn a_stopped_turn_can_be_followed_by_a_fresh_conversation() -> Result<()> 
     begins(&mut l.ws, "w", 7, &prompt).await?;
     say(&mut l.ws, "w", 8, usage(91_000)).await?;
     pausing::running(&l, "second").await?;
-    soon(&l.host, &json!({"tag":"stop","session":"n-a","operation":"halt","prompt":"second"})).await?;
+    soon(
+        &l.host,
+        &json!({"tag":"stop","session":"n-a","operation":"halt","prompt":"second"}),
+    )
+    .await?;
     workers::next(&mut l.ws, "cancel_turn").await?;
-    say(&mut l.ws, "w", 9, json!({"event":"turn_ended","turn_id":prompt["command_id"],"stop_reason":"Cancelled"})).await?;
+    say(
+        &mut l.ws,
+        "w",
+        9,
+        json!({"event":"turn_ended","turn_id":prompt["command_id"],"stop_reason":"Cancelled"}),
+    )
+    .await?;
     until(&l, "SELECT count(*)=2 FROM service_end WHERE session='n-a'").await?;
     let alive = vec![worker(&l.start, 9)];
     later(&mut l, 4 * HOUR, alive).await?;
@@ -480,7 +498,10 @@ async fn a_stopped_turn_can_be_followed_by_a_fresh_conversation() -> Result<()> 
     let start = workers::next(&mut l.ws, "ensure_session").await?;
     assert_eq!(start["session"]["agent_session_id"], Value::Null);
     let sent = text(&workers::ready(&mut l.ws, &start, "w2").await?);
-    assert!(sent.contains("second") && sent.ends_with("\n\nthird"), "{sent}");
+    assert!(
+        sent.contains("second") && sent.ends_with("\n\nthird"),
+        "{sent}"
+    );
     l.host.stop().await
 }
 

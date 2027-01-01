@@ -37,6 +37,19 @@ fn sign_in(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// SLOW_PROVIDER, or the one that the other measurements use.
+fn provider() -> String {
+    std::env::var("SLOW_PROVIDER").unwrap_or_else(|_| "codex".into())
+}
+/// SLOW_USED: how full a context is after each turn. Nine tenths of it were
+/// read from the cache.
+fn used(turns: u64) -> u64 {
+    std::env::var("SLOW_USED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20_000 + turns)
+}
+
 struct Worker {
     launch: Value,
     epoch: String,
@@ -63,6 +76,7 @@ impl Peer {
         let w = &self.workers[id];
         let mut v = snapshot(&json!({"session":w.launch}));
         v["worker_epoch"] = json!(w.epoch);
+        v["generation"] = w.launch["generation"].clone();
         v["last_runtime_seq"] = json!(w.seq);
         v["state"] = json!(state);
         v
@@ -170,12 +184,14 @@ impl Peer {
         self.say(
             id,
             at,
-            &json!({"event":"context_usage","used":20000 + self.turns,"size":258_400}),
+            &json!({"event":"context_usage","used":used(self.turns),"size":258_400}),
         );
         self.say(
             id,
             at,
-            &json!({"event":"turn_ended","turn_id":t,"stop_reason":"EndTurn"}),
+            &json!({"event":"turn_ended","turn_id":t,"stop_reason":"EndTurn","usage":{
+                "total_tokens":used(self.turns) + 40,"input_tokens":used(self.turns),
+                "output_tokens":40,"cached_input_tokens":used(self.turns) / 10 * 9}}),
         );
     }
     async fn hear(&mut self, ws: &mut Socket, msg: &Value) -> Result<()> {
@@ -295,6 +311,11 @@ impl Peer {
                         let msg = serde_json::from_str(&t)?;
                         self.hear(ws, &msg).await?;
                     }
+                    Some(Ok(Message::Ping(bytes))) => {
+                        if let Some(facts) = crate::floor::reply(&bytes)? {
+                            ws.send(Message::Text(facts.into())).await?;
+                        }
+                    }
                     Some(Ok(_)) => {}
                     _ => return Ok(false),
                 },
@@ -370,9 +391,13 @@ async fn seed() -> Result<()> {
     let Ok(root) = root() else { return Ok(()) };
     fs::create_dir_all(&root)?;
     let session = PathBuf::from(std::env::var("SESSION_FIXTURE")?).canonicalize()?;
-    let cfg = initialize_account(&root, "codex", true, &binary(), &session)?;
+    let provider = provider();
+    let cfg = initialize_account(&root, &provider, true, &binary(), &session)?;
     let mut config: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     config["signin"]["session_seconds"] = json!(43200);
+    if provider == "antigravity" {
+        config["floors"] = json!({"fixture":crate::floor::set(&root)?});
+    }
     if let Ok(more) = std::env::var("SLOW_OFFERS") {
         let offers: serde_json::Map<String, Value> = serde_json::from_slice(&fs::read(more)?)?;
         config.as_object_mut().unwrap().extend(offers);
@@ -399,7 +424,7 @@ async fn seed() -> Result<()> {
     let minute = Duration::from_secs(60);
     for s in 0..count("SLOW_SESSIONS", 5) {
         let id = format!("n-t{s:07}");
-        ask(&host, &json!({"tag":"create","session":id,"operation":format!("c-{s:07}"),"provider":"codex","first":format!("Please work on module {s} and repair the failing test.")})).await?;
+        ask(&host, &json!({"tag":"create","session":id,"operation":format!("c-{s:07}"),"provider":provider,"first":format!("Please work on module {s} and repair the failing test.")})).await?;
         // Every fifth is as long as a day of work.
         for n in 0..count("SLOW_PROMPTS", if s % 5 == 4 { 28 } else { 15 }) {
             if n > 0 {
@@ -421,7 +446,13 @@ async fn seed() -> Result<()> {
                 break;
             }
             if worker["state"] == "available" {
-                let _ = ask(&host, &json!({"tag":"end_worker","operation":format!("end-{s}-{n}"),"session":id,"attempt_id":worker["attempt_id"]})).await;
+                // A conversation that a prompt alone wakes again was put to sleep.
+                let end = if std::env::var_os("SLOW_USED").is_some() {
+                    json!({"tag":"hibernate","operation":format!("end-{s}-{n}"),"session":id})
+                } else {
+                    json!({"tag":"end_worker","operation":format!("end-{s}-{n}"),"session":id,"attempt_id":worker["attempt_id"]})
+                };
+                let _ = ask(&host, &end).await;
             }
             let until = Instant::now() + Duration::from_millis(100);
             peer.run(&mut ws, minute, |_| Instant::now() > until)
@@ -458,7 +489,8 @@ async fn serve() -> Result<()> {
     let cfg = root.join("settings.json");
     let mut config: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     config["page"] = json!(std::env::var("SLOW_PAGE")?);
-    config["listen"] = json!("127.0.0.1:8081");
+    config["listen"] =
+        json!(std::env::var("SLOW_LISTEN").unwrap_or_else(|_| "127.0.0.1:8081".into()));
     if let Ok(more) = std::env::var("SLOW_CONFIG") {
         let more: serde_json::Map<String, Value> = serde_json::from_str(&more)?;
         config.as_object_mut().unwrap().extend(more);
@@ -468,6 +500,9 @@ async fn serve() -> Result<()> {
     let machine: Value = serde_json::from_slice(&fs::read(root.join("machine"))?)?;
     let key = PathBuf::from(machine["key"].as_str().unwrap());
     let enc = machine["encryption"].as_str().unwrap().to_owned();
+    if config["floors"].is_object() {
+        crate::floor::set(&root)?;
+    }
     let host = Process::start_with(&cfg, &binary()).await?;
     let mut peer = Peer::default();
     let mut ws = peer.dial(&host, &key, &enc).await?;

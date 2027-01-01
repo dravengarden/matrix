@@ -9,7 +9,12 @@ thread_local! {
 /// of the configuration.
 pub fn set(root: &Path) -> Result<Value> {
     let key = root.join("key");
-    let (path, digest) = Floor::policy(root, &keypair(&key)?)?;
+    let public = if key.exists() {
+        fs::read_to_string(key.with_extension("pub"))?
+    } else {
+        keypair(&key)?
+    };
+    let (path, digest) = Floor::policy(root, public.trim())?;
     let rule = json!({"path":path,"digest":digest});
     let connection = String::new();
     RULE.set(Some(Floor {

@@ -493,9 +493,7 @@ fn prompts(tx: &Transaction<'_>, session: &str, after: u64) -> Result<Vec<String
     let mut found = Vec::new();
     for row in rows {
         let (id, by) = row?;
-        if !notice(&id)
-            && serde_json::from_slice::<Principal>(&by)?.signed_in()
-        {
+        if !notice(&id) && serde_json::from_slice::<Principal>(&by)?.signed_in() {
             found.push(id);
         }
     }
@@ -504,7 +502,8 @@ fn prompts(tx: &Transaction<'_>, session: &str, after: u64) -> Result<Vec<String
 
 /// A reminder or the end of a call, which the service wrote by itself.
 fn notice(id: &str) -> bool {
-    id.strip_prefix("command:notice").is_some_and(|rest| rest.starts_with([':', '-']))
+    id.strip_prefix("command:notice")
+        .is_some_and(|rest| rest.starts_with([':', '-']))
 }
 
 /// The last message in which the agent said something.

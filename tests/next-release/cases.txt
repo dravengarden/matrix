@@ -225,6 +225,9 @@ removedDraft
 removedTarget
 rename
 renewal
+cacheAntigravity
+cacheCodex
+cacheUnlisted
 repinReply
 repository
 restoredBootstrap

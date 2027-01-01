@@ -608,8 +608,9 @@ export class PageRoutes {
     const cache = this.app.migrating ? null : cachePath.exec(url.pathname);
     if (cache != null) {
       // As above, a switch is never held or sent again over a reconnect.
+      // The list of offers can be late. Only one that says no is believed.
       if (req.method === "GET") await this.waitForList(req.signal);
-      if (!record(this.app.choice) || this.app.choice["cache_renewal"] !== true) return this.app.no("Cache view unavailable", 409);
+      if (record(this.app.choice) && this.app.choice["cache_renewal"] !== true) return this.app.no("Cache view unavailable", 409);
       return sessionCache(req, cache[1] ?? "", cache[2] ?? "", this.app.call).catch(() => this.app.no("Cache view unavailable", 503));
     }
     if (allowLinks && record(this.app.choice) && this.app.choice["session_replace"] === true && url.search === "") {

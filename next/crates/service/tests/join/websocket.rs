@@ -328,9 +328,12 @@ async fn no_account_stays_held() -> Result<()> {
 pub(super) async fn enroll(host: &Process, root: &Path) -> Result<(PathBuf, String)> {
     let key = root.join("key");
     // A network rule names the key, so it may be there already.
-    let public = match fs::read_to_string(key.with_extension("pub")) {
-        Ok(known) => known.trim().to_owned(),
-        Err(_) => keypair(&key)?,
+    let public = if key.exists() {
+        fs::read_to_string(key.with_extension("pub"))?
+            .trim()
+            .to_owned()
+    } else {
+        keypair(&key)?
     };
     let encryption = STANDARD.encode([1; 32]);
     let enrollment = serde_json::to_string(&EnrollmentRequest {

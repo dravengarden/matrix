@@ -246,6 +246,38 @@ older rows stay in the ledger. `--check-call-rollback` names a session until
 the old worker has ended, because an earlier release would continue its
 conversation.
 
+The optional top-level `cache_renewal` flag defaults to false. A Provider keeps
+the prompt of a conversation in its cache for a limited time. When a long
+conversation rested longer than that, its next prompt would pay for all of it
+again, so it goes on in a fresh conversation in the same session instead.
+
+- It applies when a person writes, the context holds `min_context_tokens` or
+  more (80,000), and the agent did nothing for `idle_minutes` of its Provider
+  (Codex 240, Antigravity 60). A worker that is still there ends first, as in
+  hibernation.
+- It does not apply to slash commands, reminders, notices, prompts of agents,
+  automations, sessions that are calls of another one, or a native fork. It
+  waits for running turns, background work, open calls, watches and side
+  questions. Without a usage figure since the last compaction nothing changes.
+- The first prompt carries a short digest: the first request, the last ones,
+  the last reply, and how to read the earlier history with the session tools.
+  It is repeated until the agent says something. Pages show what the person
+  wrote, and one line where the fresh conversation began. Nothing is removed.
+- The marker, the digest and the forgotten conversation are one write with the
+  start of the worker. A stop of the service at any point leaves the old
+  conversation or the new one.
+- A person switches it with `PUT /v1/settings/cache` for all sessions, and with
+  `PUT /v1/cache/choice` for one (`enabled` null follows the settings).
+  `POST /v1/cache` shows how long a session rested, what its next prompt will
+  do and what its turns read from the cache.
+- `service_cache_decisions` keeps the outcome of every start after a rest of
+  five minutes or more, as counts and times.
+
+Release the service with the flag off first. An earlier release knows neither
+the flag nor the tables, and its return check refuses a ledger with rows in
+them. Turn the flag on when the release to return to knows it too. Turning it
+off later stops further renewals and keeps the renewed sessions as they are.
+
 The optional top-level `context` and `compact` flags default to false and only
 offer functions of the page. `context` shows the last figures a worker
 reported. After a compaction they are marked as old until its next report.
