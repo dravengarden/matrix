@@ -114,10 +114,12 @@ async fn a_question_without_a_place_is_not_sent() {
         asked("antigravity", "next-one", Some("cow")),
         asked("codex", "next-two", Some("cow")),
         asked("codex", "next-one", None),
-        asked("codex", "next-one", Some("matrix")),
     ] {
         assert_eq!(all.ask(&who, &recall()).await.status, 503);
     }
+    // The name of a granted project is no row: refused here, and no outage.
+    let other = asked("codex", "next-one", Some("matrix"));
+    assert_eq!(all.ask(&other, &recall()).await.status, 403);
     assert!(listener.accept().is_err());
     let missing = client(&dir.path().join("absent"));
     let who = asked("codex", "next-one", Some("cow"));

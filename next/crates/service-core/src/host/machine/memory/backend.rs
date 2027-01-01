@@ -201,7 +201,19 @@ impl Client {
         identity: &MemoryIdentity,
         request: &MemoryRequest,
     ) -> Result<MemoryResponse, Fault> {
-        let outgoing = self.request(identity, request).ok_or(Fault::Setup)?;
+        let (own, machine) = self.known(identity).ok_or(Fault::Setup)?;
+        let workspace = identity.workspace.as_deref().ok_or(Fault::Setup)?;
+        // As the backend answers for a project without a grant: nothing is
+        // broken, so nobody is told that memory is unavailable.
+        let Some(project) = own.project(machine, workspace) else {
+            return Ok(MemoryResponse {
+                status: 403,
+                body: r#"{"error":"project_not_mapped"}"#.into(),
+            });
+        };
+        let outgoing = self
+            .request(identity, request, own, machine, project)
+            .ok_or(Fault::Setup)?;
         let mut reply = outgoing.send().await.map_err(|_| Fault::Silent)?;
         let status = reply.status().as_u16();
         let mut bytes = Vec::new();
@@ -215,14 +227,19 @@ impl Client {
         Ok(MemoryResponse { status, body })
     }
 
+    fn known(&self, identity: &MemoryIdentity) -> Option<(&Binding, &str)> {
+        let own = self.bindings.get(&identity.provider)?;
+        Some((own, self.machines.get(&identity.machine)?))
+    }
+
     fn request(
         &self,
         identity: &MemoryIdentity,
         request: &MemoryRequest,
+        own: &Binding,
+        machine: &str,
+        project: &str,
     ) -> Option<reqwest::RequestBuilder> {
-        let own = self.bindings.get(&identity.provider)?;
-        let machine = self.machines.get(&identity.machine)?;
-        let project = own.project(machine, identity.workspace.as_deref()?)?;
         let binding = json!({"project":project,"machine":machine,"session":identity.session});
         // The worker's own claim is replaced. An MCP message has only the header.
         let body = if request.path == "/mcp" {
