@@ -578,6 +578,7 @@ test("transcript's three loading stages retain announcements, wave shapes and re
       );
       assertStringIncludes(readable, 'data-transcript-loading-fill="true"');
       assertStringIncludes(readable, "Loading earlier messages");
+      assertStringIncludes(readable, "justify-content:flex-end;");
       assert(!readable.includes("MuiSkeleton-wave"));
       const paused = render(
         createElement(TranscriptLoadingFill, {

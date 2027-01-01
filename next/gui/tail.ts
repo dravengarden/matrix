@@ -1,7 +1,7 @@
 import { isTruthy } from "./truth.ts";
 // A tab-local transport cache. Never paint from these bytes. Even an unchanged
 // page needs a fresh, authenticated read and a match of all reused events.
-import { record } from "../crates/service/contract.generated.ts";
+import { decodeTranscript, fromService, record, Refusal, type T_Transcript } from "../crates/service/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
 
 const cache = "matrix.tab-tail.";
@@ -69,14 +69,20 @@ export async function savedTail(session: string, scope: string | undefined): Pro
 // chunks go through the same contract, position checks and tab-cache digest.
 export function expandPieces(raw: unknown): unknown {
   if (!record(raw) || !("pieces" in raw)) return raw;
-  const { pieces, ...page } = raw;
+  const { pieces, worker = "", ...page } = raw;
+  if (typeof worker !== "string" || worker.length > 512 || (worker !== "" && !worker.endsWith('"runtime_seq":')))
+    throw new Error("Invalid transcript worker prefix");
   if (!Array.isArray(pieces) || pieces.length > 128 || "events" in page || "reuse" in page)
     throw new Error("Invalid transcript pieces");
   const events: unknown[] = [];
   const parts: unknown[] = pieces;
   for (const part of parts) {
     if (!record(part) || !("texts" in part)) {
-      events.push(part);
+      if (worker !== "") {
+        if (!record(part) || typeof part["frame"] !== "string" || part["frame"].length + worker.length > 4096)
+          throw new Error("Invalid transcript frame");
+        events.push({ ...part, frame: worker + part["frame"] });
+      } else events.push(part);
       continue;
     }
     const { position, seq, left, middle, right, text_first: reversed, texts } = part;
@@ -88,11 +94,27 @@ export function expandPieces(raw: unknown): unknown {
     const literals: unknown[] = texts;
     for (const [i, text] of literals.entries()) {
       const number = String(seq + i);
-      if (typeof text !== "string" || left.length + middle.length + right.length + text.length + number.length > 4096)
+      if (typeof text !== "string" || worker.length + left.length + middle.length + right.length + text.length + number.length > 4096)
         throw new Error("Invalid transcript chunk");
       const frame = reversed ? left + text + middle + number + right : left + number + middle + text + right;
-      events.push({ position: position + i, frame });
+      events.push({ position: position + i, frame: worker + frame });
     }
   }
   return { ...page, events };
+}
+
+
+// Decode both halves under the standard event limits. The caller checks
+// every position across the seam before the reader can see the opening.
+export function openingScreen(raw: unknown): T_Transcript | undefined {
+  if (!record(raw) || !("screen" in raw)) return;
+  const parts = raw["screen"];
+  if (!Array.isArray(parts) || parts.length !== 2 || Object.keys(raw).length !== 1)
+    throw new Error("Invalid opening screen");
+  const older = fromService(() => decodeTranscript(expandPieces(parts[0])));
+  const latest = fromService(() => decodeTranscript(expandPieces(parts[1])));
+  if (older instanceof Refusal || latest instanceof Refusal || older.first !== latest.first ||
+      older.last !== latest.last || older.events.length < 1 || older.events.length > 32 ||
+      latest.events.length !== 128) throw new Error("Invalid opening packets");
+  return { ...latest, events: [...older.events, ...latest.events] };
 }

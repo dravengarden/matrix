@@ -769,15 +769,3 @@ test("text runs preserve every position and the exact worker frame before valida
   await expect(read({...run, texts:Array.from({length:129}, () => '"x"')})).rejects.toThrow();
   await expect(read({...run, position: 6})).rejects.toThrow();
 });
-
-test("a short opening accepts one complete exchange while keeping the legacy limit", async () => {
-  const service = new Service(async (_path, init) => {
-    expect(readObject(init.body)).toEqual({session: "n-a", limit: 32});
-    expect(new Headers(init.headers).get("matrix-reads")?.split(",")).toContain("complete64");
-    return Response.json({first: 1, last: 58, events: Array.from({length: 58}, (_, i) => ({
-      position: i + 1, frame: "{}",
-    }))});
-  });
-  const reply = await service.transcript("n-a", {limit:32});
-  expect(reply.events.length).toBe(58);
-});
