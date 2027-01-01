@@ -6,6 +6,8 @@ export interface Hit {
   /** The first frame of the message. The page names the message by it. */
   readonly position: number;
   readonly person: boolean;
+  /** Another session or Matrix itself wrote it, not the person. */
+  readonly by?: "session" | "notice";
   readonly text: string;
 }
 export interface Hits {
@@ -181,7 +183,7 @@ class Panel {
   }
 
   #row(hit: Hit, signal: AbortSignal): HTMLButtonElement {
-    const row = this.#button((hit.person ? "You: " : "Agent: ") + hit.text);
+    const row = this.#button((hit.by === "session" ? "Session: " : hit.by === "notice" ? "Matrix: " : hit.person ? "You: " : "Agent: ") + hit.text);
     row.dataset["foundMessage"] = String(hit.position);
     row.title = hit.text;
     row.addEventListener("click", () => {

@@ -826,6 +826,11 @@ fn codex_deepseek_uses_only_a_persons_key() -> Result<()> {
 }
 
 #[test]
+fn pi_deepseek_uses_only_a_persons_key() -> Result<()> {
+    check_shared_key("matrix-pi-deepseek")
+}
+
+#[test]
 fn deepseek_harness_uses_only_a_persons_key() -> Result<()> {
     check_shared_key("deepseek-harness")
 }
@@ -1700,6 +1705,7 @@ fn a_replacement_key_requires_confirmation_on_each_machine() -> Result<()> {
         "codex-deepseek",
         "claude-deepseek",
         "deepseek-harness",
+        "matrix-pi-deepseek",
     ] {
         let dir = tempfile::tempdir()?;
         let w = World::provider(dir.path(), provider)?;

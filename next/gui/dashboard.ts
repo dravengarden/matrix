@@ -13,7 +13,7 @@ import {
 import { accountActionForPerson } from "./settings.ts";
 import { limits, refreshWindows, emptyUsage, unread } from "./quota.ts";
 import { agentUse, resets } from "./accountRights.ts";
-import { accounts } from "./accounts.ts";
+import { accounts, paidKey } from "./accounts.ts";
 import { accountName, machineName } from "./names.ts";
 import { homes } from "./placements.ts";
 import { NO_SERVICE_ACCOUNT } from "./providerMarks.ts";
@@ -112,16 +112,13 @@ const signedOut = (raw: unknown, waiting: readonly string[], signedIn: boolean) 
   targets: waiting.map((machine) => ({ machine_id: machineName(raw, machine), state: "pending" })),
 });
 
-const paidKey = (provider: string) =>
-  ["matrix-pi-openai", "codex-deepseek", "deepseek-harness", "claude-deepseek"].includes(provider);
-
 function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
   presented.set(dataset, new Map(rows.filter(row => clearable(row) != null).map((row) => [row.label, identity(row)])));
   const defaults = Object.fromEntries(
     rows.filter((r) => r.primary).map((r) => [r.provider, id(r.label)]),
   );
-  // These Machine receipts belong to the local operator. Expose only status.
-  // The display catalog has no secret_input method, so the field stays disabled.
+  // Only the state of a key is shown, never the key. The catalog opens the
+  // field while the service accepts sign-in, and keyEntry.ts sends it once.
   const keys = rows.filter(r => paidKey(r.provider));
   return answer({
     dataset,
@@ -287,7 +284,7 @@ async function providerDashboard(req:Request,path:string,raw:Json,dataset:Json,c
     if (new Set(rows.map((r) => r.label)).size !== rows.length)
       throw new Error("Ambiguous account");
     return rows.filter((r) => r.provider === "codex" || r.provider === "antigravity" ||
-      (["grok", "claude-code", "codex-deepseek", "deepseek-harness", "claude-deepseek", "matrix-pi-openai"].includes(r.provider) &&
+      ((r.provider === "grok" || r.provider === "claude-code" || paidKey(r.provider)) &&
         placed.some(a => a.scope === r.label && a.provider === r.provider)));
   };
   if (req.method === "POST" && path.endsWith("/controls")) {

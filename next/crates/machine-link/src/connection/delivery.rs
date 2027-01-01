@@ -757,6 +757,7 @@ impl<L: Ledger> Link<L> {
                             | "matrix-pi-openai"
                             | "codex-deepseek"
                             | "deepseek-harness"
+                            | "matrix-pi-deepseek"
                             | "claude-deepseek"
                     ) && envelope.action != machine_wire::ProviderAuthAction::Apply)
                 {
@@ -767,6 +768,7 @@ impl<L: Ledger> Link<L> {
                     envelope.provider_id.as_str(),
                     "codex-deepseek"
                         | "deepseek-harness"
+                        | "matrix-pi-deepseek"
                         | "claude-deepseek"
                         | "grok"
                         | "matrix-pi-openai"

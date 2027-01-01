@@ -1,11 +1,12 @@
 import { isTruthy } from "./truth.ts";
 import { offer } from "./recovery.ts";
+import { isNotice } from "./notices.ts";
 import type { T_Entry } from "../crates/service/contract.generated.ts";
 import { acknowledged, type Service } from "./service.ts";
 
 export const paidReturn = (item: T_Entry): boolean =>
   item.state.tag === "kept" && item.state.reason === "Paid prompt not sent." &&
-  item.origin === undefined && item.moved === undefined;
+  !isNotice(item) && item.moved === undefined;
 
 // Same operation as the history reader. Two tabs may choose differently,
 // but the draft and prompt writers exclude one another under this number.

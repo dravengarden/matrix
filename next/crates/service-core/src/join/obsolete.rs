@@ -20,7 +20,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-fn broken() -> InputIssue {
+pub(super) fn broken() -> InputIssue {
     InputIssue {
         input_id: "dispatch".into(),
         state: IssueState::Held,

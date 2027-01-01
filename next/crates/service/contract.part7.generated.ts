@@ -206,11 +206,17 @@ export function decodeFollowed(raw: unknown): T_Followed | Refusal {
   return { page: v_page, ...(v_record === undefined ? {} : { record: v_record }), ...(v_order === undefined ? {} : { order: v_order }) };
 }
 
-export type T_FoundMessage = { readonly position: T_Count; readonly person: T_CallFlag; readonly text: T_Detail };
+export type T_FoundBy = "session" | "notice";
+
+export function decodeFoundBy(raw: unknown): T_FoundBy | Refusal {
+  return raw === "session" || raw === "notice" ? raw : new Refusal("", "session | notice", raw);
+}
+
+export type T_FoundMessage = { readonly position: T_Count; readonly person: T_CallFlag; readonly by?: T_FoundBy; readonly text: T_Detail };
 
 export function decodeFoundMessage(raw: unknown): T_FoundMessage | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["position", "person", "text"];
+  const keys: readonly string[] = ["position", "person", "by", "text"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "position")) return new Refusal("position", "required");
   const v_position = decodeCount(raw["position"]);
@@ -218,10 +224,12 @@ export function decodeFoundMessage(raw: unknown): T_FoundMessage | Refusal {
   if (!Object.hasOwn(raw, "person")) return new Refusal("person", "required");
   const v_person = decodeCallFlag(raw["person"]);
   if (v_person instanceof Refusal) return v_person.at("person");
+  const v_by = Object.hasOwn(raw, "by") ? decodeFoundBy(raw["by"]) : undefined;
+  if (v_by instanceof Refusal) return v_by.at("by");
   if (!Object.hasOwn(raw, "text")) return new Refusal("text", "required");
   const v_text = decodeDetail(raw["text"]);
   if (v_text instanceof Refusal) return v_text.at("text");
-  return { position: v_position, person: v_person, text: v_text };
+  return { position: v_position, person: v_person, ...(v_by === undefined ? {} : { by: v_by }), text: v_text };
 }
 
 export type T_FoundMessages = readonly T_FoundMessage[];
@@ -768,22 +776,4 @@ export function decodePinList(raw: unknown): T_PinList | Refusal {
   const v_docs = decodePinRows(raw["docs"]);
   if (v_docs instanceof Refusal) return v_docs.at("docs");
   return { docs: v_docs };
-}
-
-export type T_PinMessage = { readonly session: T_Id; readonly first: T_Count; readonly last: T_Count };
-
-export function decodePinMessage(raw: unknown): T_PinMessage | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "first", "last"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  if (!Object.hasOwn(raw, "first")) return new Refusal("first", "required");
-  const v_first = decodeCount(raw["first"]);
-  if (v_first instanceof Refusal) return v_first.at("first");
-  if (!Object.hasOwn(raw, "last")) return new Refusal("last", "required");
-  const v_last = decodeCount(raw["last"]);
-  if (v_last instanceof Refusal) return v_last.at("last");
-  return { session: v_session, first: v_first, last: v_last };
 }

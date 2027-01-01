@@ -6869,10 +6869,31 @@ impl<'de> serde::Deserialize<'de> for Forked {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum FoundBy {
+    #[serde(rename = "session")]
+    Session,
+    #[serde(rename = "notice")]
+    Notice,
+}
+impl TryFrom<String> for FoundBy {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "session" => Ok(Self::Session),
+            "notice" => Ok(Self::Notice),
+            _ => Err(format!("expected FoundBy, got {:?}", value)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct FoundMessage {
     pub position: Count,
     pub person: CallFlag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<FoundBy>,
     pub text: Detail,
 }
 impl<'de> serde::Deserialize<'de> for FoundMessage {
@@ -6882,6 +6903,8 @@ impl<'de> serde::Deserialize<'de> for FoundMessage {
         struct Wire {
             position: Count,
             person: CallFlag,
+            #[serde(default, deserialize_with = "present")]
+            by: Option<FoundBy>,
             text: Detail,
         }
         let wire: Wire = object(d)?;
@@ -6901,6 +6924,7 @@ impl<'de> serde::Deserialize<'de> for FoundMessage {
         Ok(Self {
             position: wire.position,
             person: wire.person,
+            by: wire.by,
             text: wire.text,
         })
     }
