@@ -17,6 +17,8 @@ use tokio::sync::broadcast;
 
 struct Shared {
     count: AtomicU64,
+    /// The number of the last notice.
+    told: AtomicU64,
     /// A state is gathered in several reads of the ledger. Two of one session
     /// one after the other, or the later number could have the older half.
     rows: [Mutex<()>; 64],
@@ -33,13 +35,15 @@ impl Notices {
     pub(crate) fn new() -> Self {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
+            .map_or(0, |d| d.as_millis() as u64)
+            // Room for a thousand changes in each millisecond, and far
+            // below the largest number a page can hold.
+            * 1024;
         Self {
             tell: broadcast::channel(256).0,
             shared: Arc::new(Shared {
-                // Room for a thousand changes in each millisecond, and far
-                // below the largest number a page can hold.
-                count: AtomicU64::new(now * 1024),
+                count: AtomicU64::new(now),
+                told: AtomicU64::new(now),
                 rows: std::array::from_fn(|_| Mutex::new(())),
             }),
         }
@@ -50,7 +54,13 @@ impl Notices {
     /// After the change is in the ledger.
     pub(crate) fn send(&self, session: String) {
         let order = self.next();
+        // Before it is told: who begins to listen after that finds it here.
+        self.shared.told.fetch_max(order, Ordering::SeqCst);
         let _ = self.tell.send((session, order));
+    }
+    /// Ask after `subscribe`. No notice with a higher number is missed then.
+    pub(crate) fn told(&self) -> u64 {
+        self.shared.told.load(Ordering::SeqCst)
     }
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<(String, u64)> {
         self.tell.subscribe()

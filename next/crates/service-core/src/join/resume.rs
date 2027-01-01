@@ -41,11 +41,10 @@ impl Joined {
             .db
             .read_with(|tx| machine::view(tx, session))?
             .is_some_and(|v| v.exited);
-        let mut cursor = 0;
-        while exited {
-            let page = self.db.unclaimed(cursor, 64)?;
-            let Some(last) = page.last() else { break };
-            cursor = last.cursor;
+        let mut cursor = exited.then_some(0);
+        while let Some(after) = cursor {
+            let page = self.db.unclaimed(after, 64)?;
+            cursor = page.last().map(|last| last.cursor);
             if page
                 .iter()
                 .any(|p| p.actor == key(session) && p.effect.kind == "write_prompt")

@@ -742,9 +742,9 @@ impl Joined {
         ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         let beats = crate::http::reads(headers, "beat");
         let orders = crate::http::reads(headers, "order");
-        // The first line then names the time from which nothing is missed. A
-        // list that was begun later needs no second reading behind the line.
-        let mut began = crate::http::reads(headers, "began").then(|| self.notices.next());
+        // The first line then names the last notice that is not in this watch.
+        // A list that was begun after that needs no second reading.
+        let mut began = crate::http::reads(headers, "began").then(|| self.notices.told());
         let lines = stream::unfold((rx, ticks), move |(mut rx, mut ticks)| {
             let began = began.take();
             async move {
