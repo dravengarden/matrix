@@ -330,6 +330,10 @@ impl Intake {
     }
 }
 
+/// So many pages of a session list at once. All reads share one connection, and
+/// threads that take it from each other for every short read are slower.
+static LISTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
 impl Joined {
     pub(crate) fn with_traces(mut self, traces: Option<traces::Traces>) -> Self {
         self.traces = traces;
@@ -1339,7 +1343,9 @@ impl Joined {
             let recent = crate::http::RECENT
                 .try_with(Clone::clone)
                 .unwrap_or_default();
+            let place = LISTS.acquire().await?;
             tokio::task::spawn_blocking(timings::carry_call(move || {
+                let _place = place;
                 crate::http::RECENT.sync_scope(recent, || service.read(&owner, &request))
             }))
             .await?
