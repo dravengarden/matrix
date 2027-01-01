@@ -371,6 +371,27 @@ def slept(w):
     done("a resumed session works in its old worktree")
 
 
+def unheard(w):
+    """Stop is on its way to the head and never arrives. Then the head is gone."""
+    prompt = w.do("prompt", "n-beta", text="slow unheard")
+    until(lambda: marks(TWO, "unheard") == ["begin\n"], 30, lambda: w.raw("n-beta")[-2000:])
+    w.lines[HEAD].delay = 60
+    w.do("stop", "n-beta", prompt=prompt)
+    time.sleep(1)
+    w.kill_machine(HEAD)
+    w.lines[HEAD].delay = 0
+    w.lines[HEAD].cut()
+    until(lambda: "were stopped" in (w.issue("n-beta").get("reason") or ""), 7, lambda: (marks(TWO, "unheard"), w.view("n-beta")))
+    time.sleep(9)
+    assert marks(TWO, "unheard") == ["begin\n"], ("the command went on", marks(TWO, "unheard"))
+    w.machine(HEAD)
+    w.connected()
+    w.answer("n-beta", "slow unheard", 60)
+    settle(w, "n-beta")
+    still_works(w, "n-beta", "after-unheard", TWO)
+    done("Stop ends the command although the worker Machine went away while it was sent")
+
+
 def away(w):
     """The head is gone. What it asked for still obeys a person."""
     prompt = w.do("prompt", "n-beta", text="slow away")
@@ -558,6 +579,7 @@ def main():
             # The network rule of this guest names one Machine, the head.
             both(w)
         away(w)
+        unheard(w)
         removed(w)
         erased(w)
         measure(w)
