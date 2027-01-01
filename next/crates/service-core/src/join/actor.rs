@@ -35,6 +35,10 @@ impl TurnHost for Host {
     fn after_commit(&mut self) {
         if !self.staged {
             self.service.changed(&self.session);
+            if self.event.is_some() || self.intake.as_ref().is_some_and(|i|
+                matches!(&i.input,a::Input::Message(m) if serde_json::from_str::<Value>(&m.payload).is_ok_and(|v|v["tag"]=="approve"))) {
+                self.service.notify_watchers(&self.session);
+            }
             self.service.check_pending();
         }
     }
@@ -578,6 +582,9 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 again::requeue(tx, session, op, attempt)?;
             }
             let Some(pos)=&self.event else{return Ok(())};
+            if self.service.vault {
+                renewed::completed(tx, session, pos)?;
+            }
             if let Some(push)=&self.service.push {
                 pos.record_push(tx,session,push)?;
             }

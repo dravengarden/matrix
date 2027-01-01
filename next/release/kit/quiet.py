@@ -40,7 +40,18 @@ try:
         for actor, body in db.execute("SELECT actor,body FROM log WHERE (actor,revision) IN "
                                       "(SELECT actor,max(revision) FROM log GROUP BY actor) ORDER BY actor"):
             kind, name = actor.split(":", 1)
-            state = json.loads(json.loads(body)["proposal"]["state"])
+            turn = json.loads(body)
+            proposal = turn["proposal"]
+            # ledger/erase.rs keeps empty receipts for references that survive
+            # erasure. Require the exact empty shape and join/purge.rs proof.
+            if (kind in ("session", "end", "steer", "aside") and name and turn.get("actor") == actor
+                    and proposal == dict(state="", log=[], messages=[], timers=[], effects=[])
+                    and name not in active and name not in unsettled and name not in ending
+                    and db.execute("SELECT 1 FROM service_tree_names WHERE name=?1 "
+                                   "AND NOT EXISTS(SELECT 1 FROM service_sessions WHERE session=?1)",
+                                   (name,)).fetchone()):
+                continue
+            state = json.loads(proposal["state"])
             if kind == "end":
                 # The End decisions of a session that was trashed or hibernated: always an empty state. Whether an End
                 # is unsettled is in service_ends and attempts, told below with the session itself.
@@ -48,11 +59,10 @@ try:
                     raise ValueError("an End with a state")
                 ended.add(name)
                 continue
-            if kind == "steer":
-                # The Steers of a session: always an empty state. One that is under way is an unsettled attempt of the session
-                # inside a running turn, both told with the session itself.
-                if state:
-                    raise ValueError("a Steer with a state")
+            if kind in ("steer", "aside"):
+                # Both use {}. Pending writes are counted by session in attempts.
+                if state != {}:
+                    raise ValueError("unexpected steer or aside state")
                 ended.add(name)
                 continue
             if kind != "session":
@@ -82,7 +92,7 @@ try:
                 says.append("an unclear prompt, a person must look (no reason to wait)")
             print(f"  {name}: {', '.join(says) or 'idle'}")
         if (ended | ending | set(unsettled)) - known:
-            raise ValueError("an End, a Steer or a write without its session")
+            raise ValueError("an End, a Steer, an aside or a write without its session")
 except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
     print(f"cannot tell: {type(error).__name__}")
     sys.exit(1)

@@ -1,3 +1,4 @@
+import { uiSize } from "./ui/tokens/designTokens";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Box,
@@ -158,7 +159,7 @@ function ProviderRolloverRow({
                 variant="outlined"
                 data-provider-keepalive-cadence={provider.id}
                 label={`Keepalive · ${usageCacheIntervalLabel(provider.id) || "5h30m"}`}
-                sx={{ height: 19, fontSize: "0.68rem", color: "text.secondary" }}
+                sx={{ height: uiSize(19), fontSize: "0.68rem", color: "text.secondary" }}
               />
             </Tooltip>
           )}
@@ -172,7 +173,7 @@ function ProviderRolloverRow({
                 data-provider-7d-cache-share={provider.id}
                 color={shareChipColor(shareMetricTone(sevenDay.cachedShare))}
                 label={`7d · ${formatSharePercent(sevenDay.cachedShare)}`}
-                sx={{ height: 19, fontSize: "0.68rem", fontWeight: 600 }}
+                sx={{ height: uiSize(19), fontSize: "0.68rem", fontWeight: 600 }}
               />
             </Tooltip>
           )}

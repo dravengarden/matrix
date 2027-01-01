@@ -8,6 +8,15 @@
   "backup": "/var/lib/matrix-next/backups",
   "page": "@out@/share/matrix-next/page",
   "signin": {
+    "protocol": "v4",
+    "v1_profile": {
+      "issuer": "https://cardea.stormbird.xyz/oidc/v1",
+      "principal_id": "<registered-client>",
+      "kid": "<registered-key-id>",
+      "callback_uri": "https://<public-name>/auth/callback",
+      "subject": "<owner-subject>"
+    },
+    "v1_seed_file": "/run/credentials/matrix-next.service/signin-v1-seed",
     "public_origin": "https://<public-name>",
     "issuer": "https://<issuer>/oauth2/v4",
     "client_id": "<registered-client>",

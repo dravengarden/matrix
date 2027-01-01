@@ -1,3 +1,5 @@
+import { weakLine } from "./readAhead";
+import { REPLICA_TAIL_MAX_EVENTS } from "../replicaTail";
 import { apiFetch, apiFetchJson } from "../api/httpClient";
 import { isFreshHydration } from "../hydrationScheduler";
 import { networkDiagnostic, networkLoad } from "../networkUiTelemetry";
@@ -15,7 +17,7 @@ import { retainTimelineState, retainedEventCountForRows } from "../timelineReten
 import { transcriptNeedsHydration, transcriptRetryDelay } from "../transcriptHydrationPolicy";
 import { ACTIVE_HISTORY_HIGH_WATER, ACTIVE_HISTORY_RENDER_ROWS, ACTIVE_HISTORY_TAIL, INACTIVE_HISTORY_TAIL, SESSION_HYDRATION_RETRY_DELAYS_MS } from "./types";
 import { completeQuestionPages, configOptionsRevisions, holdStorePresentation, inFlightLoadOlder, notify, peekedSessions, qClients, qFailure, qStatus, recentHydrations, rt, sessionHydrationRetryTimers, sessionHydrations, setInteractiveState, setState, snapshotGapFills, transcriptEpoch, transcriptIsCached } from "./state";
-import { persistHeld, setTranscriptSyncState } from "./replica";
+import { persistHeld, scheduleReplicaTail, setTranscriptSyncState } from "./replica";
 
 // Immutable pages survive Web deploys. Bump only for incompatible history payloads.
 const HISTORY_SCHEMA_VERSION = "history-v1";
@@ -138,6 +140,10 @@ export function commitOlderPage(sessionId: string, data: NonNullable<Awaited<Ret
   const pagination = new Map(rt.state.pagination);
   pagination.set(sessionId, { reachedStart: data.reached_start, loadingOlder: false, beforeSeq: data.next_before_seq });
   setInteractiveState({ ...rt.state, timelines, pagination });
+  // Short service tails can contain only the end of the latest answer.
+  // Save the joined tail within the same event and byte caps.
+  if ((timelines.get(sessionId)?.length ?? 0) - data.events.length < REPLICA_TAIL_MAX_EVENTS)
+    scheduleReplicaTail(sessionId, true);
 }
 
 export function loadOlder(sessionId: string): Promise<boolean> {
@@ -146,15 +152,19 @@ export function loadOlder(sessionId: string): Promise<boolean> {
   if (existing && existing.epoch === epoch) return existing.promise;
   const pg = rt.state.pagination.get(sessionId);
   if (!pg || pg.reachedStart || pg.loadingOlder || pg.beforeSeq === null) return Promise.resolve(false);
+  if (sessionId === rt.openedSessionId) rt.ops.prefetch.cancel(sessionId);
   const beforeSeq = pg.beforeSeq;
   const controller = new AbortController();
-  const timeout = globalThis.setTimeout(() => controller.abort("history request timed out"), HISTORY_FETCH_TIMEOUT_MS);
+  // A healthy 64 KiB page can outlast six seconds on a relay. Match the
+  // weak-line read budget. Switching sessions still aborts immediately.
+  const timeout = globalThis.setTimeout(() => controller.abort("history request timed out"),
+    weakLine() ? 30_000 : HISTORY_FETCH_TIMEOUT_MS);
   setPagination(sessionId, { ...pg, loadingOlder: true });
   const promise = (async (): Promise<boolean> => {
     try {
       const data = await fetchHistoryPage(sessionId, beforeSeq, controller.signal);
       if ((transcriptEpoch.get(sessionId) ?? 0) !== epoch) return false;
-      if (!data) { setPagination(sessionId, { ...pg, loadingOlder: false }); return false; }
+      if (controller.signal.aborted || !data) { setPagination(sessionId, { ...pg, loadingOlder: false }); return false; }
       commitOlderPage(sessionId, data);
       return data.reached_start || data.next_before_seq !== beforeSeq || data.events.length > 0;
     } catch {
@@ -164,7 +174,7 @@ export function loadOlder(sessionId: string): Promise<boolean> {
       globalThis.clearTimeout(timeout);
     }
   })();
-  const entry = { epoch, promise };
+  const entry = { epoch, controller, promise };
   inFlightLoadOlder.set(sessionId, entry);
   void promise.finally(() => { if (inFlightLoadOlder.get(sessionId) === entry) inFlightLoadOlder.delete(sessionId); });
   return promise;
@@ -174,6 +184,7 @@ export async function loadPreviousQuestionPage(sessionId: string): Promise<boole
   const pg = rt.state.pagination.get(sessionId);
   if (!pg || pg.reachedStart || pg.loadingOlder || pg.beforeSeq === null) return false;
   const epoch = transcriptEpoch.get(sessionId) ?? 0;
+  if (sessionId === rt.openedSessionId) rt.ops.prefetch.cancel(sessionId);
   const beforeSeq = pg.beforeSeq;
   setPagination(sessionId, { ...pg, loadingOlder: true });
   const data = await fetchPreviousQuestionPageVersioned(sessionId, beforeSeq, HISTORY_SCHEMA_VERSION);
@@ -357,7 +368,7 @@ export async function hydrateSession(
         throw new Error(`session bootstrap failed: ${String(response.status)}`);
       }
       const bootstrap = (await apiFetchJson(response)) as SessionBootstrapResponse;
-      if (controller.signal.aborted) { reportedOutcome = true; networkLoad(sessionId, "bootstrap", startedAt, true, { outcome: "abort", retry_attempt: retryAttempt, since_seq: sinceSeq }); if (strict) throw new Error("Conversation sync was interrupted; nothing was cleared."); return; }
+      if (rt.productSessionAbandoned || controller.signal.aborted) { reportedOutcome = true; networkLoad(sessionId, "bootstrap", startedAt, true, { outcome: "abort", retry_attempt: retryAttempt, since_seq: sinceSeq }); if (strict) throw new Error("Conversation sync was interrupted; nothing was cleared."); return; }
       if ((transcriptEpoch.get(sessionId) ?? 0) !== epochAtRequestStart) {
         reportedOutcome = true; networkLoad(sessionId, "bootstrap", startedAt, true, { outcome: "stale_epoch", retry_attempt: retryAttempt, since_seq: sinceSeq });
         // A live Clear (or eviction) advanced the transcript epoch while this

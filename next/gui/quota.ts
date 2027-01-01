@@ -117,7 +117,7 @@ export async function refreshWindows(
     if (result?.status === 204) changed = true;
     else if (!codex) errors.push(name(label) + " · " + (await limitsRefusal(result)) + " Last reading kept.");
     else errors.push(name(label) + " · " + (result?.status === 409
-      ? "No compatible Codex worker is running. Last reading kept."
+      ? "No Machine could be asked for this account. Last reading kept."
         : "No new reading confirmed. Last reading kept."));
   }));
   if (changed && all && typeof window !== "undefined")

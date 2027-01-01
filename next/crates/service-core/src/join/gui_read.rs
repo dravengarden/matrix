@@ -1213,3 +1213,242 @@ async fn a_widget_is_sent_at_its_first_and_latest_position() -> Result<()> {
     assert_eq!(full, [1, 200]);
     Ok(())
 }
+
+#[test]
+fn sidebar_open_watches_match_the_sender_only() -> Result<()> {
+    let (_dir, s) = fixture(3)?;
+    s.db.write_with(|tx| {
+        tx.execute_batch(
+            "INSERT INTO agent_watches(call,caller,child,prompt,created_ms) VALUES
+        ('a','n-0','n-1','p',40),('b','n-0','n-1','q',35),('c','n-1','n-0','p',10);
+        INSERT INTO agent_watches(call,caller,child,prompt,created_ms,state,notice)
+        VALUES('d','n-0','n-1','z',1,'ended','dropped');",
+        )?;
+        Ok(())
+    })?;
+    let read = |id: &str| -> Result<Value> {
+        Ok(serde_json::to_value(s.summary(id, &s.registration(id)?)?)?)
+    };
+    assert_eq!(read("n-0")?["watching"], json!({"count":2,"oldest":35}));
+    assert_eq!(read("n-1")?["watching"]["count"], 1);
+    assert!(read("n-2")?.get("watching").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn sidebar_sender_sees_watched_resolution_and_end() -> Result<()> {
+    let (_dir, s) = fixture(3)?;
+    s.db.write_with(|tx| {
+        tx.execute_batch("INSERT INTO agent_watches(call,caller,child,prompt,created_ms) VALUES
+        ('a','n-1','n-0','p',40),('b','n-1','n-2','q',35);
+        INSERT INTO service_cursor VALUES('n-0',0,'t');
+        INSERT INTO service_begin VALUES('t','n-0','z',0);
+        INSERT INTO service_ops VALUES('n-0','command:p',x'00',NULL),('n-2','command:q',x'00',NULL);")?;
+        let mut frame:Value=serde_json::from_str(&raw("z",1))?;
+        frame["frame"]["event"]=json!({"event":"permission_resolved","request_id":"42","option_id":"yes"});
+        event(tx,1,frame.to_string())
+    })?;
+    let mut notices = s.notices.subscribe();
+    s.follow("n-0", "z", 50).await?;
+    let mut told = || {
+        std::iter::from_fn(|| notices.try_recv().ok())
+            .map(|n| n.0)
+            .collect::<Vec<_>>()
+    };
+    let resolution = told();
+    s.db.write_with(|tx| {
+        tx.execute(
+            "INSERT INTO service_dropped VALUES('n-0','command:p','drop')",
+            [],
+        )?;
+        Ok(())
+    })?;
+    s.settle_watches(100)?;
+    let end = told();
+    for rows in [&resolution, &end] {
+        assert!(
+            rows.iter().any(|r| r == "n-1") && rows.iter().any(|r| r == "n-0"),
+            "resolution={resolution:?}, end={end:?}"
+        );
+    }
+    Ok(())
+}
+
+impl Joined {
+    pub(crate) fn check_sidebar_disconnect(&self, journal: impl machine_link::Ledger) {
+        self.runtime
+            .lock()
+            .unwrap()
+            .background
+            .insert("n-test".into(), ("epoch".into(), 2));
+        let mut notices = self.notices.subscribe();
+        journal.line_closed().unwrap();
+        assert!(self.runtime.lock().unwrap().background.is_empty());
+        assert_eq!(notices.try_recv().unwrap().0, "n-test");
+        journal.line_closed().unwrap();
+        assert!(notices.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn reply_boundary_text_runs_keep_exact_frame_bytes() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    history(&s, 1, 150, |i| {
+        chunk("agent_message_chunk", "a", &format!("猫 \"{i}\"\n"))
+    })
+    .await?;
+    let body = json!({"session":"n-0","before":151,"limit":128});
+    let full = page(&s, body.clone()).await;
+    assert_eq!(full.events.len(), 128);
+    let req = HttpRequest::post("/v1/transcript")
+        .header("matrix-reads", "text_runs")
+        .body(Body::from(body.to_string()))?;
+    let res = s
+        .clone()
+        .read_routes()
+        .layer(Extension(Caller::Person {
+            subject: "reader".into(),
+        }))
+        .oneshot(req)
+        .await?;
+    let bytes = to_bytes(res.into_body(), 1 << 20).await?;
+    let packed: Value = serde_json::from_slice(&bytes)?;
+    let run = &packed["pieces"][0];
+    assert_eq!(run["position"], 23);
+    assert!(bytes.len() * 4 < serde_json::to_vec(&full)?.len());
+    for (i, event) in full.events.iter().enumerate() {
+        let seq = (run["seq"].as_u64().unwrap() + i as u64).to_string();
+        let text = run["texts"][i].as_str().unwrap();
+        let (a, b) = if run["text_first"] == true {
+            (text, seq.as_str())
+        } else {
+            (seq.as_str(), text)
+        };
+        assert_eq!(
+            event.frame,
+            format!(
+                "{}{a}{}{b}{}",
+                run["left"].as_str().unwrap(),
+                run["middle"].as_str().unwrap(),
+                run["right"].as_str().unwrap()
+            )
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reply_boundary_complete_small_opening_only_by_agreement() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    history(&s, 1, 80, |i| {
+        if i == 24 {
+            chunk("user_message_chunk", "q", "dance")
+        } else {
+            chunk("agent_message_chunk", "a", "word ")
+        }
+    })
+    .await?;
+    let body = json!({"session":"n-0","limit":32});
+    assert_eq!(page(&s, body.clone()).await.events.len(), 32);
+    for (reads, position) in [("text_runs", 49), ("text_runs,complete64", 24)] {
+        let req = HttpRequest::post("/v1/transcript")
+            .header("matrix-reads", reads)
+            .body(Body::from(body.to_string()))?;
+        let res = s
+            .clone()
+            .read_routes()
+            .layer(Extension(Caller::Person {
+                subject: "reader".into(),
+            }))
+            .oneshot(req)
+            .await?;
+        let bytes = to_bytes(res.into_body(), 1 << 20).await?;
+        let packed: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(packed["pieces"][0]["position"], position);
+        assert!(bytes.len() < 12 * 1024);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reply_boundary_phone_takes_thirteen_short_exchanges_in_one_read() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    history(&s, 1, 660, |i| {
+        if i % 11 == 1 {
+            chunk("user_message_chunk", "q", "Ping")
+        } else {
+            chunk("agent_message_chunk", &format!("m{}", (i - 1) / 11), "a")
+        }
+    })
+    .await?;
+    let req = HttpRequest::post("/v1/transcript")
+        .header("matrix-reads", "text_runs,complete64,screen160")
+        .body(Body::from(json!({"session":"n-0","limit":32}).to_string()))?;
+    let res = s
+        .clone()
+        .read_routes()
+        .layer(Extension(Caller::Person {
+            subject: "reader".into(),
+        }))
+        .oneshot(req)
+        .await?;
+    let bytes = to_bytes(res.into_body(), 1 << 20).await?;
+    let packed: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(packed["screen"][0]["pieces"][0]["position"], 518);
+    assert_eq!(packed["screen"].as_array().unwrap().len(), 2);
+    assert!(bytes.len() <= 12 * 1024);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reply_boundary_packed_tail_matches_service_37() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    history(&s, 1, 3, |i| {
+        if i == 1 {
+            chunk("user_message_chunk", "u", "hello")
+        } else {
+            chunk("agent_message_chunk", "a", &format!("猫 {i}"))
+        }
+    })
+    .await?;
+    let read = async |hint: &str| -> Result<axum::body::Bytes> {
+        let req = HttpRequest::post("/v1/transcript")
+            .header("matrix-reads", "text_runs")
+            .header("matrix-tail", hint)
+            .body(Body::from(json!({"session":"n-0","limit":32}).to_string()))?;
+        let res = s
+            .clone()
+            .read_routes()
+            .layer(Extension(Caller::Person {
+                subject: "reader".into(),
+            }))
+            .oneshot(req)
+            .await?;
+        assert_eq!(res.status(), 200);
+        Ok(to_bytes(res.into_body(), 1 << 20).await?)
+    };
+    let bytes = read("").await?;
+    use sha2::{Digest, Sha256};
+    let full = page(&s, json!({"session":"n-0","limit":32})).await;
+    let events = serde_json::to_string(&full.events)?;
+    // Raw events array from the service 37 route (41ef6fa317), before JSON parsing.
+    let digest = format!("{:x}", Sha256::digest(events.as_bytes()));
+    assert_eq!(
+        digest,
+        "57bd2ac048e3cf09ff80a3ac01990f365db19bb826d48d422a75e0abf4c70fed"
+    );
+    // JSON.stringify preserves the keys in each literal in their wire order.
+    let literal = serde_json::to_string(&full.events[0])?;
+    assert!(std::str::from_utf8(&bytes)?.contains(&format!("\"pieces\":[{literal},")));
+    let packed: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(packed["pieces"][1]["texts"].as_array().unwrap().len(), 2);
+    let hint = format!("1-3:{digest}");
+    let reused: Value = serde_json::from_slice(&read(&hint).await?)?;
+    assert_eq!(reused["reuse"], 3);
+    add(&s, 4, chunk("agent_message_chunk", "a", "more")).await?;
+    let delta = read(&hint).await?;
+    let next = page(&s, json!({"session":"n-0","limit":32})).await;
+    let appended = serde_json::to_string(&next.events[3..])?;
+    assert!(std::str::from_utf8(&delta)?.contains(&format!("\"events\":{appended}")));
+    Ok(())
+}

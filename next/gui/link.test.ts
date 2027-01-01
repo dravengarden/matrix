@@ -634,6 +634,14 @@ test("a weak opening reads the visible tail once, then follows from its end", as
   await new Promise(resolve => setImmediate(resolve));
   expect([reads,histories,followed]).toEqual([1,1,900]);
   expect(bytes).toBeLessThan(12000);
+  // The opening stays small. A continued read of tiny text chunks need
+  // not pay a round trip for every 32 words.
+  let before: unknown = 869;
+  while (typeof before === "number") {
+    const part = await line.older(session, before);
+    before = part["next_before_seq"];
+  }
+  expect(reads).toBeLessThanOrEqual(9);
   line.close();
 });
 
@@ -744,4 +752,20 @@ test("choices are per list reply, literal on old services and never chained", as
   expect(await read({options_ref:0},{})).toEqual(literal);
   for (const bad of [{options_ref:1},{options_ref:2},{options_ref:-1},{options_ref:0,options}])
     expect(await read({options_ref:0},bad)).toMatchObject({tag:"unknown"});
+});
+
+test("text runs preserve every position and the exact worker frame before validation", async () => {
+  const texts = ['"a\\n"', '"猫"', '"b"'];
+  const left = '{"runtime_seq":';
+  const middle = ',"text":';
+  const right = '}';
+  const run = { position: 7, seq: 9, left, middle, right, text_first: false, texts };
+  const read = (piece: unknown) => new Service(async (_path, init) => {
+    expect(new Headers(init.headers).get("matrix-reads")?.split(",")).toContain("text_runs");
+    return Response.json({first: 1, last: 9, pieces: [piece]});
+  }).transcript("n-a", {before:10});
+  expect<unknown>((await read(run)).events).toEqual(texts.map((text,i) =>
+    ({position: 7+i, frame: left + String(9+i) + middle + text + right})));
+  await expect(read({...run, texts:Array.from({length:129}, () => '"x"')})).rejects.toThrow();
+  await expect(read({...run, position: 6})).rejects.toThrow();
 });

@@ -83,7 +83,8 @@ and does not prevent publication.
    the page and accept enrollment once configured. For work, also supply the
    private account policy and placement described in the service README.
 3. Provision root-only `/etc/matrix-next` (0700) with `service.json` and the
-   matching issuer export `signin-key.json` (0600). Keep the credential path
+   selected sign-in credential (0600). Use `signin-key.json` for v4 (default)
+   or `signin-v1-seed` for v1. Both may be staged. Keep the credential paths
    inside the JSON as shipped. Never put these files in the package or store.
 4. For a **new installation only**, install the packaged `init.conf` from
    `share/matrix-next` as `/run/systemd/system/matrix-next.service.d/init.conf`.
@@ -606,6 +607,63 @@ shared worker headroom under load. Match the service's configured places.
 sets them, from the next start of the Machine ([manual](../../docs/configuration.md)).
 The limits of an account stay in the service and hold whatever the file says.
 Regenerate the workspace list whenever project assignments change.
+
+To reuse the old resident's `--workspace-storage-root` routes, set the optional
+`NEXT_WORKSPACE_STORAGE_ROOTS` in the Machine's private `config/resident.env`.
+For example, with two projects on separate volumes use
+
+```sh
+NEXT_WORKSPACE_STORAGE_ROOTS="/vol/a/checkout=/vol/a /vol/b/checkout=/vol/b"
+```
+
+Each pair maps a registered Git source to its own pre-mounted storage directory.
+Use canonical absolute paths, quoting whole pairs inside the value for spaces.
+The Machine user must own the storage root and its regular `.cowboy-storage`
+file containing exactly `cowboy-workspace-storage-v1` with a trailing newline.
+Provision the marker once on the mounted volume. Never create it at startup.
+The resident derives `worktrees/sessions/<session>`, per-project `cache/go`,
+`cache/bun` and `tmp` there. Cargo intermediates stay in the checkout's
+`target`. Shared caches survive checkout removal. The existing deletion writer
+and matching reader floor remain prerequisites for automatic removal.
+
+Use one assignment per line in `resident.env`. Unknown names fail startup.
+A Git root named `development/checkout` or directly beneath a storage marker
+requires an explicit mapping to its parent. This reserves that layout even
+before a mount arrives. The launcher ignores a retained route for an unlisted
+source and logs the omission. The separate resident checks the route again
+when a refreshed list names the source. The CLI pins roots at startup.
+A listed but missing volume or marker delays the Machine's startup. The
+launcher waits 60 seconds before exiting with 75 so the unit can retry in
+15 seconds without reaching its start limit. A running resident rechecks
+the mounted identity and marker on use.
+
+Enable in this order, with a separate decision to activate.
+
+1. Check for existing sessions on the default disk. A conflicting directory
+   requires inspection. Install the guarded resident and launcher first,
+   without routes or the new sources. Restart while idle.
+2. Stage matching `config/workspaces.json` and `config/resident.env` together.
+   Check the real mounts, marker contents and ownership as the Machine user.
+3. Restart while idle. Read the running process's arguments and verify every
+   source and destination pair, including all three for a three-project rollout.
+4. Only then offer the projects in the service. Create one session per project.
+   Check its directory and the effective `CARGO_BUILD_BUILD_DIR`, `GOCACHE`,
+   `BUN_INSTALL_CACHE_DIR` and `TMPDIR`. Run one real short project build
+   in **each** session and verify the checkout, build output and project
+   caches on the intended ZFS dataset. Global sccache and Go module caches
+   retain their host paths.
+5. To withdraw a project, close new admission first. Preserve the routes
+   and source entries needed by existing sessions. A withdrawn source must
+   go through steps 2–4 before use again. An older launcher ignores routes.
+   Keep the guarded pair while any project depends on them.
+
+The old Matrix verifies permanent deletion, terminal state and exact worktree
+ownership before clearing Cargo output. It only empties a `target` with both
+`.rustc_info.json` and a valid Cargo `CACHEDIR.TAG`, leaving the directory
+and source files intact. Its sweep skips unknown sessions. The new Machine
+skips this sweep for `n-` sessions. Its separate retirement step keeps trees
+with changed, untracked or ignored files, including build output. Allow disk
+space for retained targets.
 
 Copy the old Machine's tool settings into that file with a `NEXT_` prefix.
 The launcher passes only the following tool variables without the prefix.

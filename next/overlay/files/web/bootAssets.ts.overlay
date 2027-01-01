@@ -52,6 +52,24 @@ const cockpitChunks = [
   "DesktopGlobalActions", "DesktopRegionShortcut", "DesktopSplitterHint", "DesktopStageMenus",
   "DesktopStatusLine", "DesktopTabStrip", "DesktopTopBarControls", "DesktopWorkspace",
 ];
+/** First interactive surface only. The offline set also contains the other
+ * layout, recovery entries, settings and languages read after first paint. */
+export function startAssetPaths(chunks: readonly BootChunk[]): string[][] {
+  const first = (roots: string[]): string[] => {
+    const pattern = new RegExp(`(?:^|/)(?:${roots.join("|")})[.]tsx?$`);
+    return bootAssetPaths(chunks, (id) => pattern.test(id));
+  };
+  return [
+    // The workspace and composer implementations arrive as dependencies.
+    // Their lazy re-export facades are not requested by this first screen.
+    first([
+      "DesktopApp", "DesktopCockpitShell", "CockpitMainPane", "CockpitSidebarChrome",
+      "DesktopGlobalActions", "DesktopRegionShortcut", "DesktopStageMenus", "DesktopTabStrip", "DesktopTopBarControls",
+    ]),
+    first(["MobileApp", "MobileComposer"]),
+  ];
+}
+
 /** What agents write most, with what these build on. They are one file, stored
  * with the app. Any other language is read when a block of code names it. */
 export const commonLanguages = new RegExp(`/node_modules/refractor/lang/(?:${[

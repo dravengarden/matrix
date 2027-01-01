@@ -1,8 +1,11 @@
 """Run from the dedicated private Machine directory under the user manager."""
 import json
 import os
+import shlex
 import shutil
+import stat
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -42,6 +45,105 @@ def capacity(state):
     return table if isinstance(table, dict) else {}
 
 
+DIRECTORIES = ("TMPDIR", "XDG_CACHE_HOME", "SCCACHE_DIR", "BUN_INSTALL_CACHE_DIR",
+               "NPM_CONFIG_CACHE", "PIP_CACHE_DIR", "GOCACHE", "GOMODCACHE")
+COUNTS = ("CARGO_BUILD_JOBS", "RAYON_NUM_THREADS", "CMAKE_BUILD_PARALLEL_LEVEL",
+          "GOMAXPROCS", "NIX_BUILD_CORES")
+SETTINGS = {"NEXT_" + name for name in (
+    "MACHINE_ID", "SERVICE_ID", "URL", "GENERATION", "WORKER", "STATE", "BROWSER",
+    "MAX_SESSIONS", "FLOOR", "FILES", "EXECUTION", "WORKSPACE_STORAGE_ROOTS",
+    *DIRECTORIES, *COUNTS,
+)}
+
+
+def check_names():
+    names = {key for key in os.environ if key.startswith("NEXT_")}
+    # systemd ignores some invalid assignments before starting the launcher.
+    path = Path("config/resident.env")
+    if path.is_file():
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith(("#", ";")):
+                key, sep, _ = line.partition("=")
+                if not sep or key.strip() not in SETTINGS:
+                    refuse("unknown setting in resident.env")
+    if names - SETTINGS:
+        refuse("unknown Machine setting: " + min(names - SETTINGS))
+
+
+def retry(folder):
+    # With RestartSec=15 alone six failures exhaust the five-minute budget.
+    print(f"workspace storage unavailable at {folder}, retry after mount", file=sys.stderr)
+    time.sleep(60)
+    sys.exit(75)
+
+
+def validate_storage(source, folder):
+    marker = folder / ".cowboy-storage"
+    if marker.is_symlink() or (source / ".git").is_symlink():
+        refuse("symlink in local workspace storage")
+    try:
+        if (source.resolve(strict=True) != source or folder.resolve(strict=True) != folder
+                or not folder.is_dir()):
+            refuse("invalid local workspace storage path")
+        # The resident checks again while pinning the root. Catch incomplete
+        # mount provisioning here, before enrollment and rapid CLI failures.
+        fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or folder.stat().st_uid != os.getuid()):
+                refuse("invalid local workspace storage marker or owner")
+            ready = os.read(fd, 64) == b"cowboy-workspace-storage-v1\n"
+        finally:
+            os.close(fd)
+        if not ready:
+            retry(folder)
+        if not (source / ".git").is_dir():
+            refuse("local workspace storage needs a Git checkout")
+    except OSError:
+        retry(folder)
+
+
+def storage_args(registered):
+    # Only the Machine supplies destinations. A marker or the dedicated
+    # development/checkout layout requires an explicit route, even if the
+    # setting is entirely absent or the disk has not mounted yet.
+    raw = os.environ.get("NEXT_WORKSPACE_STORAGE_ROOTS")
+    sources = {line.partition("=")[2] for line in registered}
+    result = []
+    seen = set()
+    try:
+        pairs = shlex.split(raw) if raw is not None else []
+        if raw is not None and not pairs:
+            refuse("empty workspace storage mapping")
+        for pair in pairs:
+            name, _, destination = pair.partition("=")
+            source, folder = Path(name), Path(destination)
+            if (name in seen or folder.is_relative_to(source)
+                    or any(not p.is_absolute() or ".." in p.parts or p == Path("/")
+                           or str(p) != text or not text.isprintable()
+                           for p, text in ((source, name), (folder, destination)))):
+                refuse("invalid local workspace storage mapping")
+            seen.add(name)
+            if name not in sources:
+                print(f"ignoring storage for {name}: source not registered", file=sys.stderr)
+                continue
+            validate_storage(source, folder)
+            result.append("--workspace-storage-root=" + pair)
+        for name in sources:
+            source = Path(name).resolve()
+            if (source.parts[-2:] == ("development", "checkout")
+                    or os.path.lexists(source.parent / ".cowboy-storage")):
+                if f"--workspace-storage-root={source}={source.parent}" not in result:
+                    refuse(f"workspace {name} requires its local storage route")
+    except (OSError, ValueError, RuntimeError):
+        refuse("invalid local workspace storage mapping")
+    return result
+
+
+check_names()
+
 # NixOS, or Ubuntu on ovh.
 PROGRAMS = "/run/current-system/sw/bin:/usr/bin:/bin"
 home, user, runtime = sys.argv[1:]
@@ -71,7 +173,8 @@ if not os.access(resident, os.X_OK) or not os.access(worker, os.X_OK):
     refuse("missing Machine or worker executable")
 if not state.is_absolute() or state.resolve() != state or not state.is_dir() or not (root / "worktrees").is_dir():
     refuse("missing dedicated Machine directories")
-if bool(json.loads(workspaces.read_bytes())["workspaces"]) == only:
+registered = json.loads(workspaces.read_bytes())["workspaces"]
+if bool(registered) == only:
     refuse("empty Machine workspace list" if not only else "a browser Machine has no project directory")
 env = dict(HOME=home, USER=user, LOGNAME=user, LANG="C.UTF-8", PATH=PROGRAMS,
            XDG_RUNTIME_DIR=runtime, DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/bus",
@@ -79,15 +182,13 @@ env = dict(HOME=home, USER=user, LOGNAME=user, LANG="C.UTF-8", PATH=PROGRAMS,
 places = os.environ.get("NEXT_MAX_SESSIONS", "2")
 if places not in map(str, range(1, 11)):
     refuse("invalid Machine session limit")
-for name in ("TMPDIR", "XDG_CACHE_HOME", "SCCACHE_DIR", "BUN_INSTALL_CACHE_DIR",
-             "NPM_CONFIG_CACHE", "PIP_CACHE_DIR", "GOCACHE", "GOMODCACHE"):
+for name in DIRECTORIES:
     value = os.environ.get("NEXT_" + name)
     if value is not None:
         if not Path(value).is_absolute() or not Path(value).is_dir():
             refuse("missing Machine tool directory " + name)
         env[name] = value
-for name in ("CARGO_BUILD_JOBS", "RAYON_NUM_THREADS", "CMAKE_BUILD_PARALLEL_LEVEL",
-             "GOMAXPROCS", "NIX_BUILD_CORES"):
+for name in COUNTS:
     value = os.environ.get("NEXT_" + name)
     if value is not None:
         if not value.isascii() or not value.isdecimal() or len(value) > 4 or int(value) == 0:
@@ -105,6 +206,7 @@ args = [str(resident), *(["--plugin-operation-admission"] if browser != "0" else
         f"--state-dir={state}", f"--worktree-root={root}/worktrees",
         f"--workspace-config={workspaces}", f"--socket={sockets}/broker.sock",
         f"--provider-usage-socket={sockets}/usage.sock"]
+args.extend(storage_args(registered))
 # A flag wins over the Device file, so only what the file leaves out is passed.
 written = capacity(state)
 if "max_sessions" not in written:

@@ -200,3 +200,66 @@ test("a delegated session is filed under its planner without becoming a managed 
   const result: unknown = await (await it.calls({ session: parent.session })).json();
   expect(result).toMatchObject({ calls: [{ call_id: "c-one" }] });
 });
+
+test("running calls feed the parent's ring, ordinary children stay foldable", async () => {
+  const { rows, it } = await line([parent,
+    { ...child, activity: "busy", worktree: "/demo", call: { ...child.call, state: "open" } },
+    { ...free, parent: parent.session, questions: 1, approvals: 1 },
+  ]);
+  expect(rows[1]).toMatchObject({ status: "busy", execution_binding: {
+    schema: 1, phase: "managed_child", parent_session_id: parent.session, cwd: "/demo",
+  } });
+  expect(rows[2]?.["execution_binding"]).toBeUndefined();
+  expect(rows[2]).toMatchObject({ parent_relation: "delegation", attention: { questions: 1, approvals: 1 } });
+  it.close();
+});
+
+test("list reads show watches and actual background work, not queues or drafts", async () => {
+  const { rows, it } = await line([
+    { ...parent, watching: { count: 2, oldest: 30, inputs: 1 }, background: 3 },
+    { ...free, queued: 2, drafts: 1 },
+  ]);
+  expect(rows[0]).toMatchObject({
+    background_tasks: 3,
+    awaiting: { delegations: 2, oldest_started_at_ms: 30, inputs: 1, needs_owner: true },
+  });
+  expect(rows[1]?.["background_tasks"]).toBeUndefined();
+  expect(rows[1]?.["awaiting"]).toBeUndefined();
+  it.close();
+});
+
+test("a split row names both places without moving the worker or changing its directory", async () => {
+  const { rows, it } = await line([{ ...parent, split_place: { runtime: "m-one", files: "m-two" } }, free]);
+  expect(rows[0]).toMatchObject({ machine_id: "m-one", machine_name: "m-one → m-two", cwd: "demo" });
+  expect(rows[1]?.["machine_name"]).toBeUndefined();
+  it.close();
+});
+
+test("a child before its parent still counts once, a call without an entry or needing a person stays visible", async () => {
+  const { rows, it } = await line([child, parent,
+    { ...child, session: "n-question", questions: 1 },
+    { ...child, session: "n-approval", approvals: 1 },
+    { ...child, session: "n-unclear", call: { ...child.call, state: "unclear" } },
+    { ...child, session: "n-gone", parent: "n-missing" },
+    { ...child, session: "n-disabled", parent: free.session }, free,
+  ]);
+  expect(rows[0]?.["execution_binding"]).toMatchObject({ phase: "managed_child" });
+  for (const item of rows.slice(1)) expect(item["execution_binding"]).toBeUndefined();
+  it.close();
+});
+
+test("service 37 rows omit unavailable sidebar tags even beside a service 38 row", async () => {
+  const { rows, it } = await line([
+    { ...parent, queued: 4, drafts: 3 },
+    { ...free, background: 2, watching: { count: 3, oldest: 15 }, split_place: { runtime: "m-two", files: "m-one" } },
+  ]);
+  expect(rows).toHaveLength(2);
+  for (const key of ["awaiting", "background_tasks", "machine_name", "attention"])
+    expect(Object.hasOwn(rows[0] ?? {}, key)).toBe(false);
+  expect(rows[1]).toMatchObject({
+    awaiting: { delegations: 3, needs_owner: false },
+    background_tasks: 2,
+    machine_name: "m-two → m-one",
+  });
+  it.close();
+});

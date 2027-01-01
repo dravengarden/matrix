@@ -1038,6 +1038,7 @@ pub(super) fn connect(
         let key = scope.clone();
         let configured = account.clone();
         let logins = account.clone();
+        let confirmed = account.clone();
         let firsts = (account.clone(), authority.clone(), scope.clone());
         let vault = account
             .as_ref()
@@ -1079,6 +1080,9 @@ pub(super) fn connect(
             .with_offers(cfg.offers())
             .with_login_generation(move || logins.as_ref()?.generation())
             .with_vault(vault)?
+            .with_confirmed_credential(move || {
+                confirmed.as_ref()?.native.as_ref()?.confirmed_credential()
+            })
             .with_first_login(move || {
                 let a = firsts.0.as_ref()?;
                 a.native

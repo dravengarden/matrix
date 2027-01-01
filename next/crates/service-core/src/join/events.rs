@@ -47,6 +47,8 @@ impl Joined {
                 attempt TEXT PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, position INTEGER NOT NULL
             ) STRICT;")?;
 tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY KEY,media TEXT NOT NULL,data BLOB NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS service_prompt_more(session TEXT NOT NULL,id TEXT NOT NULL,body BLOB NOT NULL,PRIMARY KEY(session,id)) STRICT;")?;
+            tx.execute_batch("CREATE INDEX IF NOT EXISTS service_held_credentials
+                ON service_reviews(session) WHERE input_id GLOB 'codex-held:*';")?;
             delivery::install(tx)?;
             options::install(tx)?; modes::install(tx)?; manage::install(tx)?; folders::install(tx)?; fork::install(tx)?; pausing::install(tx)?; drafts::install(tx)?; clearing::install(tx)?; reads::install(tx)?; form::install(tx)?;
             activity::install(tx)?; commands::install(tx)?;
@@ -249,6 +251,9 @@ tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY
                     }
                     reads::advance(tx,session,worker,&event,now)
                 })?;
+                if matches!(body, Body::Resolved(_)) && active.is_some() {
+                    self.notify_watchers(session);
+                }
                 continue;
             }
             let Some(id) = active else {

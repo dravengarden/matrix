@@ -1,5 +1,5 @@
 import { isTruthy } from "./truth.ts";
-import { savedTail } from "./tail.ts";
+import { expandPieces, openingScreen, savedTail } from "./tail.ts";
 import type { OpenFirst } from "./openFirst.ts";
 import { confirmedTakeBack } from "./dispatch.ts";
 import { type Hold, type Observed, validMark, receipt } from "./holds.ts";
@@ -89,7 +89,7 @@ export const TRASHED = "This session is in Trash. Restore it to continue.";
 const clear = (reason: string): string => (reason === IN_TRASH ? TRASHED : reason);
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes,order,review_model,senders,planner";
+const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes,order,review_model,senders,planner,sidebar";
 const post = (body: unknown, patience: number | AbortSignal = 15000, reads = READS): RequestInit => ({
   method: "POST",
   signal: typeof patience === "number" ? AbortSignal.timeout(patience) : patience,
@@ -314,7 +314,7 @@ export class Service {
       return this.#priority.background(signal => this.#readBody(path, request, brief, call, signal));
     }
     cancel?.throwIfAborted();
-    const reads = brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent,choices_once" : READS;
+    const reads = path === "/v1/transcript" ? READS + ",text_runs,complete64,screen160" : brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent,choices_once" : READS;
     const tail = this.tailScope != null && path === "/v1/transcript" && record(request) &&
       request["before"] === undefined && request["after"] === undefined && typeof request["session"] === "string"
       ? await savedTail(request["session"],this.tailScope()) : undefined;
@@ -617,12 +617,15 @@ export class Service {
     const { reply, text, tail } = await this.#take("/v1/transcript" + JSON.stringify(ask)) ??
       await this.#readBody("/v1/transcript", ask, false, this.#call, cancel);
     if (!reply.ok) throw new Error(`transcript ${String(reply.status)}`);
-    const raw = strictJson(text, 2 ** 27, 8);
+    const packet = strictJson(text, 2 ** 27, 8);
+    const screen = first && ask.limit === 32 && text.length <= 12 * 1024
+      ? openingScreen(packet) : undefined;
+    const raw = expandPieces(packet);
     const rawPage = tail != null ? tail.expand(raw) : raw;
-    const page = fromService(() => decodeTranscript(rawPage));
+    const page = screen ?? fromService(() => decodeTranscript(rawPage));
     if (
       page instanceof Refusal ||
-      page.events.length > 128 ||
+      page.events.length > (screen != null ? 160 : 128) ||
       page.first > page.last ||
       (page.first === 0) !== (page.last === 0)
     )
@@ -646,7 +649,8 @@ export class Service {
         : range.after < page.last && page.events.length === 0
     )
       throw new Error("Incomplete transcript page.");
-    tail?.remember(rawPage);
+    // A saved overlap can name at most the newest ordinary packet.
+    tail?.remember({ events: page.events.slice(-128) });
     return page;
   }
 

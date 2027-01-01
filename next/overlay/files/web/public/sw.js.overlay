@@ -338,7 +338,7 @@ const arrived = new Set();
 let wanted = 0;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function wholeAsset(url, cache, signal) {
+async function wholeAsset(url, cache, signal, progress) {
   const stop = new AbortController();
   let reader;
   const end = () => {
@@ -368,9 +368,12 @@ async function wholeAsset(url, cache, signal) {
     if (!validBootAsset(url, response) || !response.body) return response;
     reader = response.body.getReader();
     const parts = [];
+    let size = 0;
     for (;;) {
       const { done, value } = await heard(reader.read());
       if (done) break;
+      size += value.byteLength;
+      progress?.(size);
       parts.push(value);
     }
     const headers = new Headers(response.headers);
@@ -486,7 +489,7 @@ async function updateAsset(url, fresh) {
 }
 
 /** What the page itself has just loaded comes from the browser's cache. */
-function downloadAsset(url, fresh = false, signal) {
+function downloadAsset(url, fresh = false, signal, progress) {
   // Without a network the page must not wait long for a font. A view without
   // its stylesheet does not open at all.
   const tries = /\.(?:js|css)$/.test(url) ? ASSET_TRIES : 2;
@@ -499,8 +502,8 @@ function downloadAsset(url, fresh = false, signal) {
         try {
           const mode = fresh || attempt > 1 ? "reload" : "default";
           const response = self.matrixBundle
-            ? await self.matrixBundle.download(url, mode, wholeAsset, signal)
-            : await wholeAsset(url, mode, signal);
+            ? await self.matrixBundle.download(url, mode, wholeAsset, signal, progress)
+            : await wholeAsset(url, mode, signal, progress);
           if (response.status < 500 || attempt === tries) return response;
         } catch (error) {
           if (attempt === tries || signal?.aborted) throw error;
@@ -637,8 +640,18 @@ function refreshDeployedShell() {
   return updateRefresh;
 }
 
+// No messages on a fast start. Only an asking tab sees its own active reads.
+const receiving = new Set();
 self.addEventListener("message", (event) => {
   const message = event.data;
+  if (message?.type === "matrix.start-bytes") {
+    const rows = [];
+    for (const read of receiving) {
+      if (read.client && read.client === event.source?.id) rows.push([read.file, read.size]);
+    }
+    event.ports[0]?.postMessage(rows);
+    return;
+  }
   if (message?.type === "matrix.auth-navigation") {
     event.ports[0]?.postMessage({ ready: true });
     return;
@@ -850,7 +863,12 @@ self.addEventListener("fetch", (event) => {
         // What is on its way ends. Views ask for small parts one after the
         // other, and a file cut for each of them would start again.
         acted = true;
-        return downloadAsset(file).finally(() => {
+        const read = { client: event.clientId, file: url.pathname, size: 0 };
+        receiving.add(read);
+        return downloadAsset(file, false, undefined, size => {
+          read.size = Math.max(read.size, size);
+        }).finally(() => {
+          receiving.delete(read);
           wanted--;
           neededAt = Date.now();
         }).then(keep);

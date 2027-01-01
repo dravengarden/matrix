@@ -51,6 +51,9 @@ impl Flight {
 
 #[derive(Default)]
 pub(super) struct Runtime {
+    // Last nonzero report on this line, scoped to a single worker.
+    pub(super) background: BTreeMap<String, (String, u32)>,
+    pub(super) credentials: super::renewed::Tracking,
     pub(super) goals: BTreeMap<String, control::Progress>,
     pub(super) direct: Option<super::direct::Permit>,
     pub(super) automation_wait: BTreeMap<String, automations::StartWait>,

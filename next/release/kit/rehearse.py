@@ -54,9 +54,24 @@ def inside(program, config, uploader=None):
         service.wait(30)
 
 
+def prepare_signin(settings, work, unit):
+    protocol = settings.get("protocol", "v4")
+    if protocol == "v4":
+        field, name = "client_secret_file", "signin-key.json"
+    elif protocol == "v1":
+        field, name = "v1_seed_file", "signin-v1-seed"
+    else:
+        raise ValueError("unknown sign-in protocol")
+    settings["state_dir"] = str(work / "signin")
+    settings[field] = f"/run/credentials/{unit}.service/{name}"
+    return name
+
+
 def main(new, old, *configurations):
     from snapshot import latest
     from check_places import check
+    from worker_guard import verify
+    verify(json.loads(sys.stdin.readline()), *(json.loads(Path(name).read_text()) for name in reversed(configurations)))
     check(json.loads(Path(configurations[0]).read_text()), Path("/etc/matrix-next/approved-provider-machines.json"))
     os.umask(0o077)
     unit = f"matrix-next-rehearsal-{os.getpid()}"
@@ -65,17 +80,19 @@ def main(new, old, *configurations):
         for name in ("ledger", "witness", "copies", "signin"):
             (work / name).mkdir()
         shutil.copyfile(raw, db)
+        credentials = {}
         for label, source in zip((new, old), configurations):
             config = json.loads(Path(source).read_text())
             config.update(ledger=str(work / "ledger"), witness=str(work / "witness/generation"), backup=str(work / "copies"))
-            config["signin"].update(state_dir=str(work / "signin"), client_secret_file=f"/run/credentials/{unit}.service/signin-key.json")
+            credentials[label] = prepare_signin(config["signin"], work, unit)
             (work / label).write_text(json.dumps(config))
         for path in [work, *work.rglob("*")]:
             shutil.chown(path, "matrix-next", "matrix-next")
 
-        def closed(*command):
+        def closed(label, *command):
+            name = credentials[label]
             done = subprocess.run(["systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--unit", unit, "-p", "User=matrix-next",
-                                   "-p", "LoadCredential=signin-key.json:/etc/matrix-next/signin-key.json", "-p", "SetCredential=torres-token:missing",
+                                   "-p", f"LoadCredential={name}:/etc/matrix-next/{name}", "-p", "SetCredential=torres-token:missing",
                                    "-p", "PrivateNetwork=yes", "-p", "PrivateTmp=yes", "-p", "ProtectSystem=strict", "-p", "ProtectHome=yes",
                                    "-p", "NoNewPrivileges=yes", "-p", "MemoryMax=1G", "-p", "RuntimeMaxSec=300", "-p", f"ReadWritePaths={work}",
                                    *map(str, command)], capture_output=True, text=True, timeout=320)
@@ -88,8 +105,8 @@ def main(new, old, *configurations):
                     sys.exit("refused: the copy is damaged")
                 return [c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("log", "attempts", "service_ops", "service_activity")]
         program = lambda label: (HOME / "releases" / label / "service/bin/service").resolve(strict=True)
-        closed(program(new), "--restore", work / new)
-        closed(program(new), "--release-restored", work / new)
+        closed(new, program(new), "--restore", work / new)
+        closed(new, program(new), "--release-restored", work / new)
         before = rows()
         staged = HOME / "releases" / new
         unit_text = (staged / "host/matrix-next-upload.service").read_text()
@@ -97,7 +114,7 @@ def main(new, old, *configurations):
                   else staged / "service/share/matrix-next/upload")
         upload = upload.resolve(strict=True)
         for label in (new, old):
-            closed(sys.executable, "-IB", Path(__file__).resolve(), "--inside", program(label), work / label, *([upload] if label == new else []))
+            closed(label, sys.executable, "-IB", Path(__file__).resolve(), "--inside", program(label), work / label, *([upload] if label == new else []))
             after = rows()
             print(f"{label} started on the copy, healthy, ended; log, attempts, operations, sessions {after}")
             if any(b < a for a, b in zip(before, after)):
