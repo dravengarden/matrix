@@ -330,9 +330,8 @@ impl Intake {
     }
 }
 
-/// So many pages of a session list at once. All reads share one connection, and
-/// threads that take it from each other for every short read are slower.
-static LISTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+/// So many pages of a session list at once. Other reads keep the other cores.
+static LISTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 impl Joined {
     pub(crate) fn with_traces(mut self, traces: Option<traces::Traces>) -> Self {
