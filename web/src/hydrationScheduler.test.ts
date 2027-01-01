@@ -61,13 +61,13 @@ test("idle sessions without a stored tail are read last, and only a few of them"
   const many = Array.from({ length: 30 }, (_, n) => session(`idle-${String(n)}`));
   assertEquals(
     prefetchCandidates({ ...base, sessions: many, recent: [], stored: new Set() }),
-    many.slice(0, 8).map(({ id }) => id),
+    many.slice(0, 12).map(({ id }) => id),
   );
   // Later rounds of the same page do not walk on through the whole list.
   assertEquals(
     prefetchCandidates({
-      ...base, sessions: many, recent: many.slice(0, 8).map(({ id }) => id),
-      hydrated: new Set(many.slice(0, 8).map(({ id }) => id)), stored: new Set(),
+      ...base, sessions: many, recent: many.slice(0, 12).map(({ id }) => id),
+      hydrated: new Set(many.slice(0, 12).map(({ id }) => id)), stored: new Set(),
     }),
     [],
   );

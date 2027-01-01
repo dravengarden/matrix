@@ -36,7 +36,7 @@ interface PrefetchSession {
 
 /** Idle sessions read per page start. The other cache slots stay free for
  * sessions that turn busy later. */
-const UNREAD_AHEAD = 8;
+const UNREAD_AHEAD = 12;
 
 export interface PrefetchCandidateInput {
   readonly sessions: readonly PrefetchSession[];
