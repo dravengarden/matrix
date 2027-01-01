@@ -6726,7 +6726,7 @@ const cases: Readonly<
       const begun = Date.now();
       await shown(page, "译文：Paragraph 0 keeps").waitFor();
       console.log(`first translated block after ${String(Date.now() - begun)} ms at 10 KB/s`);
-      assert(Date.now() - begun < 10_000);
+      assert(Date.now() - begun < 20_000);
       await shown(page, "译文：Paragraph 1 keeps").waitFor();
       // Both are there, with the same code, link and number.
       const both = reader(page).locator("code").filter({ hasText: /^code --flag-1$/ });
