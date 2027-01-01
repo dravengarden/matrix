@@ -18,6 +18,7 @@ pub fn blocked_message(&self) -> Option<&'static str>
 pub fn check_backup(path: &Path, check: fn(&Connection) -> Result<()>) -> Result<()>
 pub fn claim( &self, scope: &str, actor: &str, item: Option<&str>, reference: &AttemptRef, ) -> Result<(Attempt, Effect)>
 pub fn claim_with( &self, scope: &str, actor: &str, item: Option<&str>, reference: &AttemptRef, apply: impl FnOnce(&rusqlite::Transaction, &Attempt) -> Result<()>, ) -> Result<(Attempt, Effect)>
+pub fn close(&self) -> Result<()>
 pub fn command_pair_with( &mut self, first: (Turn, &Input), second: (Turn, &Input), apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
 pub fn command_with( &mut self, turn: Turn, input: &Input, apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
 pub fn commit_for( &mut self, turn: Turn, bindings: &[(&str, &str)], apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>

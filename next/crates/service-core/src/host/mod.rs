@@ -478,6 +478,7 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     cfg.everyday = everyday::Everyday::read(&cfg.ledger)?;
     cfg.everyday.watch(&cfg.ledger);
     let db = Journal::open(&cfg.ledger, &cfg.witness)?;
+    let ledger = db.clone();
     let (shutdown, stop) = watch::channel(false);
     let (app, machines, login) = application(enter, &cfg, db.clone(), stop.clone()).await?;
     let app = machines.fence(&cfg.ledger, app, login)?;
@@ -561,6 +562,14 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     drop(machines);
     drop(app);
     drain(shutdown).await;
+    // Work that did not end in time still holds the ledger.
+    let close = tokio::task::spawn_blocking(move || ledger.close());
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(1), close).await,
+        Ok(Ok(Ok(())))
+    ) {
+        eprintln!("the ledger keeps its log file");
+    }
     Ok(())
 }
 

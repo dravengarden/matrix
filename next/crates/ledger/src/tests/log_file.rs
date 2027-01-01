@@ -295,3 +295,27 @@ fn a_commit_makes_no_file_while_it_has_the_turn() {
         .collect();
     assert_eq!(left.pop(), None);
 }
+
+#[test]
+fn closing_leaves_one_file_although_something_still_holds_the_ledger() {
+    let (_dir, path, db) = fixture();
+    notes(&db);
+    let held = db.clone();
+    db.close().unwrap();
+    let left: Vec<_> = fs::read_dir(&path)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .filter(|f| f.starts_with("ledger.sqlite"))
+        .collect();
+    assert_eq!(left, ["ledger.sqlite"]);
+    // 2 would be a file that needs its log.
+    assert_eq!(fs::read(path.join("ledger.sqlite")).unwrap()[18], 1);
+    assert!(held.write_with(|_| Ok(())).is_err());
+    assert!(held.read_with(|_| Ok(())).is_err());
+    drop((db, held));
+    assert!(
+        !Journal::open(&path, &witness(&path))
+            .unwrap()
+            .needs_review()
+    );
+}

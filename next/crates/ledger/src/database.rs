@@ -48,11 +48,17 @@ impl Drop for Database {
     /// file stays beside it and belongs to it.
     fn drop(&mut self) {
         if self.owner == std::process::id() {
-            let _ = self.db.busy_timeout(Duration::from_millis(200));
-            let _ = self
-                .db
-                .query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()));
+            self.one_file();
         }
+    }
+}
+
+impl Database {
+    fn one_file(&self) {
+        let _ = self.db.busy_timeout(Duration::from_millis(200));
+        let _ = self
+            .db
+            .query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()));
     }
 }
 
@@ -416,6 +422,20 @@ impl Journal {
         self.look(Location::caller(), |db, _| {
             let (last, hold) = highest(db)?;
             Ok(last.max(hold))
+        })
+    }
+
+    /// The same end for a service that leaves while some of its work still holds
+    /// the journal. That work gets errors from here on.
+    #[track_caller]
+    pub fn close(&self) -> Result<()> {
+        self.0.upkeep.end();
+        self.0.readers.close();
+        self.turn(Location::caller(), |db| {
+            db.blocked = true;
+            drop(db.ahead.take(&[]));
+            db.one_file();
+            Ok(())
         })
     }
 

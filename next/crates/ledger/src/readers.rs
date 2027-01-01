@@ -7,6 +7,7 @@ use rusqlite::{Connection, OpenFlags, Transaction};
 use std::ops::{Deref, DerefMut};
 use std::panic::Location;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ pub(crate) struct Readers {
     path: PathBuf,
     state: Mutex<(Vec<Reader>, usize)>,
     free: Condvar,
+    closed: AtomicBool,
 }
 
 /// One place among the open ones. A panic gives it back without the connection.
@@ -46,7 +48,9 @@ impl Drop for Place<'_> {
     fn drop(&mut self) {
         let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
         match self.1.take() {
-            Some(reader) if state.0.len() < IDLE => state.0.push(reader),
+            Some(reader) if state.0.len() < IDLE && !self.0.closed.load(Ordering::Relaxed) => {
+                state.0.push(reader);
+            }
             _ => state.1 -= 1,
         }
         self.0.free.notify_one();
@@ -70,6 +74,7 @@ impl Readers {
             path,
             state: Mutex::default(),
             free: Condvar::new(),
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -77,9 +82,19 @@ impl Readers {
         &self.path
     }
 
+    /// No new read. One that runs closes its connection at its end.
+    pub(crate) fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.closed.store(true, Ordering::Relaxed);
+        state.1 -= state.0.len();
+        state.0.clear();
+        self.free.notify_all();
+    }
+
     fn take(&self) -> Result<Place<'_>> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
+            ensure!(!self.closed.load(Ordering::Relaxed), "journal closed");
             if let Some(reader) = state.0.pop() {
                 return Ok(Place(self, Some(reader)));
             }

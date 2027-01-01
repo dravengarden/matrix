@@ -42,7 +42,7 @@ impl Bell {
 
 pub(crate) struct Upkeep {
     bell: Arc<Bell>,
-    thread: Option<JoinHandle<()>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 pub(crate) fn log_file(ledger: &Path) -> PathBuf {
@@ -75,7 +75,7 @@ impl Upkeep {
             .spawn(move || run(&db, &line, &hears))?;
         Ok(Self {
             bell,
-            thread: Some(thread),
+            thread: Mutex::new(Some(thread)),
         })
     }
 
@@ -108,13 +108,21 @@ impl Upkeep {
     }
 }
 
-impl Drop for Upkeep {
-    fn drop(&mut self) {
+impl Upkeep {
+    /// Returns when its connection is closed.
+    pub(crate) fn end(&self) {
         self.bell.wish().stop = true;
         self.bell.ring.notify_all();
-        if let Some(thread) = self.thread.take() {
+        let mut thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(thread) = thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+impl Drop for Upkeep {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
