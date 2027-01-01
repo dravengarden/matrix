@@ -620,6 +620,7 @@ def renewed(life):
         # Releases are read-only, and an earlier copy was cut off in the middle.
         cut = life.base / "state/plugins/codex/generations" / (digest + ".part/content")
         cut.mkdir(parents=True)
+        (cut / "host").write_text("half")
         for folder in (cut, content):
             folder.chmod(0o500)
         (source / "codex/active").unlink(missing_ok=True)
@@ -630,7 +631,8 @@ def renewed(life):
     found = life.laptop.report()["codex"]
     assert found == dict(digest="b" * 64, version="2.0"), ("wrong Codex", found)
     assert "the service expects" in life.update(life.newer, codex="c" * 64)
-    assert life.operator("off", "--codex", "b" * 64) == 0
+    code = life.operator("off", "--codex", "b" * 64)
+    assert code == 0, ("off refused", code)
     passed("an update renews Codex, names it and refuses another than the service expects")
 
 
