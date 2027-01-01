@@ -46,6 +46,30 @@ class Native(unittest.TestCase):
             self.assertEqual(len(set(kept)), 1)
             self.assertNotIn(kept[0], ["/private", "/other"])
 
+    def test_scratch_ends_with_its_run(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, TMPDIR="/disk"), \
+                patch.object(native, "PLAIN", False), \
+                patch.object(native.shutil, "disk_usage") as usage:
+            usage.return_value.free = 2**40
+            root = Path(tmp) / "ram"
+            (root / "0").mkdir(parents=True)  # no such process
+            (root / str(os.getppid())).mkdir()
+            with self.assertRaises(SystemExit), native.scratch(root) as kind:
+                if kind != "ram":
+                    self.skipTest("too little memory")
+                own = Path(os.environ["TMPDIR"])
+                self.assertTrue(own.is_dir())
+                raise SystemExit(1)
+            self.assertEqual(os.environ["TMPDIR"], "/disk")
+            self.assertEqual([p.name for p in root.iterdir()], [str(os.getppid())])
+            for change in [dict(PLAIN=True), None]:
+                usage.return_value.free = 2**40 if change else 2**30
+                with patch.multiple(native, **(change or {"PLAIN": False})), native.scratch(root) as kind:
+                    self.assertEqual((kind, os.environ["TMPDIR"]), ("disk", "/disk"))
+            usage.return_value.free = 2**30
+            with self.assertRaisesRegex(OSError, "of the check"), native.scratch(root):
+                raise OSError("of the check")
+
     def test_mirror_ignores_checkout_times_but_never_changed_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             source, dest = Path(tmp) / "source", Path(tmp) / "copy"

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Native lane of related, also usable from next/ at the desk."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -19,6 +20,9 @@ import build_log
 SOURCE = ["every_table_is_named_once", "every_table_of_the_service_is_known",
           "every_route_says_what_it_does_in_the_trash"]
 THREADS = "24" if platform.node().split(".")[0] == "hawk" else "8"
+# One switch back to scratch files on disk.
+PLAIN = bool(os.environ.get("NEXT_TESTS_PLAIN"))
+RAM = Path("/dev/shm/next-tests")
 
 
 def output(*args):
@@ -131,6 +135,45 @@ def green(token, save=False):
         return False
 
 
+def ram_scratch(root):
+    """A directory in RAM for this process, or None when memory is short."""
+    try:
+        memory = re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())
+        room = min(int(memory[1]) * 1024, shutil.disk_usage(root.parent).free)
+        if PLAIN or room < 12 * 1024**3:
+            return None
+        root.mkdir(mode=0o700, exist_ok=True)
+        # A killed run cannot remove its own.
+        for old in root.iterdir():
+            if not Path("/proc", old.name).exists():
+                shutil.rmtree(old, ignore_errors=True)
+        own = root / str(os.getpid())
+        own.mkdir(mode=0o700, exist_ok=True)
+        return own
+    except (OSError, TypeError):
+        return None
+
+
+@contextmanager
+def scratch(root=RAM):
+    """Private test ledgers sync thousands of times. In RAM that waits for nobody.
+    Tests end processes, never the host, so they read back the same bytes."""
+    own = ram_scratch(root)
+    if own is None:
+        yield "disk"
+        return
+    before = os.environ.get("TMPDIR")
+    os.environ["TMPDIR"] = str(own)
+    try:
+        yield "ram"
+    finally:
+        if before is None:
+            del os.environ["TMPDIR"]
+        else:
+            os.environ["TMPDIR"] = before
+        shutil.rmtree(own, ignore_errors=True)
+
+
 def run(lines, *args, on_start=None):
     if args[0] == "cargo" and args[1] != "fmt":
         args = ("bash", "tools/with-c-cache", *args)
@@ -202,7 +245,7 @@ def check(mode, base, record, lines):
     flags = [arg for name in sorted(picked) for arg in ("-p", name)]
     test = ["cargo", "nextest", "run", "--locked", "--timings", "--test-threads", THREADS,
             "--no-fail-fast", "--retries", "0", "--status-level", "pass", "--failure-output", "final"]
-    if mode in ("desk", "related"):
+    if mode != "full":
         test += ["--tool-config-file", f"matrix:{Path(__file__).resolve().with_name('priority.toml')}"]
     def built():
         record["build_s"] = round(time.monotonic() - record["start"], 3)
@@ -246,7 +289,8 @@ def main(mode, base):
                   load=os.getloadavg()[0], threads=int(THREADS), result=1)
     lines = []
     try:
-        check(mode, base, record, lines)
+        with scratch() as record["scratch"]:
+            check(mode, base, record, lines)
         record["result"] = 0
     finally:
         record["seconds"] = round(time.monotonic() - record.pop("start"), 3)
