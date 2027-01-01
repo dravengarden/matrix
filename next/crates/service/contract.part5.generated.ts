@@ -1,7 +1,41 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part4.generated.ts";
-import { Refusal, record, refusal, newer, type T_WaitingTag, decodeWaitingTag, type T_Wait, decodeWait, type T_Body, decodeBody, type T_Detail, decodeDetail, type T_Id, decodeId, type T_Approval, decodeApproval, type T_HeldReason, decodeHeldReason, type T_Held, decodeHeld, type T_Unknown, decodeUnknown, type T_CallOrigin, decodeCallOrigin, type T_Steers, decodeSteers, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_CallFlag, decodeCallFlag, array, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_PageCursor, decodePageCursor, type T_UploadDigest, decodeUploadDigest, type T_LookupResultTag, decodeLookupResultTag, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Problem, decodeProblem, type T_Request, decodeRequest, brand, type T_Count, decodeCount, type T_FileName, decodeFileName, type T_AnswerInput, decodeAnswerInput, type T_FrameText, decodeFrameText } from "./contract.part4.generated.ts";
+import { Refusal, refusal, record, newer, type T_Detail, decodeDetail, type T_Approval, decodeApproval, type T_Queued, decodeQueued, type T_Unknown, decodeUnknown, type T_WaitingTag, decodeWaitingTag, type T_Body, decodeBody, type T_Id, decodeId, type T_HeldReason, decodeHeldReason, type T_Held, decodeHeld, type T_CallOrigin, decodeCallOrigin, type T_Steers, decodeSteers, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_CallFlag, decodeCallFlag, array, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_PageCursor, decodePageCursor, type T_UploadDigest, decodeUploadDigest, type T_LookupResultTag, decodeLookupResultTag, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Problem, decodeProblem, type T_Request, decodeRequest, brand, type T_Count, decodeCount, type T_FileName, decodeFileName, type T_AnswerInput, decodeAnswerInput, type T_FrameText, decodeFrameText } from "./contract.part4.generated.ts";
 
+
+export type T_UnavailableTag = "unavailable";
+
+export function decodeUnavailableTag(raw: unknown): T_UnavailableTag | Refusal {
+  return raw === "unavailable" ? raw : refusal;
+}
+
+export type T_Unavailable = { readonly tag: T_UnavailableTag; readonly reason: T_Detail };
+
+export function decodeUnavailable(raw: unknown): T_Unavailable | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "reason"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeUnavailableTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "reason")) return new Refusal("reason", "required");
+  const v_reason = decodeDetail(raw["reason"]);
+  if (v_reason instanceof Refusal) return v_reason.at("reason");
+  return { tag: v_tag, reason: v_reason };
+}
+
+export type T_Wait = T_Approval | T_Queued | T_Unknown | T_Unavailable;
+
+export function decodeWait(raw: unknown): T_Wait | Refusal {
+  if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
+  switch (raw["tag"]) {
+    case "approval": return decodeApproval(raw);
+    case "queued": return decodeQueued(raw);
+    case "unknown": return decodeUnknown(raw);
+    case "unavailable": return decodeUnavailable(raw);
+    default: return new Refusal("tag", "known variant", raw["tag"]);
+  }
+}
 
 export type T_Waiting = { readonly tag: T_WaitingTag; readonly reason: T_Wait };
 
@@ -747,44 +781,4 @@ export function decodeEvents(raw: unknown): T_Events | Refusal {
     values.push(value);
   }
   return values;
-}
-
-export type T_ExplainAsk = { readonly session: T_Id; readonly reuse?: T_Id };
-
-export function decodeExplainAsk(raw: unknown): T_ExplainAsk | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "reuse"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  const v_reuse = Object.hasOwn(raw, "reuse") ? decodeId(raw["reuse"]) : undefined;
-  if (v_reuse instanceof Refusal) return v_reuse.at("reuse");
-  return { session: v_session, ...(v_reuse === undefined ? {} : { reuse: v_reuse }) };
-}
-
-export type T_ExplainPoint = { readonly message?: T_Detail; readonly reuse?: T_Id };
-
-export function decodeExplainPoint(raw: unknown): T_ExplainPoint | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["message", "reuse"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  const v_message = Object.hasOwn(raw, "message") ? decodeDetail(raw["message"]) : undefined;
-  if (v_message instanceof Refusal) return v_message.at("message");
-  const v_reuse = Object.hasOwn(raw, "reuse") ? decodeId(raw["reuse"]) : undefined;
-  if (v_reuse instanceof Refusal) return v_reuse.at("reuse");
-  return { ...(v_message === undefined ? {} : { message: v_message }), ...(v_reuse === undefined ? {} : { reuse: v_reuse }) };
-}
-
-export type T_ResourceName = string & { readonly [brand]: "Service.ResourceName" };
-
-export function isResourceName(raw: unknown): raw is T_ResourceName {
-  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 256;
-}
-export function makeResourceName(raw: unknown): T_ResourceName | Refusal {
-  return isResourceName(raw) ? raw : new Refusal("", "ResourceName", raw);
-}
-
-export function decodeResourceName(raw: unknown): T_ResourceName | Refusal {
-  return makeResourceName(raw);
 }
