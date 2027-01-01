@@ -235,7 +235,27 @@ pub(super) fn enqueue_leased_core_command(
             dispatched.mark_ingressed(&sid, &cid);
             guard.core_prompt = Some((sid, cid));
         }
-        match command_tx.try_send((lease, command, guard)) {
+        // Count from ingress through completion, including a sleep that
+        // has not started yet. For commands that allow a refusal,
+        // leave room for another session's command and a deletion. The
+        // current guard already counts. Never invent a refusal for Stop.
+        // Keep the exact busy proof understood by earlier services.
+        let session_full = command.session_id().is_some_and(|id| {
+            broker
+                .pending_core_commands
+                .lock()
+                .get(id)
+                .copied()
+                .unwrap_or(0)
+                > super::CORE_COMMAND_QUEUE_CAPACITY - 2
+        }) && super::core_overflow::overflow_refusal(&command).is_some();
+        let item = (lease, command, guard);
+        let admission = if session_full {
+            Err(mpsc::error::TrySendError::Full(item))
+        } else {
+            command_tx.try_send(item)
+        };
+        match admission {
             Ok(()) => None,
             Err(mpsc::error::TrySendError::Full((_, command, guard))) => {
                 let overflow_ensure_seq = guard.ensure_seq;
