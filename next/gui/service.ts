@@ -110,7 +110,7 @@ export type Listings = Map<string, {version:string; page:T_Listing}>;
 // A conditional list reply has no JSON body. Only its orders are new.
 // Only backwards references to literal menus on this page. Expand before
 // contract validation so early list reads and conditional reads agree.
-function expandChoices(view: unknown, bytes: number): unknown {
+export function expandChoices(view: unknown, bytes: number): unknown {
   if (!record(view) || view["tag"] !== "listing" || !Array.isArray(view["sessions"])) return view;
   const menus = new Map<number, { value: unknown; bytes: number }>();
   for (const [i, row] of view["sessions"].entries()) {

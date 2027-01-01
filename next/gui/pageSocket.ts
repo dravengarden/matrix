@@ -12,6 +12,7 @@ import { screen } from "../install/prompt-guard.ts";
 import { untilOffered } from "./offers.ts";
 import { offered } from "./manage.ts";
 import { deviceRows } from "./off.ts";
+import { saveLists } from "./listCopies.ts";
 import type { PageContext } from "./pageContext.ts";
 /** The ends of a line on which an answer was missing, not refused or cut. */
 const SILENT = new Set(["no_answer", "slept", "silent_return", "silent", "probe_failed"]);
@@ -96,7 +97,10 @@ export class Line extends EventTarget {
         this.#answered();
       };
       this.#app.timings.lineOpens();
-      const visibility = () => this.#matrix.visible(!document.hidden);
+      const visibility = () => {
+        this.#matrix.visible(!document.hidden);
+        if (document.hidden) this.#keepLists();
+      };
       visibility();
       document.addEventListener("visibilitychange", visibility, {signal:this.#end.signal});
     }
@@ -167,6 +171,11 @@ export class Line extends EventTarget {
     if (!this.#app.migrating && this.readyState !== Line.CLOSED && !this.#both.open) this.#wait();
   }
 
+  /** For the next start of the page. */
+  #keepLists(): void {
+    if (this.connected() != null) saveLists(this.#app.saved, this.#app.listings);
+  }
+
   #connected(): void {
     clearInterval(this.#alive);
     if (!this.#both.up.has("new")) return;
@@ -178,7 +187,10 @@ export class Line extends EventTarget {
     globalThis.dispatchEvent(new Event(this.#app.CONNECTED));
     // An open form then reads its choices anew.
     globalThis.dispatchEvent(new Event("cowboy:agents-updated"));
-    if (!this.#app.migrating) this.#app.notices.renew().catch(() => undefined);
+    if (this.#app.migrating) return;
+    this.#app.notices.renew().catch(() => undefined);
+    // Not while the page draws the list for the first time.
+    setTimeout(() => this.#keepLists(), 2000);
   }
 
   /** Only a fresh service answer proves a phone's line after sleep.

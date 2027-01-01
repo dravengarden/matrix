@@ -31,6 +31,7 @@ import { newSession, Service, type Listings } from "./service.ts";
 import type { Json } from "./wire.ts";
 import { accountProvider } from "./placements.ts";
 import { readOffers } from "./offers.ts";
+import { loadLists } from "./listCopies.ts";
 import { me } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { watchSessionMenus } from "../install/session-menu-guard.ts";
@@ -535,11 +536,12 @@ async function checked(path: string, init: RequestInit): Promise<Response> {
     return no(away("new"));
   if (state !== "ready" || Date.now() >= expires)
     return no("New service unavailable.", state === "away" ? 503 : 401);
+  // Its own small read, beside the large one and not behind it.
+  const clocks = timingTrash() && (path === "/v1/folders" || path === "/v1/drafts/library") ? trashClock.beside(call) : undefined;
   const reply = await (outgoing != null ? outgoing.call(path, init) : direct(path, init));
   same(reply);
   if (reply.ok && path === "/v1/trash" && init.method === "POST") checkoutReport.refresh();
-  if (reply.ok && timingTrash() && (path === "/v1/folders" || path === "/v1/drafts/library") &&
-      (await reply.clone().text()).includes('"trashed_')) await trashClock.read(call);
+  if (reply.ok && clocks !== undefined) await clocks((await reply.clone().text()).includes('"trashed_'));
   return reply;
 }
 
@@ -674,6 +676,7 @@ const projects = (signal: AbortSignal): Promise<Response> => {
 function prepare(): void {
   preparedProjects = projects(AbortSignal.timeout(ANSWER_MS));
   preparedProjects.catch(() => undefined);
+  loadLists(saved, listings);
   if ((firstSession != null && firstSession !== "")) return;
   prepared = new Service(network, undefined, undefined, listings, firstSession, priority, tailScope);
   prepared.earlyList(0);
