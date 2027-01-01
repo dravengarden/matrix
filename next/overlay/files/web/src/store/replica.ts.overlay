@@ -1,3 +1,4 @@
+import { openingTail } from "./openingTail";
 import { isUiResponsePending } from "../stallContext";
 import { isUiTelemetryBusy } from "../uiTelemetry";
 import { recordActionFailure } from "../clientFailure";
@@ -88,7 +89,7 @@ export async function restoreReplicaTail(sessionId: string): Promise<void> {
   if (rt.state.hydrated.has(sessionId)) return;
   const started = performance.now();
   const epoch = transcriptEpoch.get(sessionId) ?? 0;
-  const tail = await replica.session(sessionId).loadTail().catch(error => { networkLoad(sessionId, "replica", started, false, { kind: "tail" }); throw error; });
+  const tail = await openingTail(sessionId, epoch).catch(error => { networkLoad(sessionId, "replica", started, false, { kind: "tail" }); throw error; });
   if (
     tail === null || rt.productSessionAbandoned || rt.state.hydrated.has(sessionId) ||
     !transcriptIsCached(sessionId) || (transcriptEpoch.get(sessionId) ?? 0) !== epoch
