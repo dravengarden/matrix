@@ -554,6 +554,60 @@ async fn person_review_uses_one_gateway_receipt() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "staged Pack"]
+async fn a_started_call_stands_once_in_the_callers_transcript() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut host, mut ws, g, cfg, ..) = setup(root.path(), "tasks").await?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let rows = async |host: &Process, session: &str| -> Result<Vec<(u64, Value)>> {
+        let ask = json!({"session":session}).to_string();
+        let (status, page) = host
+            .request("/v1/transcript", Some(&ask), &headers)
+            .await?;
+        ensure!(status == 200, "{page}");
+        let page: Value = serde_json::from_str(&page)?;
+        let events = page["events"].as_array().context("events")?;
+        ensure!(
+            events
+                .iter()
+                .enumerate()
+                .all(|(i, e)| e["position"] == i as u64 + 1),
+            "positions have a hole"
+        );
+        let mut found = Vec::new();
+        for event in events {
+            let frame: Value =
+                serde_json::from_str(event["frame"].as_str().context("missing frame")?)?;
+            let update = &frame["frame"]["event"]["update"];
+            if update["sessionUpdate"] == "cowboy_call_anchor" {
+                found.push((
+                    event["position"].as_u64().context("position")?,
+                    update.clone(),
+                ));
+            }
+        }
+        Ok(found)
+    };
+    assert!(rows(&host, "n-a").await?.is_empty());
+    let start = invoke("calls.start", task());
+    let first = ask(&mut ws, &g, start.clone()).await?;
+    assert_eq!(first["state"], "ok", "{first}");
+    let shown = rows(&host, "n-a").await?;
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].1["callId"], first["value"]["call"]);
+    assert_eq!(shown[0].1["origin"]["action"], "calls.start");
+    // The same operation again is the same call, and the child holds no row.
+    assert_eq!(ask(&mut ws, &g, start).await?, first);
+    assert_eq!(rows(&host, "n-a").await?, shown);
+    let child = first["value"]["child"].as_str().context("child")?;
+    assert!(rows(&host, child).await?.is_empty());
+    host.child.kill().await?;
+    let host = Process::start(&cfg).await?;
+    assert_eq!(rows(&host, "n-a").await?, shown);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
 async fn person_stop_names_the_original_call() -> Result<()> {
     stop_child(Parent::Running).await
 }

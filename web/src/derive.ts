@@ -13,6 +13,7 @@ import type { Envelope } from "./protocol";
 import { shouldPaintTranscriptLifecycle } from "./transcriptLoadingPresentation";
 import { isTurnActivityUpdate } from "./turnWaiting";
 import { contextBoundaryItem, isContextBoundary } from "./contextBoundaries";
+import { placeStartedCalls } from "./startedCalls";
 import { resultStatus } from "./tools/result";
 import {
   mergeSubagent,
@@ -386,7 +387,7 @@ export function derive(timeline: Envelope[]): RenderItem[] {
   // forever, even after the turn ended, because that render path isn't gated on
   // session status. The transient "thinking, no text yet" state is covered by
   // the trailing indicator instead, so an empty thought carries nothing.
-  const filtered = nativeTools.finish().filter(visibleRow);
+  const filtered = placeStartedCalls(nativeTools.finish().filter(visibleRow));
   finalizeRows(filtered, subagentSeen, workerBoundarySeq);
   const result = shareUnchangedRows(timeline, filtered);
   DERIVE_CACHE.set(timeline, result);

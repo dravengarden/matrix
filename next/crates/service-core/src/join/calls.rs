@@ -267,6 +267,13 @@ impl Record {
         let id = call_id(caller, &self.operation)?;
         tx.execute("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?1,?8,?9)",
             (&id,caller,&self.operation,&self.input_digest,&self.purpose,scope,child,&self.text_digest,now))?;
+        // The caller's transcript shows the call where it was accepted.
+        // A reader that does not know this frame shows nothing.
+        tx.execute(
+            "INSERT INTO service_frames SELECT ?1,coalesce(max(position),0)+1,'call:'||?2,1,?3,'presentation'
+             FROM service_frames WHERE session=?1",
+            (caller, &id, now),
+        )?;
         if let Some(pin) = &self.image {
             ensure!(create, "image continuation unavailable");
             images::save(tx, pin, scope, caller, child, &id)?;
@@ -299,6 +306,34 @@ impl Record {
         }
         Ok(())
     }
+}
+
+/// The event at the position where a session started this call. The page reads
+/// its state from the list of calls.
+pub(super) fn anchor(tx: &Transaction<'_>, caller: &str, id: &str) -> Result<String> {
+    let found: Option<(String, String)> = tx
+        .query_row(
+            "SELECT operation,purpose FROM agent_calls WHERE call=? AND caller=?",
+            (id, caller),
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let event = match found {
+        Some((operation, purpose)) => {
+            let action = if purpose == "review" {
+                "review.start"
+            } else {
+                "calls.start"
+            };
+            json!({"event":"update","update":{"sessionUpdate":"cowboy_call_anchor","callId":id,
+                "requestId":id,"origin":{"kind":"mcp","action":action,"operation":operation}}})
+        }
+        None => json!({"event":"presentation"}),
+    };
+    Ok(
+        json!({"type":"runtime","frame":{"type":"worker_event","session_id":caller,"event":event}})
+            .to_string(),
+    )
 }
 
 struct Row {
@@ -859,6 +894,7 @@ async fn invoke_as(
         .await;
     if let Some(row) = receipt(root, &parent, &op)? {
         ensure!(row.digest == input_digest, "operation conflict");
+        root.changed(&parent);
         return row.view(root);
     }
     result?;
