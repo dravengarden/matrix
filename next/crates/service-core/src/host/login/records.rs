@@ -1,7 +1,7 @@
 //! Only bindings and the digest of verified evidence are durable.
 use super::*;
+use aside::Mutex;
 use rusqlite::{OptionalExtension, Transaction, params};
-use std::sync::Mutex;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub(crate) struct Binding {

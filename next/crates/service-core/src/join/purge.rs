@@ -29,7 +29,8 @@ const TRANSCRIPT: [&str; 6] = [
 /// Content as it came from the Machine, and records without any reference to
 /// an upload. None of them can keep one alive. A document of the library has the
 /// bytes itself, and an Undo writes the upload again from them.
-const NO_UPLOADS: [&str; 8] = [
+const NO_UPLOADS: [&str; 9] = [
+    "child_positions",
     "library_documents",
     "library_history",
     "service_uploads",
@@ -483,13 +484,32 @@ const ATTACHMENTS: [&str; 3] = [
 /// Which of these uploads a text names, in any way. That is no reference, but it
 /// is a doubt, and in doubt an upload stays.
 fn mentioned(text: &[u8], left: &mut BTreeSet<String>) {
-    for run in text.split(|b| !b.is_ascii_hexdigit()) {
-        if run.len() < 64 {
-            continue;
-        }
-        let run = run.to_ascii_lowercase();
+    for run in runs(text) {
         left.retain(|digest| !run.windows(64).any(|w| w == digest.as_bytes()));
     }
+}
+
+fn runs(text: &[u8]) -> impl Iterator<Item = Vec<u8>> {
+    text.split(|b| !b.is_ascii_hexdigit())
+        .filter(|run| run.len() >= 64)
+        .map(<[u8]>::to_ascii_lowercase)
+}
+
+fn names_one(text: &[u8], uploads: &BTreeSet<String>) -> bool {
+    runs(text).any(|run| {
+        run.windows(64)
+            .any(|w| uploads.iter().any(|digest| w == digest.as_bytes()))
+    })
+}
+
+/// Where these uploads are named, found before the deletion and beside all
+/// other work. The deletion looks at these rows and at newer ones alone.
+pub(super) struct Mentions {
+    uploads: BTreeSet<String>,
+    rows: ledger::Rows,
+    since: Option<ledger::Follow>,
+    /// The links between sessions and uploads are short and have no numbers.
+    linked: bool,
 }
 
 fn each(
@@ -503,8 +523,7 @@ fn each(
     let mut rows = rows.query(values)?;
     while let Some(row) = rows.next()? {
         for column in 0..width {
-            use rusqlite::types::ValueRef;
-            if let ValueRef::Text(bytes) | ValueRef::Blob(bytes) = row.get_ref(column)? {
+            if let Some(bytes) = text(row, column)? {
                 see(bytes);
             }
         }
@@ -512,8 +531,29 @@ fn each(
     Ok(())
 }
 
-fn refers(table: &ledger::Table) -> bool {
-    !NO_UPLOADS.contains(&table.name.as_str()) && !TRANSCRIPT.contains(&table.name.as_str())
+fn text<'a>(row: &'a rusqlite::Row<'_>, column: usize) -> Result<Option<&'a [u8]>> {
+    use rusqlite::types::ValueRef::{Blob, Text};
+    Ok(match row.get_ref(column)? {
+        Text(bytes) | Blob(bytes) => Some(bytes),
+        _ => None,
+    })
+}
+
+fn refers(table: &str) -> bool {
+    ![&NO_UPLOADS[..], &TRANSCRIPT, &ledger::OWN]
+        .concat()
+        .contains(&table)
+}
+
+/// Every table, and whether its rows have numbers.
+fn names(tx: &Transaction<'_>) -> Result<Vec<(String, bool)>> {
+    Ok(tx
+        .prepare(
+            "SELECT name,sql NOT LIKE '%WITHOUT ROWID%' FROM sqlite_schema WHERE type='table'
+             AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Everything in the attached tables that belongs to this session alone.
@@ -623,28 +663,95 @@ fn needed(tx: &Transaction<'_>) -> Result<BTreeMap<String, u64>> {
     Ok(result)
 }
 
-/// Drop what no copy shows any more, and records that have nothing left to say.
-fn settle(tx: &Transaction<'_>) -> Result<()> {
+/// So much is overwritten in one turn. What a session said has no limit, and
+/// whoever sends, stops or approves waits behind this.
+const STEP: i64 = 256 << 10;
+
+/// Drop a piece of what no copy shows any more, and records that have nothing
+/// left to say. False when nothing is left to do.
+fn settle_some(tx: &Transaction<'_>) -> Result<bool> {
     let needed = needed(tx)?;
     let rows = tx
-        .prepare("SELECT session,archive FROM service_deletions")?
+        .prepare("SELECT session,archive FROM service_deletions WHERE archive>0")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<Vec<(String, u64)>>>()?;
     for (session, kept) in rows {
         let end = needed.get(&session).copied().unwrap_or(0).min(kept);
         if end < kept {
-            trim(tx, &session, end)?;
-            tx.execute(
-                "UPDATE service_deletions SET archive=? WHERE session=?",
-                (end, &session),
-            )?;
+            if !trim_some(tx, &session, end)? {
+                trim(tx, &session, end)?;
+                tx.execute(
+                    "UPDATE service_deletions SET archive=? WHERE session=?",
+                    (end, &session),
+                )?;
+            }
+            return Ok(true);
         }
     }
     tx.execute(
         "DELETE FROM service_deletions WHERE archive=0 AND cleaned=1",
         [],
     )?;
-    Ok(())
+    Ok(false)
+}
+
+/// Whether `settle_some` has anything to do.
+fn unsettled(tx: &Transaction<'_>) -> Result<bool> {
+    let needed = needed(tx)?;
+    let mut rows =
+        tx.prepare("SELECT session,archive FROM service_deletions WHERE archive>0 OR cleaned=1")?;
+    let mut rows = rows.query([])?;
+    while let Some(row) = rows.next()? {
+        let kept: u64 = row.get(1)?;
+        let end = needed.get(&row.get::<_, String>(0)?).copied().unwrap_or(0);
+        if kept == 0 || end < kept {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The newest frames first, then events that never got a position. False when
+/// only the few rows are left that `trim` takes.
+fn trim_some(tx: &Transaction<'_>, session: &str, before: u64) -> Result<bool> {
+    for sql in [
+        "SELECT f.epoch,f.seq,octet_length(e.frame) FROM service_frames f
+         LEFT JOIN transcript_events e USING(session,epoch,seq)
+         WHERE f.session=?1 AND f.position>=?2 ORDER BY f.position DESC",
+        "SELECT e.epoch,e.seq,octet_length(e.frame) FROM transcript_events e
+         WHERE e.session=?1 AND ?2 IS NOT NULL AND NOT EXISTS(SELECT 1 FROM service_frames f
+         WHERE f.session=e.session AND f.epoch=e.epoch AND f.seq=e.seq)",
+    ] {
+        let mut piece: Vec<(String, i64)> = Vec::new();
+        let mut size = 0;
+        let mut rows = tx.prepare(sql)?;
+        let mut rows = rows.query((session, before))?;
+        while size < STEP
+            && let Some(row) = rows.next()?
+        {
+            // A row costs something even when it says nothing.
+            size += row.get::<_, Option<i64>>(2)?.unwrap_or(0) + 256;
+            piece.push((row.get(0)?, row.get(1)?));
+        }
+        if piece.is_empty() {
+            continue;
+        }
+        for (epoch, seq) in piece {
+            for table in [
+                "service_frames",
+                "transcript_numbers",
+                "transcript_opaque",
+                "transcript_events",
+            ] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE session=? AND epoch=? AND seq=?"),
+                    (session, &epoch, seq),
+                )?;
+            }
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn retention(tx: &Transaction<'_>) -> Result<Retention> {
@@ -695,7 +802,7 @@ pub(crate) struct Remains {
 }
 
 /// Deletions of the last minutes, and whether they were looked at again.
-pub(super) type Fresh = Arc<std::sync::Mutex<BTreeMap<String, (std::time::Instant, bool)>>>;
+pub(super) type Fresh = Arc<aside::Mutex<BTreeMap<String, (std::time::Instant, bool)>>>;
 /// No request that began before the deletion takes this long.
 const LATE: std::time::Duration = std::time::Duration::from_secs(600);
 
@@ -709,7 +816,7 @@ pub(super) struct Looks {
     /// What was due at the last look.
     due: (Plan, Held),
 }
-pub(super) type Observed = Arc<std::sync::Mutex<Looks>>;
+pub(super) type Observed = Arc<aside::Mutex<Looks>>;
 
 /// A checked plan: each session with the number of its move to the Trash, and
 /// what a person saw of its content.
@@ -992,6 +1099,15 @@ impl Joined {
         }
         let with: BTreeSet<String> = plan.keys().cloned().collect();
         let all: Vec<String> = with.iter().flat_map(|s| actors(s)).collect();
+        let mentions = self.mentions(self.db.read_with(|tx| {
+            let names = names(tx)?;
+            let has = |name: &str| names.iter().any(|(n, _)| n == name);
+            let mut uploads = BTreeSet::new();
+            for s in plan.keys() {
+                self.own_uploads(tx, &has, s, &mut uploads)?;
+            }
+            Ok(uploads)
+        })?)?;
         let result = self.db.erase_with(&all, |tx, tables| {
             known(tables)?;
             if let Some((who, operation)) = who
@@ -1058,8 +1174,9 @@ impl Joined {
                 }
             };
             let mut uploads = BTreeSet::new();
+            let has = |name: &str| tables.iter().any(|t| t.name == name);
             for s in plan.keys() {
-                self.own_uploads(tx, tables, s, &mut uploads)?;
+                self.own_uploads(tx, &has, s, &mut uploads)?;
                 self.mark(tx, tables, s)?;
             }
             for s in plan.keys() {
@@ -1073,8 +1190,7 @@ impl Joined {
                 };
                 folder_erase::erase(tx, &self.offers, &operation, items)?;
             }
-            settle(tx)?;
-            self.drop_uploads(tx, tables, uploads, &all)?;
+            self.drop_uploads(tx, uploads, &all, &mentions)?;
             let done = Outcome {
                 gone: plan.keys().cloned().collect(),
                 drafts,
@@ -1093,6 +1209,14 @@ impl Joined {
             };
         }
         let done = result?;
+        // Nobody can read it any more. The sweep goes on with what fails here.
+        if self
+            .settle_rest()
+            .and_then(|()| self.db.erase_with(&[], |_, _| Ok(())))
+            .is_err()
+        {
+            eprintln!("A deleted transcript is still to be overwritten, trying again later");
+        }
         let mut fresh = self.erased.lock().expect("fresh deletions");
         for s in &done.gone {
             fresh.insert(s.clone(), (std::time::Instant::now(), false));
@@ -1110,11 +1234,10 @@ impl Joined {
     fn own_uploads(
         &self,
         tx: &Transaction<'_>,
-        tables: &[ledger::Table],
+        has: &dyn Fn(&str) -> bool,
         s: &str,
         found: &mut BTreeSet<String>,
     ) -> Result<()> {
-        let has = |name: &str| tables.iter().any(|t| t.name == name);
         for table in ATTACHMENTS.into_iter().filter(|name| has(name)) {
             let sql = format!("SELECT body FROM {table} WHERE session=? AND body IS NOT NULL");
             each(tx, &sql, &[&s], |body| {
@@ -1219,30 +1342,91 @@ impl Joined {
 
     /// Only uploads that nothing else names. A command that would name one
     /// again checks in its own commit that it is still there.
+    /// Looks at every text that could name them, one table after the other.
+    pub(super) fn mentions(&self, uploads: BTreeSet<String>) -> Result<Mentions> {
+        let mut rows = ledger::Rows::new();
+        if uploads.is_empty() {
+            return Ok(Mentions {
+                uploads,
+                rows,
+                since: None,
+                linked: false,
+            });
+        }
+        let mut linked = false;
+        // Before the first look, so nothing falls between the two.
+        let since = Some(self.db.follow()?);
+        for (table, numbered) in self.db.read_with(names)? {
+            let columns = match table.as_str() {
+                // Prompts, also those that are not a record of their own.
+                "deliveries" => "payload",
+                "service_link_uploads" => {
+                    linked = true;
+                    continue;
+                }
+                name if !refers(name) => continue,
+                _ => "*",
+            };
+            ensure!(numbered, "{table} has no row numbers");
+            self.db.read_with(|tx| {
+                let sql = format!("SELECT rowid,{columns} FROM \"{table}\"");
+                let mut all = tx.prepare(&sql)?;
+                let width = all.column_count();
+                let mut all = all.query([])?;
+                while let Some(row) = all.next()? {
+                    for column in 1..width {
+                        if text(row, column)?.is_some_and(|text| names_one(text, &uploads)) {
+                            rows.insert((table.clone(), row.get(0)?));
+                            break;
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Ok(Mentions {
+            uploads,
+            rows,
+            since,
+            linked,
+        })
+    }
+
+    /// An upload goes with the last text that names it.
     pub(super) fn drop_uploads(
         &self,
         tx: &Transaction<'_>,
-        tables: &[ledger::Table],
         mut uploads: BTreeSet<String>,
         actors: &[String],
+        seen: &Mentions,
     ) -> Result<()> {
-        if uploads.is_empty() {
+        let Some(since) = &seen.since else {
+            ensure!(uploads.is_empty(), CHANGED);
             return Ok(());
+        };
+        ensure!(uploads.is_subset(&seen.uploads), CHANGED);
+        let newer = since.rows().context(CHANGED)?;
+        for (table, row) in seen.rows.union(&newer) {
+            let sql = if table == "deliveries" {
+                "SELECT payload FROM deliveries WHERE rowid=?1 AND recipient NOT IN (SELECT value FROM json_each(?2))".into()
+            } else if refers(table) {
+                format!("SELECT * FROM \"{table}\" WHERE rowid=?1 AND ?2 IS NOT NULL")
+            } else {
+                continue;
+            };
+            let own = serde_json::to_string(actors)?;
+            each(tx, &sql, &[row, &own], |text| mentioned(text, &mut uploads))?;
         }
-        for table in tables.iter().filter(|t| refers(t)) {
-            let sql = format!("SELECT * FROM \"{}\"", table.name);
-            each(tx, &sql, &[], |text| mentioned(text, &mut uploads))?;
-        }
-        // Prompts of the others, also those that are not a record of their own.
-        let own = serde_json::to_string(actors)?;
-        each(
-            tx,
-            "SELECT payload FROM deliveries WHERE recipient NOT IN (SELECT value FROM json_each(?))",
-            &[&own],
-            |text| mentioned(text, &mut uploads),
-        )?;
         for digest in uploads {
-            tx.execute("DELETE FROM service_uploads WHERE digest=?", [digest])?;
+            if !seen.linked
+                || !exists(
+                    tx,
+                    "SELECT 1 FROM service_link_uploads WHERE digest=?",
+                    &digest,
+                )?
+            {
+                tx.execute("DELETE FROM service_uploads WHERE digest=?", [digest])?;
+            }
         }
         Ok(())
     }
@@ -1581,8 +1765,21 @@ impl Joined {
                 "UPDATE service_deletions SET cleaned=1 WHERE session=?",
                 [session],
             )?;
-            settle(tx)
-        })
+            Ok(())
+        })?;
+        self.settle_rest()
+    }
+
+    /// The transcripts of deleted sessions, a piece in each turn. The record of
+    /// a deletion says until the end what is still to do, also after a restart.
+    pub(crate) fn settle_rest(&self) -> Result<()> {
+        if self.db.needs_review() {
+            return Ok(());
+        }
+        while self.db.read_with(unsettled)? {
+            self.db.secure_write_with(settle_some)?;
+        }
+        Ok(())
     }
 
     /// Why it stays there, if so, the number of its move, and how long it
@@ -1694,6 +1891,7 @@ fn take_batch(tx: &Transaction<'_>, owner: &str, drafts: &[TrashDraft]) -> Resul
     )?)
 }
 
+const CHANGED: &str = "not accepted: its files changed meanwhile, try again";
 const STAYS: &str = "not accepted: something in the plan stays in Trash";
 
 type PlanRow = (Option<Vec<u8>>, Option<Outcome>);
@@ -3360,6 +3558,86 @@ pub(crate) mod tests {
                 .collect::<rusqlite::Result<Vec<String>>>()?)
         })?;
         assert_eq!(left, ["2", "4", "5", "6", "7"]);
+        Ok(())
+    }
+
+    /// A session can have said any amount. No turn overwrites more than a piece
+    /// of it, and a restart in between goes on where the last one stopped.
+    #[test]
+    fn a_long_transcript_goes_in_pieces() -> Result<()> {
+        let shelf = Shelf::new()?;
+        shelf.run(&format!(
+            "INSERT INTO service_deletions VALUES('a',NULL,NULL,NULL,NULL,8,1);
+             INSERT INTO transcript_heads VALUES('a','e',9,9,9,0);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<9)
+             INSERT INTO transcript_events(session,epoch,seq,frame) SELECT 'a','e',i,hex(zeroblob({})) FROM n;
+             INSERT INTO transcript_numbers SELECT session,epoch,seq,seq FROM transcript_events;
+             INSERT INTO transcript_opaque SELECT session,epoch,seq FROM transcript_events;
+             INSERT INTO service_frames SELECT session,seq,epoch,seq,0,NULL FROM transcript_events WHERE seq<9",
+            STEP / 4
+        ))?;
+        let db = &shelf.joined.db;
+        let left = || {
+            db.read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT (SELECT count(*) FROM service_frames),(SELECT count(*) FROM transcript_events),
+                     (SELECT count(*) FROM service_deletions)",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+        };
+        assert!(db.secure_write_with(settle_some)?);
+        assert_eq!(left()?, (6, 7, 1));
+        shelf.joined.settle_rest()?;
+        assert_eq!(left()?, (0, 0, 0));
+        assert!(!db.read_with(unsettled)?);
+        Ok(())
+    }
+
+    /// The long look is before the deletion. What is written after it counts.
+    #[test]
+    fn an_upload_named_while_the_deletion_looked_stays() -> Result<()> {
+        let shelf = Shelf::new()?;
+        shelf.add("b", &json!([]), &json!([]))?;
+        let ids: Vec<String> = ["1", "2", "3", "4"].iter().map(|c| c.repeat(64)).collect();
+        for id in &ids {
+            shelf.run(&format!(
+                "INSERT INTO service_uploads VALUES('{id}','text/plain',x'00')"
+            ))?;
+        }
+        let draft = |name: &str, id: &str| {
+            shelf.run(&format!(
+                "INSERT INTO service_drafts VALUES('b','{name}',1,CAST('{{\"text\":\"{id}\"}}' AS BLOB))"
+            ))
+        };
+        draft("old", &ids[0])?;
+        draft("gone", &ids[1])?;
+        let joined = &shelf.joined;
+        let all: BTreeSet<String> = ids.iter().cloned().collect();
+        let seen = joined.mentions(all.clone())?;
+        draft("new", &ids[2])?;
+        shelf.run("DELETE FROM service_drafts WHERE id='gone'")?;
+        let drop = || {
+            joined.db.erase_with(&[], |tx, _| {
+                joined.drop_uploads(tx, all.clone(), &[], &seen)
+            })
+        };
+        drop()?;
+        let left = joined.db.read_with(|tx| {
+            Ok(tx
+                .prepare("SELECT digest FROM service_uploads ORDER BY digest")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?)
+        })?;
+        assert_eq!(left, [ids[0].clone(), ids[2].clone()]);
+        // Too much to look at again: nothing goes, and it can be asked anew.
+        shelf.run(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
+             INSERT INTO service_drafts SELECT 'b','many'||i,1,x'7b7d' FROM n",
+        )?;
+        let error = drop().unwrap_err().to_string();
+        assert_eq!(error, CHANGED);
         Ok(())
     }
 

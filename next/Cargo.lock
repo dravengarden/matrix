@@ -6,6 +6,7 @@ version = 4
 name = "account-authority"
 version = "0.1.0"
 dependencies = [
+ "aside",
  "serde",
  "serde_json",
 ]
@@ -143,6 +144,10 @@ name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+
+[[package]]
+name = "aside"
+version = "0.1.0"
 
 [[package]]
 name = "atomic-waker"
@@ -1394,6 +1399,7 @@ dependencies = [
  "account-authority",
  "actor-contract",
  "anyhow",
+ "aside",
  "rusqlite",
  "rustix",
  "serde",
@@ -1487,6 +1493,7 @@ version = "0.1.0"
 dependencies = [
  "account-authority",
  "actor-contract",
+ "aside",
  "getrandom 0.4.4",
  "machine-floor",
  "machine-wire",
@@ -2385,6 +2392,7 @@ dependencies = [
  "account-vault",
  "actor-contract",
  "anyhow",
+ "aside",
  "axum",
  "base64 0.22.1",
  "flate2",
@@ -2426,6 +2434,7 @@ name = "service-mcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aside",
  "base64 0.22.1",
  "futures-util",
  "getrandom 0.4.4",
@@ -2469,6 +2478,7 @@ name = "session-push"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aside",
  "base64 0.22.1",
  "ledger",
  "p256",
@@ -2574,6 +2584,7 @@ dependencies = [
 name = "signin"
 version = "0.1.0"
 dependencies = [
+ "aside",
  "axum",
  "base64 0.22.1",
  "cardea-core",

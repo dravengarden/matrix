@@ -13,7 +13,7 @@ pub(super) struct Apart {
     pass: u64,
 }
 
-pub(super) type Faults = Arc<std::sync::Mutex<Apart>>;
+pub(super) type Faults = Arc<aside::Mutex<Apart>>;
 
 /// Who asked for it, as it was stored.
 pub(super) fn read_principal(bytes: &[u8]) -> Result<Principal> {

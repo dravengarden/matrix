@@ -8,9 +8,10 @@
 //! refusal names its scope and a retry delay, and is logged with the current
 //! holders so a saturated Controller can be diagnosed afterwards.
 
+use aside::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use serde_json::{Value, json};

@@ -125,7 +125,10 @@ pub(super) fn run(
         let mut next = start + FIRST;
         let first = service.clone();
         if !matches!(
-            tokio::task::spawn_blocking(move || first.recall_deletions()).await,
+            tokio::task::spawn_blocking(move || first
+                .recall_deletions()
+                .and_then(|()| first.settle_rest()))
+            .await,
             Ok(Ok(()))
         ) {
             eprintln!("Trash cleanup cannot read what is left");
@@ -156,6 +159,7 @@ pub(super) fn run(
                 }
                 if sweep {
                     done.push(service.erase_late(&fresh));
+                    done.push(service.settle_rest());
                 }
                 done.push(peers.reclaim(&service));
                 if sweep {

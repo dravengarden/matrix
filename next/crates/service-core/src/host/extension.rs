@@ -10,6 +10,7 @@ use super::{
 use crate::account_contract::ExtensionAction;
 use crate::http::Caller;
 use anyhow::ensure;
+use aside::Mutex;
 use axum::{
     Extension, Json, Router,
     extract::{Path, State},
@@ -32,7 +33,7 @@ use sha2::{Digest, Sha256};
 use signin::SignIn;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 type Result<T> = std::result::Result<T, Code>;

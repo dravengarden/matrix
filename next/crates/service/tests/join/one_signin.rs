@@ -215,7 +215,7 @@ async fn turn(ws: &mut Socket, session: &str, seq: u64, body: Value) -> Result<(
     send(ws, json!({"type":"worker_event","session_id":session,"worker_epoch":"w","runtime_seq":seq,"event":body})).await
 }
 async fn prompted(host: &Process, ws: &mut Socket, session: &str, text: &str) -> Result<Value> {
-    api(
+    soon(
         host,
         &json!({"tag":"prompt","session":session,"operation":text,"text":text}),
     )

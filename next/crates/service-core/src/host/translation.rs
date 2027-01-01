@@ -13,6 +13,7 @@ pub(crate) use settings::install as install_reader_schema;
 mod tests;
 use crate::{http::Caller, preferences::*};
 use anyhow::{Result, anyhow, ensure};
+use aside::Mutex;
 use axum::{
     Extension, Json, Router,
     body::{Body, Bytes},
@@ -28,7 +29,7 @@ use sha2::{Digest as _, Sha256};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, PoisonError},
 };
 use tokio::sync::watch;
 

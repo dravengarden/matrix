@@ -1,9 +1,10 @@
 //! The actors of the accounts, and the only way from a decision to a byte.
+use aside::Mutex;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::poll_fn;
 use std::io;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Condvar, MutexGuard, PoisonError, RwLock};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -290,7 +291,7 @@ impl Account {
         };
         drop(writer);
         if let Some(writing) = writing {
-            self.wait_for(writing);
+            aside::aside(|| self.wait_for(writing));
         }
         saved.map_err(Failed::NotStored)?;
         Ok((answer, serial))
@@ -452,7 +453,7 @@ impl<S: Store, C: Clock> Authority<S, C> {
             inner.writing()
         };
         if let Some(writing) = writing {
-            account.wait_for(writing);
+            aside::aside(|| account.wait_for(writing));
         }
         saved.map_err(Failed::NotStored)
     }

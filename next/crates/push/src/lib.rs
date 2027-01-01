@@ -2,6 +2,7 @@
 #[allow(dead_code)]
 mod generated;
 use anyhow::{Result, bail, ensure};
+use aside::Mutex;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 pub use generated::*;
 use ledger::Journal;
@@ -11,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 type Leases = HashMap<String, (String, Instant)>;
@@ -248,17 +249,29 @@ impl Push {
         {
             return Ok(None);
         }
-        self.db.write_with(|tx| {
-            let leases = self.leases.lock().map_err(|_| anyhow::anyhow!("presence unavailable"))?;
+        // A lease that comes while this waits for its turn is as good as one
+        // that comes right after it.
+        let held = {
+            let leases = self
+                .leases
+                .lock()
+                .map_err(|_| anyhow::anyhow!("presence unavailable"))?;
             let now = Instant::now();
-            let held: Vec<_> = leases.values().filter(|(_,until)| *until > now).map(|(s,_)|s).collect();
+            let held: Vec<_> = leases
+                .values()
+                .filter(|(_, until)| *until > now)
+                .map(|(s, _)| s)
+                .collect();
+            serde_json::to_string(&held)?
+        };
+        self.db.write_with(|tx| {
             // Look past deferred completions. Input must never wait behind one.
             let row = tx.query_row(
                 "SELECT id,endpoint,generation,keys,body FROM push_queue JOIN push_devices USING(generation)
                  WHERE CASE WHEN ?1='[]' THEN 1 ELSE
                   json_extract(CAST(body AS TEXT),'$.kind') IN ('approval','question')
                   OR json_extract(CAST(body AS TEXT),'$.session') NOT IN (SELECT value FROM json_each(?1)) END
-                 ORDER BY id LIMIT 1", [serde_json::to_string(&held)?],
+                 ORDER BY id LIMIT 1", [&held],
                 |r|Ok((r.get::<_,i64>(0)?,r.get(1)?,r.get(2)?,r.get::<_,Vec<u8>>(3)?,r.get::<_,Vec<u8>>(4)?))).optional()?;
             let Some((id,endpoint,generation,keys,body))=row else{return Ok(None)};
             tx.execute("DELETE FROM push_queue WHERE id=?",[id])?;

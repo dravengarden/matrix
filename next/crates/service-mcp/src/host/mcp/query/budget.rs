@@ -1,7 +1,8 @@
 use super::*;
+use aside::Mutex;
 use std::{
     collections::VecDeque,
-    sync::{LazyLock, Mutex, PoisonError},
+    sync::{LazyLock, PoisonError},
     time::Instant,
 };
 

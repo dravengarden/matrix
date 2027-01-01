@@ -697,7 +697,7 @@ impl Joined {
         let admit =
             || service.accept_all(by.clone(), &request, None, None, None, Some(order.clone()));
         if service.recovered.is_some() {
-            service.admit_prompt(session, admit).await?;
+            service.admit(session, admit).await?;
         } else {
             admit().await?;
         }

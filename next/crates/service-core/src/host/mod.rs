@@ -30,7 +30,9 @@ mod page;
 mod proof;
 mod push;
 mod storage;
+mod strain;
 pub(crate) use storage::{ROUTES_SCHEMA, UPGRADE_SCHEMA, login::Binding};
+pub use strain::runtime;
 mod transfers;
 mod trust;
 mod updates;
@@ -189,6 +191,7 @@ async fn application(
         .timings
         .clone()
         .map(|socket| timings::Timings::start(socket, ledger::spent));
+    strain::tell(&db, timings.clone());
     let traces = timings.clone().map(crate::join::traces::Traces::new);
     let (service, peers, account) = storage::connect(
         (push.clone(), enter),
@@ -208,6 +211,12 @@ async fn application(
                 ("machines", away.len() as u64),
                 ("machines_online", online as u64),
             ];
+            let log = journal.log();
+            all.push(("ledger_log_bytes", log.bytes));
+            all.push((
+                "ledger_read_ms",
+                u64::try_from(log.read.took.as_millis()).unwrap_or(u64::MAX),
+            ));
             if let Ok(Some(at)) = journal.last_backup_ms() {
                 all.push(("backup_age_ms", timings::now_ms().saturating_sub(at)));
             }
@@ -274,7 +283,8 @@ async fn application(
         let mut body = serde_json::json!({
             "blocked": blocked,
             "machine_away_since_ms": peers.away(),
-            "last_backup_ms": backup.ok().flatten()
+            "last_backup_ms": backup.ok().flatten(),
+            "ledger": strain::report(&db)
         });
         if room.low() {
             body["storage_low"] = true.into();
@@ -496,6 +506,7 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     cfg.everyday = everyday::Everyday::read(&cfg.ledger)?;
     cfg.everyday.watch(&cfg.ledger);
     let db = Journal::open(&cfg.ledger, &cfg.witness)?;
+    let ledger = db.clone();
     let (shutdown, stop) = watch::channel(false);
     let (app, machines, login) = application(enter, &cfg, db.clone(), stop.clone()).await?;
     let app = machines.fence(&cfg.ledger, app, login)?;
@@ -607,6 +618,14 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     drop(machines);
     drop(app);
     drain(shutdown).await;
+    // Work that did not end in time still holds the ledger.
+    let close = tokio::task::spawn_blocking(move || ledger.close());
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(1), close).await,
+        Ok(Ok(Ok(())))
+    ) {
+        eprintln!("the ledger keeps its log file");
+    }
     Ok(())
 }
 

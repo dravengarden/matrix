@@ -231,7 +231,9 @@ async fn a_dead_worker_gives_its_place_after_the_release() -> Result<()> {
         json!(["second", "third"]),
         "{page}"
     );
+    // Its worker may end between the two reads.
     let row = listed(&l.host, "n-a").await?;
+    let page = wait_again(&l.host, "offered").await?;
     assert_eq!(row["again"], "offered");
     assert_ne!(row["worker"]["state"], "available", "{row}");
     assert_eq!(row["worker"], page["summary"]["worker"]);

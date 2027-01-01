@@ -505,7 +505,7 @@ async fn linked_creation_uses_one_frozen_reply() -> Result<()> {
 async fn reply_chunk(ws: &mut Socket, seq: u64, text: &str) -> Result<()> {
     event(ws, seq, json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}})).await
 }
-async fn wait_for_position(host: &Process, session: &str, n: u64) -> Result<()> {
+pub(super) async fn wait_for_position(host: &Process, session: &str, n: u64) -> Result<()> {
     timeout(Duration::from_secs(5), async {
         while api(host, &json!({"tag":"history","session":session}))
             .await
@@ -604,16 +604,22 @@ async fn linked_rights_and_trash() -> Result<()> {
         &json!({"tag":"trash","session":"n-a","operation":"bin"}),
     )
     .await?;
-    let b = loop {
+    // The worker of the source goes to sleep at the same time.
+    let (mut start, mut asleep) = (None, false);
+    while start.is_none() || !asleep {
         let f = super::read(&mut ws).await?;
         if f["command"]["command"] == "adapter_request" {
             let r = f["command"]["request_id"].clone();
             reply(&mut ws, r, "/worktrees/n-b", true).await?;
         }
-        if f["frame"]["command"]["command"] == "ensure_session" {
-            break f["frame"]["command"].clone();
+        let command = &f["frame"]["command"];
+        match command["command"].as_str() {
+            Some("ensure_session") => start = Some(command.clone()),
+            Some("hibernate_session") => asleep = true,
+            _ => {}
         }
-    };
+    }
+    let b = start.context("start")?;
     let p = workers::ready(&mut ws, &b, "wb").await?;
     let text = p["content"][0]["text"].as_str().unwrap().to_owned();
     ensure!(

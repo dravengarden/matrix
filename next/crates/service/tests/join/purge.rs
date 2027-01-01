@@ -50,11 +50,21 @@ async fn at_last(host: &Process, s: &str, why: &str) -> Result<()> {
     })
     .await?
 }
+/// The service may still be writing what follows from the last command.
 async fn version(host: &Process, s: &str) -> Result<Value> {
     let ask = json!({"tag":"history","session":s});
-    let page = api_reading(host, &ask, "trash_kept").await?;
-    let row = &page["summary"];
-    Ok(json!({"version":row["trash_version"],"content":row["trash_content"]}))
+    let mut last = Value::Null;
+    for _ in 0..50 {
+        let page = api_reading(host, &ask, "trash_kept").await?;
+        let row = &page["summary"];
+        let now = json!({"version":row["trash_version"],"content":row["trash_content"]});
+        if now == last {
+            break;
+        }
+        last = now;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Ok(last)
 }
 /// Gone as soon as its worker has ended.
 async fn erased(host: &Process, s: &str) -> Result<Value> {
@@ -158,8 +168,13 @@ fn others(root: &Path, session: &str) -> Result<Rows> {
     Ok(all)
 }
 fn mentions(root: &Path, text: &str) -> Result<bool> {
-    let bytes = fs::read(root.join("ledger/ledger.sqlite"))?;
-    Ok(bytes.windows(text.len()).any(|w| w == text.as_bytes()))
+    for file in ["ledger.sqlite", "ledger.sqlite-wal"] {
+        let bytes = fs::read(root.join("ledger").join(file))?;
+        if bytes.windows(text.len()).any(|w| w == text.as_bytes()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The first turn has ended.

@@ -17,7 +17,7 @@ pub mod host {
     #[cfg(feature = "claude-open")]
     pub use service_core::host::protect;
     pub use service_core::host::{
-        Config, check_backup, credential, initialize, release_restored, restore,
+        Config, check_backup, credential, initialize, release_restored, restore, runtime,
     };
 
     pub async fn serve(cfg: Config) -> anyhow::Result<()> {

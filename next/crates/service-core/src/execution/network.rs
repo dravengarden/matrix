@@ -3,12 +3,12 @@
 mod reconnect;
 mod recover;
 use super::*;
+use aside::Mutex;
 use machine_link::{Error, Execution, View};
 use machine_wire::StartSession;
 use std::{
     collections::VecDeque,
     sync::{
-        Mutex,
         atomic::{AtomicU64, Ordering},
         mpsc::SyncSender,
     },
