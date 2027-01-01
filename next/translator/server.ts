@@ -115,7 +115,7 @@ export function companion(
       const { spent, stopped, model } = await torres.usage();
       const { dailyUsd, monthlyUsd } = settings.limits;
       return answer(200, {
-        destination: host, model, ...(stopped === null ? {} : { stopped }),
+        destination: host, model_name: model, ...(stopped === null ? {} : { stopped }),
         day_micros: micros(spent.dayUsd), day_limit_micros: micros(dailyUsd),
         month_micros: micros(spent.monthUsd), month_limit_micros: micros(monthlyUsd),
       });

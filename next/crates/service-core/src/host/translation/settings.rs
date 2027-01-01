@@ -22,11 +22,11 @@ fn valid(r: &Reader) -> bool {
     matches!(r.default_mode.as_str(), "en" | "bilingual" | "zh")
 }
 
-/// The address is part of the name of the settings: nobody has agreed yet that
-/// their text goes to another one.
+/// The destination is part of the name of the settings: nobody has agreed yet
+/// that their text goes to another one.
 pub(super) fn view(tx: &Transaction<'_>, cfg: &Settings, owner: &str) -> Result<ReaderView> {
     let id: String = tx.query_row("SELECT id FROM reader_dataset", [], |r| r.get(0))?;
-    let dataset = digest(serde_json::to_vec(&(id, owner, &cfg.address))?);
+    let dataset = digest(serde_json::to_vec(&(id, owner, &cfg.destination))?);
     let row: Option<(u64, Vec<u8>)> = tx
         .query_row(
             "SELECT revision,prefs FROM reader_settings WHERE owner=?",
@@ -55,6 +55,7 @@ pub(super) fn view(tx: &Transaction<'_>, cfg: &Settings, owner: &str) -> Result<
         dataset,
         revision,
         values,
+        destination: cfg.destination.clone(),
     })
 }
 

@@ -96,11 +96,40 @@ export function decodeReaderDocument(raw: unknown): T_ReaderDocument | Refusal {
   return { library: v_library, path: v_path, lineage: v_lineage, revision: v_revision, source: v_source, ...(v_frontmatter === undefined ? {} : { frontmatter: v_frontmatter }), mode: v_mode, focus: v_focus };
 }
 
-export type T_ReaderView = { readonly dataset: T_Id; readonly revision: T_Count; readonly values: T_Reader };
+export type T_ReaderUsage = { readonly destination: T_Id; readonly model_name: T_Id; readonly stopped?: T_Id; readonly day_micros: T_Count; readonly day_limit_micros: T_Count; readonly month_micros: T_Count; readonly month_limit_micros: T_Count };
+
+export function decodeReaderUsage(raw: unknown): T_ReaderUsage | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["destination", "model_name", "stopped", "day_micros", "day_limit_micros", "month_micros", "month_limit_micros"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "destination")) return new Refusal("destination", "required");
+  const v_destination = decodeId(raw["destination"]);
+  if (v_destination instanceof Refusal) return v_destination.at("destination");
+  if (!Object.hasOwn(raw, "model_name")) return new Refusal("model_name", "required");
+  const v_model_name = decodeId(raw["model_name"]);
+  if (v_model_name instanceof Refusal) return v_model_name.at("model_name");
+  const v_stopped = Object.hasOwn(raw, "stopped") ? decodeId(raw["stopped"]) : undefined;
+  if (v_stopped instanceof Refusal) return v_stopped.at("stopped");
+  if (!Object.hasOwn(raw, "day_micros")) return new Refusal("day_micros", "required");
+  const v_day_micros = decodeCount(raw["day_micros"]);
+  if (v_day_micros instanceof Refusal) return v_day_micros.at("day_micros");
+  if (!Object.hasOwn(raw, "day_limit_micros")) return new Refusal("day_limit_micros", "required");
+  const v_day_limit_micros = decodeCount(raw["day_limit_micros"]);
+  if (v_day_limit_micros instanceof Refusal) return v_day_limit_micros.at("day_limit_micros");
+  if (!Object.hasOwn(raw, "month_micros")) return new Refusal("month_micros", "required");
+  const v_month_micros = decodeCount(raw["month_micros"]);
+  if (v_month_micros instanceof Refusal) return v_month_micros.at("month_micros");
+  if (!Object.hasOwn(raw, "month_limit_micros")) return new Refusal("month_limit_micros", "required");
+  const v_month_limit_micros = decodeCount(raw["month_limit_micros"]);
+  if (v_month_limit_micros instanceof Refusal) return v_month_limit_micros.at("month_limit_micros");
+  return { destination: v_destination, model_name: v_model_name, ...(v_stopped === undefined ? {} : { stopped: v_stopped }), day_micros: v_day_micros, day_limit_micros: v_day_limit_micros, month_micros: v_month_micros, month_limit_micros: v_month_limit_micros };
+}
+
+export type T_ReaderView = { readonly dataset: T_Id; readonly revision: T_Count; readonly values: T_Reader; readonly destination: T_Id };
 
 export function decodeReaderView(raw: unknown): T_ReaderView | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["dataset", "revision", "values"];
+  const keys: readonly string[] = ["dataset", "revision", "values", "destination"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "dataset")) return new Refusal("dataset", "required");
   const v_dataset = decodeId(raw["dataset"]);
@@ -111,7 +140,10 @@ export function decodeReaderView(raw: unknown): T_ReaderView | Refusal {
   if (!Object.hasOwn(raw, "values")) return new Refusal("values", "required");
   const v_values = decodeReader(raw["values"]);
   if (v_values instanceof Refusal) return v_values.at("values");
-  return { dataset: v_dataset, revision: v_revision, values: v_values };
+  if (!Object.hasOwn(raw, "destination")) return new Refusal("destination", "required");
+  const v_destination = decodeId(raw["destination"]);
+  if (v_destination instanceof Refusal) return v_destination.at("destination");
+  return { dataset: v_dataset, revision: v_revision, values: v_values, destination: v_destination };
 }
 
 export type T_ReaderWrite = { readonly dataset: T_Id; readonly operation: T_Id; readonly expected_revision: T_Count; readonly values: T_Reader };

@@ -2,7 +2,7 @@
 //! It erases whole libraries, so each document is a library of its own. Deleting
 //! a pin or a session never waits for the translator: the commit only turns the
 //! rows here into open erases, which are repeated until they are done.
-use super::{Reading, blocking, digest};
+use super::{Reading, blocking};
 use crate::join::Joined;
 use anyhow::Result;
 use rusqlite::{OptionalExtension, Transaction};
@@ -28,7 +28,8 @@ const WEEK_MS: u64 = 7 * 86_400_000;
 
 /// A row without a session is an erase, open until it has the time of the first
 /// one that was done. It holds hashes only. The place
-/// is the translator's address: another one cannot erase what this one has.
+/// is the store beside this service. A copy of the ledger that was brought back
+/// names another one, so it erases nothing by itself.
 pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS reader_sent(
   id INTEGER PRIMARY KEY,person TEXT NOT NULL,library TEXT NOT NULL,place TEXT NOT NULL,
   session TEXT,pin TEXT,erased INTEGER,UNIQUE(person,library,place)) STRICT;";
@@ -97,11 +98,9 @@ pub(crate) fn forget_pin(tx: &Transaction<'_>, pin: &str) -> Result<()> {
     Ok(())
 }
 
-impl Reading {
-    fn place(&self) -> String {
-        digest(&self.settings.address)
-    }
+const PLACE: &str = "here";
 
+impl Reading {
     /// The library of this document, noted before its first text leaves. None
     /// when no session has the document: nobody could ever erase it.
     pub(super) fn library(
@@ -111,7 +110,6 @@ impl Reading {
         path: &str,
     ) -> Result<Option<String>> {
         let person = &self.hidden("person", subject);
-        let place = self.place();
         let find = |tx: &Transaction<'_>| -> Result<_> {
             let Some(document) = document(tx, subject, library, path)? else {
                 return Ok(None);
@@ -120,7 +118,7 @@ impl Reading {
             let hidden = self.hidden("document", &name.to_string());
             let known: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM reader_sent WHERE person=? AND library=? AND place=?)",
-                (person, &hidden, &place),
+                (person, &hidden, PLACE),
                 |r| r.get(0),
             )?;
             Ok(Some((document, hidden, known)))
@@ -137,7 +135,7 @@ impl Reading {
             if !known {
                 tx.execute(
                     "INSERT INTO reader_sent(person,library,place,session,pin) VALUES(?,?,?,?,?)",
-                    (person, &hidden, &place, document.session, document.pin),
+                    (person, &hidden, PLACE, document.session, document.pin),
                 )?;
             }
             Ok(Some(hidden))
@@ -151,7 +149,7 @@ impl Reading {
                     "SELECT id,person,library FROM reader_sent
                      WHERE session IS NULL AND place=? ORDER BY id",
                 )?
-                .query_map([self.place()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .query_map([PLACE], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<rusqlite::Result<_>>()?)
         })
     }

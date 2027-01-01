@@ -73,7 +73,16 @@ alias EffortName = Text<16>;
 
 model Reader { enabled: Flag; default_mode: Id; }
 model ReaderWrite { dataset: Id; operation: Id; expected_revision: Count; values: Reader; }
-model ReaderView { dataset: Id; revision: Count; values: Reader; }
+model ReaderView { dataset: Id; revision: Count; values: Reader; destination: Id; }
+model ReaderUsage {
+  destination: Id;
+  model_name: Id;
+  stopped?: Id;
+  day_micros: Count;
+  day_limit_micros: Count;
+  month_micros: Count;
+  month_limit_micros: Count;
+}
 
 alias Place = Text<4096>;
 alias Original = Text<1048576>;

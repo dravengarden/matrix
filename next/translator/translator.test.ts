@@ -290,7 +290,7 @@ test("the budget stops requests before they start, and says so", async () => {
   await until("a pause", () => reader.degraded === "budget");
   assert.equal(fake.asked.length, 0);
   const usage = JSON.parse((await ask("GET", "/v1/usage")).text) as Record<string, unknown>;
-  assert.deepEqual(usage, { destination: new URL(fake.url).host, model: "stand-in", stopped: "budget",
+  assert.deepEqual(usage, { destination: new URL(fake.url).host, model_name: "stand-in", stopped: "budget",
     day_micros: 0, day_limit_micros: 1, month_micros: 0, month_limit_micros: 1_000_000 });
   await until("a line in the journal", () => lines.includes("translation pauses: budget"));
 });

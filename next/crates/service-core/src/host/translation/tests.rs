@@ -4,13 +4,10 @@ use crate::join::Shelf;
 use axum::http::{Request, StatusCode};
 use futures_util::StreamExt;
 use std::time::Duration;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    time::timeout,
-};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const DESTINATION: &str = "provider.invalid";
 const ID: &str = "00112233445566778899aabbccddeeff";
 const TEXT: &str = "# Plan\n\nKeep the old words.";
 
@@ -18,7 +15,7 @@ const TEXT: &str = "# Plan\n\nKeep the old words.";
 struct Seen {
     line: String,
     owner: String,
-    token: String,
+    destination: String,
     body: serde_json::Value,
 }
 type Log = Arc<Mutex<Vec<Seen>>>;
@@ -33,8 +30,8 @@ struct Lab {
 /// The service stops with this, and its ledger goes.
 struct Stop(watch::Sender<bool>, #[allow(dead_code)] crate::join::Shelf);
 
-fn reading(root: &std::path::Path, port: u16) -> Result<(Reading, Stop)> {
-    reading_with(root, port, populated()?)
+fn reading(root: &std::path::Path) -> Result<(Reading, Stop)> {
+    reading_with(root, populated()?)
 }
 
 fn populated() -> Result<Shelf> {
@@ -53,13 +50,14 @@ fn populated() -> Result<Shelf> {
     Ok(shelf)
 }
 
-fn reading_with(root: &std::path::Path, port: u16, shelf: Shelf) -> Result<(Reading, Stop)> {
-    let token_file = root.join("token");
-    secret(&token_file, TOKEN)?;
+fn listener(root: &std::path::Path) -> Result<tokio::net::UnixListener> {
+    Ok(tokio::net::UnixListener::bind(root.join("socket"))?)
+}
+
+fn reading_with(root: &std::path::Path, shelf: Shelf) -> Result<(Reading, Stop)> {
     let settings = Settings {
-        address: format!("http://127.0.0.1:{port}"),
-        interface: None,
-        token_file,
+        socket: root.join("socket"),
+        destination: DESTINATION.into(),
     };
     let db = shelf.db();
     let (stop, stopped) = watch::channel(false);
@@ -73,15 +71,6 @@ fn reading_with(root: &std::path::Path, port: u16, shelf: Shelf) -> Result<(Read
     };
     Ok((reading, Stop(stop, shelf)))
 }
-fn secret(path: &std::path::Path, text: &str) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, text)?;
-    Ok(std::fs::set_permissions(
-        path,
-        std::fs::Permissions::from_mode(0o600),
-    )?)
-}
-
 /// The stand-in answers every request with `reply`.
 async fn lab(reply: impl Fn(&Seen) -> Response + Clone + Send + Sync + 'static) -> Result<Lab> {
     lab_with(populated()?, reply).await
@@ -91,9 +80,9 @@ async fn lab_with(
     shelf: Shelf,
     reply: impl Fn(&Seen) -> Response + Clone + Send + Sync + 'static,
 ) -> Result<Lab> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let root = tempfile::tempdir()?;
-    let (reading, stop) = reading_with(root.path(), listener.local_addr()?.port(), shelf)?;
+    let listener = listener(root.path())?;
+    let (reading, stop) = reading_with(root.path(), shelf)?;
     let seen = Log::default();
     let log = seen.clone();
     let app = Router::new()
@@ -109,7 +98,7 @@ async fn lab_with(
                 let seen = Seen {
                     line: format!("{} {}", parts.method, parts.uri),
                     owner: head("x-torres-owner"),
-                    token: head("authorization"),
+                    destination: head("x-destination"),
                     body: serde_json::from_slice(&bytes).unwrap_or_default(),
                 };
                 log.lock().unwrap().push(seen.clone());
@@ -268,7 +257,7 @@ async fn a_document_is_opened_followed_steered_and_left() -> Result<()> {
     assert_eq!(seen[0].body["frontmatter"], false);
     let owner = seen[0].owner.clone();
     assert!(owner.len() == 64 && seen.iter().all(|s| s.owner == owner));
-    assert!(seen.iter().all(|s| s.token == format!("Bearer {TOKEN}")));
+    assert!(seen.iter().all(|s| s.destination == DESTINATION));
     let all = format!("{seen:?}");
     for name in ["somebody", "n-secret", "plan.md", "browser", "svc-fixture"] {
         assert!(!all.contains(name), "{name}");
@@ -315,7 +304,7 @@ async fn persons_are_apart_and_nothing_leaves_for_one_who_has_it_off() -> Result
 }
 
 #[tokio::test]
-async fn a_saved_choice_never_sends_a_document_to_a_different_translator() -> Result<()> {
+async fn a_saved_choice_never_sends_a_document_to_a_different_destination() -> Result<()> {
     let original = lab(|_| opened(json!({}))).await?;
     let mut other = lab(|_| opened(json!({}))).await?;
     original.turn("a", true)?;
@@ -325,6 +314,7 @@ async fn a_saved_choice_never_sends_a_document_to_a_different_translator() -> Re
     // Reuse the same service ledger with a fresh in-memory settings cache.
     // A changed destination must not inherit the original opt-in.
     other.reading.db = original.reading.db.clone();
+    other.reading.settings.destination = "elsewhere.invalid".into();
     assert_eq!(other.open("a").await.status(), 409);
     assert!(other.lines().is_empty());
 
@@ -345,7 +335,6 @@ async fn every_refusal_there_is_one_the_page_understands() -> Result<()> {
     let seed = populated()?.close();
     for (there, here) in [
         (400, 422),
-        (401, 409),
         (403, 409),
         (404, 404),
         (408, 429),
@@ -380,22 +369,16 @@ async fn every_refusal_there_is_one_the_page_understands() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_redirect_gets_neither_the_text_nor_the_token() -> Result<()> {
-    let other = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let target = format!("http://{}/v1/translations", other.local_addr()?);
-    let lab = lab(move |_| {
-        (
-            StatusCode::TEMPORARY_REDIRECT,
-            [("location", target.clone())],
-        )
-            .into_response()
+async fn a_redirect_is_not_followed() -> Result<()> {
+    let lab = lab(|_| {
+        let other = [("location", "http://elsewhere.invalid/v1/translations")];
+        (StatusCode::TEMPORARY_REDIRECT, other).into_response()
     })
     .await?;
     lab.turn("a", true)?;
     assert_eq!(lab.open("a").await.status(), 502);
     assert_eq!(lab.listen("a").await.status(), 502);
-    let visit = timeout(Duration::from_millis(50), other.accept()).await;
-    assert!(visit.is_err());
+    assert_eq!(lab.lines().len(), 2);
     Ok(())
 }
 
@@ -519,9 +502,9 @@ async fn a_page_that_goes_or_takes_nothing_gives_its_place_back() -> Result<()> 
 
 #[tokio::test]
 async fn one_that_never_answers_costs_a_moment_and_no_queue() -> Result<()> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let root = tempfile::tempdir()?;
-    let (reading, stop) = reading(root.path(), listener.local_addr()?.port())?;
+    let _listener = listener(root.path())?;
+    let (reading, stop) = reading(root.path())?;
     turn(&reading, "a", true)?;
     let (first, rest) = tokio::join!(
         async {
@@ -562,9 +545,9 @@ async fn one_that_never_answers_costs_a_moment_and_no_queue() -> Result<()> {
 
 #[tokio::test]
 async fn an_answer_cut_in_the_middle_is_none() -> Result<()> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let root = tempfile::tempdir()?;
-    let (reading, _stop) = reading(root.path(), listener.local_addr()?.port())?;
+    let listener = listener(root.path())?;
+    let (reading, _stop) = reading(root.path())?;
     turn(&reading, "a", true)?;
     let (answer, served) = tokio::join!(ask(&reading, "a", "POST", "", sent(TEXT)), async {
         let (mut socket, _) = listener.accept().await?;
@@ -582,7 +565,7 @@ async fn an_answer_cut_in_the_middle_is_none() -> Result<()> {
     assert_eq!(gone.status(), 503);
     Ok(())
 }
-async fn ensure_read(socket: &mut tokio::net::TcpStream) -> Result<()> {
+async fn ensure_read(socket: &mut tokio::net::UnixStream) -> Result<()> {
     let mut all = Vec::new();
     while !all.ends_with(b"}") {
         let mut part = [0; 4096];
@@ -676,106 +659,71 @@ async fn wrong_requests_stay_here() -> Result<()> {
 }
 
 #[test]
-fn without_a_usable_token_there_is_no_client() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir()?;
-    let path = root.path().join("token");
-    let settings = Settings {
-        address: "http://127.0.0.1:9".into(),
-        interface: None,
-        token_file: path.clone(),
-    };
-    let open = || Client::open(&settings, watch::channel(false).1).is_ok();
-    assert!(!open());
-    // The unit hands over this word when there is no file.
-    for wrong in [
-        "missing",
-        "",
-        "short\n",
-        &"x".repeat(129),
-        &format!("{TOKEN}\n\n"),
-        &format!("{TOKEN} x"),
-    ] {
-        secret(&path, wrong)?;
-        assert!(!open(), "{wrong}");
-    }
-    for right in [TOKEN.to_owned(), format!("{TOKEN}\n")] {
-        secret(&path, &right)?;
-        assert!(open());
-    }
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o440))?;
-    assert!(open());
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
-    assert!(!open());
-    std::fs::remove_file(&path)?;
-    std::fs::create_dir(&path)?;
-    assert!(!open());
-    Ok(())
-}
-
-#[test]
-fn only_a_plain_private_address_is_one() {
-    let check = |address: &str, interface: Option<&str>| {
+fn only_a_socket_and_a_plain_host_are_usable() {
+    let check = |socket: &str, destination: &str| {
         let settings = Settings {
-            address: address.into(),
-            interface: interface.map(Into::into),
-            token_file: "/run/credentials/unit/token".into(),
+            socket: socket.into(),
+            destination: destination.into(),
         };
         client::check(&settings).is_ok()
     };
-    let net = Some("overlay0");
-    assert!(check("http://translator.invalid:8799", net));
-    assert!(check("http://100.64.0.9:8799", net));
-    assert!(check("http://127.0.0.1:8799", None));
-    // A name or a private address without the interface could take any way.
-    assert!(!check("http://translator.invalid:8799", None));
-    assert!(!check("http://100.64.0.9:8799", None));
-    for wrong in [
-        "https://translator.invalid:8799",
-        "http://translator.invalid",
-        "http://translator.invalid:80",
-        "http://translator.invalid:8799/",
-        "http://translator.invalid:8799/v1",
-        "http://translator.invalid:8799?x",
-        "http://a:b@translator.invalid:8799",
-        "http://203.0.113.9:8799",
-        "http://10.0.0.1:8799",
-        "http://100.128.0.1:8799",
-        "http://[::1]:8799",
-        "http://[2001:db8::1]:8799",
-        "http://0x7f.1:8799",
-        "translator.invalid:8799",
+    assert!(check("/run/translator.sock", "api.example.invalid"));
+    assert!(check("/run/translator.sock", "127.0.0.1:8799"));
+    for socket in ["", "translator.sock", &format!("/{}", "x".repeat(107))] {
+        assert!(!check(socket, "api.example.invalid"), "{socket}");
+    }
+    for host in [
         "",
+        ".",
+        "https://api.example.invalid",
+        "a/b",
+        "a b",
+        "a@b",
+        "API",
     ] {
-        assert!(!check(wrong, net) && !check(wrong, None), "{wrong}");
+        assert!(!check("/run/translator.sock", host), "{host}");
     }
 }
 
-/// `localhost` stands for a name whose address is not in the private network,
-/// as with the public record of the translator's name.
 #[tokio::test]
-async fn a_name_that_leads_elsewhere_gets_no_connection() -> Result<()> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let root = tempfile::tempdir()?;
-    let (mut reading, _stop) = reading(root.path(), 9)?;
-    reading.settings.address = format!("http://localhost:{}", listener.local_addr()?.port());
-    reading.settings.interface = Some("lo".into());
-    let (_stop, stopped) = watch::channel(false);
-    reading.client = Client::open(&reading.settings, stopped)?;
-    turn(&reading, "a", true)?;
-    let (answer, visit) = tokio::join!(
-        ask(&reading, "a", "POST", "", sent(TEXT)),
-        timeout(Duration::from_millis(300), listener.accept())
+async fn the_spending_is_shown_as_the_translator_says_it() -> Result<()> {
+    let said = json!({"destination":DESTINATION,"model_name":"model-1","stopped":"budget",
+        "day_micros":20_000,"day_limit_micros":500_000,"month_micros":70_000,
+        "month_limit_micros":3_000_000});
+    let sent = said.clone();
+    let lab = lab(move |seen| {
+        assert_eq!(seen.line, "GET /v1/usage");
+        Json(sent.clone()).into_response()
+    })
+    .await?;
+    let asked = async |lab: &Lab, caller| {
+        let request = Request::get("/v1/translation/usage").extension(caller);
+        let request = request.body(Body::empty()).unwrap();
+        router(lab.reading.clone()).oneshot(request).await.unwrap()
+    };
+    // Also before a person turns translation on, to decide about it.
+    let person = Caller::Person {
+        subject: "a".into(),
+    };
+    let answer = asked(&lab, person.clone()).await;
+    assert_eq!(answer.status(), 200);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&text(answer).await)?,
+        said
     );
-    assert_eq!(answer.status(), 503);
-    assert!(visit.is_err());
+    let agent = Caller::AgentSession {
+        session: "n-1".into(),
+    };
+    assert_eq!(asked(&lab, agent).await.status(), 403);
+    let broken = lab_with(populated()?, |_| Json(json!({"spent":1})).into_response()).await?;
+    assert_eq!(asked(&broken, person).await.status(), 502);
     Ok(())
 }
 
 #[test]
 fn turning_on_needs_the_issuer_and_changes_happen_once() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (reading, _stop) = reading(root.path(), 9)?;
+    let (reading, _stop) = reading(root.path())?;
     let view = |r: &Reading, who: &str| r.db.read_with(|tx| settings::view(tx, &r.settings, who));
     let first = view(&reading, "a")?;
     assert!(!first.values.enabled && first.revision == 0);
@@ -799,10 +747,10 @@ fn turning_on_needs_the_issuer_and_changes_happen_once() -> Result<()> {
     assert_eq!(view(&reading, "a")?.revision, 1);
     assert_eq!(code("a", q("off", 1, false), false)?, 200);
     assert_eq!(reading.known("a"), Some(false));
-    // Nobody has agreed to another address yet.
+    // Nobody has agreed to another destination yet.
     turn(&reading, "a", true)?;
     let mut moved = reading.clone();
-    moved.settings.address = "http://127.0.0.1:10".into();
+    moved.settings.destination = "elsewhere.invalid".into();
     assert!(!view(&moved, "a")?.values.enabled);
     assert!(view(&reading, "a")?.values.enabled);
     Ok(())
@@ -920,10 +868,11 @@ async fn an_erase_is_repeated_until_it_is_done_also_after_a_restart() -> Result<
 
     lab.seen.lock().unwrap().clear();
     answer.store(204, std::sync::atomic::Ordering::Relaxed);
-    // Another address cannot erase it, and the note stays.
+    // Without its socket nothing is erased, and the note stays.
     let mut moved = lab.reading.clone();
-    moved.settings.address = "http://127.0.0.1:10".into();
+    moved.settings.socket = "/nonexistent/socket".into();
     let (_other, stopped) = watch::channel(false);
+    moved.client = Client::open(&moved.settings, stopped.clone())?;
     let other = tokio::spawn(moved.erase_all(stopped));
     tokio::time::sleep(Duration::from_secs(200)).await;
     assert!(asked().is_empty() && open_erases(&lab.reading)? == 2);
@@ -1014,30 +963,25 @@ async fn a_deleted_pin_is_erased_there_and_nothing_beside_it() -> Result<()> {
 
 #[test]
 fn a_fault_in_the_settings_is_named_without_its_content() {
-    let good = json!({"address":"http://127.0.0.1:9","token_file":"/t"});
+    let good = json!({"socket":"/run/s","destination":"api.example.invalid"});
     assert!(Settings::read(&good).is_ok());
     let said = |raw: &serde_json::Value| Settings::read(raw).err().unwrap().to_string();
     for (field, value, why) in [
         (
-            "address",
+            "socket",
             json!(null),
-            "settings_translation.address is missing",
+            "settings_translation.socket is missing",
         ),
         (
-            "address",
+            "destination",
             json!(["hush"]),
-            "settings_translation.address is no text",
+            "settings_translation.destination is no text",
         ),
+        ("socket", json!("hush"), "invalid translator socket"),
         (
-            "address",
+            "destination",
             json!("http://hush"),
-            "invalid translator address",
-        ),
-        ("token_file", json!("hush"), "invalid translator token file"),
-        (
-            "interface",
-            json!(7),
-            "settings_translation.interface is no text",
+            "invalid translator destination",
         ),
         (
             "hush",
@@ -1052,7 +996,7 @@ fn a_fault_in_the_settings_is_named_without_its_content() {
     assert_eq!(said(&json!("hush")), "settings_translation is no object");
 }
 
-/// As Torres 8a94bd3 answers: 204 also when nothing is there, the streams of the
+/// As the translator answers: 204 also when nothing is there, the streams of the
 /// library break off, and its IDs are unknown from then on.
 #[tokio::test]
 async fn an_erase_ends_the_open_reader_and_nothing_comes_back() -> Result<()> {
