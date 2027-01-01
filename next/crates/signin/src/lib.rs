@@ -42,19 +42,25 @@ pub const SIGN_OUT: &str = "/auth/sign-out";
 
 const SESSION_COOKIE: &str = "__Host-session";
 
-/// Read from the configuration file. Every field is required.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// Only the selected registration reaches the host and session store.
+#[derive(Clone, Debug)]
+pub enum Registration {
+    V4 {
+        account_epoch: u64,
+        key_generation: u64,
+        capability_generation: u64,
+    },
+    V1 {
+        kid: String,
+        callback_uri: String,
+    },
+}
+
+#[derive(Clone, Debug)]
 pub struct Config {
-    /// `https://name/oauth2/v4`. Compared exactly with the ID token.
+    pub registration: Registration,
     pub issuer: String,
     pub client_id: String,
-    /// Counters of the registration. The issuer refuses requests signed with
-    /// others, so a change there needs a change here.
-    pub account_epoch: u64,
-    pub key_generation: u64,
-    pub capability_generation: u64,
-    /// The private key, as the issuer's command line exported it.
     pub client_secret_file: PathBuf,
     /// Scheme and host as the browser sees them, without a trailing slash.
     pub public_origin: String,
@@ -64,6 +70,123 @@ pub struct Config {
     pub session_seconds: u64,
     /// Private directory for digests. It never holds a usable credential.
     pub state_dir: PathBuf,
+}
+
+// Decode each registration independently so a staged or retired profile
+// cannot keep the selected one from starting.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Field<T> {
+    Valid(T),
+    Invalid(serde::de::IgnoredAny),
+}
+
+fn selected<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    Ok(match Field::deserialize(d)? {
+        Field::Valid(value) => Some(value),
+        Field::Invalid(_) => None,
+    })
+}
+
+fn default_protocol() -> generated::Protocol {
+    generated::Protocol::V4
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    public_origin: String,
+    owner: String,
+    session_seconds: u64,
+    state_dir: PathBuf,
+    #[serde(default = "default_protocol")]
+    protocol: generated::Protocol,
+    #[serde(default, deserialize_with = "selected")]
+    issuer: Option<String>,
+    #[serde(default, deserialize_with = "selected")]
+    client_id: Option<String>,
+    #[serde(default, deserialize_with = "selected")]
+    account_epoch: Option<u64>,
+    #[serde(default, deserialize_with = "selected")]
+    key_generation: Option<u64>,
+    #[serde(default, deserialize_with = "selected")]
+    capability_generation: Option<u64>,
+    #[serde(default, deserialize_with = "selected")]
+    client_secret_file: Option<PathBuf>,
+    #[serde(default, deserialize_with = "selected")]
+    v1_profile: Option<generated::V1Profile>,
+    #[serde(default, deserialize_with = "selected")]
+    v1_seed_file: Option<PathBuf>,
+}
+
+// Derived struct decoders also accept positional arrays. Admit only a map
+// and let Settings check field names and duplicates on the original input.
+impl<'de> Deserialize<'de> for Config {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Object;
+        impl<'de> serde::de::Visitor<'de> for Object {
+            type Value = Config;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a sign-in settings object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Config, A::Error> {
+                let settings =
+                    Settings::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                Config::try_from(settings).map_err(serde::de::Error::custom)
+            }
+        }
+        d.deserialize_map(Object)
+    }
+}
+
+impl TryFrom<Settings> for Config {
+    type Error = &'static str;
+
+    fn try_from(s: Settings) -> Result<Self, Self::Error> {
+        let (issuer, client_id, client_secret_file, registration) = match s.protocol {
+            generated::Protocol::V4 => (
+                s.issuer.ok_or("issuer")?,
+                s.client_id.ok_or("client_id")?,
+                s.client_secret_file.ok_or("client_secret_file")?,
+                Registration::V4 {
+                    account_epoch: s.account_epoch.ok_or("account_epoch")?,
+                    key_generation: s.key_generation.ok_or("key_generation")?,
+                    capability_generation: s
+                        .capability_generation
+                        .ok_or("capability_generation")?,
+                },
+            ),
+            generated::Protocol::V1 => {
+                let profile = s.v1_profile.ok_or("v1_profile")?;
+                if profile.subject != s.owner {
+                    return Err("v1_profile.subject must match owner");
+                }
+                (
+                    profile.issuer,
+                    profile.principal_id,
+                    s.v1_seed_file.ok_or("v1_seed_file")?,
+                    Registration::V1 {
+                        kid: profile.kid,
+                        callback_uri: profile.callback_uri,
+                    },
+                )
+            }
+        };
+        Ok(Self {
+            registration,
+            issuer,
+            client_id,
+            client_secret_file,
+            public_origin: s.public_origin,
+            owner: s.owner,
+            state_dir: s.state_dir,
+            session_seconds: s.session_seconds,
+        })
+    }
 }
 
 /// The verified asker. An agent stays an agent, whoever it works for.

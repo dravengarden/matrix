@@ -205,6 +205,52 @@ async fn a_sign_out_forgets_the_device_it_names() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn push_scope_survives_protocol_changes_only_for_the_same_installation_owner_and_service()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    let Fixture { db, .. } = fixture(dir)?;
+    let cfg = serde_json::from_value(json!({
+        "private_key_file":dir.join("private"),"subject":"mailto:test@example.invalid",
+        "origins":["https://push.invalid"]
+    }))?;
+    let mut settings = json!({
+        "issuer":"https://cardea.stormbird.xyz/oauth2/v4","client_id":"client","owner":"person",
+        "account_epoch":5,"key_generation":3,"capability_generation":2,
+        "public_origin":"https://service.test","client_secret_file":dir.join("client"),
+        "session_seconds":600,"state_dir":dir.join("auth"),
+        "v1_profile":{"issuer":"https://cardea.stormbird.xyz/oidc/v1","principal_id":"client",
+            "kid":"key","subject":"person","callback_uri":"https://service.test/auth/callback"},
+        "v1_seed_file":dir.join("seed")
+    });
+    let v4: signin::Config = serde_json::from_value(settings.clone())?;
+    settings["protocol"] = json!("v1");
+    let v1: signin::Config = serde_json::from_value(settings)?;
+    let original = r#"["https://cardea.stormbird.xyz/oauth2/v4","person","service"]"#;
+    assert_eq!(scope(&v4, "service")?, original);
+    let open =
+        |auth: &signin::Config, service: &str| Push::open(db.clone(), &cfg, &scope(auth, service)?);
+    let subscribe = |push: Push, op| -> Result<()> {
+        push.edit(serde_json::from_value(subscription(&push, op))?)?;
+        Ok(())
+    };
+    let endpoint = "https://push.invalid/device";
+    subscribe(Push::open(db.clone(), &cfg, original)?, "original")?;
+    open(&v1, "service")?.choices(endpoint)?;
+    open(&v4, "service")?.choices(endpoint)?;
+    let mut other = v4.clone();
+    other.owner = "other".into();
+    assert!(open(&other, "service")?.choices(endpoint).is_err());
+    subscribe(open(&v4, "service")?, "second")?;
+    other = v4.clone();
+    other.issuer = "https://other.test/oauth2/v4".into();
+    assert!(open(&other, "service")?.choices(endpoint).is_err());
+    subscribe(open(&v4, "service")?, "third")?;
+    assert!(open(&v4, "other")?.choices(endpoint).is_err());
+    Ok(())
+}
+
 #[tokio::test]
 async fn only_the_person_looking_at_their_own_session_can_defer_push() -> Result<()> {
     let dir = tempfile::tempdir()?;

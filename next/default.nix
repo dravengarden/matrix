@@ -1,6 +1,6 @@
 # Supply the pinned Rust platform from the build environment.
 # `claudeOpen` builds the reviewed release for the end of the handover.
-{ claudeOpen ? false, releaseLayer ? false, rustPlatform, lib, stdenv, fetchurl, autoPatchelfHook, makeWrapper, makeBinaryWrapper, cacert, util-linux, bash, openssh, procps, gitMinimal }:
+{ claudeOpen ? false, releaseLayer ? false, rustPlatform, lib, stdenv, fetchurl, autoPatchelfHook, makeWrapper, makeBinaryWrapper, cacert, util-linux, bash, openssh, procps, gitMinimal, nodejs, openssl }:
 let
   caFile = "${cacert}/etc/ssl/certs/ca-bundle.crt";
   # Copied from flake.nix at 68e580ad7ad79c634f211474a3e522253b27a265.
@@ -88,7 +88,7 @@ build {
   passthru = { inherit workerd; };
   nativeBuildInputs = [ makeWrapper ];
   # The file program is tested against real repositories.
-  nativeCheckInputs = serviceTools ++ [ procps gitMinimal ];
+  nativeCheckInputs = serviceTools ++ [ procps gitMinimal nodejs openssl ];
   # Use the same bundled SQLite and zstd as workspace tests. The Cargo
   # setup hook requests system libraries after the initial environment.
   preBuild = "unset LIBSQLITE3_SYS_USE_PKG_CONFIG ZSTD_SYS_USE_PKG_CONFIG";

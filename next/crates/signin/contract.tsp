@@ -7,3 +7,16 @@ alias Current = Bool;
 model BrowserGrant { current: Current; expires_ms: Milliseconds; }
 alias BrowserGrants = List<BrowserGrant, 4096>;
 model BrowserInventory { sessions: BrowserGrants; }
+
+enum Protocol { v4, v1 }
+alias Issuer = NonBlankText<256>;
+alias PrincipalId = NonBlankText<22>;
+alias KeyId = NonBlankText<43>;
+alias CallbackUri = NonBlankText<2048>;
+model V1Profile {
+  issuer: Issuer;
+  principal_id: PrincipalId;
+  kid: KeyId;
+  callback_uri: CallbackUri;
+  subject: Subject;
+}

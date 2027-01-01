@@ -14,9 +14,11 @@ fn extension_dispatch_rechecks_browser_proof() -> anyhow::Result<()> {
     let auth = SignIn::open(signin::Config {
         issuer: "https://issuer.test/oauth2/v4".into(),
         client_id: "AQEBAQEBAQEBAQEBAQEBAQ".into(),
-        account_epoch: 5,
-        key_generation: 3,
-        capability_generation: 2,
+        registration: signin::Registration::V4 {
+            account_epoch: 5,
+            key_generation: 3,
+            capability_generation: 2,
+        },
         owner: "person".into(),
         public_origin: "https://service.invalid".into(),
         session_seconds: 600,
