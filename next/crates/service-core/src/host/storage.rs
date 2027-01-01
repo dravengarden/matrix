@@ -591,6 +591,9 @@ fn choices(
     if let Some(bounds) = &cfg.link {
         list["link_v2"] = json!(super::link::table(bounds));
     }
+    if let Some(origin) = &cfg.place_origin {
+        list["place_v1"] = json!({ "origin": origin });
+    }
     if let Some(reason) = pins.reason {
         list["extension_management_reason"] = json!(reason);
     } else if pins.available() && !db.needs_review() {

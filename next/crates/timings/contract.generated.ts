@@ -74,11 +74,11 @@ export function decodeActionTag(raw: unknown): T_ActionTag | Refusal {
   return raw === "action" ? raw : refusal;
 }
 
-export type T_Asked = { readonly tag: T_AskedTag; readonly n: T_Count; readonly at: T_Time; readonly trace: T_Trace; readonly span: T_Span; readonly route: T_Route; readonly kind?: T_Word; readonly session?: T_Id; readonly operation?: T_Id; readonly attempt?: T_Count; readonly waited?: T_Ms; readonly stalled?: T_Ms; readonly connecting?: T_Ms; readonly first?: T_Ms; readonly ms: T_Ms; readonly bytes?: T_Bytes; readonly status?: T_Status; readonly outcome: T_Word; readonly reason?: T_Word };
+export type T_Asked = { readonly tag: T_AskedTag; readonly n: T_Count; readonly at: T_Time; readonly trace: T_Trace; readonly span: T_Span; readonly route: T_Route; readonly kind?: T_Word; readonly session?: T_Id; readonly operation?: T_Id; readonly attempt?: T_Count; readonly waited?: T_Ms; readonly stalled?: T_Ms; readonly connecting?: T_Ms; readonly first?: T_Ms; readonly ms: T_Ms; readonly bytes?: T_Bytes; readonly status?: T_Status; readonly outcome: T_Word; readonly reason?: T_Word; readonly way?: T_Word };
 
 export function decodeAsked(raw: unknown): T_Asked | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "n", "at", "trace", "span", "route", "kind", "session", "operation", "attempt", "waited", "stalled", "connecting", "first", "ms", "bytes", "status", "outcome", "reason"];
+  const keys: readonly string[] = ["tag", "n", "at", "trace", "span", "route", "kind", "session", "operation", "attempt", "waited", "stalled", "connecting", "first", "ms", "bytes", "status", "outcome", "reason", "way"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeAskedTag(raw["tag"]);
@@ -126,7 +126,9 @@ export function decodeAsked(raw: unknown): T_Asked | Refusal {
   if (v_outcome instanceof Refusal) return v_outcome.at("outcome");
   const v_reason = Object.hasOwn(raw, "reason") ? decodeWord(raw["reason"]) : undefined;
   if (v_reason instanceof Refusal) return v_reason.at("reason");
-  return { tag: v_tag, n: v_n, at: v_at, trace: v_trace, span: v_span, route: v_route, ...(v_kind === undefined ? {} : { kind: v_kind }), ...(v_session === undefined ? {} : { session: v_session }), ...(v_operation === undefined ? {} : { operation: v_operation }), ...(v_attempt === undefined ? {} : { attempt: v_attempt }), ...(v_waited === undefined ? {} : { waited: v_waited }), ...(v_stalled === undefined ? {} : { stalled: v_stalled }), ...(v_connecting === undefined ? {} : { connecting: v_connecting }), ...(v_first === undefined ? {} : { first: v_first }), ms: v_ms, ...(v_bytes === undefined ? {} : { bytes: v_bytes }), ...(v_status === undefined ? {} : { status: v_status }), outcome: v_outcome, ...(v_reason === undefined ? {} : { reason: v_reason }) };
+  const v_way = Object.hasOwn(raw, "way") ? decodeWord(raw["way"]) : undefined;
+  if (v_way instanceof Refusal) return v_way.at("way");
+  return { tag: v_tag, n: v_n, at: v_at, trace: v_trace, span: v_span, route: v_route, ...(v_kind === undefined ? {} : { kind: v_kind }), ...(v_session === undefined ? {} : { session: v_session }), ...(v_operation === undefined ? {} : { operation: v_operation }), ...(v_attempt === undefined ? {} : { attempt: v_attempt }), ...(v_waited === undefined ? {} : { waited: v_waited }), ...(v_stalled === undefined ? {} : { stalled: v_stalled }), ...(v_connecting === undefined ? {} : { connecting: v_connecting }), ...(v_first === undefined ? {} : { first: v_first }), ms: v_ms, ...(v_bytes === undefined ? {} : { bytes: v_bytes }), ...(v_status === undefined ? {} : { status: v_status }), outcome: v_outcome, ...(v_reason === undefined ? {} : { reason: v_reason }), ...(v_way === undefined ? {} : { way: v_way }) };
 }
 
 export type T_AskedTag = "asked";

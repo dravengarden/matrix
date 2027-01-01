@@ -161,7 +161,7 @@ impl Peer {
         self.say(
             id,
             at,
-            &Self::text(&format!("ANSWER-{} begins. ", self.turns)),
+            &Self::text(&format!("ANSWER-{} begins. reply{mark} ", self.turns)),
         );
         for n in 0..parts {
             self.say(id, at + n * 50, &Self::text(&format!("{word}{n} ")));
@@ -209,6 +209,11 @@ impl Peer {
                     .to_owned();
                 let known = self.workers.contains_key(&id);
                 println!("MACHINE {} {id} {}", millis(), cmd["command"]);
+                // Which message it was, to count that each one runs once.
+                let text = cmd["content"][0]["text"].as_str().unwrap_or("");
+                if let Some(mark) = text.split(' ').next().filter(|t| t.starts_with("mark")) {
+                    println!("prompt {mark} arrived");
+                }
                 match cmd["command"].as_str() {
                     Some("ensure_session") => {
                         self.count += 1;

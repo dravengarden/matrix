@@ -13,6 +13,7 @@ import { linkTarget, transcriptLink } from "./fileLinks.ts";
 import { ReviewState } from "./reviewState.ts";
 import { ExtensionManagement } from "./extensionManagement.ts";
 import { CheckoutReport } from "./checkouts.ts";
+import { Place, STORE as PLACE } from "./place.ts";
 import { Timings } from "./timings.ts";
 import { TrashClock } from "./trashClock.ts";
 import { Library } from "./library.ts";
@@ -63,7 +64,8 @@ let descriptor: Json | undefined;
 let uiLogs = new UiLogs();
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
-const timings = new Timings(globalThis.fetch.bind(globalThis),
+const place = migrating ? undefined : new Place(globalThis.fetch.bind(globalThis));
+const timings = new Timings(place?.fetch ?? globalThis.fetch.bind(globalThis),
   /adapter-([0-9a-f]{12})/.exec(document.currentScript?.getAttribute?.("src") ?? "")?.[1] ?? "");
 const network: typeof timings.fetch = migrating ? globalThis.fetch.bind(globalThis) : async (input, init) => {
   const reply = await timings.fetch(input, init);
@@ -259,6 +261,7 @@ function publish(next: Access, finishReply = false): void {
     docReader = new Reader();
     trashClock.clear();
     timings.clear();
+    place?.clear();
     if (!migrating) forgetPage();
   }
   if (next === state) return;
@@ -564,7 +567,7 @@ const app:PageContext={
   extensionManager, migrating, main, network, asked, no, notices, storedBeforeReload,
   firstSession, page, targetScreen, waiting, library, trashClock, timingTrash, signedOut, person,
   principal, dataset, cached, boot, bind, saved, choiceReads, offerRead, drawn, priority,
-  READABLE, call, folderTrashEnabled, open, timings, Native, same, presses, reviewSubmit, earlier,
+  READABLE, call, folderTrashEnabled, open, timings, place, Native, same, presses, reviewSubmit, earlier,
   activate, publish, tailScope, check, enableDelivery,
   get allBrowsers(){return allBrowsers;}, set allBrowsers(value){allBrowsers=value;},
   get descriptor(){return descriptor;},
@@ -754,6 +757,7 @@ if (!migrating) {
       if (document.visibilityState === "hidden") return;
       cameBack = Date.now();
       page.check();
+      place?.returned();
       setTimeout(() => active?.returned(), 0);
     };
     globalThis.addEventListener("keydown", event => {
@@ -777,7 +781,11 @@ if (!migrating) {
         notice => active?.tell(notice)), true);
     for (const look of ["pointerover", "focusin"]) document.addEventListener(look, linkTarget, { passive: true });
     globalThis.addEventListener("online", back);
-    globalThis.addEventListener("storage", () => page.check());
+    globalThis.addEventListener("storage", event => {
+      page.check();
+      // Another tab found the place gone, or back.
+      if (event instanceof StorageEvent && (event.key === PLACE || event.key === null)) place?.reload();
+    });
     // The first pageshow can arrive seconds after the cached app starts.
     // Only a return from the back/forward cache is a wake-up.
     globalThis.addEventListener("pageshow", event => { if (event instanceof PageTransitionEvent && event.persisted) back(); });

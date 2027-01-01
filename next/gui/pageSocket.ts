@@ -292,6 +292,7 @@ export class Line extends EventTarget {
           Object.assign(globalThis, { matrixOffers: { ...told, ...settingsOffers(list) } });
           this.#app.offerRead(list);
           if (!this.#app.migrating && record(list)) this.#app.timings.offer(list["timings"] === true);
+          if (record(list)) this.#app.place?.offer(list["place_v1"]);
           return list;
         });
       const watched = Promise.resolve(first ?? watch.next()).then(result => {
