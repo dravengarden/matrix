@@ -336,6 +336,11 @@ host's loopback. Name each Machine as the old Matrix named its host, otherwise
 the host gets a second, separate machine memory. A Machine without a name, and a
 missing or wrong binding, mean no memory there. They never stop the service.
 
+Each project here needs its own row in `projects`, with its name in this
+`service.json`, the host's name in Zion and the project in Zion. Without that
+exact row its sessions have no memory. The old Matrix sends the bare name
+instead, which could be the name of another project in Zion.
+
 Only sessions of `signin.owner` in a project have memory, including those a
 session delegates. Called reviews and tasks and automations have none. The
 session's Machine also needs the signed `zion` plugin. Memory tools and Automatic

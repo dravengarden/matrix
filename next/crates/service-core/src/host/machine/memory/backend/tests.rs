@@ -41,16 +41,24 @@ fn recall() -> MemoryRequest {
 }
 
 #[test]
-fn a_project_is_the_same_one_as_on_a_home_machine() {
-    let own: Binding = serde_json::from_value(binding("http://127.0.0.1:1")).unwrap();
+fn only_an_exact_row_names_a_project() {
+    let mut rows = binding("http://127.0.0.1:1");
+    let list = rows["projects"].as_array_mut().unwrap();
+    list.push(json!({"workspace":"everywhere","project":"c"}));
+    let own: Binding = serde_json::from_value(rows).unwrap();
     for (machine, workspace, project) in [
-        ("one", "cow", "matrix"),
-        ("two", "cow", "matrix"),
-        ("two", "split", "b"),
-        ("three", "split", "split"),
-        ("one", "new", "new"),
+        ("one", "cow", Some("matrix")),
+        ("one", "split", Some("a")),
+        ("two", "split", Some("b")),
+        // Mapped for another machine only, or for none.
+        ("two", "cow", None),
+        ("one", "everywhere", None),
+        // The name of a project which belongs to another workspace.
+        ("one", "matrix", None),
+        ("one", "a", None),
+        ("one", "new", None),
     ] {
-        assert_eq!(own.project(machine, workspace), project);
+        assert_eq!(own.project(machine, workspace), project, "{workspace}");
     }
 }
 
@@ -106,6 +114,7 @@ async fn a_question_without_a_place_is_not_sent() {
         asked("antigravity", "next-one", Some("cow")),
         asked("codex", "next-two", Some("cow")),
         asked("codex", "next-one", None),
+        asked("codex", "next-one", Some("matrix")),
     ] {
         assert_eq!(all.ask(&who, &recall()).await.status, 503);
     }

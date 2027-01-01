@@ -69,8 +69,10 @@ struct Binding {
 
 #[derive(Deserialize)]
 struct Mapping {
-    workspace: Option<String>,
-    machine: Option<String>,
+    #[serde(default)]
+    workspace: String,
+    #[serde(default)]
+    machine: String,
     project: String,
 }
 
@@ -98,21 +100,13 @@ impl Binding {
         Ok(own)
     }
 
-    /// The same project on every machine. An exact mapping wins, then the only
-    /// one elsewhere, then the name itself. The backend checks its grant.
-    fn project(&self, machine: &str, workspace: &str) -> String {
-        let rows: Vec<_> = self
-            .projects
+    /// The project of this exact row, else none. A name here may by chance be
+    /// that of another project in the backend, so it is never passed on.
+    fn project(&self, machine: &str, workspace: &str) -> Option<&str> {
+        self.projects
             .iter()
-            .filter(|row| row.workspace.as_deref() == Some(workspace))
-            .collect();
-        rows.iter()
-            .find(|row| row.machine.as_deref() == Some(machine))
-            .or_else(|| {
-                rows.first()
-                    .filter(|first| rows.iter().all(|row| row.project == first.project))
-            })
-            .map_or_else(|| workspace.to_owned(), |row| row.project.clone())
+            .find(|row| row.machine == machine && row.workspace == workspace)
+            .map(|row| row.project.as_str())
     }
 }
 
@@ -228,7 +222,7 @@ impl Client {
     ) -> Option<reqwest::RequestBuilder> {
         let own = self.bindings.get(&identity.provider)?;
         let machine = self.machines.get(&identity.machine)?;
-        let project = own.project(machine, identity.workspace.as_deref()?);
+        let project = own.project(machine, identity.workspace.as_deref()?)?;
         let binding = json!({"project":project,"machine":machine,"session":identity.session});
         // The worker's own claim is replaced. An MCP message has only the header.
         let body = if request.path == "/mcp" {
