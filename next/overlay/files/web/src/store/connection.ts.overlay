@@ -36,7 +36,7 @@ import { boundSocketUrl } from "../sessionDelta";
 import { SOCKET_BOOTSTRAP_TIMEOUT_MS, SOCKET_UPGRADE_TIMEOUT_MS, createSocketGuards } from "../socketGuards.ts";
 import { type AbandonReason, FOREGROUND_PROBE_MS, type MeHandshake, PRODUCT_AUTH_LOST_EVENT, STALE_MS, type State } from "./types";
 import { adoptSocket, closeProductSync, ensurePeeked, foregroundProbe, isConnected, liveness, notify, outage, peekedSessions, qClients, reconnect, replica, replicaTails, rt, seededCreatedLineage, setState, syncClients, telemetryOperations, waitForState } from "./state";
-import { hydrateReplica, prefetch, publishSyncStatus, reportSyncStorageFailure } from "./replica";
+import { hydrateReplica, prefetch, publishSyncStatus, reportSyncStorageFailure, schedulePrefetchAfterActive } from "./replica";
 import { hydrateSession } from "./history";
 import { hydrateCachedQueues, reconcileStallWatchdogsForEverySession, restoreQueue } from "./queueCore";
 import { handle } from "./inbound";
@@ -441,7 +441,7 @@ function openSocket(): void {
   });
 }
 
-interface BoundSocketContext {
+export interface BoundSocketContext {
   ws: WebSocket;
   connectStartedAt: number;
   connectReason: string;
@@ -453,7 +453,7 @@ interface BoundSocketContext {
   openedAt: () => number | undefined;
 }
 
-function handleBoundSocketReady(ctx: BoundSocketContext): void {
+export function handleBoundSocketReady(ctx: BoundSocketContext): void {
     if (ctx.isReady() || rt.socket !== ctx.ws || ctx.ws.readyState !== WebSocket.OPEN) return;
     ctx.setReady();
     rt.socketReady = true;
@@ -494,6 +494,9 @@ function handleBoundSocketReady(ctx: BoundSocketContext): void {
     for (const store of qClients.values()) store.resend();
     reconcileStallWatchdogsForEverySession();
     ctx.guards.admitted(rt.state.sessionsLoaded);
+    // `bootstrap_complete` came while the line still counted as down, so its
+    // own round read nothing ahead.
+    schedulePrefetchAfterActive();
 }
 
 function handleBoundSocketClose(ctx: BoundSocketContext, event?: Pick<CloseEvent, "code" | "wasClean">): void {
