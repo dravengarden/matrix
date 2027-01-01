@@ -1,0 +1,198 @@
+"""Worker check regressions. No external transports."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import service
+import workers
+
+PROGRAM = "/nix/store/" + "a" * 32 + "-worker/bin/matrix-acp-worker"
+GOOD = {"gen": PROGRAM}
+ROUTES = {m: dict(host=m, approved=GOOD, embedded={"/example": {}}) for m in ("one", "two")}
+REQUESTS = {m: ["gen"] for m in ROUTES}
+
+
+class GuardRepair(unittest.TestCase):
+    def test_off_and_automatic_off(self):
+        for auto in (False, True):
+            for failure in (TimeoutError("offline"), ValueError("missing worker-pins.json")):
+                state = dict(kind="service", added=[] if auto else ["x"])
+                config = dict(page="/page")
+                if not auto:
+                    config["x"] = True
+                commands = []
+
+                def proof(*args):
+                    if "x" in config:
+                        raise failure
+                    return "proof"
+
+                def submit(cmd, data):
+                    commands.append(cmd)
+                    config.clear()
+                    config.update(pending)
+                    return 0, ""
+
+                pending = {}
+                with (
+                    patch.multiple(
+                        service.page,
+                        released=lambda: state,
+                        remember=lambda _: None,
+                        worker_proof=proof,
+                        healthy=lambda *_: ["red"],
+                        local=lambda _: None,
+                        when_quiet=lambda change, _: change(),
+                        counts=lambda: {},
+                    ),
+                    patch.multiple(
+                        service,
+                        asked=lambda _: "sha",
+                        remote=submit,
+                        live_config=lambda: dict(config),
+                        put=lambda obj, _: (pending.clear(), pending.update(obj)),
+                    ),
+                ):
+                    if auto:
+                        with self.assertRaisesRegex(SystemExit, "as before"):
+                            service.turn_on({"x": True}, 1)
+                    else:
+                        service.turn_off(["x"])
+                    self.assertEqual(config, {"page": "/page"})
+                    self.assertIn("setting.sh off-", commands[-1])
+
+    def test_host_off_only_removes(self):
+        kit = Path(__file__).resolve().parent / "kit"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "setting.sh").write_bytes((kit / "setting.sh").read_bytes())
+            (root / "common.sh").write_text(
+                (kit / "common.sh").read_text()
+                + """
+E=$ROOT H=$ROOT MARK=$ROOT/mark
+lock() { :; }
+page_pending() { return 1; }
+id() { echo 0; }
+stat() { echo 600:0; }
+check_places() { echo admitted; exit 0; }
+"""
+            )
+            old = root / "service.json"
+            old.write_text('{"page":"p","x":true,"y":1}')
+            import hashlib
+
+            sha = hashlib.sha256(old.read_bytes()).hexdigest()
+            for obj, ok in [
+                ({"page": "p", "y": 1}, True),
+                ({"page": "p", "y": True}, False),
+                ({"page": "new"}, False),
+                ({"page": "p", "new": 1}, False),
+            ]:
+                f = root / "service.set-off-1.json"
+                f.write_text(json.dumps(obj))
+                f.chmod(0o600)
+                r = subprocess.run(
+                    ["bash", root / "setting.sh", "off-1", sha, "--busy"],
+                    text=True,
+                    input="",
+                    capture_output=True,
+                    env=dict(os.environ, ROOT=tmp),
+                )
+                self.assertEqual("admitted" in r.stdout, ok, r)
+                if ok:
+                    self.assertIn("WARNING", r.stderr)
+
+    def test_unknown_and_missing_candidate(self):
+        with patch.object(workers, "observe", side_effect=lambda host, *_: (host, {"fallback": PROGRAM})):
+            with self.assertRaises(ValueError):
+                workers.machine_change(ROUTES, REQUESTS, {"one": {"fallback": PROGRAM}})
+        import resident_probe
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            (proc / "exe").symlink_to("/unknown")
+            with self.assertRaisesRegex(ValueError, "unknown"):
+                resident_probe.registrations(proc, "fallback", PROGRAM, {"/different": {}})
+
+    def test_slow_copy_precedes_rehearsal_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "new"
+            out.mkdir()
+            (out / "from.json").write_text(json.dumps(dict(commit="new", base="base", old="old")))
+            clock = [0]
+
+            def counts():
+                clock[0] += 186
+                return {}
+
+            def asked(command, proof=None):
+                if "rehearse.py" in command:
+                    self.assertEqual(proof, 186)
+                    raise StopIteration
+                return ""
+
+            with (
+                patch.multiple(
+                    service.page,
+                    released=lambda: dict(commit="base"),
+                    counts=counts,
+                    worker_proof=lambda *_: clock[0],
+                ),
+                patch.multiple(
+                    service,
+                    KEEP=Path(tmp),
+                    tested=lambda *_: None,
+                    current=lambda: "old",
+                    live_config=lambda: dict(plugins=[]),
+                    remote=lambda *_: (0, ""),
+                    asked=asked,
+                    put=lambda *_: None,
+                    recheck=lambda *_: None,
+                    manifest=lambda _: dict(service="s"),
+                ),
+                self.assertRaises(StopIteration),
+            ):
+                service.live("new", 1)
+
+    def test_unknown_build_and_two_outages_cannot_be_overridden(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for code in (1, 75, 255):
+                with patch.object(
+                    workers, "observe", side_effect=subprocess.CalledProcessError(code, ["probe"])
+                ):
+                    with self.assertRaises((subprocess.CalledProcessError, ValueError)):
+                        workers.machine_change(
+                            ROUTES, REQUESTS, {"one": GOOD}, override="one=gen", keep=Path(tmp)
+                        )
+                self.assertFalse((Path(tmp) / "worker-overrides.jsonl").exists())
+
+    def test_named_machine_repair_override(self):
+        for away in ("one", "two"):
+
+            def probe(host, *_):
+                if host == away:
+                    raise subprocess.CalledProcessError(75 if host == "one" else 255, ["probe"])
+                return host, GOOD
+
+            with tempfile.TemporaryDirectory() as tmp, patch.object(workers, "observe", probe):
+
+                def run(name, candidate=GOOD):
+                    return workers.machine_change(
+                        ROUTES, REQUESTS, {"one": candidate}, override=name, keep=Path(tmp)
+                    )
+
+                for name in (None, away + "=wrong", ("one" if away == "two" else "two") + "=gen"):
+                    with self.assertRaises(ValueError):
+                        run(name)
+                with self.assertRaises(ValueError):
+                    run(away + "=gen", {"wrong": PROGRAM})
+                self.assertFalse((Path(tmp) / "worker-overrides.jsonl").exists())
+                proof = run(away + "=gen")
+                self.assertNotIn("running", proof["machines"][away])
+                entry = json.loads((Path(tmp) / "worker-overrides.jsonl").read_text())
+                self.assertEqual(entry["override"], away + "=gen")

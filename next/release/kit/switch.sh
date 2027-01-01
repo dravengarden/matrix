@@ -57,6 +57,7 @@ if [ "$MODE" = --rolling ]; then
     exit 0
   fi
   echo "Not accepted, checking the way back"
+  echo "WARNING: automatic return uses the prechecked pair without a fresh worker check" >&2
   rolling_return "$OLD" "$previous"
   exit 1
 fi
@@ -64,6 +65,7 @@ if [ "$rc" = 0 ] && steady; then
   finish; machine_back; echo "SWITCHED to $NEW"; exit 0
 fi
 echo "not accepted; checking the way back"
+  echo "WARNING: automatic return uses the prechecked pair without a fresh worker check" >&2
 read -r _ _ _ previous < "$MARK" || exit 3
 if [ "$(readlink "$H/current")" != "releases/$OLD" ]; then
   bring "$OLD" || keep_new "$NEW" "$E/service.to-$NEW.json"

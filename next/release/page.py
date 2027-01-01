@@ -246,8 +246,22 @@ def alone(target, previous):
     return result
 
 
+def worker_proof(*configs, override=None, label=None):
+    import workers
+    return workers.check(KEEP, *configs, override=override, label=label)
+
+
+def return_proof(*configs):
+    try:
+        return worker_proof(*configs)
+    except (Exception, SystemExit) as error:
+        print("WARNING: worker check failed during return, continuing:", error, file=sys.stderr)
+        return "{}\n"
+
+
 def switch(page, name, busy=False):
     """Name another page in the file that is live now. Every other value stays."""
+    proof = return_proof() if busy else worker_proof()
     was = asked(f"sudo python3 -I - {page} /etc/matrix-next/service.set-{name}.json", """
 import hashlib, json, os, sys
 data = open("/etc/matrix-next/service.json", "rb").read()
@@ -256,7 +270,7 @@ with open(os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
     f.write(json.dumps(config, indent=1) + "\\n")
 print(hashlib.sha256(data).hexdigest())
 """)
-    code, out = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/setting.sh {name} {was}" + " --busy" * busy)
+    code, out = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/setting.sh {name} {was}" + " --busy" * busy, proof)
     print(out)
     if code in (2, 9):
         remote(f"sudo rm /etc/matrix-next/service.set-{name}.json")

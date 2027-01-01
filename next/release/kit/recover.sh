@@ -12,6 +12,7 @@ if page_pending; then exec python3 -IB "$HERE/page_host.py"; fi
 if [ ! -e "$MARK" ]; then echo "No pending recovery"; exit 0; fi
 [ -s "$MARK" ] || exit 3
 watch_timers
+echo "WARNING: recovering the interrupted release without a fresh worker check" >&2
 read -r KIND A B PREVIOUS < "$MARK"; echo "cut: $KIND $A ${B:-}"; current=$(readlink $H/current); current=${current#releases/}
 case $KIND in
 preparing)
