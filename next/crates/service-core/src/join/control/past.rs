@@ -24,9 +24,13 @@ pub(super) struct Past {
     session: String,
     prompt: String,
     /// The turn to stop, with its prompt. Never a later one.
-    turn: Option<(String, DeliveryTarget)>,
+    pub(super) turn: Option<(String, DeliveryTarget)>,
     /// The queue was paused when the message came.
     held: bool,
+    /// Who sends it past the others and the number of that, if the message is
+    /// not one that this session sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) by: Option<(String, String)>,
 }
 
 /// The turn that runs now, with its prompt.
@@ -58,7 +62,7 @@ pub(super) fn state(tx: &Transaction<'_>, session: &str) -> Result<Value> {
 }
 
 /// Something was sent there and nobody knows what became of it.
-fn uncertain(state: &Value) -> bool {
+pub(super) fn uncertain(state: &Value) -> bool {
     state["restored"] == true
         || state["cursor"]["phase"] == "uncertain"
         || state["cursor"]["missing_until"]
@@ -154,6 +158,7 @@ impl Joined {
                 prompt: prompt.into(),
                 turn: now,
                 held: pausing::mark(tx, session)?.is_some() || state["paused_by_stop"] == true,
+                by: None,
             })
         })
     }
@@ -215,8 +220,12 @@ impl Joined {
         let (session, prompt) = (past.session.as_str(), past.prompt.as_str());
         // Stopping and sending past a pause belong to the owner of both. The
         // record names the session that sent the message.
-        let Principal::Agent(caller) = self.command_sender(session, &command(prompt), None)? else {
-            bail!("unknown sender")
+        let (caller, number) = match &past.by {
+            Some((caller, number)) => (caller.clone(), number.as_str()),
+            None => match self.command_sender(session, &command(prompt), None)? {
+                Principal::Agent(caller) => (caller, prompt),
+                _ => bail!("unknown sender"),
+            },
         };
         let order = Order::helping(caller, prompt);
         let (state, held, now) = self.db.read_with(|tx| {
@@ -237,7 +246,7 @@ impl Joined {
         if past.held && (held || state["paused_by_stop"] == true) {
             let now = Request::SendNow(SendNow {
                 tag: SendNowTag::SendNow,
-                operation: format!("now-{prompt}"),
+                operation: format!("now-{number}"),
                 session: session.into(),
                 prompt: prompt.into(),
             });
@@ -250,7 +259,7 @@ impl Joined {
         {
             let stop = Request::Stop(Stop {
                 tag: StopTag::Stop,
-                operation: format!("stop-{prompt}"),
+                operation: format!("stop-{number}"),
                 session: session.into(),
                 prompt: turn.clone(),
                 turn_only: Some(true),

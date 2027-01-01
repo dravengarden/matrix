@@ -5,6 +5,8 @@ use super::*;
 mod apart;
 #[path = "control_create.rs"]
 mod created;
+#[path = "control_edits.rs"]
+mod edits;
 #[path = "control_more.rs"]
 mod more;
 #[path = "control_pages.rs"]

@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 
 pub mod acts;
 pub mod content;
+pub mod copies;
 pub mod create;
+pub mod edits;
 mod goal;
 pub mod inline;
 pub(crate) mod routes;
@@ -216,6 +218,18 @@ impl Order {
             "operation conflict"
         );
         Ok(())
+    }
+
+    /// The receipt of a change that the page has too, in the same write.
+    pub(super) fn also(
+        order: Option<&Self>,
+        tx: &Transaction<'_>,
+        service: &Joined,
+        target: &str,
+    ) -> Result<()> {
+        let Some(order) = order else { return Ok(()) };
+        order.check(tx, service, target)?;
+        order.receipt(tx, (service.now)())
     }
 
     /// Whether the target takes this now. Asked again in the commit.
@@ -527,6 +541,22 @@ impl Joined {
         Ok(own.is_some_and(|own| self.offers.reach.contains(&own)))
     }
 
+    /// Whether this session may act on that Machine.
+    pub fn reaches(&self, caller: &str, machine: &str) -> Result<bool> {
+        let own = self.db.read_with(|tx| placed(tx, caller))?;
+        Ok(reaches(&self.offers.reach, own.as_deref(), Some(machine)))
+    }
+
+    /// The project and the Machine of a session.
+    pub fn place_of(&self, session: &str) -> Result<(Option<String>, String)> {
+        let reg = self.registration(session)?;
+        let machine = self.db.read_with(|tx| placed(tx, session))?;
+        Ok((
+            reg.project().map(str::to_owned),
+            machine.unwrap_or_default(),
+        ))
+    }
+
     pub fn is_antigravity(&self, session: &str) -> bool {
         self.registration(session)
             .is_ok_and(|reg| reg.provider == "antigravity")
@@ -661,7 +691,7 @@ impl Joined {
         }
         let (content, added) = self.attach(session, message)?;
         let service = match self
-            .deliver(session, prompt, text, content, front, &order)
+            .deliver(session, prompt, (text, content), front, None, &order)
             .await
         {
             Ok(service) => service,
@@ -681,9 +711,9 @@ impl Joined {
         &self,
         session: &str,
         prompt: &str,
-        text: &str,
-        content: Option<Attachments>,
+        (text, content): (&str, Option<Attachments>),
         front: bool,
+        draft: Option<DraftMark>,
         order: &Order,
     ) -> Result<Self> {
         let by = Principal::Agent(order.caller.clone());
@@ -699,7 +729,7 @@ impl Joined {
             text: text.into(),
             after_stop: None,
             front: front.then_some(true),
-            draft: None,
+            draft,
         });
         ensure!(request.validate().is_ok(), INVALID);
         let service = self.select_account(&request)?;

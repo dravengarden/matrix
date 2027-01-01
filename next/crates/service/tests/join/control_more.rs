@@ -414,6 +414,14 @@ async fn the_help_offers_only_what_answers() -> Result<()> {
 }
 
 const OFFERED: &[&str] = &[
+    "clear_conversation",
+    "create_context",
+    "delivery_policy",
+    "draft_order",
+    "fork",
+    "fork_target",
+    "schedule_draft",
+    "session_replace",
     "access_modes",
     "agent_create",
     "agent_layout",

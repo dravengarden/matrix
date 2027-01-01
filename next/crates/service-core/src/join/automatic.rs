@@ -96,6 +96,7 @@ impl Joined {
         caller: &Principal,
         q: &Hibernate,
         policy: &AutoPolicy,
+        order: Option<&control::Order>,
     ) -> Result<Response> {
         let s = &q.session;
         let reg = self.registration(s)?;
@@ -103,12 +104,13 @@ impl Joined {
             &reg.owner == caller && caller.signed_in() && q.reload.is_none() && q.update.is_none(),
             "person required"
         );
-        self.store_once(caller,("hibernate",&q.operation,s),q,|tx|{
+        let by = order.map(control::Order::by);
+        self.store_once(by.as_ref().unwrap_or(caller),("hibernate",&q.operation,s),q,|tx|{
             let prior=self.auto_policy(tx,s,&reg)?.context(CHANGED)?;
             ensure!(prior.revision==policy.revision && prior.revision<9007199254740991,CHANGED);
             tx.execute("INSERT INTO service_auto_policy VALUES(?,?,?) ON CONFLICT(session) DO UPDATE SET enabled=excluded.enabled,revision=excluded.revision",
                 (s,policy.enabled,policy.revision+1))?;
-            Ok(())
+            control::Order::also(order, tx, self, s)
         })
     }
 

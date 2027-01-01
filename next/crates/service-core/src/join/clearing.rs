@@ -98,6 +98,7 @@ impl Joined {
         &self,
         caller: &Principal,
         q: &ClearConversation,
+        order: Option<&control::Order>,
     ) -> Result<Response> {
         let s = &q.session;
         self.check_person(caller, s)?;
@@ -108,7 +109,9 @@ impl Joined {
         );
         let prior = self.db.read(&key(s), None)?.context("unknown session")?;
         let state: Value = serde_json::from_str(&prior.proposal.state)?;
-        self.store_once(caller, ("clear_conversation", &q.operation, s), q, |tx| {
+        let by = order.map(control::Order::by);
+        let by = by.as_ref().unwrap_or(caller);
+        self.store_once(by, ("clear_conversation", &q.operation, s), q, |tx| {
             let epoch: Option<u64> = tx
                 .query_row(
                     "SELECT epoch FROM service_runs r WHERE session=?1
@@ -139,7 +142,8 @@ impl Joined {
  SELECT ?1,?2,max(position),0 FROM service_frames WHERE session=?1",
                 (s, epoch),
             )?;
-            forget(tx, s)
+            forget(tx, s)?;
+            control::Order::also(order, tx, self, s)
         })
     }
 }

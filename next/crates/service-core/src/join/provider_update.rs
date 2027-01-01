@@ -91,6 +91,7 @@ impl Joined {
         caller: &Principal,
         q: &Hibernate,
         wish: &UpdateWish,
+        order: Option<&control::Order>,
     ) -> Result<Response> {
         let s = &q.session;
         let reg = self.registration(s)?;
@@ -100,7 +101,9 @@ impl Joined {
         );
         let (revision, state) = self.latest(s)?;
         let open = matches!((self.gate)(s), StartGate::Open);
-        self.store_once(caller, ("hibernate", &q.operation, s), q, |tx| {
+        let sender = order.map(control::Order::by);
+        let sender = sender.as_ref().unwrap_or(caller);
+        self.store_once(sender, ("hibernate", &q.operation, s), q, |tx| {
             Self::check_revision(tx, s, revision)?;
             let plan = self.update_plan(tx, s, &reg)?.context(CHANGED)?;
             ensure!(
@@ -115,7 +118,7 @@ impl Joined {
                     "DELETE FROM service_provider_updates WHERE session=? AND started=0",
                     [s],
                 )?;
-                return Ok(());
+                return control::Order::also(order, tx, self, s);
             }
             ensure!(!plan.scheduled && open, "not accepted: update unavailable");
             let by = serde_json::to_vec(caller)?;
@@ -135,7 +138,7 @@ impl Joined {
             if immediate {
                 self.begin_update(tx, s, &state, &plan, &q.operation, &by)?;
             }
-            Ok(())
+            control::Order::also(order, tx, self, s)
         })
     }
 

@@ -491,7 +491,7 @@ impl Ledger for Host {
                     }
                     service.pin_project(tx,session,&i.registration)?;
                     if let Some(order) = &i.fork {
-                        service.store_fork(tx, order, &i.registration, &i.caller)?;
+                        service.store_fork(tx, order, &i.registration, &i.registration.owner)?;
                     }
                     service.inherit_limits(tx, session, i)?;
                 }

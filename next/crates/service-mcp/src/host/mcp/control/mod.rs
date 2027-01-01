@@ -1,11 +1,14 @@
 //! control.apply {name, input}: the old catalogue of control operations.
 //! Each group of names is one part with its own file.
+mod copies;
 mod create;
 mod delegate;
 mod diagnostics;
+mod edits;
 mod errors;
 mod evals;
 mod inline;
+mod more;
 mod page;
 mod queue;
 mod reads;
@@ -42,7 +45,16 @@ struct Part {
     answer: fn(Write) -> Reply,
 }
 
-const PARTS: &[Part] = &[queue::PART, sessions::PART, create::PART, delegate::PART];
+const PARTS: &[Part] = &[
+    queue::PART,
+    edits::QUEUE,
+    edits::DRAFTS,
+    sessions::PART,
+    more::PART,
+    copies::PART,
+    create::PART,
+    delegate::PART,
+];
 
 pub(super) const FAMILY: Family = Family {
     operations: &[

@@ -12,6 +12,7 @@ use axum::{
 };
 use rules::*;
 use rusqlite::{OptionalExtension, Transaction};
+pub(super) use session::RECOVERY as UNCONFIRMED;
 use sha2::{Digest, Sha256};
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {

@@ -426,10 +426,10 @@ impl Joined {
         order: Option<&control::Order>,
     ) -> Result<Response> {
         if let Some(policy) = &q.automatic {
-            return self.set_auto(caller, q, policy);
+            return self.set_auto(caller, q, policy, order);
         }
         if let Some(wish) = &q.update {
-            return self.request_update(caller, q, wish);
+            return self.request_update(caller, q, wish, order);
         }
         let s = &q.session;
         self.check_person(caller, s)?;

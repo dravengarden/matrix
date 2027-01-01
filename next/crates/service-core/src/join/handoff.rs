@@ -83,6 +83,14 @@ fn digest(q: &Handoff) -> Result<Vec<u8>> {
     .to_vec())
 }
 
+pub(super) fn destination(session: &str, operation: &str) -> Result<String> {
+    let bytes = serde_json::to_vec(&("handoff", session, operation))?;
+    Ok(format!(
+        "n-{}",
+        &format!("{:x}", Sha256::digest(bytes))[..32]
+    ))
+}
+
 // A later Continue or Stage replaces the editor state, never an accepted send.
 fn receipt(tx: &Transaction<'_>, q: &Handoff) -> Result<Option<HandoffView>> {
     let row: Option<(Vec<u8>, Vec<u8>)> = tx
@@ -215,7 +223,12 @@ impl Joined {
         Ok(member)
     }
 
-    fn edit_handoff(&self, owner: &Principal, q: &Handoff) -> Result<HandoffView> {
+    fn edit_handoff(
+        &self,
+        owner: &Principal,
+        q: &Handoff,
+        order: Option<&control::Order>,
+    ) -> Result<HandoffView> {
         let s = &q.session;
         let (revision, state) = self.latest(s)?;
         let source = self.registration(s)?;
@@ -265,15 +278,17 @@ impl Joined {
             v.machine=q.machine.clone();
             v.destination=None;v.operation=None;v.resumed=false;
             tx.execute("INSERT OR REPLACE INTO service_handoffs VALUES(?,?,?,NULL)",(s,v.target.is_some(),serde_json::to_vec(&v)?))?;
+            control::Order::also(order, tx, self, s)?;
             Ok(v)
         })
     }
 
-    async fn handoff(
+    pub(super) async fn handoff(
         &self,
         owner: Principal,
         mut q: Handoff,
         browser: Option<crate::http::Browser>,
+        order: Option<control::Order>,
     ) -> Result<HandoffView> {
         let s = q.session.clone();
         ensure!(
@@ -283,7 +298,7 @@ impl Joined {
         match q.action {
             HandoffAction::Read => return self.db.read_with(|tx| read(tx, &s)),
             HandoffAction::Resume | HandoffAction::Stage => {
-                let view = self.edit_handoff(&owner, &q)?;
+                let view = self.edit_handoff(&owner, &q, order.as_ref())?;
                 self.changed(&s);
                 return Ok(view);
             }
@@ -322,13 +337,7 @@ impl Joined {
         }
         let t = v.target.as_ref().context("no staged change")?;
         let member = self.handoff_member(&s, t, v.machine.as_deref())?;
-        let session = format!(
-            "n-{}",
-            &format!(
-                "{:x}",
-                Sha256::digest(serde_json::to_vec(&("handoff", &s, &operation))?)
-            )[..32]
-        );
+        let session = destination(&s, &operation)?;
         q.sources = Some(v.sources);
         q.target = v.target.clone();
         q.machine = v.machine;
@@ -344,7 +353,9 @@ impl Joined {
         let _submission = member
             .entering(&owner, &request)
             .map_err(|_| anyhow::anyhow!("check delivery"))?;
-        let result = member.copy_to(owner, &fork, Some(q.clone()), browser).await;
+        let result = member
+            .copy_to(owner, &fork, Some(q.clone()), browser, order)
+            .await;
         if result.is_ok() {
             self.changed(&s);
         }
@@ -378,7 +389,7 @@ impl Joined {
                         };
                         let owner = Principal::Person(subject);
                         let mut v = service
-                            .handoff(owner.clone(), q, browser.map(|Extension(b)| b))
+                            .handoff(owner.clone(), q, browser.map(|Extension(b)| b), None)
                             .await
                             .map_err(shelved::conflict)?;
                         v.available = service
