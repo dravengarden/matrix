@@ -314,7 +314,7 @@ export class Service {
       return this.#priority.background(signal => this.#readBody(path, request, brief, call, signal));
     }
     cancel?.throwIfAborted();
-    const reads = path === "/v1/transcript" ? READS + ",text_runs" : brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent,choices_once" : READS;
+    const reads = path === "/v1/transcript" ? READS + ",text_runs,complete64" : brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent,choices_once" : READS;
     const tail = this.tailScope != null && path === "/v1/transcript" && record(request) &&
       request["before"] === undefined && request["after"] === undefined && typeof request["session"] === "string"
       ? await savedTail(request["session"],this.tailScope()) : undefined;

@@ -2,7 +2,7 @@ import { BootSkeleton } from "./BootSkeleton";
 import { MobileBtwSheet } from "./btw/MobileBtwSheet";
 import { Box, Stack } from "@mui/material";
 import type React from "react";
-import { lazy, Suspense } from "react";
+import { whenReady } from "./whenReady";
 import { flushSync } from "react-dom";
 import { requestDraftRename, requestSessionRename } from "./rename/renameTargets";
 import { AppDialogsHost } from "./app/AppDialogsHost";
@@ -36,15 +36,16 @@ import { CURRENT_ROW_FILL } from "./SessionList";
 import type { Mode as ThemeMode } from "./theme";
 export { CreateDialog } from "./SessionList";
 
-const DesktopCockpitShell = lazy(async () => {
+type Cockpit = typeof import("./desktop/tiling/DesktopCockpitShell").DesktopCockpitShell;
+const DesktopCockpitShell = whenReady<React.ComponentProps<Cockpit>>(async () => {
     // WebKit can remember a rejected import across same-window navigation.
     // A recovery document must not select the cockpit module that just failed.
     const module: typeof import("./desktop/tiling/DesktopCockpitShell") = isBundleRecoveryUrl(globalThis.location.href)
         // @ts-expect-error Vite owns query-qualified module identities at build time.
         ? await import("./desktop/tiling/DesktopCockpitShell?bundle-recovery")
         : await import("./desktop/tiling/DesktopCockpitShell");
-    return { default: module.DesktopCockpitShell };
-});
+    return module.DesktopCockpitShell;
+}, () => <BootSkeleton />);
 
 export function App({
     themeMode,
@@ -234,16 +235,14 @@ export function App({
             }}
         >
             {surface === "desktop" ? (
-                <Suspense fallback={<BootSkeleton />}>
-                    <DesktopCockpitShell
-                        layout={layout}
-                        ui={ui}
-                        nav={nav}
-                        sessionFx={sessionFx}
-                        listProps={list.props}
-                        dialogs={dialogs}
-                    />
-                </Suspense>
+                <DesktopCockpitShell
+                    layout={layout}
+                    ui={ui}
+                    nav={nav}
+                    sessionFx={sessionFx}
+                    listProps={list.props}
+                    dialogs={dialogs}
+                />
             ) : (
             <>
             <PriorSendDecisionSheet />
