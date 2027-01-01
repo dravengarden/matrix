@@ -42,7 +42,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use axum::{
-    Router,
+    Json, Router,
     extract::Request,
     http::StatusCode,
     middleware::{self, Next},
