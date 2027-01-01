@@ -1,6 +1,7 @@
 import { uiSize } from "./ui/tokens/designTokens";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { useId, useState } from "react";
+import { machineAway } from "./machinePresence";
 import {
   Box,
   IconButton,
@@ -205,7 +206,7 @@ export function ReviewDirectoryPicker(
           <Box key={machine.id}>
             <Typography variant="overline" color="text.secondary" sx={{ px: 1 }}>
               {machine.display_name}
-              {machine.connected ? "" : " · Offline"}
+              {machine.connected ? "" : ` · ${machineAway(machine)}`}
             </Typography>
             <List disablePadding role={desktop ? "group" : undefined} aria-label={`${machine.display_name} code directories`}>
               {rows.map(({ entry, depth, branch }) =>

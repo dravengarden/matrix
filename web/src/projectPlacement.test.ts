@@ -41,6 +41,14 @@ test("projects use Machine and stable project IDs, independent of slash labels a
   assertEquals(choices[0].help, "/unrelated real path");
   assertEquals(choices[0].hierarchyPath, ["Hawk", "columbus", "cowboy"]);
   assertEquals(choices.map((p) => p.hidden), [true, false]);
+  const away = projectChoices([
+    { ...machine("portable", "Mac"), connected: false },
+    { ...machine("hawk", "Hawk"), connected: false },
+  ], policies);
+  assertEquals(away.map((p) => p.help), [
+    "/unrelated real path · Asleep",
+    "/unrelated real path · Offline",
+  ]);
   const tree = workspaceTree(choices);
   assertEquals([...tree.children.keys()], ["Hawk", "Falcon/Remote"]);
   assertEquals(

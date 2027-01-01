@@ -3,6 +3,7 @@ import { selectable, useAgents } from "./agents/useAgents";
 import { OptionListFilter } from "./OptionListFilter";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { useEffect, useId, useRef, useState } from "react";
+import { machineAway } from "./machinePresence";
 import {
   Alert,
   Box,
@@ -197,7 +198,7 @@ export function FolderDefaultsEditor({
       value: machine.id,
       label: machine.display_name,
       detail: [
-        machine.connected ? "Online" : "Offline",
+        machine.connected ? "Online" : machineAway(machine),
         effective.values.project && !machine.workspaces.some(
           (p) => p.id === effective.values.project || p.display_name === effective.values.project)
           ? "Project unavailable"
@@ -209,7 +210,7 @@ export function FolderDefaultsEditor({
     runtime_machine: machines.filter(m => m.runtime_target !== false).map((machine) => ({
       value: machine.id,
       label: machine.display_name,
-      detail: machine.connected ? "Online" : "Offline",
+      detail: machine.connected ? "Online" : machineAway(machine),
     })),
     provider: entries.map((entry) => ({
       value: entry.provider_id,

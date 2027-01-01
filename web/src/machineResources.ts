@@ -1,3 +1,4 @@
+import { machineAway } from "./machinePresence";
 import type { MachineBrowserResources, MachineSummary } from "./protocol";
 
 /** Resource polling does not transfer Plugin or workspace inventories. */
@@ -60,7 +61,7 @@ export function machineResourcesCaption(
   const observed = machine.resources
     ? ` · updated ${formatAge(nowMs - machine.resources.observed_at_ms)}`
     : "";
-  if (!machine.connected) return `${placement} · offline${observed}`;
+  if (!machine.connected) return `${placement} · ${machineAway(machine).toLowerCase()}${observed}`;
   if (!machine.resources) {
     return `${placement} · resource reporting needs a newer Machine`;
   }

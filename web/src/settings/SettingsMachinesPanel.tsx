@@ -208,7 +208,7 @@ function MachineCardItem({
   );
   const zedComponent = machine.components.find((component) => component.id.kind === "zed_server");
   const componentSections = machineComponentSections(machine, pending);
-  const presence = machinePresencePresentation(machine.status);
+  const presence = machinePresencePresentation(machine.status, machine.id);
   const commandResult = commandFeedback[machine.id] ?? null;
   return (
     <Paper
