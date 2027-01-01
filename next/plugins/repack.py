@@ -116,9 +116,9 @@ def client(name, source, target, release):
         info["artifact_digest"] = component["artifact_digest"] = sha(archive.read_bytes())
         component["artifact_url"] = nowhere(component["artifact_digest"])
         check(name, content)
-    # Only the Linux client was changed, so nothing else may be offered.
-    release["runtime_artifacts"] = [linux]
-    release["supported_platforms"] = [p for p in release["supported_platforms"] if p["os"] == "linux"]
+    # The Mac client stays listed, because a Machine refuses a release that
+    # names other platforms than its contract. It is not changed here, so this
+    # version is for Linux Machines only.
     (target / "runtime/metadata.json").write_bytes(raw(meta))
 
 

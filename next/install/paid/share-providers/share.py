@@ -70,7 +70,11 @@ def prepare(provider, content, target):
          and release["plugin_version"] == signed["version"], "another provider or version")
     need(sha(package) == release["package_digest"] and sha(bundle) == release["host_bundle_digest"]
          and json.loads(package)["payload"]["contract"] == contract, "damaged package")
-    # One bad address in an installed package keeps the whole Machine away.
+    # A Machine with one package that it refuses does not connect at all.
+    def platforms(items):
+        return sorted((p["os"], p["architecture"]) for p in items)
+    need(platforms(release["supported_platforms"]) == platforms(release["runtime_artifacts"])
+         == platforms(signed["runtime"]["platforms"]), "other platforms than the contract")
     need(all(url.startswith("https://") for url in [release["artifact_url"], *(
         c["artifact_url"] for p in release["runtime_artifacts"] for c in p["components"])]), "package address")
     if provider in ("codex-deepseek", "grok"):
