@@ -44,6 +44,8 @@ struct Worker {
     log: Vec<(u64, Value)>,
     /// The open turn, its question, and how often its text was replaced.
     turn: Option<(Value, Option<String>)>,
+    /// Work that goes on after the turn.
+    background: usize,
 }
 /// What the Machine still has to say, by time.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -65,6 +67,7 @@ impl Peer {
         v["worker_epoch"] = json!(w.epoch);
         v["last_runtime_seq"] = json!(w.seq);
         v["state"] = json!(state);
+        v["background_tasks"] = json!(w.background);
         v
     }
     async fn tell(&mut self, ws: &mut Socket, id: &str, body: Value) -> Result<()> {
@@ -132,6 +135,30 @@ impl Peer {
         // It works until a person stops it.
         if words.contains("keep working") {
             return self.say(id, 300, &Self::text("Still at it. "));
+        }
+        // The worker goes away in the middle of this turn.
+        if words.contains("die at work") {
+            self.say(id, 300, &Self::text("It breaks off "));
+            return self.say(
+                id,
+                600,
+                &json!({"event":"status","state":"exited","detail":"killed"}),
+            );
+        }
+        // A server that stays, and with "and wait" also work with an end.
+        if words.contains("serve a page") {
+            let task = |n: u32, kind: &str| json!({"entity_type":"terminal","task_id":n.to_string(),"status":"running","title":kind,"task_kind":kind});
+            let mut tasks = vec![task(1, "daemon")];
+            if words.contains("and wait") {
+                tasks.push(task(2, "command"));
+            }
+            self.workers.get_mut(id).unwrap().background = tasks.len();
+            self.say(
+                id,
+                100,
+                &json!({"event":"update","update":{"sessionUpdate":"cowboy_worker_task_report",
+                "report":{"source":"native_acp","owner":id,"fresh":true,"tasks":tasks}}}),
+            );
         }
         let mut at = 300;
         if words.contains("work on") {
@@ -214,6 +241,32 @@ impl Peer {
                 let known = self.workers.contains_key(&id);
                 println!("MACHINE {} {id} {}", millis(), cmd["command"]);
                 match cmd["command"].as_str() {
+                    // SLOW_NEVER names, by number, the one that cannot start.
+                    Some("ensure_session")
+                        if std::env::var("SLOW_NEVER")
+                            .is_ok_and(|n| id == format!("n-t{n:0>7}")) =>
+                    {
+                        self.count += 1;
+                        let worker = Worker {
+                            launch: cmd["session"].clone(),
+                            epoch: format!("w{}-{}", millis(), self.count),
+                            seq: 0,
+                            log: vec![],
+                            turn: None,
+                            background: 0,
+                        };
+                        self.workers.insert(id.clone(), worker);
+                        let v = self.state(&id, "starting");
+                        send(ws, json!({"type":"snapshot","worker":v})).await?;
+                        self.tell(
+                            ws,
+                            &id,
+                            json!({"event":"status","state":"crashed","detail":"no login"}),
+                        )
+                        .await?;
+                        let v = self.state(&id, "crashed");
+                        send(ws, json!({"type":"snapshot","worker":v})).await?;
+                    }
                     Some("ensure_session") => {
                         self.count += 1;
                         let epoch = format!("w{}-{}", millis(), self.count);
@@ -225,6 +278,7 @@ impl Peer {
                                 seq: 0,
                                 log: vec![],
                                 turn: None,
+                                background: 0,
                             },
                         );
                         send(
@@ -319,10 +373,16 @@ impl Peer {
                     continue;
                 }
                 let body: Value = serde_json::from_str(&body)?;
-                if body["event"] == "turn_ended" {
+                let ends = body["event"] == "turn_ended";
+                let exits = body["event"] == "status" && body["state"] == "exited";
+                if ends || exits {
                     self.workers.get_mut(&id).unwrap().turn = None;
                 }
                 self.tell(ws, &id, body).await?;
+                if exits || (ends && self.workers[&id].background > 0) {
+                    let v = self.state(&id, if exits { "exited" } else { "running" });
+                    send(ws, json!({"type":"snapshot","worker":v})).await?;
+                }
             }
         }
         Ok(true)
@@ -401,9 +461,25 @@ async fn seed() -> Result<()> {
             .unwrap_or(other)
     };
     let minute = Duration::from_secs(60);
+    // SLOW_FAMILY: the later sessions carry out tasks of the first one.
+    let family = |s: u64| {
+        if s > 0 && std::env::var("SLOW_FAMILY").is_ok() {
+            format!(
+                "\n\n[Matrix delegation] task t{s}-demo from n-t0000000 (\"Plan\"); owned paths: as stated below\n\nDo it."
+            )
+        } else {
+            String::new()
+        }
+    };
     for s in 0..count("SLOW_SESSIONS", 5) {
         let id = format!("n-t{s:07}");
-        ask(&host, &json!({"tag":"create","session":id,"operation":format!("c-{s:07}"),"provider":"codex","first":format!("Please work on module {s} and repair the failing test.")})).await?;
+        ask(&host, &json!({"tag":"create","session":id,"operation":format!("c-{s:07}"),"provider":"codex","first":format!("Please work on module {s} and repair the failing test.{}", family(s))})).await?;
+        if std::env::var("SLOW_NEVER").is_ok_and(|n| n == s.to_string()) {
+            let until = Instant::now() + Duration::from_secs(2);
+            peer.run(&mut ws, minute, |_| Instant::now() > until)
+                .await?;
+            continue;
+        }
         // Every fifth is as long as a day of work.
         for n in 0..count("SLOW_PROMPTS", if s % 5 == 4 { 28 } else { 15 }) {
             if n > 0 {

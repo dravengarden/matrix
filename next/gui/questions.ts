@@ -64,7 +64,7 @@ export class QuestionReceipts {
   project(row: Envelope, stored: Frame, backwards?: Snapshots, reviewer?: string): Envelope {
     if (backwards != null) return this.#receipts(row, stored, backwards);
     if (row.kind === "turn_end" || (row.kind === "lifecycle" &&
-        ["starting", "exited", "crashed"].includes(row.status))) this.#inputs.clear();
+        ["starting", "exited", "crashed", "interrupted"].includes(row.status))) this.#inputs.clear();
     const call = row.kind === "permission_request" ? row.tool_call : row.kind === "update" ? row.update : undefined;
     if (!record(call)) return this.#receipts(row, stored);
     const event = call["sessionUpdate"];
