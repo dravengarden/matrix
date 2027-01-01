@@ -58,7 +58,10 @@ export interface Choice {
   readonly account: string;
   /** The account that a person chose, where this Machine has its own scope of it. */
   readonly of?: string;
+  /** Where the files and commands are. */
   readonly machine: string;
+  /** Where the program of the provider runs, if that is another Machine. */
+  readonly runtime?: string;
   readonly project: string;
   /** Absent when the service does not offer a choice for this account. */
   readonly modes?: readonly Mode[];
@@ -70,6 +73,8 @@ interface Account {
   readonly scope: string;
   readonly of: string;
   readonly machine: string;
+  /** The Machines with the files, for an account whose own Machine holds none. */
+  readonly hands?: readonly string[];
   readonly modes?: readonly Mode[];
 }
 interface Offer {
@@ -111,6 +116,8 @@ function offer(raw: unknown): Offer {
     const of = a["account"] ?? scope;
     if (typeof of !== "string") return nothing;
     const offered = modes(a["access_modes"]);
+    const hands = a["hands"];
+    if (hands !== undefined && !(array(hands) && hands.every(id))) return nothing;
     accounts.set(scope, {
       provider: a["provider"],
       ready: a["provider"] === "matrix-pi-openai" || a["provider"] === "claude-deepseek" ? a["ready"] === true : a["ready"] !== false,
@@ -118,6 +125,7 @@ function offer(raw: unknown): Offer {
       scope,
       of,
       machine: a["machine"],
+      ...(hands === undefined ? {} : { hands }),
       ...(offered === undefined ? {} : { modes: offered }),
     });
   }
@@ -132,16 +140,25 @@ export function accountProvider(raw: unknown, scope: unknown): string | undefine
 export const placeIn = (raw: unknown, account: string, project: unknown): string =>
   placeOf(raw, account, offer(raw).projects.find((p) => p.name === project)?.machine);
 
-/** Every pair of an account and a project on the same Machine. */
+/** Whether an account can work in the projects of a Machine: on the Machine
+ *  itself, or from elsewhere where the Machine has no ready account of it. */
+const serves = (accounts: readonly Account[], a: Account, machine: string): boolean =>
+  a.hands === undefined
+    ? a.machine === machine
+    : a.hands.includes(machine) &&
+      !accounts.some((b) => b.hands === undefined && b.provider === a.provider && b.machine === machine);
+
+/** Every pair of an account and a project that it can work in. */
 export function choices(raw: unknown, provider: string): Choice[] {
   const { accounts, projects } = offer(raw);
   return accounts
     .filter((a) => a.provider === provider)
-    .flatMap(({ scope, of, ready: _ready, models: given, ...account }) =>
-      projects
-        .filter((p) => p.machine === account.machine)
-        .map((p) => ({ ...account, account: scope, ...(of === scope ? {} : { of }), project: p.name, ...modelList(given) })),
-    );
+    .flatMap((a) => {
+      const { scope, of, ready: _ready, models: given, hands, ...account } = a;
+      return projects
+        .filter((p) => serves(accounts, a, p.machine))
+        .map((p) => ({ ...account, machine: p.machine, ...(hands === undefined ? {} : { runtime: a.machine }), account: scope, ...(of === scope ? {} : { of }), project: p.name, ...modelList(given) }));
+    });
 }
 
 const PREFIX = "service:";
@@ -158,7 +175,7 @@ export function agents(raw: unknown): Json[] {
   const { accounts, projects } = offer(raw);
   const base = providers.flatMap((provider) =>
     accounts
-      .filter((a) => a.provider === provider && projects.some((p) => p.machine === a.machine))
+      .filter((a) => a.provider === provider && projects.some((p) => serves(accounts, a, p.machine)))
       // One agent for the account, on whichever of its Machines it can run.
       .filter((a, i, all) => all.findIndex((b) => b.of === a.of) === i)
       .map((a) => ({
@@ -343,7 +360,7 @@ export function placement(raw: unknown, body: string): Json {
         agent_id: asked["agent_id"],
         agent_revision: asked["agent_revision"],
         machine_id: found.machine,
-        runtime_machine_id: found.machine,
+        runtime_machine_id: found.runtime ?? found.machine,
         cwd: found.project,
       };
 }
@@ -383,7 +400,8 @@ export function duplicateOptions(
   const { provider, provider_account_id, cwd, machine_id, runtime_machine_id, preset, inherit_settings } = body;
   if (typeof provider !== "string" || !supported(provider) || preset != null ||
       (inherit_settings !== undefined && typeof inherit_settings !== "boolean")) return undefined;
-  const found = choices(raw, provider).find(c =>
+  // A copy cannot yet run away from its files.
+  const found = choices(raw, provider).find(c => c.runtime === undefined &&
     accountId(raw,c.of ?? c.account) === provider_account_id &&
     c.project === (cwd ?? source.project) && (machine_id == null || machine_id === c.machine) &&
     (runtime_machine_id == null || runtime_machine_id === c.machine));

@@ -315,3 +315,49 @@ test("a sleeping Machine does not disable the other Machine or move its projects
     expect(choices(snapshot, "codex").map((entry) => entry.project)).toEqual(["alpha", "third"]);
   }
 });
+
+test("an account whose Machine holds no project serves the projects of its hands, where they have none", async () => {
+  const head = { provider: "antigravity", machine: "head", scope: "far", hands: ["one", "two"] };
+  const raw = { projects, accounts: [head, ...accounts] };
+  const far = (project: string, machine: string) =>
+    ({ provider: "antigravity", machine, runtime: "head", account: "far", project });
+  // Machine two has its own account; the head stays unused there.
+  expect(choices(raw, "antigravity")).toEqual([
+    far("alpha", "one"),
+    far("third", "one"),
+    { provider: "antigravity", machine: "two", account: "second", project: "beta" },
+  ]);
+  // Until that account is signed out.
+  const out = accounts.map((a) => (a.scope === "second" ? { ...a, ready: false } : a));
+  expect(choices({ projects, accounts: [head, ...out] }, "antigravity")).toContainEqual(far("beta", "two"));
+  const ask = (cwd: string, machine_id: string) => placement(raw, JSON.stringify({
+    agent_id: "service:antigravity:far", agent_revision: 1, cwd, machine_id }));
+  expect(ask("alpha", "one")).toMatchObject({ ready: true, machine_id: "one", runtime_machine_id: "head" });
+  // The head is no place for a project.
+  expect(ask("alpha", "head")).toMatchObject({ ready: false });
+  expect(machines(raw).find((m) => m["id"] === "head")).toMatchObject({ workspaces: [] });
+  expect(placeIn(raw, "far", "alpha")).toBe("far");
+  const body = { provider: "antigravity", provider_account_id: accounts_(raw).find((a) => a.scope === "far")?.scope, cwd: "alpha" };
+  expect(duplicateOptions({ ...raw, fork_target: true }, body, { provider: "codex" })).toBeUndefined();
+  for (const hands of [null, "one", ["../bad"]])
+    expect(choices({ projects, accounts: [{ ...head, hands }] }, "antigravity")).toEqual([]);
+
+  const sent: unknown[] = [];
+  const creation = new Creation({
+    read: () => null,
+    write: () => undefined,
+    side: () => "new",
+    old: async () => new Response(),
+    call: async (path, init) => {
+      if (init?.body !== undefined) sent.push([path, JSON.parse(String(init.body))]);
+      return Response.json(raw);
+    },
+  });
+  await creation.handle(new Request("https://fixture.invalid/api/sessions", {
+    method: "POST",
+    headers: { "idempotency-key": "operation" },
+    body: JSON.stringify({ provider: "antigravity", provider_account_id: "far", project: "alpha", machine_id: "one" }),
+  }));
+  expect(JSON.stringify(sent)).toContain('"project":"alpha"');
+  expect(JSON.stringify(sent)).toContain("far");
+});
