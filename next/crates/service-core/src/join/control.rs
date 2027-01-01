@@ -135,6 +135,8 @@ pub struct Order {
     pub route: Option<routes::Pin>,
     /// It only helps a message forward that is stored with its own receipt.
     pub helps: bool,
+    /// Refused while nobody knows whether a prompt there was sent.
+    pub certain: bool,
 }
 
 /// Whether a session, or the root of a child of a call, is one of `owner`.
@@ -166,6 +168,7 @@ impl Order {
             watch: None,
             turn: None,
             asleep: None,
+            certain: false,
             place: None,
             route: None,
         }
@@ -184,6 +187,10 @@ impl Order {
         let sender = self.sender(tx, service)?;
         let reg = Joined::registration_in(tx, target)?.context("unknown session")?;
         ensure!(sender.owner == reg.owner, "not the owner");
+        ensure!(
+            !self.certain || !past::uncertain(&past::state(tx, target)?),
+            past::NEEDS_PERSON
+        );
         Ok(sender)
     }
 

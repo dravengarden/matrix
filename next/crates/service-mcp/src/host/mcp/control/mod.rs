@@ -121,6 +121,7 @@ impl Write {
             turn: None,
             plain: false,
             asleep: None,
+            certain: false,
             place: None,
             route: None,
             helps: false,

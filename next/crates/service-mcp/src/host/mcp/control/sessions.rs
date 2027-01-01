@@ -28,7 +28,7 @@ pub(super) const PART: Part = Part {
         Operation {
             name: "sessions.pause",
             write: true,
-            input: "{session_id:string,paused:true}; holds the queue after the running turn. Only a person resumes it",
+            input: "{session_id:string,paused:boolean}; true holds the queue after the running turn, false lets it go on. A queue whose prompts may already have been sent waits for a person",
         },
         Operation {
             name: "sessions.rename",
@@ -102,6 +102,7 @@ enum Act {
     Sleep { reload: bool },
     Cancel,
     Pause,
+    Resume,
     Rename(String),
     Configure(String, Value),
 }
@@ -131,11 +132,7 @@ fn act(write: &Write) -> Result<Act, Error> {
         }
         "sessions.pause" => match &input["paused"] {
             Value::Bool(true) => Act::Pause,
-            Value::Bool(false) => {
-                return Err(argument(
-                    "only a person resumes a queue here, in the app; paused takes true",
-                ));
-            }
+            Value::Bool(false) => Act::Resume,
             _ => return Err(argument("paused must be a boolean")),
         },
         "sessions.rename" => match input["title"].as_str().map(str::trim) {
@@ -188,6 +185,8 @@ async fn single(write: Write) -> Value {
     let no = |said: &str| {
         if sleeps {
             json!({"status":"rejected","http_status":409,"result":old_reason(said)})
+        } else if said == NEEDS_PERSON {
+            json!({"status":"rejected","error":said})
         } else {
             json!({"status":"rejected","completion":"observe domain state","message":said})
         }
@@ -208,6 +207,7 @@ async fn single(write: Write) -> Value {
             Act::Sleep { reload } => root.sleep_now(session, id, order, *reload),
             Act::Wake => root.wake_now(session, id, order).await,
             Act::Pause => root.pause_now(session, id, order),
+            Act::Resume => root.resume_now(session, id, order).await,
             Act::Rename(title) => root.rename_now(session, id, order, title),
             Act::Configure(option, value) => {
                 root.choose_now(session, id, order, (option.as_str(), value))
