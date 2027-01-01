@@ -244,6 +244,18 @@ class Laptop:
             session_workers=len(self.workers()), others=self.neighbours())
 
 
+def copy_codex(source, plugins):
+    """The same signed release the other Machines run. No login is in it.
+    The Machine checks the publisher's signature again before each use."""
+    active = (source / "codex/active").resolve(strict=True)
+    kept = plugins / "codex/generations"
+    kept.mkdir(mode=0o700, parents=True, exist_ok=True)
+    shutil.rmtree(kept / active.name, ignore_errors=True)
+    run("cp", "-cRp", str(active), str(kept))
+    shutil.copytree(source / "trust", plugins / "trust", dirs_exist_ok=True)
+    point(plugins / "codex/active", "generations/" + active.name)
+
+
 def install(laptop, args, extra):
     root = laptop.root
     digest = laptop.verify(args.package, args.sums)
@@ -269,16 +281,7 @@ def install(laptop, args, extra):
         part.replace(target)
     laptop.verify(target, args.sums)
     if args.codex_from and not (root / "state/plugins/codex/active").exists():
-        # The same signed release the other Machines run. No login is in it.
-        # The Machine checks the publisher's signature again before each use.
-        source = args.codex_from.resolve(strict=True)
-        active = (source / "codex/active").resolve(strict=True)
-        plugins = root / "state/plugins"
-        (plugins / "codex/generations").mkdir(mode=0o700, parents=True, exist_ok=True)
-        shutil.rmtree(plugins / "codex/generations" / active.name, ignore_errors=True)
-        run("cp", "-cRp", str(active), str(plugins / "codex/generations"))
-        run("cp", "-Rp", str(source / "trust"), str(plugins))
-        point(plugins / "codex/active", "generations/" + active.name)
+        copy_codex(args.codex_from, root / "state/plugins")
     write(root / "config/projects.json", json.dumps(projects))
     text = LAUNCHER
     for key, value in dict(ROOT=root, HOME=laptop.home, PATH=PATH, URL=args.url,

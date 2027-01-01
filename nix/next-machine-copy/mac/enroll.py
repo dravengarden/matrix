@@ -504,6 +504,21 @@ def updated(life):
     passed("update and return to the earlier program, same registration")
 
 
+def plugin(life):
+    source, copy = life.root / "plugins", life.root / "copied"
+    release = source / "codex/generations/abc/content"
+    release.mkdir(parents=True)
+    (release / "program").write_text("same bytes")
+    (source / "codex/active").symlink_to("generations/abc")
+    (source / "trust").mkdir()
+    (source / "trust/publisher.pub").write_text("key")
+    for _ in range(2):  # again after an interrupted install
+        projects.copy_codex(source, copy)
+    assert (copy / "codex/active/content/program").read_text() == "same bytes"
+    assert [p.name for p in (copy / "trust").iterdir()] == ["publisher.pub"]
+    passed("signed Codex release copied from the connection in use, without its logins")
+
+
 def gone(life):
     assert life.operator("check") == 0
     assert life.operator("off") == 0
@@ -543,7 +558,7 @@ def check(root, binary):
         with serve(controller, "127.0.0.1", 0, ping_interval=None, close_timeout=2) as server:
             road.ports = {True: register.server_port, False: server.socket.getsockname()[1]}
             threading.Thread(target=server.serve_forever, daemon=True).start()
-            for step in (refusals, enrolled, sleeping, shared_login, crash, stopped, updated, gone):
+            for step in (refusals, enrolled, sleeping, shared_login, crash, stopped, updated, plugin, gone):
                 step(life)
             server.shutdown()
         peers = [int(p.name[5:]) for p in root.glob("peer-*")]
