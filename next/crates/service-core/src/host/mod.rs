@@ -304,6 +304,7 @@ async fn application(
         .merge(service.lease_routes(cfg.queue_lease))
         .merge(service.delivery_policy_routes(cfg.delivery_policy))
         .merge(supervised.supervisor_routes(cfg.supervisor))
+        .merge(supervised.maintenance_routes(cfg.maintenance, peers.away().into_keys().collect()))
         .merge(service.draft_order_routes(cfg.drafts && cfg.draft_order))
         .merge(service.transfer_routes(cfg.drafts && cfg.move_draft))
         .merge(service.timer_routes(cfg.drafts && cfg.schedule_draft))

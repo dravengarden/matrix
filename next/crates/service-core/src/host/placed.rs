@@ -177,6 +177,12 @@ impl Ledger for Placed {
         }
         Ok(())
     }
+    fn resources(&self, seen: &machine_wire::HostResources) {
+        // All accounts share one list of Machines.
+        if let Some(route) = self.routes.values().next() {
+            route.service.loads.report(&self.machine, seen);
+        }
+    }
     fn lost_starts(&self) -> Result<Vec<String>, Error> {
         let mut all = Vec::new();
         for r in self.routes.values() {

@@ -201,6 +201,8 @@ pub trait Ledger: Send {
     fn inventory(&self, _workers: &[machine_wire::WorkerSnapshot]) -> Result<(), Error> {
         Ok(())
     }
+    /// What the Machine says of its memory and load. Never a record.
+    fn resources(&self, _seen: &machine_wire::HostResources) {}
     /// The first snapshot of a worker the inventory of this line did not name,
     /// or named without its state.
     fn rejoined(&self, worker: &machine_wire::WorkerSnapshot) -> Result<(), Error>;

@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { record } from "../crates/service/contract.generated.ts";
+import { change } from "./maintenance.ts";
 import { operationalRead } from "./operations.ts";
 
 test("release evidence comes from the running programs only", async () => {
@@ -17,7 +19,7 @@ test("release evidence comes from the running programs only", async () => {
   await expect(operationalRead(request, async () => new Response(null, { status: 403 }))).rejects.toThrow();
 });
 
-test("maintenance keeps policies read-only, shows real occupancy and fails closed offline", async () => {
+test("maintenance of an older service keeps its policies read-only, shows real occupancy and fails closed offline", async () => {
   const request = new Request("https://example.test/api/session-maintenance");
   const read = async () => Response.json({ machines: [
     { machine: "demo", connected: true, maximum: 3, used: 2, since_ms: 1 },
@@ -28,6 +30,30 @@ test("maintenance keeps policies read-only, shows real occupancy and fails close
     can_configure: false, machine: { active_sessions: 2, capacity: { max_sessions: 3 } },
   }]);
   expect(await operationalRead(new Request(request, { method: "PUT" }), read)).toBeUndefined();
+});
+
+test("a switch of a Machine is read, changed alone and refused with its reason", async () => {
+  const row = { machine: "demo", memory_reclaim: false, reclaim_on_capacity: true, auto_update: false };
+  const asked: unknown[] = [];
+  const call = async (path: string, init?: RequestInit) => {
+    if (path !== "/v1/maintenance") return Response.json({ machines: [{ machine: "demo", connected: true, used: 0, since_ms: 1 }] });
+    const ask: unknown = JSON.parse(typeof init?.body === "string" ? init.body : "");
+    asked.push(ask);
+    if (!record(ask)) throw new Error("No object");
+    return ask["machine"] === "gone" ? new Response("Unknown Machine", { status: 404 }) : Response.json({ machines: [{ ...row, ...ask }] });
+  };
+  const choice = { maintenance: true };
+  const shown = await operationalRead(new Request("https://example.test/api/session-maintenance"), call, async () => [], choice);
+  expect(await shown?.json()).toMatchObject([{ can_configure: true,
+    policy: { memory_reclaim: false, reclaim_on_capacity: true, auto_update_idle_sessions: false } }]);
+  const put = (machine: string, body: unknown, offered: unknown = choice) =>
+    change(new Request("https://example.test/", { method: "PUT", body: JSON.stringify(body) }), machine, call, offered);
+  const changed = await put("demo", { auto_update_idle_sessions: true });
+  expect(await changed.json()).toEqual({ memory_reclaim: false, reclaim_on_capacity: true, auto_update_idle_sessions: true });
+  expect(asked).toEqual([{}, { machine: "demo", auto_update: true }]);
+  expect((await put("gone", { memory_reclaim: true })).status).toBe(404);
+  expect((await put("demo", { other: true })).status).toBe(400);
+  expect((await put("demo", { memory_reclaim: true }, {})).status).toBe(404);
 });
 
 test("only verified browser rows are returned to the account screen", async () => {

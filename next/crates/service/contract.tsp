@@ -442,6 +442,10 @@ model SupervisorAsk { session: Id; enabled?: CallFlag; }
 model SupervisorHold { account: Id; provider: Id; group?: Id; reason: Detail; reset?: Count; }
 model SupervisorChild { session: Id; title: Detail; prompt: Id; since: Count; hold: SupervisorHold; }
 alias SupervisorChildren = List<SupervisorChild, 256>;
+model MaintenanceAsk { machine?: Id; memory_reclaim?: CallFlag; reclaim_on_capacity?: CallFlag; auto_update?: CallFlag; }
+model MaintenanceRow { machine: Id; memory_reclaim: CallFlag; reclaim_on_capacity: CallFlag; auto_update: CallFlag; }
+alias MaintenanceRows = List<MaintenanceRow, 64>;
+model MaintenanceView { machines: MaintenanceRows; }
 model BlockedAccount { account: Id; group?: Id; }
 alias BlockedAccounts = List<BlockedAccount, 1024>;
 model SupervisorView { global: CallFlag; enabled: CallFlag; eligible: CallFlag; hold?: SupervisorHold; children: SupervisorChildren; blocked: BlockedAccounts; }

@@ -3,7 +3,7 @@ import type { UiLogs } from "./uiLogs.ts";
 import { decodeBrowserInventory, Refusal as InvalidGrant } from "../crates/signin/contract.generated.ts";
 import { evaluateSessions } from "./evals.ts";
 import { diagnostics, recorded } from "./diagnostics.ts";
-import { maintenance, type Located } from "./maintenance.ts";
+import { maintenance, switches, type Located } from "./maintenance.ts";
 import { decodeExperimentRegistry, decodeSettingsSnapshot, Refusal } from "../crates/service/account/contract.generated.ts";
 import { upgrades } from "./upgrades.ts";
 import type { Call } from "./service.ts";
@@ -88,7 +88,9 @@ async function readReport(request: Request, call: Call, list?: () => Promise<rea
     }
     const sessions = await list?.();
     if (sessions === undefined) throw new Error("Disconnected");
-    return maintenance(data, sessions, choice);
+    const rows = await switches(call, choice, request.signal);
+    if (rows instanceof Response) throw new Error("Unavailable");
+    return maintenance(data, sessions, choice, rows);
   }
   if (path === "/api/upgrades/overview") return upgrades(await read("upgrades"), Date.now(), choice);
   return undefined;

@@ -277,6 +277,8 @@ mod pausing;
 mod purge;
 #[path = "restored.rs"]
 mod restored;
+#[path = "maintenance.rs"]
+mod maintenance;
 #[path = "supervisor.rs"]
 mod supervisor;
 #[path = "trash.rs"]

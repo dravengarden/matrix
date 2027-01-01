@@ -46,6 +46,12 @@
     "enabled": false
    }
   },
+  "PUT /api/machines/{}/maintenance": {
+   "url": "/api/machines/fixture/maintenance",
+   "body": {
+    "memory_reclaim": true
+   }
+  },
   "POST /api/machines/{}/refresh": {
    "url": "/api/machines/fixture/refresh"
   },

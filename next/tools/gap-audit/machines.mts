@@ -30,7 +30,15 @@ for (const engine of (process.env.ENGINES ?? "chromium webkit").split(" "))
       assert.deepEqual(await get("/api/machines/none/refresh", "POST"), { status: 409, body: "Machine is not connected" });
       if (device === "phone") await page.getByRole("button", { name: "Open sessions" }).first().click();
       await page.getByRole("button", { name: /^settings/i }).first().click({ timeout: 10_000 });
-      await page.getByText("Machines", { exact: true }).first().click({ timeout: 10_000 });
+      const section = async (phone: string, desktop: string, card: string) => {
+        await page.getByText(device === "phone" ? phone : desktop, { exact: true }).first().click({ timeout: 10_000 });
+        if (device === "phone") return;
+        // Some cards are open from the start; a click would close them.
+        const toggle = page.locator(`[data-settings-card='${card}'] [data-settings-card-toggle]`).first();
+        await toggle.waitFor({ timeout: 10_000 });
+        if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+      };
+      await section("Machines & Placement", "Machines & Placement", "Machine inventory and projects");
       const again = page.getByRole("button", { name: /^Refresh .* inventory$/ }).first();
       await again.waitFor({ timeout: 10_000 });
       const [reply] = await Promise.all([
@@ -38,6 +46,31 @@ for (const engine of (process.env.ENGINES ?? "chromium webkit").split(" "))
       assert.equal(reply.status(), 200);
       await page.waitForTimeout(500);
       await page.screenshot({ path: `${out}/${name}-machines.png` });
+      // One of the three switches of this Machine: it is stored, and the others stay.
+      const policy = async () => (await get("/api/session-maintenance")).body[0].policy;
+      const before = await policy();
+      const open = async () => {
+        await page.goto(`${origin}/?session=n-t0000000`, { waitUntil: "domcontentloaded" });
+        await page.getByText("ANSWER-1 begins").first().waitFor({ timeout: 45_000 });
+        if (device === "phone") await page.getByRole("button", { name: "Open sessions" }).first().click();
+        await page.getByRole("button", { name: /^settings/i }).first().click({ timeout: 10_000 });
+        await section("About", "Account, Security & Diagnostics", "Session maintenance");
+        const row = page.getByRole("switch", { name: "Sleep idle sessions at low memory" }).or(page.getByLabel("Sleep idle sessions at low memory")).first();
+        await row.waitFor({ timeout: 15_000 });
+        return row;
+      };
+      const choice = await open();
+      assert.equal(await choice.isChecked(), before.memory_reclaim);
+      const [saved] = await Promise.all([
+        page.waitForResponse((r: any) => r.url().endsWith("/v1/maintenance") && r.request().postData() !== "{}", { timeout: 10_000 }), choice.click()]);
+      assert.equal(saved.status(), 200);
+      assert.deepEqual(await policy(), { ...before, memory_reclaim: !before.memory_reclaim });
+      const kept = await open();
+      assert.equal(await kept.isChecked(), !before.memory_reclaim);
+      await kept.scrollIntoViewIfNeeded();
+      await kept.evaluate((node: any) => node.scrollIntoView({ block: "center" }));
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${out}/${name}-maintenance.png` });
       console.log("ok", name);
     } catch (error) {
       failed++;

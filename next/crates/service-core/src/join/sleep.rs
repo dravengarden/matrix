@@ -75,8 +75,11 @@ impl Joined {
         // They end at once, those in Trash also with waiting prompts or after a stop.
         let mut leaving = self.leaving_workers().unwrap_or_default();
         leaving.extend(self.clearing_workers().unwrap_or_default());
+        // A Machine that is short of memory says so itself.
+        let short = self.short_of_memory().unwrap_or(false);
         if !self.offers.automations
             && self.idle_delay().is_none()
+            && !short
             && owners.is_empty()
             && leaving.is_empty()
         {
@@ -88,7 +91,7 @@ impl Joined {
             .unwrap()
             .idle
             .retain(|s, (w, _, _)| candidates.iter().any(|(id, worker)| id == s && w == worker));
-        let owners = self.yielding(owners).unwrap_or_default();
+        let mut owners = self.yielding(owners).unwrap_or_default();
         let mut pressure = !owners.is_empty();
         // The dispatcher ends no crashed worker as an idle one.
         for s in &leaving {
@@ -102,7 +105,15 @@ impl Joined {
                 }
             }
         }
+        // A worker that is dead frees its place in any case.
+        if pressure && self.keeps_places().unwrap_or(false) {
+            pressure = false;
+            owners.clear();
+        }
         let mut candidates = candidates;
+        let wanted = short
+            .then(|| self.memory_turn(&candidates).unwrap_or_default())
+            .flatten();
         if pressure {
             candidates.sort_by_cached_key(|(s, _)| self.last_used(s).unwrap_or((true, u64::MAX)));
         }
@@ -115,10 +126,16 @@ impl Joined {
             {
                 continue;
             }
-            if !leaving && self.idle_delay().is_none() && (!pressure || !owners.contains(&s)) {
+            let memory = !leaving && wanted.as_ref() == Some(&s);
+            let place = pressure && owners.contains(&s);
+            if !leaving && !memory && self.idle_delay().is_none() && !place {
                 continue;
             }
-            match self.sleep_one(&s, &w, pressure && owners.contains(&s), leaving) {
+            let slept = self.sleep_one(&s, &w, place || memory, leaving);
+            if memory {
+                self.memory_told(&s, &w, matches!(slept, Ok(true)));
+            }
+            match slept {
                 Ok(true) => pressure = false,
                 Ok(false) => {}
                 Err(_) => {
@@ -154,7 +171,7 @@ impl Joined {
     /// call that runs or has yet to be told of its end after all others.
     /// Otherwise a caller and its child would take the place from each other
     /// while a third session does not need its own.
-    fn last_used(&self, s: &str) -> Result<(bool, u64)> {
+    pub(super) fn last_used(&self, s: &str) -> Result<(bool, u64)> {
         self.db.read_with(|tx| {
             Ok(tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=?1 AND (state='open' OR notice='owed')

@@ -156,7 +156,7 @@ async fn reload_resumes_the_same_thread_once_after_proven_exit() -> Result<()> {
 }
 
 // Install the next synthetic release while the prior worker keeps its turn.
-fn install_next(l: &Lab) -> Result<String> {
+pub(super) fn install_next(l: &Lab) -> Result<String> {
     let version = json!("99.0.0");
     let hash = |b: &[u8]| format!("sha256:{:x}", Sha256::digest(b));
     let target = hash(b"new release");

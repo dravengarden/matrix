@@ -190,6 +190,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) supervisor: bool,
     #[serde(default)]
+    pub(super) maintenance: bool,
+    #[serde(default)]
     pub(super) move_draft: bool,
     #[serde(default)]
     pub(super) schedule_draft: bool,
@@ -421,6 +423,10 @@ impl Config {
             owner: self.signin.owner.clone(),
             providers: self.memory_defaults.clone(),
         }
+    }
+
+    pub(super) fn updates_by_itself(&self) -> bool {
+        self.session_provider_update && self.session_reload && self.automatic_updates
     }
 
     pub(super) fn offers(&self) -> crate::join::manage::Offers {

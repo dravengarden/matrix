@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part7.generated.ts";
-import { Refusal, record, refusal, newer, type T_WorktreeHeads, decodeWorktreeHeads, type T_CommitRows, decodeCommitRows, type T_CallFlag, decodeCallFlag, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_Id, decodeId, type T_DraftMark, decodeDraftMark, type T_Count, decodeCount, array, type T_PinMeta, decodePinMeta, type T_PromptText, decodePromptText, type T_PinRows, decodePinRows, type T_DeliveryPolicy, decodeDeliveryPolicy, brand, type T_ResourceNumber, decodeResourceNumber, type T_ResourceName, decodeResourceName, type T_ExtensionResource, decodeExtensionResource, type T_Editing, decodeEditing, type T_LeaseAction, decodeLeaseAction, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_FoundMessages, decodeFoundMessages, type T_AnswerInput, decodeAnswerInput, type T_BlockedAccounts, decodeBlockedAccounts, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_TranscriptLimit, decodeTranscriptLimit } from "./contract.part7.generated.ts";
+import { Refusal, record, refusal, newer, type T_WorktreeHeads, decodeWorktreeHeads, type T_CommitRows, decodeCommitRows, type T_CallFlag, decodeCallFlag, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_Id, decodeId, array, type T_DraftMark, decodeDraftMark, type T_Count, decodeCount, type T_PinMeta, decodePinMeta, type T_PromptText, decodePromptText, type T_PinRows, decodePinRows, type T_DeliveryPolicy, decodeDeliveryPolicy, brand, type T_ResourceNumber, decodeResourceNumber, type T_ResourceName, decodeResourceName, type T_ExtensionResource, decodeExtensionResource, type T_Editing, decodeEditing, type T_LeaseAction, decodeLeaseAction, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_FoundMessages, decodeFoundMessages, type T_AnswerInput, decodeAnswerInput } from "./contract.part7.generated.ts";
 
 
 export type T_LogPage = { readonly worktrees?: T_WorktreeHeads; readonly commits: T_CommitRows; readonly truncated: T_CallFlag; readonly head: T_UploadDigest; readonly branch?: T_FileName };
@@ -23,6 +23,70 @@ export function decodeLogPage(raw: unknown): T_LogPage | Refusal {
   const v_branch = Object.hasOwn(raw, "branch") ? decodeFileName(raw["branch"]) : undefined;
   if (v_branch instanceof Refusal) return v_branch.at("branch");
   return { ...(v_worktrees === undefined ? {} : { worktrees: v_worktrees }), commits: v_commits, truncated: v_truncated, head: v_head, ...(v_branch === undefined ? {} : { branch: v_branch }) };
+}
+
+export type T_MaintenanceAsk = { readonly machine?: T_Id; readonly memory_reclaim?: T_CallFlag; readonly reclaim_on_capacity?: T_CallFlag; readonly auto_update?: T_CallFlag };
+
+export function decodeMaintenanceAsk(raw: unknown): T_MaintenanceAsk | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["machine", "memory_reclaim", "reclaim_on_capacity", "auto_update"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_machine = Object.hasOwn(raw, "machine") ? decodeId(raw["machine"]) : undefined;
+  if (v_machine instanceof Refusal) return v_machine.at("machine");
+  const v_memory_reclaim = Object.hasOwn(raw, "memory_reclaim") ? decodeCallFlag(raw["memory_reclaim"]) : undefined;
+  if (v_memory_reclaim instanceof Refusal) return v_memory_reclaim.at("memory_reclaim");
+  const v_reclaim_on_capacity = Object.hasOwn(raw, "reclaim_on_capacity") ? decodeCallFlag(raw["reclaim_on_capacity"]) : undefined;
+  if (v_reclaim_on_capacity instanceof Refusal) return v_reclaim_on_capacity.at("reclaim_on_capacity");
+  const v_auto_update = Object.hasOwn(raw, "auto_update") ? decodeCallFlag(raw["auto_update"]) : undefined;
+  if (v_auto_update instanceof Refusal) return v_auto_update.at("auto_update");
+  return { ...(v_machine === undefined ? {} : { machine: v_machine }), ...(v_memory_reclaim === undefined ? {} : { memory_reclaim: v_memory_reclaim }), ...(v_reclaim_on_capacity === undefined ? {} : { reclaim_on_capacity: v_reclaim_on_capacity }), ...(v_auto_update === undefined ? {} : { auto_update: v_auto_update }) };
+}
+
+export type T_MaintenanceRow = { readonly machine: T_Id; readonly memory_reclaim: T_CallFlag; readonly reclaim_on_capacity: T_CallFlag; readonly auto_update: T_CallFlag };
+
+export function decodeMaintenanceRow(raw: unknown): T_MaintenanceRow | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["machine", "memory_reclaim", "reclaim_on_capacity", "auto_update"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "machine")) return new Refusal("machine", "required");
+  const v_machine = decodeId(raw["machine"]);
+  if (v_machine instanceof Refusal) return v_machine.at("machine");
+  if (!Object.hasOwn(raw, "memory_reclaim")) return new Refusal("memory_reclaim", "required");
+  const v_memory_reclaim = decodeCallFlag(raw["memory_reclaim"]);
+  if (v_memory_reclaim instanceof Refusal) return v_memory_reclaim.at("memory_reclaim");
+  if (!Object.hasOwn(raw, "reclaim_on_capacity")) return new Refusal("reclaim_on_capacity", "required");
+  const v_reclaim_on_capacity = decodeCallFlag(raw["reclaim_on_capacity"]);
+  if (v_reclaim_on_capacity instanceof Refusal) return v_reclaim_on_capacity.at("reclaim_on_capacity");
+  if (!Object.hasOwn(raw, "auto_update")) return new Refusal("auto_update", "required");
+  const v_auto_update = decodeCallFlag(raw["auto_update"]);
+  if (v_auto_update instanceof Refusal) return v_auto_update.at("auto_update");
+  return { machine: v_machine, memory_reclaim: v_memory_reclaim, reclaim_on_capacity: v_reclaim_on_capacity, auto_update: v_auto_update };
+}
+
+export type T_MaintenanceRows = readonly T_MaintenanceRow[];
+
+export function decodeMaintenanceRows(raw: unknown): T_MaintenanceRows | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 64) return new Refusal("", "length <= 64", raw.length);
+  const values = new Array<T_MaintenanceRow>();
+  for (const item of raw) {
+    const value = decodeMaintenanceRow(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_MaintenanceView = { readonly machines: T_MaintenanceRows };
+
+export function decodeMaintenanceView(raw: unknown): T_MaintenanceView | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["machines"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "machines")) return new Refusal("machines", "required");
+  const v_machines = decodeMaintenanceRows(raw["machines"]);
+  if (v_machines instanceof Refusal) return v_machines.at("machines");
+  return { machines: v_machines };
 }
 
 export type T_MoveDraft = { readonly session: T_Id; readonly to_session: T_Id; readonly draft: T_DraftMark; readonly operation: T_Id };
@@ -711,71 +775,4 @@ export function decodeSupervisorChildren(raw: unknown): T_SupervisorChildren | R
     values.push(value);
   }
   return values;
-}
-
-export type T_SupervisorView = { readonly global: T_CallFlag; readonly enabled: T_CallFlag; readonly eligible: T_CallFlag; readonly hold?: T_SupervisorHold; readonly children: T_SupervisorChildren; readonly blocked: T_BlockedAccounts };
-
-export function decodeSupervisorView(raw: unknown): T_SupervisorView | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["global", "enabled", "eligible", "hold", "children", "blocked"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "global")) return new Refusal("global", "required");
-  const v_global = decodeCallFlag(raw["global"]);
-  if (v_global instanceof Refusal) return v_global.at("global");
-  if (!Object.hasOwn(raw, "enabled")) return new Refusal("enabled", "required");
-  const v_enabled = decodeCallFlag(raw["enabled"]);
-  if (v_enabled instanceof Refusal) return v_enabled.at("enabled");
-  if (!Object.hasOwn(raw, "eligible")) return new Refusal("eligible", "required");
-  const v_eligible = decodeCallFlag(raw["eligible"]);
-  if (v_eligible instanceof Refusal) return v_eligible.at("eligible");
-  const v_hold = Object.hasOwn(raw, "hold") ? decodeSupervisorHold(raw["hold"]) : undefined;
-  if (v_hold instanceof Refusal) return v_hold.at("hold");
-  if (!Object.hasOwn(raw, "children")) return new Refusal("children", "required");
-  const v_children = decodeSupervisorChildren(raw["children"]);
-  if (v_children instanceof Refusal) return v_children.at("children");
-  if (!Object.hasOwn(raw, "blocked")) return new Refusal("blocked", "required");
-  const v_blocked = decodeBlockedAccounts(raw["blocked"]);
-  if (v_blocked instanceof Refusal) return v_blocked.at("blocked");
-  return { global: v_global, enabled: v_enabled, eligible: v_eligible, ...(v_hold === undefined ? {} : { hold: v_hold }), children: v_children, blocked: v_blocked };
-}
-
-export type T_TimeDraft = { readonly operation: T_Id; readonly session: T_Id; readonly draft?: T_DraftMark; readonly text?: T_PromptText; readonly content?: T_Attachments; readonly schedule?: T_DraftSchedule };
-
-export function decodeTimeDraft(raw: unknown): T_TimeDraft | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["operation", "session", "draft", "text", "content", "schedule"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
-  const v_operation = decodeId(raw["operation"]);
-  if (v_operation instanceof Refusal) return v_operation.at("operation");
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  const v_draft = Object.hasOwn(raw, "draft") ? decodeDraftMark(raw["draft"]) : undefined;
-  if (v_draft instanceof Refusal) return v_draft.at("draft");
-  const v_text = Object.hasOwn(raw, "text") ? decodePromptText(raw["text"]) : undefined;
-  if (v_text instanceof Refusal) return v_text.at("text");
-  const v_content = Object.hasOwn(raw, "content") ? decodeAttachments(raw["content"]) : undefined;
-  if (v_content instanceof Refusal) return v_content.at("content");
-  const v_schedule = Object.hasOwn(raw, "schedule") ? decodeDraftSchedule(raw["schedule"]) : undefined;
-  if (v_schedule instanceof Refusal) return v_schedule.at("schedule");
-  return { operation: v_operation, session: v_session, ...(v_draft === undefined ? {} : { draft: v_draft }), ...(v_text === undefined ? {} : { text: v_text }), ...(v_content === undefined ? {} : { content: v_content }), ...(v_schedule === undefined ? {} : { schedule: v_schedule }) };
-}
-
-export type T_TranscriptAsk = { readonly session: T_Id; readonly before?: T_Count; readonly after?: T_Count; readonly limit?: T_TranscriptLimit };
-
-export function decodeTranscriptAsk(raw: unknown): T_TranscriptAsk | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "before", "after", "limit"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  const v_before = Object.hasOwn(raw, "before") ? decodeCount(raw["before"]) : undefined;
-  if (v_before instanceof Refusal) return v_before.at("before");
-  const v_after = Object.hasOwn(raw, "after") ? decodeCount(raw["after"]) : undefined;
-  if (v_after instanceof Refusal) return v_after.at("after");
-  const v_limit = Object.hasOwn(raw, "limit") ? decodeTranscriptLimit(raw["limit"]) : undefined;
-  if (v_limit instanceof Refusal) return v_limit.at("limit");
-  return { session: v_session, ...(v_before === undefined ? {} : { before: v_before }), ...(v_after === undefined ? {} : { after: v_after }), ...(v_limit === undefined ? {} : { limit: v_limit }) };
 }

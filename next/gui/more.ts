@@ -1,6 +1,7 @@
 // Routes of the page with a module of their own. A module answers only its
 // exact paths and leaves every other request to the older ones.
 import { fleet } from "./machines.ts";
+import { upkeep } from "./maintenance.ts";
 import type { PageContext } from "./pageContext.ts";
 import { supervisor } from "./supervisor.ts";
 
@@ -13,7 +14,7 @@ export interface Asked {
 }
 export type Route = (asked: Asked) => Promise<Response> | undefined;
 
-const ROUTES: readonly Route[] = [fleet, supervisor];
+const ROUTES: readonly Route[] = [fleet, supervisor, upkeep];
 
 export function more(asked: Asked): Promise<Response> | undefined {
   if (asked.app.migrating) return undefined;

@@ -8521,6 +8521,124 @@ impl TryFrom<String> for LookupTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MaintenanceAsk {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_reclaim: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reclaim_on_capacity: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<CallFlag>,
+}
+impl<'de> serde::Deserialize<'de> for MaintenanceAsk {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            machine: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            memory_reclaim: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            reclaim_on_capacity: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            auto_update: Option<CallFlag>,
+        }
+        let wire: Wire = object(d)?;
+        for value in wire.machine.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "MaintenanceAsk.machine: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+
+        Ok(Self {
+            machine: wire.machine,
+            memory_reclaim: wire.memory_reclaim,
+            reclaim_on_capacity: wire.reclaim_on_capacity,
+            auto_update: wire.auto_update,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MaintenanceRow {
+    pub machine: Id,
+    pub memory_reclaim: CallFlag,
+    pub reclaim_on_capacity: CallFlag,
+    pub auto_update: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for MaintenanceRow {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            machine: Id,
+            memory_reclaim: CallFlag,
+            reclaim_on_capacity: CallFlag,
+            auto_update: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.machine.len() > 128
+            || !wire.machine.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.machine.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "MaintenanceRow.machine: expected Id token up to 128, got {:?}",
+                wire.machine
+            )));
+        }
+
+        Ok(Self {
+            machine: wire.machine,
+            memory_reclaim: wire.memory_reclaim,
+            reclaim_on_capacity: wire.reclaim_on_capacity,
+            auto_update: wire.auto_update,
+        })
+    }
+}
+
+pub type MaintenanceRows = Vec<MaintenanceRow>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MaintenanceView {
+    pub machines: MaintenanceRows,
+}
+impl<'de> serde::Deserialize<'de> for MaintenanceView {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            machines: MaintenanceRows,
+        }
+        let wire: Wire = object(d)?;
+        if wire.machines.len() > 64 {
+            return Err(serde::de::Error::custom(format!(
+                "MaintenanceView.machines: expected length <= 64, got {:?}",
+                wire.machines.len()
+            )));
+        }
+        Ok(Self {
+            machines: wire.machines,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct MoveDraft {
     pub session: Id,
     pub to_session: Id,

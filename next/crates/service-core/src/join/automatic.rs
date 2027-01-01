@@ -1,8 +1,8 @@
 //! The Reload dialog opts one session into future compatible releases.
 //! Reserve the Machine/release pair before ending a worker. A missing proof
 //! of successful restart blocks another unattended attempt for a full day.
-//! As in the old service, the everyday file may also name every session that
-//! had no event for a while (`plugins.auto_update_idle_sessions`).
+//! As in the old service, a switch of the Machine or the everyday file may also
+//! name every session that had no event for a while.
 use super::*;
 use matrix_config::schema as keys;
 use rusqlite::{OptionalExtension, Transaction};
@@ -17,7 +17,7 @@ struct Quiet {
 
 impl Quiet {
     /// What the provider still remembers is worth more than a new release.
-    fn read(config: &matrix_config::Config, provider: &str) -> Option<Self> {
+    fn read(config: &matrix_config::Config, provider: &str) -> Self {
         let warm = match provider {
             "codex" => 240,
             _ => 60,
@@ -25,13 +25,9 @@ impl Quiet {
         let ms = |key: &matrix_config::Key<std::time::Duration>| {
             u64::try_from(config.get(key).as_millis()).unwrap_or(u64::MAX)
         };
-        config
-            .get(&keys::PLUGIN_AUTO_UPDATE_IDLE_SESSIONS)
-            .then(|| {
-                let after = ms(&keys::PLUGIN_AUTO_UPDATE_IDLE_AFTER).max(warm);
-                let limit = ms(&keys::PLUGIN_AUTO_UPDATE_IDLE_LIMIT).max(after);
-                Self { after, limit }
-            })
+        let after = ms(&keys::PLUGIN_AUTO_UPDATE_IDLE_AFTER).max(warm);
+        let limit = ms(&keys::PLUGIN_AUTO_UPDATE_IDLE_LIMIT).max(after);
+        Self { after, limit }
     }
 
     /// Not a call's own session: it ends after its one answer.
@@ -51,7 +47,9 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
       session TEXT PRIMARY KEY,enabled INTEGER NOT NULL,revision INTEGER NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS service_auto_hold(
       machine TEXT NOT NULL,target TEXT NOT NULL,session TEXT NOT NULL,epoch INTEGER NOT NULL,
-      until_ms INTEGER NOT NULL, PRIMARY KEY(machine,target)) STRICT;",
+      until_ms INTEGER NOT NULL, PRIMARY KEY(machine,target)) STRICT;
+      CREATE INDEX IF NOT EXISTS service_runs_live ON service_runs(session)
+       WHERE exited=0 AND worker IS NOT NULL;",
     )?;
     Ok(())
 }
@@ -112,7 +110,14 @@ impl Joined {
         })
     }
 
-    /// An own choice does not wait. Otherwise the everyday file decides.
+    fn updates_everyone(&self, tx: &Transaction<'_>) -> Result<bool> {
+        match &self.auto_machine {
+            Some(machine) => Ok(self.machine_switches(tx, machine)?.auto_update),
+            None => Ok(false),
+        }
+    }
+
+    /// An own choice does not wait. Otherwise the Machine decides.
     fn wants_auto(
         &self,
         tx: &Transaction<'_>,
@@ -123,15 +128,10 @@ impl Joined {
         let Some(policy) = self.auto_policy(tx, s, reg)? else {
             return Ok(None);
         };
-        let quiet = Quiet::read(&self.everyday.current(), &reg.provider);
         let wanted = policy.enabled
-            || match quiet {
-                Some(quiet) => {
-                    !machine::view(tx, s)?.is_some_and(|v| v.binding.launch.system)
-                        && quiet.names(tx, s, now)?
-                }
-                None => false,
-            };
+            || (self.updates_everyone(tx)?
+                && !machine::view(tx, s)?.is_some_and(|v| v.binding.launch.system)
+                && Quiet::read(&self.everyday.current(), &reg.provider).names(tx, s, now)?);
         Ok(wanted.then_some(policy))
     }
 
@@ -159,15 +159,18 @@ impl Joined {
             }
             return Ok(());
         }
-        let everyone = self
-            .everyday
-            .current()
-            .get(&keys::PLUGIN_AUTO_UPDATE_IDLE_SESSIONS);
         let sessions=self.db.read_with(|tx|{
-            let mut q=tx.prepare("SELECT r.session FROM service_runs r LEFT JOIN service_auto_policy p USING(session)
-              WHERE (?1 OR p.enabled=1) AND r.exited=0 AND r.worker IS NOT NULL
-              AND NOT EXISTS(SELECT 1 FROM service_provider_updates u WHERE u.session=r.session) ORDER BY r.session")?;
-            Ok(q.query_map([everyone],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
+            // Only sessions with a worker, never all there ever were.
+            let mut q=tx.prepare(if self.updates_everyone(tx)? {
+                "SELECT r.session FROM service_runs r INDEXED BY service_runs_live
+                  WHERE r.exited=0 AND r.worker IS NOT NULL
+                  AND NOT EXISTS(SELECT 1 FROM service_provider_updates u WHERE u.session=r.session) ORDER BY r.session"
+            } else {
+                "SELECT p.session FROM service_auto_policy p JOIN service_runs r USING(session)
+                  WHERE enabled=1 AND r.exited=0 AND r.worker IS NOT NULL
+                  AND NOT EXISTS(SELECT 1 FROM service_provider_updates u WHERE u.session=p.session) ORDER BY p.session"
+            })?;
+            Ok(q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         for s in sessions {
             let done = self.start_auto(&s, machine, target, now);

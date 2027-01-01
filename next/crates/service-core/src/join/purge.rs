@@ -255,6 +255,8 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("push_operations", Not),
     ("push_scope", Not),
     ("push_seen", Not),
+    // Choices for a Machine.
+    ("service_maintenance", Not),
     // Limits of accounts.
     ("service_supervised_told", Not),
     ("reader_dataset", Not),

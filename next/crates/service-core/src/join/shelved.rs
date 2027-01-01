@@ -357,6 +357,7 @@ mod tests {
         (Reads, "/v1/children/lookup", "join/observations.rs"),
         (Reads, "/v1/children/read", "join/observations.rs"),
         (Else, "/v1/context", "host/machine/memory.rs"),
+        (Else, "/v1/maintenance", "join/maintenance.rs"),
         (Adds, "/v1/delivery-policy", "join/delivery_policy.rs"),
         (Adds, "/v1/supervisor", "join/supervisor.rs"),
         (Reads, "/v1/diff", "host/checkout.rs"),

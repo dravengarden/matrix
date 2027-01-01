@@ -872,6 +872,9 @@ fn choices(
     if cfg.supervisor {
         list["supervisor"] = json!(true);
     }
+    if cfg.maintenance {
+        list["maintenance"] = json!(true);
+    }
     if cfg.settings_automations && cfg.access_modes {
         list["settings_automations"] = json!(true);
     }
@@ -1085,6 +1088,7 @@ pub(super) fn connect(
     // Machine with no local account routes.
     let mut execution = None;
     let limits = cfg.everyday.account().limits;
+    let loads = Arc::<join::maintenance::Loads>::default();
     for (scope, a) in configured {
         let provider = a.provider.clone();
         let machine = a.place.machine.clone();
@@ -1232,6 +1236,11 @@ pub(super) fn connect(
         if cfg.link.is_some() {
             service = service.with_link(&cfg.signin.owner)?;
         }
+        if cfg.maintenance {
+            service.machine = Some(machine.clone());
+            service.loads = loads.clone();
+        }
+        service.auto_offered = cfg.updates_by_itself();
         if cfg.session_provider_update && cfg.session_reload {
             if cfg.automatic_updates {
                 service.auto_machine = Some(machine.clone());
@@ -1301,6 +1310,7 @@ pub(super) fn connect(
         .with_offers(cfg.offers())
         .directory(members);
     service.memory_defaults = memory_defaults;
+    service.auto_offered = cfg.updates_by_itself();
     if !db.needs_review()
         && !db.read_with(|tx| {
             Ok(tx.query_row(

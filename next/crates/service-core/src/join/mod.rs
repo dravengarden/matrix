@@ -111,6 +111,7 @@ mod reads;
 mod search;
 mod steer;
 mod summary;
+pub(crate) mod maintenance;
 mod supervisor;
 mod transfer;
 pub(crate) mod uploads;
@@ -175,6 +176,11 @@ pub struct Joined {
     offers: manage::Offers,
     pub(crate) installed_update: Option<(String, String)>,
     pub(crate) auto_machine: Option<String>,
+    /// The Machine of this account, and what each Machine said of its memory.
+    pub(crate) machine: Option<String>,
+    pub(crate) loads: Arc<maintenance::Loads>,
+    /// The configuration allows that idle sessions are updated.
+    pub(crate) auto_offered: bool,
     pub(crate) memory: Option<Arc<memory::Memory>>,
     /// Also on the service of all accounts, which answers the settings.
     pub(crate) memory_defaults: Arc<memory::Defaults>,
@@ -388,6 +394,9 @@ impl Joined {
             offers: Default::default(),
             installed_update: None,
             auto_machine: None,
+            machine: None,
+            loads: Arc::default(),
+            auto_offered: false,
             memory: None,
             memory_defaults: Arc::default(),
             steering: false,
