@@ -47,6 +47,10 @@ side and the products a change reaches.
 - Queue heavy builds and gates with `fleet enqueue --repo matrix` (the
   default `verify` runs `check-compact`) or use `fleet run`. Avoid unbounded
   parallel local Cargo runs.
+- `verify-tests`, `verify-rust` and `verify-checks` are the same gate in three
+  Fleet jobs (`--target`). `tools/gate-parts.sh` gives each lane its part; add a
+  new lane there. One part is never a full gate, and until all three agreed with
+  `verify` often enough, only `verify` counts for a merge or a release.
 - On a host with fast0 mounted, keep disposable gate and build trees there. Elsewhere,
   use a writable `TMPDIR` (defaults to `/var/tmp`). When a separate scratch
   tree is needed, resolve `TMPDIR`
