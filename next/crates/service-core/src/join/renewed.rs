@@ -183,110 +183,115 @@ impl Joined {
             return Ok(());
         };
         for s in pending {
-            let Some(v) = self.db.read_with(|tx| machine::view(tx, &s))? else {
-                continue;
-            };
-            if !again::dead(&v)
-                || v.binding.account != self.scope
-                || v.binding.launch.provider != "codex"
-                || v.turn.is_some()
-                || v.uncertain_effect
-                || v.uncertain_sequence.is_some()
-                || !v.permissions.is_empty()
-                || !matches!((self.gate)(&s), StartGate::Open)
-            {
-                continue;
-            }
-            let Some(mut t) = self
-                .db
-                .read_with(|tx| evidence(tx, &s, &v, &account, current))?
-            else {
-                continue;
-            };
-            if let Some((id, manual)) = self.runtime.lock().unwrap().credentials.get(&s)
-                && id == &t.attempt
-            {
-                t.manual = manual.clone();
-            }
-            let Some(reg) = self.find_registration(&s)? else {
-                continue;
-            };
-            if !reg.owner.signed_in() || reg.provider != "codex" || self.only_person(&reg) {
-                continue;
-            }
-            let Some(record) = self.db.read(&key(&s), None)? else {
-                continue;
-            };
-            let rev = record.expected_rev + 1;
-            let state: Value = serde_json::from_str(&record.proposal.state)?;
-            let cursor = &state["cursor"];
-            if cursor["stopped"] == true || state["paused_by_stop"] == true {
-                continue;
-            }
-            // Do the common blocked case under a read transaction. In
-            // particular an unrelated review may remain open indefinitely.
-            if !self
-                .db
-                .read_with(|tx| Ok(!t.warnings.is_empty() || can_release(tx, &s, &state, &t)?))?
-            {
-                continue;
-            }
-            let done = self.db.write_with(|tx| {
-                if machine::view(tx, &s)?.as_ref() != Some(&v)
-                    || !tx.query_row(
-                        "SELECT max(revision) IS ? FROM log WHERE actor=?",
-                        (rev, key(&s)),
-                        |r| r.get::<_, bool>(0),
-                    )?
-                    || pausing::mark(tx, &s)?.is_some()
-                    || manage::trashed(tx, &s)?.is_some()
-                    || !evidence(tx, &s, &v, &account, current)?
-                        .is_some_and(|x| x.attempt == t.attempt && x.position == t.position)
-                    || again::ending(tx, &s, &v)?
-                    || again::wished(tx, &s)?
-                {
-                    return Ok(None);
-                }
-                shelved::open(tx, &s)?;
-                // Keep the original warning keys against replay. Record a
-                // resolution by renewal, never a person's Dismiss command.
-                let owner = serde_json::to_vec(&reg.owner)?;
-                let mut changed = false;
-                for n in &t.warnings {
-                    changed |= tx.execute(
-                        "INSERT OR IGNORE INTO service_reviews
-                         SELECT session,'renewed/'||id||'/'||?4,'refusal:'||id,?5
-                         FROM service_answer_refusals
-                         WHERE session=?1 AND worker=?2 AND position=?3",
-                        (&s, &t.worker, n, current, &owner),
-                    )? != 0;
-                }
-                if !can_release(tx, &s, &state, &t)? {
-                    return Ok(Some(changed));
-                }
-                let op = delivery::digest(&("renewed", &s, t.epoch, &t.attempt, current))?;
-                if tx.execute(
-                    "INSERT OR IGNORE INTO service_reviews VALUES(?,?,'renewed',?)",
-                    (&s, &op, &owner),
-                )? != 0
-                {
-                    changed = true;
-                    tx.execute(
-                        "INSERT INTO service_again VALUES(?,?,?,?)",
-                        (&s, t.epoch, &op, &owner),
-                    )?;
-                }
-                tx.execute(
-                    "DELETE FROM service_reviews WHERE session=? AND operation=?",
-                    (&s, format!("codex-proof/{}", t.attempt)),
-                )?;
-                Ok(Some(changed))
-            })?;
-            if done == Some(true) {
+            let done = self.refreshed(&s, &account, current);
+            if self.apart(&s, "refresh", done) == Some(true) {
                 self.changed(&s);
             }
         }
         Ok(())
+    }
+
+    fn refreshed(&self, s: &str, account: &ProviderAccountId, current: u64) -> Result<bool> {
+        let Some(v) = self.db.read_with(|tx| machine::view(tx, s))? else {
+            return Ok(false);
+        };
+        if !again::dead(&v)
+            || v.binding.account != self.scope
+            || v.binding.launch.provider != "codex"
+            || v.turn.is_some()
+            || v.uncertain_effect
+            || v.uncertain_sequence.is_some()
+            || !v.permissions.is_empty()
+            || !matches!((self.gate)(s), StartGate::Open)
+        {
+            return Ok(false);
+        }
+        let Some(mut t) = self
+            .db
+            .read_with(|tx| evidence(tx, s, &v, account, current))?
+        else {
+            return Ok(false);
+        };
+        if let Some((id, manual)) = self.runtime.lock().unwrap().credentials.get(s)
+            && id == &t.attempt
+        {
+            t.manual = manual.clone();
+        }
+        let Some(reg) = self.find_registration(s)? else {
+            return Ok(false);
+        };
+        if !reg.owner.signed_in() || reg.provider != "codex" || self.only_person(&reg) {
+            return Ok(false);
+        }
+        let Some(record) = self.db.read(&key(s), None)? else {
+            return Ok(false);
+        };
+        let rev = record.expected_rev + 1;
+        let state: Value = serde_json::from_str(&record.proposal.state)?;
+        let cursor = &state["cursor"];
+        if cursor["stopped"] == true || state["paused_by_stop"] == true {
+            return Ok(false);
+        }
+        // Do the common blocked case under a read transaction. In
+        // particular an unrelated review may remain open indefinitely.
+        if !self
+            .db
+            .read_with(|tx| Ok(!t.warnings.is_empty() || can_release(tx, s, &state, &t)?))?
+        {
+            return Ok(false);
+        }
+        let done = self.db.write_with(|tx| {
+            if machine::view(tx, s)?.as_ref() != Some(&v)
+                || !tx.query_row(
+                    "SELECT max(revision) IS ? FROM log WHERE actor=?",
+                    (rev, key(s)),
+                    |r| r.get::<_, bool>(0),
+                )?
+                || pausing::mark(tx, s)?.is_some()
+                || manage::trashed(tx, s)?.is_some()
+                || !evidence(tx, s, &v, account, current)?
+                    .is_some_and(|x| x.attempt == t.attempt && x.position == t.position)
+                || again::ending(tx, s, &v)?
+                || again::wished(tx, s)?
+            {
+                return Ok(None);
+            }
+            shelved::open(tx, s)?;
+            // Keep the original warning keys against replay. Record a
+            // resolution by renewal, never a person's Dismiss command.
+            let owner = serde_json::to_vec(&reg.owner)?;
+            let mut changed = false;
+            for n in &t.warnings {
+                changed |= tx.execute(
+                    "INSERT OR IGNORE INTO service_reviews
+                         SELECT session,'renewed/'||id||'/'||?4,'refusal:'||id,?5
+                         FROM service_answer_refusals
+                         WHERE session=?1 AND worker=?2 AND position=?3",
+                    (s, &t.worker, n, current, &owner),
+                )? != 0;
+            }
+            if !can_release(tx, s, &state, &t)? {
+                return Ok(Some(changed));
+            }
+            let op = delivery::digest(&("renewed", s, t.epoch, &t.attempt, current))?;
+            if tx.execute(
+                "INSERT OR IGNORE INTO service_reviews VALUES(?,?,'renewed',?)",
+                (s, &op, &owner),
+            )? != 0
+            {
+                changed = true;
+                tx.execute(
+                    "INSERT INTO service_again VALUES(?,?,?,?)",
+                    (s, t.epoch, &op, &owner),
+                )?;
+            }
+            tx.execute(
+                "DELETE FROM service_reviews WHERE session=? AND operation=?",
+                (s, format!("codex-proof/{}", t.attempt)),
+            )?;
+            Ok(Some(changed))
+        })?;
+        Ok(done == Some(true))
     }
 }
 

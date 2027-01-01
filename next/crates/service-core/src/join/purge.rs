@@ -1518,17 +1518,21 @@ impl Joined {
         if sessions.is_empty() || self.db.needs_review() {
             return Ok(());
         }
-        self.db.erase_with(&[], |tx, tables| {
-            for s in sessions {
+        // Each on its own: one that fails is tried again with the next sweep.
+        let mut failed = None;
+        for s in sessions {
+            let done = self.db.erase_with(&[], |tx, tables| {
                 if deleted(tx, s)? {
                     remove(tx, tables, s)?;
                     if archive(tx, s)?.is_none() {
                         trim(tx, s, 0)?;
                     }
                 }
-            }
-            Ok(())
-        })
+                Ok(())
+            });
+            failed = failed.or(done.err());
+        }
+        failed.map_or(Ok(()), Err)
     }
 
     /// What Machines may still have. The caller asks each of them.

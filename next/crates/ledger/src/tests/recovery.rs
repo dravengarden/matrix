@@ -97,6 +97,36 @@ fn restored_directory_requires_recorded_release() {
 }
 
 #[test]
+fn an_unreadable_effect_hides_no_other_one() {
+    let (_dir, path, mut db) = fixture();
+    prepared(&mut db);
+    let mut t = turn();
+    t.input_id = "t".into();
+    t.expected_rev = 1;
+    t.source_pos = 2;
+    t.proposal.messages.clear();
+    t.proposal.timers.clear();
+    t.proposal.effects[0].effect_id = "f".into();
+    db.commit(t).unwrap();
+    drop(db);
+    let raw = rusqlite::Connection::open(path.join("ledger.sqlite")).unwrap();
+    raw.execute(
+        "UPDATE effects SET payload=CAST('x' AS BLOB) WHERE effect_id='e'",
+        [],
+    )
+    .unwrap();
+    drop(raw);
+    let db = Journal::open(&path, &witness(&path)).unwrap();
+    let page = db.unclaimed(0, 9).unwrap();
+    let kinds: Vec<_> = page
+        .iter()
+        .map(|p| (p.effect.effect_id.as_str(), p.effect.kind.as_str()))
+        .collect();
+    assert_eq!(kinds[0], ("e", "unreadable"));
+    assert!(kinds[1].0 == "f" && kinds[1].1 != "unreadable");
+}
+
+#[test]
 fn restart_pages_include_earlier_effects() {
     let (_dir, path, mut db) = fixture();
     prepared(&mut db);

@@ -1,6 +1,7 @@
 //! One authenticated socket per Machine. Resolve sessions through committed
 //! placement before exposing a view, acknowledgement, signal or write guard.
 use super::*;
+use crate::join::machine_storage as storage;
 use actor_contract::{Attempt, Outcome, Page};
 use machine_link::{CheckGone, Ledger, PendingReport, Receipt, Source, View};
 use machine_wire::{Frame, MachineFrame, WorkerSnapshot};
@@ -23,9 +24,7 @@ impl Placed {
             .ok_or(Error::Untrusted)
     }
     fn lookup(&self, s: &str) -> Result<Option<Lane>, Error> {
-        let Some(scope) =
-            Joined::account_of(&self.db, s, &self.original).map_err(|_| Error::Storage)?
-        else {
+        let Some(scope) = Joined::account_of(&self.db, s, &self.original).map_err(storage)? else {
             return Ok(None);
         };
         Ok(self.routes.get(&scope).map(Route::journal))
@@ -38,10 +37,7 @@ impl Placed {
         let a = route.account.as_ref().ok_or(Error::Account)?;
         if a.provider_account_id != b.launch.provider_account_id
             || a.provider != b.launch.provider
-            || !route
-                .service
-                .owns(&b.launch.session_id)
-                .map_err(|_| Error::Storage)?
+            || !route.service.owns(&b.launch.session_id).map_err(storage)?
         {
             return Err(Error::Untrusted);
         }
@@ -280,7 +276,11 @@ impl Ledger for Placed {
                 let mut reports = Vec::new();
                 for w in workers {
                     if w.state == machine_wire::WorkerState::Crashed
-                        && let Some(l) = self.lookup(&w.session_id)?
+                        // An unreadable one says nothing about its account.
+                        && let Some(l) = match self.lookup(&w.session_id) {
+                            Err(Error::Conflict) => None,
+                            other => other?,
+                        }
                     {
                         let snapshot = MachineFrame::Runtime {
                             frame: Frame::Snapshot {

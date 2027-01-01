@@ -540,25 +540,32 @@ impl Joined {
         })
     }
 
-    pub(super) fn recover_steers(&self, now: u64) -> Result<()> {
+    pub(super) fn recover_steers(&self, now: u64, held: &mut Vec<String>) -> Result<()> {
         let pending=self.db.read_with(|tx|{
             let mut stmt=tx.prepare("SELECT session,effect,epoch,state FROM service_steers WHERE scope=? AND state IN ('waiting','sending') AND (state='waiting' OR ended+60000<=?)")?;
             Ok(stmt.query_map((&self.scope,now),|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,u64>(2)?,r.get::<_,String>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         for (session, id, epoch, state) in pending {
-            if state == "sending" {
-                self.db.write_with(|tx| finish(tx, &id, "unclear", false))?;
-            } else {
-                if self.steer_allowed(&session, &self.registration(&session)?)?
-                    && self.steer_current(&session, &id, epoch)?
-                {
-                    continue;
-                }
-                self.retire_steer(&session, &id, epoch)?;
+            let done = self.recover_steer(&session, &id, epoch, state == "sending");
+            match self.apart(&session, "steer", done) {
+                Some(true) => self.changed(&session),
+                Some(false) => {}
+                None => held.push(session),
             }
-            self.changed(&session);
         }
         Ok(())
+    }
+
+    fn recover_steer(&self, s: &str, id: &str, epoch: u64, sending: bool) -> Result<bool> {
+        if sending {
+            self.db.write_with(|tx| finish(tx, id, "unclear", false))?;
+        } else {
+            if self.steer_allowed(s, &self.registration(s)?)? && self.steer_current(s, id, epoch)? {
+                return Ok(false);
+            }
+            self.retire_steer(s, id, epoch)?;
+        }
+        Ok(true)
     }
 
     // A cancellation races the link on the same unique claim. A kill after
