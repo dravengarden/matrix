@@ -46,6 +46,12 @@
     "enabled": false
    }
   },
+  "POST /api/machines/{}/refresh": {
+   "url": "/api/machines/fixture/refresh"
+  },
+  "GET /api/project-placements": {
+   "url": "/api/project-placements?machine_id=fixture"
+  },
   "PUT /api/agent-tools/{}": {
    "url": "/api/agent-tools/codex"
   },

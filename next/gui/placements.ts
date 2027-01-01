@@ -132,6 +132,12 @@ export function accountProvider(raw: unknown, scope: unknown): string | undefine
 export const placeIn = (raw: unknown, account: string, project: unknown): string =>
   placeOf(raw, account, offer(raw).projects.find((p) => p.name === project)?.machine);
 
+/** The providers with a usable account on this Machine. */
+export const runnable = (raw: unknown, machine: string): string[] => {
+  const { accounts } = offer(raw);
+  return providers.filter((p) => accounts.some((a) => a.provider === p && a.machine === machine));
+};
+
 /** Every pair of an account and a project on the same Machine. */
 export function choices(raw: unknown, provider: string): Choice[] {
   const { accounts, projects } = offer(raw);
