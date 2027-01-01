@@ -61,13 +61,15 @@ impl Joined {
         self.db.read_with(|tx| {
             let reg = Self::registration_in(tx, s)?.context("unknown session")?;
             launch.extensions = self.switches(tx, s, &reg)?;
+            // An exited worker still has a durable Machine binding. Native
+            // Google profiles read the latest credentials in the same home,
+            // but changing the binding number is refused as adoption.
             if let Some(kept) = self.kept_login(tx, s, &reg)? {
                 launch.provider_auth_generation = Some(kept);
-            }
-            launch.delegation_launch = reg.delegation.and_then(|d| d.launch);
-            if let Some(home) = self.google_home(&reg.digest, launch.provider_auth_generation) {
+            } else if let Some(home) = self.google_home(&reg.digest, launch.provider_auth_generation) {
                 launch.provider_auth_generation = Some(home);
             }
+            launch.delegation_launch = reg.delegation.and_then(|d| d.launch);
             Ok(())
         })
     }
