@@ -40,6 +40,7 @@ pub(crate) fn reads(headers: &HeaderMap, field: &str) -> bool {
     let named = headers.get(READS).and_then(|v| v.to_str().ok());
     named.is_some_and(|v| v.split(',').any(|name| name == field))
 }
+pub(crate) const LEDGER_HEADER: &str = "matrix-ledger";
 pub(crate) const IN_PROGRESS: &str = "still in progress";
 
 /// Installed per request by trusted sign-in middleware only. No wire decoder.
@@ -144,6 +145,28 @@ enum Exchange {
     Command(Box<Request>),
 }
 
+// Only the typed command handler may opt a command into packing. Never
+// infer eligibility from the serialized tag or a client's capability list.
+#[derive(Clone)]
+struct ReadOnly;
+
+fn packable(request: &Request, outcome: &Result<Response, Problem>) -> bool {
+    match (request, outcome) {
+        (Request::ListSessions(_), Ok(Response::Listing(_))) => true,
+        (Request::History(_), Ok(Response::RecordPage(page))) => [&page.queue, &page.stopped_queue]
+            .into_iter()
+            .flatten()
+            .all(|queue| queue.editing.is_none()),
+        _ => false,
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum Packing {
+    Plain,
+    Read(Browser),
+}
+
 // Installed inside the sign-in boundary. A release runs offline, so the
 // mark cannot change for the lifetime of the router. Old clients omit it.
 pub(crate) fn marked(routes: Router, mark: String) -> Router {
@@ -151,14 +174,15 @@ pub(crate) fn marked(routes: Router, mark: String) -> Router {
         extract::Request as HttpRequest,
         middleware::{self, Next},
     };
-    const NAME: &str = "matrix-ledger";
     routes.layer(middleware::from_fn(move |req: HttpRequest, next: Next| {
         let mark = mark.clone();
         async move {
+            let transcript = req.uri().path() == "/v1/transcript";
+            let browser = req.extensions().get::<Browser>().cloned();
             let mut response = if !req.method().is_safe()
                 && req
                     .headers()
-                    .get_all(NAME)
+                    .get_all(LEDGER_HEADER)
                     .iter()
                     .any(|v| v != mark.as_str())
             {
@@ -174,9 +198,14 @@ pub(crate) fn marked(routes: Router, mark: String) -> Router {
             } else {
                 next.run(req).await
             };
+            let read = transcript || response.extensions_mut().remove::<ReadOnly>().is_some();
+            response.extensions_mut().insert(match browser {
+                Some(check) if read => Packing::Read(check),
+                _ => Packing::Plain,
+            });
             response
                 .headers_mut()
-                .insert(NAME, mark.parse().expect("ledger digest"));
+                .insert(LEDGER_HEADER, mark.parse().expect("ledger digest"));
             response
         }
     }))
@@ -315,6 +344,8 @@ async fn command<B: Backend>(
                     .flatten();
             let choices = reads(&headers, "choices_once");
             let known = headers.get("matrix-known").cloned();
+            // Check before compatibility filtering can erase an edit lease.
+            let allowed = packable(&request, &outcome);
             let mut reply = reply(request, headers, outcome);
             let reason = if reply.0 == StatusCode::INTERNAL_SERVER_ERROR {
                 REASON.with(std::cell::Cell::get)
@@ -340,6 +371,9 @@ async fn command<B: Backend>(
             }
             if let Some(order) = order {
                 response.headers_mut().insert("matrix-order", order.into());
+            }
+            if allowed {
+                response.extensions_mut().insert(ReadOnly);
             }
             (response, reason)
         },
