@@ -1,7 +1,7 @@
 """Prepare only a private copy for a new provider release, before signing."""
 from pathlib import Path
 import sys
-from test_paid_runtime import bundle, check
+from test_paid_runtime import PI, bundle, check
 
 
 def prepare(provider, root):
@@ -9,8 +9,8 @@ def prepare(provider, root):
     if provider == "deepseek-harness":
         target = app / "cowboy-launch.mjs"
         substitutions = [("\n- id: acp\n  config:", "\n- id: llm-retry\n  disabled: true\n- id: acp\n  config:")]
-    elif provider == "matrix-pi-openai":
-        # Apply inside the OpenAI-only archive. Neither global nor project
+    elif provider in PI:
+        # Apply inside the private archive of one provider. Neither global nor project
         # preferences may re-enable a retry in the SDK or its agent loop.
         target = app / "node_modules/@earendil-works/pi-coding-agent/dist/core/settings-manager.js"
         substitutions = [
@@ -19,9 +19,9 @@ def prepare(provider, root):
             ("maxRetries: this.settings.retry?.provider?.maxRetries,", "maxRetries: 0,"),
         ]
     else:
-        raise ValueError("requires a private Harness or Pi OpenAI build")
+        raise ValueError("requires a private Harness or Pi build")
     replace(root, target, substitutions)
-    if provider == "matrix-pi-openai":
+    if provider in PI:
         # The subprocess executes dist/bundle/cli.js, independently of the
         # library entry point. Require exactly one matching compiled module.
         replace(root, bundle(target.parent.parent), [

@@ -188,6 +188,7 @@ impl Shared {
                     | ("grok", "xai-account")
                     | ("matrix-pi-openai", "api-key")
                     | ("deepseek-harness", "api-key")
+                    | ("matrix-pi-deepseek", "api-key")
                     | ("claude-deepseek", "api-key")
                     | ("codex-deepseek", "api-key")
             ) && login.package.allows("service_login"),

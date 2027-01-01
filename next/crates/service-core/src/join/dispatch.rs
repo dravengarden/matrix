@@ -456,6 +456,7 @@ impl Joined {
                     "grok"
                         | "codex-deepseek"
                         | "deepseek-harness"
+                        | "matrix-pi-deepseek"
                         | "claude-deepseek"
                         | "matrix-pi-openai"
                 )
@@ -749,7 +750,7 @@ impl Joined {
             for row in page {
                 cursor = row.cursor;
                 if let Some((_, id)) = row.actor.split_once(':')
-                    && !self.owns(id)?
+                    && !self.mine(id, "send")
                 {
                     continue;
                 }
@@ -948,39 +949,50 @@ impl Joined {
                     _ = stop.changed() => return Ok(()),
                     permit = outgoing.read() => permit,
                 };
-                let pending = self.recover((self.now)()).await?;
+                self.begin_pass();
+                let pending = self.recover((self.now)()).await;
+                self.whole("recover", &pending);
+                let pending = pending?;
                 self.recovered();
                 // A timeout can finish More without another incoming frame.
-                link.flush_reports()
-                    .map_err(|_| anyhow::anyhow!("account reports pending"))?;
-                self.expire_edits().await?;
-                self.wake_queues().await?;
+                let reports = link
+                    .flush_reports()
+                    .map_err(|_| anyhow::anyhow!("account reports pending"));
+                self.whole("reports", &reports);
+                reports?;
+                self.whole("edits", &self.expire_edits().await);
+                self.whole("wake", &self.wake_queues().await);
                 if self.offers.automations {
-                    self.automation_tick().await?;
+                    self.whole("automations", &self.automation_tick().await);
                 }
                 if self.offers.schedule_draft {
-                    self.fire_due(started).await?;
+                    self.whole("timers", &self.fire_due(started).await);
                 }
-                self.after_refresh()?;
-                self.start_again().await?;
-                self.reload_ready().await?;
-                let sessions = self.pending_sessions()?;
+                self.whole("refresh", &self.after_refresh());
+                self.whole("again", &self.start_again().await);
+                self.whole("reload", &self.reload_ready().await);
+                let sessions = self.pending_sessions();
+                self.whole("sessions", &sessions);
+                let sessions = sessions?;
                 let mut waiting = Vec::new();
                 for session in sessions {
                     if *stop.borrow() || stop.has_changed().is_err() {
                         return Ok(());
                     }
                     let held = pending.binary_search(&session).is_ok();
-                    match self.dispatch_one(link, &session, held, &bind).await {
-                        Ok(()) if !held => {
-                            self.dispatch_status(&session, false)?;
-                            waiting.push(session);
-                        }
-                        Ok(()) => {}
-                        Err(_) => self.dispatch_status(&session, true)?,
+                    let failed = match self.dispatch_one(link, &session, held, &bind).await {
+                        Ok(()) if held => continue,
+                        done => done.is_err(),
+                    };
+                    let told = self.dispatch_status(&session, failed);
+                    self.whole("status", &told);
+                    told?;
+                    if !failed {
+                        waiting.push(session);
                     }
                 }
                 self.sleep_workers(link, &waiting);
+                self.end_pass();
             }
             tokio::select! {
                 _ = stop.changed() => {},

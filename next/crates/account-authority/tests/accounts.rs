@@ -171,7 +171,12 @@ fn each_policy_of_the_host_is_whole_and_opens_nothing_by_itself() {
         let limits = policy.limits;
         if matches!(
             name.as_str(),
-            "grok" | "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness" | "claude-deepseek"
+            "grok"
+                | "matrix-pi-openai"
+                | "codex-deepseek"
+                | "deepseek-harness"
+                | "claude-deepseek"
+                | "matrix-pi-deepseek"
         ) {
             for cap in [limits, policy.with(&plugin(&name)).limits] {
                 assert_eq!(
@@ -181,7 +186,11 @@ fn each_policy_of_the_host_is_whole_and_opens_nothing_by_itself() {
                 );
                 assert_eq!(
                     cap.starts_per_hour,
-                    if name == "matrix-pi-openai" { 6 } else { 12 },
+                    if name.starts_with("matrix-pi-") {
+                        6
+                    } else {
+                        12
+                    },
                     "{name}"
                 );
             }

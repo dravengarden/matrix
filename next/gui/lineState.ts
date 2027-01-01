@@ -29,6 +29,18 @@ import { type Send, NO_DRAFTS, type Known, older, type Growing, queued, unclear,
 
 // Managed calls are reached through the parent. Never hide a row whose
 // parent has no Calls entry, or which requires a direct person action.
+/** A session which an automation began. */
+function automationMeta(summary: T_Summary, title: string): Json {
+  if (summary.automation === undefined) return {};
+  const outcome = summary.approvals + summary.questions > 0 ? "needs_approval"
+    : summary.automation_state === "completed" ? "resolved"
+    : summary.automation_state === "unknown" ? "escalated"
+    : summary.automation_state === "running" || summary.automation_state === "starting" ? "running" : "failed";
+  return {
+    title: summary.automation + " · " + title,
+    trigger: { kind: "automation", source: summary.automation, correlation_key: summary.session, outcome },
+  };
+}
 function sidebarFacts(summary: T_Summary, parent: T_Summary | undefined): Json {
   const call = summary.call;
   const managed = call !== undefined && parent?.calls === true && parent.session !== summary.session &&
@@ -517,13 +529,7 @@ export abstract class LineState {
       origin: "web",
       ...sidebarFacts(summary, summary.parent === undefined ? undefined :
         listing === undefined ? this.actions.row(summary.parent) : listing.get(summary.parent)),
-      ...(summary.automation === undefined ? {} : {
-        title: summary.automation + " · " + title,
-        trigger: { kind: "automation", source: summary.automation, correlation_key: summary.session, outcome: approvals + questions > 0 ? "needs_approval"
-            : summary.automation_state === "completed" ? "resolved"
-            : summary.automation_state === "unknown" ? "escalated"
-            : summary.automation_state === "running" || summary.automation_state === "starting" ? "running" : "failed" },
-      }),
+      ...automationMeta(summary, title),
       ...(needsPerson
         ? { attention: { approvals, questions, other: 1 } }
         : approvals + questions === 0
