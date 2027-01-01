@@ -100,17 +100,24 @@ exec "$program/next-machine-copy" --no-browser --spawn-mode direct --max-session
 
 
 def run(*command, check=True):
-    done = subprocess.run(command, text=True, capture_output=True, timeout=60)
+    try:
+        done = subprocess.run(command, text=True, capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise SystemExit("no answer within 60 s: " + " ".join(map(str, command[:3])))
     if check and done.returncode:
         raise SystemExit("failed: " + " ".join(map(str, command[:3])) + "\n" + done.stderr.strip())
     return done
 
 
 def write(path, data, mode=0o600):
+    data = data if isinstance(data, bytes) else data.encode()
+    if path.is_file() and path.read_bytes() == data and path.stat().st_mode & 0o777 == mode:
+        return  # nothing to write, so nothing a full disk could refuse
     part = path.with_name(path.name + ".part")
     part.unlink(missing_ok=True)
     with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "wb") as out:
-        out.write(data if isinstance(data, bytes) else data.encode())
+        os.fchmod(out.fileno(), mode)  # whatever the umask
+        out.write(data)
     part.replace(path)
 
 
@@ -187,6 +194,10 @@ class Laptop:
     def machines(self):
         return self.own("next-machine-copy")
 
+    def running(self):
+        """The versions whose Machine runs now, by program file."""
+        return {Path(executable(pid)).parent.name for pid, _ in self.machines()} - {""}
+
     def families(self):
         """The workers with their groups and children, each with its start time."""
         rows, family = table(), set(self.workers())
@@ -230,8 +241,7 @@ class Laptop:
         family = self.families()
         if os.getpid() in {pid for pid, _ in family}:
             raise SystemExit("run this outside a session of this Machine")
-        if self.loaded():
-            run("launchctl", "bootout", self.domain + "/" + LABEL, check=False)
+        self.unload()
         if not until(lambda: not self.loaded() and not self.machines(), 30):
             raise SystemExit("the Machine did not stop")
         left = lambda: (family & set(table())) | self.workers()
@@ -246,6 +256,10 @@ class Laptop:
             until(lambda: not left(), 5)
         if left():
             raise SystemExit("left over: " + str(sorted(pid for pid, _ in left())))
+
+    def unload(self):
+        if self.loaded():
+            run("launchctl", "bootout", self.domain + "/" + LABEL, check=False)
 
     def start(self):
         self.plist.parent.mkdir(parents=True, exist_ok=True)
@@ -319,36 +333,93 @@ class Change:
         self.laptop, root = laptop, laptop.root
         self.links = {p: os.readlink(p) if p.is_symlink() else None for p in (
             root / "current", root / "previous", root / "state/plugins/codex/active")}
-        self.files = {p: (p.read_bytes(), p.stat().st_mode & 0o777) if p.exists() else None for p in (
-            root / "config/projects.json", root / "matrix-next-machine", laptop.plist)}
+        # Second names for the files of now. Going back to them needs no space.
+        self.files, self.bytes = {}, {}
+        for number, path in enumerate((root / "config/projects.json", root / "matrix-next-machine", laptop.plist)):
+            kept = root / "config" / ("before-%d" % number)
+            kept.unlink(missing_ok=True)
+            self.files[path] = kept if path.exists() else None
+            self.bytes[path] = path.read_bytes() if path.exists() else None
+            if path.exists():
+                os.link(path, kept)
+        self.before = laptop.program()
         self.ran = laptop.loaded()
 
     def apply(self, end_sessions, edit):
-        if not end_sessions:
-            self.laptop.idle()  # refused before anything is touched
         why, tried = "it did not start", False
         try:
-            self.laptop.stop(end_sessions)
+            self.laptop.stop(end_sessions)  # refuses before anything is touched
             tried = True
             edit()
             if self.laptop.start():
-                return
+                return self.forget()
         except (Exception, SystemExit) as error:
-            why = str(error)
-        if tried:  # every worker that runs now belongs to the failed attempt
+            why = str(error) or type(error).__name__
+        failed = self.back(tried)
+        raise SystemExit("not changed (%s). %s. See %s" % (
+            "; ".join([why, *failed]), self.verdict(), self.laptop.root / "logs/machine.log"))
+
+    def forget(self):
+        for kept in self.files.values():
+            if kept:
+                kept.unlink(missing_ok=True)
+
+    def back(self, tried):
+        """Each step by itself: one that fails must not keep the others from running."""
+        failed = []
+
+        def step(action, *args):
             try:
-                self.laptop.stop(True)
-            except SystemExit as error:
-                why += "; " + str(error)
+                return action(*args)
+            except (Exception, SystemExit) as error:
+                failed.append(str(error) or type(error).__name__)
+
+        def link(path, target):
+            if not target:
+                path.unlink(missing_ok=True)
+            elif not path.is_symlink() or os.readlink(path) != target:
+                point(path, target)
+
+        def file(path, kept):
+            if kept:
+                os.replace(kept, path)
+            else:
+                path.unlink(missing_ok=True)
+
+        if tried:  # every worker that runs now belongs to the failed attempt
+            step(self.laptop.stop, True)
             for path, target in self.links.items():
-                point(path, target) if target else path.unlink(missing_ok=True)
+                step(link, path, target)
             for path, kept in self.files.items():
-                write(path, *kept) if kept else path.unlink(missing_ok=True)
-            (self.laptop.root / "config/enroll.once").unlink(missing_ok=True)
-        state = "Everything earlier is back"
-        if self.ran and not self.laptop.loaded() and not self.laptop.start():
-            state = "The earlier files are back, but the Machine is OFF. Run start"
-        raise SystemExit("not changed (%s). %s. See %s" % (why, state, self.laptop.root / "logs/machine.log"))
+                step(file, path, kept)
+            step((self.laptop.root / "config/enroll.once").unlink, True)
+        step(self.forget)
+        self.whole = all(
+            (os.readlink(path) if path.is_symlink() else None) == target for path, target in self.links.items()
+        ) and all(path.exists() and path.read_bytes() == kept if kept is not None else not path.exists()
+                  for path, kept in self.bytes.items())
+        if self.ran and not step(self.laptop.running):
+            step(self.laptop.unload)
+            if step(self.laptop.start) is False:
+                failed.append("the earlier one did not start either")
+        return failed
+
+    def verdict(self):
+        """What is true now, from the files and the program that really runs."""
+        files = "The earlier files are " + ("back" if self.whole else "NOT all back")
+        try:
+            running, loaded = self.laptop.running(), self.laptop.loaded()
+        except (Exception, SystemExit):
+            return files + ". Whether the Machine runs is UNKNOWN. Run check"
+        if running - {self.before}:
+            return files + ", but the new program STILL RUNS. Run off, then start"
+        if running and self.whole and loaded:
+            return "Everything earlier is back"
+        if running:
+            return files + ", and the earlier program runs. Run off, then start"
+        if self.ran:
+            return files + ", but the Machine is OFF. Run start"
+        return files + ". The Machine is OFF, as before"
 
 
 def install(laptop, args, extra):
@@ -430,8 +501,10 @@ def main(argv, extra=None):
     if args.command == "install":
         install(laptop, args, extra or {})
     elif args.command == "start":
-        if not laptop.loaded() and not laptop.start():
-            raise SystemExit("did not start")
+        if not laptop.running():
+            laptop.unload()  # a job can be loaded with its program gone
+            if not until(lambda: not laptop.loaded(), 30) or not laptop.start():
+                raise SystemExit("did not start. See %s" % (laptop.root / "logs/machine.log"))
     elif args.command == "previous":
         old, new = laptop.program("previous"), laptop.program()
         if not old:

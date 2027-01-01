@@ -179,7 +179,7 @@ class Commands(unittest.TestCase):
         (self.root / "go").touch()
         for _ in range(100):
             found = [int(p.name) for p in Path("/proc").iterdir() if p.name.isdigit()
-                     and executable(int(p.name)).startswith(str(self.root))
+                     and executable(int(p.name)).startswith(str(self.root.resolve()))
                      and executable(int(p.name)).endswith("/matrix-acp-worker")]
             if found:
                 children = Path("/proc/%d/task/%d/children" % (found[0], found[0])).read_text().split()
@@ -263,6 +263,76 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.report["codex"], dict(digest=new, version="2.0"))
         self.assertEqual(self.command("check", "--codex", new), 0)
         self.assertEqual(self.command("check", "--codex", old), 1)
+
+    def patch(self, place, name, value):
+        kept = getattr(place, name)
+        self.addCleanup(setattr, place, name, kept)
+        setattr(place, name, value)
+        return kept
+
+    def test_full_disk_brings_everything_back(self):
+        before, full = self.ready(), []
+
+        def opened(path, flags, *mode, **more):
+            if str(path).endswith("matrix-next-machine.part"):
+                full.append(path)
+            if full and flags & os.O_CREAT:
+                raise OSError(28, "No space left on device")
+            return real(path, flags, *mode, **more)
+        real = self.patch(os, "open", opened)
+        answer = self.install(self.package("c"), "--url", "http://localhost:2", named=("one", "two"))
+        self.assertTrue(full)
+        self.assertEqual(self.state(), before)
+        self.assertIn("Everything earlier is back", answer)
+
+    def test_launchctl_without_an_answer_brings_everything_back(self):
+        before, hung = self.ready(), []
+
+        def run(command, **more):
+            # Once for the new version, and once on the way back.
+            if command[:2] == ("launchctl", ["bootstrap", "print", ""][len(hung)]):
+                hung.append(command)
+                raise subprocess.TimeoutExpired(command, 60)
+            return real(command, **more)
+        real = self.patch(subprocess, "run", run)
+        answer = self.install(self.package("c"), named=("one", "two"))
+        self.assertEqual(len(hung), 2)
+        self.assertEqual(self.state(), before)
+        self.assertIn("Everything earlier is back", answer)
+
+    def test_a_new_program_that_cannot_be_stopped_is_named(self):
+        self.ready()
+        calls = []
+
+        def stop(laptop, end_sessions):
+            calls.append("stop")
+            if len(calls) == 3:
+                raise SystemExit("the Machine did not stop")
+            return real_stop(laptop, end_sessions)
+
+        def start(laptop):
+            calls.append("start")
+            return real_start(laptop) and calls.count("start") > 1
+        real_stop = self.patch(projects.Laptop, "stop", stop)
+        real_start = self.patch(projects.Laptop, "start", start)
+        answer = self.install(self.package("c"))
+        self.assertIn("STILL RUNS", answer)
+        self.assertNotIn("Everything earlier is back", answer)
+
+    def test_a_failed_update_after_off_says_off(self):
+        self.ready()
+        self.assertEqual(self.command("off"), 0)
+        self.patch(projects.Laptop, "start", lambda laptop: False)
+        answer = self.install(self.package("c"))
+        self.assertIn("OFF, as before", answer)
+        self.assertNotIn("Everything earlier is back", answer)
+
+    def test_start_when_only_the_program_is_gone(self):
+        before = self.ready()
+        os.kill(projects.Laptop(self.home).pid(), signal.SIGKILL)
+        self.assertFalse(self.state()["running"])
+        self.assertEqual(self.command("start"), 0)
+        self.assertEqual(self.state(), before)
 
 
 if __name__ == "__main__":
