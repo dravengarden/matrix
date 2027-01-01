@@ -139,6 +139,8 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
             assert_eq!(api(&host, &q).await?["tag"], "stored");
         }
     }
+    // Its Machine is away, so the start of this message waits for it.
+    drop(ws);
     let prompt = json!({"tag":"prompt","session":"n-a","operation":"two","text":"second"});
     timeout(Duration::from_secs(4), async {
         while api(&host, &prompt).await.is_err() {
@@ -146,7 +148,6 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
         }
     })
     .await?;
-    drop(ws);
     host.child.kill().await?;
     if change {
         let mut cfg_data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
@@ -155,13 +156,6 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
     }
     let host = Process::start(&cfg).await?;
     let mut ws = online(&host, &key, &enc).await?;
-    let resume = json!({"tag":"resume","session":"n-a","operation":"res"});
-    timeout(Duration::from_secs(4), async {
-        while api(&host, &resume).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
     let mut fresh = next(&mut ws, "ensure_session").await?;
     if preferences {
         assert_eq!(

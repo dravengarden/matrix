@@ -184,6 +184,9 @@ impl Ledger for Placed {
         }
         Ok(all)
     }
+    fn lose(&mut self, v: &View) -> Result<(), Error> {
+        self.target(&v.binding)?.lose(v)
+    }
     fn rejoined(&self, w: &WorkerSnapshot) -> Result<(), Error> {
         self.lookup(&w.session_id)?
             .map_or(Ok(()), |l| l.rejoined(w))

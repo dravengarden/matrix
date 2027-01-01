@@ -228,6 +228,7 @@ impl Joined {
             policy_revision: None,
             clear: None,
             again: None,
+            cut: None,
             holds: None,
             forked: None,
             fork_account: None,
@@ -324,13 +325,20 @@ impl Joined {
             }),
             Status::Recorded(attempt, Outcome::Written(_)) => {
                 let id = attempt.attempt_id;
-                let ended = self.db.read_with(|tx| {
-                    Ok(tx.query_row(
+                let (ended, cut) = self.db.read_with(|tx| {
+                    let ended = tx.query_row(
                         "SELECT EXISTS(SELECT 1 FROM service_end WHERE session=? AND attempt=?)",
                         (session, &id),
                         |r| r.get::<_, bool>(0),
-                    )?)
+                    )?;
+                    Ok((ended, !ended && again::cut_off(tx, session, attempt.epoch)?))
                 })?;
+                if cut {
+                    return Ok(Visible::Ended(Ended {
+                        tag: EndedTag::Ended,
+                        reason: "sent, the agent ended before the turn did".into(),
+                    }));
+                }
                 if ended {
                     match replies.get(&id, || self.answer(session, &id, 0)) {
                         Ok(Some(reply)) => {
@@ -746,6 +754,16 @@ impl Joined {
             Request::Withdraw(_) | Request::Reorder(_) | Request::Clear(_) => return Ok(()),
             Request::Replace(x) => return self.check_prompt(session, &x.text),
             Request::Prompt(x) => return self.check_prompt(session, &x.text),
+            Request::SendNow(_)
+                if {
+                    let reg = self.registration(session)?;
+                    self.db
+                        .read_with(|tx| self.revives(tx, session, &reg))?
+                        .is_some()
+                } =>
+            {
+                return Ok(());
+            }
             Request::Resume(_) | Request::SendNow(_) => {
                 ensure!(
                     !self.db.read_with(|tx| Ok(
@@ -755,6 +773,11 @@ impl Joined {
                 );
                 return Ok(());
             }
+            // It waits for the worker, or for the end of the turn without one.
+            Request::Stop(_)
+                if self.db.read_with(|tx| {
+                    Ok(machine::view(tx, session)?.is_some_and(|v| anyway::gone(&v)))
+                })? => {}
             Request::Stop(_) | Request::Approve(_) => ensure!(
                 self.unreachable_epoch(session)?.is_none(),
                 "not accepted: Worker is not reachable. Use End to check whether the worker stopped."

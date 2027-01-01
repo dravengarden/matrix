@@ -191,15 +191,20 @@ impl TurnHost for Host {
                 "not accepted: the queue changed, review it again"
             );
         }
-        (self.mark, self.editing) = db.read_with(|tx| {
+        let over;
+        (self.mark, self.editing, over) = db.read_with(|tx| {
             Ok((
                 pausing::mark(tx, &self.session)?,
                 queue_lease::current(tx, &self.session, self.now)?,
+                again::over(tx, &self.session)?,
             ))
         })?;
         let mut current: Value = serde_json::from_str(&state).unwrap_or_default();
         self.others = pausing::others(&current)
-            && (self.editing.is_none() || current["paused_by_stop"] == true);
+            && (self.editing.is_none() || current["paused_by_stop"] == true)
+            // As in the old Matrix the rest goes on after the one that a
+            // person sends. Only a Stop or a Pause keeps it.
+            && !(over && current["paused_by_stop"] != true);
         if self.editing.is_some()
             && let a::Input::Message(m) = &input
         {
@@ -449,6 +454,7 @@ impl Ledger for Host {
             let emptied = matches!(i.edit, Some(Request::Withdraw(_) | Request::Clear(_)))
                 && serde_json::from_str::<Value>(&p.state)?["cursor"]["queue"] == json!([]);
             let revision = turn.expected_rev + 1;
+            let state = p.state.clone();
             let service = self.service.clone();
             // Read at the revision this turn is committed for.
             let moved = match &i.edit {
@@ -549,6 +555,7 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 reload::guard(tx,session,&i.id)?;
                 service.guard_update(tx,session,&i.id)?;
                 Joined::record_start(tx, session, i, revision, start)?;
+                service.revive(tx, session, i, &state)?;
                 save(tx)
             });
         }

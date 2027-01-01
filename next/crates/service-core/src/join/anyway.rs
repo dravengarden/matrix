@@ -57,8 +57,20 @@ fn missing_start(tx: &Transaction<'_>, v: &View) -> Result<bool> {
     Ok(false)
 }
 
+/// Its Machine is back without it. The link ends its run after a minute, or the
+/// worker reports again. Only for the providers whose lost starts it settles.
+pub(super) fn gone(v: &View) -> bool {
+    v.unreachable
+        && !v.exited
+        && !v.worker_fault
+        && v.binding.worker.is_some()
+        && !v.uncertain_effect
+        && v.uncertain_sequence.is_none()
+        && matches!(v.binding.launch.provider.as_str(), "codex" | "antigravity")
+}
+
 /// Every event of this worker that arrived is processed.
-fn drained(tx: &Transaction<'_>, s: &str, v: &View) -> Result<bool> {
+pub(super) fn drained(tx: &Transaction<'_>, s: &str, v: &View) -> Result<bool> {
     let p = Stream::new(s, &v.end_epoch())?.position(tx)?;
     Ok(p.received == v.position && p.through == v.position)
 }
@@ -79,14 +91,14 @@ pub(super) fn late_worker(tx: &Transaction<'_>, v: &View) -> Result<Option<Strin
 
 impl Joined {
     /// Launches without a worker whose end nobody has told. The Machine may
-    /// settle them, see `settle_absent`. A bound worker never belongs here,
-    /// except a late one that is gone again. An End that waits for the Machine
-    /// is answered first.
+    /// settle them, see `settle_absent`. So are bound workers that their Machine
+    /// came back without. An End that waits for the Machine is answered first.
     pub(super) fn lost_starts(&self) -> Result<Vec<String>> {
         self.db.read_with(|tx| {
             let mut stmt =
                 tx.prepare("SELECT session FROM service_runs r WHERE exited=0
                  AND NOT EXISTS(SELECT 1 FROM service_ends e WHERE e.session=r.session AND e.epoch=r.epoch
+                   AND e.effect NOT GLOB 'end:idle:*'
                    AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=e.effect))")?;
             let mut lost = Vec::new();
             for s in stmt.query_map([], |r| r.get::<_, String>(0))? {
@@ -97,7 +109,7 @@ impl Joined {
                     && !v.worker_fault
                     && ((v.binding.worker.is_none() && missing_start(tx, &v)?)
                         || (v.unreachable
-                            && late_worker(tx, &v)?.is_some()
+                            && (gone(&v) || late_worker(tx, &v)?.is_some())
                             && drained(tx, &s, &v)?))
                 {
                     lost.push(s);
@@ -105,6 +117,50 @@ impl Joined {
             }
             Ok(lost)
         })
+    }
+
+    /// The end of a run whose worker is gone. What it was doing is over, and a
+    /// prompt of which nobody knows the delivery stays unknown. Nothing that
+    /// waits leaves by it, except what a person sent to the idle agent while
+    /// its Machine was away.
+    pub(super) fn lose(&self, v: &View) -> Result<()> {
+        let s = &v.binding.launch.session_id;
+        let state = self.db.read(&key(s), None)?;
+        let state: Value =
+            state.map_or(Ok(Value::Null), |t| serde_json::from_str(&t.proposal.state))?;
+        let owner = self.registration(s)?.owner;
+        self.db.write_with(|tx| {
+            if machine::view(tx, s)?.as_ref() != Some(v) || !gone(v) || !drained(tx, s, v)? {
+                return Ok(());
+            }
+            // It was told to sleep and its Machine did not say that it did.
+            tx.execute(
+                "INSERT OR IGNORE INTO service_hibernated
+                 SELECT session,worker,effect,?4 FROM service_ends
+                 WHERE session=?1 AND epoch=?2 AND worker=?3 AND effect GLOB 'end:idle:*'",
+                (s, v.binding.epoch, v.end_epoch(), v.position),
+            )?;
+            finish_hibernation(tx, v)?;
+            if machine::view(tx, s)?.as_ref() != Some(v) {
+                return Ok(());
+            }
+            close(tx, s, &format!("lost:{s}:{}", v.binding.epoch), v, false)?;
+            if owner.signed_in()
+                && v.turn.is_none()
+                && !again::wished(tx, s)?
+                && pausing::mark(tx, s)?.is_none()
+                && again::certain(tx, s, v)?
+                && !again::refused_login(tx, s)?
+                && let Some((prompt, _)) = again::unclaimed_prompt(tx, s, &state)?
+                && Self::command_sender_in(tx, s, &command(prompt))?.signed_in()
+            {
+                again::wish(tx, s, v, &again::by_message(prompt), &owner)?;
+            }
+            Ok(())
+        })?;
+        self.changed(s);
+        self.wake_dispatch();
+        Ok(())
     }
 
     /// Whether an End of the current worker can still free its place.
@@ -613,6 +669,9 @@ pub(super) fn finish_hibernation(tx: &Transaction<'_>, v: &View) -> Result<()> {
     Ok(())
 }
 
+/// In the words of the old Matrix.
+const GONE: &str = "the agent's process was gone when its Machine came back";
+
 pub(super) fn close(
     tx: &Transaction<'_>,
     s: &str,
@@ -668,6 +727,17 @@ pub(super) fn close(
             "crashed",
             "The worker came late, got no message and is gone.".to_owned(),
         )
+    } else if id.starts_with("lost:") {
+        if v.crashed {
+            (
+                "crashed",
+                "the agent's process ended unexpectedly".to_owned(),
+            )
+        } else if v.turn.is_some() {
+            ("crashed", format!("{GONE} — the turn never finished"))
+        } else {
+            ("exited", GONE.to_owned())
+        }
     } else {
         (
             "crashed",

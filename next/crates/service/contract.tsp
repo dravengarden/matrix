@@ -346,6 +346,8 @@ model Steer { tag: SteerTag; consume_source?: SteerSource; operation: Id; sessio
 model SteerTarget { prompt: Id; checkpoint?: CallFlag; target?: DeliveryTarget; }
 /** A person can start the session again: now, after the release of its account, or it is under way. */
 enum Again { offered, held, going }
+/** How the last turn ended when its worker did not finish it. The next start takes it back. */
+enum Cut { crashed, interrupted }
 /** Why its account is on hold. The page says by them what a person does first. */
 alias HoldReasons = List<Detail, 16>;
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
@@ -354,7 +356,7 @@ model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail;
 alias Steers = List<SteerView, 128>;
 model Watching { count: Count; oldest: Count; inputs?: Count; }
 model SplitPlace { runtime: Id; files: Id; }
-model Summary { split_place?: SplitPlace; background?: Count; watching?: Watching; review_model?: Id; order?: Count; automation?: Detail; automation_state?: Id; trash_root?: Count; trash_kept?: CallFlag; trash_kept_reason?: Detail; trash_version?: Count; trash_content?: Count; trash_waited_ms?: Count; policy_revision?: Count; memory_notice?: Detail; automatic?: AutoPolicy; agent?: AgentRef; update?: UpdatePlan; login_scope?: Id; handoff_version?: Count; fork_account?: Id; continued_from?: Id; handoff_resumed?: CallFlag; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; wrap?: DeliveryTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; extensions?: CallFlag; pulls?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { split_place?: SplitPlace; background?: Count; watching?: Watching; review_model?: Id; order?: Count; automation?: Detail; automation_state?: Id; trash_root?: Count; trash_kept?: CallFlag; trash_kept_reason?: Detail; trash_version?: Count; trash_content?: Count; trash_waited_ms?: Count; policy_revision?: Count; memory_notice?: Detail; automatic?: AutoPolicy; agent?: AgentRef; update?: UpdatePlan; login_scope?: Id; handoff_version?: Count; fork_account?: Id; continued_from?: Id; handoff_resumed?: CallFlag; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; wrap?: DeliveryTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; extensions?: CallFlag; pulls?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; cut?: Cut; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";

@@ -358,6 +358,7 @@ impl Session {
             policy_revision: None,
             clear: None,
             again: None,
+            cut: None,
             holds: None,
             files: None,
             tree: None,

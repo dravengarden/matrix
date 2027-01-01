@@ -1,7 +1,21 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part5.generated.ts";
-import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_Detail, decodeDetail, brand, type T_FileName, decodeFileName, type T_Count, decodeCount, type T_UploadDigest, decodeUploadDigest, type T_CallFlag, decodeCallFlag, array, type T_DefaultField, decodeDefaultField, type T_DefaultText, decodeDefaultText } from "./contract.part5.generated.ts";
+import { Refusal, array, type T_Event, decodeEvent, record, refusal, newer, type T_Id, decodeId, type T_Detail, decodeDetail, brand, type T_FileName, decodeFileName, type T_Count, decodeCount, type T_UploadDigest, decodeUploadDigest, type T_CallFlag, decodeCallFlag, type T_DefaultField, decodeDefaultField, type T_DefaultText, decodeDefaultText } from "./contract.part5.generated.ts";
 
+
+export type T_Events = readonly T_Event[];
+
+export function decodeEvents(raw: unknown): T_Events | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 128) return new Refusal("", "length <= 128", raw.length);
+  const values = new Array<T_Event>();
+  for (const item of raw) {
+    const value = decodeEvent(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
 
 export type T_ExplainAsk = { readonly session: T_Id; readonly reuse?: T_Id };
 
@@ -767,19 +781,4 @@ export function decodeFolderChange(raw: unknown): T_FolderChange | Refusal {
     case "sort_rows": return decodeSortRows(raw);
     default: return new Refusal("tag", "known variant", raw["tag"]);
   }
-}
-
-export type T_FolderAsk = { readonly operation: T_Id; readonly change: T_FolderChange };
-
-export function decodeFolderAsk(raw: unknown): T_FolderAsk | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["operation", "change"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
-  const v_operation = decodeId(raw["operation"]);
-  if (v_operation instanceof Refusal) return v_operation.at("operation");
-  if (!Object.hasOwn(raw, "change")) return new Refusal("change", "required");
-  const v_change = decodeFolderChange(raw["change"]);
-  if (v_change instanceof Refusal) return v_change.at("change");
-  return { operation: v_operation, change: v_change };
 }

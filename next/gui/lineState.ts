@@ -8,7 +8,7 @@ import { ReplyRanges } from "./documents.ts";
 import { ReviewState } from "./reviewState.ts";
 import { accountOf, machineName } from "./names.ts";
 import { updateMeta } from "./providerUpdate.ts";
-import { deliveryAttempt, launchAction, startGap, startGapText } from "./reload.ts";
+import { deliveryAttempt, keptStop, launchAction, startGap, startGapText } from "./reload.ts";
 import { Actions, queuedEnd, status } from "./actions.ts";
 import { type Placed } from "./called.ts";
 import { Checkout } from "./checkout.ts";
@@ -394,6 +394,24 @@ export abstract class LineState {
     }
     return gap;
   }
+  #recovery(summary: T_Summary, floor: string | undefined, reasons: Set<string>, reload: boolean): void {
+    const stop = keptStop(summary);
+    if (stop !== undefined) {
+      reasons.delete(floor ?? "");
+      reasons.add(stop);
+    }
+    // The bar of the conversation says what happened and what to do. A wait
+    // beside it would take the first message out of the queue, where Send now is.
+    if (summary.cut !== undefined && summary.again !== "going") {
+      reasons.delete("stopped, waiting for a person to resume");
+      if (summary.issue != null && /^The agent crashed(\. Send a message| and the queued messages wait)/.test(summary.issue.reason))
+        reasons.delete(summary.issue.reason);
+    }
+    if (isTruthy(summary.holds?.length) || summary.again === "held")
+      reasons.add("Account on hold. Check the account before retrying.");
+    // The page adds what to do.
+    else if (reload && summary.cut === undefined) reasons.add("The agent stopped");
+  }
   protected meta(summary: T_Summary, listing?: ReadonlyMap<string, T_Summary>): Json {
     const prior = this.actions.row(summary.session)?.worker;
     if (prior?.state !== summary.worker?.state || prior?.attempt_id !== summary.worker?.attempt_id) {
@@ -449,10 +467,7 @@ export abstract class LineState {
           : summary.issue.reason,
       );
     }
-    if (isTruthy(summary.holds?.length) || summary.again === "held")
-      reasons.add("Account on hold. Check the account before retrying.");
-    // The page adds what to do.
-    else if (reload) reasons.add("The agent stopped");
+    this.#recovery(summary, floor, reasons, reload);
     const recovery = this.reloadEnabled && launchAction(summary);
     if (recovery === "新建工作目录" || recovery === "重试准备") {
       if (summary.issue != null) reasons.delete(summary.issue.reason);
@@ -505,7 +520,7 @@ export abstract class LineState {
       ...(summary.muted === true ? { next_muted: true } : {}),
       ...(summary.paused === true || this.stopHold(summary.session) ? { paused: true } : {}),
       ...this.trash.show(summary, title),
-      status: rests ? "exited" : status(summary),
+      status: rests && summary.cut === undefined ? "exited" : status(summary),
       origin: "web",
       ...sidebarFacts(summary, summary.parent === undefined ? undefined :
         listing === undefined ? this.actions.row(summary.parent) : listing.get(summary.parent)),
@@ -521,7 +536,7 @@ export abstract class LineState {
         : approvals + questions === 0
           ? {}
           : { attention: { approvals, questions } }),
-      ...(queuedEnd(summary) || summary.issue?.input_id?.startsWith("worker:check:") === true ? { next_delivery_check: true }
+      ...(summary.cut !== undefined && reasons.size === 0 ? {} : queuedEnd(summary) || summary.issue?.input_id?.startsWith("worker:check:") === true ? { next_delivery_check: true }
         : (reload || gap !== undefined || isTruthy(recovery) || isTruthy(deliveryAttempt(summary))) && !isTruthy(summary.holds?.length) ? { resource_wait_action: "reload" } : {}),
       ...(gap !== undefined ? { next_start: gap } : (step != null && step !== "") ? { next_wait_step: step } : {}),
       ...(transient || ((step != null && step !== "") && reasons.size > 0) ? { resource_wait_kind: "transient" } : {}),

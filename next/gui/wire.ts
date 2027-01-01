@@ -37,6 +37,8 @@ export type Envelope = {
   | { readonly kind: "turn_end"; readonly stop_reason: string; readonly usage?: unknown }
 );
 
+const GONE = "the agent's process was gone when its Machine came back";
+
 // Worker metadata. The present server also keeps these out of a conversation.
 const hidden: ReadonlySet<string> = new Set([
   "cowboy_delivery_capabilities",
@@ -141,9 +143,11 @@ export function shown(session: string, stored: Frame, notice?: Notice, peer = fa
           : event["event"] === "turn_started"
             ? "busy"
             : text(event["state"]);
-      const status = state === "draining" ? "running" : state;
-      if (!["starting", "running", "busy", "exited", "crashed"].includes(status)) return nothing;
       const detail = event["detail"];
+      // The service wrote this end itself: the turn went with its Machine.
+      const status = state === "draining" ? "running"
+        : state === "crashed" && typeof detail === "string" && detail.startsWith(GONE) ? "interrupted" : state;
+      if (!["starting", "running", "busy", "exited", "crashed", "interrupted"].includes(status)) return nothing;
       return {
         tag: "envelope",
         envelope: {
@@ -279,7 +283,7 @@ export function priorEdges(rows: readonly Envelope[]): Set<string> {
     seen.add(key);
     if (
       row.kind === "permission_resolved" ||
-      (row.kind === "lifecycle" && row.status !== "exited" && row.status !== "crashed")
+      (row.kind === "lifecycle" && row.status !== "exited" && row.status !== "crashed" && row.status !== "interrupted")
     )
       missing.add(key);
   }

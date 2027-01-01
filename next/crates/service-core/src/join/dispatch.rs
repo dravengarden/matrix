@@ -120,14 +120,21 @@ impl Joined {
         if let Some(i) = intake.filter(|i| i.id == id) {
             return Ok(i.sender());
         }
-        self.db.read_with(|tx| {
-            let bytes: Vec<u8> = tx.query_row(
-                "SELECT principal FROM service_ops WHERE session=? AND id=?",
-                (session, id),
-                |row| row.get(0),
-            )?;
-            Ok(serde_json::from_slice(&bytes)?)
-        })
+        self.db
+            .read_with(|tx| Self::command_sender_in(tx, session, id))
+    }
+
+    pub(super) fn command_sender_in(
+        tx: &rusqlite::Transaction<'_>,
+        session: &str,
+        id: &str,
+    ) -> Result<Principal> {
+        let bytes: Vec<u8> = tx.query_row(
+            "SELECT principal FROM service_ops WHERE session=? AND id=?",
+            (session, id),
+            |row| row.get(0),
+        )?;
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     fn prompt_by(

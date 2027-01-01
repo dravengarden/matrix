@@ -64,8 +64,9 @@ impl Evidence {
     pub(super) fn ended(&mut self, id: &str) {
         self.live.remove(id);
     }
-    pub(super) fn detached(&mut self, id: &str, command: &str, line: Connection) {
+    pub(super) fn detached(&mut self, id: &str, command: &str, line: Connection, now: Instant) {
         self.live.remove(id);
+        self.spoke.insert(id.to_owned(), now);
         self.detached
             .insert(id.to_owned(), (command.to_owned(), line));
     }
@@ -101,8 +102,9 @@ impl Evidence {
 impl<L: Ledger> Inner<L> {
     /// A launch without a worker is over. Its prompt was never written,
     /// because only a bound worker gets one. So the start is settled as not
-    /// done and the prompt waits for the next one. Runs on a heartbeat, which
-    /// is the proof that the Machine is there now.
+    /// done and the prompt waits for the next one. A bound worker that is gone
+    /// for as long ends its run, as in the old Matrix. Runs on a heartbeat,
+    /// which is the proof that the Machine is there now.
     pub(super) fn settle_absent(&mut self) -> Result<(), Error> {
         let now = (self.clock)();
         for id in self.ledger.lost_starts()? {
@@ -132,6 +134,9 @@ impl<L: Ledger> Inner<L> {
         // A late worker got no prompt either. Its start is settled already.
         let gone = v.unreachable && matches!(start.outcome, Outcome::NotWritten(_));
         let lost = v.binding.worker.is_none() && matches!(start.outcome, Outcome::Unknown(_));
+        if v.unreachable && v.binding.worker.is_some() && !gone && !v.exited && !v.worker_fault {
+            return self.ledger.lose(&v);
+        }
         if !(gone || lost)
             || v.exited
             || v.worker_fault

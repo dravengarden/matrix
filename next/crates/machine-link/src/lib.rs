@@ -265,6 +265,10 @@ pub trait Ledger: Send {
     fn lost_starts(&self) -> Result<Vec<String>, Error> {
         Ok(Vec::new())
     }
+    /// The Machine worked for a minute without this bound worker. Ends its run.
+    fn lose(&mut self, _view: &View) -> Result<(), Error> {
+        Ok(())
+    }
     /// Validate the committed payload, epoch, open attempts and permission
     /// uniqueness. Only a fresh exclusive claim can return a write guard.
     fn claim(&mut self, req: &Request, view: &View) -> Result<Self::Guard, Error>;

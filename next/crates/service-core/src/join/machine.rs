@@ -671,6 +671,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         }
         self.service.lost_starts().map_err(storage)
     }
+    fn lose(&mut self, v: &View) -> Result<(), Error> {
+        self.service.lose(v).map_err(storage)
+    }
     fn late(&self, session: &str, worker: &str, raw: &str) -> Result<bool, Error> {
         self.service.late(session, worker, raw).map_err(storage)
     }

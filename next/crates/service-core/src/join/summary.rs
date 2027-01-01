@@ -288,6 +288,9 @@ impl Joined {
             Ok(tx.query_row("SELECT active FROM service_cursor WHERE session=?", [session],
                 |r| r.get::<_, Option<String>>(0)).optional()?.flatten())
         })?;
+        // Without its worker nothing runs, whatever the last turn was.
+        let over = self.db.read_with(|tx| again::over(tx, session))?;
+        let active = active.filter(|_| !over);
         if row.title.is_empty() {
             // Old journals have no wall clock. Retain zero rather than invent a time.
             if row.created_ms == 0
@@ -357,7 +360,7 @@ impl Joined {
         row.activity = if cursor["stop_id"].is_string() || self.pending_end(session)?.is_some() {
             Activity::Stopping
         } else if active.is_some()
-            || matches!(cursor["phase"].as_str(), Some("running" | "writing"))
+            || (!over && matches!(cursor["phase"].as_str(), Some("running" | "writing")))
         {
             Activity::Busy
         } else if matches!(row.start, Start::Starting(_)) {
@@ -377,6 +380,14 @@ impl Joined {
             }
         }
         self.describe_again(row, &state)?;
+        // Most providers need no network check, so nothing else says it.
+        if cursor["stop_id"].is_string() && row.issue.is_none() && self.machine_away() {
+            row.issue = Some(InputIssue {
+                input_id: "floor".into(),
+                state: IssueState::Held,
+                reason: provider::AWAY.into(),
+            });
+        }
         // Show the effective queue state on first paint. History keeps the
         // two kinds of pause distinct so Resume uses the right command.
         if listing

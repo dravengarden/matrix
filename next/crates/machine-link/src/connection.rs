@@ -974,8 +974,9 @@ impl<L: Ledger> Inner<L> {
                         self.ledger.bind(&missing, Some(&old), None)?;
                     }
                     self.control_reply(&session_id, &command_id, true, text)?;
+                    let now = (self.clock)();
                     self.evidence
-                        .detached(&session_id, &command_id, self.connection);
+                        .detached(&session_id, &command_id, self.connection, now);
                     return Ok(());
                 }
                 if reason.as_deref() == Some("session has no live worker") {

@@ -666,7 +666,7 @@ async fn cb_crash_is_live_until_drain_proof() -> Result<()> {
             h["summary"]["issue"]["reason"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("crashed, still running"),
+                .contains("The agent crashed. Send a message"),
             "{h}"
         );
         assert!(

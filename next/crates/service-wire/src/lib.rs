@@ -413,6 +413,7 @@ impl Response {
                             policy_revision: None,
                             clear: None,
                             again: None,
+                            cut: None,
                             holds: None,
                             forked: None,
                             fork_account: None,

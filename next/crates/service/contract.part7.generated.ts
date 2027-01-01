@@ -1,7 +1,22 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part6.generated.ts";
-import { Refusal, array, type T_Folder, decodeFolder, record, refusal, newer, type T_Id, decodeId, brand, type T_Count, decodeCount, type T_PlacedSessions, decodePlacedSessions, type T_RowKeys, decodeRowKeys, type T_Events, decodeEvents, type T_RecordPage, decodeRecordPage, type T_CallFlag, decodeCallFlag, type T_Detail, decodeDetail, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_DraftMark, decodeDraftMark, type T_PinMeta, decodePinMeta, type T_PinRows, decodePinRows, type T_DeliveryPolicy, decodeDeliveryPolicy } from "./contract.part6.generated.ts";
+import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_FolderChange, decodeFolderChange, array, type T_Folder, decodeFolder, brand, type T_Count, decodeCount, type T_PlacedSessions, decodePlacedSessions, type T_RowKeys, decodeRowKeys, type T_Events, decodeEvents, type T_RecordPage, decodeRecordPage, type T_CallFlag, decodeCallFlag, type T_Detail, decodeDetail, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_DraftMark, decodeDraftMark, type T_PinMeta, decodePinMeta, type T_PinRows, decodePinRows, type T_DeliveryPolicy, decodeDeliveryPolicy } from "./contract.part6.generated.ts";
 
+
+export type T_FolderAsk = { readonly operation: T_Id; readonly change: T_FolderChange };
+
+export function decodeFolderAsk(raw: unknown): T_FolderAsk | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["operation", "change"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "change")) return new Refusal("change", "required");
+  const v_change = decodeFolderChange(raw["change"]);
+  if (v_change instanceof Refusal) return v_change.at("change");
+  return { operation: v_operation, change: v_change };
+}
 
 export type T_FolderList = readonly T_Folder[];
 
@@ -775,17 +790,4 @@ export function decodePolicyRequest(raw: unknown): T_PolicyRequest | Refusal {
   const v_policy = Object.hasOwn(raw, "policy") ? decodeDeliveryPolicy(raw["policy"]) : undefined;
   if (v_policy instanceof Refusal) return v_policy.at("policy");
   return { session: v_session, ...(v_policy === undefined ? {} : { policy: v_policy }) };
-}
-
-export type T_PullAccount = string & { readonly [brand]: "Service.PullAccount" };
-
-export function isPullAccount(raw: unknown): raw is T_PullAccount {
-  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 100;
-}
-export function makePullAccount(raw: unknown): T_PullAccount | Refusal {
-  return isPullAccount(raw) ? raw : new Refusal("", "PullAccount", raw);
-}
-
-export function decodePullAccount(raw: unknown): T_PullAccount | Refusal {
-  return makePullAccount(raw);
 }

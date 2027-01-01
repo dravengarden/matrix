@@ -1,3 +1,4 @@
+import { gone, keptStop } from "./reload.ts";
 import { isTruthy } from "./truth.ts";
 import type { T_Summary } from "../crates/service/contract.generated.ts";
 
@@ -13,6 +14,13 @@ export function waitStep(row: T_Summary, reasons: ReadonlySet<string>): string |
     if (start.tag === "starting") return row.again === "going" ? "Resuming the agent" : "Starting the agent";
     return;
   }
+  if (row.again === "going" && issue?.state === "waiting" && issue.input_id.startsWith("worker:") && reason === issue.reason)
+    return "Resuming the agent";
+  // The turn still counts, so the bar of an interrupted one comes later.
+  if (reason === keptStop(row)) return "Stop is kept until the Machine is back";
+  if (gone(row) && row.activity !== "idle")
+    return reason.startsWith("Stop is kept") ? "Stop is kept. The turn ends within a minute"
+      : "The agent is gone. The turn is interrupted within a minute";
   if (start.tag === "held" && reason === start.reason) {
     if (reason === "Preparing the session Git worktree on the Machine.") return "Preparing the Git worktree";
     if (reason === "Waiting for login confirmation before starting.") return "Waiting for sign-in confirmation";

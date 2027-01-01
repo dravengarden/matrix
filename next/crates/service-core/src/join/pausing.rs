@@ -385,7 +385,15 @@ impl Joined {
             return Ok((old.get("start").map_or(body, resume), None));
         }
         self.check_login(&q.session, reg)?;
-        if self.latest(&q.session)?.1["cursor"]["phase"] == "cold" {
+        // After a crash the account may wait. The start then follows by itself.
+        let later = matches!(
+            (self.gate)(&q.session),
+            StartGate::Spacing | StartGate::Brake | StartGate::CrashUntil(_)
+        ) && self
+            .db
+            .read_with(|tx| self.revives(tx, &q.session, reg))?
+            .is_some();
+        if self.latest(&q.session)?.1["cursor"]["phase"] == "cold" && !later {
             let restart = self
                 .resume_start(&q.session, reg)?
                 .context(CHANGED)?

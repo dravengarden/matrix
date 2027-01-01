@@ -267,6 +267,8 @@ export function status(summary: T_Summary): string {
     case "starting":
       return "starting";
     case "ready":
+      // The turn, if one ran, ended with its worker.
+      if (summary.cut !== undefined) return summary.again === "going" ? "starting" : summary.cut;
       if (summary.activity === "busy" || (summary.activity === "stopping" && !queuedEnd(summary))) return "busy";
       if (summary.activity === "starting") return "starting";
       return summary.worker?.state === "ended" ? "exited" : "running";

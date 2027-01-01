@@ -275,6 +275,9 @@ mod mute;
 mod pausing;
 #[path = "purge.rs"]
 mod purge;
+#[cfg(target_os = "linux")]
+#[path = "recovery.rs"]
+mod recovery;
 #[path = "restored.rs"]
 mod restored;
 #[path = "trash.rs"]

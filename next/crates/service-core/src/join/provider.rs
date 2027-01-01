@@ -2,6 +2,9 @@
 //! alone carries no authority to run a provider.
 use super::*;
 
+/// The words of `machine_link` and of the page for a Machine without a line.
+pub(super) const AWAY: &str = "Machine disconnected";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ProviderKind {
     PiOpenAi,
@@ -218,6 +221,13 @@ impl Joined {
             }
             None => None,
         }
+    }
+
+    /// No live line, whatever the provider needs of it.
+    pub(super) fn machine_away(&self) -> bool {
+        self.floor
+            .get()
+            .is_some_and(|check| check(machine_link::Vendor::Google).is_err_and(|e| e == AWAY))
     }
 
     pub(super) fn login_reason(

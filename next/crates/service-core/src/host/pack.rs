@@ -368,7 +368,7 @@ mod tests {
                 login_scope handoff_version fork_account continued_from handoff_resumed
                 parent call calls_open steer wrap options mode trashed_ms files tree
                 folder changes repository extensions pulls worktree calls commands muted
-                forked paused drafts clear again holds title created_ms changed_ms last
+                forked paused drafts clear again cut holds title created_ms changed_ms last
                 activity approvals questions queued context session provider project
                 start issue worker }
             WorkerView { attempt_id state reason }

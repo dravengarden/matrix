@@ -23,8 +23,10 @@ export async function reload(
         stopped.response.session !== session || stopped.response.operation !== "s-" + operation)
       return conflict("Stop was not confirmed. Check the conversation before reloading.");
     let ended = false;
+    let last: Summary | undefined;
     for (let step = 0; step < 20; step++) {
       const latest = await history();
+      last = latest.summary;
       if (latest.summary.queued > 0) return conflict("Check the waiting prompts before reloading.");
       if (latest.summary.activity === "idle") {
         ended = true;
@@ -32,7 +34,7 @@ export async function reload(
       }
       await new Promise<void>((resolve) => setTimeout(resolve, 250));
     }
-    if (!ended) return conflict("Still waiting for the turn to end. Check the conversation.");
+    if (!ended) return conflict(keptStop(last) ?? "Still waiting for the turn to end. Check the conversation.");
   }
   const answer = await service.command({ tag: "hibernate", session, operation, reload: true });
   if (answer.tag === "refused") return conflict(answer.reason.replace(/^not accepted: /, ""));
@@ -40,6 +42,18 @@ export async function reload(
       answer.response.session === session && answer.response.operation === operation)
     return new Response(null, { status: 202 });
   return new Response("Reload unconfirmed. Check the session before trying again.", { status: 503 });
+}
+
+/** The Machine is back and its worker is not. The service settles it within a minute. */
+export function gone(row: Summary): boolean {
+  return row.issue?.input_id.startsWith("worker:") === true &&
+    row.issue.reason.includes("The Machine came back without the agent's process.");
+}
+const STOP_KEPT = "The Machine is not connected. Stop is kept and takes effect when it is back.";
+/** A Stop the Machine cannot hear yet. */
+export function keptStop(row: Summary | undefined): string | undefined {
+  return row?.activity === "stopping" && row.issue?.input_id === "floor" && row.issue.reason === "Machine disconnected"
+    ? STOP_KEPT : undefined;
 }
 
 const DELIVERY = "worker:delivery:";

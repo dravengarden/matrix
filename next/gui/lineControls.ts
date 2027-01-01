@@ -4,7 +4,7 @@ import { follows } from "./holds.ts";
 import { ANSWER_LIMIT } from "./questions.ts";
 import { updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
-import { deliveryAttempt, endDelivery, launchAction, recoverLaunch, reload } from "./reload.ts";
+import { deliveryAttempt, endDelivery, gone, keptStop, launchAction, recoverLaunch, reload } from "./reload.ts";
 import { queuedEnd, type Outcome } from "./actions.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
@@ -13,7 +13,7 @@ import { editQueue, type Edit, type Edited } from "./queue.ts";
 import { arranges } from "./folders.ts";
 import { listMessage } from "./sessionList.ts";
 import { change, type Change, type Changed } from "./manage.ts";
-import { newSession, TRASHED } from "./service.ts";
+import { acknowledged, newSession, TRASHED } from "./service.ts";
 import { type Json } from "./wire.ts";
 
 import { WRONG_TARGET, type Known, waitingApproval, questionKey, BUSY, chosen, active, kept } from "./lineShared.ts";
@@ -193,6 +193,8 @@ export abstract class Controls extends Conversation {
           session,
           prompt: item.prompt,
         });
+        const kept = keptStop(this.actions.row(session));
+        if (kept !== undefined) this.error(session, kept);
         return;
       }
       case "set_paused": {
@@ -302,6 +304,9 @@ export abstract class Controls extends Conversation {
     // A returned worker can already be marked busy. The old page
     // confirms an active Reload then, but no turn may be stopped here.
     const returned = launchAction(row) === "End again";
+    if (method === "POST" && this.reloadEnabled && gone(row) &&
+        (req == null || ["", "?confirm_active_turn=true"].includes(new URL(req.url).search)))
+      return this.#reloadGone(session, confirm);
     if (method === "POST" && ((!confirm && (req == null || (new URL(req.url).search) === "")) ||
         (returned && confirm && (req == null || new URL(req.url).search === "?confirm_active_turn=true")))) {
       if (returned && !this.reloadEnabled) return new Response(LATER, { status: 409 });
@@ -317,6 +322,7 @@ export abstract class Controls extends Conversation {
         await this.changed(session).catch(() => undefined);
         return answer;
       }
+      if (row.again === "going" && row.issue !== undefined) return new Response(row.issue.reason, { status: 409 });
       if (row.trashed_ms !== undefined || isTruthy(row.holds?.length) || row.again === "held" ||
           row.again === "going" || row.start.tag === "unknown")
         return new Response("Check the session and account before retrying.", { status: 409 });
@@ -331,7 +337,7 @@ export abstract class Controls extends Conversation {
       }
       if (row.issue?.input_id?.startsWith("worker:missing:") === true || row.worker?.state === "ending" ||
           row.worker?.state === "unknown")
-        return new Response("Worker exit is unconfirmed. Check the conversation.", { status: 409 });
+        return new Response(row.issue?.reason ?? "Worker exit is unconfirmed. Check the conversation.", { status: 409 });
       if (row.start.tag === "refused" || row.again === "offered") {
         return resume();
       }
@@ -355,6 +361,22 @@ export abstract class Controls extends Conversation {
     if (confirm) known.hold++;
     return (confirm && (known.record?.pause_mark == null || known.record?.pause_mark === "") ? this.#control(known, run) : run())
       .catch(() => new Response("Cannot confirm reload.", { status: 503 }));
+  }
+  /** Its turn cannot be stopped any more. Stop is kept in case the worker
+   *  still reports. Both wishes are stored, so nothing here waits for it. */
+  async #reloadGone(session: string, confirm: boolean): Promise<Response> {
+    const running = (await this.history(session)).items.filter(active);
+    const prompt = running.length === 1 ? running[0]?.prompt : undefined;
+    if (prompt !== undefined) {
+      if (!confirm) return new Response("session has an active turn; confirm reload to stop it before retrying", { status: 409 });
+      const operation = "c-" + crypto.randomUUID();
+      const stopped = await this.service.command({ tag: "stop", turn_only: true, session, operation, prompt });
+      if (!acknowledged(stopped, "accepted", session, operation))
+        return new Response("Stop was not confirmed. Check the conversation before reloading.", { status: 409 });
+    }
+    const result = await this.manage(session, { kind: "resume" });
+    return result.state === "done" ? new Response(null, { status: 202 })
+      : new Response(result.reason, { status: result.state === "refused" ? 409 : 503 });
   }
   async folderOnly(id: string, undo: boolean, receipt?: string): Promise<Response> {
     return this.folders.trash(id, undo, true, receipt, this.loginOwner());

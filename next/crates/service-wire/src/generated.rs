@@ -3197,6 +3197,25 @@ impl TryFrom<String> for CreateTag {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String")]
+pub enum Cut {
+    #[serde(rename = "crashed")]
+    Crashed,
+    #[serde(rename = "interrupted")]
+    Interrupted,
+}
+impl TryFrom<String> for Cut {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "crashed" => Ok(Self::Crashed),
+            "interrupted" => Ok(Self::Interrupted),
+            _ => Err(format!("expected Cut, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
 pub enum DefaultField {
     #[serde(rename = "project")]
     Project,
@@ -13193,6 +13212,8 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub again: Option<Again>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub cut: Option<Cut>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub holds: Option<HoldReasons>,
     pub title: Detail,
     pub created_ms: Count,
@@ -13313,6 +13334,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             clear: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             again: Option<Again>,
+            #[serde(default, deserialize_with = "present")]
+            cut: Option<Cut>,
             #[serde(default, deserialize_with = "present")]
             holds: Option<HoldReasons>,
             title: Detail,
@@ -13761,6 +13784,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             drafts: wire.drafts,
             clear: wire.clear,
             again: wire.again,
+            cut: wire.cut,
             holds: wire.holds,
             title: wire.title,
             created_ms: wire.created_ms,
