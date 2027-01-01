@@ -1,6 +1,7 @@
 //! A person's pause of the queue. The Pack knows a hold only as `stopped`,
 //! which also refuses answers, so the hold enters its state just before a
 //! step which could send the next prompt.
+use ledger::Kept;
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 
@@ -60,7 +61,7 @@ pub(super) fn all(tx: &Transaction<'_>, now: u64) -> Result<()> {
 
 pub(super) fn mark(tx: &Transaction<'_>, session: &str) -> Result<Option<Mark>> {
     Ok(tx
-        .query_row(
+        .kept_row(
             "SELECT next FROM service_paused WHERE session=?",
             [session],
             |r| Ok(Mark { next: r.get(0)? }),

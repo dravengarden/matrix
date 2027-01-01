@@ -5,6 +5,7 @@
 //! what a page was shown before that is no longer good for a deletion.
 //! The same write begins the waiting time in the Trash again, in one commit
 //! with it, so no restart and no sweep can come between the two.
+use ledger::Kept;
 use super::purge::{QUIET, Rule, TABLES};
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
@@ -108,13 +109,13 @@ pub(super) fn install(db: &Journal) -> Result<()> {
 /// What the session holds now, as one number. None: nobody can say.
 pub(super) fn version(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
     if !tx
-        .prepare("SELECT 1 FROM sqlite_temp_schema WHERE name='service_content'")?
+        .prepare_cached("SELECT 1 FROM sqlite_temp_schema WHERE name='service_content'")?
         .exists([])?
     {
         return Ok(None);
     }
     Ok(tx
-        .query_row(
+        .kept_row(
             "SELECT version FROM service_content WHERE session=?",
             [s],
             |r| r.get(0),

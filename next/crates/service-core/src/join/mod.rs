@@ -33,6 +33,7 @@ pub(crate) mod shelved;
 mod side;
 pub mod skills;
 mod timers;
+use ledger::Kept;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
 mod actor;
 mod again;
@@ -530,7 +531,7 @@ impl Joined {
     ) -> Result<Option<Registration>> {
         use rusqlite::OptionalExtension;
         let bytes = tx
-            .query_row(
+            .kept_row(
                 "SELECT registration FROM service_sessions WHERE session=?",
                 [session],
                 |r| r.get::<_, Vec<u8>>(0),

@@ -1,5 +1,6 @@
 //! Evaluate Resume and Start against one revision. Only the combined decision
 //! reaches the journal. Losing a proposal leaves the old hold intact.
+use ledger::Kept;
 use super::*;
 use std::sync::Mutex;
 
@@ -22,7 +23,7 @@ impl Joined {
     // Their NotWritten results also advance the revision used by Resume.
     pub(super) fn finishing_end(&self, session: &str) -> Result<bool> {
         let pending = self.db.read_with(|tx| {
-            Ok(tx.query_row(
+            Ok(tx.kept_row(
                 "SELECT EXISTS(SELECT 1 FROM service_runs r JOIN service_ends USING(session,epoch)
                  WHERE session=?1 AND (r.exited=0
                    OR EXISTS(SELECT 1 FROM service_ops o WHERE o.session=?1 AND o.attempt IS NOT NULL
@@ -120,7 +121,7 @@ impl Joined {
     /// person, whose next prompt goes behind it and starts the worker.
     pub(super) fn rested(&self, session: &str) -> Result<bool> {
         if !self.db.read_with(|tx| {
-            Ok(tx.query_row(
+            Ok(tx.kept_row(
                 "SELECT EXISTS(SELECT 1 FROM service_ends JOIN service_runs USING(session,epoch)
                  WHERE session=? AND effect GLOB 'end:idle:*')",
                 [session],

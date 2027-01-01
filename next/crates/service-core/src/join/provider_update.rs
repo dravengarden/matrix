@@ -1,6 +1,7 @@
 //! A person may adopt the installed release of this exact placement. A
 //! scheduled update never stops work. It enters the normal idle reload path
 //! only after the session, owner, release and worker have been checked again.
+use ledger::Kept;
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 
@@ -74,7 +75,7 @@ impl Joined {
         {
             return Ok(None);
         }
-        let scheduled=tx.query_row("SELECT EXISTS(SELECT 1 FROM service_provider_updates WHERE session=? AND epoch=? AND source=? AND target=? AND started=0)",
+        let scheduled=tx.kept_row("SELECT EXISTS(SELECT 1 FROM service_provider_updates WHERE session=? AND epoch=? AND source=? AND target=? AND started=0)",
             (s,view.binding.epoch,&launch.provider_generation_digest,digest),|r|r.get(0))?;
         Ok(Some(UpdatePlan {
             current: launch.provider_version.clone(),

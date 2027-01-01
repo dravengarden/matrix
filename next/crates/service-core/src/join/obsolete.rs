@@ -1,5 +1,6 @@
 //! Terminal evidence is positive and scoped. An absent snapshot, gap or
 //! missing binding can never prove a command obsolete.
+use ledger::Kept;
 use super::*;
 use ledger::Pending;
 use rusqlite::{OptionalExtension, Transaction};
@@ -52,7 +53,7 @@ impl Joined {
         }
         self.db.read_with(|tx| {
             Ok(tx
-                .query_row(
+                .kept_row(
                     "SELECT session FROM service_dispatch_errors WHERE session=?",
                     [session],
                     |_| Ok(broken()),

@@ -20,7 +20,7 @@ SPKI=$(openssl x509 -in "$STAND/cert.pem" -pubkey -noout | openssl pkey -pubin -
 export SPKI
 # The paths inside the ledger's configuration name the directory it was made in.
 cp -r --reflink=auto "$LEDGER" "$STAND/root"
-sed -i "s#$(cat "$LEDGER/made-at")#$STAND/root#g" "$STAND/root/config" "$STAND/root/machine"
+sed -i "s#$(cat "$LEDGER/made-at")#$STAND/root#g" "$STAND/root/settings.json" "$STAND/root/machine"
 printf '10.9.1.1 service.invalid\n10.9.2.1 files.slow.test\n127.0.0.1 localhost\n' >"$STAND/hosts"
 exec 3>&1
 unshare -Urnm --kill-child bash -c '

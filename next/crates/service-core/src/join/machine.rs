@@ -1,5 +1,6 @@
 //! The Journal owns attempts and outcomes. The extension records the worker
 //! each claim targeted, replay cursors and reports still owed to the account.
+use ledger::Kept;
 use super::{Joined, a};
 use account_authority as ac;
 use anyhow::{Context, Result, ensure};
@@ -212,7 +213,7 @@ pub(crate) fn storage(error: anyhow::Error) -> Error {
 
 pub(super) fn view(tx: &Transaction<'_>, session: &str) -> Result<Option<View>> {
     let raw: Option<Vec<u8>> = tx
-        .query_row(
+        .kept_row(
             "SELECT body FROM link_views WHERE session=?",
             [session],
             |r| r.get(0),
@@ -289,7 +290,7 @@ pub(super) fn check_source(tx: &Transaction<'_>, attempt: &a::Attempt, worker: &
 
 pub(super) fn start_id(tx: &Transaction<'_>, b: &Session) -> Result<Option<String>> {
     let id: Option<String> = tx
-        .query_row(
+        .kept_row(
             "SELECT id FROM attempts JOIN link_targets ON id=attempt_id
                  WHERE scope=? AND destination=? AND epoch=? AND action=?
                  ORDER BY number DESC LIMIT 1",
@@ -352,7 +353,7 @@ pub(super) fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Opt
 // A transcript position stays bound to the original evidence even if the
 // command ID is assigned later. Dismissal records a separate person receipt.
 pub(super) fn answer_refusal(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
-    Ok(tx.query_row(
+    Ok(tx.kept_row(
         "SELECT 'refusal:' || u.id FROM service_answer_refusals u WHERE u.session=? AND NOT EXISTS
          (SELECT 1 FROM service_reviews r WHERE r.session=u.session AND r.input_id='refusal:' || u.id)
          ORDER BY u.id LIMIT 1", [session], |r|r.get(0)
@@ -367,7 +368,7 @@ pub(super) fn pending_review(tx: &Transaction<'_>, session: &str) -> Result<Opti
 }
 
 pub(super) fn unbound(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
-    Ok(tx.query_row(
+    Ok(tx.kept_row(
         "SELECT 'unbound:' || u.id FROM service_unbound u WHERE u.session=? AND NOT EXISTS
          (SELECT 1 FROM service_reviews r WHERE r.session=u.session AND r.input_id='unbound:' || u.id)
          ORDER BY u.id LIMIT 1", [session], |r|r.get(0)

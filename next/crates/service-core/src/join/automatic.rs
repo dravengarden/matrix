@@ -1,6 +1,7 @@
 //! The Reload dialog opts one session into future compatible releases.
 //! Reserve the Machine/release pair before ending a worker. A missing proof
 //! of successful restart blocks another unattended attempt for a full day.
+use ledger::Kept;
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 
@@ -32,7 +33,7 @@ impl Joined {
             return Ok(None);
         }
         Ok(Some(
-            tx.query_row(
+            tx.kept_row(
                 "SELECT enabled,revision FROM service_auto_policy WHERE session=?",
                 [s],
                 |r| {

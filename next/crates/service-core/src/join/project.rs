@@ -1,5 +1,6 @@
 //! A session owns its Machine checkout for its entire lifetime. The
 //! registration and source pin are committed together, before preparation.
+use ledger::Kept;
 use super::*;
 pub(crate) mod colocated;
 use rusqlite::{OptionalExtension, Transaction};
@@ -158,7 +159,7 @@ impl Joined {
         if !Self::registration_in(tx, s)?.is_some_and(|reg| reg.project().is_some()) {
             return Ok(Checkout::Legacy);
         }
-        tx.query_row(
+        tx.kept_row(
             "SELECT root,cwd,failure,name,ticket FROM service_projects JOIN service_worktrees USING(session) WHERE session=?",
             [s],
             |r| {
@@ -310,7 +311,7 @@ impl Joined {
                 .and_then(|r| r.legacy.clone()));
         }
         let root: String = self.db.read_with(|tx| {
-            Ok(tx.query_row(
+            Ok(tx.kept_row(
                 "SELECT root FROM service_projects WHERE session=?",
                 [s],
                 |r| r.get(0),
@@ -336,7 +337,7 @@ pub(crate) fn project_path(path: &str) -> bool {
 impl Joined {
     pub(super) fn project_issue(&self, s: &str) -> Result<Option<InputIssue>> {
         self.db.read_with(|tx| {
-            Ok(tx.query_row(
+            Ok(tx.kept_row(
             "SELECT ticket,failure FROM service_projects JOIN service_worktrees USING(session)
              WHERE session=? AND failure IS NOT NULL",[s],|r|Ok(InputIssue{
                  input_id:r.get(0)?,state:IssueState::Held,reason:r.get(1)?

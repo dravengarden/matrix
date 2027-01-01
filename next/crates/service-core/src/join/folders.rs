@@ -1,6 +1,7 @@
 //! The arrangement of the session list: folders, which session is in which,
 //! and both orders. One for the person, the same on every device. An older
 //! release ignores these tables and shows all sessions at the top.
+use ledger::Kept;
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
@@ -111,7 +112,7 @@ fn exists(tx: &Transaction<'_>, folder: Option<&Id>) -> Result<()> {
 
 /// Behind the last folder beside it.
 fn next(tx: &Transaction<'_>, parent: Option<&Id>) -> Result<i64> {
-    Ok(tx.query_row(
+    Ok(tx.kept_row(
         "SELECT coalesce(max(position),-1)+1 FROM service_folders WHERE parent IS ?",
         [parent],
         |r| r.get(0),

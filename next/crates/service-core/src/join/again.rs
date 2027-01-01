@@ -2,6 +2,7 @@
 //! crash, but its process still runs and keeps its place. The wish is stored
 //! first, then the worker ends with its proof, then the ordinary Resume runs.
 //! A kill between two steps repeats none of them.
+use ledger::Kept;
 use super::*;
 use machine_link::View;
 use rusqlite::{OptionalExtension, Transaction};
@@ -22,7 +23,7 @@ pub(super) fn dead(v: &View) -> bool {
 }
 
 pub(super) fn ending(tx: &Transaction<'_>, s: &str, v: &View) -> Result<bool> {
-    Ok(tx.query_row(
+    Ok(tx.kept_row(
         "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
         (s, v.binding.epoch),
         |r| r.get(0),
@@ -30,7 +31,7 @@ pub(super) fn ending(tx: &Transaction<'_>, s: &str, v: &View) -> Result<bool> {
 }
 
 pub(super) fn wished(tx: &Transaction<'_>, s: &str) -> Result<bool> {
-    Ok(tx.query_row(
+    Ok(tx.kept_row(
         "SELECT EXISTS(SELECT 1 FROM service_again WHERE session=?)",
         [s],
         |r| r.get(0),

@@ -1,5 +1,6 @@
 //! Texts a person keeps with a session. Every device reads the same rows. A
 //! row stays behind as a mark once its draft is sent or deleted.
+use ledger::Kept;
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 use uploads::More;
@@ -77,7 +78,7 @@ pub(super) fn take(tx: &Transaction<'_>, session: &str, mark: &DraftMark) -> Res
 
 /// Grows with every change, so a page reads the drafts again only then.
 pub(super) fn changes(tx: &Transaction<'_>, session: &str) -> Result<u64> {
-    Ok(tx.query_row(
+    Ok(tx.kept_row(
         "SELECT coalesce(sum(revision),0) +
           coalesce((SELECT revision FROM service_draft_order WHERE session=?1),0)
           FROM service_drafts WHERE session=?1",

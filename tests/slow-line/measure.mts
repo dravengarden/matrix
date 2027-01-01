@@ -2,7 +2,7 @@
 // measure.mts [line...] [case...] [phone|desktop|webkit] [rounds=N]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -17,11 +17,14 @@ const lines = {
   "200loss1": { trip: 200, spread: 0, loss: 1, speed: 20 },
   "200loss5": { trip: 200, spread: 0, loss: 5, speed: 20 },
   thin: { trip: 200, spread: 0, loss: 0, speed: 1 },
+  // The owner's phone in the evening and his Mac, from the timings of the service.
+  phone: { trip: 234, spread: 0, loss: 0, speed: 0.32 },
+  mac: { trip: 180, spread: 0, loss: 0, speed: 20 },
   // Measured from here at the peak: 40 to 90 KB/s, 340 to 740 ms.
   evening: { trip: 400, spread: 150, loss: 1, speed: 0.6 },
 } as const;
 type Line = keyof typeof lines;
-const names = ["cold", "warm", "unread", "read", "send", "stop", "approve", "picture", "stream", "cut3", "cut15", "back", "find"] as const;
+const names = ["cold", "warm", "unread", "read", "send", "stop", "approve", "picture", "stream", "cut3", "cut15", "again", "back", "find"] as const;
 type Name = (typeof names)[number];
 
 const { NEAR = "", OUT = "", SPKI = "" } = process.env;
@@ -128,7 +131,7 @@ async function start(kind: Kind, dir: string): Promise<{ context: BrowserContext
   context.setDefaultTimeout(45_000);
   await context.addCookies([{ name: "__Host-session", value: "synthetic", url, secure: true, httpOnly: true, sameSite: "Lax" }]);
   await context.addInitScript(() => {
-    addEventListener("matrix-connected", () => Object.assign(globalThis, { slowLive: true }));
+    addEventListener("matrix-connected", () => Object.assign(globalThis, { slowLive: true, slowLiveAt: Date.now() }));
     addEventListener("matrix-new-access", () => { if (Reflect.get(globalThis, "matrixNewAccess") !== "ready") Object.assign(globalThis, { slowLive: false }); });
   });
   const watched = new Watched(context);
@@ -177,7 +180,8 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       from = Date.now(); before = bytes();
       await page.goto(url + "?session=" + session(0), { waitUntil: "commit" });
       const text = await seen(page, from, shown("begins", session(0)));
-      report("warm", from, before, { text, live: await seen(page, from, live) });
+      await seen(page, from, live);
+      report("warm", from, before, { text, live: Number(await page.evaluate("globalThis.slowLiveAt")) - from });
       await pause(4000);
     });
     const go = async (id: string) => {
@@ -264,6 +268,20 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
         report(name, from, before, { text, live: isLive });
         await pause(3000);
       });
+    await step("again", async () => {
+      const flag = join(process.env["SLOW_ROOT"]!, "restart");
+      await page.evaluate("globalThis.slowLiveAt = 0");
+      writeFileSync(flag, "");
+      while (existsSync(flag)) await pause(10);
+      const up = Date.now();
+      await page.waitForFunction("globalThis.slowLiveAt > 0", undefined, { polling: 20 });
+      const at = Number(await page.evaluate("globalThis.slowLiveAt"));
+      from = Math.min(...[...watched.rows.values()].filter((row) => row.from >= up).map((row) => row.from));
+      // What is read behind the line counts as well, but not as waiting.
+      const { chain: steps } = watched.since(from, at);
+      await pause(4000);
+      report("again", from, bytes(), { live: at - from, steps });
+    });
     await step("stop", async () => {
       // The answer of the cuts lasts a minute and could end under the hand.
       await quiet();

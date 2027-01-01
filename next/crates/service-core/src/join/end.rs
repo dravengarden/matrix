@@ -1,5 +1,6 @@
 //! A person's instruction to end one worker is independent of the Pack inbox.
 //! The control is single-use. Its acknowledgement never proves process exit.
+use ledger::Kept;
 use super::*;
 use machine_link::{Action, View};
 use rusqlite::{OptionalExtension, Transaction};
@@ -552,7 +553,7 @@ impl Joined {
             if v.exited {
                 return Ok(None);
             }
-            Ok(tx.query_row(
+            Ok(tx.kept_row(
                 "SELECT epoch,effect,CASE WHEN effect GLOB 'cancel:*' THEN target ELSE worker END
                  FROM service_ends WHERE session=? AND epoch=? AND worker=?
                  AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)",

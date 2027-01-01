@@ -1,10 +1,11 @@
 //! A prompt may arrive between the idle decision and the broker's answer.
 //! The queue is the Pack's ordinary queue. Only its wake needs a durable marker.
+use ledger::Kept;
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 
 pub(super) fn unconfirmed(tx: &Transaction<'_>, s: &str) -> Result<Option<String>> {
-    Ok(tx.query_row("SELECT effect FROM service_ends e JOIN service_runs r USING(session,epoch)
+    Ok(tx.kept_row("SELECT effect FROM service_ends e JOIN service_runs r USING(session,epoch)
         WHERE session=? AND effect GLOB 'end:idle:*' AND (r.exited=0 OR NOT EXISTS(
         SELECT 1 FROM service_hibernated h WHERE h.session=e.session AND h.worker=e.worker AND h.effect=e.effect))",
         [s],|r|r.get(0)).optional()?)
