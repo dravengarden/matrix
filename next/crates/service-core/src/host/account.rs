@@ -118,7 +118,13 @@ impl Route {
         match cmd {
             Command::AccountStatus(_) => {}
             Command::OpenAccount(q) => {
-                if protected::covers(&a.provider) && !a.gateway_account() {
+                if protected::covers(&a.provider)
+                    && !a.gateway_account()
+                    && !(a.fresh()
+                        && who == "local"
+                        && q.approval == protected::approval(a)
+                        && read()?.import_gate.is_none())
+                {
                     return Err(Code::FORBIDDEN);
                 }
                 checked(auth.handover(
@@ -168,7 +174,8 @@ impl Route {
             Command::Handover(q) => {
                 let step: ac::Step =
                     serde_json::from_str(&q.step).map_err(|_| Code::BAD_REQUEST)?;
-                if matches!(step, ac::Step::OwnLogin { .. })
+                if a.fresh()
+                    || matches!(step, ac::Step::OwnLogin { .. })
                     || matches!(&step,ac::Step::Recorded{carried} if !carried.logins.is_empty())
                 {
                     return Err(Code::BAD_REQUEST);
@@ -416,18 +423,35 @@ pub(super) fn routes(
     }
     let session_login = cfg.offers().session_login;
     let show_login = cfg.settings_providers && cfg.settings_login;
+    let owner = format!("person:{}", cfg.signin.owner);
     let handler = post(
         move |Extension(caller): Extension<Caller>,
               headers: axum::http::HeaderMap,
               body: axum::body::Bytes| async move {
             let (who, cmd) = person_command(caller, &body)?;
             let target = headers.get("x-matrix-account");
+            let fresh = route.account.as_ref().is_some_and(|a| a.fresh());
+            if fresh
+                && (who != owner
+                    || (matches!(
+                        cmd,
+                        Command::BeginLogin(_)
+                            | Command::LoginStatus(_)
+                            | Command::SubmitLoginCode(_)
+                            | Command::CancelLogin(_)
+                    ) && (!headers.contains_key("x-matrix-provider-digest")
+                        || (matches!(cmd, Command::BeginLogin(_))
+                            && !headers.contains_key("x-matrix-login-machine")))))
+            {
+                return Err(Code::FORBIDDEN);
+            }
             if let Some(digest) = headers.get("x-matrix-provider-digest") {
                 let account = route.account.as_ref().ok_or(Code::FORBIDDEN)?;
                 if !session_login
                     || target.is_none()
                     || digest.as_bytes() != account.provider_generation_digest.as_bytes()
-                    || !matches!(account.provider.as_str(), "codex" | "antigravity" | "grok")
+                    || (!fresh
+                        && !matches!(account.provider.as_str(), "codex" | "antigravity" | "grok"))
                     || (account.provider == "grok" && matches!(cmd, Command::SubmitLoginCode(_)))
                     || !matches!(
                         cmd,

@@ -77,8 +77,9 @@ def read(lines, before=None):
 
 def settled(ask, log, before, sleep):
     """New faults, what nobody knows, and what is only told. `ask` gives the answer of /healthz, `log` the lines since the
-    change; both give None if that fails. Without a doubt the first look is enough."""
-    doubt, looks = False, 0
+    change; both give None if that fails. Without a doubt the first look is enough. A fault that only the last one shows gets
+    one more."""
+    doubt, looks, last, more = False, 0, [], False
     while True:
         looks += 1
         health, lines = ask(), log()
@@ -87,7 +88,10 @@ def settled(ask, log, before, sleep):
         unread = bool(health) and health.get("records_checked") is False
         doubt = doubt or bool(new or hints or not health or lines is None)
         if not (doubt and looks < LOOKS or unread and looks < READS):
-            break
+            if more or set(new) <= set(last):
+                break
+            more = True
+        last = new
         sleep(PAUSE)
     unknown = [text for text, is_so in (("/healthz does not answer", not health), ("the log cannot be read", lines is None),
                                         ("not every record was read", unread)) if is_so]

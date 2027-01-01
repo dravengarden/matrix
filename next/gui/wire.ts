@@ -1,4 +1,5 @@
 import { documentCard } from "./documents.ts";
+import { callLine, source } from "./notices.ts";
 import { decisionId, questionFields, QuestionReceipts } from "./questions.ts";
 // The part of the present GUI's own message format that this adapter speaks.
 // It stays inside the page. No server ever sends or receives it.
@@ -69,37 +70,8 @@ const count = (raw: unknown): number =>
 
 export interface Notice {
   readonly entry: T_Entry;
-  readonly href: string | undefined;
-}
-
-// Render the service's fixed notice, never the worker's echo or child output.
-// A closed widget gives the existing notice renderer a link and no actions.
-function noticeUpdate(id: string, { entry, href }: Notice): Json {
-  const title = "Call notice";
-  const warning = entry.text.includes("unclear") || entry.text.includes("a person must look");
-  return {
-    sessionUpdate: "notice",
-    title,
-    description: entry.text,
-    severity: warning ? "warning" : "info",
-    ...(href === undefined
-      ? {}
-      : {
-          _cowboy: {
-            widget: {
-              widgetId: "call-notice:" + id,
-              stateVersion: 1,
-              closed: true,
-              document: {
-                schema: "cowboy.widget/1",
-                title,
-                summary: entry.text,
-                root: { type: "link", label: "Open child session", to: { kind: "url", url: href } },
-              },
-            },
-          },
-        }),
-  };
+  /** The name of the session a call ran in. */
+  readonly title: string | undefined;
 }
 
 /** One stored worker frame becomes at most one message for the GUI. `peer`:
@@ -289,16 +261,22 @@ export function priorEdges(rows: readonly Envelope[]): Set<string> {
 function showUpdate(event:Json,base:{session_id:string;seq:number},stored:Frame,notice:Notice|undefined,peer:boolean):Shown{
   const rawUpdate = event["update"];
   if (!record(rawUpdate) || hidden.has(text(rawUpdate["sessionUpdate"]))) return nothing;
-  if (
-    rawUpdate["sessionUpdate"] === "user_message_chunk" &&
-    notice?.entry.origin !== undefined &&
-    stored.prompt === notice.entry.prompt
-  ) {
-    const id = notice.entry.origin.call;
-    return {
+  if (rawUpdate["sessionUpdate"] === "user_message_chunk" && stored.prompt !== undefined && stored.prompt === notice?.entry.prompt) {
+    // Render the recorded text. The worker's echo only stands in for one that
+    // the service left out.
+    const { origin, prompt, text: kept } = notice.entry;
+    const echo = record(rawUpdate["content"]) ? text(rawUpdate["content"]["text"]) : "";
+    const recorded = kept === "" ? echo : kept;
+    const from = source(prompt, recorded) ?? (origin === undefined ? undefined : "session_notice");
+    if (from !== undefined) return {
       tag: "envelope",
-      notice: id,
-      envelope: { ...base, kind: "update", update: noticeUpdate(id, notice) },
+      notice: prompt,
+      envelope: { ...base, kind: "update", update: {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "text", text: from === "managed_call" ? callLine(recorded, notice.title) : recorded },
+        promptOrigin: { actor: "cowboy", source: from },
+        autoResumed: true,
+      } },
     };
   }
   // ACP v2 sends a complete checklist, including an empty list to

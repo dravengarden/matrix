@@ -607,6 +607,11 @@ impl Joined {
         control: Option<control::Order>,
     ) -> Result<Response> {
         let (op, session) = request.key().context("expected command")?;
+        // Everything else tells a notice by this prefix.
+        ensure!(
+            notice.is_some() || !op.starts_with("notice:"),
+            "not accepted: reserved operation"
+        );
         let mut registration = self.find_registration(session)?;
         let drawing = call.as_ref().is_some_and(calls::Record::draws);
         let create = matches!(request, Request::Create(_));

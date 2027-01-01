@@ -407,7 +407,9 @@ impl Ledger for Host {
             if let Some(i) = &self.intake {
                 i.save_pause(tx, session, mark.is_some() || others, self.now)?;
             }
-            summary::record(tx, session, self.now, self.intake.as_ref())?;
+            // The words of a notice never become the title of its receiver.
+            let asked = self.intake.as_ref().filter(|i| i.notice.is_none());
+            summary::record(tx, session, self.now, asked)?;
             if self.intake.is_some() {
                 manage::wanted(tx, session)?;
                 if !self.intake.as_ref().is_some_and(|i| i.create) {

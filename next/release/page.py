@@ -346,6 +346,16 @@ def lost(before, after):
                     yield f"{session}: fewer rows in {table}"
 
 
+def first_answer():
+    """One answer may be missed right after a switch. A service that gives none in the time of `settled` is a fault."""
+    for look in range(faults.LOOKS):
+        if look:
+            time.sleep(faults.PAUSE)
+        if health := told():
+            return health
+    return {}
+
+
 def rolling_ready(health):
     # switch.sh has verified the original work. Do not undo that decision
     # solely for a sleeping laptop or an absent secondary Machine.
@@ -371,7 +381,7 @@ def healthy(page, before, *, rolling=False):
     """What a person would notice. Returns the faults."""
     curl = lambda path: subprocess.run(["curl", "-sS", "-m", "20", "--compressed", SITE + path], capture_output=True).stdout
     bad = [f"{path} is another file" for path, file in (("/", "index.html"), ("/sw.js", "sw.js")) if curl(path) != (page / file).read_bytes()]
-    health = json.loads(curl("/healthz") or "{}")
+    health = first_answer()
     rows = health.get("machine_away_since_ms")
     if isinstance(rows, dict):
         health["machine_away_since_ms"] = {name: since for name, since in rows.items() if name not in SPARE}

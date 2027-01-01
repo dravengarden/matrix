@@ -121,7 +121,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> account_authority::Stream for Con
     }
 }
 
-mod documents;
 pub(super) mod extensions;
 mod reclaim;
 mod search;
@@ -141,7 +140,6 @@ struct Presence {
     /// Its key from the proof, for the wipe of an account without a place here.
     recipient: Option<String>,
     programs: search::Searches,
-    translation: Option<documents::Pending>,
     active: Option<Connection>,
     away: Option<u64>,
 }
@@ -154,6 +152,7 @@ struct Peer {
     presence: Mutex<Presence>,
 }
 pub struct Machines {
+    browser_owner: String,
     traces: Option<crate::join::traces::Traces>,
     service_id: String,
     memory: Arc<memory::Relay>,
@@ -205,7 +204,6 @@ impl Machines {
                             views: search::Searches::views(),
                             recipient: None,
                             programs: search::Searches::programs(),
-                            translation: None,
                             active: None,
                             away: Some(now()),
                         }),
@@ -215,6 +213,7 @@ impl Machines {
             .collect();
         Ok(Arc::new(Self {
             traces,
+            browser_owner: cfg.signin.owner.clone(),
             service_id: cfg.service_id.clone(),
             memory: Arc::new(memory::Relay::new(
                 cfg.memory_backend.as_ref().filter(|_| cfg.session_memory),
@@ -253,6 +252,19 @@ impl Machines {
             })
     }
 
+    pub(super) fn browser_login(
+        &self,
+        machine: &str,
+        account: &machine_wire::ProviderAccountId,
+    ) -> Option<&super::storage::login::Login> {
+        self.peers
+            .get(machine)?
+            .routes
+            .iter()
+            .find(|r| r.subscription_id() == Some(account))?
+            .login()
+    }
+
     pub(super) fn login(
         &self,
         route: &Route,
@@ -264,19 +276,62 @@ impl Machines {
         let active = state
             .active
             .filter(|_| state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review());
-        // Do not reserve a Google login while its connection lacks evidence.
-        // Link checks again at the write itself. Status remains available.
+        // Check before reserving a generation and again at the write.
         use crate::account_client::generated::AccountCommand;
         let login = route.login().context("login unavailable")?;
-        let needs_floor = login.google()
-            && matches!(
+        let subscription = route.subscription_id();
+        if let Some(account) = subscription {
+            if matches!(
                 cmd,
                 AccountCommand::BeginLogin(_) | AccountCommand::SubmitLoginCode(_)
-            );
+            ) {
+                ensure!(
+                    self.browser_ready(&route.machine).is_ok(),
+                    "browser unavailable"
+                );
+            }
+            if matches!(cmd, AccountCommand::SubmitLoginCode(_)) {
+                let seen = self
+                    .browser_seen(&route.machine, account.as_str())
+                    .context("account browser closed")?;
+                ensure!(seen.state.running(), "account browser closed");
+                super::browser::verify_instance(
+                    self,
+                    &self.browser_owner,
+                    &route.machine,
+                    account,
+                    &seen,
+                )
+                .map_err(anyhow::Error::msg)?;
+            }
+        }
+        let vendor = if subscription.is_some() {
+            Some(machine_link::Vendor::Anthropic)
+        } else {
+            login.google().then_some(machine_link::Vendor::Google)
+        };
         let online = active.is_some()
-            && (!needs_floor || peer.link.floor_reader()(machine_link::Vendor::Google).is_ok());
+            && (!matches!(
+                cmd,
+                AccountCommand::BeginLogin(_)
+                    | AccountCommand::SubmitLoginCode(_)
+                    | AccountCommand::Logout(_)
+            ) || vendor.is_none_or(|v| peer.link.floor_reader()(v).is_ok()));
         login.operate(route, cmd, who, online, &|c| {
-            active.is_some_and(|id| peer.link.login(id, c).is_ok())
+            active.is_some_and(|id| {
+                if let Some(a) = subscription
+                    && matches!(
+                        c,
+                        machine_wire::MachineCommand::BeginNativeLogin { .. }
+                            | machine_wire::MachineCommand::SubmitLoginCode { .. }
+                            | machine_wire::MachineCommand::NativeLogout { .. }
+                    )
+                {
+                    peer.link.subscription_login(id, a, c).is_ok()
+                } else {
+                    peer.link.login(id, c).is_ok()
+                }
+            })
         })
     }
     /// Send the current credential of an account to each Machine that is there
@@ -375,6 +430,9 @@ impl Machines {
         self.peers
             .get(machine)
             .is_some_and(|p| p.presence.lock().unwrap().active.is_none())
+    }
+    pub(super) fn timings(&self) -> Option<&timings::Timings> {
+        self.traces.as_ref().map(|t| t.timings())
     }
     pub(super) fn away(&self) -> BTreeMap<String, Option<u64>> {
         self.peers
@@ -535,7 +593,6 @@ impl Machines {
             state.maximum = Some(hello.capacity.max_sessions);
             state.views.disconnected();
             state.programs.disconnected();
-            state.translation = None;
             peer.browsers.connected(id, hello.browser);
             state.active = Some(id);
             drop(state);
@@ -550,6 +607,16 @@ impl Machines {
                 connecting,
             );
         }
+        let mut line = self.traces.as_ref().map(|traces| {
+            let number = self.peers.keys().take_while(|id| **id != *name).count() as u64 + 1;
+            let since = session.peer.presence.lock().unwrap().away;
+            traces.machine(number, since.map_or(0, |at| now().saturating_sub(at)))
+        });
+        let mut ended = |why| {
+            if let Some(line) = &mut line {
+                line.end = why;
+            }
+        };
         let mut refresh = session.refresh()?;
         let revoked = access.revoked();
         tokio::pin!(revoked);
@@ -558,11 +625,11 @@ impl Machines {
         while !ws.lock().unwrap().stuck(SILENCE) {
             tokio::select! {
                 biased;
-                _=&mut revoked=>break,
-                _=tokio::time::sleep_until(deadline)=>break,
-                _=&mut rx=>break,
+                _=&mut revoked=>{ended("revoked");break},
+                _=tokio::time::sleep_until(deadline)=>{ended("silent");break},
+                _=&mut rx=>{ended("replaced");break},
                 _=async { if let Some(at)=refresh {tokio::time::sleep_until(at).await} else {std::future::pending::<()>().await} }=>{refresh=session.refresh()?},
-                moved=poll_fn(|cx|ws.lock().unwrap().drain(cx))=>{if moved.is_err(){break}},
+                moved=poll_fn(|cx|ws.lock().unwrap().drain(cx))=>{if moved.is_err(){ended("broken");break}},
                 frame=poll_fn(|cx|ws.lock().unwrap().next(cx))=>{
                     match frame {
                         Some(Ok(Message::Text(text)))=>{
@@ -585,7 +652,6 @@ impl Machines {
                                 if let Ok(MachineFrame::Event{event})=&decoded {
                                     if peer.browsers.received(event) {return Ok(())}
                                     if state.extensions.receive(event) {return Ok(())}
-                                    if documents::answered(&mut state.translation,event){return Ok(())}
                                     if state.searches.answered(event) || state.views.answered(event) || state.programs.answered(event) {return Ok(())}
                                     if let Some(work)=workspace::response(&mut state.preparing,event)? {
                                         work.wake_dispatch();
@@ -619,7 +685,7 @@ impl Machines {
                             if floor {refresh=session.refresh()?}
                         }
                         Some(Ok(Message::Ping(_) | Message::Pong(_)))=>{},
-                        _=>break,
+                        _=>{ended("closed");break},
                     }
                 }
             }
@@ -658,7 +724,6 @@ impl Drop for Session {
             state.searches.disconnected();
             state.views.disconnected();
             state.programs.disconnected();
-            state.translation = None;
             state.away.get_or_insert_with(now);
         }
     }

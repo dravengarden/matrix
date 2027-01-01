@@ -49,7 +49,10 @@ class Faults(unittest.TestCase):
     def release(self, rows, was, *answers, log=(), old=()):
         """What the release tool finds after a change. `old` is the log of the minute before it, `log` the one since, or None."""
         answers, self.slept = list(answers), 0
-        look = Mock(side_effect=lambda: json.dumps(answers.pop(0) if len(answers) > 1 else answers[0]).encode())
+
+        def look():
+            answer = answers.pop(0) if len(answers) > 1 else answers[0]
+            return answer if isinstance(answer, bytes) else json.dumps(answer).encode()
 
         def run(cmd, **_):
             return Mock(returncode=0, stdout=look() if cmd[-1].endswith("healthz") else b"page")
@@ -135,6 +138,19 @@ class Faults(unittest.TestCase):
     def test_what_comes_later_is_seen_after_a_line(self):
         late = [health()] * 3 + [health("n-b")]
         self.assertEqual(len(self.check({"n-b": {}}, *late, log=["Dispatch left n-b out at line: unreadable"])[0]), 1)
+
+    def test_a_fault_in_the_last_look_gets_one_more(self):
+        late, line = [health()] * faults.LOOKS + [health("n-b")], ["Dispatch left n-a out at line: unreadable"]
+        self.assertEqual(self.check({"n-b": {}}, *late, health(), log=line)[0], [], "it was short")
+        self.assertEqual(self.slept, faults.LOOKS)
+        self.assertEqual(len(self.check({"n-b": {}}, *late, log=line)[0]), 1, "it stays")
+
+    def test_a_missed_first_answer_is_no_fault(self):
+        for missed in (b"", b"<html>502 Bad Gateway</html>"):
+            self.assertEqual(self.check({}, missed, health())[0], [])
+            self.assertEqual(self.slept, 1)
+            self.assertEqual(len(self.check({"n-b": {}}, missed, health("n-b"))[0]), 1, "what it says then counts")
+            self.assertEqual(self.check({}, missed)[0], ["health {}", "unknown: /healthz does not answer"], "it never answers")
 
     def test_it_waits_until_every_record_was_read(self):
         reading = dict(health(), records_checked=False)

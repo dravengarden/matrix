@@ -74,7 +74,7 @@ export function reviewResult(text: string, path: string): Json {
 }
 
 /** Read the exact call's attempt. A later reply in the same child cannot replace it. */
-export async function selectionResult(service: Service, session: string, call: string, path: string): Promise<Json> {
+export async function exactResult(service: Service, session: string, call: string): Promise<{ text: string; earlier?: number; truncated?: true }> {
   let text = "", offset = 0, earlier = 0;
   for (let n = 0; n < PAGES; n++) {
     const ask = decodeReviewRead({session, result:{call, offset}});
@@ -84,9 +84,14 @@ export async function selectionResult(service: Service, session: string, call: s
     text += page.value.text;
     earlier = page.value.earlier ?? 0;
     const next = page.value.next ?? 0;
-    if (next === 0) return {...reviewResult(text, path), ...(earlier > 0 ? {earlier} : {})};
+    if (next === 0) return {text, ...(earlier > 0 ? {earlier} : {})};
     if (next <= offset) break;
     offset = next;
   }
   return {text, truncated:true};
+}
+
+export async function selectionResult(service: Service, session: string, call: string, path: string): Promise<Json> {
+  const result = await exactResult(service, session, call);
+  return result.truncated === true ? {...result} : {...result, ...reviewResult(result.text, path)};
 }

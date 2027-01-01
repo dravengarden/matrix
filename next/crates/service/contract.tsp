@@ -150,7 +150,8 @@ model Transcript { events: Events; first: Count; last: Count; }
 // part of a very long one ended.
 alias SearchText = NonBlankText<256>;
 model TranscriptSearch { session: Id; text: SearchText; before?: Count; }
-model FoundMessage { position: Count; person: CallFlag; text: Detail; }
+enum FoundBy { session, notice }
+model FoundMessage { position: Count; person: CallFlag; by?: FoundBy; text: Detail; }
 alias FoundMessages = List<FoundMessage, 30>;
 model SearchResult { found: FoundMessages; before?: Count; }
 // The open conversation as it grows: one line for every change, with the
@@ -319,7 +320,7 @@ model CallResult { call: Id; offset?: Count; chars?: Count; }
 model CallCancel { call: Id; }
 alias CallDomain = "calls";
 model CallReceipt { domain: CallDomain; operation: Id; }
-model Call { call: Id; child: Id; purpose: CallPurpose; state: CallState; reason?: Detail; approval_waiting: CallFlag; }
+model Call { call: Id; child: Id; purpose: CallPurpose; state: CallState; reason?: Detail; approval_waiting: CallFlag; created_ms?: Count; ended_ms?: Count; }
 model CallPage { calls: Calls; next?: Count; }
 alias Calls = List<Call, 64>;
 /** `earlier`: messages before the answer that are not part of it. */
