@@ -35,6 +35,7 @@ mod automation_worker;
 pub(crate) use mcp_launch::{ManagedResumeProbe, probe_worker_capability};
 mod cleanups;
 mod core_overflow;
+mod core_queue;
 mod deleted_session_cleanup;
 mod direct_era;
 mod runtime_cleanup;
@@ -447,6 +448,7 @@ struct Broker {
     ensure_ingress_seq: AtomicU64,
     permanently_deleted_sessions: Mutex<HashSet<String>>,
     dispatched_prompts: Mutex<wrap_up::DispatchedPrompts>,
+    running_commands: core_queue::Running,
     pending_core_commands: Mutex<HashMap<String, usize>>,
     /// Account stops must not be undone by ordinary reset or hibernation.
     /// Cache only; the auth store retains stop intent across resident restarts.
@@ -546,6 +548,7 @@ impl Broker {
             ensure_ingress_seq: AtomicU64::new(1),
             permanently_deleted_sessions: Mutex::new(HashSet::new()),
             dispatched_prompts: Mutex::new(wrap_up::DispatchedPrompts::default()),
+            running_commands: core_queue::Running::default(),
             pending_core_commands: Mutex::new(HashMap::new()),
             account_quiesced_sessions: Mutex::new(HashSet::new()),
             deletion_journal: Mutex::new(None),

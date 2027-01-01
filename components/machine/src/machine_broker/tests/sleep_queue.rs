@@ -157,3 +157,48 @@ async fn same_session_message_stays_behind_exit() {
 async fn line_cut_drops_queued_work_but_not_exit_fence() {
     same_session(true).await
 }
+
+#[tokio::test(start_paused = true)]
+async fn four_exits_maximum_and_generation_is_a_barrier() {
+    let (b, _, _) = reconnecting_worker_fixture();
+    let b = Arc::new(b);
+    let names = ["a", "b", "c", "d", "e"];
+    let mut workers = names.map(|id| worker(&b, id));
+    let mut other = worker(&b, "other");
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let lease = b.install_controller(tx);
+    let (q, task) = wrap_up::spawn_core_command_loop(b.clone());
+    for id in names {
+        b.direct_worker_pids.lock().insert(id.into(), u32::MAX);
+        wrap_up::enqueue_leased_core_command(&b, lease, &q, sleep(id)).unwrap();
+    }
+    for cmd in [
+        prompt("other", "notice"),
+        CoreCommand::SetDesiredGeneration {
+            generation: "gen-1".into(),
+            worker_command: None,
+        },
+    ] {
+        wrap_up::enqueue_leased_core_command(&b, lease, &q, cmd).unwrap();
+    }
+    for rx in &mut workers[..4] {
+        assert!(matches!(next(rx).await, WorkerCommand::Stop { .. }));
+    }
+    assert!(matches!(
+        next(&mut other).await,
+        WorkerCommand::Prompt { .. }
+    ));
+    assert!(workers[4].try_recv().is_err());
+    finish(&b, "b");
+    assert!(matches!(
+        next(&mut workers[4]).await,
+        WorkerCommand::Stop { .. }
+    ));
+    assert!(b.desired_generation.lock().is_empty());
+    for id in ["a", "c", "d", "e"] {
+        finish(&b, id);
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(*b.desired_generation.lock(), "gen-1");
+    task.abort();
+}
