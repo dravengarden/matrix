@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     oidc::{
         OidcProvider,
-        cardea_v4::{Profile, V1_ISSUER, cardea_v4_loopback_provider, loopback_provider},
+        cardea_v4::{Profile, cardea_v4_loopback_provider},
     },
     store::Store,
 };
@@ -35,32 +35,6 @@ fn key(tag: u8) -> HybridSigningKey {
 
 fn ed_key(tag: u8) -> machine::SigningKey {
     machine::SigningKey::from_seed(&[tag; 32])
-}
-
-fn v1_provider(root: &Path, port: u16) -> Arc<OidcProvider> {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let seed = root.join("seed");
-    let config = root.join("config");
-    fs::write(&seed, B64.encode([1; 32])).unwrap();
-    fs::write(
-        &config,
-        json!({
-            "protocol":"v1","issuer":V1_ISSUER,"origin":"https://cardea.stormbird.xyz",
-            "client_id":B64.encode([1;16]),"kid":ed_key(1).public_key().key_id(),
-            "client_private_key_file":seed,"account_epoch":1,"key_generation":1,
-            "capability_generation":2,"subject":"owner","account":"operator",
-            "redirect_uri":"https://matrix.stormbird.xyz/api/auth/providers/cardea/callback",
-            "action_audience":"https://matrix.stormbird.xyz",
-            "receipt_jwk":machine::PublicJwk::new(&ed_key(4).public_key()).unwrap()
-        })
-        .to_string(),
-    )
-    .unwrap();
-    for file in [&seed, &config] {
-        fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    loopback_provider(Arc::new(OidcProvider::load(&config).unwrap()), port)
 }
 
 fn issue<const V1: bool>(profile: &Profile) -> (CardeaApprovalProof, Value) {
@@ -283,7 +257,7 @@ impl Fixture {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let provider = if V1 {
-            v1_provider(dir.path(), port)
+            crate::cardea_fixture::v1_provider(dir.path(), port)
         } else {
             cardea_v4_loopback_provider(dir.path(), port)
         };
