@@ -41,6 +41,7 @@
  "delivery_policy": true,
  "supervisor": true,
  "maintenance": true,
+ "cache_renewal": true,
  "queue_control": true,
  "send_first": true,
  "queue_lease": true,

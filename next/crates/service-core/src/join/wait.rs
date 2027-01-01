@@ -73,6 +73,9 @@ pub(super) struct Runtime {
     pub(super) gates: BTreeMap<String, std::mem::Discriminant<StartGate>>,
     pub(super) retry_idle: BTreeMap<String, Instant>,
     pub(super) idle: BTreeMap<String, (String, u64, Instant)>,
+    /// When to look again whether a session rested too long, and which did.
+    pub(super) cache_look: BTreeMap<String, Instant>,
+    pub(super) cache_due: std::collections::BTreeSet<String>,
     pub(super) person: BTreeMap<String, person_send::Sent>,
 }
 

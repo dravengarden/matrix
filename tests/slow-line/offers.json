@@ -27,6 +27,7 @@
   "context": true,
   "compact": true,
   "clear_conversation": true,
+  "cache_renewal": true,
   "steer": true,
   "slash_commands": true,
   "settings_about": true,

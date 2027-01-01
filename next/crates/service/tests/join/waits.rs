@@ -6,7 +6,10 @@ async fn history(h: &Process, s: &str) -> Result<Value> {
     api(h, &json!({"tag":"history","session":s})).await
 }
 fn config(root: &Path, idle: Option<u64>, pace: u64) -> Result<PathBuf> {
-    let cfg = prepare(root)?;
+    config_for(root, "codex", idle, pace)
+}
+fn config_for(root: &Path, provider: &str, idle: Option<u64>, pace: u64) -> Result<PathBuf> {
+    let cfg = prepare_for(root, provider)?;
     let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     settings["account"]["policy"]["limits"]["sessions_at_once"] = json!(1);
     settings["account"]["policy"]["first_start_ms"] = json!(pace);
@@ -275,6 +278,8 @@ mod mute;
 mod pausing;
 #[path = "purge.rs"]
 mod purge;
+#[path = "renewal.rs"]
+mod renewal;
 #[path = "restored.rs"]
 mod restored;
 #[path = "maintenance.rs"]
