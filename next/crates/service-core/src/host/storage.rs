@@ -695,6 +695,7 @@ fn choices(
     {
         list["call_stop"] = json!(true);
     }
+    list["delegated"] = json!(true);
     if cfg.call_clear && cfg.call_view {
         list["call_clear"] = json!(true);
     }

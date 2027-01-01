@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 pub mod acts;
 pub mod content;
 pub mod create;
+mod delegated;
 mod goal;
 pub mod inline;
 pub(crate) mod routes;

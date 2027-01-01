@@ -3,6 +3,8 @@ use super::*;
 
 #[path = "control_create.rs"]
 mod created;
+#[path = "control_delegated.rs"]
+mod delegated;
 #[path = "control_sessions.rs"]
 mod sessions;
 

@@ -399,6 +399,20 @@ export function decodeApprove(raw: unknown): T_Approve | Refusal {
   return { tag: v_tag, operation: v_operation, session: v_session, epoch: v_epoch, sequence: v_sequence, request: v_request, option: v_option, ...(v_answer === undefined ? {} : { answer: v_answer }) };
 }
 
+export type T_AskedSessions = readonly T_Id[];
+
+export function decodeAskedSessions(raw: unknown): T_AskedSessions | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 128) return new Refusal("", "length <= 128", raw.length);
+  const values = new Array<T_Id>();
+  for (const item of raw) {
+    const value = decodeId(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
 export type T_UploadKind = "image" | "file";
 
 export function decodeUploadKind(raw: unknown): T_UploadKind | Refusal {
@@ -773,19 +787,4 @@ export type T_CallNotice = "none" | "owed" | "queued" | "dropped";
 
 export function decodeCallNotice(raw: unknown): T_CallNotice | Refusal {
   return raw === "none" || raw === "owed" || raw === "queued" || raw === "dropped" ? raw : new Refusal("", "none | owed | queued | dropped", raw);
-}
-
-export type T_CallOrigin = { readonly call: T_Id; readonly child: T_Id };
-
-export function decodeCallOrigin(raw: unknown): T_CallOrigin | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["call", "child"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
-  const v_call = decodeId(raw["call"]);
-  if (v_call instanceof Refusal) return v_call.at("call");
-  if (!Object.hasOwn(raw, "child")) return new Refusal("child", "required");
-  const v_child = decodeId(raw["child"]);
-  if (v_child instanceof Refusal) return v_child.at("child");
-  return { call: v_call, child: v_child };
 }

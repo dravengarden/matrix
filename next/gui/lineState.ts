@@ -28,7 +28,7 @@ import { type Send, NO_DRAFTS, type Known, older, type Growing, queued, unclear,
 
 // Managed calls are reached through the parent. Never hide a row whose
 // parent has no Calls entry, or which requires a direct person action.
-function sidebarFacts(summary: T_Summary, parent: T_Summary | undefined): Json {
+export function sidebarFacts(summary: T_Summary, parent: T_Summary | undefined): Json {
   const call = summary.call;
   const managed = call !== undefined && parent?.calls === true && parent.session !== summary.session &&
     parent.trashed_ms === undefined && summary.trashed_ms === undefined && summary.queued === 0 &&

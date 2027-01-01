@@ -284,6 +284,7 @@ async fn application(
         .merge(call_stop::routes(cfg, service.clone()))
         .merge(service.visibility_routes(cfg.call_clear && cfg.call_view))
         .merge(service.linked_routes(cfg.create_context))
+        .merge(service.delegated_routes())
         .merge(service.handoff_routes(!blocked))
         .merge(service.pin_routes(cfg.message_pins))
         .merge(service.artifact_routes(widgets || !cfg.image_generations.is_empty()))
