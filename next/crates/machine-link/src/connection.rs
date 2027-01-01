@@ -702,6 +702,7 @@ impl<L: Ledger> Inner<L> {
             Ok(MachineFrame::Runtime {
                 frame: Frame::Heartbeat {},
             }) => Ok(()),
+            Ok(MachineFrame::Heartbeat { .. }) if self.phase == Phase::Online => self.retry_rolls(),
             Ok(MachineFrame::Heartbeat { .. }) => Ok(()),
             Ok(MachineFrame::Runtime {
                 frame: Frame::WorkerEvent { .. },

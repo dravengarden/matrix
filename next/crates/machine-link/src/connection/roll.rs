@@ -90,26 +90,54 @@ impl<L: Ledger> Inner<L> {
         }
         self.invalidate(&id);
         self.workers.insert(id.clone(), w.clone());
-        let asked = self.rolls.0.get(&id).is_some_and(|(_, asked)| *asked);
-        let ask = !asked && idle(w);
-        self.rolls
-            .0
-            .insert(id.clone(), (w.worker_epoch.clone(), asked || ask));
-        if ask {
-            self.send(wire::runtime(Frame::CoreCommand {
-                command: machine_wire::CoreCommand::HibernateSession {
-                    ended_questions: None,
-                    session_id: id,
-                    command_id: format!("{PREFIX}{}", w.worker_epoch),
-                    expected_worker_epoch: Some(w.worker_epoch.clone()),
-                },
-            }))?;
+        if !self.rolls.is(&id, &w.worker_epoch) {
+            self.rolls
+                .0
+                .insert(id.clone(), (w.worker_epoch.clone(), false));
         }
+        self.sleep_replacement(&id)?;
         Ok(true)
     }
 
-    /// The answer to that request. A refused one is repeated with the next
-    /// snapshot.
+    fn sleep_replacement(&mut self, id: &str) -> Result<(), Error> {
+        let Some((epoch, asked)) = self.rolls.0.get_mut(id) else {
+            return Ok(());
+        };
+        if *asked
+            || !self
+                .workers
+                .get(id)
+                .is_some_and(|w| w.worker_epoch == *epoch && idle(w))
+        {
+            return Ok(());
+        }
+        *asked = true;
+        let command = machine_wire::CoreCommand::HibernateSession {
+            ended_questions: None,
+            session_id: id.to_owned(),
+            command_id: format!("{PREFIX}{epoch}"),
+            expected_worker_epoch: Some(epoch.clone()),
+        };
+        self.send(wire::runtime(Frame::CoreCommand { command }))
+    }
+
+    // A Running snapshot can precede release of the Machine's launch fence.
+    // After a refusal an idle worker may never send another snapshot. The
+    // Machine rechecks the epoch and idleness under its reservation lock.
+    pub(super) fn retry_rolls(&mut self) -> Result<(), Error> {
+        let waiting: Vec<_> = self
+            .rolls
+            .0
+            .iter()
+            .filter(|(_, (_, asked))| !asked)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in waiting {
+            self.sleep_replacement(&id)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn roll_answer(&mut self, session: &str, command: &str, accepted: bool) -> bool {
         let Some(epoch) = command.strip_prefix(PREFIX) else {
             return false;
