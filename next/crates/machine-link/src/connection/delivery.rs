@@ -684,7 +684,7 @@ impl<L: Ledger> Link<L> {
             }
             CollectPortableUsage { request, .. } => {
                 vault = Some((request.plugin_id.clone(), request.account_id.clone()));
-                request.plugin_id == "antigravity"
+                matches!(request.plugin_id.as_str(), "codex" | "antigravity")
                     && !request.account_id.is_default()
                     && request.auth_generation > 0
                     && request.payload["token_refresh"] == false
@@ -768,7 +768,7 @@ impl<L: Ledger> Link<L> {
                 BeginNativeLogin { provider, .. } | QueryNativeProfile { provider, .. } => {
                     super::vendor(provider)
                 }
-                CollectPortableUsage { .. } => Some(crate::Vendor::Google),
+                CollectPortableUsage { request, .. } => super::vendor(&request.plugin_id),
                 CollectNativeUsage { profile, .. } => super::vendor(&profile.provider_id),
                 BeginLogin { provider, .. } if provider == "antigravity" => {
                     Some(crate::Vendor::Google)

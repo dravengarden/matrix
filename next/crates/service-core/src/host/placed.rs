@@ -87,7 +87,16 @@ impl Ledger for Placed {
     }
     fn windows(&self, b: &Session, id: &str, report: &str) {
         if let Some(r) = self.routes.get(&b.account) {
-            let _ = r.service.record_windows(b, id, report, now());
+            let pin = b.launch.provider_auth_generation;
+            let row = match (r.login(), pin) {
+                (Some(login), Some(pin)) => login.observed_for(&b.account, pin),
+                (_, pin) => pin.map(|pin| (b.account.clone(), pin)),
+            };
+            if let Some((scope, login)) = row {
+                let _ = r
+                    .service
+                    .record_windows(b, (&scope, login), id, report, now());
+            }
         }
     }
     fn side_result(

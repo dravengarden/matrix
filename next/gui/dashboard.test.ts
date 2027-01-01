@@ -370,7 +370,7 @@ test("only manual Codex refresh asks a worker and a missing window stays unknown
     rate_limits: { rateLimits: { secondary: { usedPercent:10, windowDurationMins:10080 } } } });
   for (const a of choice.accounts.slice(1)) await read(api + "/bound-" + a.scope + "/usage","POST");
   expect(posts).toEqual([]);
-  expect(await (await read("/api/usage","POST"))?.text()).toContain("No compatible Codex worker");
+  expect(await (await read("/api/usage","POST"))?.text()).toContain("No Machine could be asked");
   expect(posts).toEqual(["/v1/settings/usage/personal"]);
 });
 

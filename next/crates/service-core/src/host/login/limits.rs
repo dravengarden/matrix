@@ -1,6 +1,9 @@
-//! The Google limits of one signed-in account, for one question of the timer
-//! or of a person, see `storage/quotas.rs`. The Machine first proves the stored profile, then runs the usage reader of
-//! the installed signed package. Nothing here asks twice.
+//! The limits of one signed-in account, for one question of the timer or of a
+//! person, see `storage/quotas.rs`. The Machine runs the usage reader of the
+//! installed signed package: for a native Google sign-in after it proved the
+//! stored profile, for a shared one of Google or Codex with its exact replica.
+//! Only the real Codex program talks to OpenAI, and the reader may never renew
+//! the credential. Nothing here asks twice.
 use super::*;
 use crate::account_contract::{Limit, Quota};
 use machine_link::Gate as _;
@@ -12,6 +15,7 @@ pub(super) struct Reading {
     id: String,
     row: Option<Row>,
     replica: Option<u64>,
+    login: Option<u64>,
     // The time this question took.
     reserved: u64,
     // The first answer proves the profile, the second carries the figures.
@@ -33,6 +37,33 @@ fn reason(detail: Option<&str>) -> &'static str {
         Some("native_usage_busy" | "portable_usage_busy" | "account_busy") => "busy",
         _ => "no_reading",
     }
+}
+
+/// The two windows of a Codex subscription. They are known by their length,
+/// never by their place. A limit that is used up is a reading as well.
+fn windows(payload: Option<&serde_json::Value>, at: u64) -> Option<Quota> {
+    let payload = payload?;
+    if !matches!(payload["status"].as_str(), Some("available" | "exhausted")) {
+        return None;
+    }
+    let mut quota = serde_json::json!({"read_ms": at});
+    for slot in ["primary", "secondary"] {
+        let window = &payload["rate_limits"]["rateLimits"][slot];
+        let name = match window["windowDurationMins"].as_u64() {
+            Some(300) => "short",
+            Some(10080) => "week",
+            _ => continue,
+        };
+        let used = window["usedPercent"]
+            .as_f64()
+            .filter(|n| (0.0..=100.0).contains(n))?;
+        quota[name] = serde_json::json!({"used": 100 - (100.0 - used).round() as u64});
+        if !window["resetsAt"].is_null() {
+            quota[name]["reset"] = window["resetsAt"].clone();
+        }
+    }
+    let quota: Quota = serde_json::from_value(quota).ok()?;
+    (quota.short.is_some() || quota.week.is_some()).then_some(quota)
 }
 
 /// The rows as the Machine orders and names them. A row that does not fit is
@@ -109,7 +140,7 @@ impl Route {
                     return false;
                 };
                 let n = request.auth_generation;
-                if login.usage_replica() != Some(n) || !google_ready(self) {
+                if login.usage_replica() != Some(n) || !usage_ready(self) {
                     return false;
                 }
                 link.read_shared_limits(conn, request_id, request, |send| {
@@ -118,7 +149,11 @@ impl Route {
                     }
                     login
                         .while_current(n, || {
-                            self.authority.unheld(&self.scope, send).ok().flatten()
+                            let passes = |hold: &ac::Hold| login.passes(hold);
+                            self.authority
+                                .observe_past(&self.scope, passes, |_| send())
+                                .ok()
+                                .flatten()
                         })
                         .flatten()
                 })
@@ -130,6 +165,15 @@ impl Route {
 }
 
 impl Login {
+    /// Whether the shared sign-in may be asked for its limits at all. The
+    /// sender looks once more, see [`Route::send_login`].
+    pub(in crate::host) fn unstopped(&self, route: &Route) -> bool {
+        usage_ready(route)
+            && route
+                .authority
+                .state(&route.scope)
+                .is_ok_and(|s| s.holds.iter().all(|hold| self.passes(hold)))
+    }
     /// Reserve once per account, after the native profile question or just
     /// before the single shared-account read. Never try another line after it.
     pub(in crate::host) fn read_limits(
@@ -143,13 +187,18 @@ impl Login {
             let generation = self.usage_replica().context("replica unavailable")?;
             let b = &self.binding;
             let id = nonce()?;
+            let mut payload = serde_json::json!({"operation":"collect","provider":b.provider,"activity":null,"token_refresh":false});
+            if b.provider == "codex" {
+                payload["provider"] = "openai".into();
+                payload["product"] = "OpenAI".into();
+            }
             let request = machine_wire::PortableUsageRequest {
                 account_id: b.account_id.clone(),
                 plugin_id: b.provider.clone(),
                 plugin_version: b.provider_version.clone(),
                 generation_digest: b.generation_digest.clone(),
                 auth_generation: generation,
-                payload: serde_json::json!({"operation":"collect","provider":"antigravity","activity":null,"token_refresh":false}),
+                payload,
             };
             if !reserve(reserved)? {
                 return Ok(None);
@@ -163,6 +212,7 @@ impl Login {
                     id,
                     row: None,
                     replica: Some(generation),
+                    login: self.usage_login(),
                     reserved,
                     reader: true,
                     answer,
@@ -206,6 +256,7 @@ impl Login {
             id,
             row: Some(row),
             replica: None,
+            login: None,
             reserved,
             reader: false,
             answer,
@@ -279,15 +330,24 @@ impl Login {
                 ..
             } if ours(request_id, true) => {
                 let reading = slot.take().unwrap();
-                let _ = reading.answer.send(
-                    if reading.replica.is_some() && self.usage_replica() != reading.replica {
+                let codex = self.binding.provider == "codex";
+                // A session may refresh the credential of Codex meanwhile.
+                // The figures are those of the same sign-in all the same.
+                let changed = if codex {
+                    self.usage_login() != reading.login
+                } else {
+                    self.usage_replica() != reading.replica
+                };
+                let _ = reading
+                    .answer
+                    .send(if reading.replica.is_some() && changed {
                         Err("sign_in_changed")
                     } else if *accepted {
-                        figures(payload.as_ref(), now()).ok_or("no_reading")
+                        let read = if codex { windows } else { figures };
+                        read(payload.as_ref(), now()).ok_or("no_reading")
                     } else {
                         Err(reason(detail.as_deref()))
-                    },
-                );
+                    });
                 true
             }
             _ => false,

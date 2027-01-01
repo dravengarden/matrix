@@ -623,13 +623,28 @@ impl<S: Store, C: Clock> Authority<S, C> {
         account: &str,
         send: impl FnOnce(&State) -> T,
     ) -> Result<Option<T>, Refusal> {
+        self.observe_past(account, |_| false, send)
+    }
+
+    /// As observe_unheld, but a hold that `passes` does not stop `send`.
+    /// `passes` must not wait or re-enter the authority either.
+    ///
+    /// # Errors
+    /// The account is not open.
+    pub fn observe_past<T>(
+        &self,
+        account: &str,
+        passes: impl Fn(&crate::Hold) -> bool,
+        send: impl FnOnce(&State) -> T,
+    ) -> Result<Option<T>, Refusal> {
         let account = self.account(account)?;
         let now = self.clock.now();
         let inner = lock(&account.inner);
         let state = inner.settled(&now);
         let over = over(&state, &now);
         // A change that is being stored may be a hold.
-        let held = inner.changing || state.holds.iter().any(|hold| !over.contains(&hold.id));
+        let stops = |hold: &crate::Hold| !over.contains(&hold.id) && !passes(hold);
+        let held = inner.changing || state.holds.iter().any(stops);
         Ok((!held).then(|| send(&state)))
     }
 }

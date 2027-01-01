@@ -1931,3 +1931,355 @@ fn claim_never_waits_for_delivery_while_holding_the_link() -> Result<()> {
     assert!(login.confirmed_credential().is_some());
     Ok(())
 }
+
+/// The Machine's reader of the shared Codex sign-in, as the service sees it.
+/// Every question is a frame with the Machine that got it.
+#[derive(Default)]
+struct CodexReader {
+    away: std::sync::Mutex<Vec<String>>,
+    asked: std::sync::Mutex<Vec<(String, Value)>>,
+    answer: std::sync::Mutex<Value>,
+}
+type CodexQuotas = Arc<super::super::super::dashboard::quotas::Quotas>;
+impl CodexReader {
+    fn week(&self, used: u64) {
+        *self.answer.lock().unwrap() = json!({"accepted":true,"payload":{"provider":"openai",
+            "status":"available","rate_limits":{"rateLimits":{
+                "primary":{"usedPercent":4,"windowDurationMins":300,"resetsAt":1900000000},
+                "secondary":{"usedPercent":used,"windowDurationMins":10080,"resetsAt":1900500000}}}}});
+    }
+    fn refuse(&self, code: &str) {
+        *self.answer.lock().unwrap() = json!({"accepted":false,"detail":code});
+    }
+    fn places(&self) -> Vec<String> {
+        let asked = self.asked.lock().unwrap();
+        asked.iter().map(|(machine, _)| machine.clone()).collect()
+    }
+    fn read(
+        &self,
+        place: &Route,
+        at: u64,
+        reserve: &dyn Fn(u64) -> Result<bool>,
+    ) -> Result<Option<tokio::sync::oneshot::Receiver<limits::Answer>>> {
+        if self.away.lock().unwrap().contains(&place.machine) {
+            anyhow::bail!("Machine offline")
+        }
+        let login = place.login().unwrap();
+        let answer = login.read_limits(at, reserve, &|frame| {
+            let frame = serde_json::to_value(frame).unwrap();
+            self.asked
+                .lock()
+                .unwrap()
+                .push((place.machine.clone(), frame));
+            true
+        })?;
+        if answer.is_some() {
+            let mut event = self.answer.lock().unwrap().clone();
+            event["event"] = json!("plugin_host_response");
+            event["started"] = json!(true);
+            event["request_id"] =
+                self.asked.lock().unwrap().last().unwrap().1["request_id"].clone();
+            let raw = json!({"type":"event","event":event}).to_string();
+            let Ok(MachineFrame::Event { event }) = machine_wire::decode(&raw) else {
+                panic!("bad event")
+            };
+            login.receive(place, &event, &raw, &|_| panic!("a second question"))?;
+        }
+        Ok(answer)
+    }
+    fn quotas(self: &Arc<Self>, w: &World) -> Result<CodexQuotas> {
+        use super::super::super::dashboard::quotas::Quotas;
+        let db = w.routes[NEAR].service.journal().clone();
+        db.write_with(crate::join::quota::install)?;
+        let routes = w.routes.iter().map(|r| (r.scope.clone(), r.clone()));
+        let reader = self.clone();
+        Ok(Quotas::with(
+            &routes.collect(),
+            db,
+            Box::new(move |place, at, reserve| reader.read(place, at, reserve)),
+            // No worker runs on either Machine.
+            Box::new(|_, _, _| Ok(false)),
+        ))
+    }
+}
+impl World {
+    /// The week that the page reads now. Both places give the same one.
+    fn week(&self) -> Option<u64> {
+        let db = self.routes[NEAR].service.journal();
+        let read = |r: &Route| {
+            let read = super::super::super::dashboard::codex_quota;
+            let quota = read(db, "scope", &r.scope, r).unwrap()?;
+            serde_json::to_value(quota).unwrap()["week"]["used"].as_u64()
+        };
+        let week = read(&self.routes[NEAR]);
+        assert_eq!(read(&self.routes[FAR]), week);
+        week
+    }
+    /// Time passes: the last question was this much earlier.
+    fn later(&self, ms: u64) {
+        let db = self.routes[NEAR].service.journal();
+        db.write_with(|tx| {
+            tx.execute("UPDATE settings_quota SET attempted=attempted-?", [ms])?;
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+/// The quota vanished: the account moved to the shared sign-in, and no
+/// session of it ran on any Machine. Its reader needs none.
+#[tokio::test]
+async fn codex_is_read_without_a_worker_after_the_shared_sign_in() -> Result<()> {
+    use super::super::super::dashboard::quotas::Answer;
+    let root = tempfile::tempdir()?;
+    let w = World::open(root.path())?;
+    let reader = Arc::new(CodexReader::default());
+    reader.week(23);
+    let q = reader.quotas(&w)?;
+    w.sign_in("first", "one")?;
+    w.settle(NEAR)?;
+    w.settle(FAR)?;
+    assert_eq!(q.refresh("scope").await, Answer::Read);
+    assert_eq!(w.week(), Some(23));
+    // One Machine, once, and it may not renew the sign-in.
+    let asked = reader.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    let request = &asked[0].1["request"];
+    assert_eq!(asked[0].1["command"], "collect_portable_usage");
+    assert_eq!(request["plugin_id"], "codex");
+    assert_eq!(request["auth_generation"], 1);
+    assert_eq!(
+        request["payload"],
+        json!({"operation":"collect","provider":"openai","product":"OpenAI",
+            "activity":null,"token_refresh":false})
+    );
+    // Both names of the account share the interval.
+    for label in ["scope", "scope-far"] {
+        assert_eq!(q.refresh(label).await, Answer::NotDue);
+    }
+    assert_eq!(reader.places().len(), 1);
+    Ok(())
+}
+
+fn codex_world(root: &Path) -> Result<(World, Arc<CodexReader>, CodexQuotas)> {
+    let w = World::open(root)?;
+    let reader = Arc::new(CodexReader::default());
+    reader.week(23);
+    let q = reader.quotas(&w)?;
+    w.sign_in("first", "one")?;
+    w.settle(NEAR)?;
+    w.settle(FAR)?;
+    Ok((w, reader, q))
+}
+
+#[tokio::test]
+async fn codex_asks_the_other_machine_only_while_one_is_away() -> Result<()> {
+    use super::super::super::dashboard::quotas::Answer;
+    let root = tempfile::tempdir()?;
+    let (w, reader, q) = codex_world(root.path())?;
+    // Both away: nothing leaves, and it costs no interval.
+    *reader.away.lock().unwrap() = vec!["node".into(), "far".into()];
+    assert_eq!(q.refresh("scope").await, Answer::Unavailable);
+    assert!(q.state("scope")?.is_none());
+    // One comes back, and then the other instead.
+    for (away, week) in [("far", 30), ("node", 40)] {
+        *reader.away.lock().unwrap() = vec![away.into()];
+        reader.week(week);
+        assert_eq!(q.refresh("scope").await, Answer::Read);
+        assert_eq!(w.week(), Some(week));
+        w.later(300_000);
+    }
+    assert_eq!(reader.places(), ["node", "far"]);
+    // A failed answer of one Machine is never a reason to ask the other.
+    reader.away.lock().unwrap().clear();
+    reader.refuse("portable_usage_failed");
+    assert_eq!(q.refresh("scope").await, Answer::Failed("no_reading"));
+    assert_eq!(reader.places().len(), 3);
+    assert_eq!(w.week(), Some(40), "the last value stays");
+    // The old service tries twice early, then ever later.
+    for (place, wait) in [(4, 105_000), (5, 165_000), (6, 600_000), (7, 1_200_000)] {
+        let state = q.state("scope")?.unwrap();
+        assert_eq!(state.failed.as_deref(), Some("no_reading"));
+        assert_eq!(state.next_ms - state.last_ms, wait);
+        w.later(wait - 5_000);
+        assert_eq!(q.refresh("scope").await, Answer::NotDue);
+        w.later(5_000);
+        // A restart keeps the count.
+        let fresh = reader.quotas(&w)?;
+        assert_eq!(fresh.refresh("scope").await, Answer::Failed("no_reading"));
+        assert_eq!(reader.places().len(), place);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn codex_asks_the_machine_with_the_most_live_sessions() -> Result<()> {
+    use super::super::super::dashboard::quotas::{Answer, Quotas};
+    let root = tempfile::tempdir()?;
+    let (w, reader, _) = codex_world(root.path())?;
+    let routes = w.routes.iter().map(|r| (r.scope.clone(), r.clone()));
+    let routes = routes.collect();
+    for (near, far, asked) in [(0, 0, "far"), (1, 0, "node"), (1, 2, "far"), (2, 2, "far")] {
+        let ask = reader.clone();
+        let q = Quotas::build(
+            &routes,
+            w.routes[NEAR].service.journal().clone(),
+            Box::new(move |place, at, reserve| ask.read(place, at, reserve)),
+            Box::new(|_, _, _| panic!("a worker was asked")),
+            Box::new(move |r| if r.machine == "node" { near } else { far }),
+        );
+        assert_eq!(q.refresh("scope").await, Answer::Read);
+        assert_eq!(reader.places().last().unwrap(), asked);
+        w.later(300_000);
+    }
+    assert_eq!(reader.places().len(), 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_expired_codex_access_is_shown_and_renews_nothing() -> Result<()> {
+    use super::super::super::dashboard::quotas::Answer;
+    let root = tempfile::tempdir()?;
+    let (w, reader, q) = codex_world(root.path())?;
+    assert_eq!(q.refresh("scope").await, Answer::Read);
+    w.later(300_000);
+    reader.refuse("portable_usage_authentication_required");
+    let sent = || w.sent.iter().map(|s| s.borrow().len()).sum::<usize>();
+    let before = (sent(), w.generation(), w.holds());
+    let refused = Answer::Failed("authentication_required");
+    assert_eq!(q.refresh("scope").await, refused);
+    // No renewal, no sign-in, no hold. The last value stays, marked as old.
+    assert_eq!((sent(), w.generation(), w.holds()), before);
+    assert_eq!(w.week(), Some(23));
+    let state = q.state("scope")?.unwrap();
+    assert_eq!(state.failed.as_deref(), Some("authentication_required"));
+    assert_eq!(state.next_ms - state.last_ms, 3_600_000);
+    w.later(300_000);
+    assert_eq!(q.refresh("scope").await, Answer::NotDue);
+    // A session renewed the sign-in by itself: this ends the long wait.
+    w.refresh(FAR, 1, "two")?;
+    reader.week(31);
+    w.settle(NEAR)?;
+    w.settle(FAR)?;
+    assert_eq!(w.week(), Some(23), "the same sign-in");
+    assert_eq!(q.refresh("scope").await, Answer::Read);
+    assert_eq!(w.week(), Some(31));
+    let asked = reader.asked.lock().unwrap().last().unwrap().1.clone();
+    assert_eq!(asked["request"]["auth_generation"], 2);
+    for (_, frame) in reader.asked.lock().unwrap().iter() {
+        assert_eq!(frame["request"]["payload"]["token_refresh"], false);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_used_up_codex_limit_is_read_and_other_holds_stop_the_question() -> Result<()> {
+    use super::super::super::dashboard::quotas::Answer;
+    let root = tempfile::tempdir()?;
+    let (w, reader, q) = codex_world(root.path())?;
+    let authority = &w.routes[NEAR].authority;
+    authority.hold("scope", "usageLimitExceeded").unwrap();
+    reader.week(100);
+    reader.answer.lock().unwrap()["payload"]["status"] = json!("exhausted");
+    assert_eq!(q.refresh("scope").await, Answer::Read);
+    assert_eq!(w.week(), Some(100));
+    w.later(300_000);
+    authority.hold("scope", "verification_required").unwrap();
+    assert_eq!(q.refresh("scope").await, Answer::Unavailable);
+    assert_eq!(reader.places().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_codex_quota_comes_back_after_a_restart_and_a_new_sign_in() -> Result<()> {
+    use super::super::super::dashboard::quotas::Answer;
+    let root = tempfile::tempdir()?;
+    let (w, reader, q) = codex_world(root.path())?;
+    assert_eq!(q.refresh("scope").await, Answer::Read);
+    drop((q, w));
+    let w = World::open(root.path())?;
+    let q = reader.quotas(&w)?;
+    assert_eq!(w.week(), Some(23));
+    assert_eq!(q.refresh("scope").await, Answer::NotDue);
+    w.later(300_000);
+    reader.week(24);
+    assert_eq!(q.refresh("scope").await, Answer::Read);
+    assert_eq!(w.week(), Some(24));
+    // A new sign-in hides the value until its own first reading.
+    w.sign_in("next", "two")?;
+    assert_eq!(w.week(), None);
+    w.later(300_000);
+    assert_eq!(q.refresh("scope").await, Answer::Unavailable);
+    w.settle(NEAR)?;
+    reader.week(25);
+    assert_eq!(q.refresh("scope").await, Answer::Read);
+    assert_eq!(w.week(), Some(25));
+    assert_eq!(reader.places().last().unwrap(), "node");
+    // Signed out, there is no value and no question.
+    w.later(300_000);
+    w.sign_out("person:owner", 2)?;
+    assert_eq!(w.week(), None);
+    assert_eq!(q.refresh("scope").await, Answer::Unavailable);
+    Ok(())
+}
+
+/// The credential may be refreshed while the reader works, and workers report
+/// on their own. All of it is one sign-in and one row.
+#[test]
+fn every_codex_observation_belongs_to_the_sign_in() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (w, _, _) = codex_world(root.path())?;
+    let login = w.login(FAR);
+    let mut answer = login
+        .read_limits(now(), &|_| Ok(true), &w.send(FAR))?
+        .unwrap();
+    let id = w.sent[FAR].borrow().last().unwrap()["request_id"].clone();
+    w.refresh(NEAR, 1, "two")?;
+    w.receive(
+        FAR,
+        json!({"event":"plugin_host_response","request_id":id,"accepted":true,"started":true,
+            "payload":{"status":"available","rate_limits":{"rateLimits":{"primary":null,
+                "secondary":{"usedPercent":7,"windowDurationMins":10080,"resetsAt":1}}}}}),
+    )?;
+    let quota = serde_json::to_value(answer.try_recv()?.unwrap())?;
+    assert_eq!(quota["week"], json!({"used":7,"reset":1}));
+    assert!(quota.get("short").is_none_or(Value::is_null));
+    // A session of the first or the second credential, on either Machine.
+    for pin in [1, 2] {
+        let row = login.observed_for("scope-far", pin);
+        assert_eq!(row, Some(("scope".to_owned(), 1)));
+    }
+    assert_eq!(login.observed_for("scope-far", 0), None);
+    Ok(())
+}
+
+/// The frame as it goes on the line of today's Machines, behind every gate.
+#[test]
+fn the_codex_question_passes_the_line_only_for_its_current_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (w, _, _) = codex_world(root.path())?;
+    let store = machine_fake::Store::default();
+    store.one_sign_in(UUID.to_owned().try_into().unwrap(), 1);
+    let (link, peer, conn) = line_of(&store, false, "test");
+    let route = &w.routes[NEAR];
+    let question = |generation: u64, refresh: bool| Out::CollectPortableUsage {
+        request_id: "read".into(),
+        request: serde_json::from_value(json!({"account_id":UUID,"plugin_id":"codex",
+            "plugin_version":"1","generation_digest":"digest","auth_generation":generation,
+            "payload":{"token_refresh":refresh}}))
+        .unwrap(),
+    };
+    let before = peer.sent().len();
+    assert!(!route.send_login(&link, conn, question(2, false)));
+    assert!(!route.send_login(&link, conn, question(1, true)));
+    route.authority.admission("scope", Some(false)).unwrap();
+    assert!(!route.send_login(&link, conn, question(1, false)));
+    route.authority.admission("scope", Some(true)).unwrap();
+    assert_eq!(peer.sent().len(), before);
+    route.authority.hold("scope", "usage_limit").unwrap();
+    assert!(route.send_login(&link, conn, question(1, false)));
+    route.authority.hold("scope", "suspended").unwrap();
+    assert!(!route.send_login(&link, conn, question(1, false)));
+    assert_eq!(peer.sent().len(), before + 1);
+    Ok(())
+}
