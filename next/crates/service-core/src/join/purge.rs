@@ -668,28 +668,90 @@ fn needed(tx: &Transaction<'_>) -> Result<BTreeMap<String, u64>> {
     Ok(result)
 }
 
-/// Drop what no copy shows any more, and records that have nothing left to say.
-fn settle(tx: &Transaction<'_>) -> Result<()> {
+/// So much is overwritten in one turn. What a session said has no limit, and
+/// whoever sends, stops or approves waits behind this.
+const STEP: i64 = 256 << 10;
+
+/// Drop a piece of what no copy shows any more, and records that have nothing
+/// left to say. False when nothing is left to do.
+fn settle_some(tx: &Transaction<'_>) -> Result<bool> {
     let needed = needed(tx)?;
     let rows = tx
-        .prepare("SELECT session,archive FROM service_deletions")?
+        .prepare("SELECT session,archive FROM service_deletions WHERE archive>0")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<Vec<(String, u64)>>>()?;
     for (session, kept) in rows {
         let end = needed.get(&session).copied().unwrap_or(0).min(kept);
         if end < kept {
-            trim(tx, &session, end)?;
-            tx.execute(
-                "UPDATE service_deletions SET archive=? WHERE session=?",
-                (end, &session),
-            )?;
+            if !trim_some(tx, &session, end)? {
+                trim(tx, &session, end)?;
+                tx.execute(
+                    "UPDATE service_deletions SET archive=? WHERE session=?",
+                    (end, &session),
+                )?;
+            }
+            return Ok(true);
         }
     }
     tx.execute(
         "DELETE FROM service_deletions WHERE archive=0 AND cleaned=1",
         [],
     )?;
-    Ok(())
+    Ok(false)
+}
+
+/// Whether `settle_some` has anything to do.
+fn unsettled(tx: &Transaction<'_>) -> Result<bool> {
+    let needed = needed(tx)?;
+    let mut rows =
+        tx.prepare("SELECT session,archive FROM service_deletions WHERE archive>0 OR cleaned=1")?;
+    let mut rows = rows.query([])?;
+    while let Some(row) = rows.next()? {
+        let kept: u64 = row.get(1)?;
+        let end = needed.get(&row.get::<_, String>(0)?).copied().unwrap_or(0);
+        if kept == 0 || end < kept {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The newest frames first, then events that never got a position. False when
+/// only the few rows are left that `trim` takes.
+fn trim_some(tx: &Transaction<'_>, session: &str, before: u64) -> Result<bool> {
+    for sql in [
+        "SELECT f.epoch,f.seq,octet_length(e.frame) FROM service_frames f
+         LEFT JOIN transcript_events e USING(session,epoch,seq)
+         WHERE f.session=?1 AND f.position>=?2 ORDER BY f.position DESC",
+        "SELECT e.epoch,e.seq,octet_length(e.frame) FROM transcript_events e
+         WHERE e.session=?1 AND ?2 IS NOT NULL AND NOT EXISTS(SELECT 1 FROM service_frames f
+         WHERE f.session=e.session AND f.epoch=e.epoch AND f.seq=e.seq)",
+    ] {
+        let mut piece: Vec<(String, i64)> = Vec::new();
+        let mut size = 0;
+        let mut rows = tx.prepare(sql)?;
+        let mut rows = rows.query((session, before))?;
+        while size < STEP
+            && let Some(row) = rows.next()?
+        {
+            // A row costs something even when it says nothing.
+            size += row.get::<_, Option<i64>>(2)?.unwrap_or(0) + 256;
+            piece.push((row.get(0)?, row.get(1)?));
+        }
+        if piece.is_empty() {
+            continue;
+        }
+        for (epoch, seq) in piece {
+            for table in ["service_frames", "transcript_events"] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE session=? AND epoch=? AND seq=?"),
+                    (session, &epoch, seq),
+                )?;
+            }
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn retention(tx: &Transaction<'_>) -> Result<Retention> {
@@ -1129,7 +1191,6 @@ impl Joined {
                 };
                 folder_erase::erase(tx, &self.offers, &operation, items)?;
             }
-            settle(tx)?;
             self.drop_uploads(tx, uploads, &all, &mentions)?;
             let done = Outcome {
                 gone: plan.keys().cloned().collect(),
@@ -1149,6 +1210,14 @@ impl Joined {
             };
         }
         let done = result?;
+        // Nobody can read it any more. The sweep goes on with what fails here.
+        if self
+            .settle_rest()
+            .and_then(|()| self.db.erase_with(&[], |_, _| Ok(())))
+            .is_err()
+        {
+            eprintln!("A deleted transcript is still to be overwritten, trying again later");
+        }
         let mut fresh = self.erased.lock().expect("fresh deletions");
         for s in &done.gone {
             fresh.insert(s.clone(), (std::time::Instant::now(), false));
@@ -1714,8 +1783,21 @@ impl Joined {
                 "UPDATE service_deletions SET cleaned=1 WHERE session=?",
                 [session],
             )?;
-            settle(tx)
-        })
+            Ok(())
+        })?;
+        self.settle_rest()
+    }
+
+    /// The transcripts of deleted sessions, a piece in each turn. The record of
+    /// a deletion says until the end what is still to do, also after a restart.
+    pub(crate) fn settle_rest(&self) -> Result<()> {
+        if self.db.needs_review() {
+            return Ok(());
+        }
+        while self.db.read_with(unsettled)? {
+            self.db.secure_write_with(settle_some)?;
+        }
+        Ok(())
     }
 
     /// Why it stays there, if so, the number of its move, and how long it
@@ -3524,6 +3606,38 @@ pub(crate) mod tests {
                 .collect::<rusqlite::Result<Vec<String>>>()?)
         })?;
         assert_eq!(left, ["2", "4", "5", "6", "7"]);
+        Ok(())
+    }
+
+    /// A session can have said any amount. No turn overwrites more than a piece
+    /// of it, and a restart in between goes on where the last one stopped.
+    #[test]
+    fn a_long_transcript_goes_in_pieces() -> Result<()> {
+        let shelf = Shelf::new()?;
+        shelf.run(&format!(
+            "INSERT INTO service_deletions VALUES('a',NULL,NULL,NULL,NULL,8,1);
+             INSERT INTO transcript_heads VALUES('a','e',9,9,9,0);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<9)
+             INSERT INTO transcript_events(session,epoch,seq,frame) SELECT 'a','e',i,hex(zeroblob({})) FROM n;
+             INSERT INTO service_frames SELECT session,seq,epoch,seq,0,NULL FROM transcript_events WHERE seq<9",
+            STEP / 4
+        ))?;
+        let db = &shelf.joined.db;
+        let left = || {
+            db.read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT (SELECT count(*) FROM service_frames),(SELECT count(*) FROM transcript_events),
+                     (SELECT count(*) FROM service_deletions)",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+        };
+        assert!(db.secure_write_with(settle_some)?);
+        assert_eq!(left()?, (6, 7, 1));
+        shelf.joined.settle_rest()?;
+        assert_eq!(left()?, (0, 0, 0));
+        assert!(!db.read_with(unsettled)?);
         Ok(())
     }
 

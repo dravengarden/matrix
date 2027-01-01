@@ -51,7 +51,6 @@ whole-table crates/service-core/src/join/pausing.rs all  one row for each sessio
 whole-table crates/service-core/src/join/person_send.rs unproven_work  one row for each session
 whole-table crates/service-core/src/join/provider_update.rs updates_ready  updates that run, at most one for each session
 whole-table crates/service-core/src/join/purge.rs mentions  before the deletion, a snapshot for each table; the deletion itself looks at the rows found and at newer ones, 10,000 at most
-whole-table crates/service-core/src/join/purge.rs settle  deleted sessions that still have something to remove
 whole-table crates/service-core/src/join/reload.rs reload_ready  reloads that wait, at most one for each session
 whole-table crates/service-core/src/join/return_check/mod.rs actor_records  a copy, in the check before a return
 whole-table crates/service-core/src/join/return_check/mod.rs contents  a copy, in the check before a return

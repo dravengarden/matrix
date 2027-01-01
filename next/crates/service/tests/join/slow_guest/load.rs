@@ -177,7 +177,7 @@ async fn load() -> Result<()> {
     let Ok(with) = std::env::var("SLOW_WITH") else {
         return Ok(());
     };
-    let rounds = std::env::var("SLOW_ROUNDS").map_or(Ok(20), |n| n.parse())?;
+    let rounds: usize = std::env::var("SLOW_ROUNDS").map_or(Ok(20), |n| n.parse())?;
     sign_in(&root)?;
     let machine: Value = serde_json::from_slice(&fs::read(root.join("machine"))?)?;
     let key = PathBuf::from(machine["key"].as_str().unwrap());
@@ -212,11 +212,17 @@ async fn load() -> Result<()> {
         futures_util::future::try_join_all(all).await?;
         std::future::pending::<Result<()>>().await
     };
-    let s = format!("n-m{}", millis());
+    // One page of a session shows some five rounds.
     let person = async {
-        super::ask(&host, &json!({"tag":"create","session":s,"operation":format!("c-{s}"),"provider":"codex","first":"begin"})).await?;
-        until(&host, &s, idle).await?;
-        commands(&host, &s, rounds).await
+        let mut took = vec![];
+        for _ in 0..rounds.div_ceil(5) {
+            let s = format!("n-m{}", millis());
+            let create = json!({"tag":"create","session":s,"operation":format!("c-{s}"),"provider":"codex","first":"begin"});
+            super::ask(&host, &create).await?;
+            until(&host, &s, idle).await?;
+            took.extend(commands(&host, &s, 5).await?);
+        }
+        anyhow::Ok(took)
     };
     let took = tokio::select! {
         took = person => took?,
