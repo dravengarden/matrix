@@ -435,6 +435,7 @@ impl<L: Ledger> Inner<L> {
         self.evidence.snapshot(&worker);
         let id = worker.session_id.clone();
         if worker.worker_epoch == format!("broker-{id}") {
+            self.evidence.placeholder(&worker, (self.clock)());
             if worker.state == machine_wire::WorkerState::Crashed
                 && let Some(detail) = &worker.exit_detail
             {
@@ -709,7 +710,10 @@ impl<L: Ledger> Inner<L> {
             Ok(MachineFrame::Runtime {
                 frame: Frame::Heartbeat {},
             }) => Ok(()),
-            Ok(MachineFrame::Heartbeat { .. }) if self.phase == Phase::Online => self.retry_rolls(),
+            Ok(MachineFrame::Heartbeat { .. }) if self.phase == Phase::Online => {
+                self.settle_absent()?;
+                self.retry_rolls()
+            }
             Ok(MachineFrame::Heartbeat { .. }) => Ok(()),
             Ok(MachineFrame::Runtime {
                 frame: Frame::WorkerEvent { .. },

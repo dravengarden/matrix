@@ -2,7 +2,7 @@ import type { SessionMeta } from "./protocol";
 
 export type ResourceWaitKind = NonNullable<SessionMeta["resource_wait_kind"]>;
 export type ResourceWaitAction = NonNullable<SessionMeta["resource_wait_action"]>;
-type WaitingSession = Pick<SessionMeta, "resource_wait" | "resource_wait_kind" | "resource_wait_action">;
+type WaitingSession = Pick<SessionMeta, "resource_wait" | "resource_wait_kind" | "resource_wait_action" | "next_start">;
 
 /** Another session of the account started just now. Normal, and over by itself. */
 export const START_TURN_LABEL = "Waiting for another session to start";
@@ -22,6 +22,8 @@ export function resourceWaitReason(session: WaitingSession): string | undefined 
   if (!session.resource_wait) return undefined;
   if (session.resource_wait_kind === "start_turn") return START_TURN_LABEL;
   if (session.resource_wait_kind === "stopped") return STOPPED_LABEL;
+  // These words say already when a reload helps.
+  if (session.next_start === "checking") return `${session.resource_wait}.`;
   if (session.resource_wait_action === "reload")
     return `${sentence(session.resource_wait)} ${RELOAD_HELP}`;
   return session.resource_wait;

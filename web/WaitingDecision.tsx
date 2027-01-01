@@ -179,6 +179,8 @@ function WorkerWait({ id }: { id: string }) {
     !session.resource_wait ||
     session.system ||
     session.closing ||
+    // The bar below the conversation has the same words and button.
+    (session.next_start !== undefined && session.status === "crashed") ||
     session.trashed_at_ms !== undefined
   )
     return null;

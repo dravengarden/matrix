@@ -55,6 +55,53 @@ class Portable(unittest.TestCase):
         self.assertEqual(new["accounts"], cfg["accounts"])
         self.assertEqual(service.moved(new, "/b", "/a"), cfg)
 
+    def test_unsent_prompt_without_a_worker(self):
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "copy"
+            def check(code, change="", phase="uncertain", current=None, queue="p"):
+                p.unlink(missing_ok=True)
+                with closing(sqlite3.connect(p)) as db:
+                    db.executescript("""
+                        CREATE TABLE service_cursor(session,active);
+                        CREATE TABLE attempts(attempt_id,destination,epoch,number,outcome);
+                        CREATE TABLE link_targets(id,action BLOB,proof);
+                        CREATE TABLE service_runs(session,epoch,worker,exited);
+                        CREATE TABLE service_ends(session,epoch,worker,effect);
+                        CREATE TABLE service_ops(session,id,attempt);
+                        CREATE TABLE log(actor,revision,body);
+                        INSERT INTO attempts VALUES('start','s',2,1,'{"tag":"unknown"}'),('end','s',2,2,'{"tag":"unknown"}');
+                        INSERT INTO link_targets VALUES('start',CAST('"Start"' AS BLOB),NULL),('end',CAST('"Hibernate"' AS BLOB),NULL);
+                        INSERT INTO service_runs VALUES('s',2,NULL,0);
+                        INSERT INTO service_ends VALUES('s',2,'unbound-start-2','end');
+                        INSERT INTO service_ops VALUES('s','command:p',NULL);
+                    """)
+                    db.execute("UPDATE link_targets SET proof=? WHERE id='end'", (json.dumps(dict(type="runtime", frame=dict(
+                        type="command_ack", session_id="s", accepted=False, reason="session has no live worker"))),))
+                    cursor = dict(phase=phase, queue=[queue], stopped=False, epoch=2, current=current)
+                    db.execute("INSERT INTO log VALUES('session:s',1,?)", (json.dumps(dict(proposal=dict(
+                        state=json.dumps(dict(cursor=cursor, decisions=[]))))),))
+                    db.executescript(change)
+                    db.commit()
+                with patch.object(snapshot, "latest", return_value=nullcontext((0, p))), \
+                     patch.object(sys, "argv", ["quiet.py"]), self.assertRaises(SystemExit) as out:
+                    runpy.run_path(str(KIT / "quiet.py"))
+                self.assertEqual(out.exception.code, code, change)
+            refused = "UPDATE attempts SET outcome='{\"tag\":\"not_written\"}' WHERE attempt_id='start';"
+            check(0)
+            check(0, refused + "DELETE FROM service_ends", phase="cold")
+            # Nobody knows whether a worker runs, or whether the prompt left.
+            check(3, "UPDATE link_targets SET proof=NULL")
+            check(3, "DELETE FROM service_ends")
+            check(3, "UPDATE link_targets SET proof=replace(proof,'session has no live worker','session is busy')")
+            check(3, "UPDATE service_ops SET attempt='a'")
+            check(3, "DELETE FROM service_ops")
+            check(3, refused + "UPDATE service_runs SET worker='w'", phase="cold")
+            check(3, refused + "UPDATE service_runs SET epoch=3", phase="cold")
+            check(3, current="p")
+            check(3, refused, queue="notice:c")
+            check(4, "UPDATE attempts SET outcome=NULL WHERE attempt_id='end'")
+
     def test_quiet(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "copy"

@@ -58,6 +58,32 @@ fn missing_start(tx: &Transaction<'_>, v: &View) -> Result<bool> {
 }
 
 impl Joined {
+    /// Launches without a worker whose end nobody has told. The Machine may
+    /// settle them, see `settle_absent`. A bound worker never belongs here,
+    /// and an End that waits for the Machine is answered first.
+    pub(super) fn lost_starts(&self) -> Result<Vec<String>> {
+        self.db.read_with(|tx| {
+            let mut stmt =
+                tx.prepare("SELECT session FROM service_runs r WHERE exited=0 AND worker IS NULL
+                 AND NOT EXISTS(SELECT 1 FROM service_ends e WHERE e.session=r.session AND e.epoch=r.epoch
+                   AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=e.effect))")?;
+            let mut lost = Vec::new();
+            for s in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                let s = s?;
+                if let Some(v) = machine::view(tx, &s)?
+                    && v.binding.account == self.scope
+                    && v.binding.worker.is_none()
+                    && !v.exited
+                    && !v.worker_fault
+                    && missing_start(tx, &v)?
+                {
+                    lost.push(s);
+                }
+            }
+            Ok(lost)
+        })
+    }
+
     fn missing_control(
         &self,
         tx: &Transaction<'_>,

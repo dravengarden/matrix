@@ -164,6 +164,13 @@ impl Joined {
                 _ => {}
             }
         }
+        // Without an answer of the Machine the proof is only the attempt's ID.
+        if let Start::Refused(r) = &mut start
+            && r.reason.len() == 64
+            && r.reason.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            r.reason = "No worker started.".into();
+        }
         if issue.is_none() && reg.project().is_some() {
             issue = self.project_issue(session)?;
         }
@@ -563,6 +570,16 @@ impl Joined {
                         reason: "Worker start unconfirmed. The message is saved. Do not resend."
                             .into(),
                     })
+                }
+                // It goes out by itself with the next start. Never call it a
+                // draft, or a person sends it a second time.
+                (Start::Refused(r), Status::Waiting)
+                    if matches!(summary.provider.as_str(), "codex" | "antigravity") =>
+                {
+                    waiting(Wait::Unavailable(Unavailable {
+                        tag: UnavailableTag::Unavailable,
+                        reason: r.reason.clone(),
+                    }))
                 }
                 (Start::Refused(r), Status::Waiting) => Visible::Kept(Kept {
                     tag: KeptTag::Kept,

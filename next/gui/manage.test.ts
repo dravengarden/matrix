@@ -26,7 +26,7 @@ const summary: Json = {
 const stored = (asked: Json): Response =>
   Response.json({ tag: "stored", session: SESSION, operation: asked["operation"] });
 /** A stand-in that answers each change with the next reply. */
-function service(replies: ((asked: Json) => Response)[], row: () => Json = () => summary) {
+function service(replies: ((asked: Json) => Response)[], row: () => Json = () => summary, items: Json[] = []) {
   const asked: Json[] = [];
   const it = new Service((path, init) => {
     if (path === "/v1/transcript")
@@ -35,7 +35,7 @@ function service(replies: ((asked: Json) => Response)[], row: () => Json = () =>
     if (body["tag"] === "list")
       return Promise.resolve(Response.json({ tag: "listing", sessions: [row()] }));
     if (body["tag"] === "history")
-      return Promise.resolve(Response.json({ tag: "record", summary: row(), items: [] }));
+      return Promise.resolve(Response.json({ tag: "record", summary: row(), items }));
     asked.push(body);
     const reply = replies.shift();
     if (reply === undefined) return Promise.reject(new Error("cut"));
@@ -588,7 +588,52 @@ test("a queued End leaves task controls available and does not claim a turn is r
   line.close();
 });
 
-test("Reload of a lost start needs separate, current End, End anyway and Resume decisions", async () => {
+test("a start without a worker has one sentence and one button", async () => {
+  const attempt = "a".repeat(64), item = (reason: string, tag = "unavailable") =>
+    ({prompt:"saved",text:"Only once",state:tag === "held" ? {tag,reason} : {tag:"waiting",reason:{tag,reason}}});
+  const worker = {state:"unknown",attempt_id:attempt};
+  const failed = (reason: string) => ({...summary,provider:"codex",queued:1,start:{tag:"refused",reason},
+    issue:{state:"held",input_id:attempt,reason:"Machine start failed. "+reason}});
+  const program = "no worker executable registered for generation worker-1";
+  const lost = {...summary,provider:"codex",queued:1,start:{tag:"unknown",attempt_id:attempt,link:"/",reason:program},
+    worker,issue:{state:"held",input_id:attempt,reason:"Machine start failed. "+program}};
+  const checking = "Not sent yet. Checking whether the session started. If this takes more than a minute, reload the session runtime";
+  for (const [row, items, next_start, resource_wait] of [
+    [failed(program), [item(program)], "failed", "Not sent. The session did not start"],
+    [failed("No worker started."), [item("No worker started.")], "failed", "Not sent. The session did not start"],
+    [failed("Machine full"), [item("Machine full")], "failed", "Not sent. The session did not start: Machine full"],
+    [{...failed(program),queued:0}, [], "failed", "The session did not start"],
+    [{...summary,provider:"codex",queued:1,start:lost.start,again:"offered"}, [item("stopped")], "failed", "Not sent. The session did not start"],
+    [lost, [item("Do not resend.","held")], "checking", checking],
+    [{...lost,issue:{...lost.issue,input_id:"worker:force:end:"+SESSION+":1"}}, [item("Do not resend.","held")], "checking", checking],
+  ] as const) {
+    const {it} = service([],()=>row,[...items]);
+    const shown: Json[] = [];
+    const line = new Matrix(it);
+    await line.connect(m => { if (m["type"] === "sessions") shown.push(...(m["sessions"] as Json[])); },{session_reload:true});
+    expect(shown.at(-1)).toMatchObject({next_start,resource_wait,resource_wait_action:"reload"});
+    line.close();
+  }
+});
+
+test("a message to a session whose start failed starts it, once", async () => {
+  const ok = (tag: string) => (q: Json) => Response.json({tag,session:SESSION,operation:q["operation"]});
+  for (const [start, paused, tags] of [
+    [{tag:"refused",reason:"Machine full"}, false, ["prompt","resume"]],
+    [{tag:"refused",reason:"Machine full"}, true, ["prompt"]],
+    [{tag:"unknown",attempt_id:"a".repeat(64),link:"/"}, false, ["prompt"]],
+    [{tag:"ready"}, false, ["prompt"]],
+  ] as const) {
+    const {it,asked} = service([ok("accepted"),ok("stored")],()=>({...summary,start,queued:1,...(paused ? {paused} : {})}));
+    const line = new Matrix(it);
+    await line.connect(()=>undefined,{session_reload:true});
+    await line.receive({type:"submit",session_id:SESSION,cmid:"next-"+start.tag+String(paused),text:"Go on",content:[]});
+    expect(asked.map(q=>q["tag"])).toEqual([...tags]);
+    line.close();
+  }
+});
+
+test("Reload of a lost start needs separate, current End and End anyway decisions, then resumes", async () => {
   const attempt = "a".repeat(64);
   const end = "end:" + SESSION + ":1";
   const previous = globalThis.matrixLaunchAsk;
@@ -628,7 +673,8 @@ test("Reload of a lost start needs separate, current End, End anyway and Resume 
       row={...summary,provider,start:lost.start,again:"offered",queued:1};
       await refresh();
       expect((await press()).status).toBe(202);
-      expect(labels.at(-1)).toBe("Resume");
+      // The Reload dialog was the only question.
+      expect(labels.at(-1)).toBe("End anyway");
       expect(asked.map(q=>q["tag"])).toEqual(["end_worker","end_anyway","resume"]);
       line.close();
     }
@@ -688,7 +734,8 @@ test("Reload rechecks each condition after confirmation", async () => {
       const response = await recoverLaunch(it, readSummary(before),
         async () => ({summary:readSummary(after)}),
         async () => { throw Error("unexpected Resume"); }, controller.signal);
-      expect(confirmed).toBeTrue();
+      // Resume sends nothing twice and ends nothing, so it asks nothing more.
+      expect(confirmed).toBe(launchAction(readSummary(before)) !== "Resume");
       expect(response.status).toBe(409);
     }
     await stale(row,row,true);

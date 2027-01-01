@@ -4,7 +4,7 @@ import { Box, Button, Stack, Typography } from "@mui/material";
 
 import { type ReactNode } from "react";
 import { prettifyCrashDetail } from "./crashDetail";
-import type { Status } from "./protocol";
+import type { SessionMeta, Status } from "./protocol";
 import { ErrorDetails } from "./TranscriptItems";
 import { isRecoverableLiveTurnFailure, isRefusedInput, REFUSED_INPUT_HINT } from "./turnRecovery";
 import { HintTooltip } from "./HintTooltip";
@@ -14,6 +14,8 @@ export interface SessionStatusBarViewProps {
   status: Status;
   /** The Desktop reader supplies its own quiet Asleep indicator. */
   desktop?: boolean;
+  /** The last start left no worker, or nobody knows yet. */
+  start?: SessionMeta["next_start"];
   /** Messages wait in the queue. After an interruption none is sent by itself. */
   queued?: boolean;
   crashDetail: string | null;
@@ -30,6 +32,7 @@ export interface SessionStatusBarViewProps {
 export function SessionStatusBarView({
   status,
   desktop = false,
+  start,
   queued = false,
   crashDetail,
   crashKey,
@@ -62,6 +65,10 @@ export function SessionStatusBarView({
     icon = <ErrorOutline fontSize="small" />;
     text = crashDetail
       ? prettifyCrashDetail(crashDetail)
+      : start === "checking"
+      ? "Checking whether the session started. If this takes more than a minute, reload."
+      : start === "failed"
+      ? "The session did not start — reload or send a message to start it."
       : canReloadCrash
         ? "Agent stopped unexpectedly — reload or send a message to restart it."
         : "Agent stopped unexpectedly — send a message to restart it.";

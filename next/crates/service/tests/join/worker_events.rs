@@ -1012,3 +1012,6 @@ async fn prompt_ack_returns_text_without_replaying_after_restart() -> Result<()>
     assert_eq!(peer.commands().len(), 2);
     Ok(())
 }
+
+#[path = "absent_start.rs"]
+mod absent_start;
