@@ -1022,6 +1022,7 @@ pub(super) fn connect(
     let mut routes = std::collections::BTreeMap::new();
     let notices = join::order::Notices::new();
     let mut members = std::collections::BTreeMap::new();
+    let memory_defaults = Arc::new(cfg.memory_defaults());
     // Worker and code connections must share one router, including on a
     // Machine with no local account routes.
     let mut execution = None;
@@ -1183,9 +1184,8 @@ pub(super) fn connect(
                 });
         }
         if cfg.session_memory {
-            service.memory = Some(Arc::new(crate::join::memory::Memory::of(
-                cfg.memory_defaults(),
-            )));
+            service.memory = Some(Arc::default());
+            service.memory_defaults = memory_defaults.clone();
         }
         if cfg.settings_automations && cfg.access_modes && provider == "codex" {
             service.automation_account = account
@@ -1236,6 +1236,7 @@ pub(super) fn connect(
         .with_modes(cfg.access_modes)
         .with_offers(cfg.offers())
         .directory(members);
+    service.memory_defaults = memory_defaults;
     if !db.needs_review()
         && !db.read_with(|tx| {
             Ok(tx.query_row(

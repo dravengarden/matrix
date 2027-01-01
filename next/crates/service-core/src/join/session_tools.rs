@@ -169,10 +169,10 @@ fn policy(
     }
     call_presets::validate(&row, &next, root.session_tiers, recent)?;
     validate_change(&row, &next, &base, memory, recent)?;
-    if let (Some(all), Some(rules)) = (&root.memory, next.rules.as_mut()) {
+    if let Some(rules) = next.rules.as_mut() {
         let own = agent_defaults::read(tx, owner, &reg.provider)?;
         let old = row.rules.as_ref();
-        (rules.memory_tools, rules.memory_recall) = all.defaults().chosen(
+        (rules.memory_tools, rules.memory_recall) = root.memory_defaults.chosen(
             owner,
             &reg.provider,
             (
@@ -298,6 +298,13 @@ mod tests {
         edit(true, true)?;
         let base = serde_json::from_value(json!({"provider":"codex","revision":0}))?;
         let widened = validate_change(&before, &choose, &base, false, false);
+        // Repeating what already counts is no wider, whoever set it.
+        let same = row(json!({"memory_tools":true,"memory_recall":true}));
+        let on = serde_json::from_value(
+            json!({"provider":"codex","revision":0,"memory_tools":true,"memory_recall":true}),
+        )?;
+        validate_change(&row(json!({})), &same, &on, true, false)?;
+        assert!(validate_change(&row(json!({})), &same, &base, true, false).is_err());
         for (error, status, text) in [
             (edit(true, false).unwrap_err(), 428, RECENT),
             (widened.unwrap_err(), 428, RECENT),

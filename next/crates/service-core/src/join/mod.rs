@@ -173,6 +173,8 @@ pub struct Joined {
     pub(crate) installed_update: Option<(String, String)>,
     pub(crate) auto_machine: Option<String>,
     pub(crate) memory: Option<Arc<memory::Memory>>,
+    /// Also on the service of all accounts, which answers the settings.
+    pub(crate) memory_defaults: Arc<memory::Defaults>,
     steering: bool,
     uploads: bool,
     link_owner: Option<String>,
@@ -381,6 +383,7 @@ impl Joined {
             installed_update: None,
             auto_machine: None,
             memory: None,
+            memory_defaults: Arc::default(),
             steering: false,
             uploads: false,
             link_owner: None,

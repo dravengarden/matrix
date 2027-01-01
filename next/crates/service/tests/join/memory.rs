@@ -475,5 +475,19 @@ async fn memory_backend_on_this_host_needs_no_home_machine() -> Result<()> {
     let a = gateway::control(&mut ws).await?;
     assert_eq!(a["response"]["status"], 503, "{a}");
     ensure!(began.elapsed() < Duration::from_secs(4), "outage was slow");
+    // The route for a session's own choice knows the operator's values: the
+    // same again is no choice, and back on needs a fresh sign-in.
+    let me = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let both = json!({"memory_tools":true,"memory_recall":true});
+    let off = json!({"memory_tools":false,"memory_recall":false});
+    for (revision, rules, status) in [(0, both, 200), (1, off, 200), (2, json!({}), 428)] {
+        let change = json!({"session":"n-a","change":{"session":"n-a","provider":"codex",
+            "base":1,"revision":revision,"rules":rules}});
+        let (code, body) = host
+            .request("/v1/session-tools", Some(&change.to_string()), &me)
+            .await?;
+        assert_eq!(code, status, "{body}");
+        assert!(!body.contains("\"memory_tools\":true"), "{body}");
+    }
     host.stop().await
 }

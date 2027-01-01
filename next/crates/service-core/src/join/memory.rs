@@ -75,24 +75,10 @@ impl Defaults {
 /// Memory tools and automatic recall, where a person chose them.
 pub(super) type Switches = (Option<bool>, Option<bool>);
 
+#[derive(Default)]
 pub(crate) struct Memory {
-    defaults: Defaults,
     pub installed: AtomicBool,
     failures: Mutex<std::collections::BTreeSet<String>>,
-}
-
-impl Memory {
-    pub(crate) fn of(defaults: Defaults) -> Self {
-        Self {
-            defaults,
-            installed: AtomicBool::default(),
-            failures: Mutex::default(),
-        }
-    }
-
-    pub(super) fn defaults(&self) -> &Defaults {
-        &self.defaults
-    }
 }
 
 impl Joined {
@@ -103,10 +89,7 @@ impl Joined {
         owner: &str,
         provider: &str,
     ) -> Result<crate::preferences::AgentPolicy> {
-        match &self.memory {
-            Some(memory) => memory.defaults.read(tx, owner, provider),
-            None => agent_defaults::read(tx, owner, provider),
-        }
+        self.memory_defaults.read(tx, owner, provider)
     }
 
     pub(super) fn switches(
@@ -118,10 +101,8 @@ impl Joined {
         let Principal::Person(owner) = &reg.owner else {
             return Ok(None);
         };
-        if self
-            .memory
-            .as_ref()
-            .is_none_or(|m| m.defaults.owner != *owner)
+        if self.memory.is_none()
+            || self.memory_defaults.owner != *owner
             || reg.project().is_none()
             || !matches!(reg.provider.as_str(), "codex" | "antigravity")
             || reg.account().unwrap_or(&self.original) != self.scope
