@@ -456,6 +456,7 @@ impl Joined {
                     "grok"
                         | "codex-deepseek"
                         | "deepseek-harness"
+                        | "matrix-pi-deepseek"
                         | "claude-deepseek"
                         | "matrix-pi-openai"
                 )

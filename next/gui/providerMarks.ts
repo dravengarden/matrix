@@ -2,6 +2,7 @@ import { array, record } from "../crates/service/contract.generated.ts";
 import { contextProviders, presets } from "./contextDisplay.ts";
 import { MARKS as base } from "./providerMarks.generated.ts";
 import { MARKS as gateway } from "./gatewayMark.ts";
+import { paidKey } from "./accounts.ts";
 const MARKS = [...base,...gateway] as const;
 
 type Listed = (typeof MARKS)[number];
@@ -14,7 +15,7 @@ type Mark = Omit<Listed, "version" | "source"> & {
 // no icon, no name and no activity line. These entries are for drawing. The
 // page takes a name only from a released entry, so they count as released and
 // carry the digest of their source. They fit no platform, so nothing can be
-// installed from them, and they hold no sign-in and no command.
+// installed from them, and they hold no command and no sign-in but the field for a key.
 function indicator({ activity: { indicator: given } }: Mark, loading: string): unknown {
   switch (given.kind) {
     case "mark_pulse":
@@ -25,6 +26,13 @@ function indicator({ activity: { indicator: given } }: Mark, loading: string): u
     case "terminal_prompt":
       return given;
   }
+}
+
+// The one sign-in that the page carries out itself: the field for a key.
+function keyMethods(p: Mark, choice: unknown): readonly unknown[] {
+  return paidKey(p.id) && record(choice) && choice["settings_providers"] === true && choice["settings_login"] === true
+    ? [{ id: "api-key", label: (p.id === "matrix-pi-openai" ? "OpenAI" : "DeepSeek") + " API key", flow: "secret_input" }]
+    : [];
 }
 
 function entry(p: Mark, choice: unknown): unknown {
@@ -75,7 +83,7 @@ function entry(p: Mark, choice: unknown): unknown {
       },
       logic: { schema_version: 1, state: [], messages: [], reducers: [], effects: [] },
       configuration: { schema_version: 1, presets: presets(p.id, choice), options: [] },
-      authentication: { schema_version: 1, required: false, methods: [] },
+      authentication: { schema_version: 1, required: false, methods: keyMethods(p, choice) },
       host: {
         schema_version: 2,
         features: [],

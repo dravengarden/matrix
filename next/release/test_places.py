@@ -63,7 +63,7 @@ class Places(unittest.TestCase):
         self.preflight(dict(translation_blocks={"machine_id": "first"}), False, False)
 
     def test_every_place_is_checked(self):
-        for name in ("antigravity", "grok", "matrix-pi-openai", "claude-deepseek", "codex-deepseek", "deepseek-harness"):
+        for name in ("antigravity", "grok", "matrix-pi-openai", "matrix-pi-deepseek", "claude-deepseek", "codex-deepseek", "deepseek-harness"):
             row = dict(provider=name, one_sign_in="account", place=dict(machine="first"), policy={}, plugin={})
             config = dict(shared_provider_machines=["first"], accounts=dict(account=row))
             self.preflight(config, True)

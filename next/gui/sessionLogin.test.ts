@@ -110,7 +110,7 @@ test("first account read can label the bound account but grants no controls or d
 
 test("only Grok device login is interactive among the added accounts", async () => {
   const commands:string[] = [];
-  for (const provider of ["grok","codex-deepseek","deepseek-harness", "claude-deepseek","matrix-pi-openai"]) {
+  for (const provider of ["grok","codex-deepseek","deepseek-harness", "claude-deepseek","matrix-pi-openai","matrix-pi-deepseek"]) {
     const source = {session_login:true, accounts:[{...placement,provider}]};
     const read = make(async(url,init)=>{
       if(url==="/v1/settings/providers") return Response.json({providers:[{...row,provider}]});

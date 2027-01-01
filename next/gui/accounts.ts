@@ -14,7 +14,7 @@ import type { Call } from "./service.ts";
 
 export interface Account {
   readonly scope: string;
-  readonly provider: "matrix-pi-openai" | "grok" | "codex-deepseek" | "deepseek-harness" | "claude-deepseek" | "codex" | "antigravity" | "claude-code";
+  readonly provider: "matrix-pi-openai" | "matrix-pi-deepseek" | "grok" | "codex-deepseek" | "deepseek-harness" | "claude-deepseek" | "codex" | "antigravity" | "claude-code";
   readonly machine: string;
 }
 export type Outcome =
@@ -25,6 +25,7 @@ export const NAMES = {
   "claude-code": "Claude",
   grok: "Grok Build",
   "matrix-pi-openai": "Matrix Pi · OpenAI",
+  "matrix-pi-deepseek": "Matrix Pi · DeepSeek",
   "codex-deepseek": "Codex · DeepSeek",
   "deepseek-harness": "DeepSeek Harness",
   "claude-deepseek": "Claude Code · DeepSeek",
@@ -42,7 +43,7 @@ export function accounts(raw: unknown): Account[] {
     if (account !== undefined && account !== scope) return [];
     return typeof scope === "string" &&
       /^[A-Za-z0-9_-]{1,48}$/.test(scope) &&
-      (provider === "grok" || provider === "matrix-pi-openai" ||
+      (provider === "grok" || provider === "matrix-pi-openai" || provider === "matrix-pi-deepseek" ||
         provider === "codex-deepseek" ||
         provider === "deepseek-harness" || provider === "claude-deepseek" ||
         provider === "codex" ||
@@ -53,14 +54,18 @@ export function accounts(raw: unknown): Account[] {
   });
 }
 
+/** The accounts that a person opens with a key instead of a sign-in. */
+export const paidKey = (provider: string): boolean =>
+  ["matrix-pi-openai", "matrix-pi-deepseek", "codex-deepseek", "deepseek-harness", "claude-deepseek"].includes(provider);
+
 /** One request, one answer. A lost answer is unknown and stays so. */
-export async function operate(call: Call, scope: string, raw: unknown): Promise<Outcome> {
+export async function operate(call: Call, scope: string, raw: unknown, named: Readonly<Record<string, string>> = {}): Promise<Outcome> {
   const command = decodeAccountCommand(raw);
   if (command instanceof Refusal) return { tag: "refused" };
   try {
     const reply = await call("/v1/account/" + scope, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...named },
       body: JSON.stringify(command),
       credentials: "same-origin",
       cache: "no-store",
@@ -89,6 +94,7 @@ export interface Challenge {
 const ADDRESS = {
   grok: /^https:\/\/accounts\.x\.ai\/oauth2\/device$/,
   "matrix-pi-openai": /^https:\/\/platform\.openai\.com\/api-keys$/,
+  "matrix-pi-deepseek": /^https:\/\/platform\.deepseek\.com\/api_keys$/,
   "codex-deepseek": /^https:\/\/platform\.deepseek\.com\/api_keys$/,
   "deepseek-harness": /^https:\/\/platform\.deepseek\.com\/api_keys$/,
   "claude-deepseek": /^https:\/\/platform\.deepseek\.com\/api_keys$/,

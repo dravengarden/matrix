@@ -92,6 +92,7 @@ impl Login {
                     | "matrix-pi-openai"
                     | "codex-deepseek"
                     | "deepseek-harness"
+                    | "matrix-pi-deepseek"
                     | "claude-deepseek"
                     | "grok"
                     | "codex"

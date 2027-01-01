@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import sys
 
-PROVIDERS = {"grok", "deepseek-harness", "claude-deepseek", "codex-deepseek", "matrix-pi-openai"}
+PROVIDERS = {"grok", "deepseek-harness", "claude-deepseek", "codex-deepseek", "matrix-pi-openai", "matrix-pi-deepseek"}
 
 
 def machines(names):
