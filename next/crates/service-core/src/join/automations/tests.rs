@@ -1,5 +1,14 @@
 use super::*;
 
+/// A run is read together with its session.
+fn install(tx: &Transaction<'_>) -> Result<()> {
+    super::install(tx)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS service_sessions(session TEXT PRIMARY KEY, registration BLOB NOT NULL)",
+    )?;
+    Ok(())
+}
+
 fn command(value: Value) -> AutomationCommand {
     serde_json::from_value(value).unwrap()
 }

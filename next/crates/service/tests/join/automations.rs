@@ -131,7 +131,10 @@ async fn no_automation_runs_on_an_account_closed_for_agents() -> Result<()> {
         loop {
             let data = automation(&host, json!({"action":"show","id":"daily"})).await?;
             match data["runs"][0]["state"].as_str() {
-                Some("failed") => return Ok(()),
+                Some("failed") => {
+                    assert_eq!(data["runs"][0]["error"], "agent_initiated_use_denied");
+                    return Ok(());
+                }
                 None | Some("queued" | "waiting" | "starting" | "blocked") => {}
                 Some(other) => anyhow::bail!("{other}"),
             }
@@ -145,7 +148,51 @@ async fn no_automation_runs_on_an_account_closed_for_agents() -> Result<()> {
             tx.query_row("SELECT count(*) FROM service_sessions", [], |r| r.get(0))?;
         assert_eq!(made, 0);
         Ok(())
-    })
+    })?;
+
+    // The release before does not know the choice (see `AGENT_USE_OLD` in
+    // control_create.rs). Paused, or with the setting off, it starts none.
+    let before = std::env::var_os("AGENT_USE_OLD");
+    let old = before.as_deref().map_or(Path::new(BIN), Path::new);
+    for (state, offered) in [("paused", true), ("active", false), ("active", true)] {
+        journal()?.write_with(|tx| {
+            if before.is_none() {
+                tx.execute(
+                    "DELETE FROM service_about_layout WHERE owner GLOB 'agent-use*'",
+                    [],
+                )?;
+            }
+            // Two runs of one automation begin at least a minute apart.
+            tx.execute("UPDATE automation_runs SET created=created-120000", [])?;
+            tx.execute(
+                "UPDATE automations SET state=?,due=?",
+                (state, Time.now().day_ms),
+            )?;
+            Ok(())
+        })?;
+        v["settings_automations"] = json!(offered);
+        fs::write(&cfg, v.to_string())?;
+        let host = Process::start_with(&cfg, old).await?;
+        let mut ws = online(&host, &key, &enc).await?;
+        let held = state == "paused" || !offered;
+        // A run first asks the Machine for its checkout.
+        let wait = Duration::from_secs(if held { 4 } else { 20 });
+        let made = match timeout(wait, ws.next()).await {
+            Err(_) => 0,
+            Ok(frame) => {
+                let frame = frame.context("closed")??;
+                let frame: Value = serde_json::from_str(frame.to_text()?)?;
+                usize::from(
+                    frame["command"]["payload"]["session_id"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("n-auto-")),
+                )
+            }
+        };
+        host.stop().await?;
+        assert_eq!(made, usize::from(!held), "{state} {offered}");
+    }
+    Ok(())
 }
 
 async fn automation(host: &Process, q: Value) -> Result<Value> {

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { accountRights, rightsPath, withAgentUse } from "./accountRights.ts";
+import { accountRights, agentUse, markInitiated, rightsPath, withAgentUse } from "./accountRights.ts";
 
 const raw = { settings_agent_use: true, machine_browser_index: true,
   accounts: [{ scope: "one", provider: "codex", machine: "ovh" }] };
@@ -75,4 +75,13 @@ test("the sidebar lists the browsers of accounts and offers no general one", asy
   expect(await ask("/api/browser-index")).toMatchObject([200, { browsers: [{ origin: "account", id, machines: [],
     accounts: [{ id: "bound-one", provider: "codex", browser_enabled: true }] }] }]);
   expect(told).toEqual([]);
+});
+
+test("the owner sees which agents only the owner starts", async () => {
+  const call = () => Promise.resolve(Response.json({ revision: 1,
+    accounts: { one: { use: "deny", closed: false }, two: { use: "allow", closed: false } } }));
+  const list = [{ account_id: "bound-one" }, { account_id: "two" }, { account_id: null }];
+  const marked = markInitiated(list, await agentUse(raw, call));
+  expect(marked.map(a => a["agent_initiated"])).toEqual([false, true, true]);
+  expect(markInitiated(list, await agentUse({}, call))).toBe(list);
 });

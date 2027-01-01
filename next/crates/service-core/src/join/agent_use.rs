@@ -1,11 +1,12 @@
 //! The choice of a person whether agents may start sessions with an account,
 //! taken over from the old service (`agent_initiated_use`). It is looked at
-//! when a session is created, never in a prompt, and never for a person.
+//! when a session is created and again when it gets its place, never in a
+//! prompt, and never for a person.
 //!
 //! The choice lies in the table of the person's layout under a key that no
 //! person can have, so that the release before opens the same store. That
 //! release does not know the choice and lets agents start as it always did.
-use super::{Joined, Principal, control};
+use super::{Joined, Principal, Registration, command, control};
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -135,26 +136,65 @@ impl Joined {
     /// Refuses a new session on this account that `starter` begins, which is
     /// another session or an automation. A person who starts one is not asked.
     pub(super) fn may_start(&self, starter: &Principal) -> Result<()> {
-        let account = self.account_scope();
-        let choice = self.db.read_with(|tx| {
-            let person = match starter {
-                Principal::Agent(session) => super::purge::person_of(tx, session)?,
-                other => other.manager().map(str::to_owned),
-            };
-            // Nobody but a person has made a choice.
-            let Some(person) = person else {
-                return Ok(Use::Allow);
-            };
-            Ok(read(tx, &person)?.of(&account))
-        })?;
-        if choice == Use::Deny {
-            return Err(control::create::No(
-                DENIED,
-                Some(format!("Account \"{account}\" is owner-started only")),
-            )
-            .into());
+        match self.db.read_with(|tx| self.refuses(tx, starter))? {
+            Some(reason) => Err(control::create::No(DENIED, Some(reason)).into()),
+            None => Ok(()),
         }
-        Ok(())
+    }
+
+    /// Two rows by their keys and the short walk from a child to its person.
+    fn refuses(&self, tx: &Transaction<'_>, starter: &Principal) -> Result<Option<String>> {
+        let person = match starter {
+            Principal::Agent(session) => super::purge::person_of(tx, session)?,
+            other => other.manager().map(str::to_owned),
+        };
+        // Nobody but a person has made a choice.
+        let Some(person) = person else {
+            return Ok(None);
+        };
+        let account = self.account_scope();
+        let denied = read(tx, &person)?.denies(&account);
+        Ok(denied.then(|| Self::only_owner(&account)))
+    }
+    fn only_owner(account: &str) -> String {
+        format!("Account \"{account}\" is owner-started only")
+    }
+
+    /// The stored proof of a start that was not made is a code.
+    pub(super) fn readable_proof(&self, proof: String) -> String {
+        if proof == DENIED {
+            Self::only_owner(&self.account_scope())
+        } else {
+            proof
+        }
+    }
+
+    /// The same question again when a waiting session gets its place, as the
+    /// old service asked before it registered a child. Only the first worker
+    /// of a session that a session or an automation made is asked about. What
+    /// runs already goes on, and a person may always start it.
+    pub(super) fn refuses_first_start(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        reg: &Registration,
+    ) -> Result<Option<String>> {
+        if tx
+            .prepare("SELECT 1 FROM service_past_workers WHERE session=? LIMIT 1")?
+            .exists([session])?
+        {
+            return Ok(None);
+        }
+        let by: Vec<u8> = tx.query_row(
+            "SELECT principal FROM service_ops WHERE session=? AND id=?",
+            (session, command(&reg.creation)),
+            |r| r.get(0),
+        )?;
+        let starter: Principal = serde_json::from_slice(&by)?;
+        if starter.signed_in() {
+            return Ok(None);
+        }
+        self.refuses(tx, &starter)
     }
 }
 

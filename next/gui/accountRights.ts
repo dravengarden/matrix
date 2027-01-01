@@ -64,6 +64,13 @@ export async function withAgentUse(raw: unknown, reply: Response, dataset: Json,
     Object.fromEntries([...choices.accounts].map(([scope, row]) => ["bound-" + scope, row.use])) });
 }
 
+/** Marks each agent of an account that is closed to agents, for its owner. */
+export function markInitiated(list: readonly Json[], choices: Choices | undefined): readonly Json[] {
+  if (choices === undefined) return list;
+  return list.map(agent => ({ ...agent, agent_initiated:
+    choices.accounts.get(String(agent["account_id"]).replace(/^bound-/, ""))?.use !== "deny" }));
+}
+
 export interface Ask {
   readonly req: Request;
   readonly path: string;

@@ -965,6 +965,8 @@ pub struct AutomationRun {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seen: Option<Count>,
     pub position: Count,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Id>,
 }
 impl<'de> serde::Deserialize<'de> for AutomationRun {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -981,6 +983,8 @@ impl<'de> serde::Deserialize<'de> for AutomationRun {
             #[serde(default, deserialize_with = "present")]
             seen: Option<Count>,
             position: Count,
+            #[serde(default, deserialize_with = "present")]
+            error: Option<Id>,
         }
         let wire: Wire = object(d)?;
         if wire.session.len() > 128
@@ -1049,6 +1053,21 @@ impl<'de> serde::Deserialize<'de> for AutomationRun {
                 wire.position
             )));
         }
+        for value in wire.error.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "AutomationRun.error: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             session: wire.session,
             title: wire.title,
@@ -1058,6 +1077,7 @@ impl<'de> serde::Deserialize<'de> for AutomationRun {
             state: wire.state,
             seen: wire.seen,
             position: wire.position,
+            error: wire.error,
         })
     }
 }

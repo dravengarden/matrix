@@ -58,6 +58,8 @@ pub(super) struct Runtime {
     pub(super) direct: Option<super::direct::Permit>,
     pub(super) automation_wait: BTreeMap<String, automations::StartWait>,
     pub(super) waiting: BTreeMap<String, (String, String, Vec<String>)>,
+    /// First starts that had a place on an account closed to agents.
+    pub(super) closed_to_agents: BTreeMap<String, String>,
     // Only diagnostic suppression, never proof that a command took effect.
     pub(super) prompts: BTreeMap<String, Flight>,
     pub(super) ending: BTreeMap<String, Flight>,
