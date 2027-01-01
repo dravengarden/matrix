@@ -1,0 +1,21 @@
+    live="n-add"
+    begin(live,"ROLLsteer0","other")
+    # The script flushed an SSE delta. Codex can still interrupt the stream
+    # before reading it. Wait for the first message on the page's read path.
+    def first_message():
+        events = request("/v1/transcript", dict(session=live, limit=128))["events"]
+        parts = []
+        for row in events:
+            event = json.loads(row["frame"])["frame"]["event"]
+            update = event.get("update", {})
+            if (update.get("sessionUpdate") == "agent_message_chunk"
+                    and update.get("messageId") == "msg_ROLLsteer0"):
+                parts.append(update["content"]["text"])
+        return "".join(parts) == "begin-ROLLsteer0"
+    until("first steer reply fragment", first_message, 15)
+    where=until("steer target",lambda:request("/v1/commands",dict(tag="history",session=live),**{"matrix-reads":"delivery"})["summary"]["steer"],15)
+    until("saved",lambda:post(dict(tag="save_draft",session=live,operation="saved0",text="MORE0")))
+    say("STEER",post(dict(tag="steer",session=live,operation="steer0",prompt=where["prompt"],text="MORE0",target=where["target"],consume_source=dict(kind="draft",id="saved0",revision=1))))
+    until("steer in progress",lambda:Path("/srv/inROLLextra0").exists(),15)
+    time.sleep(.3)
+    say("WAITING",db("select state from service_steers where session=?",live))
