@@ -114,6 +114,13 @@ impl Inner {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn record_test_approval(&self, token: &str) {
+        self.starts()
+            .approvals
+            .insert(browser_key("", token), (self.clock)());
+    }
+
     fn starts(&self) -> std::sync::MutexGuard<'_, Starts> {
         self.starts.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -163,7 +170,10 @@ impl Inner {
         if !bool::from(state.as_bytes().ct_eq(started.state.as_bytes())) {
             return Err(Refusal::SignIn("state"));
         }
-        if answer.iss.is_some_and(|iss| iss != self.config.issuer) {
+        if match answer.iss {
+            Some(iss) => iss != self.config.issuer,
+            None => matches!(self.config.registration, crate::Registration::V1 { .. }),
+        } {
             return Err(Refusal::SignIn("issuer"));
         }
         let code = match (answer.code, answer.error) {
@@ -238,8 +248,7 @@ impl Inner {
     }
 }
 
-/// What the issuer sends back. A repeated field is refused. `iss` is optional
-/// because there is one issuer only; the ID token always names it.
+/// What the issuer sends back. A repeated field is refused. `iss` is optional only on v4.
 #[derive(Deserialize)]
 struct Answer {
     code: Option<String>,

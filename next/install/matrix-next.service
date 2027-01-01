@@ -9,7 +9,11 @@ User=matrix-next
 Group=matrix-next
 UMask=0077
 LoadCredential=service.json:/etc/matrix-next/service.json
+# Only the selected credential is required. The service rejects a missing selected key.
 LoadCredential=signin-key.json:/etc/matrix-next/signin-key.json
+SetCredential=signin-key.json:missing
+LoadCredential=signin-v1-seed:/etc/matrix-next/signin-v1-seed
+SetCredential=signin-v1-seed:missing
 # Without the second line a missing file would keep the whole service down.
 LoadCredential=torres-token:/etc/matrix-next/torres-token
 SetCredential=torres-token:missing

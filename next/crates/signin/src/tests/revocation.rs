@@ -247,3 +247,103 @@ async fn release_waits_for_a_browser_challenge_only_until_it_expires() {
     w.pass(301);
     assert!(!w.signin.pending_signin());
 }
+
+#[tokio::test]
+async fn rv_sign_out_all_survives_switching_back_to_either_protocol() {
+    use cardea_core::{installation::STANDARD_ISSUER, kernel_v4::machine};
+
+    for original in [ISSUER, STANDARD_ISSUER] {
+        let mut w = World::new();
+        let seed = [17; 32];
+        let path = w.dir.path().join("v1");
+        fs::write(&path, URL_SAFE_NO_PAD.encode(seed)).unwrap();
+        mode(&path, 0o600);
+        let switch = |w: &mut World, issuer: &str| {
+            w.reopen(|cfg| {
+                if issuer == STANDARD_ISSUER {
+                    cfg.issuer = issuer.into();
+                    cfg.registration = Registration::V1 {
+                        kid: machine::SigningKey::from_seed(&seed).public_key().key_id(),
+                        callback_uri: format!("{ORIGIN}{CALLBACK}"),
+                    };
+                    cfg.client_secret_file = path.clone();
+                }
+            });
+        };
+        let persons = store::Persons::open(&w.dir.path().join("state")).unwrap();
+        let now = w.issuer.now();
+        let grant = |issuer: &str, owner: &str| {
+            persons
+                .create(
+                    "",
+                    &store::Person {
+                        issuer: issuer.into(),
+                        subject: owner.into(),
+                        expires: now + DAY,
+                    },
+                )
+                .unwrap()
+        };
+        let foreign = "https://other.test/oauth2/v4";
+        let elsewhere = grant(foreign, OWNER);
+        let other_owner = grant(original, "other");
+        let ask = |t: &Secret| Ask::default().session(t.expose()).origin(ORIGIN);
+        switch(&mut w, original);
+        let old = grant(original, OWNER);
+        assert_eq!(w.who(ask(&old)), owner());
+        let active = if original == ISSUER {
+            STANDARD_ISSUER
+        } else {
+            ISSUER
+        };
+        switch(&mut w, active);
+        assert_eq!(w.who(ask(&old)), Err(Refusal::BadCredential));
+        let current = grant(active, OWNER);
+        w.signin.0.record_test_approval(current.expose());
+        let response = call(
+            w.signin.all_browsers(|| true),
+            Method::POST,
+            "/auth/sign-out-all",
+            ask(&current),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(w.who(ask(&current)), Err(Refusal::BadCredential));
+        switch(&mut w, original);
+        assert_eq!(w.who(ask(&old)), Err(Refusal::BadCredential));
+        for issuer in [original, active] {
+            assert_eq!(persons.cutoff(issuer, OWNER).unwrap(), Some(now));
+        }
+        assert_eq!(persons.cutoff(foreign, OWNER).unwrap(), None);
+        assert_eq!(persons.cutoff(original, "other").unwrap(), None);
+        for saved in [elsewhere, other_owner] {
+            persons.read_person(&store::digest(saved.expose())).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn rv_both_cutoffs_must_be_durable_before_removing_sessions() {
+    let w = World::new();
+    let old = w.sign_in().await;
+    let current = w.sign_in().await;
+    let dir = w.dir.path().join("state/persons");
+    // A directory makes the second cutoff inaccessible.
+    fs::create_dir(dir.join(format!(
+        ".ended-{}-{}",
+        store::digest(cardea_core::installation::STANDARD_ISSUER),
+        store::digest(OWNER)
+    )))
+    .unwrap();
+    let response = call(
+        w.signin.all_browsers(|| true),
+        Method::POST,
+        "/auth/sign-out-all",
+        Ask::default().session(&current).origin(ORIGIN),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    for token in [old, current] {
+        assert_eq!(w.who(Ask::default().session(&token)), owner());
+    }
+}

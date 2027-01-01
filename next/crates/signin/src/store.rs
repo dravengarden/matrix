@@ -280,9 +280,21 @@ impl Persons {
         subject: &str,
         now: u64,
     ) -> io::Result<Revocations> {
-        let through = now.max(self.cutoff(issuer, subject)?.unwrap_or_default());
-        self.0
-            .write(&Self::cutoff_name(issuer, subject), &through.to_string())?;
+        let other = if let Some(origin) = issuer.strip_suffix("/oauth2/v4") {
+            format!("{origin}/oidc/v1")
+        } else if let Some(origin) = issuer.strip_suffix("/oidc/v1") {
+            format!("{origin}/oauth2/v4")
+        } else {
+            return Err(io::Error::other("unknown Cardea issuer"));
+        };
+        let issuers = [issuer, other.as_str()];
+        // Either protocol may have a callback in flight. Persist both fences
+        // before touching any session, including those of the active issuer.
+        for name in issuers {
+            let through = now.max(self.cutoff(name, subject)?.unwrap_or_default());
+            self.0
+                .write(&Self::cutoff_name(name, subject), &through.to_string())?;
+        }
         let (mut removed, mut unresolved) = (0, 0);
         for entry in fs::read_dir(&self.0.0)? {
             let result = entry.and_then(|entry| {
@@ -294,7 +306,7 @@ impl Persons {
                     return Err(io::Error::other("not a session file"));
                 }
                 let person: Person = serde_json::from_str(&fs::read_to_string(entry.path())?)?;
-                if person.issuer != issuer || person.subject != subject {
+                if !issuers.contains(&person.issuer.as_str()) || person.subject != subject {
                     return Ok(false);
                 }
                 fs::remove_file(entry.path())?;

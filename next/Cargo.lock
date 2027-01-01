@@ -283,7 +283,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "cardea-core"
 version = "0.1.0"
-source = "git+ssh://git@github.com/dravengarden/cardea.git?rev=bb74850ac54ff0b2ee7fb2108ecdcf7fac655302#bb74850ac54ff0b2ee7fb2108ecdcf7fac655302"
+source = "git+ssh://git@github.com/dravengarden/cardea.git?rev=a7547dc9deac562f86356a5810b070441c148367#a7547dc9deac562f86356a5810b070441c148367"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -299,11 +299,11 @@ dependencies = [
 [[package]]
 name = "cardea-oidc-client"
 version = "0.1.0"
-source = "git+ssh://git@github.com/dravengarden/cardea.git?rev=bb74850ac54ff0b2ee7fb2108ecdcf7fac655302#bb74850ac54ff0b2ee7fb2108ecdcf7fac655302"
+source = "git+ssh://git@github.com/dravengarden/cardea.git?rev=a7547dc9deac562f86356a5810b070441c148367#a7547dc9deac562f86356a5810b070441c148367"
 dependencies = [
  "base64 0.22.1",
  "cardea-core",
- "ed25519-dalek",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -2360,6 +2360,7 @@ dependencies = [
  "matrix-config",
  "pack-host",
  "png",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
