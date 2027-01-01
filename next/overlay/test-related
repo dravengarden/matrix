@@ -15,7 +15,13 @@ chmod +x next/tools/check-*
 git() { printf '%s\n' "$changed"; }
 just() { return 0; }
 bun() { return 0; }
-export -f git just bun
+nix() {
+  [[ $1 == build ]] || return 0
+  echo checked >>"$scratch/worker-checks"
+  return 1
+}
+export -f git just bun nix
+export scratch
 export changed
 for changed in web/src/View.tsx components/view/index.ts next/gui/automations.ts \
   next/install/find-guard.ts next/gui/off-worker.js tests/session-choice/select.mts next/tools/check-page; do
@@ -38,6 +44,21 @@ grep -q checked next/reader-checks
 changed=$'tests/all-on-2/choice.json\ntests/all-on-2/rehearsal.test.js\ntests/all-on-2/uncovered.js'
 bash "$here/related" "$scratch" BASE "$scratch/logs" >result
 [[ $(grep '^  tests/all-on-2/' result) == "  tests/all-on-2/uncovered.js" ]]
+for changed in components/store/src/managed_calls/gateway.rs src/worker.rs models/models.json \
+  nix/next-machine-copy/worker.patch flake.lock rust-toolchain.toml; do
+  : >worker-checks
+  if bash "$here/related" "$scratch" BASE "$scratch/logs" >result; then
+    echo "accepted a broken worker after $changed" >&2
+    exit 1
+  fi
+  grep -q 'worker: RED' result
+  [[ $(wc -l <worker-checks) == 1 ]]
+done
+for changed in notes.md next/crates/service/src/lib.rs web/src/View.tsx; do
+  : >worker-checks
+  bash "$here/related" "$scratch" BASE "$scratch/logs" >result || true
+  [[ ! -s worker-checks ]]
+done
 echo 'raise SystemExit(1)' >next/tools/native.py
 if bash "$here/related" "$scratch" BASE "$scratch/logs" >result; then
   echo 'accepted a failed source check on a docs edit' >&2
